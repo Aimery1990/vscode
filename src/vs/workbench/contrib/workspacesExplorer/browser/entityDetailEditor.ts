@@ -32,6 +32,7 @@ import { isWindows } from '../../../../base/common/platform.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { resolveTicketPageLink } from '../common/ticketPageLinks.js';
+import { clampWorklogShownCount, detectWorklogOrder, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, WorklogOrder, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
 import { IAgentsManagerService, IAgentItem, IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
@@ -329,6 +330,9 @@ const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmen
 
 const partRolesOf = new WeakMap<Element, readonly EditorPartRole[]>();
 const builtParts = new WeakMap<Element, IEditorParts>();
+
+/** UI-41: the entries behind each rendered Work Log timeline (only a window of them is in the DOM). */
+const worklogTimelineState = new WeakMap<Element, { entries: readonly IWorklogDisplayEntry[]; order: WorklogOrder; timeline: HTMLElement; paging: HTMLElement }>();
 
 /** Instant tooltips (column header buttons of Data Table cards) that are currently attached to the document. */
 const instantTooltips = new Set<HTMLElement>();
@@ -1037,6 +1041,8 @@ export class EntityDetailEditor extends EditorPane {
 	private _isPreviewMode: boolean = false;
 	private _previewModule?: ITicketTemplateModule;
 	private _previewWorkLog: string = '';
+	/** UI-41: how many Work Log entries the user paged in, for the ticket shown (`key` = its URI). */
+	private _worklogShown: { key: string; count: number } | undefined;
 	private _currentScrollKey: string = '';
 	private _isRestoringScroll: boolean = false;
 	private _userHasScrolledSinceRender: boolean = false;
@@ -4639,6 +4645,15 @@ export class EntityDetailEditor extends EditorPane {
 				if (val) {
 					await this._handleMessage({ type: 'addWorkLog', log: val });
 				}
+				return;
+			}
+
+			// 5.4 UI-41: page older Work Log entries in / collapse back to the newest ones
+			const worklogPageBtn = target.closest('.worklog-show-older-btn, .worklog-show-less-btn') as HTMLElement | null;
+			if (worklogPageBtn) {
+				e.preventDefault();
+				e.stopPropagation();
+				this._pageWorklog(worklogPageBtn, worklogPageBtn.classList.contains('worklog-show-older-btn'));
 				return;
 			}
 
@@ -20998,6 +21013,144 @@ ${interpolatedPrompt}`;
 	}
 
 
+	/** UI-41: shown-entry count of the Work Log card, kept per ticket across re-renders (auto-reload) of that ticket. */
+	private _worklogShownKey(): string {
+		return this._entityUri?.toString() ?? '';
+	}
+
+	private _worklogShownCount(): number | undefined {
+		return this._worklogShown && this._worklogShown.key === this._worklogShownKey() ? this._worklogShown.count : undefined;
+	}
+
+	/**
+	 * UI-41: the Work Log timeline with only the newest entries rendered (file order kept). Older entries are built
+	 * when the user pages them in (`_updateWorklogTimeline`).
+	 */
+	private _buildWorklogTimeline(entries: readonly IWorklogDisplayEntry[]): HTMLElement {
+		const timeline = $('div.timeline', { style: 'border-left: 2px solid rgba(255,255,255,0.08); margin-left: 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 16px; margin-top: 15px; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden;' });
+		const paging = $('div.worklog-paging', { style: 'display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px;' });
+		const order = detectWorklogOrder(entries.map(e => e.header));
+		// The paging buttons sit on the side where the older entries appear.
+		const wrap = $('div.worklog-timeline-wrap', { 'data-worklog-order': order, style: 'max-width: 100%; min-width: 0; box-sizing: border-box;' },
+			...(order === 'newestFirst' ? [timeline, paging] : [paging, timeline])
+		);
+		worklogTimelineState.set(wrap, { entries, order, timeline, paging });
+		this._updateWorklogTimeline(wrap);
+		return wrap;
+	}
+
+	/** UI-41: renders the entries of the current window (reusing built items), drops the others, refreshes the buttons. */
+	private _updateWorklogTimeline(wrap: HTMLElement): void {
+		const state = worklogTimelineState.get(wrap);
+		if (!state) {
+			return;
+		}
+		const { entries, order, timeline, paging } = state;
+		const win = worklogWindow(entries.length, this._worklogShownCount(), order);
+		const built = new Map<number, HTMLElement>();
+		for (const child of Array.from(timeline.children)) {
+			const idx = Number((child as HTMLElement).getAttribute('data-worklog-index'));
+			if (Number.isInteger(idx) && idx >= win.start && idx < win.end) {
+				built.set(idx, child as HTMLElement);
+			} else {
+				child.remove();
+			}
+		}
+		for (let i = win.start; i < win.end; i++) {
+			let item = built.get(i);
+			if (!item) {
+				item = this._renderWorklogItem(entries[i]);
+				item.setAttribute('data-worklog-index', String(i));
+			}
+			timeline.append(item); // moves an existing item into place, keeping its expanded state
+		}
+
+		const buttons: HTMLElement[] = [];
+		const btnStyle = 'display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 4px; background: rgba(56, 189, 248, 0.12); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); cursor: pointer;';
+		if (win.hiddenCount > 0) {
+			const label = worklogShowOlderLabel(win.hiddenCount);
+			buttons.push($<HTMLButtonElement>('button.worklog-show-older-btn', { type: 'button', title: `${label}: render the next batch of older work log entries`, 'aria-label': label, style: btnStyle },
+				$(`span.codicon.${order === 'newestFirst' ? 'codicon-chevron-down' : 'codicon-chevron-up'}`, { style: 'font-size: 12px;' }),
+				$('span', undefined, label)
+			));
+		}
+		if (win.end - win.start > WORKLOG_INITIAL_COUNT) {
+			buttons.push($<HTMLButtonElement>('button.worklog-show-less-btn', { type: 'button', title: `Show less: collapse to the newest ${WORKLOG_INITIAL_COUNT} entries`, 'aria-label': 'Show less', style: btnStyle },
+				$('span.codicon.codicon-fold', { style: 'font-size: 12px;' }),
+				$('span', undefined, 'Show less')
+			));
+		}
+		reset(paging, ...buttons);
+		paging.style.display = buttons.length ? 'flex' : 'none';
+		paging.style.marginTop = order === 'newestFirst' ? '12px' : '0';
+	}
+
+	/** UI-41: pages older Work Log entries in (`more`) or collapses back to the newest ones. */
+	private _pageWorklog(button: HTMLElement, more: boolean): void {
+		const wrap = button.closest('.worklog-timeline-wrap') as HTMLElement | null;
+		const state = wrap && worklogTimelineState.get(wrap);
+		if (!wrap || !state) {
+			return;
+		}
+		const total = state.entries.length;
+		const current = clampWorklogShownCount(this._worklogShownCount(), total);
+		this._worklogShown = { key: this._worklogShownKey(), count: more ? nextWorklogShownCount(current, total) : WORKLOG_INITIAL_COUNT };
+		this._updateWorklogTimeline(wrap);
+		if (!more) {
+			wrap.scrollIntoView({ block: 'nearest' });
+		}
+	}
+
+	/** One Work Log timeline item (long entries get a preview plus a "Show Full Log" toggle). */
+	private _renderWorklogItem(entry: IWorklogDisplayEntry): HTMLElement {
+		const header = entry.header;
+		const body = entry.body;
+		const bodyLines = body ? body.split('\n') : [];
+		const isLongWorkLog = body.length > 360 || bodyLines.length > 6;
+		const renderedBody = this._renderMarkdown(body);
+
+		if (isLongWorkLog) {
+			let previewRaw = bodyLines.slice(0, 5).join('\n');
+			if (previewRaw.length > 320) {
+				previewRaw = previewRaw.slice(0, 320);
+			}
+			const openBackticks = (previewRaw.match(/`/g) || []).length;
+			if (openBackticks % 2 !== 0) {
+				previewRaw += '`';
+			}
+			const renderedPreview = this._renderMarkdown(previewRaw + ' ...');
+			return withParts(() => $('div.timeline-item', { style: 'position: relative; max-width: 100%; min-width: 0; box-sizing: border-box;' },
+				$('div.timeline-dot', { style: 'position: absolute; left: -27px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--vscode-button-background); border: 2px solid var(--vscode-editor-background);' }),
+				$('div', { style: 'font-weight: 600; font-size: 0.92em; color: var(--vscode-editor-foreground); margin-bottom: 4px; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;' },
+					header
+				),
+				part('worklogPreviewContent', $('div.timeline-body.worklog-preview-content', { style: 'font-size: 0.88em; opacity: 0.88; line-height: 1.5; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word;' },
+					...renderedPreview
+				)),
+				part('worklogFullContent', $('div.timeline-body.worklog-full-content', { style: 'display: none; font-size: 0.88em; opacity: 0.88; line-height: 1.5; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word;' },
+					...renderedBody
+				)),
+				$('div', { style: 'margin-top: 6px;' },
+					$<HTMLButtonElement>('button.worklog-expand-toggle-btn', { type: 'button', 'data-expanded': 'false', 'data-char-count': `${body.length}`, style: 'font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; background: rgba(56, 189, 248, 0.12); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); cursor: pointer;' },
+						'Show Full Log (',
+						String(body.length),
+						' chars)'
+					)
+				)
+			));
+		} else {
+			return withParts(() => $('div.timeline-item', { style: 'position: relative; max-width: 100%; min-width: 0; box-sizing: border-box;' },
+				$('div.timeline-dot', { style: 'position: absolute; left: -27px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--vscode-button-background); border: 2px solid var(--vscode-editor-background);' }),
+				$('div', { style: 'font-weight: 600; font-size: 0.92em; color: var(--vscode-editor-foreground); margin-bottom: 4px; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;' },
+					header
+				),
+				$('div.timeline-body', { style: 'font-size: 0.88em; opacity: 0.88; line-height: 1.5; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word;' },
+					...renderedBody
+				)
+			));
+		}
+	}
+
 	private _buildContent(
 		data: IParsedTicketData,
 		workLog: string,
@@ -21060,76 +21213,11 @@ ${interpolatedPrompt}`;
 			colorSetting = this._getTypeColorInfo(data.ticketType || 'task');
 		}
 
-		// 5. Timeline HTML
-		let workLogContent: HTMLElement;
-		const logsList = workLog.split(/\r?\n##\s+/);
-		if (logsList.length <= 1 && !workLog.trim().startsWith('##')) {
-			workLogContent = $('p', { style: 'opacity: 0.45; font-style: italic; font-size: 0.88em; margin: 8px 0;' }, 'No work logs recorded yet.');
-		} else {
-			const timeline = workLogContent = $('div.timeline', { style: 'border-left: 2px solid rgba(255,255,255,0.08); margin-left: 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 16px; margin-top: 15px; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden;' });
-			for (let entry of logsList) {
-				entry = entry.trim();
-				if (!entry) { continue; }
-				if (entry.startsWith('#')) {
-					const subParts = entry.split(/\r?\n##\s+/);
-					if (subParts.length > 1) {
-						entry = subParts[1].trim();
-					} else {
-						continue;
-					}
-				}
-				const lines = entry.split('\n');
-				const header = lines[0].trim();
-				if (header.toLowerCase() === 'overview' || header.toLowerCase() === 'metadata') {
-					continue;
-				}
-				const body = lines.slice(1).join('\n').trim();
-				const bodyLines = body ? body.split('\n') : [];
-				const isLongWorkLog = body.length > 360 || bodyLines.length > 6;
-				const renderedBody = this._renderMarkdown(body);
-
-				if (isLongWorkLog) {
-					let previewRaw = bodyLines.slice(0, 5).join('\n');
-					if (previewRaw.length > 320) {
-						previewRaw = previewRaw.slice(0, 320);
-					}
-					const openBackticks = (previewRaw.match(/`/g) || []).length;
-					if (openBackticks % 2 !== 0) {
-						previewRaw += '`';
-					}
-					const renderedPreview = this._renderMarkdown(previewRaw + ' ...');
-					timeline.append(withParts(() => $('div.timeline-item', { style: 'position: relative; max-width: 100%; min-width: 0; box-sizing: border-box;' },
-						$('div.timeline-dot', { style: 'position: absolute; left: -27px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--vscode-button-background); border: 2px solid var(--vscode-editor-background);' }),
-						$('div', { style: 'font-weight: 600; font-size: 0.92em; color: var(--vscode-editor-foreground); margin-bottom: 4px; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;' },
-							header
-						),
-						part('worklogPreviewContent', $('div.timeline-body.worklog-preview-content', { style: 'font-size: 0.88em; opacity: 0.88; line-height: 1.5; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word;' },
-							...renderedPreview
-						)),
-						part('worklogFullContent', $('div.timeline-body.worklog-full-content', { style: 'display: none; font-size: 0.88em; opacity: 0.88; line-height: 1.5; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word;' },
-							...renderedBody
-						)),
-						$('div', { style: 'margin-top: 6px;' },
-							$<HTMLButtonElement>('button.worklog-expand-toggle-btn', { type: 'button', 'data-expanded': 'false', 'data-char-count': `${body.length}`, style: 'font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; background: rgba(56, 189, 248, 0.12); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); cursor: pointer;' },
-								'Show Full Log (',
-								String(body.length),
-								' chars)'
-							)
-						)
-					)));
-				} else {
-					timeline.append(withParts(() => $('div.timeline-item', { style: 'position: relative; max-width: 100%; min-width: 0; box-sizing: border-box;' },
-						$('div.timeline-dot', { style: 'position: absolute; left: -27px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--vscode-button-background); border: 2px solid var(--vscode-editor-background);' }),
-						$('div', { style: 'font-weight: 600; font-size: 0.92em; color: var(--vscode-editor-foreground); margin-bottom: 4px; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;' },
-							header
-						),
-						$('div.timeline-body', { style: 'font-size: 0.88em; opacity: 0.88; line-height: 1.5; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word;' },
-							...renderedBody
-						)
-					)));
-				}
-			}
-		}
+		// 5. Timeline HTML (UI-41: only the newest entries are rendered; older ones are paged in on demand)
+		const worklogEntries = parseWorklogEntries(workLog);
+		const workLogContent: HTMLElement = worklogEntries.length
+			? this._buildWorklogTimeline(worklogEntries)
+			: $('p', { style: 'opacity: 0.45; font-style: italic; font-size: 0.88em; margin: 8px 0;' }, 'No work logs recorded yet.');
 
 		// 6. Custom Fields Section
 		const customFieldsContent: Node[] = [];
