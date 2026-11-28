@@ -16,10 +16,10 @@ import {
 	buildFollowersIndex, canFollow, childOutcome, evaluateFollowedTickets, explicitDependencyOutcome, followersAfterTicketChange, IFollowedState, readFollowChildren,
 	readIndependentFromParent
 } from '../../workspacesExplorer/common/ticketFollowChildren.js';
-import { detectTicketFailure, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../../workspacesExplorer/common/ticketFailure.js';
+import { classifyTestResult, detectTicketFailure, lastRunOutcome, planTestResultReaction, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readTicketStatus, readTopLevelMetadata, setTicketStatusLine } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { CanonicalStatusCategory, IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { decideStatusAfterRun } from '../common/runCompletionStatus.js';
+import { decideStatusAfterRun, defaultBlockedStatus } from '../common/runCompletionStatus.js';
 import { IRunCompletionStatusDeps, loadTicketStatusSettings } from './runCompletionStatus.js';
 
 /**
@@ -64,6 +64,11 @@ interface IWorkspaceIndex {
  */
 function ticketSignature(text: string): string {
 	return `${(readTicketStatus(text) || '').trim().toLowerCase()}\u0000${(readResultFieldValue(text) ?? '\u0001').trim().toLowerCase()}\u0000${readIndependentFromParent(text) ? 'independent' : ''}`;
+}
+
+/** The Result part of a {@link ticketSignature} (`\u0001` when the ticket has no Result field). */
+function resultPart(signature: string): string {
+	return signature.split('\u0000')[1];
 }
 
 /** Category of a status by its name when the workspace lifecycle does not know it. */
@@ -213,12 +218,41 @@ export class TicketDependencyUpdater {
 		if (!selfId) {
 			return;
 		}
-		const resultNow = signature.split('\u0000')[1];
-		const resultChanged = resultNow !== '\u0001' && (previous === undefined || previous.split('\u0000')[1] !== resultNow);
+		const resultNow = resultPart(signature);
+		const resultChanged = resultNow !== '\u0001' && (previous === undefined || resultPart(previous) !== resultNow);
+		if (resultChanged) {
+			await this._reactToResult(folder, text);
+		}
 		const first = followersAfterTicketChange(selfId, index.parentOf, index.dependents, resultChanged);
 		if (first.length > 0) {
 			await propagateDependencies(selfId, index.followers, step => this._evaluate(index, step), MAX_DEPENDENCY_DEPTH, first);
 		}
+	}
+
+	/**
+	 * UI-37: a test case's Result just changed (by the editor, an AI tool, automation or an external edit). Error moves
+	 * the Status to the workspace's Blocked status (unless already in the Blocked category); Inconc adds the label
+	 * Needs Human when the workspace defines it. Written like other automatic status changes (field history + worklog).
+	 */
+	private async _reactToResult(folder: URI, text: string): Promise<void> {
+		const state = classifyTestResult(readResultFieldValue(text));
+		if (state !== 'error' && state !== 'inconclusive') {
+			return;
+		}
+		const settings = await loadTicketStatusSettings(this._deps, folder, text);
+		const reaction = planTestResultReaction({
+			ticketMd: text,
+			statusCategory: readTicketStatus(text) ? categoryOf(readTicketStatus(text), settings.lifecycle) : undefined,
+			blockedStatus: defaultBlockedStatus(settings.lifecycle, settings.templateStatuses),
+			labelDefinitions: settings.lifecycle?.labels
+		});
+		if (!reaction) {
+			return;
+		}
+		// this version is seen: the watcher's event for it is no new change
+		this._signatures.set(folderKey(folder), ticketSignature(reaction.text));
+		await writeTicketFile(this._deps.fileService, URI.joinPath(folder, '.agents', 'ticket.md'), reaction.text, { kind: 'Workflow', name: reaction.summary });
+		this._deps.logService.info(`[TicketDependencies] ${folder.path.split('/').filter(Boolean).pop()}: ${reaction.summary}`);
 	}
 
 	private async _processRemoval(removed: URI): Promise<void> {
@@ -272,7 +306,13 @@ export class TicketDependencyUpdater {
 		// the run already wrote this ticket's status: that version is seen (the watcher's event is no new change)
 		const selfText = await this._readTicketMd(folder);
 		if (selfText !== undefined) {
-			this._signatures.set(key, ticketSignature(selfText));
+			const previous = this._signatures.get(key);
+			const signature = ticketSignature(selfText);
+			this._signatures.set(key, signature);
+			// UI-37: a Result the run wrote (e.g. Error) still gets its reaction, although the watcher's event is swallowed
+			if (previous !== undefined && resultPart(previous) !== resultPart(signature) && resultPart(signature) !== '\u0001') {
+				await this._reactToResult(folder, selfText);
+			}
 		}
 		if (!selfId || !index.followers.has(selfId)) {
 			return;

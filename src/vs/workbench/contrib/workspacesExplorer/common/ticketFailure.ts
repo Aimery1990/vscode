@@ -7,6 +7,8 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { ChildCountMode, CHILD_COUNT_MODES, isSubtreeNodeVisible, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary } from './ticketSubtreeCount.js';
+import { hasTicketLabel, isDefinedLabel, ITicketLabelDefinition, normalizeTicketLabels } from './ticketLabels.js';
+import { readTicketLabels, readTicketStatus, setTicketLabelsLine, setTicketStatusLine } from './workspaceLifecycle.js';
 
 /**
  * Failing tickets in the Workspaces tree (UI-20).
@@ -320,6 +322,8 @@ export interface IBlockedDescendant {
 	readonly label: string;
 	/** The ticket's status name (e.g. `Blocked`, `Waiting`). */
 	readonly status?: string;
+	/** UI-37: the test Result is Error. */
+	readonly testError?: boolean;
 	readonly hiddenByFilter: boolean;
 }
 
@@ -330,11 +334,12 @@ export interface IFailingSummary {
 }
 
 /**
- * Whether a ticket's status belongs to the Blocked category of the workspace lifecycle (UI-14 / UI-34). Removed
+ * Whether a ticket's status belongs to the Blocked category of the workspace lifecycle (UI-14 / UI-34), or (UI-37) its
+ * test Result is Error (normally the status follows to Blocked; a ticket still counts once if it did not). Removed
  * tickets never count.
  */
 export function isBlockedSubtreeNode(node: ITicketSubtreeNode): boolean {
-	return !node.removed && node.category === 'Blocked';
+	return !node.removed && (node.category === 'Blocked' || !!node.testError);
 }
 
 /** UI-34: a "problem" ticket fails (UI-20) or has a Blocked-category status; it counts once either way. */
@@ -361,7 +366,7 @@ export function collectFailingDescendants(summary: ITicketSubtreeSummary, hidden
 				failing.push({ label: node.label || 'Untitled ticket', reasons: node.failure.reasons, hiddenByFilter: hiddenHere });
 			}
 			if (isBlockedSubtreeNode(node)) {
-				blocked.push({ label: node.label || 'Untitled ticket', status: node.status, hiddenByFilter: hiddenHere });
+				blocked.push({ label: node.label || 'Untitled ticket', status: node.status, testError: node.testError || undefined, hiddenByFilter: hiddenHere });
 			}
 			visit(node.children);
 		}
@@ -389,7 +394,7 @@ export function describeBlockedBelow(summary: IFailingSummary, cap = FAILING_TOO
 	if (blocked.length === 0) {
 		return undefined;
 	}
-	const lines = blocked.slice(0, cap).map(b => `• ${b.label}${b.status ? ` — Status: ${b.status.trim()}` : ''}${b.hiddenByFilter ? ' (hidden by status filter)' : ''}`);
+	const lines = blocked.slice(0, cap).map(b => `• ${b.label}${b.status ? ` — Status: ${b.status.trim()}` : ''}${b.testError ? ' — Test result: Error' : ''}${b.hiddenByFilter ? ' (hidden by status filter)' : ''}`);
 	if (blocked.length > cap) {
 		lines.push(`… and ${blocked.length - cap} more`);
 	}
@@ -533,13 +538,28 @@ export function describeTicketFailure(failure: ITicketFailure): string {
 
 /** Values of a result field that mean the test passed (case-insensitive). */
 export const PASSING_RESULT_VALUES: readonly string[] = ['pass', 'passed', 'success'];
-/** Values of a result field that mean the test is blocked (case-insensitive). */
-export const BLOCKED_RESULT_VALUES: readonly string[] = ['blocked'];
+/**
+ * UI-37: the Result options of a test case, in order. Error: the test could not be completed (an exception or an
+ * obstacle); Inconc: it ran but no conclusion could be drawn.
+ */
+export const TEST_RESULT_OPTIONS: readonly string[] = ['Not Run', 'Pass', 'Fail', 'Error', 'Inconc'];
+/** The Result value of an errored test (UI-37). */
+export const ERROR_RESULT_VALUE = 'Error';
+/**
+ * Values of a result field that mean the test errored (case-insensitive). UI-37: `blocked` (the old option Error
+ * replaces) is still read as Error but never offered or written.
+ */
+export const ERROR_RESULT_VALUES: readonly string[] = ['error', 'errored', 'blocked'];
+/** Values of a result field that mean the test was inconclusive (case-insensitive). */
+export const INCONCLUSIVE_RESULT_VALUES: readonly string[] = ['inconc', 'inconclusive'];
 
 /** The single test-result indicator of a test-case ticket (a ticket with a result field). */
-export type TestResultState = 'passed' | 'failed' | 'blocked' | 'notRun';
+export type TestResultState = 'passed' | 'failed' | 'error' | 'inconclusive' | 'notRun';
 
-/** Classifies a result field value: Pass / Fail / Blocked; anything else (Not Run, empty, unknown) is not run. */
+/**
+ * Classifies a result field value: Pass / Fail / Error (legacy Blocked too) / Inconc; anything else (Not Run, empty,
+ * unknown) is not run.
+ */
 export function classifyTestResult(value: string | undefined): TestResultState {
 	const v = stripQuotes(value || '').toLowerCase();
 	if (FAILING_RESULT_VALUES.includes(v)) {
@@ -548,8 +568,11 @@ export function classifyTestResult(value: string | undefined): TestResultState {
 	if (PASSING_RESULT_VALUES.includes(v)) {
 		return 'passed';
 	}
-	if (BLOCKED_RESULT_VALUES.includes(v)) {
-		return 'blocked';
+	if (ERROR_RESULT_VALUES.includes(v)) {
+		return 'error';
+	}
+	if (INCONCLUSIVE_RESULT_VALUES.includes(v)) {
+		return 'inconclusive';
 	}
 	return 'notRun';
 }
@@ -559,7 +582,71 @@ export function describeTestResult(state: TestResultState): string {
 	switch (state) {
 		case 'passed': return 'Test result: Passed';
 		case 'failed': return 'Test result: Failed';
-		case 'blocked': return 'Test result: Blocked';
+		case 'error': return 'Test result: Error';
+		case 'inconclusive': return 'Test result: Inconclusive';
 		default: return 'Test result: Not run';
 	}
+}
+
+// --- automatic reaction to a new test result (UI-37) ---
+
+/** The label an inconclusive test result adds, when the workspace defines it (UI-37). */
+export const NEEDS_HUMAN_LABEL = 'Needs Human';
+
+export interface ITestResultReactionInput {
+	/** The ticket.md text whose Result just changed. */
+	readonly ticketMd: string;
+	/** Category of the ticket's current status (undefined when it has none). */
+	readonly statusCategory?: CanonicalStatusCategory;
+	/** The workspace's Blocked-category status (e.g. `Blocked`). */
+	readonly blockedStatus: string;
+	/** The workspace's label definitions: Needs Human is only added when it is defined there. */
+	readonly labelDefinitions?: readonly ITicketLabelDefinition[];
+}
+
+export interface ITestResultReaction {
+	/** The new ticket.md text. */
+	readonly text: string;
+	/** "Result Error → Blocked" / "Result Inconc → label Needs Human". */
+	readonly summary: string;
+	readonly status?: string;
+	readonly addedLabel?: string;
+}
+
+/**
+ * UI-37: what a test case's new Result changes in its ticket.md, or undefined when nothing changes.
+ * - Error (legacy Blocked too): the Status becomes the workspace's Blocked status, unless it already is in the Blocked
+ *   category (or the ticket is removed).
+ * - Inconc: the Status stays; the label Needs Human is added when the workspace defines it and the ticket lacks it.
+ */
+export function planTestResultReaction(input: ITestResultReactionInput): ITestResultReaction | undefined {
+	const result = readTestResultField(input.ticketMd);
+	if (!result || input.statusCategory === 'Removed') {
+		return undefined;
+	}
+	const state = classifyTestResult(result.value);
+	if (state === 'error') {
+		if (input.statusCategory === 'Blocked' || !input.blockedStatus) {
+			return undefined;
+		}
+		const current = readTicketStatus(input.ticketMd);
+		if (current && current.trim().toLowerCase() === input.blockedStatus.trim().toLowerCase()) {
+			return undefined;
+		}
+		const text = setTicketStatusLine(input.ticketMd, input.blockedStatus);
+		if (text === undefined || text === input.ticketMd) {
+			return undefined;
+		}
+		return { text, summary: `${result.label} ${result.value} → ${input.blockedStatus}`, status: input.blockedStatus };
+	}
+	if (state === 'inconclusive') {
+		const labels = readTicketLabels(input.ticketMd);
+		if (!isDefinedLabel(input.labelDefinitions, NEEDS_HUMAN_LABEL) || hasTicketLabel(labels, NEEDS_HUMAN_LABEL)) {
+			return undefined;
+		}
+		const name = input.labelDefinitions!.find(d => d.name.trim().toLowerCase() === NEEDS_HUMAN_LABEL.toLowerCase())!.name;
+		const text = setTicketLabelsLine(input.ticketMd, normalizeTicketLabels([...labels, name]));
+		return { text, summary: `${result.label} ${result.value} → label ${name}`, addedLabel: name };
+	}
+	return undefined;
 }

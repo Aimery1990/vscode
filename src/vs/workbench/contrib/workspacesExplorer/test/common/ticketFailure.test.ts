@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { classifyTestResult, collectFailingDescendants, countFailing, describeBlockedBelow, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTestResult, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, isDismissedRunFailure, isFailedRunStatus, isFailingResultValue, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, readTestResultField, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
+import { classifyTestResult, planTestResultReaction, TEST_RESULT_OPTIONS, collectFailingDescendants, countFailing, describeBlockedBelow, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTestResult, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, isDismissedRunFailure, isFailedRunStatus, isFailingResultValue, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, readTestResultField, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../common/ticketSubtreeCount.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
 
@@ -329,14 +329,20 @@ suite('ticketFailure', () => {
 		assert.strictEqual(classifyTestResult(' "PASSED" '), 'passed');
 		assert.strictEqual(classifyTestResult('Fail'), 'failed');
 		assert.strictEqual(classifyTestResult('failure'), 'failed');
-		assert.strictEqual(classifyTestResult('Blocked'), 'blocked');
+		assert.strictEqual(classifyTestResult('Error'), 'error');
+		assert.strictEqual(classifyTestResult('Blocked'), 'error', 'UI-37: a legacy Blocked result reads as Error');
+		assert.strictEqual(classifyTestResult('Inconc'), 'inconclusive');
+		assert.strictEqual(classifyTestResult('inconclusive'), 'inconclusive');
 		assert.strictEqual(classifyTestResult('Not Run'), 'notRun');
 		assert.strictEqual(classifyTestResult(''), 'notRun');
 		assert.strictEqual(classifyTestResult(undefined), 'notRun');
 		assert.strictEqual(describeTestResult('passed'), 'Test result: Passed');
 		assert.strictEqual(describeTestResult('failed'), 'Test result: Failed');
 		assert.strictEqual(describeTestResult('notRun'), 'Test result: Not run');
-		assert.strictEqual(describeTestResult('blocked'), 'Test result: Blocked');
+		assert.strictEqual(describeTestResult('error'), 'Test result: Error');
+		assert.strictEqual(describeTestResult('inconclusive'), 'Test result: Inconclusive');
+		assert.deepStrictEqual(TEST_RESULT_OPTIONS, ['Not Run', 'Pass', 'Fail', 'Error', 'Inconc']);
+		assert.ok(TEST_RESULT_OPTIONS.every(o => o.toLowerCase() !== 'blocked'));
 		// every value that classifies as failed also makes the ticket fail (one red marker, propagated)
 		for (const v of ['Fail', 'FAILED', 'failure']) {
 			assert.strictEqual(classifyTestResult(v) === 'failed', isFailingResultValue(v));
@@ -344,8 +350,8 @@ suite('ticketFailure', () => {
 		}
 	});
 
-	test('UI-23: pass / not run / blocked never propagate', () => {
-		for (const value of ['Pass', 'Not Run', '', 'Blocked']) {
+	test('UI-23: pass / not run / error / inconc never fail (red) themselves', () => {
+		for (const value of ['Pass', 'Not Run', '', 'Blocked', 'Error', 'Inconc']) {
 			assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, resultField: { label: 'Result', value } }), undefined);
 		}
 		const summary: ITicketSubtreeSummary = {
@@ -367,5 +373,45 @@ suite('ticketFailure', () => {
 		assert.ok(text.includes('• T-4 — x'));
 		assert.ok(!text.includes('T-5'));
 		assert.ok(text.endsWith('… and 2 more'));
+	});
+	test('UI-37: a test Result Error counts once as a blocked problem in the pill, whatever its status', () => {
+		const err = (label: string, category: CanonicalStatusCategory): ITicketSubtreeNode => ({ label, category, removed: false, children: [], testError: true });
+		const summary: ITicketSubtreeSummary = {
+			truncated: false,
+			children: [n('S Suite', 'In Progress', [err('T-1 Errored', 'Blocked'), err('T-2 Legacy', 'Todo'), n('T-3 Failing', 'Done', [], 'Test result: Fail')])]
+		};
+		const c = countFailing(summary, none, false);
+		assert.deepStrictEqual([c.all, c.allBlocked, c.direct, c.directBlocked], [3, 2, 1, 0]);
+		const below = describeBlockedBelow(collectFailingDescendants(summary, none, false))!;
+		assert.ok(below.startsWith('2 blocked below:\n• T-1 Errored — Test result: Error\n'));
+		assert.ok(below.includes('• T-2 Legacy — Test result: Error'));
+		// a removed errored ticket never counts
+		const removed: ITicketSubtreeSummary = { truncated: false, children: [{ label: 'R', category: 'Removed', removed: true, children: [], testError: true }] };
+		assert.strictEqual(countFailing(removed, none, true).all, 0);
+	});
+
+	test('UI-37: Result Error moves the status to Blocked; Inconc adds Needs Human when defined', () => {
+		const md = (result: string, extra = '') => `# T\n\n- **Status**: In Progress\n${extra}- **Self Defined Data Value**:\n  - **Result**: ${result}\n`;
+		const labels = [{ name: 'needs human', color: '#f00' }];
+		const error = planTestResultReaction({ ticketMd: md('Error'), statusCategory: 'In Progress', blockedStatus: 'Blocked' })!;
+		assert.strictEqual(error.summary, 'Result Error → Blocked');
+		assert.ok(error.text.includes('- **Status**: Blocked\n'));
+		assert.strictEqual(error.status, 'Blocked');
+		// a legacy Blocked result reacts like Error
+		assert.strictEqual(planTestResultReaction({ ticketMd: md('Blocked'), statusCategory: 'Todo', blockedStatus: 'Waiting' })!.summary, 'Result Blocked → Waiting');
+		// already in the Blocked category, removed, or another result: nothing changes
+		assert.strictEqual(planTestResultReaction({ ticketMd: md('Error'), statusCategory: 'Blocked', blockedStatus: 'Blocked' }), undefined);
+		assert.strictEqual(planTestResultReaction({ ticketMd: md('Error'), statusCategory: 'Removed', blockedStatus: 'Blocked' }), undefined);
+		for (const v of ['Pass', 'Fail', 'Not Run']) {
+			assert.strictEqual(planTestResultReaction({ ticketMd: md(v), statusCategory: 'In Progress', blockedStatus: 'Blocked', labelDefinitions: labels }), undefined);
+		}
+		// Inconc: status unchanged, the defined label (its own spelling) added once
+		const inconc = planTestResultReaction({ ticketMd: md('Inconc'), statusCategory: 'In Progress', blockedStatus: 'Blocked', labelDefinitions: labels })!;
+		assert.strictEqual(inconc.summary, 'Result Inconc → label needs human');
+		assert.ok(inconc.text.includes('- **Status**: In Progress\n- **Labels**: needs human\n'));
+		assert.strictEqual(planTestResultReaction({ ticketMd: inconc.text, statusCategory: 'In Progress', blockedStatus: 'Blocked', labelDefinitions: labels }), undefined);
+		assert.ok(planTestResultReaction({ ticketMd: md('Inconc', '- **Labels**: UI\n'), statusCategory: 'Todo', blockedStatus: 'Blocked', labelDefinitions: labels })!.text.includes('- **Labels**: UI, needs human\n'));
+		// not defined in the workspace: no label
+		assert.strictEqual(planTestResultReaction({ ticketMd: md('Inconc'), statusCategory: 'In Progress', blockedStatus: 'Blocked' }), undefined);
 	});
 });

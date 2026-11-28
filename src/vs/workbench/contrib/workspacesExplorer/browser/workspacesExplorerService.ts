@@ -8,7 +8,7 @@ import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorks
 import { ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
 import { canonicalTreeKey, flattenTicketSubtree, ITicketSearchEntry, ITicketSearchIndex } from '../common/ticketSearch.js';
 import { readIndependentFromParent } from '../common/ticketFollowChildren.js';
-import { detectTicketFailure, ITicketFailure, ITicketLastRunRecord, IWorkflowRunHead, parseTicketLastRunRecord, parseWorkflowRunsHead, readTestResultField, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
+import { classifyTestResult, detectTicketFailure, ITicketFailure, ITicketLastRunRecord, IWorkflowRunHead, parseTicketLastRunRecord, parseWorkflowRunsHead, readTestResultField, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { ITicketLabelDefinition, parseLabelDefinitions, renameTicketLabels, serializeLabelDefinitions, TICKET_LABELS_METADATA_KEY } from '../common/ticketLabels.js';
 import { migrateStatus, readTicketLabels, readTicketStatus, REMOVED_STATUS_KEY, setTicketLabelsLine, setTicketStatusLine, STATUS_MAPPING_KEY, TICKET_STATUSES_KEY, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -1488,6 +1488,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 						children: childLists[i],
 						label: e.label,
 						failure,
+						testError: !removed && !!e.resultField && classifyTestResult(e.resultField.value) === 'error' ? true : undefined,
 						resource: e.uri,
 						ticketId: e.ticketId,
 						title: e.title,

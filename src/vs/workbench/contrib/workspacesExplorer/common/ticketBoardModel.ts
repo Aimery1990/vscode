@@ -5,6 +5,7 @@
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { STATUS_CATEGORIES } from './workspaceLifecycle.js';
 import { IWorkspaceLifecycleLike } from './ticketStatusPicker.js';
+import { classifyTestResult, TestResultState } from './ticketFailure.js';
 
 /**
  * Board (kanban) view of a ticket's direct child tickets (UI-25): the pure grouping.
@@ -159,22 +160,15 @@ export function buildTicketBoard<T extends IBoardItemLike>(items: readonly T[], 
 // Card details
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Test result shown on a card of a ticket with a Result field. */
-export type BoardTestResult = 'passed' | 'failed' | 'notRun';
+/** Test result shown on a card of a ticket with a Result field (UI-37: Error / Inconc too). */
+export type BoardTestResult = TestResultState;
 
 /**
- * Classifies a Result field value for the card mark: Pass -> check, Fail -> error, anything else (Not Run, Blocked, empty) -> circle.
- * (Same value sets as UI-23's `classifyTestResult`; once both are merged this can delegate to it.)
+ * Classifies a Result field value for the card mark: Pass -> check, Fail -> error, Error (legacy Blocked) -> warning,
+ * Inconc -> question, anything else (Not Run, empty) -> circle. Same value sets as UI-23's `classifyTestResult`.
  */
 export function classifyBoardTestResult(value: string | undefined): BoardTestResult {
-	const v = (value ?? '').trim().replace(/^[`'"]+|[`'"]+$/g, '').trim().toLowerCase();
-	if (v === 'fail' || v === 'failed' || v === 'failure') {
-		return 'failed';
-	}
-	if (v === 'pass' || v === 'passed' || v === 'success') {
-		return 'passed';
-	}
-	return 'notRun';
+	return classifyTestResult(value);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -281,12 +275,18 @@ export function describeBoardPriority(priority: string | undefined): { readonly 
 	return { text: `${level} priority`, tone: lower === 'high' || lower === 'very high' ? 'high' : 'muted' };
 }
 
-export type BoardCardMetaKind = 'runFailed' | 'testFailed' | 'testPassed' | 'testNotRun' | 'subtasks' | 'none';
+export type BoardCardMetaKind = 'runFailed' | 'testFailed' | 'testError' | 'testInconclusive' | 'testPassed' | 'testNotRun' | 'subtasks' | 'none';
 
 /** The left footer text of a card: a failure first, else the test result, else "d / n subtasks". */
 export function describeBoardCardMeta(card: { readonly failure?: unknown; readonly testResult?: BoardTestResult; readonly subtasks: { readonly done: number; readonly total: number } }): { readonly kind: BoardCardMetaKind; readonly text: string } {
 	if (card.failure || card.testResult === 'failed') {
 		return card.testResult === 'failed' ? { kind: 'testFailed', text: 'Test failed' } : { kind: 'runFailed', text: 'Run failed' };
+	}
+	if (card.testResult === 'error') {
+		return { kind: 'testError', text: 'Test error' };
+	}
+	if (card.testResult === 'inconclusive') {
+		return { kind: 'testInconclusive', text: 'Inconclusive' };
 	}
 	if (card.testResult === 'passed') {
 		return { kind: 'testPassed', text: 'Test passed' };

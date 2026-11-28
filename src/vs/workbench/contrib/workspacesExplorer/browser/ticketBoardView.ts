@@ -664,6 +664,8 @@ export const TICKET_BOARD_CSS = `
 .ticket-board-card .meta { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--tb-muted); }
 .ticket-board-card .meta.runFailed, .ticket-board-card .meta.testFailed { color: var(--tb-danger); }
 .ticket-board-card .meta.testPassed { color: var(--tb-success); }
+.ticket-board-card .meta.testError { color: var(--vscode-charts-orange, var(--vscode-editorWarning-foreground, #d18616)); }
+.ticket-board-card .meta.testInconclusive { color: var(--vscode-charts-yellow, #cca700); }
 .ticket-board-card .agent { font-size: 12.5px; color: var(--tb-muted); }
 .ticket-board-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--tb-border);
 	font-size: 13px; color: var(--tb-muted); }
@@ -890,7 +892,7 @@ function renderCard(card: ITicketBoardCard, inDone: boolean, opts: ITicketBoardR
 	if (meta.kind !== 'none' || card.agent) {
 		const footer = append(el, $('div.line'));
 		if (meta.kind !== 'none') {
-			const icon = meta.kind === 'runFailed' || meta.kind === 'testFailed' ? Codicon.error : meta.kind === 'testPassed' ? Codicon.pass : meta.kind === 'testNotRun' ? Codicon.circleLargeOutline : Codicon.checklist;
+			const icon = meta.kind === 'runFailed' || meta.kind === 'testFailed' ? Codicon.error : meta.kind === 'testError' ? Codicon.warning : meta.kind === 'testInconclusive' ? Codicon.question : meta.kind === 'testPassed' ? Codicon.pass : meta.kind === 'testNotRun' ? Codicon.circleLargeOutline : Codicon.checklist;
 			const tooltip = card.failure ? `Failing:\n${card.failure.reasons.map(r => `• ${r}`).join('\n')}` : meta.text;
 			const metaEl = append(footer, $(`span.meta.${meta.kind}`, { title: tooltip }));
 			append(metaEl, iconSpan('', icon));

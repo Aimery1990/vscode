@@ -15,10 +15,10 @@ import { DependencyEvaluation, FOLLOW_DEPENDENCIES_FIELD_KEY, IOutcomeRecord, re
  * - any failed → its "on failed run" status (default Blocked), Result Fail;
  * - otherwise → no change.
  *
- * A child's outcome: a test case (it has a Result field) follows its Result (Pass / Fail; anything else is
- * unfinished); any other child follows its status category (Done → success; Blocked or the UI-20 failing marker →
+ * A child's outcome: a test case (it has a Result field) follows its Result (Pass → success; Fail or Error (UI-37,
+ * legacy Blocked too) → failure; Not Run / Inconc / anything else is unfinished); any other child follows its status category (Done → success; Blocked or the UI-20 failing marker →
  * failure; Todo / In Progress → unfinished). Removed children are ignored. Explicit Depends On entries keep the CI-59
- * run-outcome semantics, except that a test-case dependency's Pass / Fail Result counts first.
+ * run-outcome semantics, except that a test-case dependency's Pass / Fail / Error Result counts first.
  *
  * Independent from Parent (CI-64): a child with `- **Independent from Parent**: Yes` (e.g. a test fixture under a test
  * case) is cut off from its parent's evaluation: it never blocks the parent's completion and its failure never makes
@@ -94,7 +94,7 @@ export function childOutcome(input: IChildOutcomeInput): FollowedOutcome | 'igno
 	}
 	if (input.resultValue !== undefined) {
 		const state = classifyTestResult(input.resultValue);
-		return state === 'passed' ? 'success' : state === 'failed' ? 'failed' : 'unfinished';
+		return state === 'passed' ? 'success' : state === 'failed' || state === 'error' ? 'failed' : 'unfinished';
 	}
 	if (input.failing || input.statusCategory === 'Blocked') {
 		return 'failed';
@@ -103,7 +103,7 @@ export function childOutcome(input: IChildOutcomeInput): FollowedOutcome | 'igno
 }
 
 /**
- * An explicit dependency's outcome: a test case's Pass / Fail Result first, else its latest run outcome (CI-59),
+ * An explicit dependency's outcome: a test case's Pass / Fail / Error Result first, else its latest run outcome (CI-59),
  * else unfinished (never ran).
  */
 export function explicitDependencyOutcome(run: IOutcomeRecord | undefined, resultValue?: string): FollowedOutcome {
@@ -112,7 +112,7 @@ export function explicitDependencyOutcome(run: IOutcomeRecord | undefined, resul
 		if (state === 'passed') {
 			return 'success';
 		}
-		if (state === 'failed') {
+		if (state === 'failed' || state === 'error') {
 			return 'failed';
 		}
 	}

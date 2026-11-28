@@ -101,7 +101,9 @@ suite('ticketBoardModel', () => {
 		assert.strictEqual(classifyBoardTestResult('Pass'), 'passed');
 		assert.strictEqual(classifyBoardTestResult(' `Failed` '), 'failed');
 		assert.strictEqual(classifyBoardTestResult('Not Run'), 'notRun');
-		assert.strictEqual(classifyBoardTestResult('Blocked'), 'notRun');
+		assert.strictEqual(classifyBoardTestResult('Error'), 'error');
+		assert.strictEqual(classifyBoardTestResult('Blocked'), 'error');
+		assert.strictEqual(classifyBoardTestResult('Inconc'), 'inconclusive');
 		assert.strictEqual(classifyBoardTestResult(undefined), 'notRun');
 	});
 
@@ -157,6 +159,8 @@ suite('ticketBoardModel', () => {
 		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, testResult: 'failed', subtasks: none }), { kind: 'testFailed', text: 'Test failed' });
 		assert.deepStrictEqual(describeBoardCardMeta({ testResult: 'passed', subtasks: none }), { kind: 'testPassed', text: 'Test passed' });
 		assert.deepStrictEqual(describeBoardCardMeta({ testResult: 'notRun', subtasks: none }), { kind: 'testNotRun', text: 'Not run' });
+		assert.deepStrictEqual(describeBoardCardMeta({ testResult: 'error', subtasks: none }), { kind: 'testError', text: 'Test error' });
+		assert.deepStrictEqual(describeBoardCardMeta({ testResult: 'inconclusive', subtasks: none }), { kind: 'testInconclusive', text: 'Inconclusive' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: { done: 2, total: 4 } }), { kind: 'subtasks', text: '2 / 4 subtasks' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: { done: 0, total: 1 } }), { kind: 'subtasks', text: '0 / 1 subtask' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: none }), { kind: 'none', text: '' });

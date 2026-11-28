@@ -961,7 +961,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 	/**
 	 * UI-20: a red error icon after the title of a failing ticket, explaining why on hover.
 	 * UI-23: a test-case ticket (one with a result field) always shows exactly one result icon: the red error icon when
-	 * failing, otherwise a green check (Pass), a muted slashed circle (Blocked) or a muted circle (Not Run / empty).
+	 * failing, otherwise a green check (Pass), an orange warning (Error, UI-37; legacy Blocked too), a yellow question
+	 * mark (Inconc) or a muted circle (Not Run / empty).
 	 * Only failures propagate to the ancestors (see {@link _appendChildCountPill}).
 	 */
 	private _appendTicketFailureMarker(container: HTMLElement, ticketUri: URI): string {
@@ -982,8 +983,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 			case 'passed':
 				this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-passed', Codicon.pass, 'var(--vscode-testing-iconPassed, #22c55e)', text);
 				break;
-			case 'blocked':
-				this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-blocked', Codicon.circleSlash, 'var(--vscode-disabledForeground, var(--vscode-descriptionForeground))', text);
+			case 'error':
+				// UI-37: could not be completed — conspicuous orange warning (the status follows to Blocked)
+				this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-error', Codicon.warning, 'var(--vscode-charts-orange, var(--vscode-editorWarning-foreground, #d18616))', text);
+				break;
+			case 'inconclusive':
+				// UI-37: ran without a conclusion — yellow question mark
+				this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-inconclusive', Codicon.question, 'var(--vscode-charts-yellow, #cca700)', text);
 				break;
 			default:
 				// 'failed' without a failure cannot happen (a failing value always fails); shown as not run

@@ -5396,7 +5396,7 @@ export class EntityDetailEditor extends EditorPane {
 	private _buildFollowChildrenSidebarRow(data: IParsedTicketData): HTMLElement {
 		const follow = isFollowOn(data.metadata?.[FOLLOW_CHILDREN_FIELD_KEY]);
 		const title = follow
-			? 'Follow Children: On. When all child tickets pass (test cases: Result Pass; others: a Done status), this ticket moves to its "on successful run" status; when one fails, to its "on failed run" status. Click to turn off.'
+			? 'Follow Children: On. When all child tickets pass (test cases: Result Pass; others: a Done status), this ticket moves to its "on successful run" status; when one fails (test cases: Result Fail or Error), to its "on failed run" status. Click to turn off.'
 			: 'Follow Children: Off. This ticket\'s status does not follow its child tickets. Click to turn on.';
 		const toggle = $<HTMLButtonElement>('button.ticket-follow-children-toggle', {
 			type: 'button', title, 'aria-label': 'Follow Children', 'aria-pressed': String(follow), role: 'switch', 'aria-checked': String(follow),

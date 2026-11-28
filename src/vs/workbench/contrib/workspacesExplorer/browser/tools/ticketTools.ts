@@ -339,7 +339,7 @@ export class UpdateTicketTool implements IToolImpl {
 			toolReferenceName: 'updateTicket',
 			displayName: localize('ticket.tool.update.displayName', "Update Ticket"),
 			userDescription: localize('ticket.tool.update.userDescription', "Update standard fields, prompts, custom properties, or dynamic cards"),
-			modelDescription: 'Update or clear standard attributes, prompts, custom fields, and dynamic list cards using exact field paths (e.g. /Custom/education/LU Edu/degree or /Custom/education/add), labels, and the "Independent from Parent" flag (independent_from_parent: true makes the ticket not count toward its parent\'s completion, e.g. test fixtures). Automatically appends structured execution details into worklog.md.',
+			modelDescription: 'Update or clear standard attributes, prompts, custom fields, and dynamic list cards using exact field paths (e.g. /Custom/education/LU Edu/degree or /Custom/education/add), labels, and the "Independent from Parent" flag (independent_from_parent: true makes the ticket not count toward its parent\'s completion, e.g. test fixtures). Automatically appends structured execution details into worklog.md. A test case\'s Result select takes exactly one of: Not Run, Pass, Fail, Error (the test could not be completed because of an exception or obstacle; the ticket Status then moves to Blocked automatically), Inconc (it ran but no conclusion could be drawn; the label Needs Human is added when the workspace defines it). Never write Blocked as a Result (use Error).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.edit,

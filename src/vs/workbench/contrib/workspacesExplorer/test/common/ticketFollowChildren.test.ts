@@ -42,7 +42,9 @@ suite('ticketFollowChildren (CI-62)', () => {
 		assert.strictEqual(childOutcome({ resultValue: 'Pass', statusCategory: 'Done' }), 'success');
 		assert.strictEqual(childOutcome({ resultValue: 'Fail', statusCategory: 'Done' }), 'failed');
 		assert.strictEqual(childOutcome({ resultValue: 'Not Run', statusCategory: 'Done' }), 'unfinished');
-		assert.strictEqual(childOutcome({ resultValue: 'Blocked', statusCategory: 'Todo' }), 'unfinished');
+		assert.strictEqual(childOutcome({ resultValue: 'Error', statusCategory: 'Blocked' }), 'failed');
+		assert.strictEqual(childOutcome({ resultValue: 'Blocked', statusCategory: 'Todo' }), 'failed', 'UI-37: legacy Blocked = Error');
+		assert.strictEqual(childOutcome({ resultValue: 'Inconc', statusCategory: 'Done' }), 'unfinished');
 		assert.strictEqual(childOutcome({ resultValue: '', statusCategory: 'Done' }), 'unfinished');
 		assert.strictEqual(childOutcome({ statusCategory: 'Done' }), 'success');
 		assert.strictEqual(childOutcome({ statusCategory: 'Blocked' }), 'failed');
@@ -56,6 +58,8 @@ suite('ticketFollowChildren (CI-62)', () => {
 		assert.strictEqual(explicitDependencyOutcome(undefined, 'Pass'), 'success');
 		assert.strictEqual(explicitDependencyOutcome(run('success'), 'Fail'), 'failed');
 		assert.strictEqual(explicitDependencyOutcome(run('failed'), 'Not Run'), 'failed');
+		assert.strictEqual(explicitDependencyOutcome(run('success'), 'Error'), 'failed');
+		assert.strictEqual(explicitDependencyOutcome(run('success'), 'Inconc'), 'success');
 		assert.strictEqual(explicitDependencyOutcome(run('success')), 'success');
 		assert.strictEqual(explicitDependencyOutcome(undefined), 'unfinished');
 	});
