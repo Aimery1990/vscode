@@ -12,7 +12,8 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { decideEditorAccess, EditorAccessDecision, IAnyAgentIdentityService, readOwnerAccount } from '../common/anyagentIdentity.js';
+import { AnyAgentIdentityState, decideEditorAccess, EditorAccessDecision, IAnyAgentIdentityService, readOwnerAccount } from '../common/anyagentIdentity.js';
+import { shouldShowSignedInSuccess, SignedInSuccessHold } from '../common/signedInSuccess.js';
 
 const OWNER_CACHE_TTL_MS = 30000;
 const MAX_OWNER_WALK = 32;
@@ -39,6 +40,10 @@ export class AnyAgentEditorAccessGate extends Disposable {
 	private _loadedKey: string | undefined;
 	private _decision: EditorAccessDecision | undefined;
 	private _seq = 0;
+	/** UI-42: identity state last seen, to detect resolving → signedIn. */
+	private _lastIdentityState: AnyAgentIdentityState;
+	/** UI-42: keeps "Signed in as <email>" up for a moment before the content is revealed. */
+	private readonly _successHold = this._register(new SignedInSuccessHold());
 
 	private readonly _onDidUnlock = this._register(new Emitter<void>());
 	/** Fires when the gate opens again for an item whose content was already loaded (e.g. signed in again): saves blocked meanwhile can be retried. */
@@ -51,9 +56,17 @@ export class AnyAgentEditorAccessGate extends Disposable {
 		@ICommandService private readonly _commandService: ICommandService
 	) {
 		super();
-		this._register(this._identityService.onDidChangeIdentity(() => {
+		this._lastIdentityState = this._identityService.identityState;
+		this._register(this._identityService.onDidChangeIdentity(e => {
 			AnyAgentEditorAccessGate._ownerCache.clear();
-			void this._reevaluate();
+			const previous = this._lastIdentityState;
+			this._lastIdentityState = e.state;
+			if (e.state !== 'signedIn') {
+				this._successHold.cancel();
+			}
+			// UI-42: only when "Confirming sign-in…" is on screen right now
+			const showSuccess = shouldShowSignedInSuccess(previous, e.state, this._active && this._decision === 'resolving' && !!this._overlay);
+			void this._reevaluate(showSuccess);
 		}));
 	}
 
@@ -101,10 +114,11 @@ export class AnyAgentEditorAccessGate extends Disposable {
 		this._resource = undefined;
 		this._loadedKey = undefined;
 		this._decision = undefined;
+		this._successHold.cancel();
 		this._showContent();
 	}
 
-	private async _reevaluate(): Promise<void> {
+	private async _reevaluate(showSuccess = false): Promise<void> {
 		if (!this._active) {
 			return;
 		}
@@ -115,6 +129,15 @@ export class AnyAgentEditorAccessGate extends Disposable {
 			return;
 		}
 		const wasLocked = this._decision !== 'allowed';
+		if (decision === 'allowed' && showSuccess && this._identityService.identity) {
+			// UI-42: "Signed in as <email>" for a moment; the item loads meanwhile (below), behind the overlay
+			this._showPlaceholder('signedIn');
+			this._successHold.start(() => {
+				if (this._active && this._decision === 'allowed') {
+					this._showContent();
+				}
+			});
+		}
 		this._apply(decision);
 		if (decision === 'allowed' && this._loadedKey === key && wasLocked) {
 			this._onDidUnlock.fire();
@@ -182,8 +205,11 @@ export class AnyAgentEditorAccessGate extends Disposable {
 	private _apply(decision: EditorAccessDecision): void {
 		this._decision = decision;
 		if (decision === 'allowed') {
-			this._showContent();
+			if (!this._successHold.isActive) {
+				this._showContent();
+			}
 		} else {
+			this._successHold.cancel();
 			this._showPlaceholder(decision);
 		}
 	}
@@ -198,7 +224,7 @@ export class AnyAgentEditorAccessGate extends Disposable {
 		this._hidden.clear();
 	}
 
-	private _showPlaceholder(decision: 'resolving' | 'denied'): void {
+	private _showPlaceholder(decision: 'resolving' | 'denied' | 'signedIn'): void {
 		const root = this._root;
 		if (!root) {
 			return;
@@ -216,13 +242,21 @@ export class AnyAgentEditorAccessGate extends Disposable {
 		const overlay = this._overlay = $('div.anyagent-access-gate');
 		overlay.setAttribute('role', 'status');
 		overlay.style.cssText = 'position: absolute; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; box-sizing: border-box; text-align: center; background: var(--vscode-editor-background); color: var(--vscode-descriptionForeground); font-size: 13px;';
-		const icon = decision === 'resolving' ? ThemeIcon.modify(Codicon.loading, 'spin') : Codicon.lock;
+		const icon = decision === 'resolving' ? ThemeIcon.modify(Codicon.loading, 'spin') : decision === 'signedIn' ? Codicon.passFilled : Codicon.lock;
 		const iconEl = append(overlay, $('span'));
 		iconEl.className = ThemeIcon.asClassName(icon);
 		iconEl.style.fontSize = '24px';
-		append(overlay, $('div.anyagent-access-gate-message', undefined, decision === 'resolving'
+		const messageEl = append(overlay, $('div.anyagent-access-gate-message', undefined, decision === 'resolving'
 			? localize('anyagent.accessGate.resolving', "Confirming sign-in…")
-			: localize('anyagent.accessGate.denied', "You don't have access to this item. Sign in with the account that owns it.")));
+			: decision === 'signedIn'
+				? localize('anyagent.accessGate.signedIn', "Signed in as {0}", this._identityService.identity?.email ?? '')
+				: localize('anyagent.accessGate.denied', "You don't have access to this item. Sign in with the account that owns it.")));
+		if (decision === 'signedIn') {
+			// UI-42: green check, in the same spot as the spinner, faded in
+			iconEl.style.color = 'var(--vscode-testing-iconPassed, #73c991)';
+			messageEl.style.color = 'var(--vscode-foreground)';
+			fadeIn(iconEl, messageEl);
+		}
 		if (decision === 'denied') {
 			const button = append(overlay, $('button.anyagent-access-gate-signin'));
 			const tooltip = localize('anyagent.accessGate.signInTooltip', "Sign in with the account that owns this item");
@@ -242,6 +276,15 @@ export class AnyAgentEditorAccessGate extends Disposable {
 	override dispose(): void {
 		this._showContent();
 		super.dispose();
+	}
+}
+
+/** UI-42: a short fade-in (skipped where the Web Animations API is missing). */
+export function fadeIn(...elements: HTMLElement[]): void {
+	for (const el of elements) {
+		if (typeof el.animate === 'function') {
+			el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' });
+		}
 	}
 }
 

@@ -25,7 +25,9 @@ import { INativeEnvironmentService } from '../../../../platform/environment/comm
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
-import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
+import { AnyAgentIdentityState, IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
+import { shouldShowSignedInSuccess, SignedInSuccessHold } from '../../accountManagement/common/signedInSuccess.js';
+import { fadeIn } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
@@ -238,6 +240,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 	private _identityPlaceholderKey = '';
 	/** UI-40: the workspaces of the current identity were listed at least once. */
 	private _workspacesLoaded = false;
+	/** UI-42: identity state last seen, to detect resolving → signedIn while "Signing in…" is shown. */
+	private _lastIdentityState: AnyAgentIdentityState | undefined;
+	/** UI-42: keeps "Signed in as <email>" up for a moment (the workspaces are listed meanwhile). */
+	private readonly _signedInSuccessHold = this._register(new SignedInSuccessHold());
 	private renderVersion = 0;
 	private expandedWorkspaces = new Set<string>();
 	private nodeVisibleLimitMap = new Map<string, number>();
@@ -366,9 +372,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}, 60);
 		};
 		this._register(this.workspacesExplorerService.onDidChangeWorkspaces(scheduleRender));
-		this._register(this.identityService.onDidChangeIdentity(() => {
+		this._lastIdentityState = this.identityService.identityState;
+		this._register(this.identityService.onDidChangeIdentity(e => {
 			// UI-40: another (or no) account: its workspaces are listed again
 			this._workspacesLoaded = false;
+			// UI-42: "Signing in…" → "Signed in as <email>" for a moment, then "Loading workspaces…" / the tree
+			const previous = this._lastIdentityState;
+			this._lastIdentityState = e.state;
+			if (shouldShowSignedInSuccess(previous, e.state, this._identityPlaceholderKey === 'resolving' && !!this._identityPlaceholderEl?.isConnected)) {
+				this._signedInSuccessHold.start(() => this._syncIdentityPlaceholder());
+			}
 			this._syncIdentityPlaceholder();
 			scheduleRender();
 		}));
@@ -480,7 +493,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 			return;
 		}
 		const state = this.identityService.identityState;
-		const key = state === 'signedIn' ? (this._workspacesLoaded ? '' : 'loading') : state;
+		if (state !== 'signedIn') {
+			this._signedInSuccessHold.cancel();
+		}
+		const key = state === 'signedIn' ? (this._signedInSuccessHold.isActive ? 'signedIn' : this._workspacesLoaded ? '' : 'loading') : state;
 		if (key === this._identityPlaceholderKey && (!key || this._identityPlaceholderEl?.isConnected)) {
 			return;
 		}
@@ -494,13 +510,21 @@ export class MainWorkspaceViewPane extends ViewPane {
 		el.setAttribute('role', 'status');
 		el.style.cssText = 'position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; box-sizing: border-box; text-align: center; background: var(--vscode-sideBar-background); color: var(--vscode-descriptionForeground); font-size: 12px;';
 		const icon = append(el, $('span'));
-		icon.className = ThemeIcon.asClassName(key === 'signedOut' ? Codicon.account : ThemeIcon.modify(Codicon.loading, 'spin'));
+		icon.className = ThemeIcon.asClassName(key === 'signedOut' ? Codicon.account : key === 'signedIn' ? Codicon.passFilled : ThemeIcon.modify(Codicon.loading, 'spin'));
 		icon.style.fontSize = '20px';
-		append(el, $('div', undefined, key === 'resolving'
+		const message = append(el, $('div', undefined, key === 'resolving'
 			? localize('anyagent.workspaces.signingIn', "Signing in…")
-			: key === 'loading'
-				? localize('anyagent.workspaces.loading', "Loading workspaces…")
-				: localize('anyagent.workspaces.notSignedIn', "Not signed in")));
+			: key === 'signedIn'
+				? localize('anyagent.workspaces.signedIn', "Signed in as {0}", this.identityService.identity?.email ?? '')
+				: key === 'loading'
+					? localize('anyagent.workspaces.loading', "Loading workspaces…")
+					: localize('anyagent.workspaces.notSignedIn', "Not signed in")));
+		if (key === 'signedIn') {
+			// UI-42: green check in the spinner's spot, faded in
+			icon.style.color = 'var(--vscode-testing-iconPassed, #73c991)';
+			message.style.color = 'var(--vscode-foreground)';
+			fadeIn(icon, message);
+		}
 		if (key === 'signedOut') {
 			const tooltip = localize('anyagent.workspaces.signInTooltip', "Sign in to see your workspaces");
 			const button = append(el, $('button.anyagent-workspaces-signin'));
