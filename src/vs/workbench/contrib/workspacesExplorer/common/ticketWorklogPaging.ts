@@ -3,8 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 /**
- * UI-41: the ticket page's Work Log card shows only the newest few entries of `worklog.md`; the user pages in older
- * ones in batches. Pure helpers: splitting `worklog.md` into entries, telling which end holds the newest entries, and
+ * UI-41: the ticket page's Work Log card shows the entries of `worklog.md` newest first, only the newest few at first;
+ * the user pages older ones in below them, in batches. Pure helpers: splitting `worklog.md` into entries, telling which end holds the newest entries, and
  * which slice to render. They only decide what the page shows: the log file and every other reader stay unchanged.
  */
 
@@ -85,6 +85,12 @@ export function detectWorklogOrder(headers: readonly string[]): WorklogOrder {
 		last = key;
 	}
 	return first !== undefined && last !== undefined && first > last ? 'newestFirst' : 'oldestFirst';
+}
+
+/** The entries newest first: an oldest-first log (see `detectWorklogOrder`) is reversed; the file is not changed. */
+export function worklogEntriesNewestFirst<T extends { readonly header: string }>(entries: readonly T[]): T[] {
+	const copy = [...entries];
+	return detectWorklogOrder(entries.map(e => e.header)) === 'oldestFirst' ? copy.reverse() : copy;
 }
 
 export interface IWorklogWindow {

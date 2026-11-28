@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { clampWorklogShownCount, detectWorklogOrder, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, WORKLOG_PAGE_STEP, worklogHeaderTimeKey, worklogShowOlderLabel, worklogWindow } from '../../common/ticketWorklogPaging.js';
+import { clampWorklogShownCount, detectWorklogOrder, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, WORKLOG_PAGE_STEP, worklogEntriesNewestFirst, worklogHeaderTimeKey, worklogShowOlderLabel, worklogWindow } from '../../common/ticketWorklogPaging.js';
 
 suite('ticketWorklogPaging (UI-41)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -50,6 +50,15 @@ suite('ticketWorklogPaging (UI-41)', () => {
 		assert.strictEqual(detectWorklogOrder(['a', 'b']), 'oldestFirst');
 		assert.strictEqual(detectWorklogOrder(['2026-11-28 14:31', '2026-11-28 14:31']), 'oldestFirst');
 		assert.strictEqual(detectWorklogOrder([]), 'oldestFirst');
+	});
+
+	test('worklogEntriesNewestFirst reverses an oldest-first log and keeps a newest-first one', () => {
+		const asc = [{ header: '2026-11-27 09:00', body: 'a' }, { header: 'note', body: 'b' }, { header: '2026-11-28 14:31', body: 'c' }];
+		assert.deepStrictEqual(worklogEntriesNewestFirst(asc).map(e => e.body), ['c', 'b', 'a']);
+		assert.deepStrictEqual(asc.map(e => e.body), ['a', 'b', 'c'], 'input untouched');
+		const desc = [{ header: '2026-11-28 14:31', body: 'x' }, { header: '2026-11-27 09:00', body: 'y' }];
+		assert.deepStrictEqual(worklogEntriesNewestFirst(desc).map(e => e.body), ['x', 'y']);
+		assert.deepStrictEqual(worklogEntriesNewestFirst([]), []);
 	});
 
 	test('worklogWindow shows the newest entries at the right end', () => {

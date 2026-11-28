@@ -32,7 +32,7 @@ import { isWindows } from '../../../../base/common/platform.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { resolveTicketPageLink } from '../common/ticketPageLinks.js';
-import { clampWorklogShownCount, detectWorklogOrder, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, WorklogOrder, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
+import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
 import { IAgentsManagerService, IAgentItem, IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
@@ -331,8 +331,8 @@ const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmen
 const partRolesOf = new WeakMap<Element, readonly EditorPartRole[]>();
 const builtParts = new WeakMap<Element, IEditorParts>();
 
-/** UI-41: the entries behind each rendered Work Log timeline (only a window of them is in the DOM). */
-const worklogTimelineState = new WeakMap<Element, { entries: readonly IWorklogDisplayEntry[]; order: WorklogOrder; timeline: HTMLElement; paging: HTMLElement }>();
+/** UI-41: the entries (newest first) behind each rendered Work Log timeline (only a window of them is in the DOM). */
+const worklogTimelineState = new WeakMap<Element, { entries: readonly IWorklogDisplayEntry[]; timeline: HTMLElement; paging: HTMLElement }>();
 
 /** Instant tooltips (column header buttons of Data Table cards) that are currently attached to the document. */
 const instantTooltips = new Set<HTMLElement>();
@@ -21023,18 +21023,15 @@ ${interpolatedPrompt}`;
 	}
 
 	/**
-	 * UI-41: the Work Log timeline with only the newest entries rendered (file order kept). Older entries are built
-	 * when the user pages them in (`_updateWorklogTimeline`).
+	 * UI-41: the Work Log timeline, always newest first (an oldest-first log is shown reversed), with only the newest
+	 * entries rendered. Older entries are built below them when the user pages them in (`_updateWorklogTimeline`).
 	 */
-	private _buildWorklogTimeline(entries: readonly IWorklogDisplayEntry[]): HTMLElement {
+	private _buildWorklogTimeline(fileOrderEntries: readonly IWorklogDisplayEntry[]): HTMLElement {
+		const entries = worklogEntriesNewestFirst(fileOrderEntries);
 		const timeline = $('div.timeline', { style: 'border-left: 2px solid rgba(255,255,255,0.08); margin-left: 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 16px; margin-top: 15px; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden;' });
 		const paging = $('div.worklog-paging', { style: 'display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px;' });
-		const order = detectWorklogOrder(entries.map(e => e.header));
-		// The paging buttons sit on the side where the older entries appear.
-		const wrap = $('div.worklog-timeline-wrap', { 'data-worklog-order': order, style: 'max-width: 100%; min-width: 0; box-sizing: border-box;' },
-			...(order === 'newestFirst' ? [timeline, paging] : [paging, timeline])
-		);
-		worklogTimelineState.set(wrap, { entries, order, timeline, paging });
+		const wrap = $('div.worklog-timeline-wrap', { style: 'max-width: 100%; min-width: 0; box-sizing: border-box;' }, timeline, paging);
+		worklogTimelineState.set(wrap, { entries, timeline, paging });
 		this._updateWorklogTimeline(wrap);
 		return wrap;
 	}
@@ -21045,8 +21042,8 @@ ${interpolatedPrompt}`;
 		if (!state) {
 			return;
 		}
-		const { entries, order, timeline, paging } = state;
-		const win = worklogWindow(entries.length, this._worklogShownCount(), order);
+		const { entries, timeline, paging } = state;
+		const win = worklogWindow(entries.length, this._worklogShownCount(), 'newestFirst');
 		const built = new Map<number, HTMLElement>();
 		for (const child of Array.from(timeline.children)) {
 			const idx = Number((child as HTMLElement).getAttribute('data-worklog-index'));
@@ -21070,7 +21067,7 @@ ${interpolatedPrompt}`;
 		if (win.hiddenCount > 0) {
 			const label = worklogShowOlderLabel(win.hiddenCount);
 			buttons.push($<HTMLButtonElement>('button.worklog-show-older-btn', { type: 'button', title: `${label}: render the next batch of older work log entries`, 'aria-label': label, style: btnStyle },
-				$(`span.codicon.${order === 'newestFirst' ? 'codicon-chevron-down' : 'codicon-chevron-up'}`, { style: 'font-size: 12px;' }),
+				$('span.codicon.codicon-chevron-down', { style: 'font-size: 12px;' }),
 				$('span', undefined, label)
 			));
 		}
@@ -21082,7 +21079,6 @@ ${interpolatedPrompt}`;
 		}
 		reset(paging, ...buttons);
 		paging.style.display = buttons.length ? 'flex' : 'none';
-		paging.style.marginTop = order === 'newestFirst' ? '12px' : '0';
 	}
 
 	/** UI-41: pages older Work Log entries in (`more`) or collapses back to the newest ones. */
