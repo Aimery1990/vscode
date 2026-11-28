@@ -1,0 +1,219 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { env as processEnv } from '../../../../base/common/process.js';
+import { joinPath } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
+import { FileWriteOperation, registerFileWriteGuard } from '../../../../platform/files/common/fileWriteGuard.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { IExtensionService } from '../../../services/extensions/common/extensions.js';
+import { IPathService } from '../../../services/path/common/pathService.js';
+import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
+import { ANYAGENT_AUTOTEST_IDENTITY_ENV, AnyAgentIdentityState, AnyAgentIdentityStateMachine, IAnyAgentIdentityChange, IAnyAgentIdentityService, IIdentityPassResult, IResolvedIdentity, isAnyAgentDataPath, normalizeAccountIdentifier, NotSignedInError, setAnyAgentWriteGateSource } from '../common/anyagentIdentity.js';
+
+/** The providers the per-user services look at, in their order (first account found wins). */
+const KNOWN_PROVIDERS = ['google', 'github', 'microsoft', 'apple'];
+/** One provider that does not answer within this time makes the pass inconclusive. */
+const PROVIDER_TIMEOUT_MS = 5000;
+/** Still resolving after this long: the state settles to signed out (a later pass can still sign in). */
+const RESOLVE_TIMEOUT_MS = 30000;
+
+/**
+ * UI-40: the one place that decides who is signed in to AnyAgent. Until an account is confirmed (or confirmed absent)
+ * the state is `resolving`; AnyAgent data editors wait (see anyagentEditorAccessGate.ts) and the file write guard
+ * refuses changes to AnyAgent data (`.agents` folders and the global data folders).
+ */
+export class AnyAgentIdentityService extends Disposable implements IAnyAgentIdentityService {
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _machine = new AnyAgentIdentityStateMachine();
+	private readonly _onDidChangeIdentity = this._register(new Emitter<IAnyAgentIdentityChange>());
+	readonly onDidChangeIdentity: Event<IAnyAgentIdentityChange> = this._onDidChangeIdentity.event;
+
+	private _extensionsRegistered = false;
+	private _passRunning = false;
+	private _passRequested = false;
+
+	constructor(
+		@IAuthenticationService private readonly _authenticationService: IAuthenticationService,
+		@IExtensionService extensionService: IExtensionService,
+		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IStorageService private readonly _storageService: IStorageService,
+		@IPathService private readonly _pathService: IPathService,
+		@IFileService private readonly _fileService: IFileService,
+		@ILogService private readonly _logService: ILogService
+	) {
+		super();
+		this._register(setAnyAgentWriteGateSource(this));
+		this._register(registerFileWriteGuard((resource, operation) => this._guardWrite(resource, operation)));
+
+		// UI test harness: a dev build started with ANYAGENT_AUTOTEST_IDENTITY is signed in as a test identity
+		const testIdentity = environmentService.isBuilt ? undefined : processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV]?.trim();
+		if (testIdentity) {
+			this._machine.pin({ email: normalizeAccountIdentifier(testIdentity), accountLabel: testIdentity, providerId: 'autotest', isTestIdentity: true });
+			this._logService.warn(`[AnyAgentIdentity] Signed in as the automated-test identity '${testIdentity}' (${ANYAGENT_AUTOTEST_IDENTITY_ENV}, dev build only).`);
+			return;
+		}
+
+		this._register(this._authenticationService.onDidChangeSessions(() => this._requestPass()));
+		this._register(this._authenticationService.onDidRegisterAuthenticationProvider(() => this._requestPass()));
+		this._register(this._authenticationService.onDidUnregisterAuthenticationProvider(() => this._requestPass()));
+
+		const timer = setTimeout(() => {
+			if (this._machine.settle()) {
+				this._logService.warn(`[AnyAgentIdentity] No signed-in account confirmed after ${RESOLVE_TIMEOUT_MS / 1000}s: treated as signed out.`);
+				this._fire();
+			}
+		}, RESOLVE_TIMEOUT_MS);
+		this._register(toDisposable(() => clearTimeout(timer)));
+
+		// Declared providers are only known once the extensions are registered: a pass without an account is conclusive after that
+		extensionService.whenInstalledExtensionsRegistered().then(() => {
+			this._extensionsRegistered = true;
+			this._requestPass();
+		}, () => {
+			this._extensionsRegistered = true;
+			this._requestPass();
+		});
+		this._requestPass();
+	}
+
+	get identityState(): AnyAgentIdentityState {
+		return this._machine.state;
+	}
+
+	get identity(): IResolvedIdentity | undefined {
+		return this._machine.identity;
+	}
+
+	whenIdentityResolved(): Promise<IResolvedIdentity | undefined> {
+		if (this._machine.state !== 'resolving') {
+			return Promise.resolve(this._machine.identity);
+		}
+		return Event.toPromise(Event.filter(this.onDidChangeIdentity, e => e.state !== 'resolving')).then(e => e.identity);
+	}
+
+	whenSignedIn(): Promise<IResolvedIdentity> {
+		const current = this._machine.identity;
+		if (this._machine.state === 'signedIn' && current) {
+			return Promise.resolve(current);
+		}
+		return Event.toPromise(Event.filter(this.onDidChangeIdentity, e => e.state === 'signedIn' && !!e.identity)).then(e => e.identity!);
+	}
+
+	private _fire(): void {
+		const state = this._machine.state;
+		const identity = this._machine.identity;
+		this._logService.info(`[AnyAgentIdentity] ${state}${identity ? ` as ${identity.email} (${identity.providerId})` : ''}`);
+		this._onDidChangeIdentity.fire({ state, identity });
+	}
+
+	/** Runs a pass now, or once more after the running one (passes never overlap). */
+	private _requestPass(): void {
+		if (this._passRunning) {
+			this._passRequested = true;
+			return;
+		}
+		this._passRunning = true;
+		void (async () => {
+			try {
+				do {
+					this._passRequested = false;
+					let result: IIdentityPassResult;
+					try {
+						result = await this._runPass();
+					} catch (err) {
+						this._logService.warn('[AnyAgentIdentity] Failed to read the auth sessions:', err);
+						result = { identity: undefined, conclusive: false };
+					}
+					if (this._store.isDisposed) {
+						return;
+					}
+					if (this._machine.applyPass(result)) {
+						this._fire();
+					}
+				} while (this._passRequested);
+			} finally {
+				this._passRunning = false;
+			}
+		})();
+	}
+
+	private async _runPass(): Promise<IIdentityPassResult> {
+		const declared = this._authenticationService.declaredProviders.map(p => p.id);
+		const ids = Array.from(new Set([...KNOWN_PROVIDERS, ...declared]))
+			.filter(id => declared.includes(id) || this._authenticationService.isAuthenticationProviderRegistered(id));
+		let conclusive = this._extensionsRegistered;
+		const results = await Promise.all(ids.map(async providerId => {
+			let timeoutId: ReturnType<typeof setTimeout> | undefined;
+			try {
+				const timeout = new Promise<undefined>(resolve => { timeoutId = setTimeout(() => resolve(undefined), PROVIDER_TIMEOUT_MS); });
+				const sessions = await Promise.race([this._authenticationService.getSessions(providerId, undefined, undefined, true), timeout]);
+				if (!sessions) {
+					conclusive = false;
+					return undefined;
+				}
+				return sessions.length > 0 ? { providerId, session: sessions[0] } : undefined;
+			} catch {
+				conclusive = false;
+				return undefined;
+			} finally {
+				clearTimeout(timeoutId);
+			}
+		}));
+		const found = results.find((r): r is { providerId: string; session: AuthenticationSession } => !!r);
+		if (!found) {
+			return { identity: undefined, conclusive };
+		}
+		const account: { readonly label: string; readonly email?: string } = found.session.account;
+		const label = account.label || account.email || '';
+		return { identity: { email: normalizeAccountIdentifier(label), accountLabel: label, providerId: found.providerId }, conclusive: true };
+	}
+
+	/** The AnyAgent global data folders (paths), from the current settings. */
+	private _globalRoots(): string[] {
+		try {
+			const home = this._pathService.userHome({ preferLocal: true });
+			const folders = getAnyAgentGlobalFolders(this._storageService, home);
+			return [folders.root, folders.entityType, folders.entityComponent, folders.workflowHistory, folders.workflows].map(u => u.path);
+		} catch {
+			return [];
+		}
+	}
+
+	/**
+	 * The file write guard: while no account is confirmed, refuses changes to AnyAgent data (inside a `.agents` folder or
+	 * a global data folder), and deletes / moves of folders holding a `.agents` folder (a ticket folder).
+	 */
+	private _guardWrite(resource: URI, operation: FileWriteOperation): void | Promise<void> {
+		if (this._machine.state === 'signedIn') {
+			return;
+		}
+		if (resource.scheme !== Schemas.file && resource.scheme !== Schemas.vscodeRemote) {
+			return;
+		}
+		if (isAnyAgentDataPath(resource.path, this._globalRoots())) {
+			this._refuse(resource, operation);
+		}
+		if (operation === 'delete' || operation === 'move') {
+			return this._fileService.exists(joinPath(resource, '.agents')).then(holdsTicket => {
+				if (holdsTicket) {
+					this._refuse(resource, operation);
+				}
+			}, () => undefined);
+		}
+	}
+
+	private _refuse(resource: URI, operation: FileWriteOperation): never {
+		this._logService.info(`[AnyAgentIdentity] Refused ${operation} of ${resource.toString()}: ${this._machine.state === 'resolving' ? 'the signed-in account is not confirmed yet' : 'not signed in'}.`);
+		throw new NotSignedInError();
+	}
+}

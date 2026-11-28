@@ -4,6 +4,9 @@
 
 import './media/workflowEditor.css';
 import { $, append, clearNode, Dimension, getWindow } from '../../../../base/browser/dom.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
+import { NOT_SIGNED_IN_WRITE_MESSAGE } from '../../accountManagement/common/anyagentIdentity.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
@@ -165,6 +168,8 @@ export class WorkflowNotebookEditor extends EditorPane {
 	private _isToolboxCollapsed = false;
 	private _isStoppingNotebook = false;
 	private readonly _inputDisposables = this._register(new DisposableStore());
+	/** UI-40: nothing is loaded (or saved) before the signed-in account is confirmed and may see the workflow. */
+	private readonly _accessGate: AnyAgentEditorAccessGate;
 
 	constructor(
 		group: IEditorGroup,
@@ -176,14 +181,17 @@ export class WorkflowNotebookEditor extends EditorPane {
 		@IEntityPersistenceService private readonly _entityPersistenceService: IEntityPersistenceService,
 		@ITicketWorkflowRuntimeService private readonly _ticketRuntimeService: ITicketWorkflowRuntimeService,
 		@IWorkflowExecutionService private readonly _workflowExecutionService: IWorkflowExecutionService,
-		@IEditorService private readonly _editorService: IEditorService
+		@IEditorService private readonly _editorService: IEditorService,
+		@IInstantiationService instantiationService: IInstantiationService
 	) {
 		super(WorkflowNotebookEditor.ID, group, telemetryService, themeService, _storageService);
+		this._accessGate = this._register(instantiationService.createInstance(AnyAgentEditorAccessGate, () => this.input instanceof WorkflowNotebookEditorInput ? this._loadInput(this.input) : undefined));
 	}
 
 	protected createEditor(parent: HTMLElement): void {
 		this._rootContainer = append(parent, $('div.workflow-notebook-editor-root'));
 		this._rootContainer.tabIndex = 0;
+		this._accessGate.attach(parent);
 
 		this._rootContainer.addEventListener('keydown', (e: KeyboardEvent) => {
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
@@ -228,6 +236,7 @@ export class WorkflowNotebookEditor extends EditorPane {
 
 	override clearInput(): void {
 		this._saveCurrentScrollPosition();
+		this._accessGate.reset();
 		super.clearInput();
 	}
 
@@ -240,7 +249,14 @@ export class WorkflowNotebookEditor extends EditorPane {
 		this._saveCurrentScrollPosition();
 		await super.setInput(input, options, context, token);
 		this._inputDisposables.clear();
+		// UI-40: wait for the signed-in account (the gate loads the notebook once access is granted)
+		if (!await this._accessGate.ensureAccess(input.workflowUri) || this.input !== input) {
+			return;
+		}
+		await this._loadInput(input);
+	}
 
+	private async _loadInput(input: WorkflowNotebookEditorInput): Promise<void> {
 		this._workflowUri = input.workflowUri;
 		this._currentScrollKey = this._workflowUri.toString();
 		const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
@@ -1558,6 +1574,10 @@ export class WorkflowNotebookEditor extends EditorPane {
 
 	private async _syncNotebookToWorkflow(): Promise<boolean> {
 		if (!this._workflowUri) {
+			return false;
+		}
+		if (this._accessGate.isLocked) {
+			this._notificationService.error(NOT_SIGNED_IN_WRITE_MESSAGE);
 			return false;
 		}
 		this._syncTextareaValuesToModel();

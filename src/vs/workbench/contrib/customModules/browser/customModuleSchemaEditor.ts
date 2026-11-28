@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, Dimension, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
+import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEditorInput.js';
@@ -162,6 +163,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	/** Last call-cycle error shown for this template (CI-38), so auto-save does not repeat it on every edit. */
 	private _lastReportedCycleError: string | undefined;
 	private _isSelfPersisting: boolean = false;
+	/** UI-40: an auto-save was refused while the gate was locked. */
+	private _persistBlocked = false;
 	private _renderCleanupFns: Array<() => void> = [];
 	private _inputDraftSub?: { dispose(): void };
 	private _currentScrollKey: string = '';
@@ -170,6 +173,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	/** Main scrollable viewport / left toolbox created by the last render (see `_getRenderedViewport`). */
 	private _mainViewportEl?: HTMLElement;
 	private _toolboxEl?: HTMLElement;
+	/** UI-40: nothing is loaded (or saved) before the signed-in account is confirmed and may see the template. */
+	private readonly _accessGate: AnyAgentEditorAccessGate;
 
 	constructor(
 		group: IEditorGroup,
@@ -189,6 +194,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		@ILayoutService private readonly _layoutService: ILayoutService
 	) {
 		super(CustomModuleSchemaEditor.ID, group, telemetryService, themeService, _storageService);
+		this._accessGate = this._register(this._instantiationService.createInstance(AnyAgentEditorAccessGate, () => this.input instanceof CustomModuleSchemaEditorInput ? this._loadAndRender(this.input, this.input.focusFieldId) : undefined));
+		this._register(this._accessGate.onDidUnlock(() => {
+			if (this._persistBlocked) {
+				void this._persistCurrentModule();
+			}
+		}));
 
 		this._register(this.customModulesService.onDidChangeModules(async () => {
 			if (this._isSelfPersisting || !this._activeModule || !this._container) {
@@ -220,6 +231,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 	protected override createEditor(parent: HTMLElement): void {
 		this._container = append(parent, $('.custom-module-schema-editor'));
+		this._accessGate.attach(parent);
 		this._container.style.width = '100%';
 		this._container.style.height = '100%';
 		this._container.style.overflow = 'hidden';
@@ -429,6 +441,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			clearNode(this._container);
 		}
 		this._activeModule = undefined;
+		this._accessGate.reset();
 		super.clearInput();
 	}
 
@@ -485,6 +498,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			return;
 		}
 		this._syncDraft();
+		if (this._accessGate.isLocked) {
+			// UI-40: the draft stays in memory and is saved once the account is confirmed again (see onDidUnlock)
+			this._persistBlocked = true;
+			return;
+		}
+		this._persistBlocked = false;
 		if (this.input instanceof CustomModuleSchemaEditorInput && (this.input.isFlowchartNodeMode || this.input.embeddedFieldId)) {
 			// Node components are written back by the workflow; an embedded component editor's host saves `draftModule`
 			return;
@@ -576,6 +595,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 	private async _loadAndRender(input: CustomModuleSchemaEditorInput, focusFieldId?: string): Promise<void> {
 		if (!this._container) {
+			return;
+		}
+		// UI-40: wait for the signed-in account (the gate renders the template once access is granted)
+		if (!await this._accessGate.ensureAccess(input.workspaceUri) || !this._container || this.input !== input) {
 			return;
 		}
 		const seq = ++this._renderSeq;

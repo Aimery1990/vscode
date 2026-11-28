@@ -18,6 +18,7 @@ import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlo
 import { normalizeTicketLabels } from '../../workspacesExplorer/common/ticketLabels.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
+import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 const SNAPSHOTS_STORAGE_KEY = 'anyagent.entityPersistence.snapshots';
 export const SYSTEM_CONFIG_DIR_NAME = '.agents';
@@ -194,6 +195,8 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 	}
 
 	async writeEntity4MDFiles(snapshot: IBaseEntitySnapshot, targetFolderUri: URI, isNewFolder = false, actor?: TicketChangeActorInput): Promise<URI> {
+		// UI-40: nothing is created before the signed-in account is confirmed
+		assertAnyAgentWriteAllowed();
 		const folderName = snapshot.entityName.replace(/[^a-zA-Z0-9_-]/g, '-');
 		const type = snapshot.entityType;
 		const entityFolderUri = isNewFolder ? URI.joinPath(targetFolderUri, folderName) : targetFolderUri;

@@ -53,6 +53,7 @@ import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicke
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases } from '../../customModules/common/outputVariable.js';
+import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 export const ITicketWorkflowRuntimeService = createDecorator<ITicketWorkflowRuntimeService>('ticketWorkflowRuntimeService');
 
@@ -3402,6 +3403,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const callerWorkflow = options.callChain?.frames.find(f => f.kind === 'workflow' || f.kind === 'sub_workflow');
 			const runActor: ITicketChangeActor = { kind: 'Workflow', name: callerWorkflow?.label || 'Ticket Run' };
 			const ticketFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
+			if (!isAnyAgentWriteAllowed()) {
+				// UI-40: signed out during the run: the results are written once the signed-in account is confirmed
+				this.logService.info(`[TicketWorkflowRuntime] Not signed in: the results of '${ticketResult.ticketId}' are saved once the signed-in account is confirmed.`);
+				await whenAnyAgentWriteAllowed();
+			}
 			// UI-20: run outcome for the Workspaces tree's failure markers (before ticket.md, whose change triggers the rescan)
 			// a run stopped by a person at a gate is recorded as Stopped: not red, not a failure for dependents
 			await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser, unsuccessfulFields));

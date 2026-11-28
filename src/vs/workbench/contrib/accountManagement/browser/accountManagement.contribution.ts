@@ -11,6 +11,12 @@ import { IAuthenticationService } from '../../../services/authentication/common/
 
 import { AccountManagementDialog } from './accountManagementDialog.js';
 import { AccountSignInModal } from './accountSignInModal.js';
+import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
+import { IAnyAgentIdentityService } from '../common/anyagentIdentity.js';
+import { AnyAgentIdentityService } from './anyagentIdentityService.js';
+
+// UI-40: the signed-in identity (gates AnyAgent data editors and writes); eager so the write guard is in place at startup
+registerSingleton(IAnyAgentIdentityService, AnyAgentIdentityService, InstantiationType.Eager);
 
 export class OpenAccountPanelAction extends Action2 {
 	constructor() {

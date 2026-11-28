@@ -21,6 +21,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { EntityDetailEditorInput, IEntityPreviewModule } from './entityDetailEditorInput.js';
 import { TicketBoardController } from './ticketBoardView.js';
+import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEditorInput.js';
 import { ISubWorkflowDefinition } from '../../workflowsManager/common/workflowExecutionModel.js';
 import { publishStoredComponentResults, ticketRootFieldValue } from '../../workflowsManager/common/ticketRunContext.js';
@@ -1037,6 +1038,8 @@ export class EntityDetailEditor extends EditorPane {
 	private _isEmbeddedInWorkflow: boolean = false;
 	/** Details / Board mode of the page (UI-25). */
 	private readonly _ticketBoard: TicketBoardController;
+	/** UI-40: nothing is loaded before the signed-in account is confirmed and may see the item. */
+	private readonly _accessGate: AnyAgentEditorAccessGate;
 	private _onSwitchToFlowchart?: () => void;
 	private _isPreviewMode: boolean = false;
 	private _previewModule?: ITicketTemplateModule;
@@ -1111,6 +1114,7 @@ export class EntityDetailEditor extends EditorPane {
 	) {
 		super(EntityDetailEditor.ID, group, telemetryService, themeService, _storageService);
 		this._ticketBoard = this._register(this._instantiationService.createInstance(TicketBoardController));
+		this._accessGate = this._register(this._instantiationService.createInstance(AnyAgentEditorAccessGate, () => this._resolvePathsAndLoadData()));
 
 		// Button Group gates waiting for a decision (CI-25) are highlighted on their card
 		this._register(this._humanDecisionService.onDidChange(() => this._syncButtonGroupDecisionState()));
@@ -1236,6 +1240,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._componentToolboxEl.style.display = 'none';
 		this._rootEl.append($('style', undefined, COMPONENT_STRUCTURE_CSS), this._container, this._componentToolboxEl);
 		parent.appendChild(this._rootEl);
+		this._accessGate.attach(this._rootEl);
 
 		this._bindContainerEvents();
 		this._installStrayClickGuard(this._rootEl);
@@ -1370,6 +1375,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._freestyleSchema = undefined;
 		this._freestyleComponentFrames.clear();
 		this._syncComponentToolbox();
+		this._accessGate.reset();
 		super.clearInput();
 	}
 
@@ -2646,6 +2652,10 @@ export class EntityDetailEditor extends EditorPane {
 
 	private async _resolvePathsAndLoadData(): Promise<void> {
 		if (!this._entityUri || !this._container) {
+			return;
+		}
+		// UI-40: wait for the signed-in account (the gate loads the page once access is granted)
+		if (!await this._accessGate.ensureAccess(this._entityUri) || !this._entityUri || !this._container) {
 			return;
 		}
 

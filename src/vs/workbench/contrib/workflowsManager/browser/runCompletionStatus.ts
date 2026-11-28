@@ -15,6 +15,7 @@ import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWor
 import { parseTicketChangeRecords, TICKET_CHANGE_RECORDS_HEADING } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
+import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { decideStatusAfterRun, effectiveRunStatusSetting, FAILED_RUN_STATUS_SETTING_KEY, hasStatusChangeSince, readTicketRunStatusOverride, RUN_STATUS_SETTING_KEY, RunOutcome, RunStatusDecision } from '../common/runCompletionStatus.js';
 
 /**
@@ -198,6 +199,12 @@ export async function loadTicketStatusSettings(deps: IRunCompletionStatusDeps, t
 export async function applyStatusAfterWorkflowRun(deps: IRunCompletionStatusDeps, workflowUri: string | URI, workflowName: string, startedAt: number, outcome: RunOutcome): Promise<string> {
 	if (outcome === 'stopped') {
 		return 'Status after run: not changed (the run was stopped).';
+	}
+	if (!isAnyAgentWriteAllowed()) {
+		// UI-40: re-evaluated (and written) once the signed-in account is confirmed
+		deps.logService.info('[RunCompletionStatus] Not signed in yet: the status after the run is set once the signed-in account is confirmed.');
+		void whenAnyAgentWriteAllowed().then(() => applyStatusAfterWorkflowRun(deps, workflowUri, workflowName, startedAt, outcome)).then(message => deps.logService.info(`[RunCompletionStatus] ${message}`));
+		return 'Status after run: waiting until you are signed in.';
 	}
 	const folder = typeof workflowUri === 'string' ? URI.parse(workflowUri) : workflowUri;
 	// CI-59: the tickets depending on this workflow follow its outcome (queued, after the status below is written)

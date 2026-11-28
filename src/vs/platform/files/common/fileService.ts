@@ -20,6 +20,7 @@ import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { ensureFileSystemProviderError, etag, ETAG_DISABLED, FileChangesEvent, IFileDeleteOptions, FileOperation, FileOperationError, FileOperationEvent, FileOperationResult, FilePermission, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, hasFileAppendCapability, hasFileAtomicReadCapability, hasFileFolderCopyCapability, hasFileReadStreamCapability, hasOpenReadWriteCloseCapability, hasReadWriteCapability, ICreateFileOptions, IFileContent, IFileService, IFileStat, IFileStatWithMetadata, IFileStreamContent, IFileSystemProvider, IFileSystemProviderActivationEvent, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent, IFileSystemProviderWithFileAtomicReadCapability, IFileSystemProviderWithFileReadStreamCapability, IFileSystemProviderWithFileReadWriteCapability, IFileSystemProviderWithOpenReadWriteCloseCapability, IReadFileOptions, IReadFileStreamOptions, IResolveFileOptions, IFileStatResult, IFileStatResultWithMetadata, IResolveMetadataFileOptions, IStat, IFileStatWithPartialMetadata, IWatchOptions, IWriteFileOptions, NotModifiedSinceFileOperationError, toFileOperationResult, toFileSystemProviderErrorCode, hasFileCloneCapability, TooLargeFileOperationError, hasFileAtomicDeleteCapability, hasFileAtomicWriteCapability, IWatchOptionsWithCorrelation, IFileSystemWatcher, IWatchOptionsWithoutCorrelation, hasFileRealpathCapability } from './files.js';
 import { readFileIntoStream } from './io.js';
+import { checkFileWriteGuards } from './fileWriteGuard.js';
 import { ILogService } from '../../log/common/log.js';
 import { ErrorNoTelemetry } from '../../../base/common/errors.js';
 
@@ -379,6 +380,11 @@ export class FileService extends Disposable implements IFileService {
 	}
 
 	async writeFile(resource: URI, bufferOrReadableOrStream: VSBuffer | VSBufferReadable | VSBufferReadableStream, options?: IWriteFileOptions): Promise<IFileStatWithMetadata> {
+		// AnyAgent UI-40: a registered write guard may refuse the change (nothing is awaited without guards)
+		const guard = checkFileWriteGuards(resource, 'write');
+		if (guard) {
+			await guard;
+		}
 		const provider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(resource), resource);
 		const { providerExtUri } = this.getExtUri(provider);
 
@@ -787,6 +793,15 @@ export class FileService extends Disposable implements IFileService {
 	}
 
 	async move(source: URI, target: URI, overwrite?: boolean): Promise<IFileStatWithMetadata> {
+		// AnyAgent UI-40: a registered write guard may refuse the change (nothing is awaited without guards)
+		const sourceGuard = checkFileWriteGuards(source, 'move');
+		if (sourceGuard) {
+			await sourceGuard;
+		}
+		const targetGuard = checkFileWriteGuards(target, 'move');
+		if (targetGuard) {
+			await targetGuard;
+		}
 		const sourceProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(source), source);
 		const targetProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(target), target);
 
@@ -801,6 +816,11 @@ export class FileService extends Disposable implements IFileService {
 	}
 
 	async copy(source: URI, target: URI, overwrite?: boolean): Promise<IFileStatWithMetadata> {
+		// AnyAgent UI-40: a registered write guard may refuse the change (nothing is awaited without guards)
+		const guard = checkFileWriteGuards(target, 'copy');
+		if (guard) {
+			await guard;
+		}
 		const sourceProvider = await this.withReadProvider(source);
 		const targetProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(target), target);
 
@@ -968,6 +988,11 @@ export class FileService extends Disposable implements IFileService {
 	}
 
 	async createFolder(resource: URI): Promise<IFileStatWithMetadata> {
+		// AnyAgent UI-40: a registered write guard may refuse the change (nothing is awaited without guards)
+		const guard = checkFileWriteGuards(resource, 'createFolder');
+		if (guard) {
+			await guard;
+		}
 		const provider = this.throwIfFileSystemIsReadonly(await this.withProvider(resource), resource);
 
 		// mkdir recursively
@@ -1086,6 +1111,11 @@ export class FileService extends Disposable implements IFileService {
 	}
 
 	async del(resource: URI, options?: Partial<IFileDeleteOptions>): Promise<void> {
+		// AnyAgent UI-40: a registered write guard may refuse the change (nothing is awaited without guards)
+		const guard = checkFileWriteGuards(resource, 'delete');
+		if (guard) {
+			await guard;
+		}
 		const provider = await this.doValidateDelete(resource, options);
 
 		let deleteFileOptions = options;
@@ -1112,6 +1142,11 @@ export class FileService extends Disposable implements IFileService {
 	//#region Clone File
 
 	async cloneFile(source: URI, target: URI): Promise<void> {
+		// AnyAgent UI-40: a registered write guard may refuse the change (nothing is awaited without guards)
+		const guard = checkFileWriteGuards(target, 'clone');
+		if (guard) {
+			await guard;
+		}
 		const sourceProvider = await this.withProvider(source);
 		const targetProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(target), target);
 

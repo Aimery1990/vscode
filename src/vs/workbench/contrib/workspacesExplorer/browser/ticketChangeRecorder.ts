@@ -13,6 +13,7 @@ import {
 import { isTicketFieldVersionRelativePath } from '../common/ticketFieldStore.js';
 import { ensureExternalizedVersions, executeTicketFileWritePlan, gunzip, planTicketFileWrites, storeTicketFieldVersion, ticketConfigDirOf } from './ticketFieldFiles.js';
 import { TicketWorklogStorage } from './ticketWorklogStorage.js';
+import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 /*
  * Ticket field change recorder (CI-50): the shared write path of a ticket's field files.
@@ -65,6 +66,8 @@ export function writeTicketFile(fileService: IFileService, uri: URI, content: st
  * `actor` defaults to User.
  */
 export async function writeTicketFiles(fileService: IFileService, writes: readonly ITicketFileWrite[], actorInput?: TicketChangeActorInput): Promise<void> {
+	// UI-40: no ticket change before the signed-in account is confirmed (the file write guard refuses it too)
+	assertAnyAgentWriteAllowed();
 	const actor = toTicketChangeActor(actorInput);
 	const groups = new Map<string, { configDir: URI; writes: ITicketFileWrite[] }>();
 	for (const w of writes) {

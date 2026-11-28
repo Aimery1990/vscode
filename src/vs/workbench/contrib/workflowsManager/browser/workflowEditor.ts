@@ -7,6 +7,7 @@ import { collectSubWorkflowRefsFromNodes, SubWorkflowCallGraphRoot } from '../co
 import { buildExtractInputBindings, buildSubWorkflowCallNode, collectCanvasVariableNames, extractSubWorkflowFromCanvas, findVariablesUsedOutsideSelection } from '../common/subWorkflowExtract.js';
 import { getSubWorkflowDefinitionUri } from '../common/subWorkflowTicket.js';
 import { $, append, clearNode, h, addDisposableListener, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
+import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { isCodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -545,6 +546,10 @@ export class WorkflowEditor extends EditorPane {
 
 	private _workflowUri: URI | undefined;
 	private _flowchartOwnerRegistration: { dispose(): void } | undefined;
+	/** UI-40: nothing is loaded (or saved) before the signed-in account is confirmed and may see the workflow. */
+	private readonly _accessGate: AnyAgentEditorAccessGate;
+	/** UI-40: a save was refused while the gate was locked. */
+	private _flowchartSaveBlocked = false;
 	private _flowchartJsonUri: URI | undefined;
 	private _data: IFlowchartData = { nodes: [], links: [] };
 	/**
@@ -824,6 +829,12 @@ export class WorkflowEditor extends EditorPane {
 		this._activeIsStrikethrough = this._storageService.getBoolean('workflowEditor.isStrikethrough', StorageScope.PROFILE, false);
 		this._drawerHeight = this._storageService.getNumber('workflowEditor.drawerHeight', StorageScope.PROFILE, 280);
 		this._pipelineDockSide = (this._storageService.get('workflowEditor.pipelineDockSide', StorageScope.PROFILE, 'right') as 'left' | 'right') || 'right';
+		this._accessGate = this._register(this._instantiationService.createInstance(AnyAgentEditorAccessGate, () => this.input ? this._loadInput(this.input) : undefined));
+		this._register(this._accessGate.onDidUnlock(() => {
+			if (this._flowchartSaveBlocked) {
+				void this._flushSaveFlowchartData();
+			}
+		}));
 		WorkflowEditor._openWorkflowEditors.add(this);
 		this._register({ dispose: () => WorkflowEditor._openWorkflowEditors.delete(this) });
 		this._register(this._customModulesService.onDidChangeModules(async () => {
@@ -873,11 +884,37 @@ export class WorkflowEditor extends EditorPane {
 	protected override createEditor(parent: HTMLElement): void {
 		this._container = h('div.workflow-editor-container').root;
 		parent.appendChild(this._container);
+		this._accessGate.attach(parent);
 	}
 
 	override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+		// The pending auto-save belongs to the previous workflow: write it before switching
+		if (this._saveFlowchartTimer) {
+			clearTimeout(this._saveFlowchartTimer);
+			this._saveFlowchartTimer = null;
+			await this._flushSaveFlowchartData();
+		}
 		await super.setInput(input, options, context, token);
+		// UI-40: wait for the signed-in account (the gate loads the canvas once access is granted)
+		if (!await this._accessGate.ensureAccess(WorkflowEditor._accessResourceOf(input)) || this.input !== input) {
+			return;
+		}
+		await this._loadInput(input);
+	}
 
+	/** The item whose workspace owner decides access (UI-40): the diagram file, the Sub-Workflow ticket or the workflow folder. */
+	private static _accessResourceOf(input: EditorInput): URI | undefined {
+		const maybeDiagramInput: IMaybeDiagramEditorInput = input;
+		if (maybeDiagramInput.isPureDiagram || maybeDiagramInput.diagramUri) {
+			return maybeDiagramInput.diagramUri || maybeDiagramInput.resource;
+		}
+		if (input instanceof SubWorkflowCanvasEditorInput) {
+			return input.ticketFolderUri;
+		}
+		return (input as WorkflowEditorInput).workflowUri;
+	}
+
+	private async _loadInput(input: EditorInput): Promise<void> {
 		this._viewMode = 'flowchart';
 		const maybeDiagramInput: IMaybeDiagramEditorInput = input;
 		this._isPureDiagram = !!maybeDiagramInput.isPureDiagram || !!maybeDiagramInput.diagramUri;
@@ -1173,6 +1210,12 @@ export class WorkflowEditor extends EditorPane {
 
 	private async _flushSaveFlowchartData(): Promise<void> {
 		if (!this._flowchartJsonUri) { return; }
+		if (this._accessGate.isLocked) {
+			// UI-40: the edits stay in memory and are saved once the account is confirmed again (see onDidUnlock)
+			this._flowchartSaveBlocked = true;
+			return;
+		}
+		this._flowchartSaveBlocked = false;
 		const skipHistory = this._saveFlowchartPendingSkipHistory;
 		this._saveFlowchartPendingSkipHistory = true;
 
@@ -1284,6 +1327,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 		this._flowchartOwnerRegistration?.dispose();
 		this._flowchartOwnerRegistration = undefined;
+		this._accessGate.reset();
 		super.clearInput();
 	}
 

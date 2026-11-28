@@ -40,6 +40,7 @@ import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { IDebugService } from '../../debug/common/debug.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { toFolderAccessError } from '../../customModules/common/anyagentGlobalPaths.js';
+import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 const SAVED_WORKSPACES_STORAGE_KEY = 'workspacesExplorer.savedWorkspaces';
 const REMOVED_WORKSPACES_STORAGE_KEY = 'workspacesExplorer.removedWorkspaces';
@@ -751,6 +752,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	}
 
 	async createWorkspace(options: ICreateResourceOptions): Promise<ICreateResourceResult> {
+		// UI-40: nothing is created before the signed-in account is confirmed
+		assertAnyAgentWriteAllowed();
 		// A workspace is only created where the user chose (CI-26): there is no default location
 		if (!options.targetParentUri) {
 			throw new Error('No location was chosen for the new workspace. Pick the parent folder with the folder picker and try again.');
@@ -2225,6 +2228,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	}
 
 	async createResourceUnderWorkspace(options: ICreateResourceOptions): Promise<ICreateResourceResult> {
+		// UI-40: nothing is created before the signed-in account is confirmed
+		assertAnyAgentWriteAllowed();
 		// Freestyle tickets can only be created manually in the UI (the create dialog sets allowFreestyle)
 		if (isFreestyleTicketType(options.type) && !options.allowFreestyle) {
 			throw new Error(FREESTYLE_PROGRAMMATIC_CREATE_ERROR);

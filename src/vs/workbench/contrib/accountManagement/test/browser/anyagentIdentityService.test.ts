@@ -1,0 +1,177 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { DeferredPromise } from '../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { registerFileWriteGuard } from '../../../../../platform/files/common/fileWriteGuard.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { AuthenticationSession, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { AnyAgentIdentityService } from '../../browser/anyagentIdentityService.js';
+import { isAnyAgentWriteAllowed, NOT_SIGNED_IN_WRITE_MESSAGE } from '../../common/anyagentIdentity.js';
+
+async function rejectsNotSignedIn(promise: Promise<unknown>, what: string): Promise<void> {
+	await assert.rejects(promise, (err: Error) => err.message === NOT_SIGNED_IN_WRITE_MESSAGE, what);
+}
+
+suite('FileService write guards — UI-40', () => {
+	const disposables = new DisposableStore();
+	let fileService: FileService;
+	const uri = (p: string) => URI.from({ scheme: Schemas.inMemory, path: p });
+
+	setup(async () => {
+		fileService = disposables.add(new FileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.inMemory, disposables.add(new InMemoryFileSystemProvider())));
+		await fileService.writeFile(uri('/blocked/a.txt'), VSBuffer.fromString('a'));
+		await fileService.writeFile(uri('/free/b.txt'), VSBuffer.fromString('b'));
+	});
+	teardown(() => disposables.clear());
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a guard refuses every kind of change it is asked about; disposing it lifts the refusal', async () => {
+		const asked: string[] = [];
+		const guard = registerFileWriteGuard((resource, operation) => {
+			asked.push(`${operation} ${resource.path}`);
+			if (resource.path.startsWith('/blocked')) {
+				throw new Error('refused');
+			}
+		});
+		try {
+			await assert.rejects(fileService.writeFile(uri('/blocked/a.txt'), VSBuffer.fromString('x')), /refused/);
+			await assert.rejects(fileService.createFile(uri('/blocked/new.txt')), /refused/);
+			await assert.rejects(fileService.createFolder(uri('/blocked/dir')), /refused/);
+			await assert.rejects(fileService.del(uri('/blocked/a.txt')), /refused/);
+			await assert.rejects(fileService.move(uri('/blocked/a.txt'), uri('/free/a.txt')), /refused/, 'move source');
+			await assert.rejects(fileService.move(uri('/free/b.txt'), uri('/blocked/b.txt')), /refused/, 'move target');
+			await assert.rejects(fileService.copy(uri('/free/b.txt'), uri('/blocked/b.txt')), /refused/, 'copy target');
+			assert.strictEqual((await fileService.readFile(uri('/blocked/a.txt'))).value.toString(), 'a', 'nothing changed');
+			assert.strictEqual(await fileService.exists(uri('/blocked/new.txt')), false);
+			await fileService.writeFile(uri('/free/c.txt'), VSBuffer.fromString('c'));
+			await fileService.copy(uri('/blocked/a.txt'), uri('/free/a-copy.txt'));
+			assert.ok(asked.includes('write /blocked/a.txt') && asked.includes('createFolder /blocked/dir') && asked.includes('delete /blocked/a.txt'));
+		} finally {
+			guard.dispose();
+		}
+		await fileService.writeFile(uri('/blocked/a.txt'), VSBuffer.fromString('x'));
+		assert.strictEqual((await fileService.readFile(uri('/blocked/a.txt'))).value.toString(), 'x');
+	});
+});
+
+suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
+	const disposables = new DisposableStore();
+	let fileService: FileService;
+	let sessions: DeferredPromise<readonly AuthenticationSession[]>;
+	let extensionsRegistered: DeferredPromise<boolean>;
+	let onDidChangeSessions: Emitter<void>;
+	const file = (p: string) => URI.file(p);
+	const ALICE_SESSION: AuthenticationSession = { id: 's1', accessToken: 't', account: { id: 'a', label: 'Alice (Alice@X.com)' }, scopes: [] };
+
+	setup(async () => {
+		fileService = disposables.add(new FileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+		await fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('- **Owner Account**: alice@x.com\n'));
+		await fileService.writeFile(file('/ws/T-1/notes.txt'), VSBuffer.fromString('n'));
+		await fileService.writeFile(file('/ws/plain/readme.txt'), VSBuffer.fromString('r'));
+		sessions = new DeferredPromise();
+		extensionsRegistered = new DeferredPromise();
+		onDidChangeSessions = disposables.add(new Emitter<void>());
+	});
+	teardown(() => {
+		disposables.clear();
+	});
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createService(isBuilt = true): AnyAgentIdentityService {
+		const auth = {
+			declaredProviders: [{ id: 'google', label: 'Google' }],
+			isAuthenticationProviderRegistered: (id: string) => id === 'google',
+			getSessions: (id: string) => id === 'google' ? sessions.p : Promise.resolve([]),
+			onDidChangeSessions: onDidChangeSessions.event,
+			onDidRegisterAuthenticationProvider: Event.None,
+			onDidUnregisterAuthenticationProvider: Event.None
+		} as unknown as IAuthenticationService;
+		const extensionService = { whenInstalledExtensionsRegistered: () => extensionsRegistered.p } as unknown as IExtensionService;
+		const environmentService = { isBuilt } as IWorkbenchEnvironmentService;
+		const storageService = { get: () => undefined } as unknown as IStorageService;
+		const pathService = { userHome: () => file('/home/u') } as unknown as IPathService;
+		return disposables.add(new AnyAgentIdentityService(auth, extensionService, environmentService, storageService, pathService, fileService, new NullLogService()));
+	}
+
+	test('while resolving: AnyAgent data writes are refused, other files are not; signing in lifts it', async () => {
+		const service = createService();
+		assert.strictEqual(service.identityState, 'resolving');
+		assert.strictEqual(isAnyAgentWriteAllowed(), false);
+
+		await rejectsNotSignedIn(fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('changed')), 'ticket.md');
+		await rejectsNotSignedIn(fileService.writeFile(file('/home/u/.anyagent/entity_type/task.yaml'), VSBuffer.fromString('x')), 'global template');
+		await rejectsNotSignedIn(fileService.del(file('/ws/T-1'), { recursive: true }), 'ticket folder delete');
+		await rejectsNotSignedIn(fileService.move(file('/ws/T-1'), file('/ws/T-2')), 'ticket folder move');
+		await fileService.writeFile(file('/ws/T-1/notes.txt'), VSBuffer.fromString('ok'));
+		await fileService.del(file('/ws/plain'), { recursive: true });
+		assert.strictEqual((await fileService.readFile(file('/ws/T-1/.agents/ticket.md'))).value.toString(), '- **Owner Account**: alice@x.com\n');
+
+		const resolved = service.whenIdentityResolved();
+		sessions.complete([ALICE_SESSION]);
+		const identity = await resolved;
+		assert.strictEqual(service.identityState, 'signedIn');
+		assert.strictEqual(identity?.email, 'alice@x.com');
+		assert.strictEqual(identity?.providerId, 'google');
+		assert.strictEqual(isAnyAgentWriteAllowed(), true);
+		await fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('changed'));
+		assert.strictEqual((await fileService.readFile(file('/ws/T-1/.agents/ticket.md'))).value.toString(), 'changed');
+	});
+
+	test('no account: stays resolving until the extensions are registered, then signed out (writes still refused)', async () => {
+		const service = createService();
+		sessions.complete([]);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		assert.strictEqual(service.identityState, 'resolving', 'before the declared providers are known the answer is not conclusive');
+
+		const changed = Event.toPromise(service.onDidChangeIdentity);
+		extensionsRegistered.complete(true);
+		assert.strictEqual((await changed).state, 'signedOut');
+		assert.strictEqual(await service.whenIdentityResolved(), undefined);
+		await rejectsNotSignedIn(fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('x')), 'signed out');
+	});
+
+	test('sign-out after sign-in locks writes again; whenSignedIn waits for the next sign-in', async () => {
+		const service = createService();
+		extensionsRegistered.complete(true);
+		sessions.complete([ALICE_SESSION]);
+		await service.whenSignedIn();
+
+		sessions = new DeferredPromise();
+		const signedOut = Event.toPromise(Event.filter(service.onDidChangeIdentity, e => e.state === 'signedOut'));
+		onDidChangeSessions.fire();
+		sessions.complete([]);
+		await signedOut;
+		assert.strictEqual(service.identity, undefined);
+		await rejectsNotSignedIn(fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('x')), 'after sign-out');
+
+		const signedIn = service.whenSignedIn();
+		sessions = new DeferredPromise();
+		onDidChangeSessions.fire();
+		sessions.complete([ALICE_SESSION]);
+		assert.strictEqual((await signedIn).email, 'alice@x.com');
+	});
+
+	test('the write guard is removed with the service', async () => {
+		const service = createService();
+		await rejectsNotSignedIn(fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('x')), 'service alive');
+		disposables.delete(service); // disposes it
+		assert.strictEqual(isAnyAgentWriteAllowed(), true);
+		await fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('x'));
+	});
+});

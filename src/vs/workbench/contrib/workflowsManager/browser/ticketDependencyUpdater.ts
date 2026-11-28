@@ -27,6 +27,7 @@ import { readTicketStatus, readTopLevelMetadata, setTicketStatusLine } from '../
 import { CanonicalStatusCategory, IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { decideStatusAfterRun } from '../common/runCompletionStatus.js';
 import { IRunCompletionStatusDeps, loadTicketStatusSettings } from './runCompletionStatus.js';
+import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 /**
  * Depends On (CI-59), the live side: when a ticket gets a new run outcome (its `last_run.json`, its workflow run, or a
@@ -225,7 +226,18 @@ export class TicketDependencyUpdater {
 	}
 
 	private _enqueue(work: () => Promise<void>): Promise<void> {
-		const run = () => work().catch(err => this._deps.logService.warn('[TicketDependencies] Failed to update the followers:', err));
+		const run = async () => {
+			try {
+				// UI-40: automatic status changes wait until the signed-in account is confirmed, then re-evaluate from the files
+				if (!isAnyAgentWriteAllowed()) {
+					this._deps.logService.info('[TicketDependencies] Not signed in yet: follower updates wait until the signed-in account is confirmed.');
+					await whenAnyAgentWriteAllowed();
+				}
+				await work();
+			} catch (err) {
+				this._deps.logService.warn('[TicketDependencies] Failed to update the followers:', err);
+			}
+		};
 		const next = this._queue.then(run, run);
 		this._queue = next;
 		return next;

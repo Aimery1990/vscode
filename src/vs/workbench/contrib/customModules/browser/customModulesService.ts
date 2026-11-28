@@ -27,6 +27,7 @@ import { clashesWithBuiltInTicketType, getTemplateNameClashError, getTemplateNam
 import { ICustomModulesService } from '../common/customModules.js';
 import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.js';
 import { getAnyAgentGlobalFolders } from '../common/anyagentGlobalPaths.js';
+import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 
 function formatYamlScalar(val: unknown): unknown {
@@ -451,6 +452,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 	}
 
 	async saveCustomModules(modules: ICustomModule[], workspaceUri?: URI): Promise<void> {
+		// UI-40: no template change before the signed-in account is confirmed (callers get the error)
+		assertAnyAgentWriteAllowed();
 		const targetUri = await this._resolveTargetWorkspaceUri(workspaceUri);
 		// Checked before anything is written or deleted; callers (UI and AI tools) get the error
 		const reservedNameError = await this._findReservedTemplateNameError(modules, targetUri);
@@ -583,6 +586,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 	}
 
 	async deleteCustomModule(moduleId: string, workspaceUri?: URI): Promise<void> {
+		// UI-40: no template change before the signed-in account is confirmed (callers get the error)
+		assertAnyAgentWriteAllowed();
 		const targetUri = await this._resolveTargetWorkspaceUri(workspaceUri);
 		const globalDir = this.getGlobalEntityTypeDir();
 		const targetIdLower = moduleId.toLowerCase();
@@ -776,6 +781,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 	}
 
 	async saveCompositeComponent(component: ICompositeComponent, workspaceUri?: URI): Promise<void> {
+		// UI-40: no template change before the signed-in account is confirmed (callers get the error)
+		assertAnyAgentWriteAllowed();
 		const targetUri = await this._resolveTargetWorkspaceUri(workspaceUri);
 		try {
 			const globalDir = this.getGlobalEntityComponentDir();
@@ -796,6 +803,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 	}
 
 	async deleteCompositeComponent(component: ICompositeComponent, workspaceUri?: URI): Promise<void> {
+		// UI-40: no template change before the signed-in account is confirmed (callers get the error)
+		assertAnyAgentWriteAllowed();
 		const targetUri = await this._resolveTargetWorkspaceUri(workspaceUri);
 		try {
 			const globalDir = this.getGlobalEntityComponentDir();
