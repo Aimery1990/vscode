@@ -69,11 +69,9 @@ suite('ticketFailure', () => {
 		// a later successful run clears it, also a legacy Status Failed
 		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, lastRun: { status: 'Completed', at } }), undefined);
 		assert.strictEqual(detectTicketFailure({ status: 'Failed', removed: false, lastRun: { status: 'Completed', at } }), undefined);
-		assert.deepStrictEqual(detectTicketFailure({ status: 'Done', removed: false, fieldOutcome: { label: 'Result', value: 'Fail', outcome: 'unsuccessful' } }), { reasons: ['Result: Fail (unsuccessful run)'] });
-		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, fieldOutcome: { label: 'Result', value: 'Pass', outcome: 'success' } }), undefined);
 		assert.deepStrictEqual(detectTicketFailure({ removed: false, workflowRun: { status: 'failed', runNumber: 3 } }), { reasons: ['Last workflow run #3 failed'] });
 		assert.strictEqual(detectTicketFailure({ removed: false, workflowRun: { status: 'completed' } }), undefined);
-		assert.strictEqual(detectTicketFailure({ status: 'Removed', removed: true, fieldOutcome: { label: 'Result', value: 'Fail', outcome: 'unsuccessful' } }), undefined);
+		assert.strictEqual(detectTicketFailure({ status: 'Removed', removed: true, lastRun: { status: 'Failed', at } }), undefined);
 		assert.strictEqual(describeTicketFailure({ reasons: ['A', 'B'] }), 'Failing:\n• A\n• B');
 	});
 
@@ -112,10 +110,6 @@ suite('ticketFailure', () => {
 		assert.strictEqual(detectTicketFailure({ status: 'Failed', removed: false, lastRun: legacy }), undefined);
 		// a legacy Status Failed is cleared by a later completed run (CI-58: runs no longer write the Status)
 		assert.strictEqual(detectTicketFailure({ status: 'Failed', removed: false, lastRun: { status: 'Completed', at } }), undefined);
-		// a declared-unsuccessful option stays red whatever the status, until the value changes; dismissing a run does not clear it
-		const tc = detectTicketFailure({ status: 'Done', removed: false, lastRun: dismissed, fieldOutcome: { label: 'Result', value: 'Fail', outcome: 'unsuccessful' } });
-		assert.deepStrictEqual(tc, { reasons: ['Result: Fail (unsuccessful run)'] });
-		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, fieldOutcome: { label: 'Result', value: 'Pass', outcome: 'success' } }), undefined);
 		// removed tickets never fail
 		assert.strictEqual(detectTicketFailure({ status: 'Removed', removed: true, lastRun: failedRun }), undefined);
 	});
@@ -308,12 +302,8 @@ suite('ticketFailure', () => {
 		assert.strictEqual(describeFailingFraction({ all: 1, allHidden: 0, direct: 1, directHidden: 0 }, 'all', { visible: 56, total: 56, directVisible: 3, directTotal: 3, truncated: true })!.summary, '1 failing of 56+ tickets (All Levels)');
 	});
 
-	test('UI-38: only a declared unsuccessful outcome fails; names and values mean nothing by themselves', () => {
-		// an option without outcome (or a field without declaration: no fieldOutcome at all) never fails
-		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, fieldOutcome: { label: 'Result', value: 'Not Run' } }), undefined);
+	test('CI-72: field values mean nothing by themselves; only runs fail', () => {
 		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false }), undefined);
-		// any declared unsuccessful option fails, whatever its name
-		assert.deepStrictEqual(detectTicketFailure({ removed: false, fieldOutcome: { label: 'Verdict', value: 'Nope', outcome: 'unsuccessful' } }), { reasons: ['Verdict: Nope (unsuccessful run)'] });
 		const summary: ITicketSubtreeSummary = {
 			truncated: false,
 			children: [n('T-1 Suite', 'In Progress', [n('T-2 Passing test', 'Done'), n('T-3 Not run test', 'Todo')])]
@@ -337,35 +327,24 @@ suite('ticketFailure', () => {
 	test('UI-38: blocked problems come from the status category only', () => {
 		const summary: ITicketSubtreeSummary = {
 			truncated: false,
-			children: [n('S Suite', 'In Progress', [n('T-1 Blocked', 'Blocked'), n('T-2 Todo', 'Todo'), n('T-3 Failing', 'Done', [], 'Result: Fail (unsuccessful run)')])]
+			children: [n('S Suite', 'In Progress', [n('T-1 Blocked', 'Blocked'), n('T-2 Todo', 'Todo'), n('T-3 Failing', 'Done', [], 'Last run failed')])]
 		};
 		const c = countFailing(summary, none, false);
 		assert.deepStrictEqual([c.all, c.allBlocked, c.direct, c.directBlocked], [2, 1, 1, 0]);
 		assert.strictEqual(describeBlockedBelow(collectFailingDescendants(summary, none, false)), '1 blocked below:\n• T-1 Blocked');
 	});
 
-	test('UI-39: a run whose success criteria were not met is recorded Unsuccessful and counts as a failure', () => {
+	test('CI-72: a run fails only through its steps; a legacy Unsuccessful record (UI-39) reads as a successful run', () => {
 		const at = new Date('2026-11-28T19:02:00Z');
 		const steps = [{ status: 'success', fieldLabel: 'Steps' }, { status: 'success', fieldLabel: 'Result' }];
-		const unsuccessful = [{ label: 'Result', reason: 'Result is Error; a run succeeds when Result is Pass' }];
-		const record = ticketLastRunRecordFromSteps(steps, at, false, unsuccessful);
-		assert.deepStrictEqual(record, { status: 'Unsuccessful', at: at.toISOString(), failedStep: 'Result', error: 'Result is Error; a run succeeds when Result is Pass' });
-		assert.deepStrictEqual(parseTicketLastRunRecord(formatTicketLastRunRecord(record)), record);
-		assert.strictEqual(lastRunOutcome(record), 'failed');
-		assert.ok(isFailedRunRecord(record));
-		const failure = detectTicketFailure({ status: 'Blocked', removed: false, lastRun: record });
-		assert.ok(failure?.runFailure);
-		assert.match(failure!.reasons[0], /^Last run unsuccessful \(.+\): Result is Error; a run succeeds when Result is Pass/);
-		// a failed step wins; a stopped run stays stopped; no unsuccessful field: Completed
-		assert.strictEqual(ticketLastRunRecordFromSteps([{ status: 'failed', fieldLabel: 'Py' }], at, false, unsuccessful).status, 'Failed');
-		assert.strictEqual(ticketLastRunRecordFromSteps(steps, at, true, unsuccessful).status, 'Stopped');
-		assert.strictEqual(ticketLastRunRecordFromSteps(steps, at, false, []).status, 'Completed');
-		// Clear Failure Mark covers it
-		const dismissed = dismissTicketRunFailure(record, at);
-		assert.strictEqual(dismissed.status, 'Unsuccessful');
-		assert.ok(isDismissedRunFailure(dismissed));
-		assert.strictEqual(detectTicketFailure({ status: 'Blocked', removed: false, lastRun: dismissed }), undefined);
-		// a field outcome with a reason uses it
-		assert.deepStrictEqual(detectTicketFailure({ removed: false, fieldOutcome: { label: 'Result', value: 'Error', outcome: 'unsuccessful', reason: 'Result is Error; a run succeeds when Result is Pass' } }), { reasons: ['Result is Error; a run succeeds when Result is Pass'] });
+		assert.deepStrictEqual(ticketLastRunRecordFromSteps(steps, at), { status: 'Completed', at: at.toISOString() });
+		assert.strictEqual(ticketLastRunRecordFromSteps([{ status: 'failed', fieldLabel: 'Check' }], at).status, 'Failed');
+		assert.strictEqual(ticketLastRunRecordFromSteps(steps, at, true).status, 'Stopped');
+		// every step of a UI-39 Unsuccessful run succeeded: under CI-72 that is a successful run
+		const legacy = parseTicketLastRunRecord(JSON.stringify({ status: 'Unsuccessful', at: at.toISOString(), failedStep: 'Result', error: 'Result is Error; a run succeeds when Result is Pass' }));
+		assert.deepStrictEqual(legacy, { status: 'Completed', at: at.toISOString() });
+		assert.strictEqual(lastRunOutcome(legacy), 'success');
+		assert.ok(!isFailedRunRecord(legacy));
+		assert.strictEqual(detectTicketFailure({ status: 'Blocked', removed: false, lastRun: legacy }), undefined);
 	});
 });

@@ -4,10 +4,9 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { readTicketFieldValue, setTicketFieldValue } from '../../common/fieldRunOutcome.js';
 import {
 	buildDependentsIndex, evaluateDependencies, IOutcomeRecord, IPropagationStep, latestOutcome, parseDependsOn, parseDerivedOutcome, propagateDependencies,
-	fieldOutcomeOfEvaluation, readDependsOn, readFollowDependencies, serializeDerivedOutcome, setDependsOnLine, setFollowDependenciesLine,
+	readDependsOn, readFollowDependencies, serializeDerivedOutcome, setDependsOnLine, setFollowDependenciesLine,
 	workflowRunOutcome
 } from '../../common/ticketDependencies.js';
 
@@ -47,23 +46,13 @@ suite('ticketDependencies (CI-59)', () => {
 		assert.ok(setFollowDependenciesLine(withDeps, false).includes('- **Depends On**: ANYAG-0120, ANYAG-0122\n- **Update Status From Dependencies**: Off\n'));
 	});
 
-	test('custom field value: read and set by label (custom value line), untouched when missing', () => {
-		assert.strictEqual(readTicketFieldValue(TICKET, 'Result'), 'Not Run');
-		assert.strictEqual(readTicketFieldValue(setTicketFieldValue(TICKET, 'Result', 'Pass'), 'Result'), 'Pass');
-		const noResult = TICKET.replace('  - **Result**: Not Run\n', '');
-		assert.strictEqual(setTicketFieldValue(noResult, 'Result', 'Pass'), noResult);
-	});
-
 	test('evaluate: all pass, one fails, never run, none', () => {
 		const all = evaluateDependencies([{ id: 'A', outcome: ok(1) }, { id: 'B', outcome: ok(2) }]);
 		assert.strictEqual(all.result, 'success');
-		assert.strictEqual(fieldOutcomeOfEvaluation(all), 'success');
 		const one = evaluateDependencies([{ id: 'A', outcome: ok(1) }, { id: 'B', outcome: bad(2) }]);
 		assert.deepStrictEqual(one, { result: 'failed', failedIds: ['B'], summary: 'B: last run failed' });
-		assert.strictEqual(fieldOutcomeOfEvaluation(one), 'unsuccessful');
 		const never = evaluateDependencies([{ id: 'A', outcome: ok(1) }, { id: 'B', outcome: undefined }]);
 		assert.strictEqual(never.result, 'pending');
-		assert.strictEqual(fieldOutcomeOfEvaluation(never), undefined);
 		// a known failure wins over a dependency that never ran
 		assert.strictEqual(evaluateDependencies([{ id: 'A', outcome: undefined }, { id: 'B', outcome: bad(2) }]).result, 'failed');
 		assert.strictEqual(evaluateDependencies([]).result, 'none');

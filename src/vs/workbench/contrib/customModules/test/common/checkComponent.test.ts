@@ -16,20 +16,20 @@ const CONTAINS: ICheckComponentConfig = { checkValue: '{checkout_nope}', checkMo
 suite('Check component (CI-71)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('text: contains (ignore case) passes, output "Passed"', () => {
+	test('text: contains (ignore case) passes, output true (CI-72)', () => {
 		const r = evaluateCheck(CONTAINS, NOPE_STDERR);
 		assert.strictEqual(r.passed, true);
-		assert.strictEqual(r.output, 'Passed');
+		assert.strictEqual(checkMainOutput(r), true);
 		assert.strictEqual(r.actual, NOPE_STDERR);
 		assert.strictEqual(r.expected, 'checkout_nope contains "did not match" (ignore case)');
 		assert.strictEqual(evaluateCheck(CONTAINS, 'DID NOT MATCH').passed, true);
 	});
 
-	test('text: failure says "Expected <criterion>, got <actual>"; output "Failed: <reason>"', () => {
+	test('text: failure says "Expected <criterion>, got <actual>"; output false (CI-72)', () => {
 		const r = evaluateCheck(CONTAINS, 'Switched to branch main');
 		assert.strictEqual(r.passed, false);
 		assert.strictEqual(r.error, 'Expected checkout_nope contains "did not match" (ignore case), got "Switched to branch main"');
-		assert.strictEqual(r.output, `Failed: ${r.error}`);
+		assert.strictEqual(checkMainOutput(r), false);
 		assert.strictEqual(evaluateCheck(CONTAINS, '').error, 'Expected checkout_nope contains "did not match" (ignore case), got an empty value');
 	});
 
@@ -79,10 +79,21 @@ suite('Check component (CI-71)', () => {
 		const back = normalizeCheckTicketValue(stored)!;
 		assert.ok(isCheckTicketValue(JSON.parse(stored)));
 		assert.deepStrictEqual(back.checkLastResult, result);
-		assert.strictEqual(checkMainOutput(back.checkLastResult!), result.output);
+		assert.strictEqual(result.passed, false, 'the ticket\'s own condition does not match');
+		assert.strictEqual(checkMainOutput(back.checkLastResult!), false);
 		assert.strictEqual(normalizeCheckTicketValue('plain text'), undefined);
 		// the last result is what later cards read when a card runs on its own
-		assert.deepStrictEqual(storedComponentResult({ id: 'c', label: 'C', type: 'check' }, stored), { main: result.output, fields: {} });
+		assert.deepStrictEqual(storedComponentResult({ id: 'c', label: 'C', type: 'check' }, stored), { main: false, fields: {} });
+	});
+
+	test('CI-72: a result stored before CI-72 ("Passed" / "Failed: ..." text) is read by its passed flag', () => {
+		const old = (passed: boolean, output: string) => JSON.stringify({ checkValue: '{x}', checkLastResult: { passed, actual: 'a', expected: 'x is "b"', output, ...(passed ? {} : { error: 'Expected x is "b", got "a"' }) } });
+		const passed = normalizeCheckTicketValue(old(true, 'Passed'))!.checkLastResult!;
+		const failed = normalizeCheckTicketValue(old(false, 'Failed: Expected x is "b", got "a"'))!.checkLastResult!;
+		assert.strictEqual(checkMainOutput(passed), true);
+		assert.strictEqual(checkMainOutput(failed), false);
+		assert.strictEqual(failed.error, 'Expected x is "b", got "a"', 'the reason is still shown on the card');
+		assert.deepStrictEqual(storedComponentResult({ id: 'c', label: 'C', type: 'check' }, old(false, 'Failed: x')), { main: false, fields: {} });
 	});
 
 	test('mode change keeps criteria of the same mode, else the default', () => {

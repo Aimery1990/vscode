@@ -64,7 +64,7 @@ export function ticketRootFieldValue(fieldId: string | undefined, customMetadata
 export type IStoredResultField = Pick<ICustomField, 'id' | 'label' | 'type' | 'outputVariableName' | 'gitLastResult' | 'shellLastResult'>;
 
 /** The main output and fields of a component's last stored result, or undefined (not a result component / never run). */
-export function storedComponentResult(field: IStoredResultField, rawValue: unknown): { main: string; fields: Record<string, unknown> } | undefined {
+export function storedComponentResult(field: IStoredResultField, rawValue: unknown): { main: unknown; fields: Record<string, unknown> } | undefined {
 	switch (field.type) {
 		case 'git': {
 			const last = normalizeGitTicketValue(rawValue)?.gitLastResult ?? field.gitLastResult;
@@ -75,7 +75,7 @@ export function storedComponentResult(field: IStoredResultField, rawValue: unkno
 			return last ? { main: shellMainOutput(last), fields: shellOutputFields(last) } : undefined;
 		}
 		case 'check': {
-			// CI-71: "Passed" / "Failed: <reason>"
+			// CI-72: true (passed) / false
 			const last = normalizeCheckTicketValue(rawValue)?.checkLastResult;
 			return last ? { main: checkMainOutput(last), fields: {} } : undefined;
 		}

@@ -3,9 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import {
-	INormalizedNumberCriteria, INormalizedSuccessCriteria, INormalizedTextCriteria, ISuccessCriteria, isSuccessCriteriaComplete, numberMatches,
-	parseNumberValue, readSuccessCriteria, textConditionMatches
-} from '../../workspacesExplorer/common/fieldSuccessCriteria.js';
+	ICheckCriteria, INormalizedCheckCriteria, INormalizedNumberCriteria, INormalizedTextCriteria, isCheckCriteriaComplete, numberMatches, parseNumberValue,
+	readCheckCriteriaOf, textConditionMatches
+} from './checkCriteria.js';
 
 /**
  * The Check component (CI-71): "Check (Assert)" asserts a value of the run, typically the output of an earlier card.
@@ -16,7 +16,7 @@ import {
  *     type: check
  *     checkValue: '{checkout_nope}'        # text with {variables}, resolved when the card runs
  *     checkMode: text                      # text (default) | number
- *     checkCriteria:                       # the UI-39 success criteria shapes
+ *     checkCriteria:                       # see checkCriteria.ts
  *       conditions:                        # text: passes when ANY condition matches
  *         - op: contains                   # equals | contains | like (* and ?)
  *           value: did not match
@@ -27,7 +27,12 @@ import {
  * Running it (on its own or in a ticket run): the value is resolved, then judged. Pass: the card shows "Passed" with
  * the value. Fail: the card fails with "Expected <subject> <criterion>, got <value>", which fails a ticket run like any
  * failing card (unless the Check's own "Ignore error" is on). An empty value is judged like any other value (it passes
- * only a condition it meets). The card's output (its {variable}) is the text "Passed", or "Failed: <reason>".
+ * only a condition it meets).
+ *
+ * CI-72: a Check is the only thing that judges a value (a field value is never judged by itself), and like every
+ * component it has one output: its {variable} is the boolean `true` (passed) or `false` (not passed). The reason is
+ * shown on the card and kept in the run record, never as a separate variable. Results stored before CI-72 (with an
+ * `output` text "Passed" / "Failed: ...") are read by their `passed` flag.
  *
  * A ticket may keep its own settings in its value (ticket.md, JSON like the git / shell cards); they win over the
  * template. The last result is stored there too (`checkLastResult`).
@@ -45,8 +50,8 @@ export interface ICheckComponentConfig {
 	checkValue?: string;
 	/** `text` (default) or `number`. */
 	checkMode?: CheckMode;
-	/** UI-39 shapes: text `conditions`, or number `equals` / range. */
-	checkCriteria?: ISuccessCriteria;
+	/** Text `conditions`, or number `equals` / range (see checkCriteria.ts). */
+	checkCriteria?: ICheckCriteria;
 }
 
 export const CHECK_CONFIG_KEYS = ['checkValue', 'checkMode', 'checkCriteria'] as const;
@@ -58,8 +63,6 @@ export interface ICheckRunResult {
 	readonly actual: string;
 	/** The condition as text, e.g. `checkout_nope contains "did not match" (ignore case)`. */
 	readonly expected: string;
-	/** The card's output: "Passed", or "Failed: <reason>". */
-	readonly output: string;
 	/** Failed: "Expected <criterion>, got <value>" (or what is missing). */
 	readonly error?: string;
 	/** ISO time of the run. */
@@ -72,10 +75,6 @@ export interface ICheckTicketValue extends ICheckComponentConfig {
 	checkLastResult?: ICheckRunResult;
 }
 
-/** The output of a passing Check. */
-export const CHECK_PASSED_OUTPUT = 'Passed';
-/** The prefix of the output of a failing Check. */
-export const CHECK_FAILED_OUTPUT_PREFIX = 'Failed: ';
 /** At most this many characters of the checked value are stored with the result. */
 export const CHECK_STORED_VALUE_MAX = 3000;
 
@@ -89,13 +88,13 @@ export function checkModeOf(config: ICheckComponentConfig | undefined): CheckMod
 }
 
 /** The criteria a new Check starts with (text: one "contains" condition, ignore case; number: at least 0). */
-export function defaultCheckCriteria(mode: CheckMode = 'text'): ISuccessCriteria {
+export function defaultCheckCriteria(mode: CheckMode = 'text'): ICheckCriteria {
 	return mode === 'number' ? { min: 0, minInclusive: true } : { conditions: [{ op: 'contains', value: '', ignoreCase: true }] };
 }
 
 /** The criteria of a Check, normalized (text or number), or undefined when none is stored. */
-export function readCheckCriteria(config: ICheckComponentConfig | undefined): INormalizedSuccessCriteria | undefined {
-	return readSuccessCriteria({ type: checkModeOf(config), successCriteria: config?.checkCriteria });
+export function readCheckCriteria(config: ICheckComponentConfig | undefined): INormalizedCheckCriteria | undefined {
+	return readCheckCriteriaOf(checkModeOf(config), config?.checkCriteria);
 }
 
 /** The Check settings of a component (or of a ticket value): only the keys that are set. */
@@ -112,7 +111,7 @@ export function pickCheckConfig(source: Readonly<Record<string, unknown>> | IChe
 		out.checkMode = raw.checkMode.trim().toLowerCase() === 'number' ? 'number' : 'text';
 	}
 	if (isRecord(raw.checkCriteria)) {
-		out.checkCriteria = raw.checkCriteria as ISuccessCriteria;
+		out.checkCriteria = raw.checkCriteria as ICheckCriteria;
 	}
 	return out;
 }
@@ -149,7 +148,6 @@ function readStoredResult(raw: unknown): ICheckRunResult | undefined {
 		passed: raw.passed,
 		actual: str(raw.actual),
 		expected: str(raw.expected),
-		output: str(raw.output) || (raw.passed ? CHECK_PASSED_OUTPUT : `${CHECK_FAILED_OUTPUT_PREFIX}${str(raw.error)}`),
 		...(typeof raw.error === 'string' && raw.error ? { error: raw.error } : {}),
 		...(typeof raw.at === 'string' && raw.at ? { at: raw.at } : {}),
 		...(typeof raw.durationMs === 'number' ? { durationMs: raw.durationMs } : {})
@@ -193,10 +191,13 @@ export function buildCheckTicketValue(ticketConfig: ICheckComponentConfig | unde
 	return out;
 }
 
-/** The card's output for a stored result ("Passed" / "Failed: <reason>"). */
-export function checkMainOutput(result: ICheckRunResult): string {
-	return result.output || (result.passed ? CHECK_PASSED_OUTPUT : `${CHECK_FAILED_OUTPUT_PREFIX}${result.error ?? ''}`);
+/** The card's output (its {variable}, CI-72): `true` when the Check passed, `false` when it did not. */
+export function checkMainOutput(result: Pick<ICheckRunResult, 'passed'>): boolean {
+	return result.passed === true;
 }
+
+/** What the card's output is, for tooltips and docs. */
+export const CHECK_OUTPUT_DESCRIPTION = 'true / false (true when the Check passed)';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Plain-language text
@@ -233,14 +234,10 @@ function describeNumberCriteria(criteria: INormalizedNumberCriteria): string | u
 /** The condition after the subject, e.g. `contains "did not match" (ignore case)`; undefined when incomplete. */
 export function describeCheckCondition(config: ICheckComponentConfig | undefined): string | undefined {
 	const criteria = readCheckCriteria(config);
-	if (!criteria || !isSuccessCriteriaComplete(criteria)) {
+	if (!criteria || !isCheckCriteriaComplete(criteria)) {
 		return undefined;
 	}
-	switch (criteria.kind) {
-		case 'text': return describeTextConditions(criteria);
-		case 'number': return describeNumberCriteria(criteria);
-		default: return undefined;
-	}
+	return criteria.kind === 'text' ? describeTextConditions(criteria) : describeNumberCriteria(criteria);
 }
 
 /** What is missing before a Check can decide anything, or undefined when it is complete. */
@@ -256,15 +253,14 @@ export function checkConfigProblem(config: ICheckComponentConfig | undefined): s
 
 /**
  * The plain-language summary under a Check, e.g. `Passes when checkout_nope contains "did not match" (ignore case).
- * Otherwise this card fails, and so does the ticket run (unless Ignore error is on). Output: "Passed", or "Failed:
- * <reason>".`
+ * Otherwise this card fails, and so does the ticket run (unless Ignore error is on). Output: true / false.`
  */
 export function describeCheckSummary(config: ICheckComponentConfig | undefined): string {
 	const problem = checkConfigProblem(config);
 	if (problem) {
 		return `${problem}; until then this Check fails when it runs.`;
 	}
-	return `Passes when ${checkSubjectName(config?.checkValue)} ${describeCheckCondition(config)}. Otherwise this card fails, and so does the ticket run (unless Ignore error is on). Its output is "Passed", or "Failed: <reason>".`;
+	return `Passes when ${checkSubjectName(config?.checkValue)} ${describeCheckCondition(config)}. Otherwise this card fails, and so does the ticket run (unless Ignore error is on). Output: true when it passes, false when it does not.`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -298,7 +294,7 @@ export function evaluateCheck(config: ICheckComponentConfig | undefined, actualV
 	const condition = describeCheckCondition(config);
 	const expected = condition ? `${subject} ${condition}` : '';
 	const stamp = { ...(at ? { at: at.toISOString() } : {}), ...(durationMs !== undefined ? { durationMs } : {}) };
-	const fail = (error: string): ICheckRunResult => ({ passed: false, actual, expected, output: `${CHECK_FAILED_OUTPUT_PREFIX}${error}`, error, ...stamp });
+	const fail = (error: string): ICheckRunResult => ({ passed: false, actual, expected, error, ...stamp });
 	const problem = checkConfigProblem(config);
 	if (problem) {
 		return fail(problem);
@@ -312,12 +308,12 @@ export function evaluateCheck(config: ICheckComponentConfig | undefined, actualV
 		passed = !isNaN(n) && numberMatches(criteria, n);
 	}
 	if (passed) {
-		return { passed: true, actual, expected, output: CHECK_PASSED_OUTPUT, ...stamp };
+		return { passed: true, actual, expected, ...stamp };
 	}
 	return fail(`Expected ${expected}, got ${shownActual(actual)}`);
 }
 
 /** Stored criteria after a mode change: the criteria stay when the mode does not change, else the mode's default. */
-export function criteriaForMode(config: ICheckComponentConfig, mode: CheckMode): ISuccessCriteria {
+export function criteriaForMode(config: ICheckComponentConfig, mode: CheckMode): ICheckCriteria {
 	return checkModeOf(config) === mode && config.checkCriteria ? config.checkCriteria : defaultCheckCriteria(mode);
 }

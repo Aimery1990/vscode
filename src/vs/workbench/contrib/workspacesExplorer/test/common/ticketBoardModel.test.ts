@@ -146,12 +146,7 @@ suite('ticketBoardModel', () => {
 		assert.deepStrictEqual(describeBoardPriority('Low'), { text: 'Low priority', tone: 'muted' });
 		const none = { done: 0, total: 0 };
 		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, subtasks: { done: 1, total: 2 } }), { kind: 'runFailed', text: 'Run failed' });
-		// UI-38: the declared-outcome field (any label / option names) drives the mark
-		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, fieldOutcome: { label: 'Result', value: 'Error', outcome: 'unsuccessful' }, subtasks: none }), { kind: 'outcomeUnsuccessful', text: 'Result: Error' });
-		assert.deepStrictEqual(describeBoardCardMeta({ fieldOutcome: { label: 'Result', value: 'Pass', outcome: 'success' }, subtasks: none }), { kind: 'outcomeSuccess', text: 'Result: Pass' });
-		assert.deepStrictEqual(describeBoardCardMeta({ fieldOutcome: { label: 'Result', value: 'Not Run' }, subtasks: none }), { kind: 'outcomeNone', text: 'Result: Not Run' });
-		assert.deepStrictEqual(describeBoardCardMeta({ fieldOutcome: { label: 'Verdict', value: '' }, subtasks: none }), { kind: 'outcomeNone', text: 'Verdict: —' });
-		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, fieldOutcome: { label: 'Result', value: 'Pass', outcome: 'success' }, subtasks: none }), { kind: 'runFailed', text: 'Run failed' });
+		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, subtasks: none }), { kind: 'runFailed', text: 'Run failed' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: { done: 2, total: 4 } }), { kind: 'subtasks', text: '2 / 4 subtasks' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: { done: 0, total: 1 } }), { kind: 'subtasks', text: '0 / 1 subtask' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: none }), { kind: 'none', text: '' });

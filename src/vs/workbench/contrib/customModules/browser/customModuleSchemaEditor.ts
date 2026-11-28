@@ -63,7 +63,6 @@ import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, rende
 import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { ISuccessCriteriaRow, renderSuccessCriteriaRow, supportsSuccessCriteria } from './successCriteriaEditor.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
@@ -2725,7 +2724,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}
 
 				// Select / Multiselect Options Management
-				let successCriteriaRow: ISuccessCriteriaRow | undefined;
 				if (field.type === 'select' || field.type === 'multiselect') {
 					const optContainer = append(fieldCard, $('.options-manager', {
 						style: 'display: flex; flex-direction: column; gap: 6px; background: rgba(0, 0, 0, 0.2); padding: 10px; border-radius: 6px;'
@@ -2751,7 +2749,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							removeX.onclick = () => {
 								field.options!.splice(oIdx, 1);
 								renderChips();
-								successCriteriaRow?.refresh();
 							};
 						});
 
@@ -2765,16 +2762,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								field.options!.push(addInput.value.trim());
 								addInput.value = '';
 								renderChips();
-								successCriteriaRow?.refresh();
 							}
 						};
 					};
 					renderChips();
-				}
-
-				// UI-39: "Use this field to decide whether a run succeeded" (select, text, textarea, number)
-				if (supportsSuccessCriteria(field)) {
-					successCriteriaRow = renderSuccessCriteriaRow(fieldCard, field, () => this._syncDraft());
 				}
 
 				// Attachment Upload Preview Box

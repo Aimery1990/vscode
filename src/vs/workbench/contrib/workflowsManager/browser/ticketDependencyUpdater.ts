@@ -9,15 +9,9 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import {
 	DEPENDENCY_OUTCOME_FILE_NAME, DependencyEvaluation, evaluateDependencies, IDependencyState, IOutcomeRecord, IPropagationStep, buildDependentsIndex,
-	fieldOutcomeOfEvaluation, latestOutcome, MAX_DEPENDENCY_DEPTH, parseDerivedOutcome, propagateDependencies, readDependsOn, readFollowDependencies,
-	serializeDerivedOutcome, workflowRunOutcome
+	latestOutcome, MAX_DEPENDENCY_DEPTH, parseDerivedOutcome, propagateDependencies, readDependsOn, readFollowDependencies, serializeDerivedOutcome,
+	workflowRunOutcome
 } from '../../workspacesExplorer/common/ticketDependencies.js';
-import {
-	combineFieldOutcomes, fieldOutcomeSignature, firstOptionWithOutcome, readTicketFieldOutcome, readTicketFieldOutcomes, runOutcomeFields, runOutcomeLabel,
-	setTicketFieldValue
-} from '../../workspacesExplorer/common/fieldRunOutcome.js';
-import { findTemplateForType } from '../../workspacesExplorer/common/ticketStatusPicker.js';
-import { ICustomField, ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import {
 	buildFollowersIndex, canFollow, childOutcome, evaluateFollowedTickets, explicitDependencyOutcome, followersAfterTicketChange, IFollowedState, readFollowChildren,
 	readIndependentFromParent
@@ -32,15 +26,14 @@ import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountM
 /**
  * Depends On (CI-59), the live side: when a ticket gets a new run outcome (its `last_run.json`, its workflow run, or a
  * derived outcome), every ticket depending on it is re-evaluated and moved to its CI-58 "on successful / unsuccessful
- * run" status (and its declared-outcome field, UI-38), recorded through writeTicketFile as the Workflow with a summary naming the trigger.
+ * run" status, recorded through writeTicketFile as the Workflow with a summary naming the trigger.
  * Chains propagate (see `propagateDependencies`). Work is queued (one evaluation at a time); the same outcome of a
  * ticket is processed once, whether it is reported by the run code or by the file watcher.
  *
  * Follow Children (CI-62): a ticket's direct children are implicit dependencies (see ticketFollowChildren.ts). A
- * child's ticket.md whose Status or declared-outcome field (UI-38: a select field whose template declares run
- * outcomes, see fieldRunOutcome.ts) changed (compared with the last version seen: only NEW changes count, the
+ * child's ticket.md whose Status changed (compared with the last version seen: only NEW changes count, the
  * baseline is taken by {@link TicketDependencyUpdater.prime} at startup without changing anything), a child added or
- * a child removed re-evaluates the parent, and up the chain.
+ * a child removed re-evaluates the parent, and up the chain. Field values are never judged (CI-72).
  */
 
 interface ITicketIndexEntry {
@@ -49,7 +42,7 @@ interface ITicketIndexEntry {
 	readonly dependsOn: readonly string[];
 	/** The nearest ticket folder above this one (its parent ticket), if any. */
 	readonly parentId?: string;
-	/** Status / declared-outcome signature when scanned (the change baseline). */
+	/** Status signature when scanned (the change baseline). */
 	readonly signature: string;
 }
 
@@ -67,17 +60,11 @@ interface IWorkspaceIndex {
 }
 
 /**
- * Status / declared-outcome field values (UI-38) / Independent from Parent of a ticket.md: what a "child change"
- * (CI-62) compares. `outcomeFields`: the ticket template's select fields declaring run outcomes. Toggling the CI-64
- * flag re-evaluates the parent like a status change.
+ * Status / Independent from Parent of a ticket.md: what a "child change" (CI-62) compares. Toggling the CI-64 flag
+ * re-evaluates the parent like a status change.
  */
-function ticketSignature(text: string, outcomeFields: readonly ICustomField[]): string {
-	return `${(readTicketStatus(text) || '').trim().toLowerCase()}\u0000${fieldOutcomeSignature(readTicketFieldOutcomes(text, outcomeFields)) || '\u0001'}\u0000${readIndependentFromParent(text) ? 'independent' : ''}`;
-}
-
-/** The declared-outcome part of a {@link ticketSignature} (`\u0001` when the ticket has no such field). */
-function resultPart(signature: string): string {
-	return signature.split('\u0000')[1];
+function ticketSignature(text: string): string {
+	return `${(readTicketStatus(text) || '').trim().toLowerCase()}\u0000${readIndependentFromParent(text) ? 'independent' : ''}`;
 }
 
 /** Category of a status by its name when the workspace lifecycle does not know it. */
@@ -108,7 +95,6 @@ export interface IDependencyUpdate {
 	readonly depth: number;
 	readonly evaluation: DependencyEvaluation['result'];
 	readonly status?: string;
-	readonly result?: string;
 	readonly summary: string;
 }
 
@@ -127,21 +113,18 @@ export class TicketDependencyUpdater {
 	private readonly _overrides = new Map<string, IOutcomeRecord>();
 	/** Last outcome processed per folder key (`status@at`). */
 	private readonly _processed = new Map<string, string>();
-	/** Last seen Status / declared-outcome signature per ticket folder key (CI-62 change baseline). */
+	/** Last seen Status signature per ticket folder key (CI-62 change baseline). */
 	private readonly _signatures = new Map<string, string>();
 	/** Workspace roots whose baseline was taken (a ticket.md first seen there later is new). */
 	private readonly _primedRoots = new Set<string>();
-	/** Templates per workspace root (UI-38: which select fields declare run outcomes). */
-	private readonly _templates = new Map<string, { readonly at: number; readonly modules: readonly ICustomModule[] }>();
 	/** Every change made, newest last (capped). */
 	readonly updates: IDependencyUpdate[] = [];
 
 	constructor(private readonly _deps: IRunCompletionStatusDeps) { }
 
-	/** Drops the cached ticket indexes (a ticket.md changed: Depends On may have changed) and templates. */
+	/** Drops the cached ticket indexes (a ticket.md changed: Depends On may have changed). */
 	invalidate(): void {
 		this._indexes.clear();
-		this._templates.clear();
 	}
 
 	private async _rootOf(folder: URI): Promise<URI> {
@@ -150,31 +133,6 @@ export class TicketDependencyUpdater {
 		} catch {
 			return URI.joinPath(folder, '..');
 		}
-	}
-
-	private async _templatesOf(root: URI): Promise<readonly ICustomModule[]> {
-		const key = folderKey(root);
-		const cached = this._templates.get(key);
-		if (cached && Date.now() - cached.at < INDEX_TTL_MS) {
-			return cached.modules;
-		}
-		let modules: readonly ICustomModule[] = [];
-		try {
-			modules = await this._deps.customModulesService.getCustomModules(root);
-		} catch {
-			modules = [];
-		}
-		this._templates.set(key, { at: Date.now(), modules });
-		return modules;
-	}
-
-	/** UI-38: the select fields of the ticket's template that declare run outcomes (none: no template / none declared). */
-	private async _outcomeFields(root: URI, ticketMd: string): Promise<ICustomField[]> {
-		const type = readTopLevelMetadata(ticketMd, 'Ticket Type') || readTopLevelMetadata(ticketMd, 'Type');
-		if (!type) {
-			return [];
-		}
-		return runOutcomeFields(findTemplateForType(await this._templatesOf(root), type)?.fields);
 	}
 
 	/** Whether `folder` is a ticket folder seen by a scan or a change (a deleted folder that was a ticket, CI-62). */
@@ -199,8 +157,8 @@ export class TicketDependencyUpdater {
 	}
 
 	/**
-	 * CI-62: `ticketFolder`'s ticket.md was written (`added`: created). When its Status or declared-outcome field (UI-38)
-	 * changed since it was last seen, its parent (and, for an outcome field change, its explicit dependents) are re-evaluated, then up the chain.
+	 * CI-62: `ticketFolder`'s ticket.md was written (`added`: created). When its Status changed since it was last seen,
+	 * its parent is re-evaluated, then up the chain.
 	 * A ticket first seen in a workspace whose baseline was not taken yet only records the baseline. Never throws.
 	 */
 	onTicketChanged(ticketFolder: URI, added = false): Promise<void> {
@@ -213,7 +171,7 @@ export class TicketDependencyUpdater {
 	}
 
 	/**
-	 * Takes the Status / declared-outcome baseline of every ticket under these workspace roots (read only, nothing changes), so
+	 * Takes the Status baseline of every ticket under these workspace roots (read only, nothing changes), so
 	 * only changes made from now on count (no sweep of existing tickets).
 	 */
 	prime(roots: readonly URI[]): Promise<void> {
@@ -258,8 +216,7 @@ export class TicketDependencyUpdater {
 		}
 		const key = folderKey(folder);
 		const root = await this._rootOf(folder);
-		const outcomeFields = await this._outcomeFields(root, text);
-		const signature = ticketSignature(text, outcomeFields);
+		const signature = ticketSignature(text);
 		const previous = this._signatures.get(key);
 		this._signatures.set(key, signature);
 		if (previous === signature) {
@@ -276,57 +233,10 @@ export class TicketDependencyUpdater {
 		if (!selfId) {
 			return;
 		}
-		const resultNow = resultPart(signature);
-		const resultChanged = resultNow !== '\u0001' && (previous === undefined || resultPart(previous) !== resultNow);
-		if (resultChanged) {
-			await this._reactToFieldOutcome(folder, text, outcomeFields);
-		}
-		const first = followersAfterTicketChange(selfId, index.parentOf, index.dependents, resultChanged);
+		const first = followersAfterTicketChange(selfId, index.parentOf);
 		if (first.length > 0) {
 			await propagateDependencies(selfId, index.followers, step => this._evaluate(index, step), MAX_DEPENDENCY_DEPTH, first);
 		}
-	}
-
-	/**
-	 * UI-38: a select field whose template declares run outcomes just changed (by the editor, an AI tool, automation
-	 * or an external edit). An option declared success is a successful run of the ticket, one declared unsuccessful an
-	 * unsuccessful run: the ticket moves to its resolved "on successful run" / "on unsuccessful run" status (ticket >
-	 * template / workflow > default; "Don't change" honored; never back to Todo). An option without outcome changes
-	 * nothing. Written like other automatic status changes (field history + worklog).
-	 */
-	private async _reactToFieldOutcome(folder: URI, text: string, outcomeFields: readonly ICustomField[]): Promise<void> {
-		const field = readTicketFieldOutcome(text, outcomeFields);
-		if (!field?.outcome) {
-			return;
-		}
-		const settings = await loadTicketStatusSettings(this._deps, folder, text);
-		const type = readTopLevelMetadata(text, 'Ticket Type') || readTopLevelMetadata(text, 'Type');
-		const current = readTicketStatus(text);
-		if (!canFollow(type, current ? categoryOf(current, settings.lifecycle) : undefined)) {
-			return; // a workspace root ticket, or a Removed ticket: never changed automatically
-		}
-		const decision = decideStatusAfterRun({
-			outcome: field.outcome === 'success' ? 'success' : 'failed',
-			setting: settings.success,
-			failureSetting: settings.failure,
-			currentStatus: current,
-			templateStatuses: settings.templateStatuses,
-			lifecycle: settings.lifecycle
-		});
-		const name = folder.path.split('/').filter(Boolean).pop();
-		if (decision.action !== 'set') {
-			this._deps.logService.info(`[TicketDependencies] ${name}: ${field.label} ${field.value} → ${runOutcomeLabel(field.outcome)} → no change (${decision.reason})`);
-			return;
-		}
-		const next = setTicketStatusLine(text, decision.status);
-		if (next === undefined || next === text) {
-			return;
-		}
-		const summary = `${field.label} ${field.value} → ${runOutcomeLabel(field.outcome)} → ${decision.status}`;
-		// this version is seen: the watcher's event for it is no new change
-		this._signatures.set(folderKey(folder), ticketSignature(next, outcomeFields));
-		await writeTicketFile(this._deps.fileService, URI.joinPath(folder, '.agents', 'ticket.md'), next, { kind: 'Workflow', name: summary });
-		this._deps.logService.info(`[TicketDependencies] ${name}: ${summary}`);
 	}
 
 	private async _processRemoval(removed: URI): Promise<void> {
@@ -380,14 +290,7 @@ export class TicketDependencyUpdater {
 		// the run already wrote this ticket's status: that version is seen (the watcher's event is no new change)
 		const selfText = await this._readTicketMd(folder);
 		if (selfText !== undefined) {
-			const previous = this._signatures.get(key);
-			const outcomeFields = await this._outcomeFields(index.root, selfText);
-			const signature = ticketSignature(selfText, outcomeFields);
-			this._signatures.set(key, signature);
-			// UI-38: a declared-outcome value the run wrote still gets its reaction, although the watcher's event is swallowed
-			if (previous !== undefined && resultPart(previous) !== resultPart(signature) && resultPart(signature) !== '\u0001') {
-				await this._reactToFieldOutcome(folder, selfText, outcomeFields);
-			}
+			this._signatures.set(key, ticketSignature(selfText));
 		}
 		if (!selfId || !index.followers.has(selfId)) {
 			return;
@@ -396,8 +299,8 @@ export class TicketDependencyUpdater {
 	}
 
 	/**
-	 * Re-evaluates one ticket from its explicit dependencies (CI-59) and its children (CI-62); true when its status /
-	 * Result or its (derived) outcome changed, so its own followers are visited.
+	 * Re-evaluates one ticket from its explicit dependencies (CI-59) and its children (CI-62); true when its status or
+	 * its (derived) outcome changed, so its own followers are visited.
 	 */
 	private async _evaluate(index: IWorkspaceIndex, step: IPropagationStep): Promise<boolean> {
 		const entry = index.byId.get(step.ticketId);
@@ -427,10 +330,8 @@ export class TicketDependencyUpdater {
 			for (const id of readDependsOn(text)) {
 				const dep = index.byId.get(id);
 				const outcome = dep ? await this._readOutcome(dep.folder) : undefined;
-				const depText = dep ? await this._readTicketMd(dep.folder) : undefined;
 				states.push({ id, outcome });
-				const depField = depText !== undefined ? readTicketFieldOutcome(depText, await this._outcomeFields(index.root, depText)) : undefined;
-				dependencies.push({ id, outcome: explicitDependencyOutcome(outcome, depField) });
+				dependencies.push({ id, outcome: explicitDependencyOutcome(outcome) });
 			}
 		}
 		const children: IFollowedState[] = [];
@@ -446,20 +347,19 @@ export class TicketDependencyUpdater {
 				}
 				const status = readTicketStatus(childText);
 				const category = categoryOf(status, settings.lifecycle);
-				const fieldOutcome = readTicketFieldOutcome(childText, await this._outcomeFields(index.root, childText));
 				let failing = false;
-				if (!fieldOutcome && category !== 'Removed') {
+				if (category !== 'Removed') {
 					const lastRun = parseTicketLastRunRecord(await this._readAgentsFile(child.folder, TICKET_LAST_RUN_FILE_NAME, 16384));
 					const workflowRun = parseWorkflowRunsHead(await this._readAgentsFile(child.folder, 'workflow_runs.json', 4096));
 					failing = !!detectTicketFailure({ status, removed: false, lastRun, workflowRun });
 				}
-				const outcome = childOutcome({ fieldOutcome, statusCategory: category, failing });
+				const outcome = childOutcome({ statusCategory: category, failing });
 				if (outcome !== 'ignored') {
 					children.push({ id: childId, outcome });
 				}
 			}
 		}
-		// Without children (and no declared-outcome field overriding a run outcome) the CI-59 rules and wording apply unchanged
+		// Without children the CI-59 rules and wording apply unchanged
 		const legacy = children.length === 0 && dependencies.every((d, i) => d.outcome === (states[i].outcome?.status ?? 'unfinished'));
 		const evaluation = legacy ? evaluateDependencies(states) : evaluateFollowedTickets(children, dependencies);
 		if (evaluation.result !== 'success' && evaluation.result !== 'failed') {
@@ -480,24 +380,7 @@ export class TicketDependencyUpdater {
 			next = setTicketStatusLine(next, decision.status) ?? next;
 			status = decision.status;
 		}
-		// UI-38: the ticket's own declared-outcome field follows (its first option of that outcome), unless it already has it
-		const outcomeFields = await this._outcomeFields(index.root, text);
-		const wantedOutcome = fieldOutcomeOfEvaluation(evaluation);
-		const own = combineFieldOutcomes(readTicketFieldOutcomes(next, outcomeFields));
-		const ownField = own ? outcomeFields.find(f => (f.label || f.id) === own.label) : undefined;
-		let result: string | undefined;
-		if (wantedOutcome && own && ownField && own.outcome !== wantedOutcome) {
-			const option = firstOptionWithOutcome(ownField, wantedOutcome);
-			if (option) {
-				const written = setTicketFieldValue(next, own.label, option);
-				if (written !== next) {
-					next = written;
-					result = option;
-				}
-			}
-		}
-		const changes = [status, result && own ? `${own.label} ${result}` : undefined].filter(Boolean).join(', ');
-		const outcomeText = changes || `no change (${decision.action === 'keep' ? decision.reason : 'already set'})`;
+		const outcomeText = status || `no change (${decision.action === 'keep' ? decision.reason : 'already set'})`;
 		let summary: string;
 		if (!legacy) {
 			summary = `${evaluation.summary} → ${outcomeText}`;
@@ -507,11 +390,11 @@ export class TicketDependencyUpdater {
 		}
 		if (next !== text) {
 			// this version is seen: the watcher's event for it is no new change (the chain continues here)
-			this._signatures.set(folderKey(entry.folder), ticketSignature(next, outcomeFields));
+			this._signatures.set(folderKey(entry.folder), ticketSignature(next));
 			await writeTicketFile(this._deps.fileService, ticketMdUri, next, { kind: 'Workflow', name: summary });
 		}
 		this._deps.logService.info(`[TicketDependencies] ${entry.id}: ${summary}`);
-		this.updates.push({ ticketId: entry.id, triggerId: trigger, depth: step.depth, evaluation: evaluation.result, status, result, summary });
+		this.updates.push({ ticketId: entry.id, triggerId: trigger, depth: step.depth, evaluation: evaluation.result, status, summary });
 		if (this.updates.length > 200) {
 			this.updates.shift();
 		}
@@ -586,7 +469,6 @@ export class TicketDependencyUpdater {
 	/** Every ticket folder under the workspace root (ID, Depends On) and the reverse index. */
 	private async _scan(root: URI): Promise<IWorkspaceIndex> {
 		const fileService: IFileService = this._deps.fileService;
-		await this._templatesOf(root); // loaded once for the whole scan
 		const byId = new Map<string, ITicketIndexEntry>();
 		const byFolder = new Map<string, ITicketIndexEntry>();
 		let nodes = 0;
@@ -609,7 +491,7 @@ export class TicketDependencyUpdater {
 					const name = dir.path.split('/').filter(Boolean).pop() || '';
 					const id = (readTopLevelMetadata(text, 'Ticket ID') || (TICKET_ID_RE.test(name) ? name : '')).trim().toUpperCase();
 					if (id) {
-						const entry: ITicketIndexEntry = { id, folder: dir, dependsOn: readDependsOn(text), parentId, signature: ticketSignature(text, await this._outcomeFields(root, text)) };
+						const entry: ITicketIndexEntry = { id, folder: dir, dependsOn: readDependsOn(text), parentId, signature: ticketSignature(text) };
 						byId.set(id, entry);
 						byFolder.set(folderKey(dir), entry);
 						selfId = id;

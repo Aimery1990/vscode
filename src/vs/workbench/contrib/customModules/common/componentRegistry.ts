@@ -777,17 +777,17 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket'],
 		ai: 'exposed',
 		purpose: 'Asserts a value of the run (usually an earlier card\'s output): passes or fails the card.',
-		description: 'Checks one value. checkValue is text with {variables} (typically exactly one earlier card\'s output variable, e.g. "{checkout_nope}"), resolved when the card runs. checkMode: text (default) or number. checkCriteria uses the success-criteria shapes: text {conditions: [{op: equals | contains | like, value, ignoreCase (default true)}]} (passes when ANY condition matches; like: * = any characters, ? = one character), number {equals: N} or {min, minInclusive, max, maxInclusive} (either bound optional). Pass: the card succeeds and shows "Passed" with the value. Fail: the card fails with "Expected <value name> <condition>, got <value>", which fails the ticket run like any failing card unless ignoreError is true on the Check. The card\'s output variable holds the text "Passed", or "Failed: <reason>". Pair it with ignoreError: true on the card it checks to test expected failures (e.g. a git card that must fail with "did not match").',
-		runtime: 'Merges the ticket\'s own settings over the template, resolves {variables} in checkValue with the run\'s variables, judges the value (text conditions / number criteria), stores the result under checkLastResult in the ticket value and publishes "Passed" / "Failed: <reason>". A failed check fails the step (the run stops, unless ignoreError).',
+		description: 'Checks one value. checkValue is text with {variables} (typically exactly one earlier card\'s output variable, e.g. "{checkout_nope}"), resolved when the card runs. checkMode: text (default) or number. checkCriteria: text {conditions: [{op: equals | contains | like, value, ignoreCase (default true)}]} (passes when ANY condition matches; like: * = any characters, ? = one character), number {equals: N} or {min, minInclusive, max, maxInclusive} (either bound optional). Pass: the card succeeds and shows "Passed" with the value. Fail: the card fails with "Expected <value name> <condition>, got <value>", which fails the ticket run like any failing card unless ignoreError is true on the Check. The card\'s output variable holds a boolean: true when the Check passed, false when it did not (the reason is shown on the card, not in a variable). A Check is the only component that judges a value: a field value (e.g. a select set to "Error") never makes a run unsuccessful by itself. Pair it with ignoreError: true on the card it checks to test expected failures (e.g. a git card that must fail with "did not match").',
+		runtime: 'Merges the ticket\'s own settings over the template, resolves {variables} in checkValue with the run\'s variables, judges the value (text conditions / number criteria), stores the result under checkLastResult in the ticket value and publishes true / false. A failed check fails the step (the run stops, unless ignoreError).',
 		props: [
 			{ name: 'checkValue', kind: 'string', required: true, ticketValue: true, description: 'The value to check: text with {variables}, e.g. "{checkout_nope}".' },
 			{ name: 'checkMode', kind: 'string', enum: ['text', 'number'], default: 'text', ticketValue: true, description: 'text (default): text conditions; number: the value must be a number meeting equals / range.' },
 			{ name: 'checkCriteria', kind: 'object', required: true, ticketValue: true, description: 'text: {conditions: [{op: "equals" | "contains" | "like", value, ignoreCase}]} (passes when any matches); number: {equals} or {min, minInclusive, max, maxInclusive}.' },
-			{ name: 'checkLastResult', kind: 'object', role: 'state', ticketValue: true, description: 'Result of the last run: passed, actual value, expected condition, output, error.' }
+			{ name: 'checkLastResult', kind: 'object', role: 'state', ticketValue: true, description: 'Result of the last run: passed, actual value, expected condition, error.' }
 		],
 		outputs: [
-			{ name: '{var}', type: 'string', when: 'ticket', description: 'the verdict as text: "Passed", or "Failed: Expected <condition>, got <value>"', example: '"Passed"' },
-			{ name: '{Label}', type: 'string', when: 'ticket', description: 'same text in Python, by the card title' }
+			{ name: '{var}', type: 'boolean', when: 'ticket', description: 'true / false (true when the Check passed)', example: 'true' },
+			{ name: '{Label}', type: 'boolean', when: 'ticket', description: 'same value in Python, by the card title' }
 		],
 		example: {
 			id: 'check_nope_error',
@@ -816,7 +816,7 @@ export const COMPONENT_SPECS = {
 				{ step: '3. Result', detail: 'Pass: "Passed" with the value. Fail: "Expected <condition>, got <value>"; the card fails and so does the run, unless Ignore error is on.' }
 			],
 			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
-			downstreamPassing: 'Later cards read "Passed" or "Failed: <reason>".',
+			downstreamPassing: 'Later cards read true (passed) or false (not passed).',
 			syntaxExamples: ['{checkout_nope}', '{exit_code}'],
 			tips: ['To test that a command fails as expected: turn on Ignore error on that card, then add a Check on its output (e.g. contains "did not match").']
 		},
@@ -843,7 +843,7 @@ export const COMPONENT_SPECS = {
 			{ name: 'pythonResult', kind: 'unknown', role: 'state', description: 'Return value of the last node run.' }
 		],
 		outputs: [
-			{ name: '{var}', type: 'any', when: 'both', description: 'return value (OUTPUT / set_output / RESULT): dict, list, number, boolean or text', example: '{"status": "success"}' },
+			{ name: '{var}', type: 'any', when: 'both', description: 'OUTPUT (or set_output / RESULT): dict, list, number, boolean or text; None (null) when the script does not set it (printed text is console output, not the output)', example: '{"status": "success"}' },
 			{ name: '{Label}', type: 'any', when: 'both', description: 'same value in Python, by the card title' },
 			{ name: '{var}_output', type: 'any', when: 'ticket', description: 'return value', internal: true },
 			{ name: '{var}_result', type: 'any', when: 'ticket', description: 'raw result captured from the script', internal: true },
@@ -1434,8 +1434,8 @@ export const COMPONENT_SPECS = {
 			{ name: 'step', kind: 'number', role: 'structured', description: 'Input step.' }
 		],
 		outputs: [
-			{ name: '{var}', type: 'number | string', when: 'both', description: 'the number, rounded to precision (empty stays "")', example: '12.5' },
-			{ name: '{Label}', type: 'number | string', when: 'both', description: 'same value in Python, by the card title' }
+			{ name: '{var}', type: 'number', when: 'both', description: 'the number, rounded to precision (empty stays "")', example: '12.5' },
+			{ name: '{Label}', type: 'number', when: 'both', description: 'same value in Python, by the card title' }
 		],
 		example: { id: 'budget_amount', label: 'Budget Amount', type: 'number', unit: '$', precision: 2 },
 		notes: [VAR_NOTE, 'Empty values and {variable} values are allowed when saving; they are checked after interpolation at run time.'],
@@ -1516,8 +1516,8 @@ export const COMPONENT_SPECS = {
 			{ name: 'defaultContent', kind: 'string', acceptsJson: true, ticketValue: true, description: 'Initially checked options (JSON array).' }
 		],
 		outputs: [
-			{ name: '{var}', type: 'string', when: 'both', description: 'checked options as stored (JSON array text)', example: '["Urgent"]' },
-			{ name: '{Label}', type: 'string', when: 'both', description: 'same value in Python, by the card title' }
+			{ name: '{var}', type: 'string[]', when: 'both', description: 'list of the checked options (JSON list of text)', example: '["Urgent"]' },
+			{ name: '{Label}', type: 'string[]', when: 'both', description: 'same list in Python, by the card title' }
 		],
 		example: { id: 'tags', label: 'Compliance Tags', type: 'multiselect', options: ['Urgent', 'Over-Budget', 'Client-Rebillable', 'Receipt-Verified'] },
 		notes: [VAR_NOTE],
@@ -1550,8 +1550,8 @@ export const COMPONENT_SPECS = {
 		runtime: PASS_THROUGH_RUNTIME,
 		props: [{ name: 'defaultContent', kind: 'string', enum: ['true', 'false'], default: 'false', ticketValue: true, description: 'Initial state.' }],
 		outputs: [
-			{ name: '{var}', type: 'string', when: 'both', description: '"true" / "false" as stored', example: '"true"' },
-			{ name: '{Label}', type: 'string', when: 'both', description: 'same value in Python, by the card title' }
+			{ name: '{var}', type: 'boolean', when: 'both', description: 'true / false', example: 'true' },
+			{ name: '{Label}', type: 'boolean', when: 'both', description: 'same value in Python (True / False), by the card title' }
 		],
 		example: { id: 'requires_cfo_approval', label: 'Requires CFO Sign-off', type: 'switch' },
 		notes: [VAR_NOTE],
@@ -1613,8 +1613,8 @@ export const COMPONENT_SPECS = {
 		purpose: 'A range of dates ("start ~ end").',
 		description: 'Range of dates. Value is one string "start ~ end" with each side "YYYY-MM-DD" (e.g. "2026-11-25 ~ 2026-11-30").',
 		runtime: PASS_THROUGH_RUNTIME, props: DATE_PROPS, outputs: [
-			{ name: '{var}', type: 'string', when: 'both', description: 'one "start ~ end" string', example: '"2026-11-25 ~ 2026-11-30"' },
-			{ name: '{Label}', type: 'string', when: 'both', description: 'same value in Python, by the card title' }
+			{ name: '{var}', type: 'object', when: 'both', description: '{start, end} (JSON object of date text)', example: '{"start": "2026-11-25", "end": "2026-11-30"}' },
+			{ name: '{Label}', type: 'object', when: 'both', description: 'same value in Python, by the card title' }
 		],
 		example: { id: 'travel_period', label: 'Travel Dates', type: 'date_range' }, notes: [VAR_NOTE],
 		help: dateHelp('Date Range', 'YYYY-MM-DD', '2026-11-25 ~ 2026-11-30', true),
@@ -1625,8 +1625,8 @@ export const COMPONENT_SPECS = {
 		purpose: 'A range of times ("start ~ end").',
 		description: 'Range of times. Value is one string "start ~ end" with each side "HH:MM" (e.g. "09:00 ~ 18:00").',
 		runtime: PASS_THROUGH_RUNTIME, props: DATE_PROPS, outputs: [
-			{ name: '{var}', type: 'string', when: 'both', description: 'one "start ~ end" string', example: '"09:00 ~ 18:00"' },
-			{ name: '{Label}', type: 'string', when: 'both', description: 'same value in Python, by the card title' }
+			{ name: '{var}', type: 'object', when: 'both', description: '{start, end} (JSON object of time text)', example: '{"start": "09:00", "end": "18:00"}' },
+			{ name: '{Label}', type: 'object', when: 'both', description: 'same value in Python, by the card title' }
 		],
 		example: { id: 'working_hours', label: 'Shift Hours', type: 'time_range' }, notes: [VAR_NOTE],
 		help: dateHelp('Time Range', 'HH:MM (24-hour)', '09:00 ~ 18:00', true),
@@ -1637,8 +1637,8 @@ export const COMPONENT_SPECS = {
 		purpose: 'A range of date-times ("start ~ end").',
 		description: 'Range of date-times. Value is one string "start ~ end" with each side "YYYY-MM-DDTHH:MM" (e.g. "2026-11-25T09:00 ~ 2026-11-25T18:00").',
 		runtime: PASS_THROUGH_RUNTIME, props: DATE_PROPS, outputs: [
-			{ name: '{var}', type: 'string', when: 'both', description: 'one "start ~ end" string', example: '"2026-11-25T09:00 ~ 2026-11-25T18:00"' },
-			{ name: '{Label}', type: 'string', when: 'both', description: 'same value in Python, by the card title' }
+			{ name: '{var}', type: 'object', when: 'both', description: '{start, end} (JSON object of date-time text)', example: '{"start": "2026-11-25T09:00", "end": "2026-11-25T18:00"}' },
+			{ name: '{Label}', type: 'object', when: 'both', description: 'same value in Python, by the card title' }
 		],
 		example: { id: 'booking_window', label: 'Booking Window', type: 'datetime_range' }, notes: [VAR_NOTE],
 		help: dateHelp('Date & Time Range', 'YYYY-MM-DDTHH:MM', '2026-11-25T09:00 ~ 2026-11-25T18:00', true),

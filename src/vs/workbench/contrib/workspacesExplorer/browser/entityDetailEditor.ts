@@ -66,7 +66,6 @@ import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/ru
 import { loadInheritedRunStatusSettings } from '../../workflowsManager/browser/runCompletionStatus.js';
 import { parseTicketRunStatusOverride, RUN_STATUS_INHERIT, RUN_STATUS_SETTING_KEY, setTicketRunStatusOverrideLine, TICKET_RUN_STATUS_FIELD_KEY, ticketRunStatusOverrideFromMetadata } from '../../workflowsManager/common/runCompletionStatus.js';
 import { FOLLOW_CHILDREN_FIELD_KEY, INDEPENDENT_FROM_PARENT_FIELD_KEY, isFollowOn, isIndependentValue, setFollowChildrenLine, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
-import { describeSuccessCriteriaSummary, describeSuccessCriterion, describeUnsuccessfulValue, evaluateSuccessCriteria, hasSuccessCriteria, ISuccessCriteriaFieldLike } from '../common/fieldSuccessCriteria.js';
 import { FREESTYLE_SCHEMA_FILE_NAME, createDefaultFreestyleSchema, isFreestyleTicketType, normalizeFreestyleSchema, readFreestyleSchema, writeFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_ICON, getSubWorkflowTicketVisual, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
@@ -704,10 +703,6 @@ const COMPONENT_STRUCTURE_CSS = `
 	min-width: 16px;
 	text-align: center;
 	opacity: 0.85;
-}
-.entity-detail-root .custom-property-card[data-run-verdict="unsuccessful"] {
-	border-color: var(--vscode-errorForeground) !important;
-	box-shadow: 0 0 0 1px var(--vscode-errorForeground);
 }
 .entity-detail-root .component-toolbox-item-label {
 	flex: 1;
@@ -5465,40 +5460,12 @@ export class EntityDetailEditor extends EditorPane {
 			: $('span.ticket-depends-on-ids', { style: 'font-size: 0.85em; line-height: 1.9;' }, ids.join(', '));
 		return $('div.sidebar-row.ticket-depends-on-row', undefined,
 			$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-				$('span.sidebar-label', { title: 'When the tickets this one depends on get a new run outcome, this ticket\'s status follows: all succeeded → its "on successful run" status, any unsuccessful → its "on unsuccessful run" status (a field with success criteria follows too)' }, 'DEPENDS ON'),
+				$('span.sidebar-label', { title: 'When the tickets this one depends on get a new run outcome, this ticket\'s status follows: all succeeded → its "on successful run" status, any unsuccessful → its "on unsuccessful run" status' }, 'DEPENDS ON'),
 				editBtn
 			),
 			$('div', { style: 'padding: 2px 0;' }, value),
 			...(ids.length > 0 ? [$('div', { style: `font-size: 0.78em; ${THEMED_DESCRIPTION_COLOR}` }, follow ? 'Status follows these tickets\' runs' : 'Status does not follow these tickets (off)')] : [])
 		);
-	}
-
-	/**
-	 * UI-39: under a field with success criteria (select, text, textarea, number), a line saying when a run succeeds;
-	 * red with the reason ("Result is Error; a run succeeds when Result is Pass") when the current value makes a run
-	 * unsuccessful (the card is then outlined red, see {@link _runVerdictOf}). The tooltip holds the full summary.
-	 */
-	private _buildFieldRunOutcomeHint(field: ISuccessCriteriaFieldLike, value: unknown): HTMLElement[] {
-		if (!hasSuccessCriteria(field)) {
-			return [];
-		}
-		const verdict = evaluateSuccessCriteria(field, value);
-		const shown = value === undefined || value === null ? '' : String(value).trim();
-		const text = verdict === 'unsuccessful'
-			? describeUnsuccessfulValue(field, value) ?? ''
-			: `A run succeeds when ${describeSuccessCriterion(field)}.${verdict === 'success' ? ' Current value: successful.' : shown ? ' Current value: not judged.' : ''}`;
-		const icon = verdict === 'success' ? Codicon.pass : verdict === 'unsuccessful' ? Codicon.error : Codicon.info;
-		const color = verdict === 'success' ? 'var(--vscode-testing-iconPassed, #22c55e)' : verdict === 'unsuccessful' ? 'var(--vscode-errorForeground)' : 'var(--vscode-descriptionForeground)';
-		const title = `${describeSuccessCriteriaSummary(field)}\nSet in the template (Success criteria of this field).`;
-		return [$('div.field-run-outcome-hint', { title, 'data-run-verdict': verdict ?? 'not-judged', style: `display: flex; align-items: center; gap: 5px; font-size: 0.78em; margin-top: 2px; ${verdict === 'unsuccessful' ? 'color: var(--vscode-errorForeground); font-weight: 600;' : THEMED_DESCRIPTION_COLOR}` },
-			$('span' + ThemeIcon.asCSSSelector(icon), { style: `font-size: 11px; color: ${color};` }),
-			$('span', undefined, text)
-		)];
-	}
-
-	/** UI-39: `data-run-verdict` of a field card: 'unsuccessful' outlines it red; undefined without criteria / verdict. */
-	private _runVerdictOf(field: ISuccessCriteriaFieldLike, value: unknown): string | undefined {
-		return hasSuccessCriteria(field) ? evaluateSuccessCriteria(field, value) : undefined;
 	}
 
 	/**
@@ -5508,7 +5475,7 @@ export class EntityDetailEditor extends EditorPane {
 	private _buildFollowChildrenSidebarRow(data: IParsedTicketData): HTMLElement {
 		const follow = isFollowOn(data.metadata?.[FOLLOW_CHILDREN_FIELD_KEY]);
 		const title = follow
-			? 'Follow Children: On. When all child tickets succeed (a child with a success-criteria field: its value meets the criteria; others: a Done status), this ticket moves to its "on successful run" status; when one is unsuccessful (a value that does not meet the criteria, a Blocked status or a failed / unsuccessful run), to its "on unsuccessful run" status. Click to turn off.'
+			? 'Follow Children: On. When all child tickets succeed (a Done status), this ticket moves to its "on successful run" status; when one is unsuccessful (a Blocked status or a failed run), to its "on unsuccessful run" status. Click to turn off.'
 			: 'Follow Children: Off. This ticket\'s status does not follow its child tickets. Click to turn on.';
 		const toggle = $<HTMLButtonElement>('button.ticket-follow-children-toggle', {
 			type: 'button', title, 'aria-label': 'Follow Children', 'aria-pressed': String(follow), role: 'switch', 'aria-checked': String(follow),
@@ -5621,7 +5588,7 @@ export class EntityDetailEditor extends EditorPane {
 		const editor = $('div.ticket-depends-on-editor', { role: 'dialog', 'aria-label': 'Depends On', style: `position: fixed; top: ${Math.round(rect.bottom + 4)}px; left: ${left}px; width: ${width}px; z-index: 10000; box-sizing: border-box; padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 8px; font-size: 12px; ${THEMED_MENU_COLORS}` },
 			$('div', { style: 'font-weight: 600;' }, 'Depends On'),
 			input,
-			$('label', { style: 'display: flex; align-items: center; gap: 6px; cursor: pointer;', title: 'All dependencies succeeded → the "on successful run" status (default Done); any unsuccessful → the "on unsuccessful run" status (default Blocked); a field with success criteria follows too' }, followBox, $('span', undefined, 'Update status from dependencies')),
+			$('label', { style: 'display: flex; align-items: center; gap: 6px; cursor: pointer;', title: 'All dependencies succeeded → the "on successful run" status (default Done); any unsuccessful → the "on unsuccessful run" status (default Blocked)' }, followBox, $('span', undefined, 'Update status from dependencies')),
 			$('div', { style: 'display: flex; justify-content: flex-end; gap: 6px;' }, cancelBtn, saveBtn)
 		);
 		const close = () => {
@@ -6802,13 +6769,6 @@ export class EntityDetailEditor extends EditorPane {
 				this._notificationService.info(`Ticket '${ticketId}' executed successfully (${result.stepResults?.length || 0} step(s)).`);
 				if (liveBtn) {
 					setRunBtnState(liveBtn, Codicon.check, 'font-size: 14px;', 'Ticket run done');
-				}
-			} else if (result.unsuccessfulFields?.length) {
-				// UI-39: every step ran, but a field's success criteria were not met (its card is outlined red)
-				const reason = result.unsuccessfulFields.map(u => u.reason).join('; ');
-				this._notificationService.warn(`Ticket '${ticketId}' run unsuccessful: ${reason}.`);
-				if (liveBtn) {
-					setRunBtnState(liveBtn, Codicon.error, 'font-size: 14px; color: var(--vscode-errorForeground, #f87171);', `Ticket run unsuccessful: ${reason}`);
 				}
 			} else {
 				this._notificationService.warn(`Ticket '${ticketId}' execution completed with ${failedStepsCount} issue(s). Check components for details.`);
@@ -21398,10 +21358,6 @@ ${interpolatedPrompt}`;
 			/** Stored value (normally a string; parsed snapshot data may hold objects). */
 			val: unknown;
 			options?: unknown[];
-			/** UI-38: select fields: the template-declared run outcome per option (legacy shape, still read). */
-			runOutcome?: unknown;
-			/** UI-39: the field's success criteria (select / text / textarea / number). */
-			successCriteria?: unknown;
 			buttons?: IActionButton[];
 			unit?: string;
 			precision?: number;
@@ -21576,8 +21532,6 @@ ${interpolatedPrompt}`;
 					wfRuntime: f.__wfRuntime,
 					val: val,
 					options: f.options || f.choices || [],
-					runOutcome: f.runOutcome,
-					successCriteria: f.successCriteria,
 					buttons: f.buttons || [],
 					unit: f.unit,
 					precision: f.precision !== undefined ? f.precision : 2,
@@ -21926,7 +21880,7 @@ ${interpolatedPrompt}`;
 						))
 					))));
 				} else if (fType === 'select' || fType === 'single_select') {
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text'), 'data-run-verdict': this._runVerdictOf(fieldItem, v) },
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
 								$('span', undefined, k),
@@ -21948,8 +21902,7 @@ ${interpolatedPrompt}`;
 								),
 								String(v)
 							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No option selected. Click to select.')
-						)),
-						...this._buildFieldRunOutcomeHint(fieldItem, v)
+						))
 					))));
 				} else if (fType === 'multiselect' || fType === 'tags') {
 					let selectedArr: string[] = [];
@@ -22139,7 +22092,7 @@ ${interpolatedPrompt}`;
 							formattedVal = formattedNum;
 						}
 					}
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card number-field-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text'), 'data-run-verdict': this._runVerdictOf(fieldItem, v) },
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card number-field-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
 								$('span', undefined, k),
@@ -22163,8 +22116,7 @@ ${interpolatedPrompt}`;
 							formattedVal ? $('div', { style: 'display: inline-flex; align-items: baseline; gap: 6px; background: rgba(234, 179, 8, 0.08); border: 1px solid rgba(234, 179, 8, 0.25); border-radius: 6px; padding: 6px 14px;' },
 								$('span', { style: 'font-size: 1.25em; font-weight: 700; color: #facc15; font-variant-numeric: tabular-nums;' }, formattedVal)
 							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No number set. Click to edit.')
-						)),
-						...this._buildFieldRunOutcomeHint(fieldItem, v)
+						))
 					))));
 				} else if (fType === 'parameters') {
 					// Inputs Primitive
@@ -24136,7 +24088,7 @@ ${interpolatedPrompt}`;
 						))]
 						: (v ? this._renderMarkdown(String(v)) : [$('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No content provided. Click to edit.')]);
 
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': fType, 'data-run-verdict': this._runVerdictOf(fieldItem, v) },
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': fType },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
 								$('span', undefined, k),
@@ -24165,8 +24117,7 @@ ${interpolatedPrompt}`;
 						part(['customFieldView', 'customFieldViews', 'descContentBox', 'descContentBoxes'], $('div.custom-field-view.desc-content-box', { 'data-field-key': textOf(rawKey), 'data-multiline': (isMultiline ? 'true' : 'false'), style: 'cursor: text; max-height: 240px; overflow-y: auto; overflow-x: hidden; word-break: break-word;', title: 'Click to edit manually' },
 							...displayContent
 
-						)),
-						...this._buildFieldRunOutcomeHint(fieldItem, v)
+						))
 					))));
 				}
 			}

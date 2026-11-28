@@ -159,16 +159,6 @@ export function buildTicketBoard<T extends IBoardItemLike>(items: readonly T[], 
 // Card details
 // ---------------------------------------------------------------------------------------------------------------
 
-/**
- * UI-38: the declared-outcome field shown on a card (a select field whose template declares run outcomes): success →
- * check, unsuccessful → error, no outcome → circle.
- */
-export interface IBoardFieldOutcome {
-	readonly label: string;
-	readonly value: string;
-	readonly outcome?: 'success' | 'unsuccessful';
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Remembered mode
 // ---------------------------------------------------------------------------------------------------------------
@@ -273,23 +263,12 @@ export function describeBoardPriority(priority: string | undefined): { readonly 
 	return { text: `${level} priority`, tone: lower === 'high' || lower === 'very high' ? 'high' : 'muted' };
 }
 
-export type BoardCardMetaKind = 'runFailed' | 'outcomeUnsuccessful' | 'outcomeSuccess' | 'outcomeNone' | 'subtasks' | 'none';
+export type BoardCardMetaKind = 'runFailed' | 'subtasks' | 'none';
 
-/** The left footer text of a card: a failure first, else the declared-outcome field (UI-38), else "d / n subtasks". */
-export function describeBoardCardMeta(card: { readonly failure?: unknown; readonly fieldOutcome?: IBoardFieldOutcome; readonly subtasks: { readonly done: number; readonly total: number } }): { readonly kind: BoardCardMetaKind; readonly text: string } {
-	const field = card.fieldOutcome;
-	const fieldText = field ? `${field.label}: ${field.value || '—'}` : '';
-	if (field?.outcome === 'unsuccessful') {
-		return { kind: 'outcomeUnsuccessful', text: fieldText };
-	}
+/** The left footer text of a card: a failure first, else "d / n subtasks". */
+export function describeBoardCardMeta(card: { readonly failure?: unknown; readonly subtasks: { readonly done: number; readonly total: number } }): { readonly kind: BoardCardMetaKind; readonly text: string } {
 	if (card.failure) {
 		return { kind: 'runFailed', text: 'Run failed' };
-	}
-	if (field?.outcome === 'success') {
-		return { kind: 'outcomeSuccess', text: fieldText };
-	}
-	if (field) {
-		return { kind: 'outcomeNone', text: fieldText };
 	}
 	if (card.subtasks.total > 0) {
 		return { kind: 'subtasks', text: `${card.subtasks.done} / ${card.subtasks.total} subtask${card.subtasks.total === 1 ? '' : 's'}` };

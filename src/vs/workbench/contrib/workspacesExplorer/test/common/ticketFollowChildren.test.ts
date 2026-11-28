@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { fieldOutcomeOfEvaluation, IOutcomeRecord, IPropagationStep, propagateDependencies, setFollowDependenciesLine } from '../../common/ticketDependencies.js';
+import { IOutcomeRecord, IPropagationStep, propagateDependencies, setFollowDependenciesLine } from '../../common/ticketDependencies.js';
 import {
 	buildFollowersIndex, canFollow, childOutcome, evaluateFollowedTickets, explicitDependencyOutcome, followersAfterTicketChange, IFollowedState, readFollowChildren,
 	readIndependentFromParent, setFollowChildrenLine, setIndependentFromParentLine
@@ -38,24 +38,17 @@ suite('ticketFollowChildren (CI-62)', () => {
 		assert.ok(withDeps.includes('- **Update Status From Dependencies**: On\n- **Follow Children**: Off'));
 	});
 
-	test('child outcome: declared-outcome field first (UI-38), others by status category, Removed ignored', () => {
-		assert.strictEqual(childOutcome({ fieldOutcome: { outcome: 'success' }, statusCategory: 'Todo' }), 'success');
-		assert.strictEqual(childOutcome({ fieldOutcome: { outcome: 'unsuccessful' }, statusCategory: 'Done' }), 'failed');
-		assert.strictEqual(childOutcome({ fieldOutcome: {}, statusCategory: 'Done' }), 'unfinished', 'an option without outcome is unfinished');
-		assert.strictEqual(childOutcome({ fieldOutcome: {}, statusCategory: 'Blocked' }), 'unfinished');
+	test('child outcome: by status category (CI-72: no field value is judged), Removed ignored', () => {
 		assert.strictEqual(childOutcome({ statusCategory: 'Done' }), 'success');
 		assert.strictEqual(childOutcome({ statusCategory: 'Blocked' }), 'failed');
 		assert.strictEqual(childOutcome({ statusCategory: 'Done', failing: true }), 'failed');
 		assert.strictEqual(childOutcome({ statusCategory: 'In Progress' }), 'unfinished');
 		assert.strictEqual(childOutcome({ statusCategory: 'Todo' }), 'unfinished');
-		assert.strictEqual(childOutcome({ statusCategory: 'Removed', fieldOutcome: { outcome: 'unsuccessful' } }), 'ignored');
+		assert.strictEqual(childOutcome({ statusCategory: 'Removed' }), 'ignored');
 	});
 
-	test('explicit dependency: declared outcome first (UI-38), else the run outcome (CI-59)', () => {
-		assert.strictEqual(explicitDependencyOutcome(undefined, { outcome: 'success' }), 'success');
-		assert.strictEqual(explicitDependencyOutcome(run('success'), { outcome: 'unsuccessful' }), 'failed');
-		assert.strictEqual(explicitDependencyOutcome(run('failed'), {}), 'failed');
-		assert.strictEqual(explicitDependencyOutcome(run('success'), {}), 'success');
+	test('explicit dependency: the run outcome (CI-59)', () => {
+		assert.strictEqual(explicitDependencyOutcome(run('failed')), 'failed');
 		assert.strictEqual(explicitDependencyOutcome(run('success')), 'success');
 		assert.strictEqual(explicitDependencyOutcome(undefined), 'unfinished');
 	});
@@ -64,7 +57,6 @@ suite('ticketFollowChildren (CI-62)', () => {
 		const e = evaluateFollowedTickets([pass('ANYAG-0162'), pass('ANYAG-0163')], []);
 		assert.strictEqual(e.result, 'success');
 		assert.strictEqual(e.summary, 'All 2 children passed (ANYAG-0162, ANYAG-0163)');
-		assert.strictEqual(fieldOutcomeOfEvaluation(e), 'success');
 		assert.strictEqual(evaluateFollowedTickets([pass('A-1')], []).summary, 'Child A-1 passed');
 	});
 
@@ -72,7 +64,6 @@ suite('ticketFollowChildren (CI-62)', () => {
 		const e = evaluateFollowedTickets([pass('A-1'), fail('A-2')], []);
 		assert.strictEqual(e.result, 'failed');
 		assert.strictEqual(e.summary, 'Child A-2 failed');
-		assert.strictEqual(fieldOutcomeOfEvaluation(e), 'unsuccessful');
 		assert.strictEqual(evaluateFollowedTickets([open('A-1'), fail('A-2')], []).result, 'failed');
 	});
 
@@ -101,26 +92,23 @@ suite('ticketFollowChildren (CI-62)', () => {
 		assert.strictEqual(bad.summary, 'Child A-1 failed; Depends On B-1: last run failed');
 	});
 
-	test('guards: workspace root tickets and Removed tickets never follow; test-case parents get a Result', () => {
+	test('guards: workspace root tickets and Removed tickets never follow', () => {
 		assert.strictEqual(canFollow('workspace', 'In Progress'), false);
 		assert.strictEqual(canFollow('task', 'Removed'), false);
 		assert.strictEqual(canFollow('test-case', 'In Progress'), true);
-		assert.strictEqual(fieldOutcomeOfEvaluation(evaluateFollowedTickets([fail('A-1')], [])), 'unsuccessful');
 	});
 
-	test('followers after a change: the parent; explicit dependents only when a Result changed', () => {
+	test('followers after a change: the parent only (a status change of an explicit dependency is no run outcome)', () => {
 		const parentOf = new Map([['A-2', 'A-1']]);
-		const dependents = new Map([['A-2', ['B-1']]]);
-		assert.deepStrictEqual(followersAfterTicketChange('A-2', parentOf, dependents, false), ['A-1']);
-		assert.deepStrictEqual(followersAfterTicketChange('A-2', parentOf, dependents, true), ['A-1', 'B-1']);
-		assert.deepStrictEqual(followersAfterTicketChange('X-1', parentOf, dependents, false), []);
+		assert.deepStrictEqual(followersAfterTicketChange('A-2', parentOf), ['A-1']);
+		assert.deepStrictEqual(followersAfterTicketChange('X-1', parentOf), []);
 	});
 
 	test('chains: a child change propagates to the parent, then the grandparent', async () => {
 		const parentOf = new Map([['TC-1', 'P-1'], ['P-1', 'G-1']]);
 		const followers = buildFollowersIndex(new Map(), parentOf);
 		const visited: IPropagationStep[] = [];
-		await propagateDependencies('TC-1', followers, async step => { visited.push(step); return true; }, 8, followersAfterTicketChange('TC-1', parentOf, new Map(), false));
+		await propagateDependencies('TC-1', followers, async step => { visited.push(step); return true; }, 8, followersAfterTicketChange('TC-1', parentOf));
 		assert.deepStrictEqual(visited.map(s => `${s.ticketId}<${s.triggerId}@${s.depth}`), ['P-1<TC-1@1', 'G-1<P-1@2']);
 		// an unchanged parent stops the chain
 		const stopped: string[] = [];
@@ -160,17 +148,17 @@ suite('ticketFollowChildren (CI-62)', () => {
 	test('independent children (CI-64) are ignored: an unfinished fixture never blocks, a failing one never fails the parent', () => {
 		assert.strictEqual(childOutcome({ statusCategory: 'Todo', independent: true }), 'ignored');
 		assert.strictEqual(childOutcome({ statusCategory: 'Blocked', independent: true }), 'ignored');
-		assert.strictEqual(childOutcome({ fieldOutcome: { outcome: 'unsuccessful' }, statusCategory: 'Done', independent: true }), 'ignored');
+		assert.strictEqual(childOutcome({ statusCategory: 'Done', failing: true, independent: true }), 'ignored');
 		assert.strictEqual(childOutcome({ statusCategory: 'Todo', independent: false }), 'unfinished');
 		// what the updater builds: ignored children are left out of the counted list
-		const counted = (inputs: { id: string; independent?: boolean; statusCategory: 'Todo' | 'Done' | 'Blocked'; fieldOutcome?: { outcome?: 'success' | 'unsuccessful' } }[]): IFollowedState[] =>
+		const counted = (inputs: { id: string; independent?: boolean; statusCategory: 'Todo' | 'Done' | 'Blocked' }[]): IFollowedState[] =>
 			inputs.flatMap(i => { const o = childOutcome(i); return o === 'ignored' ? [] : [{ id: i.id, outcome: o }]; });
 		// passing TC + Todo fixture flagged independent → success
-		assert.strictEqual(evaluateFollowedTickets(counted([{ id: 'TC-1', statusCategory: 'Done', fieldOutcome: { outcome: 'success' } }, { id: 'FX-1', statusCategory: 'Todo', independent: true }]), []).result, 'success');
+		assert.strictEqual(evaluateFollowedTickets(counted([{ id: 'TC-1', statusCategory: 'Done' }, { id: 'FX-1', statusCategory: 'Todo', independent: true }]), []).result, 'success');
 		// unflagged → pending (no change)
-		assert.strictEqual(evaluateFollowedTickets(counted([{ id: 'TC-1', statusCategory: 'Done', fieldOutcome: { outcome: 'success' } }, { id: 'FX-1', statusCategory: 'Todo' }]), []).result, 'pending');
+		assert.strictEqual(evaluateFollowedTickets(counted([{ id: 'TC-1', statusCategory: 'Done' }, { id: 'FX-1', statusCategory: 'Todo' }]), []).result, 'pending');
 		// a failing independent child is ignored
-		assert.strictEqual(evaluateFollowedTickets(counted([{ id: 'TC-1', statusCategory: 'Done', fieldOutcome: { outcome: 'success' } }, { id: 'FX-1', statusCategory: 'Blocked', independent: true }]), []).result, 'success');
+		assert.strictEqual(evaluateFollowedTickets(counted([{ id: 'TC-1', statusCategory: 'Done' }, { id: 'FX-1', statusCategory: 'Blocked', independent: true }]), []).result, 'success');
 		// all children independent → nothing counted → none (no change)
 		assert.strictEqual(evaluateFollowedTickets(counted([{ id: 'FX-1', statusCategory: 'Done', independent: true }]), []).result, 'none');
 		// explicit Depends On on an independent ticket still counts (dependencies are not filtered)

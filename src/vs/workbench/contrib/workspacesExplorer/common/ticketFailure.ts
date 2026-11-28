@@ -7,7 +7,6 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { ChildCountMode, CHILD_COUNT_MODES, isSubtreeNodeVisible, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary } from './ticketSubtreeCount.js';
-import { ITicketFieldOutcome } from './fieldRunOutcome.js';
 
 /**
  * Failing tickets in the Workspaces tree (UI-20).
@@ -21,11 +20,10 @@ import { ITicketFieldOutcome } from './fieldRunOutcome.js';
  *    `dismissedBy` in the record) clears it, and the next failed run writes a fresh record that shows red again.
  *    A run stopped by the user (`Stopped`) is not a failure. A legacy Status `Failed` (runs before CI-58) still counts
  *    unless a newer record says the last run completed or the failure was dismissed.
- *    UI-39: a run whose steps all succeeded but whose success criteria were not met (a field's value is
- *    unsuccessful at the end of the run) is recorded as `Unsuccessful` and counts like `Failed`.
- * 2. Declared outcome (UI-38 / UI-39): a field with success criteria (`successCriteria`, see fieldSuccessCriteria.ts)
- *    holds a value that makes a run unsuccessful. No field label or value has a meaning of its own.
- * 3. Workflow tickets: the latest run in `.agents/workflow_runs.json` (newest first) has status `failed`.
+ *    A run fails only when a component errors (not ignored, see ignoreError.ts) or a Check does not pass (CI-72):
+ *    field values are never judged. A legacy `Unsuccessful` record (UI-39, before CI-72: every step succeeded, only a
+ *    field value was judged) is read as `Completed`.
+ * 2. Workflow tickets: the latest run in `.agents/workflow_runs.json` (newest first) has status `failed`.
  *
  * Tickets whose status counts as removed never fail. Done tickets still do (a Done task with a failed test is a problem).
  * Failures propagate to every ancestor regardless of the status filter; failures hidden by the filter are marked so.
@@ -44,12 +42,8 @@ export const FAILING_TOOLTIP_CAP = 5;
 
 /** `.agents/last_run.json`: the outcome of the ticket's most recent run. */
 export interface ITicketLastRunRecord {
-	/**
-	 * `Stopped`: a person stopped the run (CI-25 "Stop this run" at a gate); neither a failure nor a success.
-	 * `Unsuccessful` (UI-39): every step finished, but a field's success criteria were not met (`failedStep`: the field,
-	 * `error`: the reason, e.g. "Result is Error; a run succeeds when Result is Pass"); counts like `Failed`.
-	 */
-	readonly status: 'Completed' | 'Failed' | 'Unsuccessful' | 'Stopped';
+	/** `Stopped`: a person stopped the run (CI-25 "Stop this run" at a gate); neither a failure nor a success. */
+	readonly status: 'Completed' | 'Failed' | 'Stopped';
 	/** ISO time the run finished. */
 	readonly at: string;
 	/** Label of the first failed component. */
@@ -73,8 +67,6 @@ export interface IWorkflowRunHead {
 export interface ITicketFailureInput {
 	readonly status?: string;
 	readonly removed: boolean;
-	/** UI-38: the ticket's deciding declared-outcome field (see `combineFieldOutcomes`). */
-	readonly fieldOutcome?: ITicketFieldOutcome;
 	readonly lastRun?: ITicketLastRunRecord;
 	readonly workflowRun?: IWorkflowRunHead;
 }
@@ -100,6 +92,10 @@ export function parseTicketLastRunRecord(text: string | undefined): ITicketLastR
 			return undefined;
 		}
 		const str = (key: string) => typeof raw[key] === 'string' && raw[key] ? raw[key] as string : undefined;
+		// CI-72: a legacy `Unsuccessful` record (UI-39) is a run whose steps all succeeded: a successful run
+		if (raw.status === 'Unsuccessful') {
+			return { status: 'Completed', at: raw.at };
+		}
 		const record: { -readonly [K in keyof ITicketLastRunRecord]: ITicketLastRunRecord[K] } = { status: raw.status, at: raw.at };
 		const failedStep = str('failedStep');
 		const error = str('error');
@@ -133,7 +129,7 @@ export function formatTicketLastRunRecord(record: ITicketLastRunRecord): string 
  * `stoppedByUser`: a person stopped the run at a gate; the step it stopped at "failed", but the run is `Stopped`
  * (not red, not a failure for dependents).
  */
-export function ticketLastRunRecordFromSteps(steps: readonly { readonly status: string; readonly fieldLabel?: string; readonly error?: string }[] | undefined, at: Date, stoppedByUser = false, unsuccessful?: readonly { readonly label: string; readonly reason: string }[]): ITicketLastRunRecord {
+export function ticketLastRunRecordFromSteps(steps: readonly { readonly status: string; readonly fieldLabel?: string; readonly error?: string }[] | undefined, at: Date, stoppedByUser = false): ITicketLastRunRecord {
 	if (stoppedByUser) {
 		return { status: 'Stopped', at: at.toISOString() };
 	}
@@ -141,16 +137,12 @@ export function ticketLastRunRecordFromSteps(steps: readonly { readonly status: 
 	if (failed) {
 		return { status: 'Failed', at: at.toISOString(), failedStep: failed.fieldLabel || undefined, error: failed.error ? truncate(failed.error, 500) : undefined };
 	}
-	// UI-39: all steps finished, but the success criteria of a field were not met
-	if (unsuccessful && unsuccessful.length > 0) {
-		return { status: 'Unsuccessful', at: at.toISOString(), failedStep: unsuccessful.map(u => u.label).join(', '), error: truncate(unsuccessful.map(u => u.reason).join('; '), 500) };
-	}
 	return { status: 'Completed', at: at.toISOString() };
 }
 
-/** Whether a record is a run that counts as failed: `Failed`, or `Unsuccessful` (UI-39: success criteria not met). */
+/** Whether a record is a failed run. */
 export function isFailedRunRecord(record: ITicketLastRunRecord | undefined): boolean {
-	return record?.status === 'Failed' || record?.status === 'Unsuccessful';
+	return record?.status === 'Failed';
 }
 
 /**
@@ -160,8 +152,7 @@ export function isFailedRunRecord(record: ITicketLastRunRecord | undefined): boo
 export function lastRunOutcome(record: ITicketLastRunRecord | undefined): 'success' | 'failed' | undefined {
 	switch (record?.status) {
 		case 'Completed': return 'success';
-		case 'Failed':
-		case 'Unsuccessful': return 'failed';
+		case 'Failed': return 'failed';
 		default: return undefined;
 	}
 }
@@ -253,9 +244,6 @@ export function detectTicketFailure(input: ITicketFailureInput): ITicketFailure 
 		const num = input.workflowRun.runNumber !== undefined ? ` #${input.workflowRun.runNumber}` : '';
 		reasons.push(`Last workflow run${num} failed${when ? ` ${when}` : ''}`);
 	}
-	if (input.fieldOutcome?.outcome === 'unsuccessful') {
-		reasons.push(input.fieldOutcome.reason ?? `${input.fieldOutcome.label}: ${input.fieldOutcome.value} (unsuccessful run)`);
-	}
 	if (reasons.length === 0) {
 		return undefined;
 	}
@@ -274,21 +262,12 @@ function describeRunFailure(status: string | undefined, lastRun: ITicketLastRunR
 			return undefined;
 		}
 		const when = formatFailureTime(lastRun.at);
-		let reason: string;
-		if (lastRun.status === 'Unsuccessful') {
-			// UI-39: "Last run unsuccessful (2026-11-28 14:02): Result is Error; a run succeeds when Result is Pass"
-			reason = when ? `Last run unsuccessful (${when})` : 'Last run unsuccessful';
-			if (lastRun.error) {
-				reason += `: ${truncate(lastRun.error, 160)}`;
-			}
-		} else {
-			reason = when ? `Last run failed (${when})` : 'Last run failed';
-			if (lastRun.failedStep) {
-				reason += ` — component '${lastRun.failedStep}' failed`;
-			}
-			if (lastRun.error) {
-				reason += `: ${truncate(lastRun.error, 120)}`;
-			}
+		let reason = when ? `Last run failed (${when})` : 'Last run failed';
+		if (lastRun.failedStep) {
+			reason += ` — component '${lastRun.failedStep}' failed`;
+		}
+		if (lastRun.error) {
+			reason += `: ${truncate(lastRun.error, 120)}`;
 		}
 		if (status && !isFailedRunStatus(status)) {
 			reason += ` — the status (${status.trim()}) does not clear it; run again or Clear Failure Mark`;

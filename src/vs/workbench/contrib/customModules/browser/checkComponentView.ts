@@ -5,9 +5,9 @@
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { CheckMode, checkModeOf, criteriaForMode, describeCheckSummary, ICheckComponentConfig, ICheckRunResult } from '../common/checkComponent.js';
+import { CheckMode, checkMainOutput, checkModeOf, criteriaForMode, describeCheckSummary, ICheckComponentConfig, ICheckRunResult } from '../common/checkComponent.js';
 import { FAILED_IGNORED_BADGE, IGNORE_ERROR_LABEL, IGNORE_ERROR_TOOLTIP } from '../common/ignoreError.js';
-import { renderSuccessCriteriaRow } from './successCriteriaEditor.js';
+import { renderCheckCriteriaEditor } from './checkCriteriaEditor.js';
 
 /**
  * UI of the Check component (CI-71) and of the "Ignore error" switch of runnable cards. Shared by the template designer
@@ -26,7 +26,7 @@ export interface ICheckConfigFormOptions {
 
 /**
  * The Check settings: "Value to check" (text with {variables}) + Insert Context chips, Text / Number mode, the
- * success-criteria editor of UI-39 (without its on / off switch) and the plain-language summary. `onChange` gets the
+ * condition editor (checkCriteriaEditor.ts) and the plain-language summary. `onChange` gets the
  * whole new config after every edit.
  */
 export function renderCheckConfigForm(container: HTMLElement, initial: ICheckComponentConfig, onChange: (next: ICheckComponentConfig) => void, options: ICheckConfigFormOptions): void {
@@ -96,15 +96,14 @@ export function renderCheckConfigForm(container: HTMLElement, initial: ICheckCom
 	const renderCriteria = () => {
 		clearNode(criteriaMount);
 		if (options.readOnly) {
-			append(criteriaMount, $('div.success-criteria-summary', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.45;' }, describeCheckSummary(config)));
+			append(criteriaMount, $('div.check-criteria-summary', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.45;' }, describeCheckSummary(config)));
 			return;
 		}
-		// The UI-39 editor edits `successCriteria` of a text / number field: a proxy mapped onto checkCriteria
-		const proxy = { id: 'check', label: 'value', type: checkModeOf(config), successCriteria: config.checkCriteria ? JSON.parse(JSON.stringify(config.checkCriteria)) : undefined };
-		renderSuccessCriteriaRow(criteriaMount, proxy, () => {
-			config.checkCriteria = proxy.successCriteria;
+		const initialCriteria = config.checkCriteria ? JSON.parse(JSON.stringify(config.checkCriteria)) : undefined;
+		renderCheckCriteriaEditor(criteriaMount, checkModeOf(config), initialCriteria, criteria => {
+			config.checkCriteria = criteria;
 			onChange({ ...config });
-		}, { alwaysOn: true, heading: 'Passes when the value:', summary: () => describeCheckSummary({ ...config, checkCriteria: proxy.successCriteria }) });
+		}, { heading: 'Passes when the value:', summary: () => describeCheckSummary(config) });
 	};
 	renderCriteria();
 }
@@ -139,7 +138,7 @@ export function renderCheckResultView(container: HTMLElement, result: ICheckRunR
 	}
 	append(box, $('div', { style: 'font-size: 11px; opacity: 0.75;' }, 'Checked value:'));
 	append(box, $('pre.check-result-actual', { style: 'margin: 0; padding: 4px 6px; max-height: 160px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 11px; background: rgba(0, 0, 0, 0.25); border-radius: 4px;' }, result.actual === '' ? '(empty)' : result.actual));
-	append(box, $('div.check-result-output', { style: 'font-size: 11px; opacity: 0.8;', title: 'What this card\'s output variable holds' }, `Output: ${result.output}`));
+	append(box, $('div.check-result-output', { style: 'font-size: 11px; opacity: 0.8;', title: 'What this card\'s output variable holds (true when the Check passed, false when it did not)' }, `Output: ${checkMainOutput(result)}`));
 }
 
 export interface IIgnoreErrorToggleOptions {

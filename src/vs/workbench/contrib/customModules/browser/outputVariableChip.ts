@@ -10,6 +10,7 @@ import { IClipboardService } from '../../../../platform/clipboard/common/clipboa
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ICustomField } from '../../entityPersistence/common/entityPersistence.js';
+import { describeComponentOutput } from '../common/componentOutput.js';
 import { countOutputVariableReferences, findOutputVariableReferences, formatOutputVariableReference, getOutputVariableHoverEntries, getOutputVariableInfo, IOutputVariableReference, validateOutputVariableName } from '../common/outputVariable.js';
 
 /**
@@ -41,11 +42,12 @@ export interface IOutputVariableChipEditOptions {
 const MAX_LISTED_REFERENCES = 12;
 
 /**
- * Tooltip of the chip (CI-69): only the ways to use the card's output — `{name}` in this ticket or a workflow,
+ * Tooltip of the chip (CI-69): what the output is (CI-72), then only the ways to use it — `{name}` in this ticket or a workflow,
  * `TICKET_CONTEXT["<Title>"]` and the plain variable in Python. Click copies `{name}`.
  */
 export function outputVariableChipTooltip(field: ICustomField, name: string): string {
-	const lines = [`Exported variable of this card — click to copy ${formatOutputVariableReference(name)}`, ''];
+	// CI-72: the shape of the output is visible (no invisible rules)
+	const lines = [`Exported variable of this card — click to copy ${formatOutputVariableReference(name)}`, `Output: ${describeComponentOutput(field.type)}`, ''];
 	for (const e of getOutputVariableHoverEntries(field, name)) {
 		lines.push(`${e.reference} — ${e.description}`);
 	}

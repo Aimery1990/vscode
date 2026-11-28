@@ -20,11 +20,10 @@ import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowT
 import { openSubWorkflowTicketCanvas } from '../../workflowsManager/browser/subWorkflowLiveView.js';
 import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEditorInput.js';
 import {
-	buildTicketBoard, cleanAgentName, collectBoardLabels, IBoardFieldOutcome, countSubtasks, describeBoardCardMeta, describeBoardPriority,
+	buildTicketBoard, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority,
 	filterBoardCards, IBoardGroup, IBoardStatusColumn, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, TicketPageMode, updateBoardModeKeys
 } from '../common/ticketBoardModel.js';
 import { getLabelColor, ITicketLabelDefinition } from '../common/ticketLabels.js';
-import { describeTicketFieldOutcome } from '../common/fieldRunOutcome.js';
 import { findStatusOption, findTemplateForType, resolveEffectiveStatusOptions } from '../common/ticketStatusPicker.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../common/workspaceLifecycle.js';
 import { CanonicalStatusCategory, IWorkspaceStatusesInfo, IWorkspacesExplorerService, WORKSPACE_PANE_VIEW_ID } from '../common/workspacesExplorer.js';
@@ -55,8 +54,6 @@ export interface ITicketBoardCard {
 	readonly labels: readonly string[];
 	readonly subtasks: { readonly done: number; readonly total: number };
 	readonly failure?: { readonly reasons: readonly string[] };
-	/** UI-38: the declared-outcome field (from the sub-tree scan). */
-	readonly fieldOutcome?: IBoardFieldOutcome;
 	/** "Current AI Agent" of the ticket, when set. */
 	readonly agent?: string;
 }
@@ -301,7 +298,6 @@ export class TicketBoardController extends Disposable {
 					labels: text !== undefined ? readTicketLabels(text) : [],
 					subtasks: countSubtasks(node.children),
 					failure: node.failure,
-					fieldOutcome: node.fieldOutcome,
 					agent: text !== undefined ? cleanAgentName(readTopLevelMetadata(text, 'Current AI Agent')) : undefined
 				};
 			}));
@@ -662,8 +658,7 @@ export const TICKET_BOARD_CSS = `
 .ticket-board-card .labels { display: flex; flex-wrap: wrap; gap: 6px; }
 .ticket-board-card .label { font-size: 12px; padding: 2px 8px; border-radius: 4px; }
 .ticket-board-card .meta { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--tb-muted); }
-.ticket-board-card .meta.runFailed, .ticket-board-card .meta.outcomeUnsuccessful { color: var(--tb-danger); }
-.ticket-board-card .meta.outcomeSuccess { color: var(--tb-success); }
+.ticket-board-card .meta.runFailed { color: var(--tb-danger); }
 .ticket-board-card .agent { font-size: 12.5px; color: var(--tb-muted); }
 .ticket-board-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--tb-border);
 	font-size: 13px; color: var(--tb-muted); }
@@ -890,8 +885,8 @@ function renderCard(card: ITicketBoardCard, inDone: boolean, opts: ITicketBoardR
 	if (meta.kind !== 'none' || card.agent) {
 		const footer = append(el, $('div.line'));
 		if (meta.kind !== 'none') {
-			const icon = meta.kind === 'runFailed' || meta.kind === 'outcomeUnsuccessful' ? Codicon.error : meta.kind === 'outcomeSuccess' ? Codicon.pass : meta.kind === 'outcomeNone' ? Codicon.circleLargeOutline : Codicon.checklist;
-			const tooltip = card.failure ? `Failing:\n${card.failure.reasons.map(r => `• ${r}`).join('\n')}` : card.fieldOutcome && meta.kind.startsWith('outcome') ? describeTicketFieldOutcome(card.fieldOutcome) : meta.text;
+			const icon = meta.kind === 'runFailed' ? Codicon.error : Codicon.checklist;
+			const tooltip = card.failure ? `Failing:\n${card.failure.reasons.map(r => `• ${r}`).join('\n')}` : meta.text;
 			const metaEl = append(footer, $(`span.meta.${meta.kind}`, { title: tooltip }));
 			append(metaEl, iconSpan('', icon));
 			append(metaEl, $('span', undefined, meta.text));

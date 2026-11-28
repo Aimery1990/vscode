@@ -9,9 +9,6 @@ import { ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtr
 import { canonicalTreeKey, flattenTicketSubtree, ITicketSearchEntry, ITicketSearchIndex } from '../common/ticketSearch.js';
 import { readIndependentFromParent } from '../common/ticketFollowChildren.js';
 import { detectTicketFailure, ITicketFailure, ITicketLastRunRecord, IWorkflowRunHead, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
-import { combineFieldOutcomes, fieldOutcomesFromEntries, ITicketFieldOutcome, readTicketFieldEntries, runOutcomeFields } from '../common/fieldRunOutcome.js';
-import { ICustomModulesService } from '../../customModules/common/customModules.js';
-import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ITicketLabelDefinition, parseLabelDefinitions, renameTicketLabels, serializeLabelDefinitions, TICKET_LABELS_METADATA_KEY } from '../common/ticketLabels.js';
 import { migrateStatus, readTicketLabels, readTicketStatus, REMOVED_STATUS_KEY, setTicketLabelsLine, setTicketStatusLine, STATUS_MAPPING_KEY, TICKET_STATUSES_KEY, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -23,12 +20,12 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
-import { findStatusOption, findTemplateForType, ITemplateStatusLike, resolveEffectiveStatusOptions, setTicketPriorityLine } from '../common/ticketStatusPicker.js';
+import { findStatusOption, ITemplateStatusLike, resolveEffectiveStatusOptions, setTicketPriorityLine } from '../common/ticketStatusPicker.js';
 import { ITicketRestoreResult, resolveRestoreStatus } from '../common/ticketRestore.js';
 import { ITicketChangeRecord, parseTicketChangeRecords, TICKET_CHANGE_RECORDS_HEADING, TicketChangeActorInput } from '../common/ticketChangeLog.js';
 import { TicketWorklogStorage } from './ticketWorklogStorage.js';
 import { AgentScopeType, IAgentsManagerService, getGlobalDefaultModel } from '../../agentsManager/common/agentsManager.js';
-import { ICustomField, IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
+import { IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
 import { FREESTYLE_PROGRAMMATIC_CREATE_ERROR, ensureFreestyleSchema, isFreestyleTicketType } from '../../customModules/common/freestyleTicket.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { ISubWorkflowDefinition } from '../../workflowsManager/common/workflowExecutionModel.js';
@@ -54,8 +51,6 @@ interface ISubtreeLevelEntry {
 	readonly ticketId: string;
 	readonly title?: string;
 	readonly type: string;
-	/** UI-38: short custom field entries of ticket.md (the declared-outcome fields are picked by the template). */
-	readonly fieldEntries?: readonly { readonly label: string; readonly value: string }[];
 	readonly lastRun?: ITicketLastRunRecord;
 	readonly workflowRun?: IWorkflowRunHead;
 	/** CI-64: Independent from Parent. */
@@ -80,9 +75,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		labels?: string[];
 		ticketId?: string;
 		title?: string;
-		/** UI-38: the short custom field entries found in the 8KB head of ticket.md. */
-		fieldEntries?: { label: string; value: string }[];
-		/** UI-20: ticket.md is longer than the head read (more field entries may follow). */
+		/** UI-20: ticket.md is longer than the head read (the Link section may follow). */
 		headTruncated?: boolean;
 		/** CI-64: Independent from Parent (found in the head, or in the full read when the head was truncated). */
 		independent?: boolean;
@@ -98,11 +91,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	private readonly _subtreeLevelInFlight = new Map<string, Promise<readonly ISubtreeLevelEntry[]>>();
 	/** UI-20: failing tickets (normalized folder URI), refreshed whenever a sub-tree summary containing them is built. */
 	private readonly _ticketFailures = new Map<string, ITicketFailure>();
-	/** UI-38: declared-outcome fields of tickets (normalized folder URI), refreshed like {@link _ticketFailures}. */
-	private readonly _ticketFieldOutcomes = new Map<string, ITicketFieldOutcome>();
-	/** UI-38: templates per workspace root, for the select fields declaring run outcomes. */
-	private readonly _outcomeTemplateCache = new Map<string, { at: number; byType: (type: string) => ICustomField[] }>();
-	private _listeningToTemplates = false;
 	/** CI-64: ticket folders flagged Independent from Parent (filled with the sub-tree levels, like the test results). */
 	private readonly _ticketIndependent = new Map<string, true>();
 	/** UI-17: assembled sub-tree summaries; a stale entry is still served by peek (no flicker) until recomputed. */
@@ -261,9 +249,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			this._subtreeSummaryCache.clear();
 			this._subtreeSummaryInFlight.clear();
 			this._ticketFailures.clear();
-			this._ticketFieldOutcomes.clear();
 			this._ticketIndependent.clear();
-			this._outcomeTemplateCache.clear();
 			for (const computation of this._subtreeComputations) {
 				computation.dirty = true;
 			}
@@ -278,7 +264,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					this._subtreeSummaryCache.delete(k);
 				}
 			}
-			for (const map of [this._childEntityMetaCache, this._ticketFailures, this._ticketFieldOutcomes, this._ticketIndependent]) {
+			for (const map of [this._childEntityMetaCache, this._ticketFailures, this._ticketIndependent]) {
 				for (const k of Array.from(map.keys())) {
 					if (under(k)) {
 						map.delete(k);
@@ -301,8 +287,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		@IEditorService private readonly editorService: IEditorService,
 		@ITerminalService private readonly terminalService: ITerminalService,
 		@IDebugService private readonly debugService: IDebugService,
-		@ICommandService private readonly commandService: ICommandService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService
+		@ICommandService private readonly commandService: ICommandService
 	) {
 		super();
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, undefined, this._store)(e => {
@@ -984,7 +969,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	private async _readChildEntityMetadataFast(
 		childUri: URI,
 		fallbackName: string
-	): Promise<{ type: ResourceType; status?: string; labels?: string[]; ticketId?: string; title?: string; fieldEntries?: { label: string; value: string }[]; headTruncated?: boolean; independent?: boolean }> {
+	): Promise<{ type: ResourceType; status?: string; labels?: string[]; ticketId?: string; title?: string; headTruncated?: boolean; independent?: boolean }> {
 		const cacheKey = this.normalizeUriString(childUri);
 		const snap = this.getMetadataSnapshot(childUri);
 		const cached = this._childEntityMetaCache.get(cacheKey);
@@ -997,7 +982,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				labels: cached.labels,
 				ticketId: resolvedId,
 				title: resolvedTitle,
-				fieldEntries: cached.fieldEntries,
 				headTruncated: cached.headTruncated,
 				independent: cached.independent
 			};
@@ -1012,7 +996,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		let ticketIdFromTicket = '';
 		let titleFromTicket = '';
 		let foundTicketFile = false;
-		let fieldEntries: { label: string; value: string }[] | undefined;
 		let headTruncated = false;
 		let independent = false;
 
@@ -1021,7 +1004,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				const content = await this.fileService.readFile(uri, { length: 8192 });
 				const text = content.value.toString();
 				foundTicketFile = true;
-				fieldEntries = readTicketFieldEntries(text);
 				headTruncated = content.value.byteLength >= 8192;
 				independent = readIndependentFromParent(text);
 
@@ -1146,7 +1128,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			labels: detectedLabels,
 			ticketId: resolvedTicketId,
 			title: resolvedTitle || undefined,
-			fieldEntries,
 			headTruncated,
 			independent,
 			timestamp: Date.now()
@@ -1277,25 +1258,22 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	}
 
 	/**
-	 * UI-20: the failure signals of one ticket folder besides its status: the custom field entries (UI-38, from the
-	 * cached 8KB head, or the whole ticket.md when the head was cut), last_run.json and the head of
-	 * workflow_runs.json (workflow tickets only).
+	 * UI-20: the failure signals of one ticket folder besides its status: last_run.json and the head of
+	 * workflow_runs.json (workflow tickets only); CI-64: the Independent from Parent flag (from the cached 8KB head,
+	 * or the whole ticket.md when the head was cut).
 	 */
-	private async _readTicketFailureSignals(ticketUri: URI, meta: { type: ResourceType; status?: string; fieldEntries?: { label: string; value: string }[]; headTruncated?: boolean; independent?: boolean }): Promise<Pick<ISubtreeLevelEntry, 'fieldEntries' | 'lastRun' | 'workflowRun' | 'independent'>> {
+	private async _readTicketFailureSignals(ticketUri: URI, meta: { type: ResourceType; status?: string; headTruncated?: boolean; independent?: boolean }): Promise<Pick<ISubtreeLevelEntry, 'lastRun' | 'workflowRun' | 'independent'>> {
 		const configDir = URI.joinPath(ticketUri, '.agents');
-		let fieldEntries = meta.fieldEntries;
 		let independent = meta.independent;
-		// the Link section (CI-64 flag) and the field entries may follow a truncated head
+		// the Link section (CI-64 flag) may follow a truncated head
 		if (meta.headTruncated) {
 			for (const uri of [URI.joinPath(configDir, 'ticket.md'), URI.joinPath(ticketUri, 'ticket.md')]) {
 				try {
 					const fullText = (await this.fileService.readFile(uri, { length: 1024 * 1024 })).value.toString();
-					fieldEntries = readTicketFieldEntries(fullText);
 					independent = readIndependentFromParent(fullText);
 					// remember the full read in the metadata cache (dropped with it when ticket.md changes)
 					const cachedMeta = this._childEntityMetaCache.get(this.normalizeUriString(ticketUri));
 					if (cachedMeta) {
-						cachedMeta.fieldEntries = fieldEntries;
 						cachedMeta.independent = independent;
 						cachedMeta.headTruncated = false;
 					}
@@ -1320,7 +1298,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				// never ran
 			}
 		}
-		return { fieldEntries, lastRun, workflowRun, independent };
+		return { lastRun, workflowRun, independent };
 	}
 
 	/** The direct child ticket folders of `folderUri` (cached; reuses the cached 8KB ticket.md metadata reads). */
@@ -1379,55 +1357,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		return folderUri.path.endsWith('.code-workspace') ? dirname(folderUri) : folderUri;
 	}
 
-	/**
-	 * UI-38: per ticket type, the select fields its template declares run outcomes on (templates of the workspace of
-	 * `folder`, cached briefly; dropped when templates change). The templates service is looked up lazily (it depends
-	 * on this service); without it nothing has a declared outcome.
-	 */
-	private async _outcomeFieldsResolver(folder: URI): Promise<(type: string) => ICustomField[]> {
-		const none = () => [];
-		let root: URI;
-		try {
-			root = await this.findWorkspaceRootUri(folder);
-		} catch {
-			root = folder;
-		}
-		const key = this.normalizeUriString(root);
-		const cached = this._outcomeTemplateCache.get(key);
-		if (cached && Date.now() - cached.at < 30000) {
-			return cached.byType;
-		}
-		try {
-			const customModulesService = this.instantiationService.invokeFunction(accessor => accessor.get(ICustomModulesService));
-			if (!this._listeningToTemplates) {
-				this._listeningToTemplates = true;
-				// a template's declared outcomes changed: every icon / failure may change
-				this._register(customModulesService.onDidChangeModules(() => this.refreshCaches()));
-			}
-			const modules = await customModulesService.getCustomModules(root);
-			const memo = new Map<string, ICustomField[]>();
-			const byType = (type: string) => {
-				const k = (type || '').toLowerCase();
-				let fields = memo.get(k);
-				if (!fields) {
-					fields = runOutcomeFields(findTemplateForType(modules, type)?.fields);
-					memo.set(k, fields);
-				}
-				return fields;
-			};
-			this._outcomeTemplateCache.set(key, { at: Date.now(), byType });
-			return byType;
-		} catch {
-			return none;
-		}
-	}
-
 	peekTicketFailure(ticketUri: URI): ITicketFailure | undefined {
 		return this._ticketFailures.get(this.normalizeUriString(ticketUri));
-	}
-
-	peekTicketFieldOutcome(ticketUri: URI): ITicketFieldOutcome | undefined {
-		return this._ticketFieldOutcomes.get(this.normalizeUriString(ticketUri));
 	}
 
 	peekTicketIndependentFromParent(ticketUri: URI): boolean {
@@ -1480,7 +1411,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		this._subtreeComputations.add(computation);
 		const promise = (async (): Promise<ITicketSubtreeSummary> => {
 			const wsStatuses = await this.getWorkspaceStatuses(base);
-			const outcomeFieldsOf = await this._outcomeFieldsResolver(base);
 			const maxDepth = WorkspacesExplorerService.SUBTREE_MAX_DEPTH;
 			const maxNodes = WorkspacesExplorerService.SUBTREE_MAX_NODES;
 			let nodeCount = 0;
@@ -1521,18 +1451,12 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				const childLists = await Promise.all(entries.map(e => build(e.uri, depth + 1)));
 				return entries.map((e, i): ITicketSubtreeNode => {
 					const removed = this._isRemovedStatus(e.status, wsStatuses);
-					const fieldOutcome = combineFieldOutcomes(fieldOutcomesFromEntries(e.fieldEntries, outcomeFieldsOf(e.type)));
-					const failure = detectTicketFailure({ status: e.status, removed, fieldOutcome, lastRun: e.lastRun, workflowRun: e.workflowRun });
+					const failure = detectTicketFailure({ status: e.status, removed, lastRun: e.lastRun, workflowRun: e.workflowRun });
 					const failureKey = this.normalizeUriString(e.uri);
 					if (failure) {
 						this._ticketFailures.set(failureKey, failure);
 					} else {
 						this._ticketFailures.delete(failureKey);
-					}
-					if (fieldOutcome && !removed) {
-						this._ticketFieldOutcomes.set(failureKey, fieldOutcome);
-					} else {
-						this._ticketFieldOutcomes.delete(failureKey);
 					}
 					if (e.independent) {
 						this._ticketIndependent.set(failureKey, true);
@@ -1545,7 +1469,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 						children: childLists[i],
 						label: e.label,
 						failure,
-						fieldOutcome: !removed ? fieldOutcome : undefined,
 						resource: e.uri,
 						ticketId: e.ticketId,
 						title: e.title,

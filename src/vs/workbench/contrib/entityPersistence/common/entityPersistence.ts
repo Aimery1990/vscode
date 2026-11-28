@@ -685,23 +685,6 @@ export interface ICustomField {
 	/** Initial value seeded when the component is created (e.g. the Python script template). Read as a fallback after type-specific content such as `pythonCode`. */
 	defaultValue?: string;
 	options?: string[];
-	/**
-	 * Select / text / textarea / number fields (UI-39): which values mean a successful run of the ticket (any other
-	 * value: unsuccessful; empty: not judged), e.g. `{ values: [Pass] }`. See
-	 * `workspacesExplorer/common/fieldSuccessCriteria.ts`.
-	 */
-	successCriteria?: {
-		values?: string[];
-		notJudged?: string[];
-		conditions?: { op: 'equals' | 'contains' | 'like'; value: string; ignoreCase?: boolean }[];
-		equals?: number;
-		min?: number;
-		minInclusive?: boolean;
-		max?: number;
-		maxInclusive?: boolean;
-	};
-	/** UI-38 select fields, still read (replaced by {@link successCriteria} when the template is edited). */
-	runOutcome?: { success?: string[]; unsuccessful?: string[] };
 	itemFields?: ICustomField[];
 	componentRef?: string;
 	buttons?: IActionButton[];
@@ -730,8 +713,8 @@ export interface ICustomField {
 		max?: number;
 		maxInclusive?: boolean;
 	};
-	/** Check component: result of the last run (passed, actual value, expected condition, output, error). */
-	checkLastResult?: { passed: boolean; actual: string; expected: string; output: string; error?: string; at?: string; durationMs?: number };
+	/** Check component: result of the last run (passed, actual value, expected condition, error). */
+	checkLastResult?: { passed: boolean; actual: string; expected: string; error?: string; at?: string; durationMs?: number };
 	defaultUrl?: string;
 	lastResolvedUrl?: string;
 	browserMaxRetries?: number;

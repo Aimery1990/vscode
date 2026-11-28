@@ -11,7 +11,7 @@ import { readTopLevelMetadata } from './workspaceLifecycle.js';
  * - all dependencies' latest outcomes succeeded → the dependent's "on successful run" status (CI-58, default Done);
  * - any dependency's latest outcome failed → its "on unsuccessful run" status (default Blocked), even when it was Done;
  * - otherwise (some dependency never ran) → no change.
- * A select field with template-declared run outcomes (UI-38) gets its first option of that outcome as well. A dependency-driven change is itself an outcome (a
+ * A dependency-driven change is itself an outcome (a
  * "derived" one) for the tickets depending on that ticket, so chains propagate (cycle-safe, depth-limited).
  *
  * This module is the pure part: the ticket.md lines, outcomes and the evaluation / propagation logic.
@@ -190,11 +190,6 @@ export function evaluateDependencies(deps: readonly IDependencyState[]): Depende
 		return { result: 'pending', neverRanIds: neverRan, summary: `${neverRan.join(', ')} never ran` };
 	}
 	return { result: 'success', summary: `all ${deps.length} dependenc${deps.length === 1 ? 'y' : 'ies'} succeeded` };
-}
-
-/** The run outcome of an evaluation (UI-38: for a declared-outcome field), or undefined when nothing changes. */
-export function fieldOutcomeOfEvaluation(evaluation: DependencyEvaluation): 'success' | 'unsuccessful' | undefined {
-	return evaluation.result === 'success' ? 'success' : evaluation.result === 'failed' ? 'unsuccessful' : undefined;
 }
 
 /** Reverse index: dependency ID → IDs of the tickets that depend on it (upper case). */

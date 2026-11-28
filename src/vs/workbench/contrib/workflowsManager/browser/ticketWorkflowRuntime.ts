@@ -32,7 +32,6 @@ import { decideTicketRunStatus } from './runCompletionStatus.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { ticketLastRunRecordFromSteps, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
-import { evaluateRunSuccessCriteria, IUnsuccessfulField } from '../../workspacesExplorer/common/fieldSuccessCriteria.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
@@ -53,7 +52,8 @@ import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicke
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases } from '../../customModules/common/outputVariable.js';
-import { buildCheckTicketValue, effectiveCheckConfig, evaluateCheck, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
+import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
+import { buildCheckTicketValue, checkMainOutput, effectiveCheckConfig, evaluateCheck, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
@@ -303,11 +303,6 @@ export interface ITicketRunResult {
 	contextVariables: Record<string, unknown>;
 	durationMs: number;
 	error?: string;
-	/**
-	 * UI-39: every step finished, but these fields' success criteria were not met: the run is unsuccessful
-	 * (`success` false, last_run.json `Unsuccessful`, status per "On unsuccessful run").
-	 */
-	unsuccessfulFields?: IUnsuccessfulField[];
 }
 
 export interface IPrimitiveCatalogItem {
@@ -2332,7 +2327,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							// 4. Python Primitive: execute automation script using specified interpreter or virtualenv
 							let rawCode = field.pythonCode || '';
 							let pythonPath = field.pythonPath || '';
-							let existingOutput = '';
 							let externalScripts: string[] = Array.isArray(field.externalScripts) ? [...field.externalScripts] : [];
 
 							const rawMetaVal: unknown = customMetadata[fieldLabel];
@@ -2345,7 +2339,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 											if (parsed.code !== undefined) { rawCode = String(parsed.code); }
 											if (parsed.pythonCode !== undefined) { rawCode = String(parsed.pythonCode); }
 											if (parsed.pythonPath !== undefined) { pythonPath = String(parsed.pythonPath); }
-											if (parsed.output !== undefined) { existingOutput = String(parsed.output); }
 											if (Array.isArray(parsed.externalScripts)) { externalScripts = parsed.externalScripts; }
 										} catch {
 											rawCode = trimmed;
@@ -2365,7 +2358,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 											pythonPath = s === '[object Object]' ? '' : s;
 										}
 									}
-									if (rawMetaVal.output !== undefined) { existingOutput = String(rawMetaVal.output); }
 									if (Array.isArray(rawMetaVal.externalScripts)) {
 										externalScripts = rawMetaVal.externalScripts;
 									}
@@ -2381,7 +2373,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							this.logService.info(`[TicketWorkflowRuntime] Executing Python primitive '${fieldLabel}'...`);
 							const execResult = await this.executePythonScript(wsUri, ticketUri, pythonPath, interpolatedCode, contextVariables, externalScripts);
 
-							const returnVal = execResult.result !== undefined ? execResult.result : (execResult.output || existingOutput || 'Script completed with no output.');
+							// CI-72: the output is OUTPUT (or set_output / RESULT), None (null) when the script does not set it;
+							// the console output stays on the card and in {var}_logs
+							const returnVal = execResult.result !== undefined ? execResult.result : null;
 							stepOutput = returnVal;
 							customMetadata[fieldLabel] = JSON.stringify({
 								pythonPath: execResult.pythonPath || pythonPath,
@@ -2649,7 +2643,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const checkedValue = this._interpolateVariables(String(checkConfig.checkValue ?? ''), contextVariables);
 							const checkRes = evaluateCheck(checkConfig, checkedValue, new Date(), Date.now() - checkStart);
 							customMetadata[fieldLabel] = JSON.stringify(buildCheckTicketValue(ticketCheck, checkRes));
-							stepOutput = checkRes.output;
+							// CI-72: the output is true (passed) / false; the reason stays on the card and in the run record
+							stepOutput = checkMainOutput(checkRes);
 							contextVariables[fieldLabel] = stepOutput;
 							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 							stepDetails = { ...checkRes, checkValue: checkConfig.checkValue };
@@ -3317,7 +3312,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const rawVal = inputOverrides[fieldLabel] !== undefined
 								? inputOverrides[fieldLabel]
 								: (customMetadata[fieldLabel] !== undefined ? customMetadata[fieldLabel] : (field.defaultContent || ''));
-							let resolvedVal = typeof rawVal === 'string'
+							let resolvedVal: unknown = typeof rawVal === 'string'
 								? this._interpolateVariables(rawVal, contextVariables)
 								: rawVal;
 							if (fieldType === 'number') {
@@ -3328,6 +3323,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								}
 								resolvedVal = numCheck.value;
 							}
+							// CI-72: the output other components see (switch → boolean, multiselect → list, number → number,
+							// ranges → {start, end}); the stored ticket value is unchanged
+							resolvedVal = dataComponentOutput(fieldType, resolvedVal);
 							stepOutput = resolvedVal;
 							contextVariables[fieldLabel] = resolvedVal;
 							contextVariables[this._cleanKey(fieldLabel)] = resolvedVal;
@@ -3439,20 +3437,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				throw new Error('Ticket execution cancelled by Stop request');
 			}
 
+			// CI-72: a run is unsuccessful only when a component failed (an error that is not ignored, or an exception) or a
+			// Check did not pass (a failing Check is a failed step); field values are never judged
 			const hasFailedSteps = stepResults.some(s => s.status === 'failed');
-			// UI-39: all steps finished: every field with success criteria is judged on its value after the run; one
-			// unsuccessful value makes the whole run unsuccessful (empty / not judged values do not count)
-			const unsuccessfulFields = hasFailedSteps || stoppedByUser ? [] : evaluateRunSuccessCriteria(schema?.fields, field => {
-				const label = field.label || field.id || '';
-				const step = [...stepResults].reverse().find(s => s.status === 'success' && (s.fieldId === field.id || s.fieldLabel === label));
-				return customMetadata[label] ?? (field.id ? customMetadata[field.id] : undefined) ?? (step && (typeof step.output === 'string' || typeof step.output === 'number') ? step.output : undefined);
-			});
-			const runUnsuccessful = unsuccessfulFields.length > 0;
-			const unsuccessfulReason = unsuccessfulFields.map(u => u.reason).join('; ');
-			if (runUnsuccessful) {
-				this.logService.info(`[TicketWorkflowRuntime] Run of '${ticketResult.ticketId}' unsuccessful: ${unsuccessfulReason}`);
-			}
-			const executionStatus: string = hasFailedSteps ? 'Failed' : runUnsuccessful ? `Unsuccessful (${unsuccessfulReason})` : 'Completed';
+			const executionStatus: string = hasFailedSteps ? 'Failed' : 'Completed';
 
 			// If no explicit output primitive was present, fallback to the last step's output
 			if (finalOutput === undefined) {
@@ -3472,15 +3460,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}
 			// UI-20: run outcome for the Workspaces tree's failure markers (before ticket.md, whose change triggers the rescan)
 			// a run stopped by a person at a gate is recorded as Stopped: not red, not a failure for dependents
-			await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser, unsuccessfulFields));
+			await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser));
 			// CI-58: the status after the run: a Button Group target status, else the "on successful / failed run"
-			// setting (Done / Blocked by default); a stopped run leaves it. UI-39: an unsuccessful run (success
-			// criteria not met) follows "On unsuccessful run" like a failed one
-			const explicitStatus = hasFailedSteps || runUnsuccessful ? undefined : decidedStatus;
+			// setting (Done / Blocked by default); a stopped run leaves it
+			const explicitStatus = hasFailedSteps ? undefined : decidedStatus;
 			const statusDecision = await decideTicketRunStatus({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService }, {
 				ticketFolder,
 				schema,
-				outcome: stoppedByUser ? 'stopped' : hasFailedSteps || runUnsuccessful ? 'failed' : 'success',
+				outcome: stoppedByUser ? 'stopped' : hasFailedSteps ? 'failed' : 'success',
 				statusAtStart: ticketResult.status,
 				explicitStatus
 			});
@@ -3496,23 +3483,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			this.logService.info(`[TicketWorkflowRuntime] Finished running ticket '${ticketResult.ticketId}' in ${totalDuration}ms (status: ${executionStatus})`);
 
 			const outField = schema?.fields?.find(f => f.type === 'output');
-			if (runUnsuccessful) {
-				return {
-					success: false,
-					ticketId: ticketResult.ticketId,
-					ticketName: ticketResult.ticketName,
-					title: ticketResult.title,
-					ticketType: ticketResult.ticketType,
-					entityUri: ticketResult.entityUri,
-					status: 'failed',
-					output: finalOutput,
-					stepResults: stepResults,
-					contextVariables: contextVariables,
-					durationMs: totalDuration,
-					error: `Run unsuccessful: ${unsuccessfulReason}`,
-					unsuccessfulFields
-				};
-			}
 			if (hasFailedSteps) {
 				const failedStep = stepResults.find(s => s.status === 'failed');
 				const failureError = failedStep?.error || `Step '${failedStep?.fieldLabel || 'Unknown'}' failed`;
@@ -3875,7 +3845,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						stepDetails.error = errDetail;
 						throw new Error(errDetail);
 					}
-					stepOutput = pyRes.result !== undefined ? pyRes.result : pyRes.output;
+					// CI-72: OUTPUT, or None (null) when the script does not set it
+					stepOutput = pyRes.result !== undefined ? pyRes.result : null;
 					contextVariables[fieldLabel] = stepOutput;
 					contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 					field.pythonResult = pyRes.result;
@@ -4534,7 +4505,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 				default: {
 					const rawVal = field.defaultContent || '';
-					stepOutput = this._interpolateVariables(rawVal, contextVariables);
+					// CI-72: the same output shape as in a ticket run
+					stepOutput = dataComponentOutput(fieldType, this._interpolateVariables(rawVal, contextVariables));
 					contextVariables[fieldLabel] = stepOutput;
 					contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 					stepDetails = { value: stepOutput };
@@ -7835,22 +7807,7 @@ atexit.register(_anyagent_capture_exit_output)
 				} catch { }
 			}
 
-			// Fallback: If no explicit OUTPUT was set, check if stdout contains JSON or markdown json
-			if (scriptResult === undefined && output.trim()) {
-				const trimmed = output.trim();
-				if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-					try {
-						scriptResult = JSON.parse(trimmed);
-					} catch { }
-				} else {
-					const match = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-					if (match && match[1]) {
-						try {
-							scriptResult = JSON.parse(match[1].trim());
-						} catch { }
-					}
-				}
-			}
+			// CI-72: the result is only what the script sets (OUTPUT / RESULT / set_output); printed text is console output
 
 			try {
 				terminal.dispose();

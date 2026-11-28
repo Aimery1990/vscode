@@ -66,7 +66,6 @@ import { getLabelColor } from '../common/ticketLabels.js';
 import { applyStatusFilterWithPaths, describeFilterPathRow, IStatusFilterVerdict } from '../common/ticketFilterPath.js';
 import { CHILD_COUNT_MODE_STORAGE_KEY, CHILD_COUNT_MODES, ChildCountMode, countSubtree, describeChildCountPill, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary, parseChildCountMode } from '../common/ticketSubtreeCount.js';
 import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, dismissTicketRunFailure, formatFailureTime, formatTicketLastRunRecord, IFailingCounts, IFailingSummary, isFailedRunRecord, ITicketLastRunRecord, parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
-import { describeTicketFieldOutcome } from '../common/fieldRunOutcome.js';
 import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder.js';
 import { readIndependentFromParent, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
 import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
@@ -1032,9 +1031,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			return;
 		}
 		const when = isFailedRunRecord(record) ? formatFailureTime(record!.at) : '';
-		const failed = record?.status === 'Unsuccessful'
-			? `Last run unsuccessful${when ? ` (${when})` : ''}${record.error ? `: ${record.error}` : ''}`
-			: `Last run failed${when ? ` (${when})` : ''}${record?.status === 'Failed' && record.failedStep ? ` — component '${record.failedStep}' failed` : ''}`;
+		const failed = `Last run failed${when ? ` (${when})` : ''}${record?.status === 'Failed' && record.failedStep ? ` — component '${record.failedStep}' failed` : ''}`;
 		try {
 			await recordTicketChangeEntry(this.fileService, configDir, [{
 				field: 'run_failure_mark', label: 'Run Failure Mark', source: 'ticket.md', actor: 'User', at: now.toISOString(), kind: 'inline',
@@ -1047,31 +1044,17 @@ export class MainWorkspaceViewPane extends ViewPane {
 	}
 
 	/**
-	 * UI-20: a red error icon after the title of a failing ticket, explaining why on hover.
-	 * UI-38: a ticket whose template declares run outcomes on a select field always shows exactly one result icon: the
-	 * red error icon when failing (an option declared unsuccessful fails the ticket), otherwise a green check (an option
-	 * declared successful) or a muted circle (an option without outcome, or empty).
-	 * Only failures propagate to the ancestors (see {@link _appendChildCountPill}).
+	 * UI-20: a red error icon after the title of a failing ticket, explaining why on hover. A field value never marks
+	 * a ticket (CI-72): only a failed run does. Only failures propagate to the ancestors (see {@link _appendChildCountPill}).
 	 */
 	private _appendTicketFailureMarker(container: HTMLElement, ticketUri: URI): string {
 		const failure = this.workspacesExplorerService.peekTicketFailure(ticketUri);
-		const fieldOutcome = this.workspacesExplorerService.peekTicketFieldOutcome(ticketUri);
-		if (failure) {
-			const text = describeTicketFailure(failure);
-			this._appendTicketMarker(container, 'span.ticket-failing-marker', Codicon.error, 'var(--vscode-errorForeground)', text);
-			return `fail:${text}`;
-		}
-		if (!fieldOutcome) {
+		if (!failure) {
 			return '';
 		}
-		const text = describeTicketFieldOutcome(fieldOutcome);
-		if (fieldOutcome.outcome === 'success') {
-			this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-passed', Codicon.pass, 'var(--vscode-testing-iconPassed, #22c55e)', text);
-		} else {
-			// an unsuccessful option always fails the ticket (handled above); here: no outcome
-			this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-not-run', Codicon.circleLargeOutline, 'var(--vscode-disabledForeground, var(--vscode-descriptionForeground))', text, '9.5px');
-		}
-		return `outcome:${fieldOutcome.outcome ?? 'none'}:${fieldOutcome.label}:${fieldOutcome.value}`;
+		const text = describeTicketFailure(failure);
+		this._appendTicketMarker(container, 'span.ticket-failing-marker', Codicon.error, 'var(--vscode-errorForeground)', text);
+		return `fail:${text}`;
 	}
 
 	/** CI-64: a small muted icon after the title of a ticket that does not count toward its parent. */
