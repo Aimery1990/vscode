@@ -54,6 +54,8 @@ export interface ITicketBoardCard {
 	readonly labels: readonly string[];
 	readonly subtasks: { readonly done: number; readonly total: number };
 	readonly failure?: { readonly reasons: readonly string[] };
+	/** UI-23 / CI-72: the last run result of a ticket with Check cards (from the sub-tree scan). */
+	readonly checkRun?: { readonly state: 'passed' | 'failed' | 'notRun'; readonly tooltip: string };
 	/** "Current AI Agent" of the ticket, when set. */
 	readonly agent?: string;
 }
@@ -298,6 +300,7 @@ export class TicketBoardController extends Disposable {
 					labels: text !== undefined ? readTicketLabels(text) : [],
 					subtasks: countSubtasks(node.children),
 					failure: node.failure,
+					checkRun: node.checkRun,
 					agent: text !== undefined ? cleanAgentName(readTopLevelMetadata(text, 'Current AI Agent')) : undefined
 				};
 			}));
@@ -659,6 +662,7 @@ export const TICKET_BOARD_CSS = `
 .ticket-board-card .label { font-size: 12px; padding: 2px 8px; border-radius: 4px; }
 .ticket-board-card .meta { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--tb-muted); }
 .ticket-board-card .meta.runFailed { color: var(--tb-danger); }
+.ticket-board-card .meta.checksPassed { color: var(--tb-success); }
 .ticket-board-card .agent { font-size: 12.5px; color: var(--tb-muted); }
 .ticket-board-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--tb-border);
 	font-size: 13px; color: var(--tb-muted); }
@@ -885,8 +889,8 @@ function renderCard(card: ITicketBoardCard, inDone: boolean, opts: ITicketBoardR
 	if (meta.kind !== 'none' || card.agent) {
 		const footer = append(el, $('div.line'));
 		if (meta.kind !== 'none') {
-			const icon = meta.kind === 'runFailed' ? Codicon.error : Codicon.checklist;
-			const tooltip = card.failure ? `Failing:\n${card.failure.reasons.map(r => `• ${r}`).join('\n')}` : meta.text;
+			const icon = meta.kind === 'runFailed' ? Codicon.error : meta.kind === 'checksPassed' ? Codicon.pass : meta.kind === 'checksNotRun' ? Codicon.circleLargeOutline : Codicon.checklist;
+			const tooltip = card.failure ? `Failing:\n${card.failure.reasons.map(r => `• ${r}`).join('\n')}` : card.checkRun && meta.kind.startsWith('checks') ? card.checkRun.tooltip : meta.text;
 			const metaEl = append(footer, $(`span.meta.${meta.kind}`, { title: tooltip }));
 			append(metaEl, iconSpan('', icon));
 			append(metaEl, $('span', undefined, meta.text));

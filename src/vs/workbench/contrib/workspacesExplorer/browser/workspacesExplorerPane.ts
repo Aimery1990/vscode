@@ -1044,17 +1044,29 @@ export class MainWorkspaceViewPane extends ViewPane {
 	}
 
 	/**
-	 * UI-20: a red error icon after the title of a failing ticket, explaining why on hover. A field value never marks
-	 * a ticket (CI-72): only a failed run does. Only failures propagate to the ancestors (see {@link _appendChildCountPill}).
+	 * UI-20: a red error icon after the title of a failing ticket, explaining why on hover.
+	 * UI-23 / CI-72: a ticket with at least one Check card (its own or its template's) otherwise shows its last run
+	 * result: a green check (the run succeeded: every Check passed) or a muted circle (never run / stopped / mark
+	 * cleared). A field value never marks a ticket; no names are involved. Only failures propagate to the ancestors (see
+	 * {@link _appendChildCountPill}).
 	 */
 	private _appendTicketFailureMarker(container: HTMLElement, ticketUri: URI): string {
 		const failure = this.workspacesExplorerService.peekTicketFailure(ticketUri);
-		if (!failure) {
+		if (failure) {
+			const text = describeTicketFailure(failure);
+			this._appendTicketMarker(container, 'span.ticket-failing-marker', Codicon.error, 'var(--vscode-errorForeground)', text);
+			return `fail:${text}`;
+		}
+		const checkRun = this.workspacesExplorerService.peekTicketCheckRun(ticketUri);
+		if (!checkRun || checkRun.state === 'failed') {
 			return '';
 		}
-		const text = describeTicketFailure(failure);
-		this._appendTicketMarker(container, 'span.ticket-failing-marker', Codicon.error, 'var(--vscode-errorForeground)', text);
-		return `fail:${text}`;
+		if (checkRun.state === 'passed') {
+			this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-passed', Codicon.pass, 'var(--vscode-testing-iconPassed, #22c55e)', checkRun.tooltip);
+		} else {
+			this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-not-run', Codicon.circleLargeOutline, 'var(--vscode-disabledForeground, var(--vscode-descriptionForeground))', checkRun.tooltip, '9.5px');
+		}
+		return `check:${checkRun.state}:${checkRun.tooltip}`;
 	}
 
 	/** CI-64: a small muted icon after the title of a ticket that does not count toward its parent. */

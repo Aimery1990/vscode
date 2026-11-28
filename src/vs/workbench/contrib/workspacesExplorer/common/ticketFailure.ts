@@ -501,3 +501,44 @@ export function describeFailingFraction(failing: IFailingCounts, mode: ChildCoun
 export function describeTicketFailure(failure: ITicketFailure): string {
 	return `Failing:\n${failure.reasons.map(r => `• ${r}`).join('\n')}`;
 }
+
+// --- test result of tickets with Check cards (UI-23, CI-72) ---
+
+/** The result of the last run of a ticket that has at least one Check card: passed / failed / not run. */
+export type TicketCheckRunState = 'passed' | 'failed' | 'notRun';
+
+export interface ITicketCheckRun {
+	readonly state: TicketCheckRunState;
+	/** Hover text of the tree / board icon. */
+	readonly tooltip: string;
+}
+
+/** Whether a component list holds at least one Check (Assert) card (no names involved). */
+export function hasCheckComponent(fields: readonly { readonly type?: string }[] | undefined): boolean {
+	return (fields ?? []).some(f => !!f && f.type === 'check');
+}
+
+/**
+ * The test result shown for a ticket with Check cards, from its last run only (CI-72: a run fails only on a component
+ * error or a Check that does not pass): Completed -> passed; Failed (mark not cleared) -> failed; never run, stopped or
+ * a cleared failure -> not run.
+ */
+export function describeTicketCheckRun(lastRun: ITicketLastRunRecord | undefined): ITicketCheckRun {
+	const when = lastRun ? formatFailureTime(lastRun.at) : '';
+	const at = when ? ` (${when})` : '';
+	if (lastRun?.status === 'Completed') {
+		return { state: 'passed', tooltip: `Last run${at}: all Checks passed and no component failed` };
+	}
+	if (lastRun?.status === 'Failed' && !lastRun.dismissedAt) {
+		const where = lastRun.failedStep ? `: '${lastRun.failedStep}' failed` : '';
+		return { state: 'failed', tooltip: `Last run${at} failed${where}${lastRun.error ? ` (${truncate(lastRun.error, 160)})` : ''}` };
+	}
+	if (lastRun?.status === 'Failed') {
+		return { state: 'notRun', tooltip: `Last run${at} failed; its failure mark was cleared. Run the ticket to check again` };
+	}
+	if (lastRun?.status === 'Stopped') {
+		return { state: 'notRun', tooltip: `Last run${at} was stopped: no result. Run the ticket to run its Checks` };
+	}
+	return { state: 'notRun', tooltip: 'Not run yet: this ticket has Checks. Run it to see whether they pass' };
+}
+

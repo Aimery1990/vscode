@@ -263,12 +263,21 @@ export function describeBoardPriority(priority: string | undefined): { readonly 
 	return { text: `${level} priority`, tone: lower === 'high' || lower === 'very high' ? 'high' : 'muted' };
 }
 
-export type BoardCardMetaKind = 'runFailed' | 'subtasks' | 'none';
+export type BoardCardMetaKind = 'runFailed' | 'checksPassed' | 'checksNotRun' | 'subtasks' | 'none';
 
-/** The left footer text of a card: a failure first, else "d / n subtasks". */
-export function describeBoardCardMeta(card: { readonly failure?: unknown; readonly subtasks: { readonly done: number; readonly total: number } }): { readonly kind: BoardCardMetaKind; readonly text: string } {
+/**
+ * The left footer text of a card: a failure first; else (UI-23 / CI-72) the last run result of a ticket with Check
+ * cards ("Checks passed" / "Not run"); else "d / n subtasks".
+ */
+export function describeBoardCardMeta(card: { readonly failure?: unknown; readonly checkRun?: { readonly state: string }; readonly subtasks: { readonly done: number; readonly total: number } }): { readonly kind: BoardCardMetaKind; readonly text: string } {
 	if (card.failure) {
 		return { kind: 'runFailed', text: 'Run failed' };
+	}
+	if (card.checkRun?.state === 'passed') {
+		return { kind: 'checksPassed', text: 'Checks passed' };
+	}
+	if (card.checkRun && card.checkRun.state !== 'failed') {
+		return { kind: 'checksNotRun', text: 'Not run' };
 	}
 	if (card.subtasks.total > 0) {
 		return { kind: 'subtasks', text: `${card.subtasks.done} / ${card.subtasks.total} subtask${card.subtasks.total === 1 ? '' : 's'}` };

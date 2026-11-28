@@ -241,6 +241,12 @@ export interface IWorkspacesExplorerService {
 	 */
 	peekTicketFailure(ticketUri: URI): { readonly reasons: readonly string[]; readonly runFailure?: boolean } | undefined;
 	/**
+	 * UI-23 / CI-72: the last run result (passed / failed / not run, with a tooltip) of the ticket folder `ticketUri` when
+	 * it has at least one Check card (its own structure or its template), read from its parent's cached sub-tree level like
+	 * {@link peekTicketFailure}; undefined without a Check card, for removed tickets, or before the scan.
+	 */
+	peekTicketCheckRun(ticketUri: URI): { readonly state: 'passed' | 'failed' | 'notRun'; readonly tooltip: string } | undefined;
+	/**
 	 * CI-64: whether the ticket folder `ticketUri` is flagged Independent from Parent, read from its parent's cached
 	 * sub-tree level like {@link peekTicketFailure}; false before the scan.
 	 */

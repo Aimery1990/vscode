@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { collectFailingDescendants, countFailing, describeBlockedBelow, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, isDismissedRunFailure, isFailedRunRecord, isFailedRunStatus, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeBlockedBelow, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTicketCheckRun, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, hasCheckComponent, isDismissedRunFailure, isFailedRunRecord, isFailedRunStatus, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
 import * as ticketFailure from '../../common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../common/ticketSubtreeCount.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
@@ -346,5 +346,20 @@ suite('ticketFailure', () => {
 		assert.strictEqual(lastRunOutcome(legacy), 'success');
 		assert.ok(!isFailedRunRecord(legacy));
 		assert.strictEqual(detectTicketFailure({ status: 'Blocked', removed: false, lastRun: legacy }), undefined);
+	});
+
+	test('UI-23 / CI-72: the test result of a ticket with Check cards comes from its last run only', () => {
+		assert.strictEqual(hasCheckComponent([{ type: 'select' }, { type: 'check' }]), true);
+		assert.strictEqual(hasCheckComponent([{ type: 'select' }, { type: 'python' }]), false, 'no names: a "Result" select is not a Check');
+		assert.strictEqual(hasCheckComponent(undefined), false);
+		const at = new Date(2026, 10, 28, 18, 0).toISOString();
+		assert.deepStrictEqual(describeTicketCheckRun({ status: 'Completed', at }), { state: 'passed', tooltip: 'Last run (2026-11-28 18:00): all Checks passed and no component failed' });
+		const failed = describeTicketCheckRun({ status: 'Failed', at, failedStep: 'Result Is Pass', error: 'Expected result is "Pass" (ignore case), got "Error"' });
+		assert.strictEqual(failed.state, 'failed');
+		assert.strictEqual(failed.tooltip, 'Last run (2026-11-28 18:00) failed: \'Result Is Pass\' failed (Expected result is "Pass" (ignore case), got "Error")');
+		assert.strictEqual(describeTicketCheckRun(undefined).state, 'notRun');
+		assert.match(describeTicketCheckRun(undefined).tooltip, /^Not run yet/);
+		assert.strictEqual(describeTicketCheckRun({ status: 'Stopped', at }).state, 'notRun');
+		assert.strictEqual(describeTicketCheckRun(dismissTicketRunFailure({ status: 'Failed', at }, new Date())).state, 'notRun');
 	});
 });

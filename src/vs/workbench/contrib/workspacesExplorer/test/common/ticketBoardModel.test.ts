@@ -147,6 +147,10 @@ suite('ticketBoardModel', () => {
 		const none = { done: 0, total: 0 };
 		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, subtasks: { done: 1, total: 2 } }), { kind: 'runFailed', text: 'Run failed' });
 		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, subtasks: none }), { kind: 'runFailed', text: 'Run failed' });
+		// UI-23 / CI-72: a ticket with Check cards shows its last run result
+		assert.deepStrictEqual(describeBoardCardMeta({ checkRun: { state: 'passed' }, subtasks: { done: 1, total: 2 } }), { kind: 'checksPassed', text: 'Checks passed' });
+		assert.deepStrictEqual(describeBoardCardMeta({ checkRun: { state: 'notRun' }, subtasks: none }), { kind: 'checksNotRun', text: 'Not run' });
+		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, checkRun: { state: 'failed' }, subtasks: none }), { kind: 'runFailed', text: 'Run failed' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: { done: 2, total: 4 } }), { kind: 'subtasks', text: '2 / 4 subtasks' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: { done: 0, total: 1 } }), { kind: 'subtasks', text: '0 / 1 subtask' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: none }), { kind: 'none', text: '' });

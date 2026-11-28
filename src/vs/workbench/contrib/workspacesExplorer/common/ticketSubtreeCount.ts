@@ -28,6 +28,8 @@ export interface ITicketSubtreeNode {
 	readonly label?: string;
 	/** Set when the ticket itself is failing (UI-20, see `ticketFailure.ts`). */
 	readonly failure?: { readonly reasons: readonly string[] };
+	/** UI-23 / CI-72: the last run result of a ticket with Check cards (undefined: no Check card). */
+	readonly checkRun?: { readonly state: 'passed' | 'failed' | 'notRun'; readonly tooltip: string };
 	/** UI-21 (ticket search index): the ticket folder and its ticket.md / README metadata. */
 	readonly resource?: URI;
 	readonly ticketId?: string;
