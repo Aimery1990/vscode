@@ -4,7 +4,8 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { classifyTestResult, planTestResultReaction, TEST_RESULT_OPTIONS, collectFailingDescendants, countFailing, describeBlockedBelow, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTestResult, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, isDismissedRunFailure, isFailedRunStatus, isFailingResultValue, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, readTestResultField, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeBlockedBelow, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, isDismissedRunFailure, isFailedRunStatus, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
+import * as ticketFailure from '../../common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../common/ticketSubtreeCount.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
 
@@ -17,34 +18,17 @@ suite('ticketFailure', () => {
 
 	const none = new Set<CanonicalStatusCategory>();
 
-	test('result field: indented Self Defined Data entries only, labels from the explicit list', () => {
-		const md = [
-			'- **Status**: Done',
-			'### Self Defined Data (If any)',
-			'- **Self Defined Data Value**:',
-			'  - **Test Type**: Manual',
-			'  - **Result**: "Fail"',
-			'  - **Notes**: the Result was Fail'
-		].join('\n');
-		assert.deepStrictEqual(readTestResultField(md), { label: 'Result', value: 'Fail' });
-		assert.deepStrictEqual(readTestResultField('  - **Test Result**: Failed\n'), { label: 'Test Result', value: 'Failed' });
-		assert.strictEqual(readTestResultField('- **Result**: Fail\n'), undefined, 'top-level lines are not custom fields');
-		assert.strictEqual(readTestResultField('  - **Results Summary**: Fail\n'), undefined);
-		assert.deepStrictEqual(readTestResultField('\t- **result**: pass\r\n'), { label: 'Result', value: 'pass' });
-	});
-
-	test('failing values and statuses are case-insensitive', () => {
-		assert.ok(isFailingResultValue('Fail'));
-		assert.ok(isFailingResultValue('FAILED'));
-		assert.ok(isFailingResultValue(' failure '));
-		assert.ok(!isFailingResultValue('Pass'));
-		assert.ok(!isFailingResultValue('Not Run'));
-		assert.ok(!isFailingResultValue('Blocked'));
-		assert.ok(!isFailingResultValue(undefined));
+	test('failed run statuses are case-insensitive', () => {
 		assert.ok(isFailedRunStatus('Failed'));
 		assert.ok(isFailedRunStatus(' failed'));
 		assert.ok(!isFailedRunStatus('Completed'));
 		assert.ok(!isFailedRunStatus('Todo'));
+	});
+
+	test('UI-38: no hardcoded test-result names or values are exported', () => {
+		for (const name of ['TEST_RESULT_FIELD_LABELS', 'FAILING_RESULT_VALUES', 'PASSING_RESULT_VALUES', 'ERROR_RESULT_VALUES', 'INCONCLUSIVE_RESULT_VALUES', 'TEST_RESULT_OPTIONS', 'NEEDS_HUMAN_LABEL', 'planTestResultReaction', 'classifyTestResult', 'readTestResultField']) {
+			assert.strictEqual((ticketFailure as Record<string, unknown>)[name], undefined, name);
+		}
 	});
 
 	test('last run record: round trip, from step results, invalid input', () => {
@@ -85,11 +69,11 @@ suite('ticketFailure', () => {
 		// a later successful run clears it, also a legacy Status Failed
 		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, lastRun: { status: 'Completed', at } }), undefined);
 		assert.strictEqual(detectTicketFailure({ status: 'Failed', removed: false, lastRun: { status: 'Completed', at } }), undefined);
-		assert.deepStrictEqual(detectTicketFailure({ status: 'Done', removed: false, resultField: { label: 'Result', value: 'Fail' } }), { reasons: ['Test result: Fail'] });
-		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, resultField: { label: 'Result', value: 'Pass' } }), undefined);
+		assert.deepStrictEqual(detectTicketFailure({ status: 'Done', removed: false, fieldOutcome: { label: 'Result', value: 'Fail', outcome: 'unsuccessful' } }), { reasons: ['Result: Fail (unsuccessful run)'] });
+		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, fieldOutcome: { label: 'Result', value: 'Pass', outcome: 'success' } }), undefined);
 		assert.deepStrictEqual(detectTicketFailure({ removed: false, workflowRun: { status: 'failed', runNumber: 3 } }), { reasons: ['Last workflow run #3 failed'] });
 		assert.strictEqual(detectTicketFailure({ removed: false, workflowRun: { status: 'completed' } }), undefined);
-		assert.strictEqual(detectTicketFailure({ status: 'Removed', removed: true, resultField: { label: 'Result', value: 'Fail' } }), undefined);
+		assert.strictEqual(detectTicketFailure({ status: 'Removed', removed: true, fieldOutcome: { label: 'Result', value: 'Fail', outcome: 'unsuccessful' } }), undefined);
 		assert.strictEqual(describeTicketFailure({ reasons: ['A', 'B'] }), 'Failing:\n• A\n• B');
 	});
 
@@ -128,10 +112,10 @@ suite('ticketFailure', () => {
 		assert.strictEqual(detectTicketFailure({ status: 'Failed', removed: false, lastRun: legacy }), undefined);
 		// a legacy Status Failed is cleared by a later completed run (CI-58: runs no longer write the Status)
 		assert.strictEqual(detectTicketFailure({ status: 'Failed', removed: false, lastRun: { status: 'Completed', at } }), undefined);
-		// a Test Case with Result Fail stays red whatever its status, until the Result changes; dismissing a run does not clear it
-		const tc = detectTicketFailure({ status: 'Done', removed: false, lastRun: dismissed, resultField: { label: 'Result', value: 'Fail' } });
-		assert.deepStrictEqual(tc, { reasons: ['Test result: Fail'] });
-		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, resultField: { label: 'Result', value: 'Pass' } }), undefined);
+		// a declared-unsuccessful option stays red whatever the status, until the value changes; dismissing a run does not clear it
+		const tc = detectTicketFailure({ status: 'Done', removed: false, lastRun: dismissed, fieldOutcome: { label: 'Result', value: 'Fail', outcome: 'unsuccessful' } });
+		assert.deepStrictEqual(tc, { reasons: ['Result: Fail (unsuccessful run)'] });
+		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, fieldOutcome: { label: 'Result', value: 'Pass', outcome: 'success' } }), undefined);
 		// removed tickets never fail
 		assert.strictEqual(detectTicketFailure({ status: 'Removed', removed: true, lastRun: failedRun }), undefined);
 	});
@@ -324,36 +308,12 @@ suite('ticketFailure', () => {
 		assert.strictEqual(describeFailingFraction({ all: 1, allHidden: 0, direct: 1, directHidden: 0 }, 'all', { visible: 56, total: 56, directVisible: 3, directTotal: 3, truncated: true })!.summary, '1 failing of 56+ tickets (All Levels)');
 	});
 
-	test('UI-23: test result classification and tooltips', () => {
-		assert.strictEqual(classifyTestResult('Pass'), 'passed');
-		assert.strictEqual(classifyTestResult(' "PASSED" '), 'passed');
-		assert.strictEqual(classifyTestResult('Fail'), 'failed');
-		assert.strictEqual(classifyTestResult('failure'), 'failed');
-		assert.strictEqual(classifyTestResult('Error'), 'error');
-		assert.strictEqual(classifyTestResult('Blocked'), 'error', 'UI-37: a legacy Blocked result reads as Error');
-		assert.strictEqual(classifyTestResult('Inconc'), 'inconclusive');
-		assert.strictEqual(classifyTestResult('inconclusive'), 'inconclusive');
-		assert.strictEqual(classifyTestResult('Not Run'), 'notRun');
-		assert.strictEqual(classifyTestResult(''), 'notRun');
-		assert.strictEqual(classifyTestResult(undefined), 'notRun');
-		assert.strictEqual(describeTestResult('passed'), 'Test result: Passed');
-		assert.strictEqual(describeTestResult('failed'), 'Test result: Failed');
-		assert.strictEqual(describeTestResult('notRun'), 'Test result: Not run');
-		assert.strictEqual(describeTestResult('error'), 'Test result: Error');
-		assert.strictEqual(describeTestResult('inconclusive'), 'Test result: Inconclusive');
-		assert.deepStrictEqual(TEST_RESULT_OPTIONS, ['Not Run', 'Pass', 'Fail', 'Error', 'Inconc']);
-		assert.ok(TEST_RESULT_OPTIONS.every(o => o.toLowerCase() !== 'blocked'));
-		// every value that classifies as failed also makes the ticket fail (one red marker, propagated)
-		for (const v of ['Fail', 'FAILED', 'failure']) {
-			assert.strictEqual(classifyTestResult(v) === 'failed', isFailingResultValue(v));
-			assert.ok(detectTicketFailure({ removed: false, resultField: { label: 'Result', value: v } }));
-		}
-	});
-
-	test('UI-23: pass / not run / error / inconc never fail (red) themselves', () => {
-		for (const value of ['Pass', 'Not Run', '', 'Blocked', 'Error', 'Inconc']) {
-			assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, resultField: { label: 'Result', value } }), undefined);
-		}
+	test('UI-38: only a declared unsuccessful outcome fails; names and values mean nothing by themselves', () => {
+		// an option without outcome (or a field without declaration: no fieldOutcome at all) never fails
+		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false, fieldOutcome: { label: 'Result', value: 'Not Run' } }), undefined);
+		assert.strictEqual(detectTicketFailure({ status: 'Done', removed: false }), undefined);
+		// any declared unsuccessful option fails, whatever its name
+		assert.deepStrictEqual(detectTicketFailure({ removed: false, fieldOutcome: { label: 'Verdict', value: 'Nope', outcome: 'unsuccessful' } }), { reasons: ['Verdict: Nope (unsuccessful run)'] });
 		const summary: ITicketSubtreeSummary = {
 			truncated: false,
 			children: [n('T-1 Suite', 'In Progress', [n('T-2 Passing test', 'Done'), n('T-3 Not run test', 'Todo')])]
@@ -374,44 +334,13 @@ suite('ticketFailure', () => {
 		assert.ok(!text.includes('T-5'));
 		assert.ok(text.endsWith('… and 2 more'));
 	});
-	test('UI-37: a test Result Error counts once as a blocked problem in the pill, whatever its status', () => {
-		const err = (label: string, category: CanonicalStatusCategory): ITicketSubtreeNode => ({ label, category, removed: false, children: [], testError: true });
+	test('UI-38: blocked problems come from the status category only', () => {
 		const summary: ITicketSubtreeSummary = {
 			truncated: false,
-			children: [n('S Suite', 'In Progress', [err('T-1 Errored', 'Blocked'), err('T-2 Legacy', 'Todo'), n('T-3 Failing', 'Done', [], 'Test result: Fail')])]
+			children: [n('S Suite', 'In Progress', [n('T-1 Blocked', 'Blocked'), n('T-2 Todo', 'Todo'), n('T-3 Failing', 'Done', [], 'Result: Fail (unsuccessful run)')])]
 		};
 		const c = countFailing(summary, none, false);
-		assert.deepStrictEqual([c.all, c.allBlocked, c.direct, c.directBlocked], [3, 2, 1, 0]);
-		const below = describeBlockedBelow(collectFailingDescendants(summary, none, false))!;
-		assert.ok(below.startsWith('2 blocked below:\n• T-1 Errored — Test result: Error\n'));
-		assert.ok(below.includes('• T-2 Legacy — Test result: Error'));
-		// a removed errored ticket never counts
-		const removed: ITicketSubtreeSummary = { truncated: false, children: [{ label: 'R', category: 'Removed', removed: true, children: [], testError: true }] };
-		assert.strictEqual(countFailing(removed, none, true).all, 0);
-	});
-
-	test('UI-37: Result Error moves the status to Blocked; Inconc adds Needs Human when defined', () => {
-		const md = (result: string, extra = '') => `# T\n\n- **Status**: In Progress\n${extra}- **Self Defined Data Value**:\n  - **Result**: ${result}\n`;
-		const labels = [{ name: 'needs human', color: '#f00' }];
-		const error = planTestResultReaction({ ticketMd: md('Error'), statusCategory: 'In Progress', blockedStatus: 'Blocked' })!;
-		assert.strictEqual(error.summary, 'Result Error → Blocked');
-		assert.ok(error.text.includes('- **Status**: Blocked\n'));
-		assert.strictEqual(error.status, 'Blocked');
-		// a legacy Blocked result reacts like Error
-		assert.strictEqual(planTestResultReaction({ ticketMd: md('Blocked'), statusCategory: 'Todo', blockedStatus: 'Waiting' })!.summary, 'Result Blocked → Waiting');
-		// already in the Blocked category, removed, or another result: nothing changes
-		assert.strictEqual(planTestResultReaction({ ticketMd: md('Error'), statusCategory: 'Blocked', blockedStatus: 'Blocked' }), undefined);
-		assert.strictEqual(planTestResultReaction({ ticketMd: md('Error'), statusCategory: 'Removed', blockedStatus: 'Blocked' }), undefined);
-		for (const v of ['Pass', 'Fail', 'Not Run']) {
-			assert.strictEqual(planTestResultReaction({ ticketMd: md(v), statusCategory: 'In Progress', blockedStatus: 'Blocked', labelDefinitions: labels }), undefined);
-		}
-		// Inconc: status unchanged, the defined label (its own spelling) added once
-		const inconc = planTestResultReaction({ ticketMd: md('Inconc'), statusCategory: 'In Progress', blockedStatus: 'Blocked', labelDefinitions: labels })!;
-		assert.strictEqual(inconc.summary, 'Result Inconc → label needs human');
-		assert.ok(inconc.text.includes('- **Status**: In Progress\n- **Labels**: needs human\n'));
-		assert.strictEqual(planTestResultReaction({ ticketMd: inconc.text, statusCategory: 'In Progress', blockedStatus: 'Blocked', labelDefinitions: labels }), undefined);
-		assert.ok(planTestResultReaction({ ticketMd: md('Inconc', '- **Labels**: UI\n'), statusCategory: 'Todo', blockedStatus: 'Blocked', labelDefinitions: labels })!.text.includes('- **Labels**: UI, needs human\n'));
-		// not defined in the workspace: no label
-		assert.strictEqual(planTestResultReaction({ ticketMd: md('Inconc'), statusCategory: 'In Progress', blockedStatus: 'Blocked' }), undefined);
+		assert.deepStrictEqual([c.all, c.allBlocked, c.direct, c.directBlocked], [2, 1, 1, 0]);
+		assert.strictEqual(describeBlockedBelow(collectFailingDescendants(summary, none, false)), '1 blocked below:\n• T-1 Blocked');
 	});
 });

@@ -62,8 +62,9 @@ import { CustomModuleSchemaEditor } from '../../customModules/browser/customModu
 import { showPrimitiveHelpModal } from '../../customModules/browser/primitiveHelpGuide.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { loadInheritedRunStatusSettings } from '../../workflowsManager/browser/runCompletionStatus.js';
-import { parseTicketRunStatusOverride, RUN_STATUS_INHERIT, RUN_STATUS_SETTING_KEY, setTicketRunStatusOverrideLine, TICKET_FAILED_RUN_STATUS_FIELD_KEY, TICKET_RUN_STATUS_FIELD_KEY } from '../../workflowsManager/common/runCompletionStatus.js';
+import { parseTicketRunStatusOverride, RUN_STATUS_INHERIT, RUN_STATUS_SETTING_KEY, setTicketRunStatusOverrideLine, TICKET_RUN_STATUS_FIELD_KEY, ticketRunStatusOverrideFromMetadata } from '../../workflowsManager/common/runCompletionStatus.js';
 import { FOLLOW_CHILDREN_FIELD_KEY, INDEPENDENT_FROM_PARENT_FIELD_KEY, isFollowOn, isIndependentValue, setFollowChildrenLine, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
+import { describeFieldRunOutcome, IRunOutcomeFieldLike, optionRunOutcome, runOutcomeLabel } from '../common/fieldRunOutcome.js';
 import { FREESTYLE_SCHEMA_FILE_NAME, createDefaultFreestyleSchema, isFreestyleTicketType, normalizeFreestyleSchema, readFreestyleSchema, writeFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_ICON, getSubWorkflowTicketVisual, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
@@ -5381,7 +5382,7 @@ export class EntityDetailEditor extends EditorPane {
 			: $('span.ticket-depends-on-ids', { style: 'font-size: 0.85em; line-height: 1.9;' }, ids.join(', '));
 		return $('div.sidebar-row.ticket-depends-on-row', undefined,
 			$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-				$('span.sidebar-label', { title: 'When the tickets this one depends on get a new run outcome, this ticket\'s status (and Result) follows: all succeeded → its "on successful run" status, any failed → its "on failed run" status' }, 'DEPENDS ON'),
+				$('span.sidebar-label', { title: 'When the tickets this one depends on get a new run outcome, this ticket\'s status follows: all succeeded → its "on successful run" status, any unsuccessful → its "on unsuccessful run" status (a select field with declared run outcomes follows too)' }, 'DEPENDS ON'),
 				editBtn
 			),
 			$('div', { style: 'padding: 2px 0;' }, value),
@@ -5390,13 +5391,32 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
+	 * UI-38: under a select field whose template declares run outcomes, a muted line saying which options mean a
+	 * successful / unsuccessful run (the status then follows the After-run settings) and what the current value means.
+	 */
+	private _buildFieldRunOutcomeHint(field: IRunOutcomeFieldLike, value: unknown): HTMLElement[] {
+		const hint = describeFieldRunOutcome(field);
+		if (!hint) {
+			return [];
+		}
+		const current = typeof value === 'string' && value.trim() ? optionRunOutcome(field, value) : undefined;
+		const icon = current === 'success' ? Codicon.pass : current === 'unsuccessful' ? Codicon.error : Codicon.info;
+		const color = current === 'success' ? 'var(--vscode-testing-iconPassed, #22c55e)' : current === 'unsuccessful' ? 'var(--vscode-errorForeground)' : 'var(--vscode-descriptionForeground)';
+		const title = `${hint}\nDeclared in the template (Run outcome of each option). Current value: ${typeof value === 'string' && value.trim() ? `${value.trim()} — ${runOutcomeLabel(current)}` : 'none'}.`;
+		return [$('div.field-run-outcome-hint', { title, style: `display: flex; align-items: center; gap: 5px; font-size: 0.78em; margin-top: 2px; ${THEMED_DESCRIPTION_COLOR}` },
+			$('span' + ThemeIcon.asCSSSelector(icon), { style: `font-size: 11px; color: ${color};` }),
+			$('span', undefined, hint)
+		)];
+	}
+
+	/**
 	 * Ticket page sidebar: Follow Children (CI-62), next to Depends On. An icon toggle: On (default) → this ticket's
-	 * status (and Result) follows its direct children's results; Off → it does not. Saved in ticket.md (CI-50: User).
+	 * status follows its direct children's results; Off → it does not. Saved in ticket.md (CI-50: User).
 	 */
 	private _buildFollowChildrenSidebarRow(data: IParsedTicketData): HTMLElement {
 		const follow = isFollowOn(data.metadata?.[FOLLOW_CHILDREN_FIELD_KEY]);
 		const title = follow
-			? 'Follow Children: On. When all child tickets pass (test cases: Result Pass; others: a Done status), this ticket moves to its "on successful run" status; when one fails (test cases: Result Fail or Error), to its "on failed run" status. Click to turn off.'
+			? 'Follow Children: On. When all child tickets succeed (a child whose template declares run outcomes on a select field: an option declared successful; others: a Done status), this ticket moves to its "on successful run" status; when one is unsuccessful (an option declared unsuccessful, a Blocked status or a failed run), to its "on unsuccessful run" status. Click to turn off.'
 			: 'Follow Children: Off. This ticket\'s status does not follow its child tickets. Click to turn on.';
 		const toggle = $<HTMLButtonElement>('button.ticket-follow-children-toggle', {
 			type: 'button', title, 'aria-label': 'Follow Children', 'aria-pressed': String(follow), role: 'switch', 'aria-checked': String(follow),
@@ -5459,7 +5479,7 @@ export class EntityDetailEditor extends EditorPane {
 				lifecycle: this._workspaceStatuses,
 				templateStatuses: inherited?.templateStatuses,
 				success: parseTicketRunStatusOverride(data.metadata?.[TICKET_RUN_STATUS_FIELD_KEY]),
-				failure: parseTicketRunStatusOverride(data.metadata?.[TICKET_FAILED_RUN_STATUS_FIELD_KEY]),
+				failure: ticketRunStatusOverrideFromMetadata(data.metadata, 'failure'),
 				inherit: { source: inherited?.source ?? 'template', success: inherited?.success, failure: inherited?.failure },
 				onChange: (key, value) => {
 					const kind = key === RUN_STATUS_SETTING_KEY ? 'success' : 'failure';
@@ -5509,7 +5529,7 @@ export class EntityDetailEditor extends EditorPane {
 		const editor = $('div.ticket-depends-on-editor', { role: 'dialog', 'aria-label': 'Depends On', style: `position: fixed; top: ${Math.round(rect.bottom + 4)}px; left: ${left}px; width: ${width}px; z-index: 10000; box-sizing: border-box; padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 8px; font-size: 12px; ${THEMED_MENU_COLORS}` },
 			$('div', { style: 'font-weight: 600;' }, 'Depends On'),
 			input,
-			$('label', { style: 'display: flex; align-items: center; gap: 6px; cursor: pointer;', title: 'All dependencies succeeded → the "on successful run" status (default Done); any failed → the "on failed run" status (default Blocked); a Result field becomes Pass / Fail' }, followBox, $('span', undefined, 'Update status from dependencies')),
+			$('label', { style: 'display: flex; align-items: center; gap: 6px; cursor: pointer;', title: 'All dependencies succeeded → the "on successful run" status (default Done); any unsuccessful → the "on unsuccessful run" status (default Blocked); a select field with declared run outcomes follows too' }, followBox, $('span', undefined, 'Update status from dependencies')),
 			$('div', { style: 'display: flex; justify-content: flex-end; gap: 6px;' }, cancelBtn, saveBtn)
 		);
 		const close = () => {
@@ -21102,6 +21122,8 @@ ${interpolatedPrompt}`;
 			/** Stored value (normally a string; parsed snapshot data may hold objects). */
 			val: unknown;
 			options?: unknown[];
+			/** UI-38: select fields: the template-declared run outcome per option. */
+			runOutcome?: unknown;
 			buttons?: IActionButton[];
 			unit?: string;
 			precision?: number;
@@ -21276,6 +21298,7 @@ ${interpolatedPrompt}`;
 					wfRuntime: f.__wfRuntime,
 					val: val,
 					options: f.options || f.choices || [],
+					runOutcome: f.runOutcome,
 					buttons: f.buttons || [],
 					unit: f.unit,
 					precision: f.precision !== undefined ? f.precision : 2,
@@ -21642,7 +21665,8 @@ ${interpolatedPrompt}`;
 								),
 								String(v)
 							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No option selected. Click to select.')
-						))
+						)),
+						...this._buildFieldRunOutcomeHint(fieldItem, v)
 					))));
 				} else if (fType === 'multiselect' || fType === 'tags') {
 					let selectedArr: string[] = [];

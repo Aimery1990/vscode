@@ -5,7 +5,6 @@
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { STATUS_CATEGORIES } from './workspaceLifecycle.js';
 import { IWorkspaceLifecycleLike } from './ticketStatusPicker.js';
-import { classifyTestResult, TestResultState } from './ticketFailure.js';
 
 /**
  * Board (kanban) view of a ticket's direct child tickets (UI-25): the pure grouping.
@@ -160,15 +159,14 @@ export function buildTicketBoard<T extends IBoardItemLike>(items: readonly T[], 
 // Card details
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Test result shown on a card of a ticket with a Result field (UI-37: Error / Inconc too). */
-export type BoardTestResult = TestResultState;
-
 /**
- * Classifies a Result field value for the card mark: Pass -> check, Fail -> error, Error (legacy Blocked) -> warning,
- * Inconc -> question, anything else (Not Run, empty) -> circle. Same value sets as UI-23's `classifyTestResult`.
+ * UI-38: the declared-outcome field shown on a card (a select field whose template declares run outcomes): success →
+ * check, unsuccessful → error, no outcome → circle.
  */
-export function classifyBoardTestResult(value: string | undefined): BoardTestResult {
-	return classifyTestResult(value);
+export interface IBoardFieldOutcome {
+	readonly label: string;
+	readonly value: string;
+	readonly outcome?: 'success' | 'unsuccessful';
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -275,24 +273,23 @@ export function describeBoardPriority(priority: string | undefined): { readonly 
 	return { text: `${level} priority`, tone: lower === 'high' || lower === 'very high' ? 'high' : 'muted' };
 }
 
-export type BoardCardMetaKind = 'runFailed' | 'testFailed' | 'testError' | 'testInconclusive' | 'testPassed' | 'testNotRun' | 'subtasks' | 'none';
+export type BoardCardMetaKind = 'runFailed' | 'outcomeUnsuccessful' | 'outcomeSuccess' | 'outcomeNone' | 'subtasks' | 'none';
 
-/** The left footer text of a card: a failure first, else the test result, else "d / n subtasks". */
-export function describeBoardCardMeta(card: { readonly failure?: unknown; readonly testResult?: BoardTestResult; readonly subtasks: { readonly done: number; readonly total: number } }): { readonly kind: BoardCardMetaKind; readonly text: string } {
-	if (card.failure || card.testResult === 'failed') {
-		return card.testResult === 'failed' ? { kind: 'testFailed', text: 'Test failed' } : { kind: 'runFailed', text: 'Run failed' };
+/** The left footer text of a card: a failure first, else the declared-outcome field (UI-38), else "d / n subtasks". */
+export function describeBoardCardMeta(card: { readonly failure?: unknown; readonly fieldOutcome?: IBoardFieldOutcome; readonly subtasks: { readonly done: number; readonly total: number } }): { readonly kind: BoardCardMetaKind; readonly text: string } {
+	const field = card.fieldOutcome;
+	const fieldText = field ? `${field.label}: ${field.value || '—'}` : '';
+	if (field?.outcome === 'unsuccessful') {
+		return { kind: 'outcomeUnsuccessful', text: fieldText };
 	}
-	if (card.testResult === 'error') {
-		return { kind: 'testError', text: 'Test error' };
+	if (card.failure) {
+		return { kind: 'runFailed', text: 'Run failed' };
 	}
-	if (card.testResult === 'inconclusive') {
-		return { kind: 'testInconclusive', text: 'Inconclusive' };
+	if (field?.outcome === 'success') {
+		return { kind: 'outcomeSuccess', text: fieldText };
 	}
-	if (card.testResult === 'passed') {
-		return { kind: 'testPassed', text: 'Test passed' };
-	}
-	if (card.testResult === 'notRun') {
-		return { kind: 'testNotRun', text: 'Not run' };
+	if (field) {
+		return { kind: 'outcomeNone', text: fieldText };
 	}
 	if (card.subtasks.total > 0) {
 		return { kind: 'subtasks', text: `${card.subtasks.done} / ${card.subtasks.total} subtask${card.subtasks.total === 1 ? '' : 's'}` };

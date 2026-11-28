@@ -241,14 +241,14 @@ export interface IWorkspacesExplorerService {
 	 */
 	peekTicketFailure(ticketUri: URI): { readonly reasons: readonly string[]; readonly runFailure?: boolean } | undefined;
 	/**
-	 * UI-23: the test result field (label and raw value) of the test-case ticket folder `ticketUri`, read from its
-	 * parent's cached sub-tree level like {@link peekTicketFailure}; undefined for tickets without a result field,
-	 * removed tickets, or before the scan.
+	 * UI-38: the deciding select field with template-declared run outcomes of the ticket folder `ticketUri` (label, raw
+	 * value, outcome: success / unsuccessful / none), read from its parent's cached sub-tree level like
+	 * {@link peekTicketFailure}; undefined when its template declares no outcomes, for removed tickets, or before the scan.
 	 */
-	peekTicketTestResult(ticketUri: URI): { readonly label: string; readonly value: string } | undefined;
+	peekTicketFieldOutcome(ticketUri: URI): { readonly label: string; readonly value: string; readonly outcome?: 'success' | 'unsuccessful' } | undefined;
 	/**
 	 * CI-64: whether the ticket folder `ticketUri` is flagged Independent from Parent, read from its parent's cached
-	 * sub-tree level like {@link peekTicketTestResult}; false before the scan.
+	 * sub-tree level like {@link peekTicketFieldOutcome}; false before the scan.
 	 */
 	peekTicketIndependentFromParent(ticketUri: URI): boolean;
 	/**

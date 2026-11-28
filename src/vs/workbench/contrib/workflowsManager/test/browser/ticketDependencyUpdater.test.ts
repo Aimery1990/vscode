@@ -12,27 +12,39 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
+import { ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
 import { ticketChangeCoalescer } from '../../../workspacesExplorer/common/ticketChangeLog.js';
 import { CanonicalStatusCategory, IWorkspacesExplorerService, IWorkspaceStatusesInfo } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { TicketDependencyUpdater } from '../../browser/ticketDependencyUpdater.js';
 
-const MAPPING: { [status: string]: CanonicalStatusCategory } = { 'Todo': 'Todo', 'In Progress': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Removed': 'Removed' };
+const MAPPING: { [status: string]: CanonicalStatusCategory } = { 'Todo': 'Todo', 'In Progress': 'In Progress', 'In Review': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Removed': 'Removed' };
 
-function ticketMd(id: string, status: string, result: string, extra = ''): string {
-	return `# ${id}\n\n## Overview\n\n- **Ticket ID**: ${id}\n- **Ticket Type**: Test Case\n- **Status**: ${status}\n${extra}- **Follow Children**: Off\n\n### Self Defined Data (If any)\n- **Self Defined Data Value**:\n  - **Result**: ${result}\n`;
+function ticketMd(id: string, status: string, result: string, extra = '', type = 'Test Case', follow = 'Off'): string {
+	return `# ${id}\n\n## Overview\n\n- **Ticket ID**: ${id}\n- **Ticket Type**: ${type}\n- **Status**: ${status}\n${extra}- **Follow Children**: ${follow}\n\n### Self Defined Data (If any)\n- **Self Defined Data Value**:\n  - **Result**: ${result}\n`;
 }
 
-suite('TicketDependencyUpdater — UI-37 test Result reactions', () => {
+/** A user template with a select field; `runOutcome` is only what the template declares (nothing is built in). */
+function testCaseTemplate(runOutcome?: { success?: string[]; unsuccessful?: string[] }, settings: Partial<ICustomModule> = {}): ICustomModule {
+	return {
+		id: 'test-case', name: 'Test Case', color: '#06b6d4',
+		fields: [{ id: 'result', label: 'Result', type: 'select', options: ['Not Run', 'Pass', 'Fail', 'Error', 'Inconc'], runOutcome }],
+		...settings
+	};
+}
+
+const DECLARED = { success: ['Pass'], unsuccessful: ['Fail', 'Error', 'Inconc'] };
+
+suite('TicketDependencyUpdater — UI-38 template-declared run outcomes', () => {
 	const disposables = new DisposableStore();
 	let fileService: FileService;
-	let labels: { name: string; color: string }[];
+	let templates: ICustomModule[];
 	const root = URI.from({ scheme: Schemas.inMemory, path: '/ws' });
-	const folder = (id: string) => URI.joinPath(root, id);
+	const folder = (id: string) => URI.joinPath(root, ...id.split('/'));
 	const mdUri = (id: string) => URI.joinPath(folder(id), '.agents', 'ticket.md');
 
 	setup(async () => {
 		ticketChangeCoalescer.clear();
-		labels = [{ name: 'Needs Human', color: '#f59e0b' }];
+		templates = [testCaseTemplate(DECLARED)];
 		fileService = disposables.add(new FileService(new NullLogService()));
 		disposables.add(fileService.registerProvider(Schemas.inMemory, disposables.add(new InMemoryFileSystemProvider())));
 		await fileService.writeFile(URI.joinPath(root, '.agents', 'ticket.md'), VSBuffer.fromString('# WS\n\n- **Ticket Type**: Workspace\n- **Status**: Todo\n'));
@@ -49,14 +61,14 @@ suite('TicketDependencyUpdater — UI-37 test Result reactions', () => {
 			mapping: MAPPING,
 			removedStatus: 'Removed',
 			initialStatus: 'Todo',
-			labels,
+			labels: [{ name: 'Needs Human', color: '#f59e0b' }],
 			getCategory: (s?: string) => (s && MAPPING[s.trim()]) || 'Todo'
 		};
 		const workspacesExplorerService = {
 			findWorkspaceRootUri: async () => root,
 			getWorkspaceStatuses: async () => lifecycle
 		} as unknown as IWorkspacesExplorerService;
-		const customModulesService = { getCustomModules: async () => [] } as unknown as ICustomModulesService;
+		const customModulesService = { getCustomModules: async () => templates } as unknown as ICustomModulesService;
 		return new TicketDependencyUpdater({ fileService, workspacesExplorerService, customModulesService, logService: new NullLogService() });
 	}
 
@@ -76,56 +88,104 @@ suite('TicketDependencyUpdater — UI-37 test Result reactions', () => {
 		return parts.join('\n');
 	}
 
-	async function change(updater: TicketDependencyUpdater, id: string, text: string): Promise<void> {
+	async function write(id: string, text: string): Promise<void> {
 		await fileService.writeFile(mdUri(id), VSBuffer.fromString(text));
+	}
+
+	async function change(updater: TicketDependencyUpdater, id: string, text: string): Promise<void> {
+		await write(id, text);
 		await updater.onTicketChanged(folder(id));
 		await updater.whenIdle();
 	}
 
-	test('Result Error moves the status to Blocked, recorded like other automatic status changes', async () => {
-		await fileService.writeFile(mdUri('T-1'), VSBuffer.fromString(ticketMd('T-1', 'In Progress', 'Not Run')));
+	/** Primes an updater with `id` at `before`, then changes it to `after`; returns the resulting ticket.md. */
+	async function react(id: string, before: string, after: string): Promise<string> {
+		await write(id, before);
 		const updater = createUpdater();
 		await updater.prime([root]);
-		await change(updater, 'T-1', ticketMd('T-1', 'In Progress', 'Error'));
-		const text = await read('T-1');
+		await change(updater, id, after);
+		return read(id);
+	}
+
+	test('an option declared unsuccessful applies the "on unsuccessful run" status (default Blocked), recorded in the worklog', async () => {
+		const text = await react('T-1', ticketMd('T-1', 'In Progress', 'Not Run'), ticketMd('T-1', 'In Progress', 'Error'));
 		assert.ok(text.includes('- **Status**: Blocked\n'), text);
 		assert.ok(text.includes('  - **Result**: Error\n'));
+		assert.ok(!text.includes('Needs Human'), 'no label is added any more');
 		const log = await worklogText('T-1');
-		assert.ok(log.includes('Result Error → Blocked'), log);
+		assert.ok(log.includes('Result Error → unsuccessful run → Blocked'), log);
 	});
 
-	test('legacy Result Blocked reads as Error; a ticket already in the Blocked category is left alone', async () => {
-		await fileService.writeFile(mdUri('T-2'), VSBuffer.fromString(ticketMd('T-2', 'Todo', 'Not Run')));
-		await fileService.writeFile(mdUri('T-3'), VSBuffer.fromString(ticketMd('T-3', 'Blocked', 'Not Run')));
-		const updater = createUpdater();
-		await updater.prime([root]);
-		await change(updater, 'T-2', ticketMd('T-2', 'Todo', 'Blocked'));
-		assert.ok((await read('T-2')).includes('- **Status**: Blocked\n'));
-		await change(updater, 'T-3', ticketMd('T-3', 'Blocked', 'Error'));
-		assert.strictEqual(await read('T-3'), ticketMd('T-3', 'Blocked', 'Error'));
+	test('an option declared success applies the "on successful run" status (default Done)', async () => {
+		const text = await react('T-2', ticketMd('T-2', 'In Progress', 'Not Run'), ticketMd('T-2', 'In Progress', 'Pass'));
+		assert.ok(text.includes('- **Status**: Done\n'), text);
+		assert.ok((await worklogText('T-2')).includes('Result Pass → successful run → Done'));
 	});
 
-	test('Result Inconc keeps the status and adds Needs Human when the workspace defines it', async () => {
-		await fileService.writeFile(mdUri('T-4'), VSBuffer.fromString(ticketMd('T-4', 'In Progress', 'Not Run')));
-		const updater = createUpdater();
-		await updater.prime([root]);
-		await change(updater, 'T-4', ticketMd('T-4', 'In Progress', 'Inconc'));
-		const text = await read('T-4');
-		assert.ok(text.includes('- **Status**: In Progress\n- **Labels**: Needs Human\n'), text);
-
-		labels = [];
-		await fileService.writeFile(mdUri('T-5'), VSBuffer.fromString(ticketMd('T-5', 'In Progress', 'Not Run')));
-		const other = createUpdater();
-		await other.prime([root]);
-		await change(other, 'T-5', ticketMd('T-5', 'In Progress', 'Inconc'));
-		assert.strictEqual(await read('T-5'), ticketMd('T-5', 'In Progress', 'Inconc'));
+	test('Inconc is just another declared unsuccessful option; an option without outcome changes nothing', async () => {
+		assert.ok((await react('T-3', ticketMd('T-3', 'In Progress', 'Pass'), ticketMd('T-3', 'In Progress', 'Inconc'))).includes('- **Status**: Blocked\n'));
+		assert.strictEqual(await react('T-4', ticketMd('T-4', 'In Progress', 'Fail'), ticketMd('T-4', 'In Progress', 'Not Run')), ticketMd('T-4', 'In Progress', 'Not Run'));
 	});
 
-	test('a Result unchanged since the baseline does nothing (no sweep of existing tickets)', async () => {
-		await fileService.writeFile(mdUri('T-6'), VSBuffer.fromString(ticketMd('T-6', 'Todo', 'Error')));
+	test('without a declaration the select field has no effect (also no template)', async () => {
+		templates = [testCaseTemplate(undefined)];
+		assert.strictEqual(await react('T-5', ticketMd('T-5', 'In Progress', 'Not Run'), ticketMd('T-5', 'In Progress', 'Fail')), ticketMd('T-5', 'In Progress', 'Fail'));
+		templates = [];
+		assert.strictEqual(await react('T-6', ticketMd('T-6', 'In Progress', 'Not Run'), ticketMd('T-6', 'In Progress', 'Error')), ticketMd('T-6', 'In Progress', 'Error'));
+	});
+
+	test('precedence: ticket setting > template setting > default; "Don\'t change" honored; legacy "Status On Failed Run" line read', async () => {
+		templates = [testCaseTemplate(DECLARED, { statusOnFailedRun: 'In Review', statusOnSuccessfulRun: '__dont_change__' })];
+		assert.ok((await react('P-1', ticketMd('P-1', 'In Progress', 'Not Run'), ticketMd('P-1', 'In Progress', 'Fail'))).includes('- **Status**: In Review\n'), 'template setting');
+		assert.strictEqual(await react('P-2', ticketMd('P-2', 'In Progress', 'Not Run'), ticketMd('P-2', 'In Progress', 'Pass')), ticketMd('P-2', 'In Progress', 'Pass'), 'template "Don\'t change"');
+		const own = '- **Status On Unsuccessful Run**: Blocked\n';
+		assert.ok((await react('P-3', ticketMd('P-3', 'In Progress', 'Not Run', own), ticketMd('P-3', 'In Progress', 'Fail', own))).includes('- **Status**: Blocked\n'), 'ticket setting wins');
+		const legacy = '- **Status On Failed Run**: Don\'t change\n';
+		assert.strictEqual(await react('P-4', ticketMd('P-4', 'In Progress', 'Not Run', legacy), ticketMd('P-4', 'In Progress', 'Fail', legacy)), ticketMd('P-4', 'In Progress', 'Fail', legacy), 'legacy line, "Don\'t change"');
+	});
+
+	test('never back to a Todo status; a Removed ticket is never changed', async () => {
+		templates = [testCaseTemplate(DECLARED, { statusOnSuccessfulRun: 'Todo' })];
+		assert.strictEqual(await react('Q-1', ticketMd('Q-1', 'In Progress', 'Not Run'), ticketMd('Q-1', 'In Progress', 'Pass')), ticketMd('Q-1', 'In Progress', 'Pass'));
+		templates = [testCaseTemplate(DECLARED)];
+		assert.strictEqual(await react('Q-2', ticketMd('Q-2', 'Removed', 'Not Run'), ticketMd('Q-2', 'Removed', 'Fail')), ticketMd('Q-2', 'Removed', 'Fail'));
+	});
+
+	test('a value unchanged since the baseline does nothing (no sweep of existing tickets)', async () => {
+		assert.ok((await react('T-7', ticketMd('T-7', 'Todo', 'Error'), ticketMd('T-7', 'Todo', 'Error'))).includes('- **Status**: Todo\n'));
+	});
+
+	test('Follow Children uses the declared outcomes; a parent with a declared field gets its first option of that outcome', async () => {
+		// a test-case parent following its two test-case children
+		await write('S-1', ticketMd('S-1', 'In Progress', 'Not Run', '', 'Test Case', 'On'));
+		await write('S-1/C-1', ticketMd('C-1', 'In Progress', 'Not Run'));
+		await write('S-1/C-2', ticketMd('C-2', 'In Progress', 'Not Run'));
 		const updater = createUpdater();
 		await updater.prime([root]);
-		await change(updater, 'T-6', ticketMd('T-6', 'Todo', 'Error'));
-		assert.ok((await read('T-6')).includes('- **Status**: Todo\n'));
+		await change(updater, 'S-1/C-1', ticketMd('C-1', 'In Progress', 'Pass'));
+		assert.ok((await read('S-1')).includes('- **Status**: In Progress\n'), 'C-2 still unfinished');
+		await change(updater, 'S-1/C-2', ticketMd('C-2', 'In Progress', 'Pass'));
+		let parent = await read('S-1');
+		assert.ok(parent.includes('- **Status**: Done\n'), parent);
+		assert.ok(parent.includes('  - **Result**: Pass\n'), parent);
+		// one child unsuccessful (Inconc, a declared unsuccessful option) → parent Blocked and its first unsuccessful option
+		await change(updater, 'S-1/C-2', ticketMd('C-2', 'Done', 'Inconc'));
+		parent = await read('S-1');
+		assert.ok(parent.includes('- **Status**: Blocked\n'), parent);
+		assert.ok(parent.includes('  - **Result**: Fail\n'), parent);
+	});
+
+	test('Follow Children without a declaration: a child select value means nothing, its status counts', async () => {
+		templates = [testCaseTemplate(undefined)];
+		await write('S-2', ticketMd('S-2', 'In Progress', 'Not Run', '', 'Task', 'On'));
+		await write('S-2/C-3', ticketMd('C-3', 'In Progress', 'Not Run'));
+		const updater = createUpdater();
+		await updater.prime([root]);
+		await change(updater, 'S-2/C-3', ticketMd('C-3', 'In Progress', 'Fail'));
+		assert.ok((await read('S-2')).includes('- **Status**: In Progress\n'));
+		await change(updater, 'S-2/C-3', ticketMd('C-3', 'Done', 'Fail'));
+		const parent = await read('S-2');
+		assert.ok(parent.includes('- **Status**: Done\n'), parent);
+		assert.ok(parent.includes('  - **Result**: Not Run\n'), 'the parent\'s undeclared field is untouched');
 	});
 });

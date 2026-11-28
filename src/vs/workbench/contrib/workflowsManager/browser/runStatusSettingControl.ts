@@ -12,7 +12,7 @@ import {
 
 /**
  * The two "status after a run" settings (CI-58) as labelled dropdowns: "On successful run, set status to" (pre-filled
- * with the workspace's Done status) and "On failed run, set status to" (pre-filled with its Blocked status). Used by the
+ * with the workspace's Done status) and "On unsuccessful run, set status to" (pre-filled with its Blocked status). Used by the
  * template designer, the Freestyle ticket page and the workflow editor.
  */
 
@@ -43,7 +43,7 @@ function buildSelect(kind: RunStatusSettingKind, opts: IRunStatusSettingsControl
 	const describe = () => describeRunStatusSetting(stored, opts.lifecycle, opts.templateStatuses, kind);
 	const tooltip = kind === 'success'
 		? 'Status this ticket moves to when a whole run ends successfully (Done by default). A status set by a step of the run (e.g. an Approve button) wins.'
-		: 'Status this ticket moves to when a whole run fails (Blocked by default). A run stopped by the user leaves the status unchanged.';
+		: 'Status this ticket moves to when a run is unsuccessful: the run fails, or a select field declared with run outcomes gets an unsuccessful option (Blocked by default). A run stopped by the user leaves the status unchanged.';
 	const select = $<HTMLSelectElement>('select.run-status-setting-select', { style: SELECT_STYLE, title: `${tooltip}\nCurrent: ${describe()}`, 'aria-label': label, 'data-run-status-setting': key });
 	const inherit = opts.inherit;
 	const inheritOwn = inherit && (stored === undefined || stored === '');

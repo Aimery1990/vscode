@@ -61,7 +61,8 @@ import { describeHiddenTickets, describeStatusFilter, FINISHED_CATEGORIES, HIDDE
 import { getLabelColor } from '../common/ticketLabels.js';
 import { applyStatusFilterWithPaths, describeFilterPathRow, IStatusFilterVerdict } from '../common/ticketFilterPath.js';
 import { CHILD_COUNT_MODE_STORAGE_KEY, CHILD_COUNT_MODES, ChildCountMode, countSubtree, describeChildCountPill, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary, parseChildCountMode } from '../common/ticketSubtreeCount.js';
-import { classifyTestResult, collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTestResult, describeTicketFailure, dismissTicketRunFailure, formatFailureTime, formatTicketLastRunRecord, IFailingCounts, IFailingSummary, ITicketLastRunRecord, parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, dismissTicketRunFailure, formatFailureTime, formatTicketLastRunRecord, IFailingCounts, IFailingSummary, ITicketLastRunRecord, parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
+import { describeTicketFieldOutcome } from '../common/fieldRunOutcome.js';
 import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder.js';
 import { readIndependentFromParent, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
 import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
@@ -960,43 +961,30 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 	/**
 	 * UI-20: a red error icon after the title of a failing ticket, explaining why on hover.
-	 * UI-23: a test-case ticket (one with a result field) always shows exactly one result icon: the red error icon when
-	 * failing, otherwise a green check (Pass), an orange warning (Error, UI-37; legacy Blocked too), a yellow question
-	 * mark (Inconc) or a muted circle (Not Run / empty).
+	 * UI-38: a ticket whose template declares run outcomes on a select field always shows exactly one result icon: the
+	 * red error icon when failing (an option declared unsuccessful fails the ticket), otherwise a green check (an option
+	 * declared successful) or a muted circle (an option without outcome, or empty).
 	 * Only failures propagate to the ancestors (see {@link _appendChildCountPill}).
 	 */
 	private _appendTicketFailureMarker(container: HTMLElement, ticketUri: URI): string {
 		const failure = this.workspacesExplorerService.peekTicketFailure(ticketUri);
-		const testResult = this.workspacesExplorerService.peekTicketTestResult(ticketUri);
-		const resultState = testResult ? classifyTestResult(testResult.value) : undefined;
+		const fieldOutcome = this.workspacesExplorerService.peekTicketFieldOutcome(ticketUri);
 		if (failure) {
-			const reasons = describeTicketFailure(failure);
-			const text = resultState === 'failed' ? `${describeTestResult('failed')}\n${reasons}` : reasons;
+			const text = describeTicketFailure(failure);
 			this._appendTicketMarker(container, 'span.ticket-failing-marker', Codicon.error, 'var(--vscode-errorForeground)', text);
 			return `fail:${text}`;
 		}
-		if (!resultState) {
+		if (!fieldOutcome) {
 			return '';
 		}
-		const text = describeTestResult(resultState);
-		switch (resultState) {
-			case 'passed':
-				this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-passed', Codicon.pass, 'var(--vscode-testing-iconPassed, #22c55e)', text);
-				break;
-			case 'error':
-				// UI-37: could not be completed — conspicuous orange warning (the status follows to Blocked)
-				this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-error', Codicon.warning, 'var(--vscode-charts-orange, var(--vscode-editorWarning-foreground, #d18616))', text);
-				break;
-			case 'inconclusive':
-				// UI-37: ran without a conclusion — yellow question mark
-				this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-inconclusive', Codicon.question, 'var(--vscode-charts-yellow, #cca700)', text);
-				break;
-			default:
-				// 'failed' without a failure cannot happen (a failing value always fails); shown as not run
-				this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-not-run', Codicon.circleLargeOutline, 'var(--vscode-disabledForeground, var(--vscode-descriptionForeground))', text, '9.5px');
-				break;
+		const text = describeTicketFieldOutcome(fieldOutcome);
+		if (fieldOutcome.outcome === 'success') {
+			this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-passed', Codicon.pass, 'var(--vscode-testing-iconPassed, #22c55e)', text);
+		} else {
+			// an unsuccessful option always fails the ticket (handled above); here: no outcome
+			this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-not-run', Codicon.circleLargeOutline, 'var(--vscode-disabledForeground, var(--vscode-descriptionForeground))', text, '9.5px');
 		}
-		return `test:${resultState}:${testResult?.value ?? ''}`;
+		return `outcome:${fieldOutcome.outcome ?? 'none'}:${fieldOutcome.label}:${fieldOutcome.value}`;
 	}
 
 	/** CI-64: a small muted icon after the title of a ticket that does not count toward its parent. */

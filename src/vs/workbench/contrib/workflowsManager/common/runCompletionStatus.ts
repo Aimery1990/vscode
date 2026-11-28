@@ -12,7 +12,7 @@ import { removeTicketLinkSectionLine, setTicketLinkSectionLine } from '../../wor
  * a configured status, so finished work does not have to be moved by hand.
  *
  * - Two settings, stored as {@link RUN_STATUS_SETTING_KEY} (successful run) and {@link FAILED_RUN_STATUS_SETTING_KEY}
- *   (failed run) on the template (`ICustomModule`), on a Freestyle ticket's own structure (`freestyle_schema.json`,
+ *   (unsuccessful run: a failed run, or an unsuccessful outcome declared by a select field, UI-38) on the template (`ICustomModule`), on a Freestyle ticket's own structure (`freestyle_schema.json`,
  *   also an `ICustomModule`) and on a workflow (`workflow_flowchart.json`).
  * - Unset / empty / legacy value: the workspace's Done status (success) / Blocked status (failure), i.e. the first
  *   status of that category of the workspace lifecycle. {@link RUN_STATUS_DONT_CHANGE}: the status is left alone.
@@ -28,7 +28,7 @@ import { removeTicketLinkSectionLine, setTicketLinkSectionLine } from '../../wor
 
 /** Property holding the successful-run setting on a template / Freestyle structure / workflow flowchart. */
 export const RUN_STATUS_SETTING_KEY = 'statusOnSuccessfulRun';
-/** Property holding the failed-run setting. */
+/** Property holding the unsuccessful-run setting (stored key unchanged since CI-58). */
 export const FAILED_RUN_STATUS_SETTING_KEY = 'statusOnFailedRun';
 /** Setting value: do not change the status after a successful run. */
 export const RUN_STATUS_DONT_CHANGE = '__dont_change__';
@@ -37,7 +37,7 @@ export const RUN_STATUS_DONT_CHANGE_LABEL = 'Don\'t change';
 /** Caption of the successful-run setting. */
 export const RUN_STATUS_SETTING_LABEL = 'On successful run, set status to:';
 /** Caption of the failed-run setting. */
-export const FAILED_RUN_STATUS_SETTING_LABEL = 'On failed run, set status to:';
+export const FAILED_RUN_STATUS_SETTING_LABEL = 'On unsuccessful run, set status to:';
 /** Used when neither the workspace lifecycle nor the template has a Done-category status. */
 export const FALLBACK_DONE_STATUS = 'Done';
 /** Used when neither the workspace lifecycle nor the template has a Blocked-category status. */
@@ -170,7 +170,7 @@ export function decideStatusAfterRun(input: IRunStatusDecisionInput): RunStatusD
 		return { action: 'keep', reason: 'the status was set during the run' };
 	}
 	const kind: RunStatusSettingKind = input.outcome === 'success' ? 'success' : 'failure';
-	const runText = kind === 'success' ? 'a successful run' : 'a failed run';
+	const runText = kind === 'success' ? 'a successful run' : 'an unsuccessful run';
 	const setting = parseRunStatusSetting(kind === 'success' ? input.setting : input.failureSetting);
 	const wanted = targetStatusOfSetting(setting, input.lifecycle, input.templateStatuses, kind);
 	if (wanted === undefined) {
@@ -270,8 +270,10 @@ export function hasStatusChangeSince(records: readonly { readonly field: string;
 
 /** ticket.md line of a ticket's own successful-run setting (next to Depends On / Follow Children). */
 export const TICKET_RUN_STATUS_FIELD_KEY = 'Status On Successful Run';
-/** ticket.md line of a ticket's own failed-run setting. */
-export const TICKET_FAILED_RUN_STATUS_FIELD_KEY = 'Status On Failed Run';
+/** ticket.md line of a ticket's own unsuccessful-run setting (UI-38 wording; the old line is still read). */
+export const TICKET_FAILED_RUN_STATUS_FIELD_KEY = 'Status On Unsuccessful Run';
+/** The ticket.md line written before UI-38: read, and replaced by {@link TICKET_FAILED_RUN_STATUS_FIELD_KEY} on write. */
+export const LEGACY_TICKET_FAILED_RUN_STATUS_FIELD_KEY = 'Status On Failed Run';
 /** Dropdown value: no per-ticket value, the template's / workflow's setting (else the default) applies. */
 export const RUN_STATUS_INHERIT = '__inherit__';
 /** Values of a ticket.md line meaning "inherit" (case-insensitive), besides an empty value. */
@@ -287,7 +289,14 @@ export function ticketRunStatusFieldKey(kind: RunStatusSettingKind): string {
  * ("Don't change"), or undefined when it has none (missing line, empty, "Default").
  */
 export function readTicketRunStatusOverride(ticketMd: string, kind: RunStatusSettingKind): string | undefined {
-	return parseTicketRunStatusOverride(readTopLevelMetadata(ticketMd, ticketRunStatusFieldKey(kind)));
+	const value = readTopLevelMetadata(ticketMd, ticketRunStatusFieldKey(kind));
+	return parseTicketRunStatusOverride(value === undefined && kind === 'failure' ? readTopLevelMetadata(ticketMd, LEGACY_TICKET_FAILED_RUN_STATUS_FIELD_KEY) : value);
+}
+
+/** The stored value of a ticket's own setting from parsed ticket.md metadata (the legacy failed-run line too). */
+export function ticketRunStatusOverrideFromMetadata(metadata: Readonly<Record<string, string | undefined>> | undefined, kind: RunStatusSettingKind): string | undefined {
+	const value = metadata?.[ticketRunStatusFieldKey(kind)];
+	return parseTicketRunStatusOverride(value === undefined && kind === 'failure' ? metadata?.[LEGACY_TICKET_FAILED_RUN_STATUS_FIELD_KEY] : value);
 }
 
 /** A ticket.md line value as a stored setting value (see {@link readTicketRunStatusOverride}). */
@@ -309,6 +318,12 @@ export function parseTicketRunStatusOverride(value: string | undefined): string 
 export function setTicketRunStatusOverrideLine(ticketMd: string, kind: RunStatusSettingKind, value: string | undefined): string {
 	const key = ticketRunStatusFieldKey(kind);
 	const v = parseTicketRunStatusOverride(value);
+	if (kind === 'failure') {
+		// UI-38: the line written before is renamed in place (or dropped when the new one exists already)
+		ticketMd = readTopLevelMetadata(ticketMd, key) === undefined
+			? ticketMd.replace(/^(-\s*\*\*)Status On Failed Run(\*\*:)/m, `$1${key}$2`)
+			: removeTicketLinkSectionLine(ticketMd, LEGACY_TICKET_FAILED_RUN_STATUS_FIELD_KEY);
+	}
 	if (v === undefined) {
 		return removeTicketLinkSectionLine(ticketMd, key);
 	}

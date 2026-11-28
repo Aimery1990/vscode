@@ -684,6 +684,11 @@ export interface ICustomField {
 	/** Initial value seeded when the component is created (e.g. the Python script template). Read as a fallback after type-specific content such as `pythonCode`. */
 	defaultValue?: string;
 	options?: string[];
+	/**
+	 * Select fields (UI-38): which options mean a run outcome of the ticket, e.g. `{ success: [Pass], unsuccessful:
+	 * [Fail, Error] }`; options not listed have none. See `workspacesExplorer/common/fieldRunOutcome.ts`.
+	 */
+	runOutcome?: { success?: string[]; unsuccessful?: string[] };
 	itemFields?: ICustomField[];
 	componentRef?: string;
 	buttons?: IActionButton[];

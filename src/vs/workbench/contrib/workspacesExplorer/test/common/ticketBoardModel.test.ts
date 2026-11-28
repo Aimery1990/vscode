@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
 import { IWorkspaceLifecycleLike } from '../../common/ticketStatusPicker.js';
-import { boardCategoryOffersCreate, buildTicketBoard, classifyBoardTestResult, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority, filterBoardCards, groupLifecycleStatuses, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, updateBoardModeKeys } from '../../common/ticketBoardModel.js';
+import { boardCategoryOffersCreate, buildTicketBoard, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority, filterBoardCards, groupLifecycleStatuses, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, updateBoardModeKeys } from '../../common/ticketBoardModel.js';
 
 function lifecycle(mapping: { [status: string]: CanonicalStatusCategory }): IWorkspaceLifecycleLike {
 	return {
@@ -97,16 +97,6 @@ suite('ticketBoardModel', () => {
 		assert.deepStrictEqual(map, { 'Todo': ['Todo'], 'In Progress': ['Doing'], 'Done': ['Done'], 'Blocked': [], 'Removed': [] });
 	});
 
-	test('test result classification', () => {
-		assert.strictEqual(classifyBoardTestResult('Pass'), 'passed');
-		assert.strictEqual(classifyBoardTestResult(' `Failed` '), 'failed');
-		assert.strictEqual(classifyBoardTestResult('Not Run'), 'notRun');
-		assert.strictEqual(classifyBoardTestResult('Error'), 'error');
-		assert.strictEqual(classifyBoardTestResult('Blocked'), 'error');
-		assert.strictEqual(classifyBoardTestResult('Inconc'), 'inconclusive');
-		assert.strictEqual(classifyBoardTestResult(undefined), 'notRun');
-	});
-
 	test('remembered Board mode keys', () => {
 		assert.deepStrictEqual(parseBoardModeKeys(undefined), []);
 		assert.deepStrictEqual(parseBoardModeKeys('{bad'), []);
@@ -156,11 +146,12 @@ suite('ticketBoardModel', () => {
 		assert.deepStrictEqual(describeBoardPriority('Low'), { text: 'Low priority', tone: 'muted' });
 		const none = { done: 0, total: 0 };
 		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, subtasks: { done: 1, total: 2 } }), { kind: 'runFailed', text: 'Run failed' });
-		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, testResult: 'failed', subtasks: none }), { kind: 'testFailed', text: 'Test failed' });
-		assert.deepStrictEqual(describeBoardCardMeta({ testResult: 'passed', subtasks: none }), { kind: 'testPassed', text: 'Test passed' });
-		assert.deepStrictEqual(describeBoardCardMeta({ testResult: 'notRun', subtasks: none }), { kind: 'testNotRun', text: 'Not run' });
-		assert.deepStrictEqual(describeBoardCardMeta({ testResult: 'error', subtasks: none }), { kind: 'testError', text: 'Test error' });
-		assert.deepStrictEqual(describeBoardCardMeta({ testResult: 'inconclusive', subtasks: none }), { kind: 'testInconclusive', text: 'Inconclusive' });
+		// UI-38: the declared-outcome field (any label / option names) drives the mark
+		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, fieldOutcome: { label: 'Result', value: 'Error', outcome: 'unsuccessful' }, subtasks: none }), { kind: 'outcomeUnsuccessful', text: 'Result: Error' });
+		assert.deepStrictEqual(describeBoardCardMeta({ fieldOutcome: { label: 'Result', value: 'Pass', outcome: 'success' }, subtasks: none }), { kind: 'outcomeSuccess', text: 'Result: Pass' });
+		assert.deepStrictEqual(describeBoardCardMeta({ fieldOutcome: { label: 'Result', value: 'Not Run' }, subtasks: none }), { kind: 'outcomeNone', text: 'Result: Not Run' });
+		assert.deepStrictEqual(describeBoardCardMeta({ fieldOutcome: { label: 'Verdict', value: '' }, subtasks: none }), { kind: 'outcomeNone', text: 'Verdict: —' });
+		assert.deepStrictEqual(describeBoardCardMeta({ failure: { reasons: ['x'] }, fieldOutcome: { label: 'Result', value: 'Pass', outcome: 'success' }, subtasks: none }), { kind: 'runFailed', text: 'Run failed' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: { done: 2, total: 4 } }), { kind: 'subtasks', text: '2 / 4 subtasks' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: { done: 0, total: 1 } }), { kind: 'subtasks', text: '0 / 1 subtask' });
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: none }), { kind: 'none', text: '' });

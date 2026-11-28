@@ -7,8 +7,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { ChildCountMode, CHILD_COUNT_MODES, isSubtreeNodeVisible, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary } from './ticketSubtreeCount.js';
-import { hasTicketLabel, isDefinedLabel, ITicketLabelDefinition, normalizeTicketLabels } from './ticketLabels.js';
-import { readTicketLabels, readTicketStatus, setTicketLabelsLine, setTicketStatusLine } from './workspaceLifecycle.js';
+import { ITicketFieldOutcome } from './fieldRunOutcome.js';
 
 /**
  * Failing tickets in the Workspaces tree (UI-20).
@@ -22,8 +21,9 @@ import { readTicketLabels, readTicketStatus, setTicketLabelsLine, setTicketStatu
  *    `dismissedBy` in the record) clears it, and the next failed run writes a fresh record that shows red again.
  *    A run stopped by the user (`Stopped`) is not a failure. A legacy Status `Failed` (runs before CI-58) still counts
  *    unless a newer record says the last run completed or the failure was dismissed.
- * 2. Test result: a custom field whose label is one of {@link TEST_RESULT_FIELD_LABELS} (the Test Case template's
- *    "Result" select) has one of the {@link FAILING_RESULT_VALUES} (case-insensitive).
+ * 2. Declared outcome (UI-38): a select field whose template declares run outcomes for its options
+ *    (`runOutcome`, see fieldRunOutcome.ts) holds an option declared unsuccessful. No field label or value has a
+ *    meaning of its own.
  * 3. Workflow tickets: the latest run in `.agents/workflow_runs.json` (newest first) has status `failed`.
  *
  * Tickets whose status counts as removed never fail. Done tickets still do (a Done task with a failed test is a problem).
@@ -34,10 +34,6 @@ import { readTicketLabels, readTicketStatus, setTicketLabelsLine, setTicketStatu
  * and no red propagation of the ticket itself.
  */
 
-/** Labels of the custom fields holding a test result (case-insensitive). */
-export const TEST_RESULT_FIELD_LABELS: readonly string[] = ['Result', 'Test Result'];
-/** Values of a result field that mean failure (case-insensitive). */
-export const FAILING_RESULT_VALUES: readonly string[] = ['fail', 'failed', 'failure'];
 /** Ticket statuses written by a failed ticket run (case-insensitive). */
 export const FAILED_RUN_STATUSES: readonly string[] = ['failed'];
 
@@ -72,8 +68,8 @@ export interface IWorkflowRunHead {
 export interface ITicketFailureInput {
 	readonly status?: string;
 	readonly removed: boolean;
-	/** Value of the first result field found ({@link readTestResultField}). */
-	readonly resultField?: { readonly label: string; readonly value: string };
+	/** UI-38: the ticket's deciding declared-outcome field (see `combineFieldOutcomes`). */
+	readonly fieldOutcome?: ITicketFieldOutcome;
 	readonly lastRun?: ITicketLastRunRecord;
 	readonly workflowRun?: IWorkflowRunHead;
 }
@@ -83,32 +79,6 @@ export interface ITicketFailure {
 	readonly reasons: readonly string[];
 	/** The failure comes from the ticket's last run, so "Clear Failure Mark" applies (UI-20 rework). */
 	readonly runFailure?: boolean;
-}
-
-function escapeRegExp(text: string): string {
-	return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function stripQuotes(value: string): string {
-	return value.trim().replace(/^[`'"]+|[`'"]+$/g, '').trim();
-}
-
-/**
- * The first result field (`  - **Result**: Fail`, an entry of "Self Defined Data Value") of a ticket.md text, or
- * undefined. Only indented entries count, so a top-level line never matches.
- */
-export function readTestResultField(ticketMd: string): { label: string; value: string } | undefined {
-	for (const label of TEST_RESULT_FIELD_LABELS) {
-		const match = ticketMd.match(new RegExp(`^[ \\t]+-\\s+\\*\\*${escapeRegExp(label)}\\*\\*:[ \\t]*([^\\r\\n]*)$`, 'im'));
-		if (match) {
-			return { label, value: stripQuotes(match[1]) };
-		}
-	}
-	return undefined;
-}
-
-export function isFailingResultValue(value: string | undefined): boolean {
-	return !!value && FAILING_RESULT_VALUES.includes(stripQuotes(value).toLowerCase());
 }
 
 export function isFailedRunStatus(status: string | undefined): boolean {
@@ -267,8 +237,8 @@ export function detectTicketFailure(input: ITicketFailureInput): ITicketFailure 
 		const num = input.workflowRun.runNumber !== undefined ? ` #${input.workflowRun.runNumber}` : '';
 		reasons.push(`Last workflow run${num} failed${when ? ` ${when}` : ''}`);
 	}
-	if (input.resultField && isFailingResultValue(input.resultField.value)) {
-		reasons.push(`Test ${input.resultField.label.toLowerCase()}: ${input.resultField.value}`);
+	if (input.fieldOutcome?.outcome === 'unsuccessful') {
+		reasons.push(`${input.fieldOutcome.label}: ${input.fieldOutcome.value} (unsuccessful run)`);
 	}
 	if (reasons.length === 0) {
 		return undefined;
@@ -322,8 +292,6 @@ export interface IBlockedDescendant {
 	readonly label: string;
 	/** The ticket's status name (e.g. `Blocked`, `Waiting`). */
 	readonly status?: string;
-	/** UI-37: the test Result is Error. */
-	readonly testError?: boolean;
 	readonly hiddenByFilter: boolean;
 }
 
@@ -333,13 +301,9 @@ export interface IFailingSummary {
 	readonly blocked?: readonly IBlockedDescendant[];
 }
 
-/**
- * Whether a ticket's status belongs to the Blocked category of the workspace lifecycle (UI-14 / UI-34), or (UI-37) its
- * test Result is Error (normally the status follows to Blocked; a ticket still counts once if it did not). Removed
- * tickets never count.
- */
+/** Whether a ticket's status belongs to the Blocked category of the workspace lifecycle (UI-14 / UI-34); removed tickets never count. */
 export function isBlockedSubtreeNode(node: ITicketSubtreeNode): boolean {
-	return !node.removed && (node.category === 'Blocked' || !!node.testError);
+	return !node.removed && node.category === 'Blocked';
 }
 
 /** UI-34: a "problem" ticket fails (UI-20) or has a Blocked-category status; it counts once either way. */
@@ -366,7 +330,7 @@ export function collectFailingDescendants(summary: ITicketSubtreeSummary, hidden
 				failing.push({ label: node.label || 'Untitled ticket', reasons: node.failure.reasons, hiddenByFilter: hiddenHere });
 			}
 			if (isBlockedSubtreeNode(node)) {
-				blocked.push({ label: node.label || 'Untitled ticket', status: node.status, testError: node.testError || undefined, hiddenByFilter: hiddenHere });
+				blocked.push({ label: node.label || 'Untitled ticket', status: node.status, hiddenByFilter: hiddenHere });
 			}
 			visit(node.children);
 		}
@@ -394,7 +358,7 @@ export function describeBlockedBelow(summary: IFailingSummary, cap = FAILING_TOO
 	if (blocked.length === 0) {
 		return undefined;
 	}
-	const lines = blocked.slice(0, cap).map(b => `• ${b.label}${b.status ? ` — Status: ${b.status.trim()}` : ''}${b.testError ? ' — Test result: Error' : ''}${b.hiddenByFilter ? ' (hidden by status filter)' : ''}`);
+	const lines = blocked.slice(0, cap).map(b => `• ${b.label}${b.status ? ` — Status: ${b.status.trim()}` : ''}${b.hiddenByFilter ? ' (hidden by status filter)' : ''}`);
 	if (blocked.length > cap) {
 		lines.push(`… and ${blocked.length - cap} more`);
 	}
@@ -532,121 +496,4 @@ export function describeFailingFraction(failing: IFailingCounts, mode: ChildCoun
 /** Tooltip of a failing ticket's own marker. */
 export function describeTicketFailure(failure: ITicketFailure): string {
 	return `Failing:\n${failure.reasons.map(r => `• ${r}`).join('\n')}`;
-}
-
-// --- test result indicator (UI-23) ---
-
-/** Values of a result field that mean the test passed (case-insensitive). */
-export const PASSING_RESULT_VALUES: readonly string[] = ['pass', 'passed', 'success'];
-/**
- * UI-37: the Result options of a test case, in order. Error: the test could not be completed (an exception or an
- * obstacle); Inconc: it ran but no conclusion could be drawn.
- */
-export const TEST_RESULT_OPTIONS: readonly string[] = ['Not Run', 'Pass', 'Fail', 'Error', 'Inconc'];
-/** The Result value of an errored test (UI-37). */
-export const ERROR_RESULT_VALUE = 'Error';
-/**
- * Values of a result field that mean the test errored (case-insensitive). UI-37: `blocked` (the old option Error
- * replaces) is still read as Error but never offered or written.
- */
-export const ERROR_RESULT_VALUES: readonly string[] = ['error', 'errored', 'blocked'];
-/** Values of a result field that mean the test was inconclusive (case-insensitive). */
-export const INCONCLUSIVE_RESULT_VALUES: readonly string[] = ['inconc', 'inconclusive'];
-
-/** The single test-result indicator of a test-case ticket (a ticket with a result field). */
-export type TestResultState = 'passed' | 'failed' | 'error' | 'inconclusive' | 'notRun';
-
-/**
- * Classifies a result field value: Pass / Fail / Error (legacy Blocked too) / Inconc; anything else (Not Run, empty,
- * unknown) is not run.
- */
-export function classifyTestResult(value: string | undefined): TestResultState {
-	const v = stripQuotes(value || '').toLowerCase();
-	if (FAILING_RESULT_VALUES.includes(v)) {
-		return 'failed';
-	}
-	if (PASSING_RESULT_VALUES.includes(v)) {
-		return 'passed';
-	}
-	if (ERROR_RESULT_VALUES.includes(v)) {
-		return 'error';
-	}
-	if (INCONCLUSIVE_RESULT_VALUES.includes(v)) {
-		return 'inconclusive';
-	}
-	return 'notRun';
-}
-
-/** Tooltip of the test-result indicator. */
-export function describeTestResult(state: TestResultState): string {
-	switch (state) {
-		case 'passed': return 'Test result: Passed';
-		case 'failed': return 'Test result: Failed';
-		case 'error': return 'Test result: Error';
-		case 'inconclusive': return 'Test result: Inconclusive';
-		default: return 'Test result: Not run';
-	}
-}
-
-// --- automatic reaction to a new test result (UI-37) ---
-
-/** The label an inconclusive test result adds, when the workspace defines it (UI-37). */
-export const NEEDS_HUMAN_LABEL = 'Needs Human';
-
-export interface ITestResultReactionInput {
-	/** The ticket.md text whose Result just changed. */
-	readonly ticketMd: string;
-	/** Category of the ticket's current status (undefined when it has none). */
-	readonly statusCategory?: CanonicalStatusCategory;
-	/** The workspace's Blocked-category status (e.g. `Blocked`). */
-	readonly blockedStatus: string;
-	/** The workspace's label definitions: Needs Human is only added when it is defined there. */
-	readonly labelDefinitions?: readonly ITicketLabelDefinition[];
-}
-
-export interface ITestResultReaction {
-	/** The new ticket.md text. */
-	readonly text: string;
-	/** "Result Error → Blocked" / "Result Inconc → label Needs Human". */
-	readonly summary: string;
-	readonly status?: string;
-	readonly addedLabel?: string;
-}
-
-/**
- * UI-37: what a test case's new Result changes in its ticket.md, or undefined when nothing changes.
- * - Error (legacy Blocked too): the Status becomes the workspace's Blocked status, unless it already is in the Blocked
- *   category (or the ticket is removed).
- * - Inconc: the Status stays; the label Needs Human is added when the workspace defines it and the ticket lacks it.
- */
-export function planTestResultReaction(input: ITestResultReactionInput): ITestResultReaction | undefined {
-	const result = readTestResultField(input.ticketMd);
-	if (!result || input.statusCategory === 'Removed') {
-		return undefined;
-	}
-	const state = classifyTestResult(result.value);
-	if (state === 'error') {
-		if (input.statusCategory === 'Blocked' || !input.blockedStatus) {
-			return undefined;
-		}
-		const current = readTicketStatus(input.ticketMd);
-		if (current && current.trim().toLowerCase() === input.blockedStatus.trim().toLowerCase()) {
-			return undefined;
-		}
-		const text = setTicketStatusLine(input.ticketMd, input.blockedStatus);
-		if (text === undefined || text === input.ticketMd) {
-			return undefined;
-		}
-		return { text, summary: `${result.label} ${result.value} → ${input.blockedStatus}`, status: input.blockedStatus };
-	}
-	if (state === 'inconclusive') {
-		const labels = readTicketLabels(input.ticketMd);
-		if (!isDefinedLabel(input.labelDefinitions, NEEDS_HUMAN_LABEL) || hasTicketLabel(labels, NEEDS_HUMAN_LABEL)) {
-			return undefined;
-		}
-		const name = input.labelDefinitions!.find(d => d.name.trim().toLowerCase() === NEEDS_HUMAN_LABEL.toLowerCase())!.name;
-		const text = setTicketLabelsLine(input.ticketMd, normalizeTicketLabels([...labels, name]));
-		return { text, summary: `${result.label} ${result.value} → label ${name}`, addedLabel: name };
-	}
-	return undefined;
 }

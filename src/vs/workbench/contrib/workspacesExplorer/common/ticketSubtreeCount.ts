@@ -28,8 +28,11 @@ export interface ITicketSubtreeNode {
 	readonly label?: string;
 	/** Set when the ticket itself is failing (UI-20, see `ticketFailure.ts`). */
 	readonly failure?: { readonly reasons: readonly string[] };
-	/** UI-37: a test case whose Result is Error; it counts as a blocked problem whatever its status. */
-	readonly testError?: boolean;
+	/**
+	 * UI-38: the ticket's deciding select field with template-declared run outcomes (label, value, outcome), if its
+	 * template declares any. Drives the tree / board result icon.
+	 */
+	readonly fieldOutcome?: { readonly label: string; readonly value: string; readonly outcome?: 'success' | 'unsuccessful' };
 	/** UI-21 (ticket search index): the ticket folder and its ticket.md / README metadata. */
 	readonly resource?: URI;
 	readonly ticketId?: string;

@@ -4,21 +4,22 @@
 
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { readTopLevelMetadata } from './workspaceLifecycle.js';
-import { classifyTestResult } from './ticketFailure.js';
+import { FieldRunOutcome } from './fieldRunOutcome.js';
 import { DependencyEvaluation, FOLLOW_DEPENDENCIES_FIELD_KEY, IOutcomeRecord, removeTicketLinkSectionLine, setTicketLinkSectionLine } from './ticketDependencies.js';
 
 /**
  * Follow Children (CI-62): a ticket's direct child tickets count as implicit dependencies, next to its explicit
  * Depends On (CI-59). When a child's Status or Result changes, the parent is re-evaluated:
  * - all counted children and dependencies succeeded (at least one) → the parent's "on successful run" status
- *   (CI-58, default Done), Result Pass for a test-case parent;
- * - any failed → its "on failed run" status (default Blocked), Result Fail;
+ *   (CI-58, default Done); a parent with a declared-outcome field (UI-38) gets that field's first success option;
+ * - any unsuccessful → its "on unsuccessful run" status (default Blocked), and its first unsuccessful option;
  * - otherwise → no change.
  *
- * A child's outcome: a test case (it has a Result field) follows its Result (Pass → success; Fail or Error (UI-37,
- * legacy Blocked too) → failure; Not Run / Inconc / anything else is unfinished); any other child follows its status category (Done → success; Blocked or the UI-20 failing marker →
+ * A child's outcome: a child whose template declares run outcomes on a select field (UI-38, see fieldRunOutcome.ts)
+ * follows that field (an option declared success → success; unsuccessful → failure; an option without outcome →
+ * unfinished); any other child follows its status category (Done → success; Blocked or the UI-20 failing marker →
  * failure; Todo / In Progress → unfinished). Removed children are ignored. Explicit Depends On entries keep the CI-59
- * run-outcome semantics, except that a test-case dependency's Pass / Fail / Error Result counts first.
+ * run-outcome semantics, except that a dependency's declared-outcome field counts first when it has an outcome.
  *
  * Independent from Parent (CI-64): a child with `- **Independent from Parent**: Yes` (e.g. a test fixture under a test
  * case) is cut off from its parent's evaluation: it never blocks the parent's completion and its failure never makes
@@ -77,8 +78,11 @@ export function setIndependentFromParentLine(ticketMd: string, independent: bool
 export type FollowedOutcome = 'success' | 'failed' | 'unfinished';
 
 export interface IChildOutcomeInput {
-	/** The Result field value; undefined when the child is not a test case (has no Result field). */
-	readonly resultValue?: string;
+	/**
+	 * UI-38: the child's deciding declared-outcome field; undefined when its template declares none (or the ticket
+	 * lacks the field). `outcome` undefined: the value has no outcome (unfinished).
+	 */
+	readonly fieldOutcome?: { readonly outcome?: FieldRunOutcome };
 	/** Category of the child's status. */
 	readonly statusCategory?: CanonicalStatusCategory;
 	/** The UI-20 failing marker (a failed last run, not cleared). */
@@ -92,9 +96,8 @@ export function childOutcome(input: IChildOutcomeInput): FollowedOutcome | 'igno
 	if (input.statusCategory === 'Removed' || input.independent) {
 		return 'ignored';
 	}
-	if (input.resultValue !== undefined) {
-		const state = classifyTestResult(input.resultValue);
-		return state === 'passed' ? 'success' : state === 'failed' || state === 'error' ? 'failed' : 'unfinished';
+	if (input.fieldOutcome) {
+		return input.fieldOutcome.outcome === 'success' ? 'success' : input.fieldOutcome.outcome === 'unsuccessful' ? 'failed' : 'unfinished';
 	}
 	if (input.failing || input.statusCategory === 'Blocked') {
 		return 'failed';
@@ -103,18 +106,15 @@ export function childOutcome(input: IChildOutcomeInput): FollowedOutcome | 'igno
 }
 
 /**
- * An explicit dependency's outcome: a test case's Pass / Fail / Error Result first, else its latest run outcome (CI-59),
- * else unfinished (never ran).
+ * An explicit dependency's outcome: its declared-outcome field's outcome first (UI-38), else its latest run outcome
+ * (CI-59), else unfinished (never ran).
  */
-export function explicitDependencyOutcome(run: IOutcomeRecord | undefined, resultValue?: string): FollowedOutcome {
-	if (resultValue !== undefined) {
-		const state = classifyTestResult(resultValue);
-		if (state === 'passed') {
-			return 'success';
-		}
-		if (state === 'failed' || state === 'error') {
-			return 'failed';
-		}
+export function explicitDependencyOutcome(run: IOutcomeRecord | undefined, fieldOutcome?: { readonly outcome?: FieldRunOutcome }): FollowedOutcome {
+	if (fieldOutcome?.outcome === 'success') {
+		return 'success';
+	}
+	if (fieldOutcome?.outcome === 'unsuccessful') {
+		return 'failed';
 	}
 	return run ? run.status : 'unfinished';
 }
@@ -177,8 +177,7 @@ export function canFollow(ticketType: string | undefined, statusCategory: Canoni
 
 /**
  * The tickets to re-evaluate after `changedId` changed: its parent (when it follows children, checked when it is
- * evaluated) and, when its Result changed, the tickets depending on it explicitly (a test-case dependency's Result
- * counts). A plain status change of an explicit dependency is not an outcome (CI-59 follows runs).
+ * evaluated) and, when its declared-outcome field changed (UI-38), the tickets depending on it explicitly. A plain status change of an explicit dependency is not an outcome (CI-59 follows runs).
  */
 export function followersAfterTicketChange(changedId: string, parentOf: ReadonlyMap<string, string>, dependents: ReadonlyMap<string, readonly string[]>, resultChanged: boolean): string[] {
 	const out: string[] = [];

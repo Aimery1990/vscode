@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import type { CanonicalStatusCategory } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import {
-	buildRunStatusOptionGroups, decideStatusAfterRun, defaultBlockedStatus, defaultDoneStatus, describeRunStatusSetting, hasStatusChangeSince,
+	buildRunStatusOptionGroups, FAILED_RUN_STATUS_SETTING_LABEL, ticketRunStatusOverrideFromMetadata, decideStatusAfterRun, defaultBlockedStatus, defaultDoneStatus, describeRunStatusSetting, hasStatusChangeSince,
 	effectiveRunStatusSetting, inheritRunStatusLabel, parseRunStatusSetting, parseTicketRunStatusOverride, readTicketRunStatusOverride, resolveRunStatusName,
 	RUN_STATUS_DONT_CHANGE, RUN_STATUS_INHERIT, runStatusSelectValue, setTicketRunStatusOverrideLine
 } from '../../common/runCompletionStatus.js';
@@ -64,9 +64,9 @@ suite('runCompletionStatus (CI-58)', () => {
 	});
 
 	test('failure: unset setting moves to Blocked; Don\'t change; its own setting', () => {
-		assert.deepStrictEqual(decideStatusAfterRun({ outcome: 'failed', setting: 'Done', currentStatus: 'In Progress', lifecycle: standard }), { action: 'set', status: 'Blocked', reason: 'default (Blocked) after a failed run' });
-		assert.deepStrictEqual(decideStatusAfterRun({ outcome: 'failed', setting: undefined, failureSetting: '', currentStatus: 'Doing', lifecycle: custom }), { action: 'set', status: 'On Hold', reason: 'default (Blocked) after a failed run' });
-		assert.deepStrictEqual(decideStatusAfterRun({ outcome: 'failed', setting: undefined, failureSetting: 'In Progress', currentStatus: 'Done', lifecycle: standard }), { action: 'set', status: 'In Progress', reason: 'set after a failed run' });
+		assert.deepStrictEqual(decideStatusAfterRun({ outcome: 'failed', setting: 'Done', currentStatus: 'In Progress', lifecycle: standard }), { action: 'set', status: 'Blocked', reason: 'default (Blocked) after an unsuccessful run' });
+		assert.deepStrictEqual(decideStatusAfterRun({ outcome: 'failed', setting: undefined, failureSetting: '', currentStatus: 'Doing', lifecycle: custom }), { action: 'set', status: 'On Hold', reason: 'default (Blocked) after an unsuccessful run' });
+		assert.deepStrictEqual(decideStatusAfterRun({ outcome: 'failed', setting: undefined, failureSetting: 'In Progress', currentStatus: 'Done', lifecycle: standard }), { action: 'set', status: 'In Progress', reason: 'set after an unsuccessful run' });
 		assert.strictEqual(decideStatusAfterRun({ outcome: 'failed', setting: undefined, failureSetting: RUN_STATUS_DONT_CHANGE, currentStatus: 'Todo', lifecycle: standard }).action, 'keep');
 	});
 
@@ -139,9 +139,18 @@ suite('runCompletionStatus (CI-58)', () => {
 			assert.ok(own.includes('- **Follow Children**: On\n- **Status On Successful Run**: To be verified'), own);
 			assert.strictEqual(readTicketRunStatusOverride(own, 'success'), 'To be verified');
 			const both = setTicketRunStatusOverrideLine(own, 'failure', RUN_STATUS_DONT_CHANGE);
-			assert.ok(both.includes('- **Status On Successful Run**: To be verified\n- **Status On Failed Run**: Don\'t change'), both);
+			assert.ok(both.includes('- **Status On Successful Run**: To be verified\n- **Status On Unsuccessful Run**: Don\'t change'), both);
 			assert.strictEqual(readTicketRunStatusOverride(both, 'failure'), RUN_STATUS_DONT_CHANGE);
 			assert.strictEqual(setTicketRunStatusOverrideLine(setTicketRunStatusOverrideLine(both, 'success', RUN_STATUS_INHERIT), 'failure', undefined), TICKET);
+			// UI-38: the line written before ("Status On Failed Run") is still read, renamed in place on write, removed on inherit
+			const legacy = TICKET.replace('- **Follow Children**: On', '- **Follow Children**: On\n- **Status On Failed Run**: In Progress');
+			assert.strictEqual(readTicketRunStatusOverride(legacy, 'failure'), 'In Progress');
+			const renamed = setTicketRunStatusOverrideLine(legacy, 'failure', 'Blocked');
+			assert.ok(renamed.includes('- **Follow Children**: On\n- **Status On Unsuccessful Run**: Blocked') && !renamed.includes('Failed Run'), renamed);
+			assert.strictEqual(setTicketRunStatusOverrideLine(legacy, 'failure', undefined), TICKET);
+			assert.strictEqual(ticketRunStatusOverrideFromMetadata({ 'Status On Failed Run': 'Don\'t change' }, 'failure'), RUN_STATUS_DONT_CHANGE);
+			assert.strictEqual(ticketRunStatusOverrideFromMetadata({ 'Status On Unsuccessful Run': 'Blocked', 'Status On Failed Run': 'Done' }, 'failure'), 'Blocked');
+			assert.strictEqual(FAILED_RUN_STATUS_SETTING_LABEL, 'On unsuccessful run, set status to:');
 			assert.strictEqual(parseTicketRunStatusOverride('  '), undefined);
 			assert.strictEqual(parseTicketRunStatusOverride('Use template default'), undefined);
 		});
