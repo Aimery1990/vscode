@@ -145,3 +145,43 @@ suite('template YAML: successCriteria (UI-39)', () => {
 		assert.deepStrictEqual(readSuccessCriteria(legacy), { kind: 'select', values: ['Pass'], notJudged: ['Not Run'] });
 	});
 });
+
+/** CI-71: "Ignore error" on a runnable card and the Check component, as the designer writes them. */
+const CI71_YAML = [
+	'id: self-check',
+	'name: Self Check',
+	'fields:',
+	'  - id: checkout_nope',
+	'    label: Checkout Nope',
+	'    type: git',
+	'    gitCommand: checkout',
+	'    gitBranch: nope',
+	'    ignoreError: true',
+	'  - id: check_nope',
+	'    label: Check Nope Error',
+	'    type: check',
+	'    checkValue: "{checkout_nope}"',
+	'    checkMode: text',
+	'    checkCriteria:',
+	'      conditions:',
+	'        - op: contains',
+	'          value: did not match',
+	'          ignoreCase: true',
+	'storageScope: global',
+].join('\n');
+
+suite('template YAML: ignoreError + Check component (CI-71)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('parses and round-trips', () => {
+		const parsed = parseTemplateYaml(CI71_YAML) as ICustomModule;
+		const fields = getTemplateFields(parsed);
+		assert.strictEqual(fields[0].ignoreError, true);
+		assert.strictEqual(fields[1].type, 'check');
+		assert.strictEqual(fields[1].checkValue, '{checkout_nope}');
+		assert.deepStrictEqual(fields[1].checkCriteria, { conditions: [{ op: 'contains', value: 'did not match', ignoreCase: true }] });
+		assert.deepStrictEqual(parseTemplateYaml(stringifyYaml(parsed)), parsed);
+		// the Freestyle structure is JSON: same fields
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(parsed)), parsed);
+	});
+});

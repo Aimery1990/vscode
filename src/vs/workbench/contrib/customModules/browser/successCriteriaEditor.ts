@@ -55,8 +55,18 @@ function iconButton(parent: HTMLElement, icon: ThemeIcon, tooltip: string, text?
 	return btn;
 }
 
+/** Options of the row (CI-71: the Check component reuses the editor without the on / off switch). */
+export interface ISuccessCriteriaRowOptions {
+	/** No "Use this field ..." switch: the criteria are always on (missing criteria start with the defaults). */
+	readonly alwaysOn?: boolean;
+	/** Heading above the editor (default "Successful when:"). */
+	readonly heading?: string;
+	/** The summary under the editor (default: the field's success-criteria summary). */
+	readonly summary?: () => string;
+}
+
 /** Renders the row into `parent`; `onChange` runs after every edit of `field.successCriteria`. */
-export function renderSuccessCriteriaRow(parent: HTMLElement, field: ISuccessCriteriaEditableField, onChange: () => void): ISuccessCriteriaRow {
+export function renderSuccessCriteriaRow(parent: HTMLElement, field: ISuccessCriteriaEditableField, onChange: () => void, options: ISuccessCriteriaRowOptions = {}): ISuccessCriteriaRow {
 	// The UI-38 shape is converted on open, so the next save writes `successCriteria` (same behavior)
 	if (field.runOutcome !== undefined && field.successCriteria === undefined) {
 		const legacy = readSuccessCriteria(field);
@@ -86,9 +96,17 @@ export function renderSuccessCriteriaRow(parent: HTMLElement, field: ISuccessCri
 
 	const render = () => {
 		clearNode(row);
+		if (options.alwaysOn && !readSuccessCriteria(field)) {
+			const f = field as unknown as Record<string, unknown>;
+			f[SUCCESS_CRITERIA_FIELD_KEY] = defaultSuccessCriteria(field);
+		}
 		const criteria = readSuccessCriteria(field);
 		const on = !!criteria;
 
+		if (options.alwaysOn && criteria) {
+			renderBody(criteria);
+			return;
+		}
 		// Toggle: off by default
 		const toggleLabel = append(row, $('label.success-criteria-toggle', {
 			style: 'display: flex; align-items: center; gap: 6px; font-size: 11.5px; cursor: pointer; user-select: none;',
@@ -105,15 +123,18 @@ export function renderSuccessCriteriaRow(parent: HTMLElement, field: ISuccessCri
 		if (!criteria) {
 			return;
 		}
+		renderBody(criteria);
+	};
 
+	const renderBody = (criteria: INormalizedSuccessCriteria) => {
 		const body = append(row, $('div.success-criteria-body', { style: 'display: flex; flex-direction: column; gap: 6px; padding-left: 4px;' }));
-		append(body, $('div', { style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; opacity: 0.75; letter-spacing: 0.04em;' }, 'Successful when:'));
+		append(body, $('div', { style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; opacity: 0.75; letter-spacing: 0.04em;' }, options.heading ?? 'Successful when:'));
 		switch (criteria.kind) {
 			case 'select': renderSelect(body, field, criteria, update); break;
 			case 'text': renderText(body, criteria, update); break;
 			case 'number': renderNumber(body, criteria, update); break;
 		}
-		append(row, $('div.success-criteria-summary', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.45;' }, describeSuccessCriteriaSummary(field)));
+		append(row, $('div.success-criteria-summary', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.45;' }, options.summary ? options.summary() : describeSuccessCriteriaSummary(field)));
 	};
 
 	render();

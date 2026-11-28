@@ -73,8 +73,11 @@ import { clashesWithBuiltInTicketType } from '../../customModules/common/templat
 import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField, findPaletteItem } from '../../customModules/common/componentPalette.js';
 import { insertComponent, isDescriptionComponent, isTitleComponent, moveComponent, removeComponent, renameComponent, renameComponentValueKey } from '../../customModules/common/componentSchemaEdits.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
-import { applyOutputVariableName, buildPythonInsertContext, replaceOutputVariableReferences, validateOutputVariableName } from '../../customModules/common/outputVariable.js';
+import { applyOutputVariableName, buildPythonInsertContext, getOutputVariableInfo, replaceOutputVariableReferences, validateOutputVariableName } from '../../customModules/common/outputVariable.js';
 import { renderOutputVariableChip } from '../../customModules/browser/outputVariableChip.js';
+import { renderCheckConfigForm, renderCheckResultView, renderIgnoreErrorToggle, renderIgnoredFailureNote, renderNotIgnoredNote } from '../../customModules/browser/checkComponentView.js';
+import { buildCheckTicketValue, effectiveCheckConfig, evaluateCheck, ICheckComponentConfig, ICheckRunResult, isCheckTicketValue, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
+import { canIgnoreError, describeIgnoredFailure, FAILED_IGNORED_BADGE, isIgnoreErrorOn, setIgnoreError } from '../../customModules/common/ignoreError.js';
 import { MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredentials, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { ICustomField, ICustomModule, ICompositeComponent, IOutputSpec, IVoiceNoteClip, ITableColumnDefinition, IActionButton, ICredentialPair, IParameterDefinition, ISshQuickCommand, ISshRawCommandEntry, resolveCustomModuleIcon, MEDIA_PLAYER_SPEED_OPTIONS, MEDIA_PLAYER_ALL_EXTENSIONS, detectMediaFileInfo, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshQuickCommands, extractSshOutputLastNLines, normalizeSshCommandsList, cleanInterpolatedSshCommand, formatSshCommandsJsonOutput, normalizeNumberFieldValue, INumberFieldCheck, buildHttpTicketValue, buildSshTicketValue, normalizeSshTicketValue, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
@@ -270,6 +273,9 @@ interface IEditorParts {
 	gitPrimitiveCards?: HTMLElement[];
 	shellCardMount?: HTMLElement;
 	shellPrimitiveCards?: HTMLElement[];
+	checkCardMount?: HTMLElement;
+	checkPrimitiveCards?: HTMLElement[];
+	ignoredFailureNote?: HTMLElement;
 	sshHeaderTargetBadge?: HTMLElement;
 	sshPrimitiveCards?: HTMLElement[];
 	statusLifecycleInfoBtn?: HTMLButtonElement;
@@ -327,7 +333,7 @@ const SHOW_TICKET_INSTRUCTIONS = false;
 type EditorPartRole = keyof IEditorParts;
 
 /** Roles that keep every element built for them (in build order). */
-const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
+const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'checkPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
 
 const partRolesOf = new WeakMap<Element, readonly EditorPartRole[]>();
 const builtParts = new WeakMap<Element, IEditorParts>();
@@ -2028,14 +2034,60 @@ export class EntityDetailEditor extends EditorPane {
 			if (!isHTMLElement(titleRow)) {
 				continue;
 			}
-			const chip = renderOutputVariableChip({ field, clipboardService: this._clipboardService, notificationService: this._notificationService });
-			if (!chip) {
-				continue;
-			}
-			chip.classList.add('card-title-output-var-chip');
 			const labelGroup = titleRow.firstElementChild;
-			(isHTMLElement(labelGroup) ? labelGroup : titleRow).appendChild(chip);
+			const chip = renderOutputVariableChip({ field, clipboardService: this._clipboardService, notificationService: this._notificationService });
+			if (chip) {
+				chip.classList.add('card-title-output-var-chip');
+				(isHTMLElement(labelGroup) ? labelGroup : titleRow).appendChild(chip);
+			}
+			this._addIgnoreErrorParts(card, titleRow, field);
 		}
+	}
+
+	/**
+	 * CI-71: the "Ignore error" switch in the title row of every runnable card (Freestyle tickets: editable, saved in
+	 * the ticket's structure; template tickets: shown, changed in the template designer), and after a run the note of an
+	 * ignored failure (what the output variable holds) or of a failure that was not ignored (an exception).
+	 */
+	private _addIgnoreErrorParts(card: HTMLElement, titleRow: HTMLElement, field: ICustomField): void {
+		if (!canIgnoreError(field.type)) {
+			return;
+		}
+		const editable = this._isFreestyleStructureEditable();
+		const toggle = renderIgnoreErrorToggle({
+			checked: isIgnoreErrorOn(field),
+			onChange: editable ? on => { void this._setFreestyleIgnoreError(field.id, on); } : undefined,
+			readOnlyHint: 'Change it in the template designer (it applies to every ticket of the template).'
+		});
+		toggle.classList.add('card-title-ignore-error');
+		const labelGroup = titleRow.firstElementChild;
+		(isHTMLElement(labelGroup) ? labelGroup : titleRow).appendChild(toggle);
+
+		const label = (field.label || field.id || '').toLowerCase();
+		const step = this._lastExecutionStepResults?.find(r => (r.fieldId && field.id && r.fieldId.toLowerCase() === field.id.toLowerCase()) || (r.fieldLabel || '').toLowerCase() === label);
+		let note: HTMLElement | undefined;
+		if (step?.failureIgnored) {
+			note = renderIgnoredFailureNote(describeIgnoredFailure(getOutputVariableInfo(field)?.name, step.output));
+		} else if (step?.status === 'failed' && step.ignoreRefused) {
+			note = renderNotIgnoredNote(step.ignoreRefused);
+		}
+		if (note) {
+			part('ignoredFailureNote', note);
+			titleRow.after(note);
+		}
+	}
+
+	/** Turns "Ignore error" of a Freestyle component on / off (a structure edit of `.agents/freestyle_schema.json`). */
+	private _setFreestyleIgnoreError(fieldId: string, on: boolean): Promise<void> {
+		return this._queueFreestyleStructureEdit(schema => {
+			const next: ICustomModule = JSON.parse(JSON.stringify(schema));
+			const field = (next.fields ?? []).find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+			if (!field) {
+				return undefined;
+			}
+			setIgnoreError(field, on);
+			return { next };
+		});
 	}
 
 	/**
@@ -2623,6 +2675,7 @@ export class EntityDetailEditor extends EditorPane {
 		await this._hydrateSshPrimitiveCards();
 		this._hydrateGitPrimitiveCards();
 		this._hydrateShellPrimitiveCards();
+		this._hydrateCheckPrimitiveCards();
 		this._syncButtonGroupDecisionState();
 		this._renderBrowserCredentialNames();
 		this._appendWorkflowRuntimeBlocks(mod);
@@ -2867,6 +2920,7 @@ export class EntityDetailEditor extends EditorPane {
 			await this._hydrateSshPrimitiveCards();
 			this._hydrateGitPrimitiveCards();
 			this._hydrateShellPrimitiveCards();
+			this._hydrateCheckPrimitiveCards();
 			this._syncButtonGroupDecisionState();
 			this._renderBrowserCredentialNames();
 			this._applyAttachmentTamperMarks();
@@ -6465,7 +6519,7 @@ export class EntityDetailEditor extends EditorPane {
 		refreshParts(card);
 	}
 
-	private _updateCardStatusBadge(cardEl: HTMLElement, status: 'running' | 'success' | 'failed', text: string, tooltip?: string): void {
+	private _updateCardStatusBadge(cardEl: HTMLElement, status: 'running' | 'success' | 'failed' | 'ignored', text: string, tooltip?: string): void {
 		const titleEl = partsOf(cardEl).sectionTitle;
 		if (!titleEl) { return; }
 
@@ -6492,6 +6546,8 @@ export class EntityDetailEditor extends EditorPane {
 			icon = $('span', { class: `${ThemeIcon.asClassName(Codicon.loading)} codicon-modifier-spin`, style: 'font-size: 11px;' });
 		} else if (status === 'success') {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.check), style: 'font-size: 11px;' });
+		} else if (status === 'ignored') {
+			icon = $('span', { class: ThemeIcon.asClassName(Codicon.debugContinue), style: 'font-size: 11px;' });
 		} else {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.error), style: 'font-size: 11px;' });
 		}
@@ -6503,6 +6559,21 @@ export class EntityDetailEditor extends EditorPane {
 			$('span', undefined, textOf(text)),
 			' '
 		));
+	}
+
+	/** CI-71: the ignored-failure / not-ignored note under the title of a card during a run. */
+	private _showIgnoreErrorNote(cardEl: HTMLElement, stepRes: IPrimitiveExecutionStepResult): void {
+		partsOf(cardEl).ignoredFailureNote?.remove();
+		const field = this._lastCustomModule?.fields?.find(f => (stepRes.fieldId && f.id === stepRes.fieldId) || f.label === stepRes.fieldLabel);
+		const note = stepRes.failureIgnored
+			? renderIgnoredFailureNote(describeIgnoredFailure(field ? getOutputVariableInfo(field)?.name : undefined, stepRes.output))
+			: stepRes.status === 'failed' && stepRes.ignoreRefused ? renderNotIgnoredNote(stepRes.ignoreRefused) : undefined;
+		const titleEl = partsOf(cardEl).sectionTitle;
+		if (note && titleEl) {
+			part('ignoredFailureNote', note);
+			titleEl.after(note);
+			refreshParts(cardEl);
+		}
 	}
 
 	private _updateCardExecutionFeedback(cardEl: HTMLElement, stepRes: IPrimitiveExecutionStepResult): void {
@@ -6638,7 +6709,7 @@ export class EntityDetailEditor extends EditorPane {
 		// Clear previous execution state from all component cards
 		if (this._container) {
 			(this._pageParts.sectionCards ?? []).forEach(card => {
-				card.classList.remove('ticket-step-running', 'ticket-step-success', 'ticket-step-failed');
+				card.classList.remove('ticket-step-running', 'ticket-step-success', 'ticket-step-failed', 'ticket-step-ignored');
 				const badgeContainer = partsOf(card).ticketStepBadgeContainer;
 				if (badgeContainer) {
 					badgeContainer.remove();
@@ -6704,7 +6775,11 @@ export class EntityDetailEditor extends EditorPane {
 					const cardEl = this._findCardElementForStep(stepRes.fieldId, stepRes.fieldLabel, stepRes.fieldType);
 					if (cardEl) {
 						cardEl.classList.remove('ticket-step-running');
-						if (stepRes.status === 'success') {
+						if (stepRes.failureIgnored) {
+							// CI-71: failed, "Ignore error" on: amber badge, the run went on
+							cardEl.classList.add('ticket-step-ignored');
+							this._updateCardStatusBadge(cardEl, 'ignored', `${FAILED_IGNORED_BADGE} (${stepRes.durationMs}ms)`, stepRes.error);
+						} else if (stepRes.status === 'success') {
 							cardEl.classList.add('ticket-step-success');
 							this._updateCardStatusBadge(cardEl, 'success', `Done (${stepRes.durationMs}ms)`);
 						} else {
@@ -6712,6 +6787,7 @@ export class EntityDetailEditor extends EditorPane {
 							this._updateCardStatusBadge(cardEl, 'failed', `Failed (${stepRes.durationMs}ms)`, stepRes.error);
 						}
 						this._updateCardExecutionFeedback(cardEl, stepRes);
+						this._showIgnoreErrorNote(cardEl, stepRes);
 					}
 				}
 			});
@@ -17455,6 +17531,87 @@ ${rawErr}
 		}
 	}
 
+	/** The output variables of the components before `fieldId` (Insert Context chips of a Check card, CI-71). */
+	private _earlierOutputVariables(fieldId: string, fields: readonly ICustomField[] | undefined): string[] {
+		const list = fields ?? [];
+		const idx = list.findIndex(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+		const names: string[] = [];
+		for (const f of (idx >= 0 ? list.slice(0, idx) : list)) {
+			const info = f && (f.id || '').toLowerCase() !== fieldId.toLowerCase() ? getOutputVariableInfo(f) : undefined;
+			if (info && !names.includes(info.name)) {
+				names.push(info.name);
+			}
+		}
+		return names;
+	}
+
+	/**
+	 * Check component cards (CI-71): the value to check (Insert Context chips), the condition (UI-39 editor) and its
+	 * summary, a Run button and the last result. The ticket's own settings (ticket value) win over the template.
+	 */
+	private _hydrateCheckPrimitiveCards(): void {
+		if (!this._container) { return; }
+		const cards = Array.from((this._pageParts.checkPrimitiveCards ?? [])) as HTMLElement[];
+		for (const card of cards) {
+			const fieldKey = card.getAttribute('data-field-key') || '';
+			const fieldId = card.getAttribute('data-field-id') || '';
+			const fieldLabel = card.getAttribute('data-field-label') || fieldKey;
+			const mount = partsOf(card).checkCardMount as HTMLElement | null;
+			if (!mount || !fieldKey) { continue; }
+			clearNode(mount);
+			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
+			const templateConfig = pickCheckConfig(schemaField);
+			const stored = normalizeCheckTicketValue(card.getAttribute('data-check-json') || '');
+			let ticketConfig: ICheckComponentConfig = pickCheckConfig(stored);
+			let lastResult: ICheckRunResult | undefined = stored?.checkLastResult;
+			const effective = () => effectiveCheckConfig(templateConfig, ticketConfig);
+
+			const persist = () => {
+				const str = JSON.stringify(buildCheckTicketValue(ticketConfig, lastResult));
+				card.setAttribute('data-check-json', str);
+				if (!this._isPreviewMode) {
+					this._persistCustomFieldQuietly(fieldKey, str);
+				}
+			};
+
+			const formBox = append(mount, $('div.check-card-form'));
+			renderCheckConfigForm(formBox, effective(), next => {
+				// Only what differs from the template is kept on the ticket
+				const own: ICheckComponentConfig = {};
+				if ((next.checkValue ?? '') !== (templateConfig.checkValue ?? '')) { own.checkValue = next.checkValue; }
+				if ((next.checkMode ?? 'text') !== (templateConfig.checkMode ?? 'text')) { own.checkMode = next.checkMode; }
+				if (JSON.stringify(next.checkCriteria ?? null) !== JSON.stringify(templateConfig.checkCriteria ?? null)) { own.checkCriteria = next.checkCriteria; }
+				ticketConfig = own;
+				persist();
+			}, { tokens: this._earlierOutputVariables(schemaField?.id || fieldId, this._lastCustomModule?.fields), readOnly: this._isPreviewMode });
+
+			const actions = append(mount, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
+			const runBtn = append(actions, $('button.check-run-btn', {
+				type: 'button',
+				title: 'Run this check now (with the last results of the earlier cards)',
+				'aria-label': 'Run check',
+				style: 'display: inline-flex; align-items: center; gap: 5px; padding: 3px 12px; font-size: 12px; font-family: inherit; border-radius: 4px; border: 1px solid rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.12); color: inherit; cursor: pointer;'
+			}, $('span.codicon.codicon-play', { style: 'font-size: 12px;' }), 'Run')) as HTMLButtonElement;
+			const resultMount = append(mount, $('div.check-card-result'));
+			const showResult = () => renderCheckResultView(resultMount, lastResult, { emptyText: 'Not run yet. Click Run, or run the ticket.' });
+			showResult();
+
+			runBtn.onclick = e => {
+				e.preventDefault();
+				e.stopPropagation();
+				const config = effective();
+				const start = Date.now();
+				const value = this._interpolateParameters(String(config.checkValue ?? ''));
+				lastResult = evaluateCheck(config, value, new Date(), Date.now() - start);
+				persist();
+				showResult();
+				if (!lastResult.passed) {
+					this._notificationService.warn(`Check '${fieldLabel}' failed: ${lastResult.error}`);
+				}
+			};
+		}
+	}
+
 	/** Git component cards (CI-24): settings form (ticket values win over the template), Run button, last result. */
 	private _hydrateGitPrimitiveCards(): void {
 		if (!this._container) { return; }
@@ -21531,6 +21688,8 @@ ${interpolatedPrompt}`;
 								fType = 'git';
 							} else if (isShellTicketValue(parsedCheck)) {
 								fType = 'shell';
+							} else if (isCheckTicketValue(parsedCheck)) {
+								fType = 'check';
 							}
 						}
 					} catch { }
@@ -21541,14 +21700,16 @@ ${interpolatedPrompt}`;
 					(r.fieldLabel && k && r.fieldLabel.toLowerCase() === k.toLowerCase()) ||
 					(r.fieldId && rawKey && r.fieldId.toLowerCase() === rawKey.toLowerCase())
 				);
-				const stepCardClass = lastStepRes ? (lastStepRes.status === 'success' ? ' ticket-step-success' : ' ticket-step-failed') : '';
+				// CI-71: a failure with "Ignore error" on is shown amber ("Failed (ignored)"), not red
+				const stepIgnored = !!lastStepRes?.failureIgnored;
+				const stepCardClass = lastStepRes ? (stepIgnored ? ' ticket-step-ignored' : lastStepRes.status === 'success' ? ' ticket-step-success' : ' ticket-step-failed') : '';
 				const stepBadge = (): HTMLElement[] => lastStepRes ? [part('ticketStepBadgeContainer', $('div.ticket-step-badge-container', { style: 'display: inline-flex; align-items: center; margin-left: auto; margin-right: 8px;' },
-					$('span', { class: `ticket-step-badge ${lastStepRes.status}`, title: lastStepRes.error ? textOf(lastStepRes.error) : undefined },
+					$('span', { class: `ticket-step-badge ${stepIgnored ? 'ignored' : lastStepRes.status}`, title: lastStepRes.error ? textOf(stepIgnored ? `${FAILED_IGNORED_BADGE}: ${lastStepRes.error}` : lastStepRes.error) : undefined },
 						' ',
-						part('codicon', $('span', { class: `codicon codicon-${lastStepRes.status === 'success' ? 'check' : 'error'}`, style: 'font-size: 11px;' })),
+						part('codicon', $('span', { class: `codicon codicon-${stepIgnored ? 'debug-continue' : lastStepRes.status === 'success' ? 'check' : 'error'}`, style: 'font-size: 11px;' })),
 						' ',
 						$('span', undefined,
-							...(lastStepRes.status === 'success' ? ['Done (', String(lastStepRes.durationMs), 'ms)'] : ['Failed (', String(lastStepRes.durationMs), 'ms)'])
+							...(stepIgnored ? [`${FAILED_IGNORED_BADGE} (`, String(lastStepRes.durationMs), 'ms)'] : lastStepRes.status === 'success' ? ['Done (', String(lastStepRes.durationMs), 'ms)'] : ['Failed (', String(lastStepRes.durationMs), 'ms)'])
 						),
 						' '
 					)
@@ -23532,6 +23693,23 @@ ${interpolatedPrompt}`;
 						))),
 						part('shellCardMount', $('div.shell-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' }))
 					))));
+				} else if (fType === 'check') {
+					// Check component card (CI-71): value to check + condition + Run + last result; hydrated by _hydrateCheckPrimitiveCards
+					const checkStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
+					customFieldsContent.push(part(['sectionCards', 'checkPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card check-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'check', 'data-check-json': textOf(checkStored) },
+						part('sectionTitle', withParts(() => $('div.section-title', undefined,
+							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
+								$('span', undefined, k),
+								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(34, 197, 94, 0.16); color: #4ade80; font-weight: 700; text-transform: uppercase;', title: 'Check (Assert): passes or fails this card' },
+									'Check'
+								)
+							),
+							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
+								...stepBadge()
+							)
+						))),
+						part('checkCardMount', $('div.check-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' }))
+					))));
 				} else if (fType === 'ssh') {
 					let sshHost: string = fieldItem.sshHost || '';
 					let sshPort: number | string = fieldItem.sshPort || 22;
@@ -24068,7 +24246,7 @@ ${interpolatedPrompt}`;
 
 		return [
 			$('style', undefined,
-				`\n\t\t\t\t.entity-detail-editor,\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tbox-sizing: border-box;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .codicon,\n\t\t\t\t.entity-detail-editor .python-code-display,\n\t\t\t\t.entity-detail-editor .python-code-display *,\n\t\t\t\t.entity-detail-editor .python-line-numbers-gutter {\n\t\t\t\t\tuser-select: none !important;\n\t\t\t\t\t-webkit-user-select: none !important;\n\t\t\t\t\tpointer-events: none !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor input,\n\t\t\t\t.entity-detail-editor textarea,\n\t\t\t\t.entity-detail-editor .python-code-textarea,\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .desc-content-box *,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display *,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display *,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .browser-content-display *,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-output-display *,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .python-result-display *,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor .sql-output-box *,\n\t\t\t\t.entity-detail-editor .output-item-display,\n\t\t\t\t.entity-detail-editor .output-item-display *,\n\t\t\t\t.entity-detail-editor .result-display-box,\n\t\t\t\t.entity-detail-editor .result-display-box *,\n\t\t\t\t.entity-detail-editor .instruction-item,\n\t\t\t\t.entity-detail-editor .instruction-item *,\n\t\t\t\t.entity-detail-editor #work-logs-container,\n\t\t\t\t.entity-detail-editor #work-logs-container *,\n\t\t\t\t.entity-detail-editor .ticket-title,\n\t\t\t\t.entity-detail-editor .sidebar-value,\n\t\t\t\t.entity-detail-editor pre,\n\t\t\t\t.entity-detail-editor pre *,\n\t\t\t\t.entity-detail-editor code,\n\t\t\t\t.entity-detail-editor code * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor pre {\n\t\t\t\t\tcursor: text;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container {\n\t\t\t\t\tdisplay: grid;\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr) 320px;\n\t\t\t\t\tgap: 28px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed {\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr);\n\t\t\t\t\tgap: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed .sidebar {\n\t\t\t\t\tdisplay: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\twidth: 22px;\n\t\t\t\t\theight: 22px;\n\t\t\t\t\tpadding: 0;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.04);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.1);\n\t\t\t\t\tcolor: var(--vscode-descriptionForeground, rgba(255, 255, 255, 0.65));\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: all 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn:hover {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.15);\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.45);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .main-content {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 20px;\n\t\t\t\t\tmin-width: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar {\n\t\t\t\t\tbackground: rgba(255,255,255,0.02);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.06);\n\t\t\t\t\tborder-radius: 10px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\theight: fit-content;\n\t\t\t\t\tposition: sticky;\n\t\t\t\t\ttop: 0px;\n\t\t\t\t\tbackdrop-filter: blur(8px);\n\t\t\t\t\tbox-shadow: 0 4px 16px rgba(0,0,0,0.15);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 6px;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t\tmargin-bottom: 6px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tflex-wrap: wrap;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb .breadcrumb-item[data-uri]:hover {\n\t\t\t\t\topacity: 1;\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-title-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 12px;\n\t\t\t\t\tmargin-bottom: 8px;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-title {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tfont-size: 1.65em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #fff);\n\t\t\t\t\tline-height: 1.25;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .badge {\n\t\t\t\t\tdisplay: inline-block;\n\t\t\t\t\tpadding: 2px 8px;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tfont-size: 0.72em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary {\n\t\t\t\t\tbackground: var(--vscode-button-background);\n\t\t\t\t\tcolor: var(--vscode-button-foreground);\n\t\t\t\t\tborder: none;\n\t\t\t\t\tpadding: 6px 14px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary:hover {\n\t\t\t\t\tbackground: var(--vscode-button-hoverBackground);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary {\n\t\t\t\t\tbackground: rgba(255,255,255,0.06);\n\t\t\t\t\tcolor: var(--vscode-foreground);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.1);\n\t\t\t\t\tpadding: 5px 12px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tfont-size: 0.82em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary:hover {\n\t\t\t\t\tbackground: rgba(255,255,255,0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field {\n\t\t\t\t\tbackground: var(--vscode-input-background, #1e1e1e);\n\t\t\t\t\tcolor: var(--vscode-input-foreground, #eee);\n\t\t\t\t\tborder: 1px solid var(--vscode-input-border, rgba(255,255,255,0.12));\n\t\t\t\t\tpadding: 10px 14px;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tfont-family: inherit;\n\t\t\t\t\tfont-size: 0.95em;\n\t\t\t\t\tline-height: 1.6;\n\t\t\t\t\tresize: vertical;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field:focus {\n\t\t\t\t\toutline: 1px solid var(--vscode-focusBorder, #007acc);\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #007acc);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .python-code-textarea::selection {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.28) !important;\n\t\t\t\t\tcolor: transparent !important;\n\t\t\t\t\t-webkit-text-fill-color: transparent !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card {\n\t\t\t\t\tbackground: rgba(255,255,255,0.015);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.05);\n\t\t\t\t\tborder-radius: 8px;\n\t\t\t\t\tpadding: 18px 22px;\n\t\t\t\t\ttransition: border-color 0.25s ease, box-shadow 0.25s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running {\n\t\t\t\t\tborder-color: #38bdf8 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #38bdf8, 0 0 24px rgba(56, 189, 248, 0.45) !important;\n\t\t\t\t\tanimation: ticket-card-pulse 1.4s infinite ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t\tz-index: 5;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-success {\n\t\t\t\t\tborder-color: rgba(34, 197, 94, 0.65) !important;\n\t\t\t\t\tbox-shadow: 0 0 0 1px rgba(34, 197, 94, 0.4), 0 0 14px rgba(34, 197, 94, 0.2) !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-failed {\n\t\t\t\t\tborder-color: #ef4444 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #ef4444, 0 0 18px rgba(239, 68, 68, 0.5) !important;\n\t\t\t\t\tanimation: ticket-card-shake 0.4s ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-pulse {\n\t\t\t\t\t0% { transform: scale(1); }\n\t\t\t\t\t50% { transform: scale(1.006); }\n\t\t\t\t\t100% { transform: scale(1); }\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-shake {\n\t\t\t\t\t0%, 100% { transform: translateX(0); }\n\t\t\t\t\t20%, 60% { transform: translateX(-4px); }\n\t\t\t\t\t40%, 80% { transform: translateX(4px); }\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 5px;\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tpadding: 2.5px 9px;\n\t\t\t\t\tborder-radius: 12px;\n\t\t\t\t\tletter-spacing: 0.02em;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\ttransition: all 0.2s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.running {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.18);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\tborder: 1px solid rgba(56, 189, 248, 0.45);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.success {\n\t\t\t\t\tbackground: rgba(34, 197, 94, 0.16);\n\t\t\t\t\tcolor: #4ade80;\n\t\t\t\t\tborder: 1px solid rgba(34, 197, 94, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.failed {\n\t\t\t\t\tbackground: rgba(239, 68, 68, 0.18);\n\t\t\t\t\tcolor: #f87171;\n\t\t\t\t\tborder: 1px solid rgba(239, 68, 68, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-title {\n\t\t\t\t\tfont-size: 1.05em;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tmargin: 0 0 14px 0;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #eee);\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\talign-items: center;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box {\n\t\t\t\t\tpadding: 14px 16px;\n\t\t\t\t\tbackground: rgba(0,0,0,0.18);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tfont-size: 0.93em;\n\t\t\t\t\tline-height: 1.65;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tmax-height: 240px;\n\t\t\t\t\toverflow-y: auto;\n\t\t\t\t\toverflow-x: hidden;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.ticket-type-badge-trigger:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t\tfilter: brightness(1.2);\n\t\t\t\t\ttransform: scale(1.02);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone {\n\t\t\t\t\tborder: 2px dashed rgba(255,255,255,0.12);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\ttext-align: center;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: border 0.2s, background 0.2s;\n\t\t\t\t\tbackground: rgba(255,255,255,0.005);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone:hover, .entity-detail-editor .dropzone.dragover {\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #38bdf8);\n\t\t\t\t\tbackground: rgba(56,189,248,0.04);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tmargin-bottom: 14px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tpadding-bottom: 8px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-label {\n\t\t\t\t\tfont-size: 0.75em;\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-value {\n\t\t\t\t\tfont-size: 0.9em;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground);\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\tbackground: transparent;\n\t\t\t\t\tcolor: var(--vscode-icon-foreground, rgba(255, 255, 255, 0.45));\n\t\t\t\t\tborder: 1px solid transparent;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tpadding: 3px 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: opacity 0.3s ease 0.35s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\tline-height: 1;\n\t\t\t\t\topacity: 0;\n\t\t\t\t\tpointer-events: none;\n\t\t\t\t}\n\t\t\t\t/* Container-level hover reveals all editable sparkle buttons within */\n\t\t\t\t.entity-detail-editor .header-title-row:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .section-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .sidebar:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .dynamic-sub-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .custom-property-card:hover .ai-edit-btn {\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tpointer-events: auto;\n\t\t\t\t\ttransition: opacity 0.15s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn:hover {\n\t\t\t\t\topacity: 1 !important;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #ffffff) !important;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.08) !important;\n\t\t\t\t\tborder-color: rgba(255, 255, 255, 0.18) !important;\n\t\t\t\t\tbox-shadow: none !important;\n\t\t\t\t\ttransform: none !important;\n\t\t\t\t\ttransition: opacity 0.1s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading {\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading:hover {\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline dotted rgba(56, 189, 248, 0.5);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view),\n\t\t\t\t.entity-detail-editor .instruction-prompt-content,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val {\n\t\t\t\t\ttransition: border-color 0.15s ease, background 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode:hover,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view):hover,\n\t\t\t\t.entity-detail-editor .instruction-prompt-content:hover,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val:hover {\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.4) !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-switch-view:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-select-view:hover {\n\t\t\t\t\tbackground: rgba(59, 130, 246, 0.08);\n\t\t\t\t}\n\t\t\t\t/* Keep button labels on one line; rows wrap instead when the editor is narrow (e.g. a side split) */\n\t\t\t\t.entity-detail-editor button.btn-primary,\n\t\t\t\t.entity-detail-editor button.btn-secondary {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-code {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tpadding: 10px 12px;\n\t\t\t\t\tmax-height: 320px;\n\t\t\t\t\toverflow: auto;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tbackground: rgba(0, 0, 0, 0.25);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.08);\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\tline-height: 1.5;\n\t\t\t\t\twhite-space: pre;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table {\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tborder-collapse: collapse;\n\t\t\t\t\tfont-size: 12px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td {\n\t\t\t\t\tpadding: 5px 8px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t\tvertical-align: top;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td:first-child {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #cbd5e1;\n\t\t\t\t\twidth: 1%;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item {\n\t\t\t\t\tpadding: 10px 0;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item:last-child {\n\t\t\t\t\tborder-bottom: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-title {\n\t\t\t\t\tfont-size: 12.5px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub {\n\t\t\t\t\tmargin-top: 2px;\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-box {\n\t\t\t\t\tmargin-top: 6px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-head {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\tmargin-bottom: 4px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t\tcolor: #a78bfa;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tpadding: 1px 8px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-transform: none;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.06);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.16);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn:hover {\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn .codicon {\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor pre.wf-value-pre {\n\t\t\t\t\twhite-space: pre-wrap;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t\tmax-height: 280px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-empty {\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.45;\n\t\t\t\t\tfont-style: italic;\n\t\t\t\t}\n\t\t\t\t/* Briefly highlights the component revealed from the Workflow Outline */\n\t\t\t\t.entity-detail-editor .wf-outline-reveal-flash {\n\t\t\t\t\toutline: 2px solid #38bdf8 !important;\n\t\t\t\t\toutline-offset: 2px;\n\t\t\t\t\ttransition: outline-color 0.6s ease;\n\t\t\t\t}\n\t\t\t`
+				`\n\t\t\t\t.entity-detail-editor,\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tbox-sizing: border-box;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .codicon,\n\t\t\t\t.entity-detail-editor .python-code-display,\n\t\t\t\t.entity-detail-editor .python-code-display *,\n\t\t\t\t.entity-detail-editor .python-line-numbers-gutter {\n\t\t\t\t\tuser-select: none !important;\n\t\t\t\t\t-webkit-user-select: none !important;\n\t\t\t\t\tpointer-events: none !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor input,\n\t\t\t\t.entity-detail-editor textarea,\n\t\t\t\t.entity-detail-editor .python-code-textarea,\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .desc-content-box *,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display *,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display *,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .browser-content-display *,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-output-display *,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .python-result-display *,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor .sql-output-box *,\n\t\t\t\t.entity-detail-editor .output-item-display,\n\t\t\t\t.entity-detail-editor .output-item-display *,\n\t\t\t\t.entity-detail-editor .result-display-box,\n\t\t\t\t.entity-detail-editor .result-display-box *,\n\t\t\t\t.entity-detail-editor .instruction-item,\n\t\t\t\t.entity-detail-editor .instruction-item *,\n\t\t\t\t.entity-detail-editor #work-logs-container,\n\t\t\t\t.entity-detail-editor #work-logs-container *,\n\t\t\t\t.entity-detail-editor .ticket-title,\n\t\t\t\t.entity-detail-editor .sidebar-value,\n\t\t\t\t.entity-detail-editor pre,\n\t\t\t\t.entity-detail-editor pre *,\n\t\t\t\t.entity-detail-editor code,\n\t\t\t\t.entity-detail-editor code * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor pre {\n\t\t\t\t\tcursor: text;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container {\n\t\t\t\t\tdisplay: grid;\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr) 320px;\n\t\t\t\t\tgap: 28px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed {\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr);\n\t\t\t\t\tgap: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed .sidebar {\n\t\t\t\t\tdisplay: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\twidth: 22px;\n\t\t\t\t\theight: 22px;\n\t\t\t\t\tpadding: 0;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.04);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.1);\n\t\t\t\t\tcolor: var(--vscode-descriptionForeground, rgba(255, 255, 255, 0.65));\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: all 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn:hover {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.15);\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.45);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .main-content {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 20px;\n\t\t\t\t\tmin-width: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar {\n\t\t\t\t\tbackground: rgba(255,255,255,0.02);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.06);\n\t\t\t\t\tborder-radius: 10px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\theight: fit-content;\n\t\t\t\t\tposition: sticky;\n\t\t\t\t\ttop: 0px;\n\t\t\t\t\tbackdrop-filter: blur(8px);\n\t\t\t\t\tbox-shadow: 0 4px 16px rgba(0,0,0,0.15);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 6px;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t\tmargin-bottom: 6px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tflex-wrap: wrap;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb .breadcrumb-item[data-uri]:hover {\n\t\t\t\t\topacity: 1;\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-title-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 12px;\n\t\t\t\t\tmargin-bottom: 8px;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-title {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tfont-size: 1.65em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #fff);\n\t\t\t\t\tline-height: 1.25;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .badge {\n\t\t\t\t\tdisplay: inline-block;\n\t\t\t\t\tpadding: 2px 8px;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tfont-size: 0.72em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary {\n\t\t\t\t\tbackground: var(--vscode-button-background);\n\t\t\t\t\tcolor: var(--vscode-button-foreground);\n\t\t\t\t\tborder: none;\n\t\t\t\t\tpadding: 6px 14px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary:hover {\n\t\t\t\t\tbackground: var(--vscode-button-hoverBackground);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary {\n\t\t\t\t\tbackground: rgba(255,255,255,0.06);\n\t\t\t\t\tcolor: var(--vscode-foreground);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.1);\n\t\t\t\t\tpadding: 5px 12px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tfont-size: 0.82em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary:hover {\n\t\t\t\t\tbackground: rgba(255,255,255,0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field {\n\t\t\t\t\tbackground: var(--vscode-input-background, #1e1e1e);\n\t\t\t\t\tcolor: var(--vscode-input-foreground, #eee);\n\t\t\t\t\tborder: 1px solid var(--vscode-input-border, rgba(255,255,255,0.12));\n\t\t\t\t\tpadding: 10px 14px;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tfont-family: inherit;\n\t\t\t\t\tfont-size: 0.95em;\n\t\t\t\t\tline-height: 1.6;\n\t\t\t\t\tresize: vertical;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field:focus {\n\t\t\t\t\toutline: 1px solid var(--vscode-focusBorder, #007acc);\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #007acc);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .python-code-textarea::selection {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.28) !important;\n\t\t\t\t\tcolor: transparent !important;\n\t\t\t\t\t-webkit-text-fill-color: transparent !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card {\n\t\t\t\t\tbackground: rgba(255,255,255,0.015);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.05);\n\t\t\t\t\tborder-radius: 8px;\n\t\t\t\t\tpadding: 18px 22px;\n\t\t\t\t\ttransition: border-color 0.25s ease, box-shadow 0.25s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running {\n\t\t\t\t\tborder-color: #38bdf8 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #38bdf8, 0 0 24px rgba(56, 189, 248, 0.45) !important;\n\t\t\t\t\tanimation: ticket-card-pulse 1.4s infinite ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t\tz-index: 5;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-success {\n\t\t\t\t\tborder-color: rgba(34, 197, 94, 0.65) !important;\n\t\t\t\t\tbox-shadow: 0 0 0 1px rgba(34, 197, 94, 0.4), 0 0 14px rgba(34, 197, 94, 0.2) !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-failed {\n\t\t\t\t\tborder-color: #ef4444 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #ef4444, 0 0 18px rgba(239, 68, 68, 0.5) !important;\n\t\t\t\t\tanimation: ticket-card-shake 0.4s ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-pulse {\n\t\t\t\t\t0% { transform: scale(1); }\n\t\t\t\t\t50% { transform: scale(1.006); }\n\t\t\t\t\t100% { transform: scale(1); }\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-shake {\n\t\t\t\t\t0%, 100% { transform: translateX(0); }\n\t\t\t\t\t20%, 60% { transform: translateX(-4px); }\n\t\t\t\t\t40%, 80% { transform: translateX(4px); }\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 5px;\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tpadding: 2.5px 9px;\n\t\t\t\t\tborder-radius: 12px;\n\t\t\t\t\tletter-spacing: 0.02em;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\ttransition: all 0.2s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.running {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.18);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\tborder: 1px solid rgba(56, 189, 248, 0.45);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.success {\n\t\t\t\t\tbackground: rgba(34, 197, 94, 0.16);\n\t\t\t\t\tcolor: #4ade80;\n\t\t\t\t\tborder: 1px solid rgba(34, 197, 94, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.failed {\n\t\t\t\t\tbackground: rgba(239, 68, 68, 0.18);\n\t\t\t\t\tcolor: #f87171;\n\t\t\t\t\tborder: 1px solid rgba(239, 68, 68, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.ignored {\n\t\t\t\t\tbackground: rgba(245, 158, 11, 0.14);\n\t\t\t\t\tcolor: #fbbf24;\n\t\t\t\t\tborder: 1px solid rgba(245, 158, 11, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-ignored {\n\t\t\t\t\tborder-color: rgba(245, 158, 11, 0.55) !important;\n\t\t\t\t\tborder-style: dashed !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-title {\n\t\t\t\t\tfont-size: 1.05em;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tmargin: 0 0 14px 0;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #eee);\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\talign-items: center;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box {\n\t\t\t\t\tpadding: 14px 16px;\n\t\t\t\t\tbackground: rgba(0,0,0,0.18);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tfont-size: 0.93em;\n\t\t\t\t\tline-height: 1.65;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tmax-height: 240px;\n\t\t\t\t\toverflow-y: auto;\n\t\t\t\t\toverflow-x: hidden;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.ticket-type-badge-trigger:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t\tfilter: brightness(1.2);\n\t\t\t\t\ttransform: scale(1.02);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone {\n\t\t\t\t\tborder: 2px dashed rgba(255,255,255,0.12);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\ttext-align: center;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: border 0.2s, background 0.2s;\n\t\t\t\t\tbackground: rgba(255,255,255,0.005);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone:hover, .entity-detail-editor .dropzone.dragover {\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #38bdf8);\n\t\t\t\t\tbackground: rgba(56,189,248,0.04);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tmargin-bottom: 14px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tpadding-bottom: 8px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-label {\n\t\t\t\t\tfont-size: 0.75em;\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-value {\n\t\t\t\t\tfont-size: 0.9em;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground);\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\tbackground: transparent;\n\t\t\t\t\tcolor: var(--vscode-icon-foreground, rgba(255, 255, 255, 0.45));\n\t\t\t\t\tborder: 1px solid transparent;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tpadding: 3px 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: opacity 0.3s ease 0.35s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\tline-height: 1;\n\t\t\t\t\topacity: 0;\n\t\t\t\t\tpointer-events: none;\n\t\t\t\t}\n\t\t\t\t/* Container-level hover reveals all editable sparkle buttons within */\n\t\t\t\t.entity-detail-editor .header-title-row:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .section-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .sidebar:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .dynamic-sub-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .custom-property-card:hover .ai-edit-btn {\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tpointer-events: auto;\n\t\t\t\t\ttransition: opacity 0.15s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn:hover {\n\t\t\t\t\topacity: 1 !important;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #ffffff) !important;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.08) !important;\n\t\t\t\t\tborder-color: rgba(255, 255, 255, 0.18) !important;\n\t\t\t\t\tbox-shadow: none !important;\n\t\t\t\t\ttransform: none !important;\n\t\t\t\t\ttransition: opacity 0.1s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading {\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading:hover {\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline dotted rgba(56, 189, 248, 0.5);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view),\n\t\t\t\t.entity-detail-editor .instruction-prompt-content,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val {\n\t\t\t\t\ttransition: border-color 0.15s ease, background 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode:hover,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view):hover,\n\t\t\t\t.entity-detail-editor .instruction-prompt-content:hover,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val:hover {\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.4) !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-switch-view:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-select-view:hover {\n\t\t\t\t\tbackground: rgba(59, 130, 246, 0.08);\n\t\t\t\t}\n\t\t\t\t/* Keep button labels on one line; rows wrap instead when the editor is narrow (e.g. a side split) */\n\t\t\t\t.entity-detail-editor button.btn-primary,\n\t\t\t\t.entity-detail-editor button.btn-secondary {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-code {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tpadding: 10px 12px;\n\t\t\t\t\tmax-height: 320px;\n\t\t\t\t\toverflow: auto;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tbackground: rgba(0, 0, 0, 0.25);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.08);\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\tline-height: 1.5;\n\t\t\t\t\twhite-space: pre;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table {\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tborder-collapse: collapse;\n\t\t\t\t\tfont-size: 12px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td {\n\t\t\t\t\tpadding: 5px 8px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t\tvertical-align: top;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td:first-child {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #cbd5e1;\n\t\t\t\t\twidth: 1%;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item {\n\t\t\t\t\tpadding: 10px 0;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item:last-child {\n\t\t\t\t\tborder-bottom: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-title {\n\t\t\t\t\tfont-size: 12.5px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub {\n\t\t\t\t\tmargin-top: 2px;\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-box {\n\t\t\t\t\tmargin-top: 6px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-head {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\tmargin-bottom: 4px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t\tcolor: #a78bfa;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tpadding: 1px 8px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-transform: none;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.06);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.16);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn:hover {\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn .codicon {\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor pre.wf-value-pre {\n\t\t\t\t\twhite-space: pre-wrap;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t\tmax-height: 280px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-empty {\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.45;\n\t\t\t\t\tfont-style: italic;\n\t\t\t\t}\n\t\t\t\t/* Briefly highlights the component revealed from the Workflow Outline */\n\t\t\t\t.entity-detail-editor .wf-outline-reveal-flash {\n\t\t\t\t\toutline: 2px solid #38bdf8 !important;\n\t\t\t\t\toutline-offset: 2px;\n\t\t\t\t\ttransition: outline-color 0.6s ease;\n\t\t\t\t}\n\t\t\t`
 			),
 			...(wfNode ? [
 				$('div', { style: 'display: flex; align-items: center; gap: 10px; padding: 10px 16px; margin-bottom: 18px; border-radius: 8px; background: linear-gradient(90deg, rgba(45, 212, 191, 0.14) 0%, rgba(56, 189, 248, 0.08) 100%); border: 1px solid rgba(45, 212, 191, 0.35);' },

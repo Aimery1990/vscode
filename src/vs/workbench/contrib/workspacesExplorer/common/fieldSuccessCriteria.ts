@@ -363,7 +363,8 @@ export function parseNumberValue(value: string): number {
 	return cleaned ? Number(cleaned) : NaN;
 }
 
-function numberMatches(criteria: INormalizedNumberCriteria, n: number): boolean {
+/** Whether a number meets number criteria (equals, or within the range and its bounds). */
+export function numberMatches(criteria: INormalizedNumberCriteria, n: number): boolean {
 	if (criteria.mode === 'equals') {
 		return n === criteria.equals;
 	}

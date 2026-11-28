@@ -55,6 +55,7 @@ export type CustomFieldType =
 	| 'ssh'
 	| 'http_request'
 	| 'shell'
+	| 'check'
 	| 'sub_workflow';
 
 /**
@@ -713,6 +714,24 @@ export interface ICustomField {
 	step?: number;
 	required?: boolean;
 	disabled?: boolean;
+	/**
+	 * Runnable cards (CI-71): when this card fails, the run goes on and the failure does not count against the
+	 * ticket's result (the card shows "Failed (ignored)"). See customModules/common/ignoreError.ts.
+	 */
+	ignoreError?: boolean;
+	/** Check component (CI-71): the value to check (text with {variables}), text / number mode and the criteria. */
+	checkValue?: string;
+	checkMode?: 'text' | 'number';
+	checkCriteria?: {
+		conditions?: { op: 'equals' | 'contains' | 'like'; value: string; ignoreCase?: boolean }[];
+		equals?: number;
+		min?: number;
+		minInclusive?: boolean;
+		max?: number;
+		maxInclusive?: boolean;
+	};
+	/** Check component: result of the last run (passed, actual value, expected condition, output, error). */
+	checkLastResult?: { passed: boolean; actual: string; expected: string; output: string; error?: string; at?: string; durationMs?: number };
 	defaultUrl?: string;
 	lastResolvedUrl?: string;
 	browserMaxRetries?: number;

@@ -53,6 +53,8 @@ import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicke
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases } from '../../customModules/common/outputVariable.js';
+import { buildCheckTicketValue, effectiveCheckConfig, evaluateCheck, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
+import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 export const ITicketWorkflowRuntimeService = createDecorator<ITicketWorkflowRuntimeService>('ticketWorkflowRuntimeService');
@@ -233,6 +235,13 @@ export interface IPrimitiveExecutionStepResult {
 	status: 'success' | 'skipped' | 'failed';
 	durationMs: number;
 	error?: string;
+	/**
+	 * CI-71: the card failed (see `error`) but its "Ignore error" switch is on: `status` is `success` so the run went on
+	 * and the failure does not count; `output` is what its output variable holds.
+	 */
+	failureIgnored?: boolean;
+	/** CI-71: "Ignore error" was on, but the failure is an exception, so it was not ignored (the note to show). */
+	ignoreRefused?: string;
 	details?: IPrimitiveExecutionStepDetails;
 }
 
@@ -2632,6 +2641,24 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							break;
 						}
 
+						case 'check': {
+							// Check component (CI-71): resolve the value, judge it; a failed check fails the step
+							const ticketCheck = normalizeCheckTicketValue(customMetadata[fieldLabel] ?? customMetadata[field.id]);
+							const checkConfig = effectiveCheckConfig(pickCheckConfig(field), ticketCheck);
+							const checkStart = Date.now();
+							const checkedValue = this._interpolateVariables(String(checkConfig.checkValue ?? ''), contextVariables);
+							const checkRes = evaluateCheck(checkConfig, checkedValue, new Date(), Date.now() - checkStart);
+							customMetadata[fieldLabel] = JSON.stringify(buildCheckTicketValue(ticketCheck, checkRes));
+							stepOutput = checkRes.output;
+							contextVariables[fieldLabel] = stepOutput;
+							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
+							stepDetails = { ...checkRes, checkValue: checkConfig.checkValue };
+							if (!checkRes.passed) {
+								throw new Error(checkRes.error || 'Check failed');
+							}
+							break;
+						}
+
 						case 'http_request': {
 							const effectiveField: IRuntimeCustomField = { ...field };
 							const rawHttpMeta = customMetadata[fieldLabel] ?? customMetadata[field.id];
@@ -3356,13 +3383,48 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					if (isCancelled()) {
 						throw stepErr;
 					}
+					const stepError: string = stepErr?.message || String(stepErr);
+					// CI-71: "Ignore error" on: the card shows its failure, the run goes on and the failure does not count;
+					// its output variable holds what it published on failure (git / shell: stderr), else the error text
+					// Exceptions (crash, could not start, invalid config, timeout, Stop) are never ignored (PO rule)
+					const failure = stoppedByUser ? stepFailureOutcome(undefined, stepError) : stepFailureOutcome(field, stepError, stepOutput, classifyStepFailure(fieldType, stepDetails));
+					if (failure.continueRun) {
+						this.logService.info(`[TicketWorkflowRuntime] Step '${fieldLabel}' failed (error ignored, the run goes on): ${stepError}`);
+						const ignoredOutput = failure.output;
+						contextVariables[fieldLabel] = ignoredOutput;
+						contextVariables[this._cleanKey(fieldLabel)] = ignoredOutput;
+						const ignoredVarName = outputVariableNameOf(field, fieldLabel);
+						if (ignoredVarName && fieldType !== 'parameters' && fieldType !== 'output' && fieldType !== 'display') {
+							contextVariables[ignoredVarName] = ignoredOutput;
+							contextVariables[this._cleanKey(ignoredVarName)] = ignoredOutput;
+							publishOutputVariableAliases(contextVariables, fieldType, fieldLabel, ignoredVarName);
+						}
+						if (field.id) {
+							contextVariables[field.id] = ignoredOutput;
+						}
+						const ignoredStepRes: IPrimitiveExecutionStepResult = {
+							fieldId: field.id,
+							fieldLabel: fieldLabel,
+							fieldType: fieldType,
+							output: ignoredOutput,
+							status: 'success',
+							failureIgnored: true,
+							error: stepError,
+							durationMs: Date.now() - stepStart,
+							details: stepDetails
+						};
+						stepResults.push(ignoredStepRes);
+						try { options.onStepProgress?.(ignoredStepRes, fieldIndex, totalFieldsCount); } catch { }
+						continue;
+					}
 					this.logService.error(`[TicketWorkflowRuntime] Step '${fieldLabel}' failed:`, stepErr);
 					const failedStepRes: IPrimitiveExecutionStepResult = {
 						fieldId: field.id,
 						fieldLabel: fieldLabel,
 						fieldType: fieldType,
 						status: 'failed',
-						error: stepErr.message || String(stepErr),
+						error: stepError,
+						...(failure.ignoreRefused ? { ignoreRefused: NOT_IGNORED_NOTE } : {}),
 						durationMs: Date.now() - stepStart,
 						details: stepDetails
 					};
@@ -4522,6 +4584,28 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		} catch (err) {
 			const durationMs = Date.now() - stepStart;
 			const errMsg = err?.message || String(err);
+			// CI-71: "Ignore error" on a reported error result: the node goes on, its variable holds the error output
+			const cancelledNow = /cancelled by Stop request/i.test(errMsg);
+			const failure = cancelledNow ? stepFailureOutcome(undefined, errMsg) : stepFailureOutcome(field, errMsg, stepOutput, classifyStepFailure(fieldType, stepDetails));
+			if (failure.continueRun) {
+				const ignoredOutput = failure.output;
+				contextVariables[fieldLabel] = ignoredOutput;
+				contextVariables[this._cleanKey(fieldLabel)] = ignoredOutput;
+				const ignoredVarName = outputVariableNameOf(field, fieldLabel);
+				if (ignoredVarName && fieldType !== 'parameters' && fieldType !== 'output' && fieldType !== 'display') {
+					contextVariables[ignoredVarName] = ignoredOutput;
+					contextVariables[this._cleanKey(ignoredVarName)] = ignoredOutput;
+					publishOutputVariableAliases(contextVariables, fieldType, fieldLabel, ignoredVarName);
+				}
+				if (field.id) {
+					contextVariables[field.id] = ignoredOutput;
+				}
+				field.lastExecutionStatus = 'success';
+				field.lastExecutionDurationMs = durationMs;
+				field.lastExecutedAt = executedAt;
+				field.lastExecutionLog = `[Failed (ignored)]: ${errMsg}`;
+				return { fieldId: field.id, fieldLabel, fieldType, output: ignoredOutput, status: 'success', failureIgnored: true, error: errMsg, durationMs, details: stepDetails };
+			}
 			field.lastExecutionStatus = 'failed';
 			field.lastExecutionDurationMs = durationMs;
 			field.lastExecutedAt = executedAt;
@@ -4535,6 +4619,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				fieldType,
 				status: 'failed',
 				error: errMsg,
+				...(failure.ignoreRefused ? { ignoreRefused: NOT_IGNORED_NOTE } : {}),
 				durationMs,
 				details: stepDetails
 			};

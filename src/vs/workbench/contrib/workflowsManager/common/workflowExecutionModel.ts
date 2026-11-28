@@ -40,6 +40,10 @@ export interface IPrimitiveExecutionStepResult {
 	status: 'success' | 'skipped' | 'failed';
 	durationMs: number;
 	error?: string;
+	/** CI-71: failed, but "Ignore error" was on (a reported error result): counted as success. */
+	failureIgnored?: boolean;
+	/** CI-71: "Ignore error" was on, but the failure was an exception, so it was not ignored. */
+	ignoreRefused?: string;
 	details?: Record<string, unknown>;
 }
 

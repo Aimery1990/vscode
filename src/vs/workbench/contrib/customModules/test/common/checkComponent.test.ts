@@ -1,0 +1,92 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import {
+	buildCheckTicketValue, checkMainOutput, checkSubjectName, criteriaForMode, describeCheckSummary, effectiveCheckConfig, evaluateCheck, ICheckComponentConfig,
+	isCheckTicketValue, normalizeCheckTicketValue, pickCheckConfig
+} from '../../common/checkComponent.js';
+import { storedComponentResult } from '../../../workflowsManager/common/ticketRunContext.js';
+
+const NOPE_STDERR = 'error: pathspec \'nope\' did not match any file(s) known to git';
+const CONTAINS: ICheckComponentConfig = { checkValue: '{checkout_nope}', checkMode: 'text', checkCriteria: { conditions: [{ op: 'contains', value: 'did not match', ignoreCase: true }] } };
+
+suite('Check component (CI-71)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('text: contains (ignore case) passes, output "Passed"', () => {
+		const r = evaluateCheck(CONTAINS, NOPE_STDERR);
+		assert.strictEqual(r.passed, true);
+		assert.strictEqual(r.output, 'Passed');
+		assert.strictEqual(r.actual, NOPE_STDERR);
+		assert.strictEqual(r.expected, 'checkout_nope contains "did not match" (ignore case)');
+		assert.strictEqual(evaluateCheck(CONTAINS, 'DID NOT MATCH').passed, true);
+	});
+
+	test('text: failure says "Expected <criterion>, got <actual>"; output "Failed: <reason>"', () => {
+		const r = evaluateCheck(CONTAINS, 'Switched to branch main');
+		assert.strictEqual(r.passed, false);
+		assert.strictEqual(r.error, 'Expected checkout_nope contains "did not match" (ignore case), got "Switched to branch main"');
+		assert.strictEqual(r.output, `Failed: ${r.error}`);
+		assert.strictEqual(evaluateCheck(CONTAINS, '').error, 'Expected checkout_nope contains "did not match" (ignore case), got an empty value');
+	});
+
+	test('text: case-sensitive, equals, like, any-of', () => {
+		const cs: ICheckComponentConfig = { checkValue: '{x}', checkCriteria: { conditions: [{ op: 'contains', value: 'Error', ignoreCase: false }] } };
+		assert.strictEqual(evaluateCheck(cs, 'error').passed, false);
+		assert.strictEqual(evaluateCheck(cs, 'Error: x').passed, true);
+		const anyOf: ICheckComponentConfig = { checkValue: '{x}', checkCriteria: { conditions: [{ op: 'equals', value: 'OK' }, { op: 'like', value: 'done*' }] } };
+		assert.strictEqual(evaluateCheck(anyOf, 'ok').passed, true);
+		assert.strictEqual(evaluateCheck(anyOf, 'Done - 3 passed').passed, true);
+		assert.strictEqual(evaluateCheck(anyOf, 'not done').passed, false);
+		assert.strictEqual(describeCheckSummary(anyOf).startsWith('Passes when x is "OK" (ignore case) or matches the pattern "done*" (ignore case).'), true);
+	});
+
+	test('number: equals / range; text is not a number', () => {
+		const eq: ICheckComponentConfig = { checkValue: '{exit_code}', checkMode: 'number', checkCriteria: { equals: 1 } };
+		assert.strictEqual(evaluateCheck(eq, '1').passed, true);
+		assert.strictEqual(evaluateCheck(eq, 1).passed, true);
+		assert.strictEqual(evaluateCheck(eq, '0').error, 'Expected exit_code is 1, got "0"');
+		const range: ICheckComponentConfig = { checkValue: '{n}', checkMode: 'number', checkCriteria: { min: 0, minInclusive: true, max: 10, maxInclusive: false } };
+		assert.strictEqual(evaluateCheck(range, '0').passed, true);
+		assert.strictEqual(evaluateCheck(range, '10').passed, false);
+		assert.strictEqual(evaluateCheck(range, 'abc').passed, false);
+		assert.strictEqual(evaluateCheck(range, '1').expected, 'n is a number at least 0 and less than 10');
+	});
+
+	test('incomplete settings fail with what is missing', () => {
+		assert.strictEqual(evaluateCheck({ ...CONTAINS, checkValue: '' }, 'x').error, 'Nothing to check: "Value to check" is empty');
+		assert.strictEqual(evaluateCheck({ checkValue: '{x}', checkCriteria: { conditions: [{ op: 'contains', value: '' }] } }, 'x').error, 'No condition: type the text to compare with');
+		assert.ok(describeCheckSummary({ checkValue: '' }).startsWith('Nothing to check'));
+	});
+
+	test('plain-language summary and subject name', () => {
+		assert.strictEqual(describeCheckSummary(CONTAINS).split('. ')[0], 'Passes when checkout_nope contains "did not match" (ignore case)');
+		assert.strictEqual(checkSubjectName('{checkout_nope}'), 'checkout_nope');
+		assert.strictEqual(checkSubjectName('{{a}}'), 'a');
+		assert.strictEqual(checkSubjectName('{a} and {b}'), 'the value');
+	});
+
+	test('ticket value: own settings win over the template; round trip of the stored result', () => {
+		const ticket = pickCheckConfig({ checkCriteria: { conditions: [{ op: 'contains', value: 'something else', ignoreCase: true }] }, checkValue: '' });
+		const eff = effectiveCheckConfig(pickCheckConfig(CONTAINS as Record<string, unknown>), ticket);
+		assert.strictEqual(eff.checkValue, '{checkout_nope}', 'an empty ticket value keeps the template value');
+		assert.deepStrictEqual(eff.checkCriteria, ticket.checkCriteria);
+		const result = evaluateCheck(eff, NOPE_STDERR, new Date('2026-11-28T00:00:00Z'), 1);
+		const stored = JSON.stringify(buildCheckTicketValue(ticket, result));
+		const back = normalizeCheckTicketValue(stored)!;
+		assert.ok(isCheckTicketValue(JSON.parse(stored)));
+		assert.deepStrictEqual(back.checkLastResult, result);
+		assert.strictEqual(checkMainOutput(back.checkLastResult!), result.output);
+		assert.strictEqual(normalizeCheckTicketValue('plain text'), undefined);
+		// the last result is what later cards read when a card runs on its own
+		assert.deepStrictEqual(storedComponentResult({ id: 'c', label: 'C', type: 'check' }, stored), { main: result.output, fields: {} });
+	});
+
+	test('mode change keeps criteria of the same mode, else the default', () => {
+		assert.deepStrictEqual(criteriaForMode(CONTAINS, 'text'), CONTAINS.checkCriteria);
+		assert.deepStrictEqual(criteriaForMode(CONTAINS, 'number'), { min: 0, minInclusive: true });
+	});
+});

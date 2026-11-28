@@ -54,7 +54,7 @@ import { IWorkflowExecutionService } from '../../workflowsManager/common/workflo
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField } from '../common/componentPalette.js';
 import { propagateComponentLabelRename } from '../common/componentSchemaEdits.js';
-import { applyOutputVariableName, buildPythonInsertContext, replaceOutputVariableReferences, validateOutputVariableName } from '../common/outputVariable.js';
+import { applyOutputVariableName, buildPythonInsertContext, getOutputVariableInfo, replaceOutputVariableReferences, validateOutputVariableName } from '../common/outputVariable.js';
 import { renderOutputVariableChip } from './outputVariableChip.js';
 import { GIT_CONFIG_KEYS, gitMainOutput, pickGitConfig } from '../common/gitComponent.js';
 import { renderGitConfigForm, renderGitResultView } from './gitComponentView.js';
@@ -64,6 +64,9 @@ import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecis
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { ISuccessCriteriaRow, renderSuccessCriteriaRow, supportsSuccessCriteria } from './successCriteriaEditor.js';
+import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
+import { pickCheckConfig } from '../common/checkComponent.js';
+import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
 
 
 /**
@@ -2320,6 +2323,23 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 
+					// 2b. "Ignore error" switch of runnable components (CI-71)
+					if (canIgnoreError(field.type)) {
+						const ignoreToggle = renderIgnoreErrorToggle({
+							checked: isIgnoreErrorOn(field),
+							onChange: async on => {
+								setIgnoreError(field, on);
+								this._syncDraft();
+								if (!isFlowchartNodeMode) {
+									await this._persistCurrentModule();
+								}
+								renderCanvas();
+							}
+						});
+						ignoreToggle.style.margin = '0 2px';
+						append(headerRight, ignoreToggle);
+					}
+
 					// 3. Duplicate / Copy Component button
 					const copyFieldBtn = append(headerRight, $('button.field-copy-btn', {
 						type: 'button',
@@ -3897,6 +3917,33 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							gitRunBtn.disabled = false;
 						}
 					};
+				}
+
+				// Check (Assert) Configuration Box (CI-71): value to check + condition + summary
+				if (field.type === 'check') {
+					const checkBox = append(fieldCard, $('.check-schema-config', {
+						style: 'display: flex; flex-direction: column; gap: 10px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(34, 197, 94, 0.25);'
+					}));
+					const checkNote = append(checkBox, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4;' }));
+					append(checkNote, $('span' + ThemeIcon.asCSSSelector(Codicon.checklist), { style: 'margin-right: 6px;' }));
+					append(checkNote, $('span', {}, 'Checks a value when the ticket runs, usually an earlier card\'s output. If the condition is not met, this card fails, and so does the run (unless Ignore error is on).'));
+					const fieldIdx = fields.indexOf(field);
+					const checkTokens: string[] = [];
+					for (const f of fields.slice(0, fieldIdx >= 0 ? fieldIdx : fields.length)) {
+						const info = f && f !== field ? getOutputVariableInfo(f) : undefined;
+						if (info && !checkTokens.includes(info.name)) {
+							checkTokens.push(info.name);
+						}
+					}
+					renderCheckConfigForm(checkBox, pickCheckConfig(field), next => {
+						field.checkValue = next.checkValue ?? '';
+						field.checkMode = next.checkMode ?? 'text';
+						field.checkCriteria = next.checkCriteria;
+						this._syncDraft();
+						if (!isFlowchartNodeMode) {
+							this._persistCurrentModule().catch(() => { });
+						}
+					}, { tokens: checkTokens });
 				}
 
 				// Shell Primitive Configuration Box (CI-55): script, folder, shell, environment, timeout + confirmation

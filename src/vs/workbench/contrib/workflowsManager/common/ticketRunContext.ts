@@ -8,6 +8,7 @@ import { outputVariableNameOf } from '../../customModules/common/outputVariable.
 import { publishResultOutputs } from '../../customModules/common/resultOutputs.js';
 import { normalizeShellTicketValue, shellMainOutput, shellOutputFields } from '../../customModules/common/shellComponent.js';
 import { buttonGroupOutputFields, parseButtonGroupValue } from './humanDecision.js';
+import { checkMainOutput, normalizeCheckTicketValue } from '../../customModules/common/checkComponent.js';
 
 /** What a ticket run knows about the ticket (TicketWorkflowRuntime.getTicket result). */
 export interface ITicketRunIdentity {
@@ -72,6 +73,11 @@ export function storedComponentResult(field: IStoredResultField, rawValue: unkno
 		case 'shell': {
 			const last = normalizeShellTicketValue(rawValue)?.shellLastResult ?? field.shellLastResult;
 			return last ? { main: shellMainOutput(last), fields: shellOutputFields(last) } : undefined;
+		}
+		case 'check': {
+			// CI-71: "Passed" / "Failed: <reason>"
+			const last = normalizeCheckTicketValue(rawValue)?.checkLastResult;
+			return last ? { main: checkMainOutput(last), fields: {} } : undefined;
 		}
 		case 'button_group': {
 			const decision = parseButtonGroupValue(rawValue);

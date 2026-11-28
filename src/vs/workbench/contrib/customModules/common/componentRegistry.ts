@@ -170,6 +170,7 @@ export const COMMON_COMPONENT_PROPS = [
 	{ name: 'outputVariableName', kind: 'string', description: 'The card\'s exported variable, related to its title: for "AI Prompt" the system can typically generate ai_prompt, or the user specifies their own name. Used as {name} in the ticket or a workflow, and as the plain variable name in Python.' },
 	{ name: 'outputVariableManual', kind: 'boolean', role: 'state', description: 'True once the user typed outputVariableName by hand (it then no longer follows the label).' },
 	{ name: 'disabled', kind: 'boolean', default: false, description: 'Skip this component when running.' },
+	{ name: 'ignoreError', kind: 'boolean', default: false, description: 'Runnable cards only (git, shell, python, http_request, prompt, tts, browser, table, ssh, create_tickets, run_tickets, get_outputs, sub_workflow, check ...): "Ignore error". When true and this card fails, the run goes on with the next card and the failure does not count against the ticket\'s result (no failed run, no failure mark); the card shows "Failed (ignored)" and its output variable still holds what it published on failure (git / shell: the error output, i.e. stderr; other cards: the error text). Off by default.' },
 	{ name: 'required', kind: 'boolean', default: false, description: 'Ticket form: the value must be filled in.' },
 	{ name: 'defaultValue', kind: 'string', role: 'state', description: 'Seed value written when the component is created (e.g. the Python template); read only as a fallback.' }
 ] as const satisfies readonly IComponentConfigProp[];
@@ -766,6 +767,60 @@ export const COMPONENT_SPECS = {
 		},
 		templatePalette: { defaultName: 'Shell' },
 		nodePalette: { label: 'Shell', accent: '#f59e0b', icon: Codicon.terminal, tooltip: 'Run a local zsh / bash / sh script and publish its output text.' }
+	},
+
+	check: {
+		type: 'check',
+		displayName: 'Check (Assert)',
+		icon: Codicon.checklist,
+		category: 'processing',
+		usableIn: ['ticket'],
+		ai: 'exposed',
+		purpose: 'Asserts a value of the run (usually an earlier card\'s output): passes or fails the card.',
+		description: 'Checks one value. checkValue is text with {variables} (typically exactly one earlier card\'s output variable, e.g. "{checkout_nope}"), resolved when the card runs. checkMode: text (default) or number. checkCriteria uses the success-criteria shapes: text {conditions: [{op: equals | contains | like, value, ignoreCase (default true)}]} (passes when ANY condition matches; like: * = any characters, ? = one character), number {equals: N} or {min, minInclusive, max, maxInclusive} (either bound optional). Pass: the card succeeds and shows "Passed" with the value. Fail: the card fails with "Expected <value name> <condition>, got <value>", which fails the ticket run like any failing card unless ignoreError is true on the Check. The card\'s output variable holds the text "Passed", or "Failed: <reason>". Pair it with ignoreError: true on the card it checks to test expected failures (e.g. a git card that must fail with "did not match").',
+		runtime: 'Merges the ticket\'s own settings over the template, resolves {variables} in checkValue with the run\'s variables, judges the value (text conditions / number criteria), stores the result under checkLastResult in the ticket value and publishes "Passed" / "Failed: <reason>". A failed check fails the step (the run stops, unless ignoreError).',
+		props: [
+			{ name: 'checkValue', kind: 'string', required: true, ticketValue: true, description: 'The value to check: text with {variables}, e.g. "{checkout_nope}".' },
+			{ name: 'checkMode', kind: 'string', enum: ['text', 'number'], default: 'text', ticketValue: true, description: 'text (default): text conditions; number: the value must be a number meeting equals / range.' },
+			{ name: 'checkCriteria', kind: 'object', required: true, ticketValue: true, description: 'text: {conditions: [{op: "equals" | "contains" | "like", value, ignoreCase}]} (passes when any matches); number: {equals} or {min, minInclusive, max, maxInclusive}.' },
+			{ name: 'checkLastResult', kind: 'object', role: 'state', ticketValue: true, description: 'Result of the last run: passed, actual value, expected condition, output, error.' }
+		],
+		outputs: [
+			{ name: '{var}', type: 'string', when: 'ticket', description: 'the verdict as text: "Passed", or "Failed: Expected <condition>, got <value>"', example: '"Passed"' },
+			{ name: '{Label}', type: 'string', when: 'ticket', description: 'same text in Python, by the card title' }
+		],
+		example: {
+			id: 'check_nope_error',
+			label: 'Check Nope Error',
+			type: 'check',
+			checkValue: '{checkout_nope}',
+			checkMode: 'text',
+			checkCriteria: { conditions: [{ op: 'contains', value: 'did not match', ignoreCase: true }] }
+		},
+		notes: [
+			'Put the Check AFTER the card it checks; give that card ignoreError: true when its failure is expected (otherwise the run stops there).',
+			'The Check\'s own ignoreError makes a failed check not count against the ticket.',
+			VAR_NOTE
+		],
+		help: {
+			badge: 'Testing & Assertions',
+			summary: 'Checks a value of the run, usually the output of an earlier card: passes (green "Passed") or fails the card (red "Expected ..., got ...") and with it the ticket run.',
+			designerConfig: [
+				{ name: 'Value to check', desc: 'Text with {variables}; the Insert Context chips add an earlier card\'s output variable.' },
+				{ name: 'Mode', desc: 'Text (equals / contains / matches pattern, ignore case, any of several conditions) or Number (equals / range).' }
+			],
+			headline: 'How a Ticket Run Executes a Check',
+			steps: [
+				{ step: '1. Resolve', detail: 'The ticket\'s own settings win over the template; {variables} in the value are replaced with the run\'s values.' },
+				{ step: '2. Judge', detail: 'Text: passes when any condition matches. Number: the value must be a number that meets the condition.' },
+				{ step: '3. Result', detail: 'Pass: "Passed" with the value. Fail: "Expected <condition>, got <value>"; the card fails and so does the run, unless Ignore error is on.' }
+			],
+			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
+			downstreamPassing: 'Later cards read "Passed" or "Failed: <reason>".',
+			syntaxExamples: ['{checkout_nope}', '{exit_code}'],
+			tips: ['To test that a command fails as expected: turn on Ignore error on that card, then add a Check on its output (e.g. contains "did not match").']
+		},
+		templatePalette: { defaultName: 'Check' }
 	},
 
 	python: {
@@ -1866,7 +1921,7 @@ export type ComponentType = keyof typeof COMPONENT_SPECS;
 
 /** Order of the template designer / Freestyle toolbox ("Base Primitives"). Every entry needs `templatePalette`. */
 export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
-	'parameters', 'prompt', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'python', 'http_request', 'table', 'output',
+	'parameters', 'prompt', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'check', 'python', 'http_request', 'table', 'output',
 	'create_tickets', 'run_tickets', 'get_outputs', 'display', 'sub_workflow',
 	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range',
 	'dynamic_list', 'attachment', 'button_group'

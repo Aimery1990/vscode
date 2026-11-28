@@ -130,6 +130,12 @@ export function createComponentField(item: IComponentPaletteItem, fields: readon
 			field.shellCwd = '';
 			field.shellTimeoutSec = 120;
 			break;
+		case 'check':
+			// CI-71: a text check on the previous card's output (filled in by the user)
+			field.checkValue = '';
+			field.checkMode = 'text';
+			field.checkCriteria = { conditions: [{ op: 'contains', value: '', ignoreCase: true }] };
+			break;
 		case 'python':
 			field.pythonPath = '';
 			field.pythonEnvMode = 'existing';
