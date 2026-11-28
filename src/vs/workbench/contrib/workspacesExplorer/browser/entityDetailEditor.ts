@@ -14123,14 +14123,19 @@ ${rawErr}
 				lastSynthesizedText: rawText
 			});
 
+			// CI-70: play right after generating only when the card's "Auto Play Audio" is checked
+			const autoPlayBox = partsOf(card).ttsAutoplayCheckbox as HTMLInputElement | null;
+			const autoPlayAfterGenerate = autoPlayBox ? autoPlayBox.checked : card.getAttribute('data-autoplay') === 'true';
 			const loadTtsBytes = cardRuntimeState(card).loadTtsBytes;
 			if (typeof loadTtsBytes === 'function') {
-				await loadTtsBytes(res.audioBuffer, res.mimeType || 'audio/mpeg', true);
+				await loadTtsBytes(res.audioBuffer, res.mimeType || 'audio/mpeg', autoPlayAfterGenerate);
 			} else if (audioEl) {
 				const blob = new Blob([res.audioBuffer.slice(0)], { type: res.mimeType || 'audio/mpeg' });
 				const blobUrl = URL.createObjectURL(blob);
 				audioEl.src = blobUrl;
-				audioEl.play().catch(() => { });
+				if (autoPlayAfterGenerate) {
+					audioEl.play().catch(() => { });
+				}
 			}
 			if (playBtn) {
 				playBtn.style.display = 'inline-flex';
