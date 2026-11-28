@@ -2030,7 +2030,7 @@ export class EntityDetailEditor extends EditorPane {
 				continue;
 			}
 			const labelGroup = titleRow.firstElementChild;
-			const chip = renderOutputVariableChip({ field, clipboardService: this._clipboardService, notificationService: this._notificationService });
+			const chip = renderOutputVariableChip({ field, clipboardService: this._clipboardService, notificationService: this._notificationService, components: fields });
 			if (chip) {
 				chip.classList.add('card-title-output-var-chip');
 				(isHTMLElement(labelGroup) ? labelGroup : titleRow).appendChild(chip);
@@ -2062,7 +2062,7 @@ export class EntityDetailEditor extends EditorPane {
 		const step = this._lastExecutionStepResults?.find(r => (r.fieldId && field.id && r.fieldId.toLowerCase() === field.id.toLowerCase()) || (r.fieldLabel || '').toLowerCase() === label);
 		let note: HTMLElement | undefined;
 		if (step?.failureIgnored) {
-			note = renderIgnoredFailureNote(describeIgnoredFailure(getOutputVariableInfo(field)?.name, step.output));
+			note = renderIgnoredFailureNote(describeIgnoredFailure(getOutputVariableInfo(field, this._lastCustomModule?.fields)?.name, step.output));
 		} else if (step?.status === 'failed' && step.ignoreRefused) {
 			note = renderNotIgnoredNote(step.ignoreRefused);
 		}
@@ -6533,7 +6533,7 @@ export class EntityDetailEditor extends EditorPane {
 		partsOf(cardEl).ignoredFailureNote?.remove();
 		const field = this._lastCustomModule?.fields?.find(f => (stepRes.fieldId && f.id === stepRes.fieldId) || f.label === stepRes.fieldLabel);
 		const note = stepRes.failureIgnored
-			? renderIgnoredFailureNote(describeIgnoredFailure(field ? getOutputVariableInfo(field)?.name : undefined, stepRes.output))
+			? renderIgnoredFailureNote(describeIgnoredFailure(field ? getOutputVariableInfo(field, this._lastCustomModule?.fields)?.name : undefined, stepRes.output))
 			: stepRes.status === 'failed' && stepRes.ignoreRefused ? renderNotIgnoredNote(stepRes.ignoreRefused) : undefined;
 		const titleEl = partsOf(cardEl).sectionTitle;
 		if (note && titleEl) {
@@ -17497,7 +17497,7 @@ ${rawErr}
 		const idx = list.findIndex(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
 		const names: string[] = [];
 		for (const f of (idx >= 0 ? list.slice(0, idx) : list)) {
-			const info = f && (f.id || '').toLowerCase() !== fieldId.toLowerCase() ? getOutputVariableInfo(f) : undefined;
+			const info = f && (f.id || '').toLowerCase() !== fieldId.toLowerCase() ? getOutputVariableInfo(f, list) : undefined;
 			if (info && !names.includes(info.name)) {
 				names.push(info.name);
 			}

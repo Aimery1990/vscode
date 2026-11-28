@@ -51,7 +51,7 @@ import { IHumanDecisionContext, IHumanDecisionService, normalizeDecisionButtons,
 import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicketValue, effectiveShellConfig, getShellConfirmationKey, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, publishShellOutputs, runShellPlan, shellFailureResult, shellMainOutput, shellNeedsConfirmationMessage, shellTicketValueOutputText, SHELL_MAX_OUTPUT_BYTES } from '../../customModules/common/shellComponent.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
-import { outputVariableNameOf, publishOutputVariableAliases } from '../../customModules/common/outputVariable.js';
+import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
 import { buildCheckTicketValue, checkMainOutput, effectiveCheckConfig, evaluateCheck, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
@@ -1547,6 +1547,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				? schema.fields
 				: this._synthesizeFieldsFromMetadata(customMetadata);
 
+			// CI-72: every component's output variable, unique within the ticket (an automatic name never shadows another card's)
+			const runVarNames = resolveOutputVariableNames(fieldsToRun);
+
 			// Result components (git / shell / button_group) that have not run yet in this run show their last stored
 			// result in the canonical shape (label = text, <name>_result = dict), as on a single card run (CI-67)
 			publishStoredComponentResults(contextVariables, fieldsToRun, customMetadata);
@@ -2585,7 +2588,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							if (decision.targetStatus) {
 								decidedStatus = decision.targetStatus;
 							}
-							stepOutput = publishButtonGroupOutputs(contextVariables, fieldLabel, decision, [outputVariableNameOf(field, fieldLabel)]);
+							stepOutput = publishButtonGroupOutputs(contextVariables, fieldLabel, decision, [outputVariableNameOf(field, fieldLabel, runVarNames)]);
 							stepDetails = { ...decision, buttons: buttons.map(b => b.label) };
 							break;
 						}
@@ -2605,7 +2608,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							}
 							const gitRes = await this.executeGitComponent(gitConfig, { contextVariables, baseDir: wsUri.fsPath });
 							customMetadata[fieldLabel] = JSON.stringify(buildGitTicketValue(ticketGit, gitRes));
-							stepOutput = publishGitOutputs(contextVariables, fieldLabel, gitRes, [outputVariableNameOf(field, fieldLabel)]);
+							stepOutput = publishGitOutputs(contextVariables, fieldLabel, gitRes, [outputVariableNameOf(field, fieldLabel, runVarNames)]);
 							// CI-63: an older commit card with "add all first" now only commits; the run details say so
 							const gitNotice = gitLegacyAddAllNotice(gitConfig);
 							stepDetails = gitNotice ? { ...gitRes, notice: gitNotice } : { ...gitRes };
@@ -2627,7 +2630,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								confirmWhere: `ticket '${ticketResult.title || ticketResult.ticketId}'`
 							});
 							customMetadata[fieldLabel] = JSON.stringify(buildShellTicketValue(ticketShell, shellRes));
-							stepOutput = publishShellOutputs(contextVariables, fieldLabel, shellRes, [outputVariableNameOf(field, fieldLabel)]);
+							stepOutput = publishShellOutputs(contextVariables, fieldLabel, shellRes, [outputVariableNameOf(field, fieldLabel, runVarNames)]);
 							stepDetails = { ...shellRes };
 							if (!shellRes.ok) {
 								throw new Error(shellRes.needsConfirmation ? (shellRes.error ?? 'Shell script needs confirmation') : `${shellRes.shell} script '${fieldLabel}': ${shellRes.error || `exit code ${shellRes.exitCode}`}${shellRes.stderr && shellRes.stderr !== shellRes.error ? `\n${shellRes.stderr.slice(0, 2000)}` : ''}`);
@@ -3347,7 +3350,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						// A Sub-Workflow returns its outputs exactly (a dict with e.g. status / data keys is not an HTTP envelope)
 						const sanitizedStepOut = fieldType === 'sub_workflow' ? stepOutput : this.validateAndSanitizeComponentOutput(fieldType, field, stepOutput);
 						stepOutput = sanitizedStepOut;
-						const outVarName = (field.outputVariableName || '').trim() || generateSmartPythonVarName(fieldLabel, fieldType);
+						const outVarName = outputVariableNameOf(field, fieldLabel, runVarNames);
 						if (outVarName && fieldType !== 'parameters' && fieldType !== 'output' && fieldType !== 'display') {
 							contextVariables[outVarName] = sanitizedStepOut;
 							contextVariables[this._cleanKey(outVarName)] = sanitizedStepOut;
@@ -3391,7 +3394,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						const ignoredOutput = failure.output;
 						contextVariables[fieldLabel] = ignoredOutput;
 						contextVariables[this._cleanKey(fieldLabel)] = ignoredOutput;
-						const ignoredVarName = outputVariableNameOf(field, fieldLabel);
+						const ignoredVarName = outputVariableNameOf(field, fieldLabel, runVarNames);
 						if (ignoredVarName && fieldType !== 'parameters' && fieldType !== 'output' && fieldType !== 'display') {
 							contextVariables[ignoredVarName] = ignoredOutput;
 							contextVariables[this._cleanKey(ignoredVarName)] = ignoredOutput;

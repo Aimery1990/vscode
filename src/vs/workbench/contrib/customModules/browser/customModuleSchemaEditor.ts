@@ -54,7 +54,7 @@ import { IWorkflowExecutionService } from '../../workflowsManager/common/workflo
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField } from '../common/componentPalette.js';
 import { propagateComponentLabelRename } from '../common/componentSchemaEdits.js';
-import { applyOutputVariableName, buildPythonInsertContext, getOutputVariableInfo, replaceOutputVariableReferences, validateOutputVariableName } from '../common/outputVariable.js';
+import { applyOutputVariableName, buildPythonInsertContext, generateUniqueOutputVariableName, getOutputVariableInfo, replaceOutputVariableReferences, validateOutputVariableName } from '../common/outputVariable.js';
 import { renderOutputVariableChip } from './outputVariableChip.js';
 import { GIT_CONFIG_KEYS, gitMainOutput, pickGitConfig } from '../common/gitComponent.js';
 import { renderGitConfigForm, renderGitResultView } from './gitComponentView.js';
@@ -2370,7 +2370,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								clonedField.label = `${clonedField.label} (Copy)`;
 							}
 							if (clonedField.outputVariableName) {
-								clonedField.outputVariableName = generateSmartPythonVarName(clonedField.label || clonedField.id, clonedField.type);
+								clonedField.outputVariableName = generateUniqueOutputVariableName(clonedField, fields);
 							}
 							delete (clonedField as IRuntimeCustomField).lastSentPrompt;
 							delete (clonedField as IRuntimeCustomField).lastExecutionLog;
@@ -2472,7 +2472,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 				const hasOutputVariable = !isMandatory && field.type !== 'parameters' && field.type !== 'output' && field.type !== 'display';
 				if (hasOutputVariable && !field.outputVariableName) {
-					field.outputVariableName = generateSmartPythonVarName(field.label || field.id, field.type);
+					field.outputVariableName = generateUniqueOutputVariableName(field, fields);
 				}
 
 				let outputVarInput: HTMLInputElement | undefined;
@@ -2495,7 +2495,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						field.label = labelInput.value.trim() || `Field_${fIdx + 1}`;
 						cardTitleText.textContent = field.label;
 						if (hasOutputVariable && !field.outputVariableManual) {
-							const nextAutoVar = generateSmartPythonVarName(field.label, field.type);
+							const nextAutoVar = generateUniqueOutputVariableName(field, fields);
 							field.outputVariableName = nextAutoVar;
 							if (outputVarInput) {
 								outputVarInput.value = nextAutoVar;
@@ -2509,7 +2509,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						field.label = newLabel;
 						cardTitleText.textContent = newLabel;
 						if (hasOutputVariable && !field.outputVariableManual) {
-							const nextAutoVar = generateSmartPythonVarName(newLabel, field.type);
+							const nextAutoVar = generateUniqueOutputVariableName(field, fields);
 							field.outputVariableName = nextAutoVar;
 							if (outputVarInput) {
 								outputVarInput.value = nextAutoVar;
@@ -2544,11 +2544,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							style: 'flex: 1; min-width: 150px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'
 						}));
 						outputVarInput = append(outVarInputWrap, $('input.monaco-inputbox', {
-							placeholder: generateSmartPythonVarName(field.label || field.id, field.type),
+							placeholder: generateUniqueOutputVariableName(field, fields),
 							title: 'Edit Python output variable name (or click Auto to smart-derive from Field Label)',
 							style: 'flex: 1; min-width: 120px; padding: 4px 9px; font-size: 11.5px; font-weight: 600; font-family: var(--vscode-editor-font-family, monospace); border-radius: 5px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(14, 165, 233, 0.08); color: #7dd3fc;'
 						})) as HTMLInputElement;
-						outputVarInput.value = field.outputVariableName || generateSmartPythonVarName(field.label || field.id, field.type);
+						outputVarInput.value = field.outputVariableName || generateUniqueOutputVariableName(field, fields);
 
 						outputVarAutoBadge = append(outVarInputWrap, $('button', {
 							type: 'button',
@@ -2584,7 +2584,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						outputVarInput.oninput = () => {
 							if (!outputVarInput) { return; }
 							const rawTyped = outputVarInput.value.trim();
-							const autoCandidate = generateSmartPythonVarName(field.label || field.id, field.type);
+							const autoCandidate = generateUniqueOutputVariableName(field, fields);
 							field.outputVariableManual = rawTyped.length > 0 && rawTyped !== autoCandidate;
 							field.outputVariableName = rawTyped ? sanitizePythonVarName(rawTyped, field.type) : autoCandidate;
 							updateAutoBadgeStyle();
@@ -2595,7 +2595,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						outputVarInput.onblur = () => {
 							if (!outputVarInput) { return; }
 							const rawTyped = outputVarInput.value.trim();
-							const autoCandidate = generateSmartPythonVarName(field.label || field.id, field.type);
+							const autoCandidate = generateUniqueOutputVariableName(field, fields);
 							const finalVar = rawTyped ? sanitizePythonVarName(rawTyped, field.type) : autoCandidate;
 							field.outputVariableManual = rawTyped.length > 0 && finalVar !== autoCandidate;
 							field.outputVariableName = finalVar;
@@ -2614,7 +2614,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							e.preventDefault();
 							e.stopPropagation();
 							field.outputVariableManual = false;
-							const nextAuto = generateSmartPythonVarName(field.label || field.id, field.type);
+							const nextAuto = generateUniqueOutputVariableName(field, fields);
 							if (lastCommittedOutVar && lastCommittedOutVar !== nextAuto) {
 								propagateLabelRenameInModule(lastCommittedOutVar, nextAuto);
 								lastCommittedOutVar = nextAuto;
@@ -2632,7 +2632,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						copyVarBtn.onclick = (e) => {
 							e.preventDefault();
 							e.stopPropagation();
-							const varToCopy = field.outputVariableName || generateSmartPythonVarName(field.label || field.id, field.type);
+							const varToCopy = field.outputVariableName || generateUniqueOutputVariableName(field, fields);
 							this._clipboardService.writeText(varToCopy);
 							this.notificationService.info(`Copied output variable: ${varToCopy}`);
 						};
@@ -3921,7 +3921,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const fieldIdx = fields.indexOf(field);
 					const checkTokens: string[] = [];
 					for (const f of fields.slice(0, fieldIdx >= 0 ? fieldIdx : fields.length)) {
-						const info = f && f !== field ? getOutputVariableInfo(f) : undefined;
+						const info = f && f !== field ? getOutputVariableInfo(f, fields) : undefined;
 						if (info && !checkTokens.includes(info.name)) {
 							checkTokens.push(info.name);
 						}

@@ -39,13 +39,106 @@ export function defaultOutputVariableName(field: Pick<ICustomField, 'id' | 'labe
 	return generateSmartPythonVarName(field.label || field.id, field.type);
 }
 
-/** The output variable of a component, or undefined when it has none. */
-export function getOutputVariableInfo(field: ICustomField): IOutputVariableInfo | undefined {
+/**
+ * The output variable of a component, or undefined when it has none. With `fields` (the components of the same ticket /
+ * template, `field` among them or about to be added) the name is unique among them (CI-72, see
+ * {@link resolveOutputVariableNames}); without, it is the stored or generated name.
+ */
+export function getOutputVariableInfo(field: ICustomField, fields?: readonly ICustomField[]): IOutputVariableInfo | undefined {
 	if (!hasOutputVariable(field)) {
 		return undefined;
 	}
 	const typed = (field.outputVariableName || '').trim();
+	if (fields) {
+		const resolved = resolveOutputVariableNames(fields.includes(field) ? fields : [...fields, field]).get(field);
+		if (resolved) {
+			return { name: resolved, isAuto: !isExplicitOutputVariableName(field) };
+		}
+	}
 	return { name: typed || defaultOutputVariableName(field), isAuto: !field.outputVariableManual };
+}
+
+/**
+ * Whether the stored variable of a component was chosen by someone (CI-72): marked manual, or different from the name
+ * its title generates. Such a name is never renamed automatically. A missing name, or the generated one, is automatic.
+ */
+export function isExplicitOutputVariableName(field: IOutputVariableFieldLike): boolean {
+	const typed = (field.outputVariableName || '').trim();
+	return !!typed && (!!field.outputVariableManual || typed.toLowerCase() !== defaultOutputVariableName(field).toLowerCase());
+}
+
+function isUsableVariableName(name: string): boolean {
+	return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && sanitizePythonVarName(name) === name;
+}
+
+/** The first of the candidates for `field` that is not in `taken` (lowercase): `base`, its full title key, `base_2`, `base_3` ... */
+function firstFreeVariableName(field: Pick<ICustomField, 'id' | 'label'>, base: string, taken: ReadonlySet<string>): string {
+	const candidates = [base];
+	const titleKey = outputLabelKey((field.label || field.id || '').trim()).replace(/_+/g, '_').replace(/^_|_$/g, '');
+	if (titleKey && titleKey !== base && isUsableVariableName(titleKey)) {
+		candidates.push(titleKey); // "Check Checkout Nope" -> check_checkout_nope
+	}
+	for (const c of candidates) {
+		if (!taken.has(c.toLowerCase())) {
+			return c;
+		}
+	}
+	for (let n = 2; ; n++) {
+		if (!taken.has(`${base}_${n}`.toLowerCase())) {
+			return `${base}_${n}`;
+		}
+	}
+}
+
+/**
+ * The output variable of every component of one ticket / template (CI-72), unique among them (case-insensitive):
+ * explicit names (see {@link isExplicitOutputVariableName}) are kept as they are (a duplicate explicit name stays a
+ * duplicate and is reported by {@link findOutputVariableClash}); an automatic name already used by an explicit one or by
+ * an earlier card becomes the full title key (e.g. "Check Checkout Nope" -> check_checkout_nope, where the generated
+ * name drops the leading verb and would be checkout_nope), else gets a `_2`, `_3` ... suffix.
+ */
+export type IOutputVariableFieldLike = Pick<ICustomField, 'id' | 'label' | 'type' | 'outputVariableName' | 'outputVariableManual'>;
+
+export function resolveOutputVariableNames<T extends IOutputVariableFieldLike>(fields: readonly T[]): Map<T, string> {
+	const out = new Map<T, string>();
+	const taken = new Set<string>();
+	const withVar = fields.filter(f => !!f && hasOutputVariable(f));
+	for (const f of withVar) {
+		if (isExplicitOutputVariableName(f)) {
+			const name = (f.outputVariableName || '').trim();
+			out.set(f, name);
+			taken.add(name.toLowerCase());
+		}
+	}
+	for (const f of withVar) {
+		if (out.has(f)) {
+			continue;
+		}
+		const base = (f.outputVariableName || '').trim() || defaultOutputVariableName(f);
+		const name = firstFreeVariableName(f, base, taken);
+		out.set(f, name);
+		taken.add(name.toLowerCase());
+	}
+	return out;
+}
+
+/**
+ * The automatic variable a component gets from its CURRENT title among `fields` (when it is added, copied or renamed):
+ * the generated name, made unique against the variables of the OTHER components (CI-72).
+ */
+export function generateUniqueOutputVariableName(field: Pick<ICustomField, 'id' | 'label' | 'type'>, fields: readonly ICustomField[]): string {
+	const others = resolveOutputVariableNames(fields.filter(f => f && f !== field && (!field.id || f.id !== field.id)));
+	return firstFreeVariableName(field, defaultOutputVariableName(field), new Set([...others.values()].map(n => n.toLowerCase())));
+}
+
+/** The other component whose variable is the same as `field`'s (an explicit duplicate), or undefined (CI-72). */
+export function findOutputVariableClash(field: ICustomField, fields: readonly ICustomField[]): ICustomField | undefined {
+	const names = resolveOutputVariableNames(fields.includes(field) ? fields : [...fields, field]);
+	const mine = names.get(field)?.toLowerCase();
+	if (!mine) {
+		return undefined;
+	}
+	return fields.find(f => f && f !== field && names.get(f)?.toLowerCase() === mine);
 }
 
 /** Reference text other components use for the variable: `{name}`. */
@@ -165,7 +258,7 @@ export function buildPythonInsertContext(fields: readonly ICustomField[], selfId
 			continue;
 		}
 		add(pythonTitleReference(title), `Insert the output of card "${title}" (by its title)`, title);
-		const info = getOutputVariableInfo(f);
+		const info = getOutputVariableInfo(f, fields);
 		if (info && isPlainPythonVariable(info.name)) {
 			add(info.name, `Insert the output of card "${title}" (its variable ${info.name}, same as ${formatOutputVariableReference(info.name)} outside Python)`, title);
 		}
@@ -192,9 +285,13 @@ export function getOutputSuffixes(type: string): string[] {
 	return suffixes;
 }
 
-/** Output variable a run publishes a component under: `outputVariableName`, or the name generated from `label`. */
-export function outputVariableNameOf(field: Pick<ICustomField, 'outputVariableName' | 'type'>, label: string): string {
-	return (field.outputVariableName || '').trim() || generateSmartPythonVarName(label, field.type);
+/**
+ * Output variable a run publishes a component under: `outputVariableName`, or the name generated from `label`. With
+ * `resolved` (from {@link resolveOutputVariableNames} over the run's components) the unique name (CI-72).
+ */
+export function outputVariableNameOf<T extends Pick<ICustomField, 'outputVariableName' | 'type'>>(field: T, label: string, resolved?: ReadonlyMap<T, string>): string {
+	const unique = resolved?.get(field);
+	return unique || (field.outputVariableName || '').trim() || generateSmartPythonVarName(label, field.type);
 }
 
 /**
@@ -236,7 +333,8 @@ export function validateOutputVariableName(name: string, fields: readonly ICusto
 		return `"${value}" is a reserved word. Please choose a different name.`;
 	}
 	const self = selfId.toLowerCase();
-	const clash = fields.find(f => f && (f.id || '').toLowerCase() !== self && getOutputVariableInfo(f)?.name.toLowerCase() === value.toLowerCase());
+	const names = resolveOutputVariableNames(fields);
+	const clash = fields.find(f => f && (f.id || '').toLowerCase() !== self && names.get(f)?.toLowerCase() === value.toLowerCase());
 	if (clash) {
 		return `"${clash.label || clash.id}" already uses the variable "${value}".`;
 	}

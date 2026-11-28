@@ -4,7 +4,7 @@
 
 import { ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import { gitMainOutput, gitOutputFields, normalizeGitTicketValue } from '../../customModules/common/gitComponent.js';
-import { outputVariableNameOf } from '../../customModules/common/outputVariable.js';
+import { outputVariableNameOf, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { publishResultOutputs } from '../../customModules/common/resultOutputs.js';
 import { normalizeShellTicketValue, shellMainOutput, shellOutputFields } from '../../customModules/common/shellComponent.js';
 import { buttonGroupOutputFields, parseButtonGroupValue } from './humanDecision.js';
@@ -61,7 +61,7 @@ export function ticketRootFieldValue(fieldId: string | undefined, customMetadata
 }
 
 /** The parts of a component needed to publish its last stored result. */
-export type IStoredResultField = Pick<ICustomField, 'id' | 'label' | 'type' | 'outputVariableName' | 'gitLastResult' | 'shellLastResult'>;
+export type IStoredResultField = Pick<ICustomField, 'id' | 'label' | 'type' | 'outputVariableName' | 'outputVariableManual' | 'gitLastResult' | 'shellLastResult'>;
 
 /** The main output and fields of a component's last stored result, or undefined (not a result component / never run). */
 export function storedComponentResult(field: IStoredResultField, rawValue: unknown): { main: unknown; fields: Record<string, unknown> } | undefined {
@@ -99,6 +99,8 @@ export function storedComponentResult(field: IStoredResultField, rawValue: unkno
  */
 export function publishStoredComponentResults(context: Record<string, unknown>, fields: readonly IStoredResultField[] | undefined, customMetadata: Record<string, unknown>, lookup?: (field: IStoredResultField) => unknown): string[] {
 	const published: string[] = [];
+	// CI-72: the unique output variables of these components
+	const varNames = resolveOutputVariableNames((fields ?? []).filter(f => !!f));
 	for (const field of fields ?? []) {
 		if (!field || !field.type) {
 			continue;
@@ -112,7 +114,7 @@ export function publishStoredComponentResults(context: Record<string, unknown>, 
 		if (!result) {
 			continue;
 		}
-		const varName = outputVariableNameOf(field, label);
+		const varName = outputVariableNameOf(field, label, varNames);
 		publishResultOutputs(context, label, result.main, result.fields, [varName]);
 		if (field.id) {
 			context[field.id] = result.main;

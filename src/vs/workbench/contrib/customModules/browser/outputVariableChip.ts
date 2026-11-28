@@ -11,7 +11,7 @@ import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import { describeComponentOutput } from '../common/componentOutput.js';
-import { countOutputVariableReferences, findOutputVariableReferences, formatOutputVariableReference, getOutputVariableHoverEntries, getOutputVariableInfo, IOutputVariableReference, validateOutputVariableName } from '../common/outputVariable.js';
+import { countOutputVariableReferences, findOutputVariableClash, findOutputVariableReferences, formatOutputVariableReference, getOutputVariableHoverEntries, getOutputVariableInfo, IOutputVariableReference, validateOutputVariableName } from '../common/outputVariable.js';
 
 /**
  * The exported variable chip of a component card (UI-27): `→ name` in the card header. Click copies the reference
@@ -26,6 +26,11 @@ export interface IOutputVariableChipOptions {
 	readonly notificationService: INotificationService;
 	/** Edit mode only: rename with the pencil. Without it the chip is read-only (view / run mode). */
 	readonly edit?: IOutputVariableChipEditOptions;
+	/**
+	 * The components of the same ticket / template (view mode; edit mode uses `edit.getComponents()`): the chip shows the
+	 * unique name and flags an explicit duplicate (CI-72).
+	 */
+	readonly components?: readonly ICustomField[];
 }
 
 export interface IOutputVariableChipEditOptions {
@@ -65,26 +70,31 @@ function describeReferences(refs: readonly IOutputVariableReference[]): string {
 /** Renders the chip, or returns undefined when the component has no output variable. */
 export function renderOutputVariableChip(options: IOutputVariableChipOptions): HTMLElement | undefined {
 	const { field } = options;
-	const info = getOutputVariableInfo(field);
+	const components = options.components ?? options.edit?.getComponents();
+	const info = getOutputVariableInfo(field, components);
 	if (!info) {
 		return undefined;
 	}
 	const name = info.name;
 	const reference = formatOutputVariableReference(name);
+	// CI-72: an explicitly chosen name that another card also uses is shown as an error (never renamed silently)
+	const clash = components ? findOutputVariableClash(field, components) : undefined;
+	const clashText = clash ? `"${clash.label || clash.id}" also uses the variable "${name}": {${name}} is ambiguous. Rename one of them.` : undefined;
 	const nameEl = $('span.anyagent-output-var-chip-name', undefined, name);
 	const copyBtn = $<HTMLButtonElement>('button.anyagent-output-var-chip-copy', {
 		type: 'button',
-		title: outputVariableChipTooltip(field, name),
+		title: clashText ? `${clashText}\n\n${outputVariableChipTooltip(field, name)}` : outputVariableChipTooltip(field, name),
 		'aria-label': `Exported variable ${name}: copy ${reference}`
 	},
 		$('span.anyagent-output-var-chip-arrow', { 'aria-hidden': 'true' }, '→'),
-		nameEl
+		nameEl,
+		...(clashText ? [$(`span.anyagent-output-var-chip-duplicate${ThemeIcon.asCSSSelector(Codicon.warning)}`, { 'aria-label': clashText })] : [])
 	);
 	const edit = options.edit;
 	const editBtn = edit ? $<HTMLButtonElement>('button.anyagent-output-var-chip-edit', { type: 'button', title: 'Rename Exported Variable', 'aria-label': 'Rename Exported Variable' },
 		$(`span${ThemeIcon.asCSSSelector(Codicon.edit)}`)
 	) : undefined;
-	const chip = $(`span.anyagent-output-var-chip${edit ? '' : '.readonly'}`, { 'data-output-var': name, 'data-component-id': field.id }, copyBtn, ...(editBtn ? [editBtn] : []));
+	const chip = $(`span.anyagent-output-var-chip${edit ? '' : '.readonly'}${clashText ? '.duplicate' : ''}`, { 'data-output-var': name, 'data-component-id': field.id }, copyBtn, ...(editBtn ? [editBtn] : []));
 	// Keep clicks / drags inside the chip away from the card (drag handles, card selection)
 	chip.onmousedown = e => e.stopPropagation();
 	chip.ondragstart = e => {
