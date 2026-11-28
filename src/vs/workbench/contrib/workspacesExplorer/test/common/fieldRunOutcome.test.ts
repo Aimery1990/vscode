@@ -5,9 +5,8 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	combineFieldOutcomes, describeFieldRunOutcome, describeTicketFieldOutcome, fieldOutcomesFromEntries, fieldOutcomeSignature, firstOptionWithOutcome, hasRunOutcome,
-	IRunOutcomeFieldLike, nextRunOutcome, normalizeRunOutcomeDeclaration, optionRunOutcome, pruneRunOutcome, readTicketFieldEntries, readTicketFieldOutcome,
-	readTicketFieldOutcomes, runOutcomeFields, setOptionRunOutcome
+	combineFieldOutcomes, describeTicketFieldOutcome, fieldOutcomesFromEntries, fieldOutcomeSignature, firstOptionWithOutcome, hasRunOutcome,
+	IRunOutcomeFieldLike, optionRunOutcome, readTicketFieldEntries, readTicketFieldOutcome, readTicketFieldOutcomes, runOutcomeFields
 } from '../../common/fieldRunOutcome.js';
 
 const OPTIONS = ['Not Run', 'Pass', 'Fail', 'Error', 'Inconc'];
@@ -25,7 +24,7 @@ const TICKET = [
 	''
 ].join('\n');
 
-suite('fieldRunOutcome (UI-38)', () => {
+suite('fieldRunOutcome (UI-38, legacy runOutcome shape read through the UI-39 criteria)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('option outcome mapping: declared options only, case-insensitive, select fields only', () => {
@@ -42,50 +41,36 @@ suite('fieldRunOutcome (UI-38)', () => {
 		assert.strictEqual(optionRunOutcome(plain, 'Fail'), undefined);
 		assert.ok(!hasRunOutcome(plain));
 		assert.ok(hasRunOutcome(RESULT));
-		// a multiselect / text field never has outcomes
+		// a multiselect never has outcomes; the legacy shape is read for select fields only
 		assert.ok(!hasRunOutcome({ ...RESULT, type: 'multiselect' }));
 		assert.deepStrictEqual(runOutcomeFields([plain, RESULT, { ...RESULT, type: 'text' }]), [RESULT]);
+		// UI-39 criteria on a text field
+		const out: IRunOutcomeFieldLike = { label: 'Output', type: 'text', successCriteria: { conditions: [{ op: 'contains', value: 'ok' }] } };
+		assert.deepStrictEqual(runOutcomeFields([plain, out]), [out]);
+		assert.strictEqual(optionRunOutcome(out, 'all OK'), 'success');
+		assert.strictEqual(optionRunOutcome(out, 'failed'), 'unsuccessful');
 		// any names work
 		const verdict: IRunOutcomeFieldLike = { label: 'Verdict', type: 'select', options: ['Yes', 'No'], runOutcome: { success: ['Yes'], unsuccessful: 'No' } };
 		assert.strictEqual(optionRunOutcome(verdict, 'No'), 'unsuccessful');
 	});
 
-	test('declaration normalization', () => {
-		assert.strictEqual(normalizeRunOutcomeDeclaration(undefined), undefined);
-		assert.strictEqual(normalizeRunOutcomeDeclaration([]), undefined);
-		assert.strictEqual(normalizeRunOutcomeDeclaration({}), undefined);
-		assert.strictEqual(normalizeRunOutcomeDeclaration({ success: [], unsuccessful: '' }), undefined);
-		assert.deepStrictEqual(normalizeRunOutcomeDeclaration({ success: ['Pass', 'pass', ' '], unsuccessful: 'Fail, Pass' }), { success: ['Pass'], unsuccessful: ['Fail'] });
-	});
-
-	test('editing: set / cycle / prune keeps option order and only current options', () => {
-		const field: { -readonly [K in keyof IRunOutcomeFieldLike]: IRunOutcomeFieldLike[K] } = { label: 'Result', type: 'select', options: [...OPTIONS] };
-		field.runOutcome = setOptionRunOutcome(field, 'Fail', 'unsuccessful');
-		field.runOutcome = setOptionRunOutcome(field, 'Pass', 'success');
-		field.runOutcome = setOptionRunOutcome(field, 'Error', 'unsuccessful');
-		assert.deepStrictEqual(field.runOutcome, { success: ['Pass'], unsuccessful: ['Fail', 'Error'] });
-		field.runOutcome = setOptionRunOutcome(field, 'Fail', undefined);
-		assert.deepStrictEqual(field.runOutcome, { success: ['Pass'], unsuccessful: ['Error'] });
-		field.options = ['Not Run', 'Fail', 'Error'];
-		assert.deepStrictEqual(pruneRunOutcome(field), { unsuccessful: ['Error'] });
-		field.options = ['Not Run'];
-		assert.strictEqual(pruneRunOutcome(field), undefined, 'nothing left: the property is removed');
-		assert.strictEqual(nextRunOutcome(undefined), 'success');
-		assert.strictEqual(nextRunOutcome('success'), 'unsuccessful');
-		assert.strictEqual(nextRunOutcome('unsuccessful'), undefined);
+	test('following parent: first value of an outcome', () => {
 		assert.strictEqual(firstOptionWithOutcome(RESULT, 'success'), 'Pass');
 		assert.strictEqual(firstOptionWithOutcome(RESULT, 'unsuccessful'), 'Fail');
+		const criteria: IRunOutcomeFieldLike = { label: 'Result', type: 'select', options: OPTIONS, successCriteria: { values: ['Pass'], notJudged: ['Not Run'] } };
+		assert.strictEqual(firstOptionWithOutcome(criteria, 'unsuccessful'), 'Fail');
+		assert.strictEqual(firstOptionWithOutcome({ ...criteria, successCriteria: { values: ['Pass'] } }, 'unsuccessful'), 'Not Run');
+		assert.strictEqual(firstOptionWithOutcome({ label: 'Out', type: 'text', successCriteria: { conditions: [{ op: 'equals', value: 'ok' }] } }, 'success'), undefined);
 	});
 
 	test('hint text', () => {
-		assert.strictEqual(describeFieldRunOutcome(RESULT), 'Pass = successful run; Fail, Error, Inconc = unsuccessful run → status per After-run settings');
-		assert.strictEqual(describeFieldRunOutcome({ label: 'Result', type: 'select', options: OPTIONS }), undefined);
-		assert.strictEqual(describeTicketFieldOutcome({ label: 'Result', value: 'Not Run' }), 'Result: Not Run — no run outcome');
+		assert.strictEqual(describeTicketFieldOutcome({ label: 'Result', value: 'Not Run' }), 'Result: Not Run — not judged');
 		assert.strictEqual(describeTicketFieldOutcome({ label: 'Result', value: 'Pass', outcome: 'success' }), 'Result: Pass — successful run');
+		assert.strictEqual(describeTicketFieldOutcome({ label: 'Result', value: 'Error', outcome: 'unsuccessful', reason: 'Result is Error; a run succeeds when Result is Pass' }), 'Result is Error; a run succeeds when Result is Pass');
 	});
 
 	test('reading a ticket: indented entries only, by the template\'s fields', () => {
-		assert.deepStrictEqual(readTicketFieldOutcome(TICKET, [RESULT]), { label: 'Result', value: 'Error', outcome: 'unsuccessful' });
+		assert.deepStrictEqual(readTicketFieldOutcome(TICKET, [RESULT]), { label: 'Result', value: 'Error', outcome: 'unsuccessful', reason: 'Result is Error; a run succeeds when Result is Pass' });
 		assert.strictEqual(readTicketFieldOutcome(TICKET, []), undefined, 'no declaration, no outcome');
 		assert.strictEqual(readTicketFieldOutcome(TICKET, [{ label: 'Result', type: 'select', options: OPTIONS }]), undefined);
 		assert.strictEqual(readTicketFieldOutcome('- **Result**: Fail\n', [RESULT]), undefined, 'top-level lines are not custom fields');
@@ -102,7 +87,7 @@ suite('fieldRunOutcome (UI-38)', () => {
 		const other: IRunOutcomeFieldLike = { label: 'Review', type: 'select', options: ['OK', 'Rejected'], runOutcome: { success: ['OK'], unsuccessful: ['Rejected'] } };
 		const md = TICKET.replace('"Error"', 'Pass') + '  - **Review**: Rejected\n';
 		const list = readTicketFieldOutcomes(md, [RESULT, other]);
-		assert.deepStrictEqual(combineFieldOutcomes(list), { label: 'Review', value: 'Rejected', outcome: 'unsuccessful' });
+		assert.deepStrictEqual(combineFieldOutcomes(list), { label: 'Review', value: 'Rejected', outcome: 'unsuccessful', reason: 'Review is Rejected; a run succeeds when Review is OK' });
 		assert.deepStrictEqual(combineFieldOutcomes(list.slice(0, 1)), { label: 'Result', value: 'Pass', outcome: 'success' });
 		assert.strictEqual(combineFieldOutcomes([]), undefined);
 		assert.notStrictEqual(fieldOutcomeSignature(list), fieldOutcomeSignature(readTicketFieldOutcomes(md.replace('Rejected', 'OK'), [RESULT, other])));

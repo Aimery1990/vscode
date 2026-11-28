@@ -134,6 +134,24 @@ suite('TicketDependencyUpdater — UI-38 template-declared run outcomes', () => 
 		assert.strictEqual(await react('T-6', ticketMd('T-6', 'In Progress', 'Not Run'), ticketMd('T-6', 'In Progress', 'Error')), ticketMd('T-6', 'In Progress', 'Error'));
 	});
 
+	test('UI-39 successCriteria: only success defined, any other value unsuccessful, notJudged / empty change nothing', async () => {
+		templates = [{ ...testCaseTemplate(undefined), fields: [{ id: 'result', label: 'Result', type: 'select', options: ['Not Run', 'Pass', 'Fail', 'Error', 'Inconc'], successCriteria: { values: ['Pass'], notJudged: ['Not Run'] } }] }];
+		assert.ok((await react('C-1', ticketMd('C-1', 'In Progress', 'Not Run'), ticketMd('C-1', 'In Progress', 'Error'))).includes('- **Status**: Blocked\n'));
+		assert.ok((await react('C-2', ticketMd('C-2', 'In Progress', 'Not Run'), ticketMd('C-2', 'In Progress', 'Pass'))).includes('- **Status**: Done\n'));
+		assert.strictEqual(await react('C-3', ticketMd('C-3', 'In Progress', 'Fail'), ticketMd('C-3', 'In Progress', 'Not Run')), ticketMd('C-3', 'In Progress', 'Not Run'));
+		assert.strictEqual(await react('C-4', ticketMd('C-4', 'In Progress', 'Fail'), ticketMd('C-4', 'In Progress', '')), ticketMd('C-4', 'In Progress', ''));
+	});
+
+	test('UI-39 successCriteria on a text field (any condition) and a number field (range)', async () => {
+		templates = [{ ...testCaseTemplate(undefined), fields: [{ id: 'result', label: 'Result', type: 'text', successCriteria: { conditions: [{ op: 'like', value: 'ok*', ignoreCase: true }, { op: 'contains', value: 'passed' }] } }] }];
+		assert.ok((await react('X-1', ticketMd('X-1', 'In Progress', ''), ticketMd('X-1', 'In Progress', 'OK - done'))).includes('- **Status**: Done\n'));
+		assert.ok((await react('X-2', ticketMd('X-2', 'In Progress', ''), ticketMd('X-2', 'In Progress', 'Not ok'))).includes('- **Status**: Blocked\n'));
+		templates = [{ ...testCaseTemplate(undefined), fields: [{ id: 'result', label: 'Result', type: 'number', successCriteria: { min: 0, minInclusive: true, max: 100, maxInclusive: false } }] }];
+		assert.ok((await react('N-1', ticketMd('N-1', 'In Progress', ''), ticketMd('N-1', 'In Progress', '99'))).includes('- **Status**: Done\n'));
+		assert.ok((await react('N-2', ticketMd('N-2', 'In Progress', ''), ticketMd('N-2', 'In Progress', '100'))).includes('- **Status**: Blocked\n'));
+		assert.ok((await react('N-3', ticketMd('N-3', 'In Progress', ''), ticketMd('N-3', 'In Progress', 'abc'))).includes('- **Status**: Blocked\n'), 'invalid number: unsuccessful');
+	});
+
 	test('precedence: ticket setting > template setting > default; "Don\'t change" honored; legacy "Status On Failed Run" line read', async () => {
 		templates = [testCaseTemplate(DECLARED, { statusOnFailedRun: 'In Review', statusOnSuccessfulRun: '__dont_change__' })];
 		assert.ok((await react('P-1', ticketMd('P-1', 'In Progress', 'Not Run'), ticketMd('P-1', 'In Progress', 'Fail'))).includes('- **Status**: In Review\n'), 'template setting');

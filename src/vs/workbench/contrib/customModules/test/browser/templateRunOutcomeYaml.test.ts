@@ -8,6 +8,7 @@ import { ICustomModule } from '../../../entityPersistence/common/entityPersisten
 import { getTemplateFields, parseTemplateYaml } from '../../common/templateYaml.js';
 import { stringifyYaml } from '../../browser/customModulesService.js';
 import { optionRunOutcome } from '../../../workspacesExplorer/common/fieldRunOutcome.js';
+import { evaluateSuccessCriteria, readSuccessCriteria } from '../../../workspacesExplorer/common/fieldSuccessCriteria.js';
 
 /** The shape a user adds to a template (e.g. ~/.anyagent/entity_type/test-case.yaml), UI-38. */
 const TEMPLATE_YAML = [
@@ -55,5 +56,92 @@ suite('template YAML: select field runOutcome (UI-38)', () => {
 		// one outcome only, and a field without declaration
 		const partial = { ...parsed, fields: [{ ...parsed.fields![0], runOutcome: { success: ['Pass'] } }, { id: 'kind', label: 'Kind', type: 'select', options: ['A', 'B'] }] };
 		assert.deepStrictEqual(parseTemplateYaml(stringifyYaml(partial)), partial);
+	});
+});
+
+/** UI-39: the shapes the template editor writes (`successCriteria`), one per supported field kind. */
+const CRITERIA_YAML = [
+	'id: test-case',
+	'name: Test Case',
+	'fields:',
+	'  - id: result',
+	'    label: Result',
+	'    type: select',
+	'    options:',
+	'      - Not Run',
+	'      - Pass',
+	'      - Fail',
+	'      - Error',
+	'      - Inconc',
+	'    successCriteria:',
+	'      values:',
+	'        - Pass',
+	'      notJudged:',
+	'        - Not Run',
+	'  - id: log',
+	'    label: Log',
+	'    type: textarea',
+	'    successCriteria:',
+	'      conditions:',
+	'        - op: like',
+	'          value: OK*',
+	'          ignoreCase: true',
+	'        - op: contains',
+	'          value: all passed',
+	'          ignoreCase: false',
+	'  - id: score',
+	'    label: Score',
+	'    type: number',
+	'    successCriteria:',
+	'      min: 0',
+	'      minInclusive: true',
+	'      max: 100',
+	'      maxInclusive: false',
+	'  - id: count',
+	'    label: Count',
+	'    type: number',
+	'    successCriteria:',
+	'      equals: 3',
+	'storageScope: global',
+].join('\n');
+
+suite('template YAML: successCriteria (UI-39)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('parses every shape', () => {
+		const fields = getTemplateFields(parseTemplateYaml(CRITERIA_YAML));
+		assert.deepStrictEqual(fields.map(f => f.id), ['result', 'log', 'score', 'count']);
+		assert.deepStrictEqual(fields[0].successCriteria, { values: ['Pass'], notJudged: ['Not Run'] });
+		assert.deepStrictEqual(fields[1].successCriteria, { conditions: [{ op: 'like', value: 'OK*', ignoreCase: true }, { op: 'contains', value: 'all passed', ignoreCase: false }] });
+		assert.deepStrictEqual(fields[2].successCriteria, { min: 0, minInclusive: true, max: 100, maxInclusive: false });
+		assert.deepStrictEqual(fields[3].successCriteria, { equals: 3 });
+		assert.strictEqual(evaluateSuccessCriteria(fields[0], 'Error'), 'unsuccessful');
+		assert.strictEqual(evaluateSuccessCriteria(fields[0], 'Not Run'), undefined);
+		assert.strictEqual(evaluateSuccessCriteria(fields[1], 'ok, 3 tests'), 'success');
+		assert.strictEqual(evaluateSuccessCriteria(fields[1], 'All Passed'), 'unsuccessful');
+		assert.strictEqual(evaluateSuccessCriteria(fields[2], '100'), 'unsuccessful');
+		assert.strictEqual(evaluateSuccessCriteria(fields[3], '3'), 'success');
+	});
+
+	test('round trip: stringify then parse gives the same template (incomplete criteria too)', () => {
+		const parsed = parseTemplateYaml(CRITERIA_YAML) as ICustomModule;
+		assert.deepStrictEqual(parseTemplateYaml(stringifyYaml(parsed)), parsed);
+		// what the editor writes right after turning the row on: an empty text condition, an empty range
+		const fresh = {
+			...parsed, fields: [
+				{ id: 'out', label: 'Out', type: 'text', successCriteria: { conditions: [{ op: 'equals', value: '', ignoreCase: true }] } },
+				{ id: 'n', label: 'N', type: 'number', successCriteria: {} },
+				{ id: 'sel', label: 'Sel', type: 'select', options: ['Option1', 'Option2', 'Option3'], successCriteria: { values: ['Option1'] } },
+			]
+		};
+		const again = parseTemplateYaml(stringifyYaml(fresh)) as ICustomModule;
+		assert.deepStrictEqual(again, fresh);
+		assert.ok(readSuccessCriteria(again.fields![0]), 'the row stays on');
+		assert.ok(readSuccessCriteria(again.fields![1]), 'the row stays on');
+	});
+
+	test('the old runOutcome shape is read as success criteria', () => {
+		const legacy = getTemplateFields(parseTemplateYaml(TEMPLATE_YAML))[0];
+		assert.deepStrictEqual(readSuccessCriteria(legacy), { kind: 'select', values: ['Pass'], notJudged: ['Not Run'] });
 	});
 });

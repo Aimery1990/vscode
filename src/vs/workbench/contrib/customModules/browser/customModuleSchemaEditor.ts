@@ -62,7 +62,7 @@ import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, rende
 import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { describeFieldRunOutcome, nextRunOutcome, optionRunOutcome, pruneRunOutcome, setOptionRunOutcome } from '../../workspacesExplorer/common/fieldRunOutcome.js';
+import { ISuccessCriteriaRow, renderSuccessCriteriaRow, supportsSuccessCriteria } from './successCriteriaEditor.js';
 
 
 /**
@@ -2682,6 +2682,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}
 
 				// Select / Multiselect Options Management
+				let successCriteriaRow: ISuccessCriteriaRow | undefined;
 				if (field.type === 'select' || field.type === 'multiselect') {
 					const optContainer = append(fieldCard, $('.options-manager', {
 						style: 'display: flex; flex-direction: column; gap: 6px; background: rgba(0, 0, 0, 0.2); padding: 10px; border-radius: 6px;'
@@ -2696,51 +2697,20 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;'
 					}));
 
-					// UI-38: a select field can declare which options mean a run outcome (success / unsuccessful / none)
-					const isSingleSelect = field.type === 'select';
-					const outcomeHint = isSingleSelect ? append(optContainer, $('div.run-outcome-hint', {
-						style: 'font-size: 10.5px; opacity: 0.75; line-height: 1.4;'
-					})) : undefined;
-					const renderOutcomeHint = () => {
-						if (outcomeHint) {
-							outcomeHint.textContent = describeFieldRunOutcome(field)
-								?? 'Run outcome: none declared. Click the icon on an option to mark it Success or Unsuccessful; the ticket\'s status then follows its After-run settings when this field changes.';
-						}
-					};
 					const renderChips = () => {
 						clearNode(chipsBox);
 						field.options!.forEach((opt, oIdx) => {
 							const chip = append(chipsBox, $('.option-chip', {
 								style: 'background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 12px; padding: 3px 10px; font-size: 11px; display: flex; align-items: center; gap: 6px;'
 							}));
-							if (isSingleSelect) {
-								const outcome = optionRunOutcome(field, opt);
-								const icon = outcome === 'success' ? Codicon.pass : outcome === 'unsuccessful' ? Codicon.error : Codicon.circleLargeOutline;
-								const color = outcome === 'success' ? 'var(--vscode-testing-iconPassed, #22c55e)' : outcome === 'unsuccessful' ? 'var(--vscode-errorForeground, #f14c4c)' : 'var(--vscode-disabledForeground, rgba(255, 255, 255, 0.45))';
-								const next = nextRunOutcome(outcome);
-								const tip = `Run outcome of '${opt}': ${outcome === 'success' ? 'Success' : outcome === 'unsuccessful' ? 'Unsuccessful' : 'None'}. Click to set ${next === 'success' ? 'Success' : next === 'unsuccessful' ? 'Unsuccessful' : 'None'} (Success → Unsuccessful → None).`;
-								const outcomeBtn = append(chip, $<HTMLButtonElement>('button.option-run-outcome-btn' + ThemeIcon.asCSSSelector(icon), {
-									type: 'button', title: tip, 'aria-label': tip,
-									style: `background: transparent; border: none; padding: 0; cursor: pointer; font-size: 12px; color: ${color};`
-								}));
-								outcomeBtn.onclick = (e) => {
-									e.preventDefault();
-									e.stopPropagation();
-									field.runOutcome = setOptionRunOutcome(field, opt, next);
-									renderChips();
-								};
-							}
 							append(chip, $('span', {}, opt));
 							const removeX = append(chip, $('span', { style: 'cursor: pointer; opacity: 0.6; font-size: 11px;' }, '\u2715'));
 							removeX.onclick = () => {
 								field.options!.splice(oIdx, 1);
-								if (field.runOutcome) {
-									field.runOutcome = pruneRunOutcome(field);
-								}
 								renderChips();
+								successCriteriaRow?.refresh();
 							};
 						});
-						renderOutcomeHint();
 
 						// Add option inline
 						const addInput = append(chipsBox, $('input.monaco-inputbox', {
@@ -2752,10 +2722,16 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								field.options!.push(addInput.value.trim());
 								addInput.value = '';
 								renderChips();
+								successCriteriaRow?.refresh();
 							}
 						};
 					};
 					renderChips();
+				}
+
+				// UI-39: "Use this field to decide whether a run succeeded" (select, text, textarea, number)
+				if (supportsSuccessCriteria(field)) {
+					successCriteriaRow = renderSuccessCriteriaRow(fieldCard, field, () => this._syncDraft());
 				}
 
 				// Attachment Upload Preview Box

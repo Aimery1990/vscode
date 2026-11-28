@@ -61,7 +61,7 @@ import { describeHiddenTickets, describeStatusFilter, FINISHED_CATEGORIES, HIDDE
 import { getLabelColor } from '../common/ticketLabels.js';
 import { applyStatusFilterWithPaths, describeFilterPathRow, IStatusFilterVerdict } from '../common/ticketFilterPath.js';
 import { CHILD_COUNT_MODE_STORAGE_KEY, CHILD_COUNT_MODES, ChildCountMode, countSubtree, describeChildCountPill, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary, parseChildCountMode } from '../common/ticketSubtreeCount.js';
-import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, dismissTicketRunFailure, formatFailureTime, formatTicketLastRunRecord, IFailingCounts, IFailingSummary, ITicketLastRunRecord, parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, dismissTicketRunFailure, formatFailureTime, formatTicketLastRunRecord, IFailingCounts, IFailingSummary, isFailedRunRecord, ITicketLastRunRecord, parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { describeTicketFieldOutcome } from '../common/fieldRunOutcome.js';
 import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder.js';
 import { readIndependentFromParent, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
@@ -946,8 +946,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 			this.notificationService.error(`Could not clear the failure mark of ${ticketId}: ${err instanceof Error ? err.message : String(err)}`);
 			return;
 		}
-		const when = record?.status === 'Failed' ? formatFailureTime(record.at) : '';
-		const failed = `Last run failed${when ? ` (${when})` : ''}${record?.status === 'Failed' && record.failedStep ? ` — component '${record.failedStep}' failed` : ''}`;
+		const when = isFailedRunRecord(record) ? formatFailureTime(record!.at) : '';
+		const failed = record?.status === 'Unsuccessful'
+			? `Last run unsuccessful${when ? ` (${when})` : ''}${record.error ? `: ${record.error}` : ''}`
+			: `Last run failed${when ? ` (${when})` : ''}${record?.status === 'Failed' && record.failedStep ? ` — component '${record.failedStep}' failed` : ''}`;
 		try {
 			await recordTicketChangeEntry(this.fileService, configDir, [{
 				field: 'run_failure_mark', label: 'Run Failure Mark', source: 'ticket.md', actor: 'User', at: now.toISOString(), kind: 'inline',

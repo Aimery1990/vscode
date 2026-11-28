@@ -32,6 +32,7 @@ import { decideTicketRunStatus } from './runCompletionStatus.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { ticketLastRunRecordFromSteps, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
+import { evaluateRunSuccessCriteria, IUnsuccessfulField } from '../../workspacesExplorer/common/fieldSuccessCriteria.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
@@ -292,6 +293,11 @@ export interface ITicketRunResult {
 	contextVariables: Record<string, unknown>;
 	durationMs: number;
 	error?: string;
+	/**
+	 * UI-39: every step finished, but these fields' success criteria were not met: the run is unsuccessful
+	 * (`success` false, last_run.json `Unsuccessful`, status per "On unsuccessful run").
+	 */
+	unsuccessfulFields?: IUnsuccessfulField[];
 }
 
 export interface IPrimitiveCatalogItem {
@@ -3371,7 +3377,19 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}
 
 			const hasFailedSteps = stepResults.some(s => s.status === 'failed');
-			const executionStatus: 'Completed' | 'Failed' = hasFailedSteps ? 'Failed' : 'Completed';
+			// UI-39: all steps finished: every field with success criteria is judged on its value after the run; one
+			// unsuccessful value makes the whole run unsuccessful (empty / not judged values do not count)
+			const unsuccessfulFields = hasFailedSteps || stoppedByUser ? [] : evaluateRunSuccessCriteria(schema?.fields, field => {
+				const label = field.label || field.id || '';
+				const step = [...stepResults].reverse().find(s => s.status === 'success' && (s.fieldId === field.id || s.fieldLabel === label));
+				return customMetadata[label] ?? (field.id ? customMetadata[field.id] : undefined) ?? (step && (typeof step.output === 'string' || typeof step.output === 'number') ? step.output : undefined);
+			});
+			const runUnsuccessful = unsuccessfulFields.length > 0;
+			const unsuccessfulReason = unsuccessfulFields.map(u => u.reason).join('; ');
+			if (runUnsuccessful) {
+				this.logService.info(`[TicketWorkflowRuntime] Run of '${ticketResult.ticketId}' unsuccessful: ${unsuccessfulReason}`);
+			}
+			const executionStatus: string = hasFailedSteps ? 'Failed' : runUnsuccessful ? `Unsuccessful (${unsuccessfulReason})` : 'Completed';
 
 			// If no explicit output primitive was present, fallback to the last step's output
 			if (finalOutput === undefined) {
@@ -3386,14 +3404,15 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const ticketFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
 			// UI-20: run outcome for the Workspaces tree's failure markers (before ticket.md, whose change triggers the rescan)
 			// a run stopped by a person at a gate is recorded as Stopped: not red, not a failure for dependents
-			await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser));
+			await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser, unsuccessfulFields));
 			// CI-58: the status after the run: a Button Group target status, else the "on successful / failed run"
-			// setting (Done / Blocked by default); a stopped run leaves it
-			const explicitStatus = hasFailedSteps ? undefined : decidedStatus;
+			// setting (Done / Blocked by default); a stopped run leaves it. UI-39: an unsuccessful run (success
+			// criteria not met) follows "On unsuccessful run" like a failed one
+			const explicitStatus = hasFailedSteps || runUnsuccessful ? undefined : decidedStatus;
 			const statusDecision = await decideTicketRunStatus({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService }, {
 				ticketFolder,
 				schema,
-				outcome: stoppedByUser ? 'stopped' : hasFailedSteps ? 'failed' : 'success',
+				outcome: stoppedByUser ? 'stopped' : hasFailedSteps || runUnsuccessful ? 'failed' : 'success',
 				statusAtStart: ticketResult.status,
 				explicitStatus
 			});
@@ -3409,6 +3428,23 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			this.logService.info(`[TicketWorkflowRuntime] Finished running ticket '${ticketResult.ticketId}' in ${totalDuration}ms (status: ${executionStatus})`);
 
 			const outField = schema?.fields?.find(f => f.type === 'output');
+			if (runUnsuccessful) {
+				return {
+					success: false,
+					ticketId: ticketResult.ticketId,
+					ticketName: ticketResult.ticketName,
+					title: ticketResult.title,
+					ticketType: ticketResult.ticketType,
+					entityUri: ticketResult.entityUri,
+					status: 'failed',
+					output: finalOutput,
+					stepResults: stepResults,
+					contextVariables: contextVariables,
+					durationMs: totalDuration,
+					error: `Run unsuccessful: ${unsuccessfulReason}`,
+					unsuccessfulFields
+				};
+			}
 			if (hasFailedSteps) {
 				const failedStep = stepResults.find(s => s.status === 'failed');
 				const failureError = failedStep?.error || `Step '${failedStep?.fieldLabel || 'Unknown'}' failed`;
@@ -6445,7 +6481,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	 * Saves a ticket run's values and work log entry. `newStatus` is the status after the run (CI-58: a Button Group
 	 * target status or the "on successful / failed run" setting); undefined leaves the ticket's status unchanged.
 	 */
-	private async _persistExecutionState(ticketUri: URI, ticket: ITicketGetResult, customMetadata: Record<string, string>, finalOutput: unknown, executionStatus: 'Completed' | 'Failed' = 'Completed', actor: ITicketChangeActor = { kind: 'Workflow' }, newStatus?: string): Promise<void> {
+	private async _persistExecutionState(ticketUri: URI, ticket: ITicketGetResult, customMetadata: Record<string, string>, finalOutput: unknown, executionStatus: string = 'Completed', actor: ITicketChangeActor = { kind: 'Workflow' }, newStatus?: string): Promise<void> {
 		const ticketStatus = newStatus;
 		try {
 			// Ensure Output field is populated in customMetadata even if schema didn't explicitly run an output step

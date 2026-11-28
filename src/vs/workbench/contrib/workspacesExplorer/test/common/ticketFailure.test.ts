@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { collectFailingDescendants, countFailing, describeBlockedBelow, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, isDismissedRunFailure, isFailedRunStatus, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeBlockedBelow, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, isDismissedRunFailure, isFailedRunRecord, isFailedRunStatus, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
 import * as ticketFailure from '../../common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../common/ticketSubtreeCount.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
@@ -342,5 +342,30 @@ suite('ticketFailure', () => {
 		const c = countFailing(summary, none, false);
 		assert.deepStrictEqual([c.all, c.allBlocked, c.direct, c.directBlocked], [2, 1, 1, 0]);
 		assert.strictEqual(describeBlockedBelow(collectFailingDescendants(summary, none, false)), '1 blocked below:\n• T-1 Blocked');
+	});
+
+	test('UI-39: a run whose success criteria were not met is recorded Unsuccessful and counts as a failure', () => {
+		const at = new Date('2026-11-28T19:02:00Z');
+		const steps = [{ status: 'success', fieldLabel: 'Steps' }, { status: 'success', fieldLabel: 'Result' }];
+		const unsuccessful = [{ label: 'Result', reason: 'Result is Error; a run succeeds when Result is Pass' }];
+		const record = ticketLastRunRecordFromSteps(steps, at, false, unsuccessful);
+		assert.deepStrictEqual(record, { status: 'Unsuccessful', at: at.toISOString(), failedStep: 'Result', error: 'Result is Error; a run succeeds when Result is Pass' });
+		assert.deepStrictEqual(parseTicketLastRunRecord(formatTicketLastRunRecord(record)), record);
+		assert.strictEqual(lastRunOutcome(record), 'failed');
+		assert.ok(isFailedRunRecord(record));
+		const failure = detectTicketFailure({ status: 'Blocked', removed: false, lastRun: record });
+		assert.ok(failure?.runFailure);
+		assert.match(failure!.reasons[0], /^Last run unsuccessful \(.+\): Result is Error; a run succeeds when Result is Pass/);
+		// a failed step wins; a stopped run stays stopped; no unsuccessful field: Completed
+		assert.strictEqual(ticketLastRunRecordFromSteps([{ status: 'failed', fieldLabel: 'Py' }], at, false, unsuccessful).status, 'Failed');
+		assert.strictEqual(ticketLastRunRecordFromSteps(steps, at, true, unsuccessful).status, 'Stopped');
+		assert.strictEqual(ticketLastRunRecordFromSteps(steps, at, false, []).status, 'Completed');
+		// Clear Failure Mark covers it
+		const dismissed = dismissTicketRunFailure(record, at);
+		assert.strictEqual(dismissed.status, 'Unsuccessful');
+		assert.ok(isDismissedRunFailure(dismissed));
+		assert.strictEqual(detectTicketFailure({ status: 'Blocked', removed: false, lastRun: dismissed }), undefined);
+		// a field outcome with a reason uses it
+		assert.deepStrictEqual(detectTicketFailure({ removed: false, fieldOutcome: { label: 'Result', value: 'Error', outcome: 'unsuccessful', reason: 'Result is Error; a run succeeds when Result is Pass' } }), { reasons: ['Result is Error; a run succeeds when Result is Pass'] });
 	});
 });

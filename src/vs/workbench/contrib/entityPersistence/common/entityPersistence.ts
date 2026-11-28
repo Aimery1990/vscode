@@ -685,9 +685,21 @@ export interface ICustomField {
 	defaultValue?: string;
 	options?: string[];
 	/**
-	 * Select fields (UI-38): which options mean a run outcome of the ticket, e.g. `{ success: [Pass], unsuccessful:
-	 * [Fail, Error] }`; options not listed have none. See `workspacesExplorer/common/fieldRunOutcome.ts`.
+	 * Select / text / textarea / number fields (UI-39): which values mean a successful run of the ticket (any other
+	 * value: unsuccessful; empty: not judged), e.g. `{ values: [Pass] }`. See
+	 * `workspacesExplorer/common/fieldSuccessCriteria.ts`.
 	 */
+	successCriteria?: {
+		values?: string[];
+		notJudged?: string[];
+		conditions?: { op: 'equals' | 'contains' | 'like'; value: string; ignoreCase?: boolean }[];
+		equals?: number;
+		min?: number;
+		minInclusive?: boolean;
+		max?: number;
+		maxInclusive?: boolean;
+	};
+	/** UI-38 select fields, still read (replaced by {@link successCriteria} when the template is edited). */
 	runOutcome?: { success?: string[]; unsuccessful?: string[] };
 	itemFields?: ICustomField[];
 	componentRef?: string;
