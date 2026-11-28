@@ -24,6 +24,8 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { localize } from '../../../../nls.js';
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
@@ -231,6 +233,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 	private static readonly LOAD_MORE_BATCH_SIZE = 50;
 
 	private containerEl?: HTMLElement;
+	/** UI-40: centered placeholder while the signed-in account / its workspaces are not known yet, or when signed out. */
+	private _identityPlaceholderEl?: HTMLElement;
+	private _identityPlaceholderKey = '';
+	/** UI-40: the workspaces of the current identity were listed at least once. */
+	private _workspacesLoaded = false;
 	private renderVersion = 0;
 	private expandedWorkspaces = new Set<string>();
 	private nodeVisibleLimitMap = new Map<string, number>();
@@ -311,7 +318,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
-		@IContextViewService private readonly contextViewService: IContextViewService
+		@IContextViewService private readonly contextViewService: IContextViewService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this._storageService = storageService;
@@ -358,6 +366,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}, 60);
 		};
 		this._register(this.workspacesExplorerService.onDidChangeWorkspaces(scheduleRender));
+		this._register(this.identityService.onDidChangeIdentity(() => {
+			// UI-40: another (or no) account: its workspaces are listed again
+			this._workspacesLoaded = false;
+			this._syncIdentityPlaceholder();
+			scheduleRender();
+		}));
 		this._register(this.customModulesService.onDidChangeModules(scheduleRender));
 		this._register(this.fileService.onDidFilesChange(e => {
 			if (e.rawUpdated.some(u => u.path.includes('/entity_type/') || u.path.includes('/entity_types/'))) {
@@ -452,7 +466,54 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 		};
 
+		this._syncIdentityPlaceholder();
 		this.renderContent();
+	}
+
+	/**
+	 * UI-40: while the account is being confirmed ("Signing in…"), then while its workspaces are listed the first time
+	 * ("Loading workspaces…"), or when signed out ("Not signed in" + sign-in button), a centered placeholder covers the tree.
+	 */
+	private _syncIdentityPlaceholder(): void {
+		const container = this.containerEl;
+		if (!container) {
+			return;
+		}
+		const state = this.identityService.identityState;
+		const key = state === 'signedIn' ? (this._workspacesLoaded ? '' : 'loading') : state;
+		if (key === this._identityPlaceholderKey && (!key || this._identityPlaceholderEl?.isConnected)) {
+			return;
+		}
+		this._identityPlaceholderKey = key;
+		this._identityPlaceholderEl?.remove();
+		this._identityPlaceholderEl = undefined;
+		if (!key) {
+			return;
+		}
+		const el = this._identityPlaceholderEl = append(container, $('div.anyagent-workspaces-identity-placeholder'));
+		el.setAttribute('role', 'status');
+		el.style.cssText = 'position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; box-sizing: border-box; text-align: center; background: var(--vscode-sideBar-background); color: var(--vscode-descriptionForeground); font-size: 12px;';
+		const icon = append(el, $('span'));
+		icon.className = ThemeIcon.asClassName(key === 'signedOut' ? Codicon.account : ThemeIcon.modify(Codicon.loading, 'spin'));
+		icon.style.fontSize = '20px';
+		append(el, $('div', undefined, key === 'resolving'
+			? localize('anyagent.workspaces.signingIn', "Signing in…")
+			: key === 'loading'
+				? localize('anyagent.workspaces.loading', "Loading workspaces…")
+				: localize('anyagent.workspaces.notSignedIn', "Not signed in")));
+		if (key === 'signedOut') {
+			const tooltip = localize('anyagent.workspaces.signInTooltip', "Sign in to see your workspaces");
+			const button = append(el, $('button.anyagent-workspaces-signin'));
+			button.title = tooltip;
+			button.setAttribute('aria-label', tooltip);
+			button.style.cssText = 'display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; cursor: pointer; background: var(--vscode-button-background); color: var(--vscode-button-foreground); font-size: 12px;';
+			const buttonIcon = append(button, $('span'));
+			buttonIcon.className = ThemeIcon.asClassName(Codicon.signIn);
+			append(button, $('span', undefined, localize('anyagent.workspaces.signIn', "Sign In")));
+			button.addEventListener('click', () => {
+				this.commandService.executeCommand('anyagent.signInOrLogIn').catch(err => console.error('[WorkspacesExplorer] Sign-in failed:', err));
+			});
+		}
 	}
 
 	private updateSelectionVisuals(): void {
@@ -1653,9 +1714,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const currentVersion = ++this.renderVersion;
 
 		const workspacePins = this._getWorkspacePins();
+		const identityStateAtStart = this.identityService.identityState;
 		const workspaces = orderByPins(await this.workspacesExplorerService.getWorkspaces(), workspacePins, w => this.getCanonicalId(w.id));
 		if (this.renderVersion !== currentVersion || !this.containerEl || !this.treeBoxEl) {
 			return;
+		}
+		if (identityStateAtStart === 'signedIn' && this.identityService.identityState === 'signedIn' && !this._workspacesLoaded) {
+			// UI-40: the signed-in account's workspaces are listed: the tree replaces "Loading workspaces…"
+			this._workspacesLoaded = true;
+			this._syncIdentityPlaceholder();
 		}
 
 		// Initial expansion setup: Default expand active workspace once
