@@ -235,6 +235,12 @@ export interface IWorkflowExecutionRun {
 	callerNodeLabel?: string;
 	logs: IWorkflowLogEntry[];
 	error?: string;
+	/**
+	 * CI-80: the run history record of this run when its caller keeps the record itself (a workflow ticket run as a
+	 * ticket: the ticket run reports the end, with the status after the run); the engine's recorder then only reports
+	 * progress and waits into that record.
+	 */
+	historyRecordId?: string;
 }
 
 export type WorkflowLinkStatus = 'passed' | 'rejected' | 'error';
@@ -261,6 +267,8 @@ export interface IWorkflowEngineOptions {
 	maxSteps?: number;
 	/** Set when this run is started from inside another run (CI-38 recursion / depth guard). */
 	callChain?: ISubWorkflowCallChain;
+	/** CI-80: the run history record the caller began for this run (see {@link IWorkflowExecutionRun.historyRecordId}). */
+	historyRecordId?: string;
 }
 
 /**

@@ -317,3 +317,24 @@ export function evaluateCheck(config: ICheckComponentConfig | undefined, actualV
 export function criteriaForMode(config: ICheckComponentConfig, mode: CheckMode): ICheckCriteria {
 	return checkModeOf(config) === mode && config.checkCriteria ? config.checkCriteria : defaultCheckCriteria(mode);
 }
+
+/** What running a Check card gives (see {@link runCheckCard}). */
+export interface ICheckCardRun {
+	readonly result: ICheckRunResult;
+	/** The card's output: true when it passed (CI-72). */
+	readonly output: boolean;
+	/** The step details (the result and the configured value); a failed Check is an error result only when it is complete (CI-71). */
+	readonly details: Record<string, unknown>;
+}
+
+/**
+ * Runs a Check card the same way in a ticket run and in a workflow node (CI-81): resolves `checkValue` with `resolve`
+ * (the run's {variables}), judges it and returns the result, the output (true / false) and the step details. The
+ * caller fails the step with `result.error` when `result.passed` is false.
+ */
+export function runCheckCard(config: ICheckComponentConfig, resolve: (text: string) => string, now: Date = new Date()): ICheckCardRun {
+	const start = Date.now();
+	const value = resolve(String(config.checkValue ?? ''));
+	const result = evaluateCheck(config, value, now, Date.now() - start);
+	return { result, output: checkMainOutput(result), details: { ...result, checkValue: config.checkValue } };
+}

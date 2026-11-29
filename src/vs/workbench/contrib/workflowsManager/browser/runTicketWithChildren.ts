@@ -216,6 +216,9 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 	};
 	/** UI-49: the Check result, only for a ticket with Check cards (the tree's "has Checks" notion, CI-72). */
 	const checksOf = async (folder: URI, result: ITicketRunResult): Promise<IRunCheckResult | undefined> => {
+		if (result.kind === 'workflow') {
+			return undefined; // CI-80: a workflow's results are its nodes (a Check inside a node fails its node)
+		}
 		const text = await readText(deps, URI.joinPath(folder, '.agents', 'ticket.md'));
 		const fields = text === undefined ? [] : await loadTicketComponentFields(deps, folder, text);
 		if (!hasCheckComponent(fields)) {
@@ -268,7 +271,12 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 			continue;
 		}
 		const failed = r.stepResults?.find(s => s.status === 'failed');
-		if (!r.success && args.isCancelled?.() && !failed) {
+		if (r.status === 'waiting') {
+			// CI-80: a workflow ticket waiting for a person (the same as a ticket's Button Group)
+			record(i, { ...base, outcome: 'waiting', waitingAt: r.waitingAt, statusAfter: await readStatus(folderUri) });
+			continue;
+		}
+		if (r.status === 'stopped' || (!r.success && args.isCancelled?.() && !failed)) {
 			record(i, { ...base, outcome: 'cancelled', stopped: true, statusAfter: await readStatus(folderUri) });
 			continue;
 		}
@@ -276,7 +284,7 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 		const withChecks = { ...(checks ? { checks } : {}), steps: countStepOutcomes(r.stepResults) };
 		record(i, r.success
 			? { ...base, outcome: 'succeeded', statusAfter: await readStatus(folderUri), ...withChecks }
-			: { ...base, outcome: 'failed', failedStep: failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri), ...withChecks });
+			: { ...base, outcome: 'failed', failedStep: r.failedStep ?? failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri), ...withChecks });
 	}
 	await updater.whenIdle();
 	const rootStatus = await readStatus(args.folder);

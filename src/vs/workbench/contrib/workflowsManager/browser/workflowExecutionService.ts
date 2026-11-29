@@ -1012,6 +1012,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	private readonly _runs = new Map<string, IWorkflowExecutionRun>();
 	private readonly _activeRunsByWorkflow = new Map<string, string>();
+	/** CI-80: runs started by executeWorkflow until they have fully ended (see whenRunEnded). */
+	private readonly _runEndings = new Map<string, Promise<void>>();
 	private readonly _humanWaiters = new Map<string, (input: unknown) => void>();
 	private readonly _stepWaiters = new Map<string, () => void>();
 	private readonly _cancelledRuns = new Set<string>();
@@ -3326,7 +3328,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			nodeStates: initialStates.nodeStates,
 			linkStates: initialStates.linkStates,
 			executionPath: [],
-			logs: []
+			logs: [],
+			...(options?.historyRecordId ? { historyRecordId: options.historyRecordId } : {})
 		};
 		(run as IInternalWorkflowRun)._callChain = options?.callChain
 			? extendSubWorkflowCallChain(options.callChain, workflowFrame, runId)
@@ -3359,10 +3362,12 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._notifyRunChanged(run);
 
 		// Execute asynchronously
-		this._runWorkflowAsync(run, flowchartData, options).catch(async err => {
+		const ending = this._runWorkflowAsync(run, flowchartData, options).catch(async err => {
 			if (this._cancelledRuns.has(runId) || run.status === 'stopped') {
 				return;
 			}
+			// the run's own end handling already applied the status after the run when it had reached completed / failed
+			const statusApplied = run.status === 'completed' || run.status === 'failed';
 			this.logService.error(`[WorkflowExecution] Fatal error in run ${runId}:`, err);
 			run.status = 'failed';
 			run.error = err.message || String(err);
@@ -3380,9 +3385,23 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			} catch (persistErr) {
 				this.logService.warn(`[WorkflowExecution] Failed to persist fatal run state:`, persistErr);
 			}
-		});
+			if (!run.isSubWorkflowRun && !statusApplied) {
+				// CI-58 / CI-80: a run that failed outside a node (no start node, invalid I/O contract ...) is a failed run too
+				this._emitLog(run, 'info', await applyStatusAfterWorkflowRun({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService }, run.workflowUri, run.workflowName, run.startedAt, 'failed'));
+			}
+		}).catch(err => this.logService.warn(`[WorkflowExecution] Could not finish run ${runId}:`, err));
+		this._runEndings.set(runId, ending);
+		ending.finally(() => this._runEndings.delete(runId));
 
 		return run;
+	}
+
+	async whenRunEnded(runId: string): Promise<IWorkflowExecutionRun | undefined> {
+		const ending = this._runEndings.get(runId);
+		if (ending) {
+			await ending;
+		}
+		return this._runs.get(runId);
 	}
 
 	async stepWorkflow(workflowUri: URI | string, options?: IWorkflowEngineOptions, runId?: string): Promise<IWorkflowExecutionRun> {
@@ -4747,7 +4766,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				}
 				const isDirectComponentStep = stepComp && (
 					step.type === 'component' ||
-					['parameters', 'output', 'prompt', 'table', 'browser', 'tts', 'media_player', 'voice_note', 'ssh', 'git', 'shell', 'python', 'http_request', 'button_group'].includes(stepComp.type)
+					['parameters', 'output', 'prompt', 'table', 'browser', 'tts', 'media_player', 'voice_note', 'ssh', 'git', 'shell', 'python', 'http_request', 'button_group', 'check'].includes(stepComp.type)
 				);
 				const isRunTicketStep = step.type === 'run_ticket' || step.type === 'run_tickets' || step.type === 'RUN_TICKETS' || step.type === 'runTickets';
 				const isCallFnStep = step.type === 'call_function' || step.type === 'custom_code' || (step.expression && this._isFunctionCallExpression(step.expression));
@@ -4755,7 +4774,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				const isSubWorkflowStep = stepComp?.type === 'sub_workflow';
 				// A git command (commit, push, clone ...), a shell script (CI-55) or a human decision (CI-25) is never retried automatically
 				const isTicketSideEffectStep = isSubWorkflowStep || stepComp?.type === 'git' || stepComp?.type === 'shell' || stepComp?.type === 'button_group' || isRunTicketStep || /\b(CREATE_TICKETS|RUN_TICKETS|create_tickets|run_tickets)\s*\(/.test(step.expression || '');
-				const maxStepAttempts = isTicketSideEffectStep ? 1 : 3;
+				// CI-81: a Check judges a value: the same value gives the same verdict, so it is never retried either
+				const maxStepAttempts = isTicketSideEffectStep || stepComp?.type === 'check' ? 1 : 3;
 				let stepAttempt = 0;
 
 				while (stepAttempt < maxStepAttempts) {

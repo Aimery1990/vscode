@@ -6,8 +6,9 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
 	buildCheckTicketValue, checkMainOutput, checkSubjectName, criteriaForMode, describeCheckSummary, effectiveCheckConfig, evaluateCheck, ICheckComponentConfig,
-	isCheckTicketValue, normalizeCheckTicketValue, pickCheckConfig
+	isCheckTicketValue, normalizeCheckTicketValue, pickCheckConfig, runCheckCard
 } from '../../common/checkComponent.js';
+import { classifyStepFailure, stepFailureOutcome } from '../../common/ignoreError.js';
 import { storedComponentResult } from '../../../workflowsManager/common/ticketRunContext.js';
 
 const NOPE_STDERR = 'error: pathspec \'nope\' did not match any file(s) known to git';
@@ -99,5 +100,42 @@ suite('Check component (CI-71)', () => {
 	test('mode change keeps criteria of the same mode, else the default', () => {
 		assert.deepStrictEqual(criteriaForMode(CONTAINS, 'text'), CONTAINS.checkCriteria);
 		assert.deepStrictEqual(criteriaForMode(CONTAINS, 'number'), { min: 0, minInclusive: true });
+	});
+});
+
+suite('CI-81 a Check card runs the same in a workflow node as in a ticket', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+	const resolve = (ctx: Record<string, unknown>) => (text: string) => text.replace(/\{(\w+)\}/g, (m, k) => ctx[k] !== undefined ? String(ctx[k]) : m);
+	const node: ICheckComponentConfig = { checkValue: '{out}', checkCriteria: { conditions: [{ op: 'contains', value: 'node-ok', ignoreCase: true }] } };
+
+	test('passing: resolves the {variable}, output true, details carry the result and the configured value', () => {
+		const run = runCheckCard(node, resolve({ out: 'NODE-OK\n/tmp' }));
+		assert.strictEqual(run.result.passed, true);
+		assert.strictEqual(run.output, true);
+		assert.strictEqual(run.details.checkValue, '{out}');
+		assert.strictEqual(run.details.actual, 'NODE-OK\n/tmp');
+	});
+
+	test('not met: output false and the "Expected … got …" error that fails the node (and the run)', () => {
+		const run = runCheckCard(node, resolve({ out: 'boom' }));
+		assert.strictEqual(run.output, false);
+		assert.strictEqual(run.result.error, 'Expected out contains "node-ok" (ignore case), got "boom"');
+		// CI-71: a Check that is not met is an error result: "Ignore error" lets the node go on with the output false
+		assert.strictEqual(classifyStepFailure('check', run.details), 'errorResult');
+		assert.deepStrictEqual(stepFailureOutcome({ type: 'check', ignoreError: true }, run.result.error!, run.output, classifyStepFailure('check', run.details)), { status: 'success', failureIgnored: true, continueRun: true, output: false });
+		assert.strictEqual(stepFailureOutcome({ type: 'check' }, run.result.error!, run.output, classifyStepFailure('check', run.details)).continueRun, false);
+	});
+
+	test('an incomplete Check is an exception: "Ignore error" does not apply', () => {
+		const run = runCheckCard({ checkValue: '{out}', checkCriteria: { conditions: [{ op: 'contains', value: '', ignoreCase: true }] } }, resolve({ out: 'x' }));
+		assert.strictEqual(run.result.passed, false);
+		assert.strictEqual(classifyStepFailure('check', run.details), 'exception');
+		assert.strictEqual(stepFailureOutcome({ type: 'check', ignoreError: true }, run.result.error!, run.output, classifyStepFailure('check', run.details)).ignoreRefused, true);
+	});
+
+	test('number mode on a resolved number', () => {
+		const range: ICheckComponentConfig = { checkValue: '{n}', checkMode: 'number', checkCriteria: { min: 0, minInclusive: true, max: 10, maxInclusive: true } };
+		assert.strictEqual(runCheckCard(range, resolve({ n: 3 })).output, true);
+		assert.strictEqual(runCheckCard(range, resolve({ n: 12 })).output, false);
 	});
 });

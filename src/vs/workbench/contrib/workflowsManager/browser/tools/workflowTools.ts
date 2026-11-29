@@ -581,7 +581,16 @@ export interface IRunTicketToolSummary {
 	readonly checks: readonly { readonly label: string; readonly passed: boolean; readonly reason?: string }[];
 	/** Cards that failed with "Ignore error" on: they did not fail the run. */
 	readonly ignoredFailures: readonly { readonly label: string; readonly type: string; readonly error?: string }[];
-	readonly steps: readonly IRunTicketToolStep[];
+	/** Each card of a ticket run (not set for a workflow ticket: see `nodes`). */
+	readonly steps?: readonly IRunTicketToolStep[];
+	/** CI-80: `workflow` when the ticket is a workflow: its flowchart ran and `nodes` lists the nodes that ran. */
+	readonly kind?: 'workflow';
+	/** CI-80: a workflow ticket's nodes that ran, in order, listed like `steps` (type `workflow_node`). */
+	readonly nodes?: readonly IRunTicketToolStep[];
+	/** CI-80: a workflow ticket that waits for a person (Button Group / review): the node it waits at. */
+	readonly waitingAt?: string;
+	/** CI-80: a workflow ticket's run outcome: success, failed, waiting (for a person) or stopped. */
+	readonly outcome?: 'success' | 'failed' | 'waiting' | 'stopped';
 	readonly output?: string;
 	/** The ticket's Status after the run (the "After a run" setting may have changed it), when it could be read. */
 	readonly statusAfterRun?: string;
@@ -591,6 +600,13 @@ export interface IRunTicketToolSummary {
 export interface IRunTicketResultLike {
 	readonly success: boolean;
 	readonly ticketId: string;
+	/** CI-80: set for a workflow ticket (its flowchart ran; `stepResults` are its nodes). */
+	readonly kind?: 'ticket' | 'workflow';
+	readonly status?: 'success' | 'failed' | 'waiting' | 'stopped';
+	/** CI-80: the failing node of a failed workflow run. */
+	readonly failedStep?: string;
+	/** CI-80: the node a waiting workflow run waits at. */
+	readonly waitingAt?: string;
 	readonly title?: string;
 	readonly durationMs: number;
 	readonly output?: unknown;
@@ -633,6 +649,8 @@ export function summarizeTicketRunForTool(result: IRunTicketResultLike, runBy: s
 		}
 		return step;
 	});
+	const isWorkflow = result.kind === 'workflow';
+	const counts = describeStepCounts(countStepOutcomes(stepResults));
 	const summary: { -readonly [K in keyof IRunTicketToolSummary]: IRunTicketToolSummary[K] } = {
 		success: result.success,
 		ticketId: result.ticketId,
@@ -640,14 +658,21 @@ export function summarizeTicketRunForTool(result: IRunTicketResultLike, runBy: s
 		runBy,
 		durationMs: result.durationMs,
 		failedStep: failed ? { label: failed.fieldLabel, type: failed.fieldType, reason: truncateForTool(failed.error || `Step '${failed.fieldLabel}' failed`, 1000) ?? '' } : null,
-		stepCounts: describeStepCounts(countStepOutcomes(stepResults)),
+		// CI-80: a workflow ticket counts its nodes ("3 nodes: 3 succeeded")
+		stepCounts: isWorkflow ? counts.replace(/^(\d+) steps?:/, (_m, n) => `${n} node${n === '1' ? '' : 's'}:`) : counts,
 		checks: stepResults.filter(s => s.fieldType === 'check' && s.status !== 'skipped').map(s => s.status === 'success'
 			? { label: s.fieldLabel, passed: true }
 			: { label: s.fieldLabel, passed: false, reason: truncateForTool(s.error) }),
 		ignoredFailures: stepResults.filter(s => s.failureIgnored).map(s => ({ label: s.fieldLabel, type: s.fieldType, error: truncateForTool(s.error) })),
-		steps,
+		...(isWorkflow ? { kind: 'workflow' as const, nodes: steps } : { steps }),
 		output: truncateForTool(result.output)
 	};
+	if (isWorkflow && result.status) {
+		summary.outcome = result.status;
+	}
+	if (result.waitingAt) {
+		summary.waitingAt = result.waitingAt;
+	}
 	if (!result.success && !failed && result.error) {
 		summary.error = truncateForTool(result.error, 1000);
 	}
@@ -659,6 +684,21 @@ export function summarizeTicketRunForTool(result: IRunTicketResultLike, runBy: s
 
 /** One line for the chat: "Ticket X passed …" / "Ticket X failed at 'Y': reason". */
 export function describeTicketRunForTool(summary: IRunTicketToolSummary): string {
+	if (summary.kind === 'workflow') {
+		// CI-80: a workflow ticket ran its flowchart
+		const what = `Workflow ticket '${summary.ticketId}'`;
+		switch (summary.outcome) {
+			case 'waiting': return `${what} is waiting for a person at '${summary.waitingAt ?? 'a decision'}' (${summary.stepCounts} so far); the run goes on when someone decides`;
+			case 'stopped': return `${what} was stopped (${summary.stepCounts})`;
+		}
+		if (summary.success) {
+			return `${what} ran successfully in ${summary.durationMs}ms (${summary.stepCounts})`;
+		}
+		if (summary.failedStep) {
+			return `${what} failed at node '${summary.failedStep.label}': ${summary.failedStep.reason}`;
+		}
+		return `${what} failed: ${summary.error || 'unknown error'}`;
+	}
 	const checks = summary.checks.length ? `, ${summary.checks.filter(c => c.passed).length}/${summary.checks.length} Checks passed` : '';
 	if (summary.success) {
 		// CI-78: the step counts name the skipped (did not run) and ignored-failure cards; never "all steps succeeded"
@@ -686,7 +726,7 @@ export class RunTicketTool implements IToolImpl {
 			toolReferenceName: RunTicketToolReferenceName,
 			displayName: localize('workflow.tool.runTicket.displayName', "Run Ticket"),
 			userDescription: localize('workflow.tool.runTicket.userDescription', "Run a ticket exactly like its Run button"),
-			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page: its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), stepCounts (e.g. "7 steps: 5 succeeded, 2 skipped (disabled)"), and statusAfterRun. A step with status "skipped" (reason "disabled": the card is disabled) did NOT run: it produced no output and had no effect, it is neither a success nor a failure, and it does not fail the run; never tell the user a skipped card ran or executed normally. With include_children: true it runs the ticket\'s descendant tickets first, deepest first, then the ticket itself (like "Run Ticket and Its Children" in the Workspaces tree): every descendant with runnable cards runs, plus the tickets they depend on outside the tree (transitively), children before parents and dependencies before the tickets that depend on them (a ticket in a cycle may run twice); Removed ones are skipped, a failing ticket does not stop the others, a ticket waiting for a person (Button Group) is left waiting; it returns the plan (the numbered run order with notes) and each run\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s Status at the end.',
+			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page: its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), stepCounts (e.g. "7 steps: 5 succeeded, 2 skipped (disabled)"), and statusAfterRun. A step with status "skipped" (reason "disabled": the card is disabled) did NOT run: it produced no output and had no effect, it is neither a success nor a failure, and it does not fail the run; never tell the user a skipped card ran or executed normally. A workflow ticket (type workflow) runs its flowchart exactly like the Run button of the workflow editor: the result then has kind "workflow", nodes (each node that ran, in order, listed like steps) instead of steps, failedStep (the node that failed and why: a failing component or a Check in that node), and outcome (success, failed, waiting: a node waits for a person (Button Group / review) and the run goes on after the decision, or stopped). With include_children: true it runs the ticket\'s descendant tickets first, deepest first, then the ticket itself (like "Run Ticket and Its Children" in the Workspaces tree): every descendant with runnable cards runs, plus the tickets they depend on outside the tree (transitively), children before parents and dependencies before the tickets that depend on them (a ticket in a cycle may run twice); Removed ones are skipped, a failing ticket does not stop the others, a ticket waiting for a person (Button Group) is left waiting; it returns the plan (the numbered run order with notes) and each run\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s Status at the end.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.playCircle,

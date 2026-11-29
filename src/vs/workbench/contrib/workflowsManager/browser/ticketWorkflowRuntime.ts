@@ -56,13 +56,15 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
-import { buildCheckTicketValue, checkMainOutput, effectiveCheckConfig, evaluateCheck, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
+import { buildCheckTicketValue, effectiveCheckConfig, normalizeCheckTicketValue, pickCheckConfig, runCheckCard } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { ITicketRunActivityService } from '../common/ticketRunActivity.js';
 import { runStepDetailsFromResults } from '../common/ticketRunHistory.js';
 import { summarizeRunChecks } from '../common/ticketRunWithChildren.js';
-import { readTicketStatus } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { isWorkflowTicketType } from '../common/workflowTicketRun.js';
+import { runWorkflowTicket } from './workflowTicketRunner.js';
 
 export const ITicketWorkflowRuntimeService = createDecorator<ITicketWorkflowRuntimeService>('ticketWorkflowRuntimeService');
 
@@ -323,12 +325,26 @@ export interface ITicketRunResult {
 	title?: string;
 	ticketType: string;
 	entityUri: string;
-	status: 'success' | 'failed';
+	/**
+	 * `waiting` / `stopped`: only for a workflow ticket (CI-80) whose flowchart waits for a person (the run goes on and
+	 * is recorded when it ends) or was stopped; `success` is false for both.
+	 */
+	status: 'success' | 'failed' | 'waiting' | 'stopped';
 	output: unknown;
+	/** The cards that ran; for a workflow ticket (CI-80) the nodes that ran (`fieldType` `workflow_node`). */
 	stepResults: IPrimitiveExecutionStepResult[];
 	contextVariables: Record<string, unknown>;
 	durationMs: number;
 	error?: string;
+	/** CI-80: `workflow` when the ticket is a workflow and its flowchart ran. */
+	kind?: 'ticket' | 'workflow';
+	/** CI-80: the failing node of a failed workflow run. */
+	failedStep?: string;
+	/** CI-80: the node a waiting workflow run waits at. */
+	waitingAt?: string;
+	/** CI-80: the workflow engine's run (shown in the workflow editor's run history). */
+	workflowRunId?: string;
+	workflowRunNumber?: number;
 }
 
 export interface IPrimitiveCatalogItem {
@@ -1566,6 +1582,22 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const ticketUri = URI.parse(ticketResult.entityUri);
 			// Attachments changed outside the app since they were recorded are logged before the run uses them.
 			await checkTicketAttachments(this.fileService, ticketUri);
+
+			// CI-80: a workflow ticket runs its flowchart (through the workflow engine, like the workflow editor's Run)
+			const runFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
+			if (await this._isWorkflowTicket(runFolder, ticketResult.ticketType)) {
+				const engine = this._getWorkflowExecutionService();
+				if (!engine) {
+					throw new Error(`'${ticketResult.ticketId}' is a workflow, but the workflow engine is not available.`);
+				}
+				return await runWorkflowTicket({
+					engine,
+					fileService: this.fileService,
+					logService: this.logService,
+					activity,
+					whenWriteAllowed: () => isAnyAgentWriteAllowed() ? Promise.resolve() : whenAnyAgentWriteAllowed()
+				}, { options, ticket: ticketResult, ticketFolder: runFolder, workspace: wsUri, origin: runOrigin, isCancelled, startTime });
+			}
 			const schema = ticketResult.schema;
 			const customMetadata = { ...ticketResult.customMetadata };
 			const inputOverrides = options.inputParams || {};
@@ -2734,15 +2766,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							// Check component (CI-71): resolve the value, judge it; a failed check fails the step
 							const ticketCheck = normalizeCheckTicketValue(customMetadata[fieldLabel] ?? customMetadata[field.id]);
 							const checkConfig = effectiveCheckConfig(pickCheckConfig(field), ticketCheck);
-							const checkStart = Date.now();
-							const checkedValue = this._interpolateVariables(String(checkConfig.checkValue ?? ''), contextVariables);
-							const checkRes = evaluateCheck(checkConfig, checkedValue, new Date(), Date.now() - checkStart);
+							const { result: checkRes, output: checkOutput, details: checkDetails } = runCheckCard(checkConfig, text => this._interpolateVariables(text, contextVariables));
 							customMetadata[fieldLabel] = JSON.stringify(buildCheckTicketValue(ticketCheck, checkRes));
 							// CI-72: the output is true (passed) / false; the reason stays on the card and in the run record
-							stepOutput = checkMainOutput(checkRes);
+							stepOutput = checkOutput;
 							contextVariables[fieldLabel] = stepOutput;
 							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
-							stepDetails = { ...checkRes, checkValue: checkConfig.checkValue };
+							stepDetails = checkDetails;
 							if (!checkRes.passed) {
 								throw new Error(checkRes.error || 'Check failed');
 							}
@@ -3673,6 +3703,23 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	}
 
 	/**
+	 * CI-80: whether a ticket is a workflow, decided the way CI-58 / CI-75 do: the `Ticket Type` (or `Type`) of its
+	 * ticket.md, else the type the ticket was read with.
+	 */
+	private async _isWorkflowTicket(ticketFolder: URI, fallbackType: string | undefined): Promise<boolean> {
+		try {
+			const text = (await this.fileService.readFile(URI.joinPath(ticketFolder, '.agents', 'ticket.md'))).value.toString();
+			const type = readTopLevelMetadata(text, 'Ticket Type') || readTopLevelMetadata(text, 'Type');
+			if (type) {
+				return isWorkflowTicketType(type);
+			}
+		} catch {
+			// no ticket.md: the type it was read with
+		}
+		return isWorkflowTicketType(fallbackType);
+	}
+
+	/**
 	 * "Stop this run" at a Button Group gate (CI-25): stops the whole workflow run when the gate waits inside one; a
 	 * ticket run on its own ends because the cancelled wait fails the step (later steps do not run).
 	 */
@@ -4413,6 +4460,24 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					field.lastExecutionExitCode = shellRes.exitCode;
 					if (!shellRes.ok) {
 						throw new Error(shellRes.error || `${shellRes.shell} exited with code ${shellRes.exitCode}`);
+					}
+					break;
+				}
+				case 'check': {
+					// CI-81: a Check in a workflow node judges like in a ticket (CI-71 / CI-72): it resolves its {variable},
+					// evaluates the criteria, outputs true / false, and an unmet condition fails the node (and so the run)
+					const { result: checkRes, output: checkOutput, details: checkDetails } = runCheckCard(pickCheckConfig(field), text => this._interpolateVariables(text, contextVariables));
+					field.checkLastResult = buildCheckTicketValue(undefined, checkRes).checkLastResult;
+					stepOutput = checkOutput;
+					contextVariables[fieldLabel] = stepOutput;
+					contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
+					stepDetails = checkDetails;
+					field.lastExecutionLog = checkRes.passed
+						? `>>> Check "${fieldLabel}": passed (${checkRes.expected})\nValue: ${checkRes.actual.slice(0, 2000)}`
+						: `>>> Check "${fieldLabel}": not passed\n${checkRes.error || 'Check failed'}`;
+					field.lastExecutionOutput = stepOutput;
+					if (!checkRes.passed) {
+						throw new Error(checkRes.error || 'Check failed');
 					}
 					break;
 				}

@@ -311,7 +311,8 @@ export class WorkflowRunRecorder implements IDisposable {
 		const next = prev.then(async () => {
 			let recordId = this._records.get(run.runId);
 			if (!recordId) {
-				recordId = await this._begin(run);
+				// CI-80: a run whose caller began the record (a workflow ticket run as a ticket) reports into that record
+				recordId = run.historyRecordId || await this._begin(run);
 				this._records.set(run.runId, recordId);
 			}
 			if (snapshot.waiting) {
@@ -322,6 +323,10 @@ export class WorkflowRunRecorder implements IDisposable {
 				if (snapshot.progress) {
 					this._activity.stepRun(recordId, snapshot.progress);
 				}
+			} else if (WORKFLOW_RUN_ENDED.has(status) && run.historyRecordId) {
+				// CI-80: the caller ends its own record (with the status after the run)
+				this._records.delete(run.runId);
+				this._chains.delete(run.runId);
 			} else if (WORKFLOW_RUN_ENDED.has(status)) {
 				const failedNode = (snapshot.nodes || []).find(n => n.status === 'failed');
 				this._activity.endRun(recordId, {

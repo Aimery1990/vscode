@@ -100,6 +100,12 @@ export interface IWorkflowExecutionService {
 	readonly onDidChangeSubWorkflowRun: Event<IWorkflowExecutionRun>;
 
 	executeWorkflow(workflowUri: URI | string, options?: IWorkflowEngineOptions): Promise<IWorkflowExecutionRun>;
+	/**
+	 * CI-80: resolves once the run started by {@link executeWorkflow} has fully ended (completed / failed / stopped,
+	 * after its "status after a run" was applied and its state was saved). A run waiting for a person keeps it pending.
+	 * Resolves with the run (or `undefined` for an unknown run id). Never rejects.
+	 */
+	whenRunEnded(runId: string): Promise<IWorkflowExecutionRun | undefined>;
 	resolveWorkflowIOContract(data: unknown): IWorkflowIOContract;
 	getWorkflowIOContract(workflowUri: URI | string): Promise<IWorkflowIOContract>;
 	/** All known Sub-Workflows: Sub-Workflow tickets (CI-23) plus legacy definitions that could not be migrated. */

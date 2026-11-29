@@ -15,6 +15,7 @@ import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWor
 import { parseTicketChangeRecords, TICKET_CHANGE_RECORDS_HEADING } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
+import { isWorkflowTicketType, workflowFlowchartComponents } from '../common/workflowTicketRun.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { decideStatusAfterRun, effectiveRunStatusSetting, FAILED_RUN_STATUS_SETTING_KEY, hasStatusChangeSince, readTicketRunStatusOverride, RUN_STATUS_SETTING_KEY, RunOutcome, RunStatusDecision } from '../common/runCompletionStatus.js';
 
@@ -144,11 +145,15 @@ export async function decideTicketRunStatus(deps: IRunCompletionStatusDeps, args
 
 /**
  * CI-75: the card list of a ticket (its template's fields, or a Freestyle ticket's own structure), to tell whether it
- * has an own part. Never throws (unknown: no cards).
+ * has an own part. CI-80: a workflow ticket runs its flowchart, so its list is the steps of its flowchart's nodes. Never
+ * throws (unknown: no cards).
  */
 export async function loadTicketComponentFields(deps: IRunCompletionStatusDeps, ticketFolder: URI, ticketMd: string): Promise<readonly { readonly type?: string; readonly disabled?: unknown }[]> {
 	const type = readTopLevelMetadata(ticketMd, 'Ticket Type') || readTopLevelMetadata(ticketMd, 'Type');
 	try {
+		if (isWorkflowTicketType(type)) {
+			return workflowFlowchartComponents(JSON.parse((await deps.fileService.readFile(URI.joinPath(ticketFolder, '.agents', 'workflow_flowchart.json'))).value.toString()));
+		}
 		if (isFreestyleTicketType(type)) {
 			return (await readFreestyleSchema(deps.fileService, ticketFolder))?.fields ?? [];
 		}
@@ -196,7 +201,7 @@ export async function loadInheritedRunStatusSettings(fileService: IFileService, 
 		const schema = await readFreestyleSchema(fileService, ticketFolder).catch(() => undefined);
 		return { success: schema?.statusOnSuccessfulRun, failure: schema?.statusOnFailedRun, source: 'structure', templateStatuses: schema?.statuses };
 	}
-	if ((type || '').toLowerCase() === 'workflow') {
+	if (isWorkflowTicketType(type)) {
 		const settings = await workflowSettings(fileService, ticketFolder, template);
 		return { ...settings, source: 'workflow', templateStatuses: template?.statuses };
 	}

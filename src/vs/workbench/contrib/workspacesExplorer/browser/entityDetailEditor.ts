@@ -6962,7 +6962,22 @@ export class EntityDetailEditor extends EditorPane {
 			await this._resolvePathsAndLoadData();
 
 			const liveBtn = (this._pageParts.entityDetailRunTicketBtn as HTMLElement | null) || btnEl;
-			if (result.success && failedStepsCount === 0) {
+			if (result.kind === 'workflow') {
+				// CI-80: a workflow ticket ran its flowchart; the results are its nodes
+				const nodes = describeStepCounts(countStepOutcomes(result.stepResults)).replace(/^(\d+) steps?:/, (_m, n) => `${n} node${n === '1' ? '' : 's'}:`);
+				if (result.success) {
+					this._notificationService.info(`Workflow '${ticketId}' ran successfully (${nodes}).`);
+				} else if (result.status === 'waiting') {
+					this._notificationService.info(`Workflow '${ticketId}' is waiting for a person at '${result.waitingAt ?? 'a decision'}'. It goes on after the decision.`);
+				} else if (result.status === 'stopped') {
+					this._notificationService.info(`Workflow '${ticketId}' was stopped.`);
+				} else {
+					this._notificationService.warn(`Workflow '${ticketId}' failed${result.failedStep ? ` at node '${result.failedStep}'` : ''}: ${result.error || 'unknown error'}`);
+				}
+				if (liveBtn) {
+					setRunBtnState(liveBtn, result.success ? Codicon.check : Codicon.warning, result.success ? 'font-size: 14px;' : 'font-size: 14px; color: var(--vscode-editorWarning-foreground, #f87171);', result.success ? 'Workflow run done' : result.status === 'waiting' ? 'Workflow waiting for a person' : 'Workflow run did not succeed');
+				}
+			} else if (result.success && failedStepsCount === 0) {
 				this._notificationService.info(`Ticket '${ticketId}' executed successfully (${describeStepCounts(countStepOutcomes(result.stepResults))}).`);
 				if (liveBtn) {
 					setRunBtnState(liveBtn, Codicon.check, 'font-size: 14px;', 'Ticket run done');
