@@ -27,7 +27,9 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { AnyAgentIdentityState, IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { shouldShowSignedInSuccess, SignedInSuccessHold } from '../../accountManagement/common/signedInSuccess.js';
-import { fadeIn } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
+import { fadeIn, fadeOutAndRemove } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
+import { describeTreeLoadError, describeTreeLoadProgress, workspacesViewPlaceholder, WorkspacesTreeLoadState } from '../common/workspacesTreeLoading.js';
+import { mark } from '../../../../base/common/performance.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
@@ -208,8 +210,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 	/** UI-40: centered placeholder while the signed-in account / its workspaces are not known yet, or when signed out. */
 	private _identityPlaceholderEl?: HTMLElement;
 	private _identityPlaceholderKey = '';
-	/** UI-40: the workspaces of the current identity were listed at least once. */
-	private _workspacesLoaded = false;
+	/** UI-40 / UI-54: the first load of the current identity's tree ("Loading workspaces…" until it is on screen). */
+	private readonly _treeLoad = new WorkspacesTreeLoadState();
+	/** UI-54: ticket rows built by the newest render during the first load (progress). */
+	private _loadTicketCount = 0;
+	/** UI-54: the progress line of the "Loading workspaces…" placeholder. */
+	private _loadingProgressEl?: HTMLElement;
+	/** UI-54: renders running now; child-count refreshes wait for them instead of replacing them. */
+	private _rendersInFlight = 0;
+	private _childCountRenderPending = false;
 	/** UI-42: identity state last seen, to detect resolving → signedIn while "Signing in…" is shown. */
 	private _lastIdentityState: AnyAgentIdentityState | undefined;
 	/** UI-42: keeps "Signed in as <email>" up for a moment (the workspaces are listed meanwhile). */
@@ -348,7 +357,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		this._lastIdentityState = this.identityService.identityState;
 		this._register(this.identityService.onDidChangeIdentity(e => {
 			// UI-40: another (or no) account: its workspaces are listed again
-			this._workspacesLoaded = false;
+			this._treeLoad.reset();
 			// UI-42: "Signing in…" → "Signed in as <email>" for a moment, then "Loading workspaces…" / the tree
 			const previous = this._lastIdentityState;
 			this._lastIdentityState = e.state;
@@ -469,16 +478,24 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (state !== 'signedIn') {
 			this._signedInSuccessHold.cancel();
 		}
-		const key = state === 'signedIn' ? (this._signedInSuccessHold.isActive ? 'signedIn' : this._workspacesLoaded ? '' : 'loading') : state;
+		const key = workspacesViewPlaceholder(state, this._signedInSuccessHold.isActive, this._treeLoad.phase);
 		if (key === this._identityPlaceholderKey && (!key || this._identityPlaceholderEl?.isConnected)) {
+			if (key === 'loading') {
+				this._updateLoadingProgress();
+			}
 			return;
 		}
 		this._identityPlaceholderKey = key;
-		this._identityPlaceholderEl?.remove();
+		const previousEl = this._identityPlaceholderEl;
 		this._identityPlaceholderEl = undefined;
 		if (!key) {
+			// UI-54: the tree is already in place underneath: the placeholder fades out over it (never a blank frame)
+			if (previousEl) {
+				fadeOutAndRemove(previousEl);
+			}
 			return;
 		}
+		previousEl?.remove();
 		const el = this._identityPlaceholderEl = append(container, $('div.anyagent-workspaces-identity-placeholder'));
 		el.setAttribute('role', 'status');
 		el.style.cssText = 'position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; box-sizing: border-box; text-align: center; background: var(--vscode-sideBar-background); color: var(--vscode-descriptionForeground); font-size: 12px;';
@@ -498,6 +515,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 			message.style.color = 'var(--vscode-foreground)';
 			fadeIn(icon, message);
 		}
+		if (key === 'loading') {
+			// UI-54: which workspace is loading and how many tickets so far (filled in while the tree is built)
+			const progress = this._loadingProgressEl = append(el, $('div.anyagent-workspaces-loading-progress'));
+			progress.style.cssText = 'font-size: 11px; opacity: 0.8; min-height: 30px; max-width: 100%; overflow-wrap: anywhere;';
+			progress.setAttribute('aria-live', 'polite');
+			this._updateLoadingProgress();
+		}
 		if (key === 'signedOut') {
 			const tooltip = localize('anyagent.workspaces.signInTooltip', "Sign in to see your workspaces");
 			const button = append(el, $('button.anyagent-workspaces-signin'));
@@ -511,6 +535,64 @@ export class MainWorkspaceViewPane extends ViewPane {
 				this.commandService.executeCommand('anyagent.signInOrLogIn').catch(err => console.error('[WorkspacesExplorer] Sign-in failed:', err));
 			});
 		}
+	}
+
+	/** UI-54: the progress line of "Loading workspaces…" (updated in place, no flicker). */
+	private _updateLoadingProgress(): void {
+		const el = this._loadingProgressEl;
+		if (el?.isConnected) {
+			const text = describeTreeLoadProgress(this._treeLoad.progress);
+			if (el.textContent !== text) {
+				el.textContent = text;
+			}
+		}
+	}
+
+	/** UI-54: progress of the first load, reported by the newest render only. */
+	private _reportLoadProgress(token: number, workspaceName: string | undefined, index: number, total: number): void {
+		if (this._treeLoad.report(token, { workspaceName, index, total, tickets: this._loadTicketCount })) {
+			this._updateLoadingProgress();
+		}
+	}
+
+	/** UI-54: the ticket count of the progress line, keeping the workspace part. */
+	private _updateLoadTicketCount(): void {
+		const p = this._treeLoad.progress;
+		if (p && this._treeLoad.report(this._treeLoad.currentToken, { ...p, tickets: this._loadTicketCount })) {
+			this._updateLoadingProgress();
+		}
+	}
+
+	/** UI-54: "No workspaces yet" (with the add action) or the first-load error (with Retry), in the tree area. */
+	private _appendTreeState(treeBox: HTMLElement, kind: 'empty' | 'error', message: string): void {
+		const box = append(treeBox, $('div.anyagent-workspaces-tree-state'));
+		box.setAttribute('data-sync-key', `tree-state:${kind}`);
+		box.setAttribute('data-visual-sig', `${kind}:${message}`);
+		box.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+		box.style.cssText = 'display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 28px 12px; text-align: center; color: var(--vscode-descriptionForeground); font-size: 12px;';
+		const icon = append(box, $('span'));
+		icon.className = ThemeIcon.asClassName(kind === 'error' ? Codicon.error : Codicon.rootFolder);
+		icon.style.fontSize = '20px';
+		if (kind === 'error') {
+			icon.style.color = 'var(--vscode-errorForeground)';
+		}
+		const text = append(box, $('div', undefined, message));
+		text.style.maxWidth = '100%';
+		text.style.overflowWrap = 'anywhere';
+		const label = kind === 'error' ? localize('anyagent.workspaces.retry', "Retry") : localize('anyagent.workspaces.addWorkspace', "Create or Add Workspace...");
+		const button = append(box, $(kind === 'error' ? 'button.anyagent-workspaces-retry' : 'button.anyagent-workspaces-add'));
+		button.textContent = label;
+		button.title = kind === 'error' ? localize('anyagent.workspaces.retryTooltip', "Load the workspaces again") : label;
+		button.style.cssText = 'padding: 4px 12px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; cursor: pointer; background: var(--vscode-button-background); color: var(--vscode-button-foreground); font-size: 12px;';
+		button.addEventListener('click', () => {
+			if (kind === 'error') {
+				this._treeLoad.reset();
+				this._syncIdentityPlaceholder();
+				this.renderContent();
+			} else {
+				this.showCreateWorkspaceModal();
+			}
+		});
 	}
 
 	private updateSelectionVisuals(): void {
@@ -1064,6 +1146,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 		this._childCountRenderTimer = setTimeout(() => {
 			this._childCountRenderTimer = undefined;
+			if (this._rendersInFlight > 0) {
+				// UI-54: a newer summary must not replace the render that is being built (each replaced render is thrown
+				// away, so a stream of summaries kept the tree from ever showing): render once more after it
+				this._childCountRenderPending = true;
+				return;
+			}
 			if (this.isBodyVisible()) {
 				this.renderContent();
 			}
@@ -1702,17 +1790,51 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		this._ensureStaticChrome();
 		const currentVersion = ++this.renderVersion;
-
-		const workspacePins = this._getWorkspacePins();
+		const firstLoad = !this._treeLoad.isLoaded;
+		if (this._treeLoad.phase === 'idle') {
+			mark('anyagent/workspacesTree/willLoad');
+		}
+		const loadToken = this._treeLoad.begin();
+		if (firstLoad) {
+			this._loadTicketCount = 0;
+			this._syncIdentityPlaceholder();
+		}
 		const identityStateAtStart = this.identityService.identityState;
+		this._rendersInFlight++;
+		try {
+			const committed = await this._renderContentInner(currentVersion, loadToken);
+			// UI-40 / UI-54: the signed-in account's tree is on screen: it replaces "Loading workspaces…"
+			if (committed && identityStateAtStart === 'signedIn' && this.identityService.identityState === 'signedIn' && this._treeLoad.commit(loadToken)) {
+				mark('anyagent/workspacesTree/didLoad');
+				this._syncIdentityPlaceholder();
+			}
+		} catch (err) {
+			if (this.renderVersion === currentVersion && this._treeLoad.fail(loadToken, err) && this.treeBoxEl) {
+				// UI-54: the first load failed: the error and a Retry button instead of an endless spinner
+				const box = $('.tree-box-staging');
+				this._appendTreeState(box, 'error', describeTreeLoadError(err));
+				this._reconcileDomChildren(this.treeBoxEl, box);
+				this._syncIdentityPlaceholder();
+			}
+			console.error('[WorkspacesExplorer] Rendering the workspaces tree failed:', err);
+		} finally {
+			this._rendersInFlight--;
+			if (this._rendersInFlight === 0 && this._childCountRenderPending) {
+				this._childCountRenderPending = false;
+				this._scheduleChildCountRender();
+			}
+		}
+	}
+
+	/** Builds the tree off-screen and puts it on screen; returns whether it did (false: a newer render replaced it). */
+	private async _renderContentInner(currentVersion: number, loadToken: number): Promise<boolean> {
+		const workspacePins = this._getWorkspacePins();
 		const workspaces = orderByPins(await this.workspacesExplorerService.getWorkspaces(), workspacePins, w => this.getCanonicalId(w.id));
 		if (this.renderVersion !== currentVersion || !this.containerEl || !this.treeBoxEl) {
-			return;
+			return false;
 		}
-		if (identityStateAtStart === 'signedIn' && this.identityService.identityState === 'signedIn' && !this._workspacesLoaded) {
-			// UI-40: the signed-in account's workspaces are listed: the tree replaces "Loading workspaces…"
-			this._workspacesLoaded = true;
-			this._syncIdentityPlaceholder();
+		if (this._treeLoad.phase === 'loading' && !this._treeLoad.progress) {
+			mark('anyagent/workspacesTree/didListWorkspaces');
 		}
 
 		// Initial expansion setup: Default expand active workspace once
@@ -1734,7 +1856,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			const query = this.filterText;
 			const index = await this.workspacesExplorerService.getTicketSearchIndex();
 			if (this.renderVersion !== currentVersion || !this.containerEl || !this.treeBoxEl) {
-				return;
+				return false;
 			}
 			const result = searchTickets(index.entries, query, { includeRemoved: this._showRemovedItems });
 			search = { result, tree: buildPrunedTicketTree(result.matches), note: describeSearchResult(result, this._filterInputEl?.value ?? query, index.truncated) };
@@ -1764,13 +1886,29 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 
 		if (filteredWorkspaces.length === 0) {
-			if (!search) {
-				const emptyEl = append(treeBox, $('div', { style: 'font-size: 11px; opacity: 0.5; padding: 10px 0; text-align: center;' }, 'No workspaces added yet.'));
+			if (!search && workspaces.length === 0) {
+				// UI-54: an empty state with the add action (never a blank view)
+				this._appendTreeState(treeBox, 'empty', localize('anyagent.workspaces.empty', "No workspaces yet"));
+			} else if (!search) {
+				const emptyEl = append(treeBox, $('div', { style: 'font-size: 11px; opacity: 0.5; padding: 10px 0; text-align: center;' }, 'No workspace matches the filter.'));
 				emptyEl.setAttribute('data-sync-key', 'empty-workspaces');
 				emptyEl.setAttribute('data-visual-sig', 'empty');
 			}
 		} else {
+			// UI-54: the templates of every workspace are read at once (they used to be read one workspace after another)
+			const customModulesByWs = new Map(filteredWorkspaces.map(ws => [ws.id, this._getCustomModules(ws.uri)]));
+			if (!search && this._hiddenStatusCategories.size > 0) {
+				// UI-54: the status filter needs each expanded workspace's sub-tree scan: start them all now, so the later
+				// workspaces are scanned while the first one is built (the scans are cached and shared)
+				for (const ws of filteredWorkspaces) {
+					if (this._isNodeExpanded(this.getCanonicalId(ws.id))) {
+						this.workspacesExplorerService.getTicketSubtreeSummary(ws.uri).catch(() => undefined);
+					}
+				}
+			}
+			let wsIndex = 0;
 			for (const ws of filteredWorkspaces) {
+				this._reportLoadProgress(loadToken, ws.name, ++wsIndex, filteredWorkspaces.length);
 				const canonicalWsId = this.getCanonicalId(ws.id);
 				const wsCard = append(treeBox, $('.workspace-item-card'));
 				wsCard.setAttribute('data-sync-key', `ws:${canonicalWsId}`);
@@ -1938,7 +2076,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					this.renderContent();
 				};
 
-				const customModules = await this._getCustomModules(ws.uri);
+				const customModules = await (customModulesByWs.get(ws.id) ?? this._getCustomModules(ws.uri));
 				const customModulesMap = buildCustomModulesVisualMap(customModules);
 
 				let wsIcon: HTMLElement;
@@ -2128,21 +2266,23 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 		}
 
-		if (this.renderVersion === currentVersion && this.treeBoxEl) {
-			this._reconcileDomChildren(this.treeBoxEl, treeBox);
-			this.renderedOrder = [];
-			this._collectRenderedRows(this.treeBoxEl);
-			this.updateSelectionVisuals();
-			if (this._scrollToSelectionPending) {
-				const selectedRow = this.renderedOrder.find(r => r.canonicalId === this.selectedItemId)?.rowEl;
-				if (selectedRow) {
-					this._scrollToSelectionPending = false;
-					if (!this._isRowInView(selectedRow)) {
-						selectedRow.scrollIntoView({ block: 'center' });
-					}
+		if (this.renderVersion !== currentVersion || !this.treeBoxEl) {
+			return false;
+		}
+		this._reconcileDomChildren(this.treeBoxEl, treeBox);
+		this.renderedOrder = [];
+		this._collectRenderedRows(this.treeBoxEl);
+		this.updateSelectionVisuals();
+		if (this._scrollToSelectionPending) {
+			const selectedRow = this.renderedOrder.find(r => r.canonicalId === this.selectedItemId)?.rowEl;
+			if (selectedRow) {
+				this._scrollToSelectionPending = false;
+				if (!this._isRowInView(selectedRow)) {
+					selectedRow.scrollIntoView({ block: 'center' });
 				}
 			}
 		}
+		return true;
 	}
 
 	/** Collects the live tree rows in document order (depth-first) into `renderedOrder`. */
@@ -2203,6 +2343,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 			: applyStatusFilterWithPaths(page.items, this._hiddenStatusCategories, this._showRemovedItems,
 				c => isTicketItem(c) && c.status ? wsLifecycle.getCategory(c.status) : undefined,
 				c => summaryNodes.get(this.getCanonicalId(c.uri)));
+		if (currentVersion === this.renderVersion && !this._treeLoad.isLoaded) {
+			// UI-54: "N tickets so far" under "Loading workspaces…"
+			this._loadTicketCount += children.filter(isTicketItem).length;
+			this._updateLoadTicketCount();
+		}
 		for (const c of page.items) {
 			const key = this.getCanonicalId(c.id);
 			if (verdicts.get(c)?.role === 'path') {

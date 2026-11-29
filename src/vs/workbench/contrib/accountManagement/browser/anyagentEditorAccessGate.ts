@@ -288,6 +288,17 @@ export function fadeIn(...elements: HTMLElement[]): void {
 	}
 }
 
+/** UI-54: a short fade-out, then the element is removed (removed right away where the Web Animations API is missing). */
+export function fadeOutAndRemove(element: HTMLElement): void {
+	if (typeof element.animate !== 'function') {
+		element.remove();
+		return;
+	}
+	element.style.pointerEvents = 'none';
+	const animation = element.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 150, easing: 'ease-in', fill: 'forwards' });
+	animation.onfinish = animation.oncancel = () => element.remove();
+}
+
 function keyOf(resource: URI | undefined): string {
 	return resource ? resource.toString() : '';
 }

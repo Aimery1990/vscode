@@ -41,6 +41,8 @@ import { IDebugService } from '../../debug/common/debug.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { toFolderAccessError } from '../../customModules/common/anyagentGlobalPaths.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { IExtensionService } from '../../../services/extensions/common/extensions.js';
+import { firstInOrder } from '../common/workspacesTreeLoading.js';
 
 const SAVED_WORKSPACES_STORAGE_KEY = 'workspacesExplorer.savedWorkspaces';
 const REMOVED_WORKSPACES_STORAGE_KEY = 'workspacesExplorer.removedWorkspaces';
@@ -300,7 +302,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		@ITerminalService private readonly terminalService: ITerminalService,
 		@IDebugService private readonly debugService: IDebugService,
 		@ICommandService private readonly commandService: ICommandService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IExtensionService private readonly extensionService: IExtensionService
 	) {
 		super();
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, undefined, this._store)(e => {
@@ -359,8 +362,14 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 	private async updateActiveUser(): Promise<void> {
 		try {
-			const providers = ['google', 'github', 'microsoft', 'apple', ...this.authenticationService.declaredProviders.map(p => p.id)];
-			const uniqueProviders = Array.from(new Set(providers));
+			// the declared providers are known once the extensions are registered (before that the list is incomplete)
+			await this.extensionService.whenInstalledExtensionsRegistered().catch(() => undefined);
+			const declared = this.authenticationService.declaredProviders.map(p => p.id);
+			const providers = ['google', 'github', 'microsoft', 'apple', ...declared];
+			// UI-54: a provider that is neither declared by an extension nor registered has no sessions; asking it only
+			// waited for the extension hosts (up to the 5s timeout) and held back the Workspaces tree. One that registers
+			// later runs this again (onDidRegisterAuthenticationProvider).
+			const uniqueProviders = Array.from(new Set(providers)).filter(id => declared.includes(id) || this.authenticationService.isAuthenticationProviderRegistered(id));
 
 			const sessionPromises = uniqueProviders.map(async providerId => {
 				let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -380,8 +389,9 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				return null;
 			});
 
-			const results = await Promise.all(sessionPromises);
-			const activeResult = results.find(r => r !== null && r !== undefined);
+			// UI-54: the first provider (in order) with a session wins, as before; it is known as soon as it and the
+			// providers before it have answered, without waiting for the slower ones after it
+			const activeResult = await firstInOrder(sessionPromises);
 			let newUserIdentifier = '';
 
 			if (activeResult) {
