@@ -1119,6 +1119,11 @@ export interface ICustomModule {
 	basedOnGlobalVersion?: number;
 	/** CI-84 (workspace copies): the copy differed from the global template when versions were introduced. */
 	localVariant?: boolean;
+	/**
+	 * CI-87: content hash of the last versioned save ("Save Module Schema"). Auto-saves while editing keep `version` and
+	 * this hash; the file content differing from it means unsaved changes.
+	 */
+	versionHash?: string;
 	/** CI-84 (workspace copies): "Don't Remind Me" for this global version in the new-ticket picker. */
 	skippedGlobalVersion?: number;
 	fields?: ICustomField[];

@@ -3,16 +3,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../../base/common/buffer.js';
-import { StringSHA1 } from '../../../../base/common/hash.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule, IStatusDefinition } from '../../entityPersistence/common/entityPersistence.js';
 import {
-	applyTemplateDecisions, canonicalTemplateField, findTemplateLocations, hashTemplateFields, IKnownTemplateVersion, isLegacyComponent,
-	ITemplateSnapshot, ITemplateUpdateStep, knownTemplateVersion, normalizeTemplateFields, snapshotTemplateVersion, stableStringify, structuralFields,
-	TemplateStepDecision, templateVersionOf, versionLabel
+	applyTemplateDecisions, findTemplateLocations, globalTemplateHistoryDir, hashTemplateFields,
+	hasUnsavedChanges, IKnownTemplateVersion, isLegacyComponent, ITemplateSnapshot, ITemplateUpdateStep,
+	knownTemplateVersion, normalizeTemplateFields, SAVED_BASE_FILE_NAME, savedTemplateContent, savedVersionHashOf,
+	snapshotTemplateVersion, structuralFields, TEMPLATE_HISTORY_DIR_NAME, templateContentHash,
+	templateHistoryDir, TemplateStepDecision, templateVersionOf, versionLabel
 } from './templateSnapshot.js';
 import { parseTemplateYaml, stringifyYaml } from './templateYaml.js';
+
+export { globalTemplateHistoryDir, hasUnsavedChanges, SAVED_BASE_FILE_NAME, savedTemplateContent, savedVersionHashOf, templateContentHash, TEMPLATE_HISTORY_DIR_NAME, templateHistoryDir };
 
 /*
  * CI-84: template versions, workspace copies and their history.
@@ -28,29 +31,6 @@ import { parseTemplateYaml, stringifyYaml } from './templateYaml.js';
  *   History" lists these and "Use This Version" puts one back (the current copy is kept in the history first).
  */
 
-export const TEMPLATE_HISTORY_DIR_NAME = 'entity_type_history';
-
-/** Template keys that are bookkeeping, not content: they never change the content hash. */
-const TEMPLATE_META_KEYS = new Set(['updatedAt', 'storageScope', 'version', 'basedOnGlobalVersion', 'localVariant', 'skippedGlobalVersion']);
-
-/** CI-84: hash of everything a template defines (components canonicalised like the snapshot hash; bookkeeping keys left out). */
-export function templateContentHash(template: object): string {
-	const rest: Record<string, unknown> = {};
-	for (const [k, v] of Object.entries(template)) {
-		if (TEMPLATE_META_KEYS.has(k) || k === 'fields' || v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || (k === 'isDeprecated' && v === false)) {
-			continue;
-		}
-		// the designer writes the default statuses out when it saves: the same as none
-		if (k === 'statuses' && stableStringify(v) === stableStringify(DEFAULT_STATUS_DEFINITIONS)) {
-			continue;
-		}
-		rest[k] = v;
-	}
-	rest.fields = normalizeTemplateFields(template).map(canonicalTemplateField);
-	const sha = new StringSHA1();
-	sha.update(stableStringify(rest));
-	return sha.digest();
-}
 
 /** CI-84: the version a template gets when saved over `existing`: +1 only when the content really changed. */
 export function nextTemplateVersion(existing: object | null | undefined, next: object): number {
@@ -243,6 +223,7 @@ export function templateFromChoices(target: ICustomModule, baseFields: readonly 
 	const result: ICustomModule = { ...JSON.parse(JSON.stringify(target)), fields: fields.filter(f => !isLegacyComponent(f)) };
 	delete result.localVariant;
 	delete result.skippedGlobalVersion;
+	delete result.versionHash;
 	delete result.storageScope;
 	result.version = version;
 	result.basedOnGlobalVersion = version;
@@ -274,13 +255,6 @@ function stamp(d: Date): string {
 	return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
-function fileSafeId(id: string): string {
-	return id.trim().replace(/[^A-Za-z0-9_.-]+/g, '_') || 'template';
-}
-
-export function templateHistoryDir(workspaceRoot: URI, templateId: string): URI {
-	return URI.joinPath(workspaceRoot, '.agents', TEMPLATE_HISTORY_DIR_NAME, fileSafeId(templateId));
-}
 
 /** The default place of a workspace copy. */
 export function workspaceCopyUri(workspaceRoot: URI, templateId: string): URI {
@@ -478,10 +452,6 @@ export function templateSourceOf(template: object): ITemplateSource | undefined 
 // CI-85: every version of a template (global and workspace, current and kept), to move a ticket to any of them
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** `<global root>/entity_type_history/<id>`: the global template's versions, kept before each content change. */
-export function globalTemplateHistoryDir(globalTemplateDir: URI, templateId: string): URI {
-	return URI.joinPath(globalTemplateDir, '..', TEMPLATE_HISTORY_DIR_NAME, fileSafeId(templateId));
-}
 
 export type TemplateVersionSource = 'workspace' | 'global' | 'workspaceHistory' | 'globalHistory';
 
@@ -564,4 +534,66 @@ export function versionChangeDirection(from: number | undefined, to: number): 'u
 		return 'change';
 	}
 	return to > from ? 'upgrade' : 'downgrade';
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-87: versions come from explicit saves only
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * The template designer auto-persists every edit. Those auto-saves keep `version` (and `versionHash`, the content hash
+ * of the last versioned save) and write no history entry; the content the file had at the last versioned save is kept
+ * aside in `<history dir>/saved_base.yaml` so that the saved version stays readable. A new version is made only by an
+ * explicit save ("Save Module Schema", AI template tools, other deliberate template actions), compared with the last
+ * versioned content: identical (e.g. a component added, then deleted) means no new version and no history entry.
+ */
+export interface ITemplateSavePlan {
+	readonly version: number;
+	readonly versionHash: string;
+	/** A new version was made (the previous one went to the history). */
+	readonly bumped: boolean;
+	/** Edits since the last versioned save remain (auto-save). */
+	readonly unsaved: boolean;
+}
+
+/**
+ * Decides the version of a save over `existing` and keeps the history consistent (call it before the file is written):
+ * - auto-save: same version; the last versioned content is kept aside once (`saved_base.yaml`), dropped again when the
+ *   content is back to it;
+ * - explicit save: +1 only when the content differs from the last versioned content; the previous version goes to the
+ *   history (the kept-aside content, or the file itself when there were no auto-saves).
+ */
+export async function prepareTemplateSave(fileService: IFileService, historyDir: URI, file: URI, existing: object | null | undefined, next: object, autoSave: boolean, now: Date = new Date()): Promise<ITemplateSavePlan> {
+	const nextHash = templateContentHash(next);
+	if (!existing) {
+		return { version: templateVersionOf(next), versionHash: nextHash, bumped: false, unsaved: false };
+	}
+	const version = templateVersionOf(existing);
+	const savedHash = savedVersionHashOf(existing);
+	const base = URI.joinPath(historyDir, SAVED_BASE_FILE_NAME);
+	if (autoSave) {
+		if (nextHash === savedHash) {
+			if (await fileService.exists(base)) {
+				await fileService.del(base);
+			}
+			return { version, versionHash: savedHash, bumped: false, unsaved: false };
+		}
+		if (!await fileService.exists(base) && templateContentHash(existing) === savedHash && await fileService.exists(file)) {
+			await fileService.writeFile(base, (await fileService.readFile(file)).value);
+		}
+		return { version, versionHash: savedHash, bumped: false, unsaved: true };
+	}
+	if (nextHash === savedHash) {
+		if (await fileService.exists(base)) {
+			await fileService.del(base);
+		}
+		return { version, versionHash: savedHash, bumped: false, unsaved: false };
+	}
+	if (await fileService.exists(base)) {
+		await backupTemplateToDir(fileService, historyDir, base, now);
+		await fileService.del(base);
+	} else {
+		await backupTemplateToDir(fileService, historyDir, file, now);
+	}
+	return { version: version + 1, versionHash: nextHash, bumped: true, unsaved: false };
 }

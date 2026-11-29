@@ -7,7 +7,7 @@ import { StringSHA1 } from '../../../../base/common/hash.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { ICustomField, ICustomModule, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
+import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { legacyComponentId, matchSavedComponents } from './componentNames.js';
 import { isFreestyleTicketType } from './freestyleTicket.js';
 import { parseTemplateYaml } from './templateYaml.js';
@@ -694,6 +694,80 @@ export async function appendRemovedValues(fileService: IFileService, ticketFolde
 	await fileService.writeFile(removedValuesUri(ticketFolder), VSBuffer.fromString(JSON.stringify({ version: 1, entries: all }, null, '\t') + '\n'));
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-84 / CI-87: content hash, history folders, the last versioned (saved) content
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const TEMPLATE_HISTORY_DIR_NAME = 'entity_type_history';
+
+/** Template keys that are bookkeeping, not content: they never change the content hash. */
+const TEMPLATE_META_KEYS = new Set(['updatedAt', 'storageScope', 'version', 'basedOnGlobalVersion', 'localVariant', 'skippedGlobalVersion', 'versionHash']);
+
+/** CI-84: hash of everything a template defines (components canonicalised like the snapshot hash; bookkeeping keys left out). */
+export function templateContentHash(template: object): string {
+	const rest: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(template)) {
+		if (TEMPLATE_META_KEYS.has(k) || k === 'fields' || v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || (k === 'isDeprecated' && v === false)) {
+			continue;
+		}
+		// the designer writes the default statuses out when it saves: the same as none
+		if (k === 'statuses' && stableStringify(v) === stableStringify(DEFAULT_STATUS_DEFINITIONS)) {
+			continue;
+		}
+		rest[k] = v;
+	}
+	rest.fields = normalizeTemplateFields(template).map(canonicalTemplateField);
+	const sha = new StringSHA1();
+	sha.update(stableStringify(rest));
+	return sha.digest();
+}
+
+function fileSafeId(id: string): string {
+	return id.trim().replace(/[^A-Za-z0-9_.-]+/g, '_') || 'template';
+}
+
+export function templateHistoryDir(workspaceRoot: URI, templateId: string): URI {
+	return URI.joinPath(workspaceRoot, '.agents', TEMPLATE_HISTORY_DIR_NAME, fileSafeId(templateId));
+}
+
+/** `<global root>/entity_type_history/<id>`: the global template's versions, kept before each content change. */
+export function globalTemplateHistoryDir(globalTemplateDir: URI, templateId: string): URI {
+	return URI.joinPath(globalTemplateDir, '..', TEMPLATE_HISTORY_DIR_NAME, fileSafeId(templateId));
+}
+
+export const SAVED_BASE_FILE_NAME = 'saved_base.yaml';
+
+/** The content hash of the template's last versioned save (files without it: their current content). */
+export function savedVersionHashOf(template: object): string {
+	const h = (template as { versionHash?: unknown }).versionHash;
+	return typeof h === 'string' && h ? h : templateContentHash(template);
+}
+
+/** The file has edits since its last versioned save. */
+export function hasUnsavedChanges(template: object): boolean {
+	return savedVersionHashOf(template) !== templateContentHash(template);
+}
+
+/**
+ * The last versioned (saved) content of a template file: the file itself, or, while it has unsaved edits, the content
+ * kept aside at the last versioned save. Hints, merges, version lists and new tickets use this, never a draft.
+ */
+export async function savedTemplateContent(fileService: IFileService, historyDir: URI, template: ICustomModule): Promise<ICustomModule> {
+	if (!hasUnsavedChanges(template)) {
+		return template;
+	}
+	try {
+		const base = URI.joinPath(historyDir, SAVED_BASE_FILE_NAME);
+		if (await fileService.exists(base)) {
+			const saved = parseTemplateYaml((await fileService.readFile(base)).value.toString()) as ICustomModule;
+			if (saved && typeof saved === 'object' && typeof saved.id === 'string') {
+				return saved;
+			}
+		}
+	} catch { /* the file as it is */ }
+	return template;
+}
+
 /** CI-84: a template file found for a ticket type. */
 export interface ITemplateLocation {
 	readonly module: ICustomModule;
@@ -783,7 +857,10 @@ export async function findTemplateLocations(fileService: IFileService, globalTem
 		curr = parent;
 	}
 	const global = await findTemplateInDir(fileService, globalTemplateDir, typeId);
-	return { ...(global ? { global } : {}), ...(workspaceCopy ? { workspaceCopy } : {}) };
+	// CI-87: the last versioned content, never an unsaved draft of the designer
+	const savedGlobal = global && { ...global, module: await savedTemplateContent(fileService, globalTemplateHistoryDir(globalTemplateDir, global.module.id), global.module) };
+	const savedCopy = workspaceCopy && { ...workspaceCopy, module: await savedTemplateContent(fileService, templateHistoryDir(workspaceCopy.root, workspaceCopy.module.id), workspaceCopy.module) };
+	return { ...(savedGlobal ? { global: savedGlobal } : {}), ...(savedCopy ? { workspaceCopy: savedCopy } : {}) };
 }
 
 /**

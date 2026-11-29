@@ -21,7 +21,8 @@ export interface ICustomModulesService {
 	getSystemModules(): ICustomModule[];
 	/** The global template folder: the user setting, or `<AnyAgent global folder>/entity_type` when unset. */
 	getGlobalEntityTypeDir(): URI;
-	saveCustomModules(modules: ICustomModule[], workspaceUri?: URI): Promise<void>;
+	/** CI-87: `autoSave` (the designer persisting each edit) keeps the version; other saves make a new version on a real change. */
+	saveCustomModules(modules: ICustomModule[], workspaceUri?: URI, options?: { autoSave?: boolean }): Promise<void>;
 	deleteCustomModule(moduleId: string, workspaceUri?: URI): Promise<void>;
 
 	getCategories(): Promise<string[]>;

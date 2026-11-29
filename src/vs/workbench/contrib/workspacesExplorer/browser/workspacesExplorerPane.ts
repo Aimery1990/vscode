@@ -6265,8 +6265,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 					const localYamlUri = URI.joinPath(wsRootUri, '.agents', 'entity_type', `${selectedType}.yaml`);
 					const anyCopy = await this.fileService.exists(localYamlUri) || await this.fileService.exists(URI.joinPath(wsRootUri, '.agents', 'entity_types', `${selectedType}.yaml`));
 					if (!anyCopy) {
-						const version = templateVersionOf(matchingModule);
-						await this._writeYamlFile(localYamlUri, { ...matchingModule, storageScope: 'workspace', version, basedOnGlobalVersion: matchingModule.basedOnGlobalVersion ?? version });
+						// CI-87: the global template's last saved version, never an unsaved draft of the designer
+						const saved: ICustomModule = (await findTemplateLocations(this.fileService, this._getGlobalEntityTypeDir(), wsRootUri, selectedType)).global?.module ?? matchingModule;
+						const version = templateVersionOf(saved);
+						await this._writeYamlFile(localYamlUri, { ...saved, storageScope: 'workspace', version, basedOnGlobalVersion: saved.basedOnGlobalVersion ?? version });
 					}
 				}
 

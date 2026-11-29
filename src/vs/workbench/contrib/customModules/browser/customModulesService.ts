@@ -27,7 +27,7 @@ import { clashesWithBuiltInTicketType, getTemplateNameClashError, getTemplateNam
 import { ICustomModulesService } from '../common/customModules.js';
 import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.js';
 import { getAnyAgentGlobalFolders } from '../common/anyagentGlobalPaths.js';
-import { backupTemplateToDir, backupWorkspaceTemplate, globalTemplateHistoryDir, nextTemplateVersion, setTemplateSource, templateSourceOf } from '../common/templateVersions.js';
+import { globalTemplateHistoryDir, ITemplateSavePlan, prepareTemplateSave, savedVersionHashOf, setTemplateSource, templateContentHash, templateHistoryDir, templateSourceOf } from '../common/templateVersions.js';
 import { templateVersionOf } from '../common/templateSnapshot.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
@@ -219,8 +219,9 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		const clone = this._sanitizeModuleForPersistence(mod);
 		delete clone.updatedAt;
 		delete clone.storageScope;
-		// CI-84: the version is bookkeeping (set from the content on save), not content
+		// CI-84 / CI-87: the version and its hash are bookkeeping (set on save), not content
 		delete clone.version;
+		delete clone.versionHash;
 		return clone;
 	}
 
@@ -401,7 +402,12 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		return undefined;
 	}
 
-	async saveCustomModules(modules: ICustomModule[], workspaceUri?: URI): Promise<void> {
+	/**
+	 * Saves the templates. CI-87: `autoSave` (the designer persisting each edit) keeps every template's version and
+	 * writes no history entry; any other save is explicit and makes a new version when the content differs from the
+	 * last versioned content.
+	 */
+	async saveCustomModules(modules: ICustomModule[], workspaceUri?: URI, options?: { autoSave?: boolean }): Promise<void> {
 		// UI-40: no template change before the signed-in account is confirmed (callers get the error)
 		assertAnyAgentWriteAllowed();
 		const targetUri = await this._resolveTargetWorkspaceUri(workspaceUri);
@@ -471,14 +477,25 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 					existingMod = await this._readYamlFile<ICustomModule>(primaryFile);
 				}
 
-				const isContentChanged = !existingMod ||
-					JSON.stringify(this._stripModuleTransientMeta(m)) !== JSON.stringify(this._stripModuleTransientMeta(existingMod));
-
-				// CI-84: the version follows the file's content: +1 only when the content really changed
-				m.version = nextTemplateVersion(existingMod, m);
+				// CI-84 / CI-87: the version follows the last versioned content; auto-saves never make a version
+				const historyDir = workspaceCopyFile
+					? templateHistoryDir(dirname(dirname(dirname(workspaceCopyFile))), m.id)
+					: (m.storageScope === 'workspace' && targetUri) ? templateHistoryDir(targetUri, m.id) : globalTemplateHistoryDir(globalDir, m.id);
+				let plan: ITemplateSavePlan;
+				try {
+					plan = await prepareTemplateSave(this.fileService, historyDir, primaryFile, existingMod, m, !!options?.autoSave);
+				} catch (err) {
+					console.error('Failed to keep the template history:', err);
+					plan = { version: existingMod ? templateVersionOf(existingMod) : templateVersionOf(m), versionHash: existingMod ? savedVersionHashOf(existingMod) : templateContentHash(m), bumped: false, unsaved: !!options?.autoSave };
+				}
+				m.version = plan.version;
+				m.versionHash = plan.versionHash;
 				if (existingMod && typeof existingMod.basedOnGlobalVersion === 'number' && m.basedOnGlobalVersion === undefined) {
 					m.basedOnGlobalVersion = existingMod.basedOnGlobalVersion;
 				}
+
+				const isContentChanged = !existingMod || plan.bumped || existingMod.versionHash !== plan.versionHash ||
+					JSON.stringify(this._stripModuleTransientMeta(m)) !== JSON.stringify(this._stripModuleTransientMeta(existingMod));
 
 				if (!isContentChanged) {
 					if (existingMod && typeof existingMod.updatedAt === 'number') {
@@ -494,27 +511,11 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				delete fileData.storageScope;
 
 				if (workspaceCopyFile) {
-					// CI-84: the previous version of a workspace copy is kept in its history first
-					const copyRoot = dirname(dirname(dirname(workspaceCopyFile)));
-					try {
-						await backupWorkspaceTemplate(this.fileService, copyRoot, m.id, workspaceCopyFile);
-					} catch (err) {
-						console.error('Failed to keep the previous version of the workspace template:', err);
-					}
 					await this._writeYamlFile(workspaceCopyFile, { ...fileData, storageScope: 'workspace' });
 				} else if (m.storageScope === 'global') {
 					// CI-84: saving the global template no longer overwrites the workspace copies; a workspace on an older
-					// global version is told so ("Global template "X" has a newer version") and decides itself
-					const globalFile = URI.joinPath(globalDir, filename);
-					// CI-85: the global template's previous version is kept too (any version can be retrieved)
-					if (existingMod && nextTemplateVersion(existingMod, m) !== templateVersionOf(existingMod)) {
-						try {
-							await backupTemplateToDir(this.fileService, globalTemplateHistoryDir(globalDir, m.id), globalFile);
-						} catch (err) {
-							console.error('Failed to keep the previous version of the global template:', err);
-						}
-					}
-					await this._writeYamlFile(globalFile, { ...fileData, storageScope: 'global' });
+					// global version sees the hint in the new-ticket picker and decides itself
+					await this._writeYamlFile(URI.joinPath(globalDir, filename), { ...fileData, storageScope: 'global' });
 				} else if (targetUri) {
 					const localFile = URI.joinPath(targetUri, '.agents', 'entity_type', filename);
 					await this._writeYamlFile(localFile, { ...fileData, storageScope: 'workspace' });

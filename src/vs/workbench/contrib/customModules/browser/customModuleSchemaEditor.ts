@@ -68,7 +68,7 @@ import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/ru
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { changeTicketsToVersion, showTicketsUsingTemplate } from './templateTicketsUpdate.js';
 import { showTemplateVersionHistory } from './templateVersionHistory.js';
-import { templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
+import { hasUnsavedChanges, templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
@@ -172,6 +172,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	private _lastReportedCycleError: string | undefined;
 	/** CI-84: the "v4" badge next to the template name (updated after a save that raises the version). */
 	private _templateVersionBadge: HTMLElement | undefined;
+	/** CI-87: "Unsaved changes" next to the version badge: edits since the last "Save Module Schema". */
+	private _unsavedIndicator: HTMLElement | undefined;
 	private _isSelfPersisting: boolean = false;
 	/** UI-40: an auto-save was refused while the gate was locked. */
 	private _persistBlocked = false;
@@ -503,7 +505,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		}
 	}
 
-	private async _persistCurrentModule(): Promise<void> {
+	/**
+	 * Persists the module being edited. CI-87: every edit is auto-saved (no new version, no history entry); only the
+	 * explicit "Save Module Schema" (`explicit`) makes a new version, when the content differs from the last saved one.
+	 */
+	private _persistChain: Promise<void> = Promise.resolve();
+
+	private _persistCurrentModule(options?: { explicit?: boolean }): Promise<void> {
+		// CI-87: one save at a time (an auto-save from a field's change event and the click on "Save Module Schema" come
+		// together; run in parallel they would both read the old file and the explicit save could be overwritten)
+		const run = this._persistChain.then(() => this._doPersistCurrentModule(options));
+		this._persistChain = run.catch(() => undefined);
+		return run;
+	}
+
+	private async _doPersistCurrentModule(options?: { explicit?: boolean }): Promise<void> {
 		if (!this._activeModule) {
 			return;
 		}
@@ -552,13 +568,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			} else {
 				currentModules.push(moduleToSave);
 			}
-			await this.customModulesService.saveCustomModules(currentModules, wsUri);
+			await this.customModulesService.saveCustomModules(currentModules, wsUri, { autoSave: !options?.explicit });
 			// CI-84: the save sets the version from the content; show it
 			if (typeof moduleToSave.version === 'number' && this._activeModule && this._activeModule.id.toLowerCase() === moduleToSave.id.toLowerCase()) {
 				this._activeModule.version = moduleToSave.version;
+				this._activeModule.versionHash = moduleToSave.versionHash;
 				if (this._templateVersionBadge) {
 					this._templateVersionBadge.textContent = versionLabel(moduleToSave.version);
 				}
+				this._updateUnsavedIndicator(moduleToSave);
 			}
 			// Recursion protection (CI-38): the template is saved (auto-save keeps every edit) but marked invalid: the
 			// error names the call cycle and a ticket run of this template refuses to start until it is fixed
@@ -602,6 +620,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	}
 
 	private _renderSeq = 0;
+
+	/** CI-87: shows "Unsaved changes" while the module differs from its last versioned save. */
+	private _updateUnsavedIndicator(mod: ICustomModule): void {
+		if (this._unsavedIndicator) {
+			this._unsavedIndicator.style.display = mod.versionHash && hasUnsavedChanges(mod) ? '' : 'none';
+		}
+	}
 
 	/**
 	 * A workflow-node editor (`wf_node_*`) restored on start-up is only usable once its workflow canvas has loaded
@@ -847,6 +872,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			style: 'font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.25); color: var(--vscode-foreground); opacity: 0.85;',
 			title: 'Template version: raised by every save that changes the template'
 		}, versionLabel(templateVersionOf(activeMod))));
+		this._unsavedIndicator = isFlowchartNodeMode ? undefined : append(titleEl, $('span.schema-unsaved-indicator', {
+			style: 'font-size: 11px; font-weight: 500; font-style: italic; opacity: 0.7; color: var(--vscode-descriptionForeground);',
+			title: 'Your edits are kept. Click "Save Module Schema" to make them a new version.'
+		}, 'Unsaved changes'));
+		this._updateUnsavedIndicator(activeMod);
 		if (isEmbeddedFieldMode) {
 			// The host (e.g. a ticket page dialog) shows its own title and actions
 			header.style.display = 'none';
@@ -1065,7 +1095,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				} else {
 					currentModules.push(activeMod);
 				}
-				await this.customModulesService.saveCustomModules(currentModules, input.workspaceUri);
+				// CI-87: part of the editing session (a new version comes with "Save Module Schema")
+				await this.customModulesService.saveCustomModules(currentModules, input.workspaceUri, { autoSave: true });
 				this.notificationService.info(`Module "${activeMod.name}" is now ${activeMod.isDeprecated ? 'Disabled' : 'Active'}`);
 			} catch (e) {
 				this.notificationService.error(`Failed to update module status: ${e}`);
@@ -16862,7 +16893,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			try {
 				activeMod.statuses = currentStatuses;
 				activeMod.updatedAt = Date.now();
-				await this._persistCurrentModule();
+				// CI-87: the explicit save is the one that makes a new version
+				await this._persistCurrentModule({ explicit: true });
 				saveBtn.innerText = '✓ Schema Saved';
 				saveBtn.style.background = '#10b981';
 				setTimeout(() => {
