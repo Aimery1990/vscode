@@ -2322,7 +2322,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 
-					// 2b. "Ignore error" switch of runnable components (CI-71)
+					// 2b. "Ignore error" switch of runnable components (CI-71); UI-45: in the header's chip group next to the
+					// type badge and the "-> var" chip (it wraps with them), not among the action buttons
 					if (canIgnoreError(field.type)) {
 						const ignoreToggle = renderIgnoreErrorToggle({
 							checked: isIgnoreErrorOn(field),
@@ -2335,7 +2336,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								renderCanvas();
 							}
 						});
-						append(headerRight, ignoreToggle);
+						headerLeft.insertBefore(ignoreToggle, disabledBadge);
 					}
 
 					// 3. Duplicate / Copy Component button

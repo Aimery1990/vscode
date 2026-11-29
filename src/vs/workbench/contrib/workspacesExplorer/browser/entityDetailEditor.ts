@@ -807,6 +807,42 @@ const COMPONENT_STRUCTURE_CSS = `
 	text-transform: none;
 	letter-spacing: normal;
 }
+/* UI-45: card title row = title + one chip / control group (type, interpreter, -> var, "Ignore error"). The group sits
+   next to the title and moves to the next line as a whole when it does not fit; on a very narrow card the chips wrap
+   inside the group and the title may wrap, so nothing overflows the card. */
+.entity-detail-root .section-title {
+	column-gap: 8px;
+}
+.entity-detail-root .section-title > .card-title-group {
+	flex: 1 1 auto;
+	min-width: 0;
+	flex-wrap: wrap;
+	row-gap: 6px;
+}
+.entity-detail-root .section-title > .card-title-group > .card-title-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.entity-detail-root .section-title .card-title-controls {
+	display: inline-flex;
+	flex: 0 1 auto;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	min-width: 0;
+	max-width: 100%;
+}
+/* the same 20px height for every chip of the group (the -> var chip and the toggle are 20px already) */
+.entity-detail-root .section-title .card-title-controls > span:not(.anyagent-output-var-chip) {
+	display: inline-flex;
+	align-items: center;
+	flex-shrink: 0;
+	box-sizing: border-box;
+	height: 20px;
+	max-width: 100%;
+	line-height: 1;
+	white-space: nowrap;
+}
 .entity-detail-root.component-toolbox-open .freestyle-component-frame .card-title-output-var-chip {
 	display: none;
 }
@@ -2029,14 +2065,44 @@ export class EntityDetailEditor extends EditorPane {
 			if (!isHTMLElement(titleRow)) {
 				continue;
 			}
-			const labelGroup = titleRow.firstElementChild;
+			const controls = this._cardTitleControls(titleRow);
 			const chip = renderOutputVariableChip({ field, clipboardService: this._clipboardService, notificationService: this._notificationService, components: fields });
 			if (chip) {
 				chip.classList.add('card-title-output-var-chip');
-				(isHTMLElement(labelGroup) ? labelGroup : titleRow).appendChild(chip);
+				controls.appendChild(chip);
 			}
-			this._addIgnoreErrorParts(card, titleRow, field);
+			this._addIgnoreErrorParts(card, controls, titleRow, field);
 		}
+	}
+
+	/**
+	 * UI-45: the chip / control group of a card title row (type chip, interpreter chip, `→ var` chip, "Ignore error").
+	 * The title row's first child holds the title and the chips; the chips are moved into one wrapping group after the
+	 * title, so on a narrow card the whole group goes to the next line (and wraps inside itself when even that is too
+	 * narrow) instead of overflowing the card. Falls back to the title row itself for an unexpected structure.
+	 */
+	private _cardTitleControls(titleRow: HTMLElement): HTMLElement {
+		const labelGroup = titleRow.firstElementChild;
+		if (!isHTMLElement(labelGroup) || labelGroup.tagName !== 'DIV') {
+			return titleRow;
+		}
+		const existing = Array.from(labelGroup.children).find(c => c.classList.contains('card-title-controls'));
+		if (isHTMLElement(existing)) {
+			return existing;
+		}
+		const title = labelGroup.firstElementChild;
+		labelGroup.classList.add('card-title-group');
+		const controls = $('span.card-title-controls');
+		for (const chip of Array.from(labelGroup.children)) {
+			if (chip !== title) {
+				controls.appendChild(chip);
+			}
+		}
+		if (isHTMLElement(title)) {
+			title.classList.add('card-title-text');
+		}
+		labelGroup.appendChild(controls);
+		return controls;
 	}
 
 	/**
@@ -2044,7 +2110,7 @@ export class EntityDetailEditor extends EditorPane {
 	 * the ticket's structure; template tickets: shown, changed in the template designer), and after a run the note of an
 	 * ignored failure (what the output variable holds) or of a failure that was not ignored (an exception).
 	 */
-	private _addIgnoreErrorParts(card: HTMLElement, titleRow: HTMLElement, field: ICustomField): void {
+	private _addIgnoreErrorParts(card: HTMLElement, controls: HTMLElement, titleRow: HTMLElement, field: ICustomField): void {
 		if (!canIgnoreError(field.type)) {
 			return;
 		}
@@ -2055,12 +2121,7 @@ export class EntityDetailEditor extends EditorPane {
 			readOnlyHint: 'Change it in the template designer (it applies to every ticket of the template).'
 		});
 		toggle.classList.add('card-title-ignore-error');
-		const labelGroup = titleRow.firstElementChild;
-		if (isHTMLElement(labelGroup)) {
-			// UI-44: the group may shrink (the variable chip ellipsizes) so the toggle stays inside a narrow card
-			labelGroup.style.minWidth = '0';
-		}
-		(isHTMLElement(labelGroup) ? labelGroup : titleRow).appendChild(toggle);
+		controls.appendChild(toggle);
 
 		const label = (field.label || field.id || '').toLowerCase();
 		const step = this._lastExecutionStepResults?.find(r => (r.fieldId && field.id && r.fieldId.toLowerCase() === field.id.toLowerCase()) || (r.fieldLabel || '').toLowerCase() === label);

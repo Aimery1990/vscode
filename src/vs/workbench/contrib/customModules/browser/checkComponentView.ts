@@ -150,9 +150,10 @@ export interface IIgnoreErrorToggleOptions {
 }
 
 /**
- * The "Ignore error" switch of a runnable card (UI-44): a compact icon toggle button for the card header, the size of
- * the header chips (never wraps). Off: muted icon; on: amber, like the "Failed (ignored)" badge. `aria-pressed` holds
- * the state; the tooltip / label say the state, what it ignores and what it never ignores.
+ * The "Ignore error" switch of a runnable card (UI-45): a text toggle button "Ignore error" with a leading state dot,
+ * the height of the card header chips (20px), placed in the header's chip group; the text never wraps. Off: a quiet
+ * neutral button with a hollow dot; on: amber like the "Failed (ignored)" badge with a filled dot. `aria-pressed` holds
+ * the state; the tooltip says the state, what it ignores and what it never ignores.
  */
 export function renderIgnoreErrorToggle(options: IIgnoreErrorToggleOptions): HTMLElement {
 	const on = options.checked;
@@ -160,9 +161,10 @@ export function renderIgnoreErrorToggle(options: IIgnoreErrorToggleOptions): HTM
 	const button = $<HTMLButtonElement>(`button.anyagent-ignore-error-toggle${on ? '.on' : ''}${editable ? '' : '.readonly'}`, {
 		type: 'button',
 		title: describeIgnoreErrorToggle(on, editable ? undefined : options.readOnlyHint),
-		'aria-label': `${IGNORE_ERROR_LABEL}: ${on ? 'on' : 'off'}`,
 		'aria-pressed': String(on)
-	}, $(`span${ThemeIcon.asCSSSelector(Codicon.debugContinue)}`, { 'aria-hidden': 'true' }));
+	},
+		$('span.anyagent-ignore-error-toggle-dot', { 'aria-hidden': 'true' }),
+		$('span.anyagent-ignore-error-toggle-label', undefined, IGNORE_ERROR_LABEL));
 	if (!editable) {
 		button.setAttribute('aria-disabled', 'true');
 	}
