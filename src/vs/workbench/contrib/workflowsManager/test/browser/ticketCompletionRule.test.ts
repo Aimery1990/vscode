@@ -208,18 +208,22 @@ suite('CI-75 completion rule — updater, "After a run" precedence, Run Ticket a
 					return new Promise<ITicketRunResult>(() => { /* waits for a person */ });
 				}
 				const fail = id === 'C-1';
-				return Promise.resolve({ success: !fail, ticketId: id, ticketName: id, ticketType: 'checked', entityUri: options.ticketIdOrPath, status: fail ? 'failed' : 'success', output: undefined, stepResults: fail ? [{ fieldId: 'chk', fieldLabel: 'Result Is Pass', fieldType: 'check', status: 'failed', durationMs: 1, error: 'nope' }] : [], contextVariables: {}, durationMs: 1 } satisfies ITicketRunResult);
+				return Promise.resolve({ success: !fail, ticketId: id, ticketName: id, ticketType: 'checked', entityUri: options.ticketIdOrPath, status: fail ? 'failed' : 'success', output: undefined, stepResults: [{ fieldId: 'chk', fieldLabel: 'Result Is Pass', fieldType: 'check', status: fail ? 'failed' : 'success', durationMs: 1, ...(fail ? { error: 'nope' } : {}) }], contextVariables: {}, durationMs: 1 } satisfies ITicketRunResult);
 			}
 		} as unknown as ITicketWorkflowRuntimeService;
 		const progress: string[] = [];
 		const summary = await runTicketWithChildren(runtime, deps, { workspaceUri: root, folder: folder('P-1'), runBy: 'User', onProgress: (i, n, id) => progress.push(`${i}/${n} ${id}`) });
 		assert.deepStrictEqual(ran, ['G-1:User', 'C-1:User', 'C-2:User', 'C-5:User', 'P-1:User']);
 		assert.deepStrictEqual(progress, ['1/5 G-1', '2/5 C-1', '3/5 C-2', '4/5 C-5', '5/5 P-1']);
-		assert.deepStrictEqual([summary.passed, summary.failed, summary.waiting], [['G-1', 'C-5', 'P-1'], ['C-1'], ['C-2']]);
+		assert.deepStrictEqual([summary.succeeded, summary.failed, summary.waiting], [['G-1', 'C-5', 'P-1'], ['C-1'], ['C-2']]);
 		assert.deepStrictEqual(summary.skipped, [{ id: 'C-4', reason: 'Removed' }, { id: 'C-3', reason: 'nothing to run' }]);
 		assert.deepStrictEqual(summary.plan.map(e => e.id), ['G-1', 'C-1', 'C-2', 'C-5', 'P-1']);
 		assert.strictEqual(summary.items.find(i => i.id === 'C-2')?.waitingAt, 'Approve');
 		assert.strictEqual(summary.items.find(i => i.id === 'C-1')?.failedStep, 'Result Is Pass');
+		// UI-49: the Check result of tickets with Check cards (the template has one); a waiting run has none yet
+		assert.deepStrictEqual(summary.items.find(i => i.id === 'G-1')?.checks, { total: 1, passed: 1 });
+		assert.deepStrictEqual(summary.items.find(i => i.id === 'C-1')?.checks, { total: 1, passed: 0, failed: 'Result Is Pass' });
+		assert.strictEqual(summary.items.find(i => i.id === 'C-2')?.checks, undefined);
 	});
 
 	test('Run Ticket and Its Children: cancelling stops the queue', async () => {

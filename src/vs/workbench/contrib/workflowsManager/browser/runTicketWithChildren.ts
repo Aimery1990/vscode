@@ -5,11 +5,11 @@
 import { URI } from '../../../../base/common/uri.js';
 import { hasOwnPart } from '../../workspacesExplorer/common/ticketCompletionRule.js';
 import { readDependsOn } from '../../workspacesExplorer/common/ticketDependencies.js';
-import { TicketRunBy } from '../../workspacesExplorer/common/ticketFailure.js';
+import { hasCheckComponent, TicketRunBy } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readIndependentFromParent } from '../../workspacesExplorer/common/ticketFollowChildren.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { allTreeNodes, IExternalTicket, IRunPlan, IRunTreeNode, IRunWithChildrenItem, IRunWithChildrenSummary, RunWithChildrenSelection, summarizeRunWithChildren } from '../common/ticketRunWithChildren.js';
+import { allTreeNodes, IExternalTicket, IRunPlan, IRunTreeNode, IRunCheckResult, IRunWithChildrenItem, IRunWithChildrenSummary, RunWithChildrenSelection, summarizeRunChecks, summarizeRunWithChildren } from '../common/ticketRunWithChildren.js';
 import { IRunCompletionStatusDeps, loadTicketComponentFields } from './runCompletionStatus.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
 import { ITicketRunResult, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
@@ -209,6 +209,16 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 		const text = await readText(deps, URI.joinPath(folder, '.agents', 'ticket.md'));
 		return text === undefined ? undefined : readTicketStatus(text);
 	};
+	/** UI-49: the Check result, only for a ticket with Check cards (the tree's "has Checks" notion, CI-72). */
+	const checksOf = async (folder: URI, result: ITicketRunResult): Promise<IRunCheckResult | undefined> => {
+		const text = await readText(deps, URI.joinPath(folder, '.agents', 'ticket.md'));
+		const fields = text === undefined ? [] : await loadTicketComponentFields(deps, folder, text);
+		if (!hasCheckComponent(fields)) {
+			return undefined;
+		}
+		const enabled = fields.filter(f => f.type === 'check' && f.disabled !== true && f.disabled !== 'true').length;
+		return summarizeRunChecks(result.stepResults, enabled);
+	};
 	for (let i = 0; i < plan.order.length; i++) {
 		const entry = plan.order[i];
 		const base = { id: entry.id, isRoot: entry.isRoot, pass: entry.pass, ...(entry.external ? { external: true } : {}) };
@@ -252,12 +262,14 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 		}
 		const failed = r.stepResults?.find(s => s.status === 'failed');
 		if (!r.success && args.isCancelled?.() && !failed) {
-			record(i, { ...base, outcome: 'cancelled' });
+			record(i, { ...base, outcome: 'cancelled', stopped: true, statusAfter: await readStatus(folderUri) });
 			continue;
 		}
+		const checks = await checksOf(folderUri, r);
+		const withChecks = checks ? { checks } : {};
 		record(i, r.success
-			? { ...base, outcome: 'passed', statusAfter: await readStatus(folderUri) }
-			: { ...base, outcome: 'failed', failedStep: failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri) });
+			? { ...base, outcome: 'succeeded', statusAfter: await readStatus(folderUri), ...withChecks }
+			: { ...base, outcome: 'failed', failedStep: failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri), ...withChecks });
 	}
 	await updater.whenIdle();
 	const rootStatus = await readStatus(args.folder);

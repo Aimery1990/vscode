@@ -21,7 +21,7 @@ import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entity
 import { appendTicketIdChip, appendTicketLabelChips, appendTicketResultMarker, appendTicketStatusChip, appendTicketTypeIcon, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
 import { describeTicketFailure } from '../../workspacesExplorer/common/ticketFailure.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { describeRunCount, IExternalTicket, IRunPlanEntry, IRunTreeNode } from '../common/ticketRunWithChildren.js';
+import { describeRunCheckResult, describeRunCount, describeRunOutcome, IExternalTicket, IRunCheckResult, IRunPlanEntry, IRunTreeNode, IRunWithChildrenItem, RunSummaryTone } from '../common/ticketRunWithChildren.js';
 import { RunEntryState, RunWithChildrenEditorInput, RunWithChildrenSession } from './runWithChildrenEditorInput.js';
 
 /**
@@ -30,7 +30,10 @@ import { RunEntryState, RunWithChildrenEditorInput, RunWithChildrenSession } fro
  * front (unchecking a ticket unchecks its sub-tree). Then "Also needed (dependencies outside this tree)", the numbered
  * planned order, "N tickets will run" and Run / Cancel. While running, every row shows its live state and the top
  * shows the progress ("Running 3 of 7: …") with Stop; at the end, the summary. Clicking a row's title or ID opens the
- * ticket. Keyboard: Tab through the controls, Up / Down between rows, Left / Right collapse / expand, Space checks.
+ * ticket. UI-49: after a run the Status chip is the main signal; next to it the run outcome in neutral words ("Run
+ * succeeded", "Run failed at "<card>"", "Waiting for a person", "Stopped", "Not run") and, only for a ticket with Check
+ * cards, the Check result ("Checks passed (2/2)" / "Check failed: <name>"). Nothing says "passed" for a ticket without
+ * Checks. Keyboard: Tab through the controls, Up / Down between rows, Left / Right collapse / expand, Space checks.
  */
 
 const STYLE = `
@@ -42,6 +45,7 @@ const STYLE = `
 .anyag-rwc-desc { color: var(--vscode-descriptionForeground); line-height: 1.5; margin-top: -6px; }
 .anyag-rwc-banner { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.3)); background: var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.06)); min-width: 0; }
 .anyag-rwc-banner.ok { border-color: color-mix(in srgb, var(--vscode-testing-iconPassed, #22c55e) 55%, transparent); }
+.anyag-rwc-banner.neutral { border-color: var(--vscode-widget-border, rgba(128, 128, 128, 0.45)); }
 .anyag-rwc-banner.warn { border-color: color-mix(in srgb, var(--vscode-editorWarning-foreground, #f59e0b) 60%, transparent); }
 .anyag-rwc-banner.err { border-color: color-mix(in srgb, var(--vscode-errorForeground, #f87171) 60%, transparent); }
 .anyag-rwc-banner-text { flex: 1 1 auto; min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
@@ -73,7 +77,13 @@ button.ticket-id-chip:hover { filter: brightness(1.15); text-decoration: underli
 .anyag-rwc-state .codicon { font-size: 12px; }
 .anyag-rwc-state.queued, .anyag-rwc-state.cancelled { color: var(--vscode-descriptionForeground); }
 .anyag-rwc-state.running { color: var(--vscode-progressBar-background, #0e70c0); }
-.anyag-rwc-state.passed { color: var(--vscode-testing-iconPassed, #22c55e); }
+.anyag-rwc-state.succeeded { color: var(--vscode-foreground); }
+.anyag-rwc-state.stopped { color: var(--vscode-descriptionForeground); }
+.anyag-rwc-checks { display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; white-space: nowrap; flex-shrink: 0; padding: 0 5px; border-radius: 6px; border: 1px solid currentColor; line-height: 14px; }
+.anyag-rwc-checks .codicon { font-size: 11px; }
+.anyag-rwc-checks.passed { color: var(--vscode-testing-iconPassed, #22c55e); }
+.anyag-rwc-checks.failed { color: var(--vscode-testing-iconFailed, var(--vscode-errorForeground, #f14c4c)); }
+.anyag-rwc-checks.partial { color: var(--vscode-descriptionForeground); }
 .anyag-rwc-state.failed { color: var(--vscode-testing-iconFailed, var(--vscode-errorForeground, #f14c4c)); }
 .anyag-rwc-state.waiting { color: var(--vscode-editorWarning-foreground, #d97706); }
 .anyag-rwc-num { flex-shrink: 0; min-width: 18px; text-align: right; font-variant-numeric: tabular-nums; color: var(--vscode-descriptionForeground); }
@@ -103,13 +113,22 @@ function ensureStyle(): void {
 	}
 }
 
+/** UI-49: neutral words for how a run went (a ticket that is not a test does not "pass"). */
 const STATE_VISUALS: { readonly [s in RunEntryState]: { readonly icon: ThemeIcon; readonly text: string } } = {
 	queued: { icon: Codicon.history, text: 'Queued' },
 	running: { icon: ThemeIcon.modify(Codicon.loading, 'spin'), text: 'Running' },
-	passed: { icon: Codicon.passFilled, text: 'Passed' },
-	failed: { icon: Codicon.error, text: 'Failed' },
+	succeeded: { icon: Codicon.check, text: 'Run succeeded' },
+	failed: { icon: Codicon.error, text: 'Run failed' },
 	waiting: { icon: Codicon.person, text: 'Waiting for a person' },
+	stopped: { icon: Codicon.debugStop, text: 'Stopped' },
 	cancelled: { icon: Codicon.circleSlash, text: 'Not run' }
+};
+
+const TONE_VISUALS: { readonly [t in RunSummaryTone]: { readonly cls: string; readonly icon: ThemeIcon; readonly color: string } } = {
+	success: { cls: 'ok', icon: Codicon.passFilled, color: 'var(--vscode-testing-iconPassed, #22c55e)' },
+	neutral: { cls: 'neutral', icon: Codicon.info, color: 'var(--vscode-descriptionForeground)' },
+	warning: { cls: 'warn', icon: Codicon.warning, color: 'var(--vscode-editorWarning-foreground, #d97706)' },
+	error: { cls: 'err', icon: Codicon.error, color: 'var(--vscode-errorForeground, #f14c4c)' }
 };
 
 /** What a row draws (a tree node, an external dependency or a planned entry). */
@@ -294,12 +313,10 @@ export class RunWithChildrenEditor extends EditorPane {
 			append(bar, $('div', { style: `width: ${Math.round(100 * session.doneCount / total)}%;` }));
 			return;
 		}
-		const summary = session.summary;
-		const kind = session.error ? 'err' : summary && summary.failed.length > 0 ? 'err' : summary && (summary.waiting.length > 0 || summary.cancelled.length > 0) ? 'warn' : 'ok';
-		const banner = append(c, $(`div.anyag-rwc-banner.anyag-rwc-summary.${kind}`, { role: 'status', 'aria-live': 'polite' }));
-		const icon = kind === 'ok' ? Codicon.passFilled : kind === 'warn' ? Codicon.warning : Codicon.error;
-		const color = kind === 'ok' ? 'var(--vscode-testing-iconPassed, #22c55e)' : kind === 'warn' ? 'var(--vscode-editorWarning-foreground, #d97706)' : 'var(--vscode-errorForeground, #f14c4c)';
-		append(banner, $('span' + ThemeIcon.asCSSSelector(icon), { style: `color: ${color}; flex-shrink: 0; align-self: flex-start; margin-top: 1px;`, 'aria-hidden': 'true' }));
+		const tone = session.summaryTone ?? 'neutral';
+		const v = TONE_VISUALS[tone];
+		const banner = append(c, $(`div.anyag-rwc-banner.anyag-rwc-summary.${v.cls}`, { role: 'status', 'aria-live': 'polite', 'data-tone': tone }));
+		append(banner, $('span' + ThemeIcon.asCSSSelector(v.icon), { style: `color: ${v.color}; flex-shrink: 0; align-self: flex-start; margin-top: 1px;`, 'aria-hidden': 'true' }));
 		append(banner, $('div.anyag-rwc-banner-text.anyag-rwc-summary-text', undefined, session.error ? `Run Ticket and Its Children failed: ${session.error}` : session.summaryText || ''));
 	}
 
@@ -352,10 +369,13 @@ export class RunWithChildrenEditor extends EditorPane {
 		} else if (!t.ownPart) {
 			append(right, $('span.anyag-rwc-tag', { title: 'No runnable cards: shown to keep the tree; its children decide its status' }, 'nothing to run'));
 		}
-		if (runState) {
-			this._appendState(right, runState, this._stateTooltip(session, key));
-		}
+		// UI-49: the Status first (the main signal), then how the run went, then the Check result (tickets with Checks)
 		this._appendStatusChip(right, session.statusAfter(key) ?? t.status);
+		if (runState) {
+			const item = session.lastItem(key);
+			this._appendState(right, runState, runState === 'running' || runState === 'queued' ? undefined : item, this._stateTooltip(session, key));
+			this._appendChecks(right, runState === 'running' || runState === 'queued' ? undefined : item?.checks);
+		}
 		this._appendIdChip(right, t, visual);
 	}
 
@@ -383,19 +403,36 @@ export class RunWithChildrenEditor extends EditorPane {
 			append(right, $('span.anyag-rwc-tag.wait', { title: 'Its run stops at a Button Group until someone clicks; the others go on' }, 'waits for a person'));
 		}
 		if (state) {
-			this._appendState(right, state, this._itemTooltip(session, index));
+			const item = session.entryItem(index);
+			this._appendStatusChip(right, item?.statusAfter);
+			this._appendState(right, state, item, this._itemTooltip(session, index));
+			this._appendChecks(right, item?.checks);
 		}
 		if (e.note) {
 			append(li, $('div.anyag-rwc-note', undefined, e.note));
 		}
 	}
 
-	private _appendState(container: HTMLElement, state: RunEntryState, tooltip: string | undefined): void {
+	private _appendState(container: HTMLElement, state: RunEntryState, item: IRunWithChildrenItem | undefined, tooltip: string | undefined): void {
 		const v = STATE_VISUALS[state];
-		const el = append(container, $(`span.anyag-rwc-state.${state}`, { title: tooltip || v.text, 'data-state': state }));
+		const text = item && state !== 'queued' && state !== 'running' ? describeRunOutcome(item) : v.text;
+		const el = append(container, $(`span.anyag-rwc-state.${state}`, { title: tooltip || text, 'data-state': state }));
 		// inline: some codicons (pass-filled, error…) carry their own colour rules
 		append(el, $('span' + ThemeIcon.asCSSSelector(v.icon), { 'aria-hidden': 'true', style: 'color: inherit;' }));
-		append(el, $('span.anyag-rwc-state-text', undefined, v.text));
+		append(el, $('span.anyag-rwc-state-text', undefined, text));
+	}
+
+	/** UI-49: "Checks passed (2/2)" / "Check failed: <name>", only for a ticket with Check cards. */
+	private _appendChecks(container: HTMLElement, checks: IRunCheckResult | undefined): void {
+		if (!checks) {
+			return;
+		}
+		const kind = checks.failed !== undefined ? 'failed' : checks.total > 0 && checks.passed >= checks.total ? 'passed' : 'partial';
+		const text = describeRunCheckResult(checks);
+		const el = append(container, $(`span.anyag-rwc-checks.${kind}`, { title: `Check cards of this ticket: ${text}`, 'data-checks': kind }));
+		const icon = kind === 'passed' ? Codicon.passFilled : kind === 'failed' ? Codicon.error : Codicon.circleLargeOutline;
+		append(el, $('span' + ThemeIcon.asCSSSelector(icon), { 'aria-hidden': 'true', style: 'color: inherit;' }));
+		append(el, $('span.anyag-rwc-state-text', undefined, text));
 	}
 
 	private _appendStatusChip(container: HTMLElement, status: string | undefined): void {
@@ -436,12 +473,14 @@ export class RunWithChildrenEditor extends EditorPane {
 	private _itemTooltip(session: RunWithChildrenSession, index: number): string {
 		const state = session.entryState(index);
 		const item = session.entryItem(index);
-		let text = STATE_VISUALS[state].text;
-		if (item?.outcome === 'failed') {
-			text += item.failedStep ? ` at "${item.failedStep}"` : '';
-			text += item.error ? `: ${item.error}` : '';
+		let text = item && state !== 'queued' && state !== 'running' ? describeRunOutcome(item) : STATE_VISUALS[state].text;
+		if (item?.outcome === 'failed' && item.error) {
+			text += `: ${item.error}`;
 		} else if (item?.outcome === 'waiting' && item.waitingAt) {
 			text += ` at "${item.waitingAt}"`;
+		}
+		if (item?.checks) {
+			text += `. ${describeRunCheckResult(item.checks)}`;
 		}
 		if (item?.statusAfter) {
 			text += ` (now ${item.statusAfter})`;

@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	collectExternalDependencies, defaultTreeSelection, describeRunCount, describeRunProgress, describeRunWithChildrenSummary, IExternalTicket, IRunTreeNode, planRunGraph,
+	collectExternalDependencies, defaultTreeSelection, describeRunCheckResult, describeRunCount, describeRunOutcome, describeRunProgress, describeRunWithChildrenSummary, runSummaryTone, summarizeRunChecks, IExternalTicket, IRunTreeNode, planRunGraph,
 	planRunWithChildren, RunWithChildrenSelection, summarizeRunWithChildren
 } from '../../common/ticketRunWithChildren.js';
 
@@ -135,17 +135,59 @@ suite('CI-75 Run Ticket and Its Children — planner', () => {
 		const s = summarizeRunWithChildren('P', 'User', [], [
 			{ id: 'C-1', outcome: 'failed', isRoot: false, failedStep: 'Check' },
 			{ id: 'C-2', outcome: 'waiting', isRoot: false, waitingAt: 'Approve' },
-			{ id: 'C-3', outcome: 'passed', isRoot: false },
-			{ id: 'P', outcome: 'passed', isRoot: true }
+			{ id: 'C-3', outcome: 'succeeded', isRoot: false },
+			{ id: 'P', outcome: 'succeeded', isRoot: true }
 		], [], 'Blocked', 'Blocked by C-1.');
-		assert.deepStrictEqual([s.passed, s.failed, s.waiting], [['C-3', 'P'], ['C-1'], ['C-2']]);
-		assert.strictEqual(describeRunWithChildrenSummary(s), 'Ran 4 tickets for P: 2 passed, 1 failed (C-1), 1 waiting for a person (C-2). P is now Blocked (Blocked by C-1).');
+		assert.deepStrictEqual([s.succeeded, s.failed, s.waiting], [['C-3', 'P'], ['C-1'], ['C-2']]);
+		assert.strictEqual(describeRunWithChildrenSummary(s), 'Ran 4 tickets for P: 2 succeeded, 1 failed (C-1), 1 waiting for a person (C-2). P is Blocked (Blocked by C-1).');
 		const twice = summarizeRunWithChildren('GP', 'User', [], [
-			{ id: 'GP', outcome: 'passed', isRoot: true, pass: 1 }, { id: 'GC', outcome: 'passed', isRoot: false }, { id: 'P', outcome: 'passed', isRoot: false }, { id: 'GP', outcome: 'failed', isRoot: true, pass: 2 }
+			{ id: 'GP', outcome: 'succeeded', isRoot: true, pass: 1 }, { id: 'GC', outcome: 'succeeded', isRoot: false }, { id: 'P', outcome: 'succeeded', isRoot: false }, { id: 'GP', outcome: 'failed', isRoot: true, pass: 2 }
 		], []);
-		assert.strictEqual(describeRunWithChildrenSummary(twice), 'Ran 3 tickets (4 runs) for GP: 2 passed, 1 failed (GP), 0 waiting for a person.');
-		const c = summarizeRunWithChildren('P', 'User', [], [{ id: 'C-1', outcome: 'passed', isRoot: false }, { id: 'P', outcome: 'cancelled', isRoot: true }], [], 'In Progress');
-		assert.strictEqual(describeRunWithChildrenSummary(c), 'Ran 1 ticket for P: 1 passed, 0 failed, 0 waiting for a person, 1 not run (cancelled) (P). P is now In Progress.');
+		assert.strictEqual(describeRunWithChildrenSummary(twice), 'Ran 3 tickets (4 runs) for GP: 2 succeeded, 1 failed (GP), 0 waiting for a person.');
+		const c = summarizeRunWithChildren('P', 'User', [], [{ id: 'C-1', outcome: 'succeeded', isRoot: false }, { id: 'P', outcome: 'cancelled', isRoot: true }], [], 'In Progress');
+		assert.strictEqual(describeRunWithChildrenSummary(c), 'Ran 1 ticket for P: 1 succeeded, 0 failed, 0 waiting for a person, 1 not run (cancelled) (P). P is In Progress.');
 		assert.strictEqual(describeRunWithChildrenSummary(summarizeRunWithChildren('P', 'User', [], [], [{ id: 'P', reason: 'nothing to run' }])), 'Nothing to run for P: no selected ticket has runnable cards.');
+	});
+
+	test('UI-49: "Now:" counts the Status after the runs (not the root); the example of the product owner', () => {
+		const s = summarizeRunWithChildren('ANYAG-0002', 'User', [], [
+			{ id: 'ANYAG-0113', outcome: 'succeeded', isRoot: false, statusAfter: 'Done' },
+			{ id: 'ANYAG-0118', outcome: 'succeeded', isRoot: false, statusAfter: 'Done' }
+		], [], 'Blocked', 'Blocked by ANYAG-0170.');
+		assert.strictEqual(describeRunWithChildrenSummary(s), 'Ran 2 tickets for ANYAG-0002: 2 succeeded, 0 failed, 0 waiting for a person. Now: 2 Done. ANYAG-0002 is Blocked (Blocked by ANYAG-0170).');
+		const cat = (st: string) => st === 'Blocked' ? 'Blocked' : st === 'Done' ? 'Done' : 'In Progress';
+		assert.strictEqual(runSummaryTone(s, cat), 'warning', 'every run succeeded but the root is Blocked: not the all-green look');
+		assert.strictEqual(runSummaryTone({ ...s, rootStatus: 'In Progress' }, cat), 'neutral');
+		assert.strictEqual(runSummaryTone({ ...s, rootStatus: 'Done' }, cat), 'success');
+		assert.strictEqual(runSummaryTone({ ...s, failed: ['X'] }, cat), 'error');
+		const twoStatuses = summarizeRunWithChildren('P', 'User', [], [
+			{ id: 'A', outcome: 'succeeded', isRoot: false, statusAfter: 'Done' }, { id: 'B', outcome: 'failed', isRoot: false, statusAfter: 'Blocked' }, { id: 'A', outcome: 'succeeded', isRoot: false, statusAfter: 'Done' }, { id: 'P', outcome: 'succeeded', isRoot: true, statusAfter: 'Blocked' }
+		], [], 'Blocked');
+		assert.strictEqual(describeRunWithChildrenSummary(twoStatuses), 'Ran 3 tickets (4 runs) for P: 2 succeeded, 1 failed (B), 0 waiting for a person. Now: 1 Done, 1 Blocked. P is Blocked.');
+	});
+
+	test('UI-49: run outcome and Check result in neutral words', () => {
+		assert.strictEqual(describeRunOutcome({ outcome: 'succeeded' }), 'Run succeeded');
+		assert.strictEqual(describeRunOutcome({ outcome: 'failed', failedStep: 'Log Step' }), 'Run failed at "Log Step"');
+		assert.strictEqual(describeRunOutcome({ outcome: 'failed' }), 'Run failed');
+		assert.strictEqual(describeRunOutcome({ outcome: 'waiting' }), 'Waiting for a person');
+		assert.strictEqual(describeRunOutcome({ outcome: 'cancelled' }), 'Not run');
+		assert.strictEqual(describeRunOutcome({ outcome: 'cancelled', stopped: true }), 'Stopped');
+		const steps = [
+			{ fieldType: 'git', fieldLabel: 'Log Step', status: 'success' },
+			{ fieldType: 'check', fieldLabel: 'Check A', status: 'success' },
+			{ fieldType: 'check', fieldLabel: 'Check Off', status: 'skipped' },
+			{ fieldType: 'check', fieldLabel: 'Check B', status: 'success' }
+		];
+		assert.deepStrictEqual(summarizeRunChecks(steps, 2), { total: 2, passed: 2 });
+		assert.strictEqual(describeRunCheckResult(summarizeRunChecks(steps, 2)), 'Checks passed (2/2)');
+		const failed = summarizeRunChecks([steps[1], { fieldType: 'check', fieldLabel: 'Check B', status: 'failed' }], 3);
+		assert.strictEqual(describeRunCheckResult(failed), 'Check failed: Check B');
+		assert.strictEqual(describeRunCheckResult(summarizeRunChecks([{ fieldType: 'check', fieldLabel: 'Check I', status: 'success', failureIgnored: true }], 1)), 'Check failed: Check I');
+		assert.strictEqual(describeRunCheckResult(summarizeRunChecks([steps[0]], 2)), 'Checks not finished (0/2 passed)');
+		assert.strictEqual(describeRunCheckResult(summarizeRunChecks([], 0)), 'No enabled Checks');
+		for (const text of [describeRunOutcome({ outcome: 'succeeded' }), describeRunWithChildrenSummary(summarizeRunWithChildren('P', 'User', [], [{ id: 'P', outcome: 'succeeded', isRoot: true }], [], 'Done'))]) {
+			assert.ok(!/\bpass(ed)?\b/i.test(text), `no "pass" for a run: ${text}`);
+		}
 	});
 });

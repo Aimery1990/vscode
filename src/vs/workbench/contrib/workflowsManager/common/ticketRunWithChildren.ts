@@ -435,8 +435,24 @@ export class RunWithChildrenSelection {
 // Results
 // ---------------------------------------------------------------------------------------------------------------
 
-/** How one ticket's run ended for the summary. */
-export type RunWithChildrenOutcome = 'passed' | 'failed' | 'waiting' | 'cancelled';
+/**
+ * How one ticket's run ended (UI-49: neutral words; most tickets are not tests, so a run "succeeds", it does not
+ * "pass"). Only Check cards pass or fail, see IRunCheckResult.
+ */
+export type RunWithChildrenOutcome = 'succeeded' | 'failed' | 'waiting' | 'cancelled';
+
+/**
+ * UI-49: the Check result of one run, only for a ticket that has Check cards (the same "has Checks" notion as the
+ * tree's test-result marker, CI-72: hasCheckComponent). No field value is judged here: only what the Check cards said.
+ */
+export interface IRunCheckResult {
+	/** The enabled Check cards of the ticket. */
+	readonly total: number;
+	/** The Check cards that ran and passed. */
+	readonly passed: number;
+	/** The first Check card that did not pass. */
+	readonly failed?: string;
+}
 
 export interface IRunWithChildrenItem {
 	readonly id: string;
@@ -451,6 +467,10 @@ export interface IRunWithChildrenItem {
 	readonly waitingAt?: string;
 	/** The ticket's Status after its run (and after its rule re-evaluated it). */
 	readonly statusAfter?: string;
+	/** A cancelled entry that was running when Stop was clicked (else it never started). */
+	readonly stopped?: boolean;
+	/** Only for a ticket with Check cards whose run ended. */
+	readonly checks?: IRunCheckResult;
 }
 
 export interface IRunWithChildrenSummary {
@@ -462,7 +482,7 @@ export interface IRunWithChildrenSummary {
 	readonly items: readonly IRunWithChildrenItem[];
 	readonly skipped: readonly { readonly id: string; readonly reason: string }[];
 	/** Per ticket, by its last run. */
-	readonly passed: readonly string[];
+	readonly succeeded: readonly string[];
 	readonly failed: readonly string[];
 	readonly waiting: readonly string[];
 	/** Not run because the user cancelled. */
@@ -475,12 +495,68 @@ export interface IRunWithChildrenSummary {
 
 /** Builds the summary from the runs (pure). A ticket that ran twice counts by its last run. */
 export function summarizeRunWithChildren(rootId: string, runBy: string, plan: readonly IRunPlanEntry[], items: readonly IRunWithChildrenItem[], skipped: IRunPlan['skipped'], rootStatus?: string, rootResult?: string): IRunWithChildrenSummary {
+	const last = lastItemPerTicket(items);
+	const ids = (o: RunWithChildrenOutcome) => [...last.values()].filter(i => i.outcome === o).map(i => i.id);
+	return { rootId, runBy, plan, items, skipped, succeeded: ids('succeeded'), failed: ids('failed'), waiting: ids('waiting'), cancelled: ids('cancelled'), rootStatus, rootResult };
+}
+
+function lastItemPerTicket(items: readonly IRunWithChildrenItem[]): Map<string, IRunWithChildrenItem> {
 	const last = new Map<string, IRunWithChildrenItem>();
 	for (const i of items) {
 		last.set(i.id, i);
 	}
-	const ids = (o: RunWithChildrenOutcome) => [...last.values()].filter(i => i.outcome === o).map(i => i.id);
-	return { rootId, runBy, plan, items, skipped, passed: ids('passed'), failed: ids('failed'), waiting: ids('waiting'), cancelled: ids('cancelled'), rootStatus, rootResult };
+	return last;
+}
+
+/**
+ * The Check result of a run from its step results (pure): `enabledChecks` = the ticket's enabled Check cards. A Check
+ * passes when its step succeeded and its failure was not ignored; the first one that failed (or whose failure was
+ * ignored) is named.
+ */
+export function summarizeRunChecks(steps: readonly { readonly fieldType?: string; readonly fieldLabel?: string; readonly status?: string; readonly failureIgnored?: boolean }[] | undefined, enabledChecks: number): IRunCheckResult {
+	const checks = (steps ?? []).filter(s => s.fieldType === 'check' && s.status !== 'skipped');
+	const failed = checks.find(s => s.status === 'failed' || s.failureIgnored);
+	const passed = checks.filter(s => s.status === 'success' && !s.failureIgnored).length;
+	return { total: Math.max(enabledChecks, checks.length), passed, ...(failed ? { failed: failed.fieldLabel || 'Check' } : {}) };
+}
+
+/** "Checks passed (2/2)", "Check failed: <name>", "Checks not finished (1/2 passed)" or "No enabled Checks". */
+export function describeRunCheckResult(c: IRunCheckResult): string {
+	if (c.failed !== undefined) {
+		return `Check failed: ${c.failed}`;
+	}
+	if (c.total === 0) {
+		return 'No enabled Checks';
+	}
+	return c.passed >= c.total ? `Checks passed (${c.passed}/${c.total})` : `Checks not finished (${c.passed}/${c.total} passed)`;
+}
+
+/** The neutral run outcome of a planned entry: "Run succeeded", "Run failed at "<step>"", "Waiting for a person", "Not run", "Stopped". */
+export function describeRunOutcome(item: Pick<IRunWithChildrenItem, 'outcome' | 'failedStep' | 'stopped'>): string {
+	switch (item.outcome) {
+		case 'succeeded': return 'Run succeeded';
+		case 'failed': return item.failedStep ? `Run failed at "${item.failedStep}"` : 'Run failed';
+		case 'waiting': return 'Waiting for a person';
+		case 'cancelled': return item.stopped ? 'Stopped' : 'Not run';
+	}
+}
+
+/**
+ * The look of the summary banner (UI-49): `error` when a run failed; `warning` when a ticket waits for a person, a run
+ * was stopped / not run, or the root ended Blocked; `success` only when every run succeeded AND the root is Done (or its
+ * Status is unknown); else `neutral` (e.g. every run succeeded but the root is still In Progress).
+ */
+export type RunSummaryTone = 'success' | 'neutral' | 'warning' | 'error';
+
+export function runSummaryTone(s: IRunWithChildrenSummary, categoryOf: (status: string) => string | undefined): RunSummaryTone {
+	if (s.failed.length > 0) {
+		return 'error';
+	}
+	const rootCategory = s.rootStatus ? categoryOf(s.rootStatus) : undefined;
+	if (s.waiting.length > 0 || s.cancelled.length > 0 || rootCategory === 'Blocked') {
+		return 'warning';
+	}
+	return !s.rootStatus || rootCategory === 'Done' ? 'success' : 'neutral';
 }
 
 /** "Running 3 of 7: ANYAG-0123…" */
@@ -496,14 +572,16 @@ export function describeRunCount(plan: IRunPlan): string {
 }
 
 /**
- * One paragraph for the final notification / the AI: "Ran 3 tickets for ANYAG-0100: 2 passed, 1 failed (ANYAG-0102),
- * 0 waiting for a person. ANYAG-0100 is now Blocked (Blocked by ANYAG-0102)."
+ * One paragraph for the tab's banner, the final notification and the AI (UI-49: neutral words): "Ran 3 tickets for
+ * ANYAG-0100: 2 succeeded, 1 failed (ANYAG-0102), 0 waiting for a person. Now: 1 Done, 1 Blocked. ANYAG-0100 is Blocked
+ * (Blocked by ANYAG-0102)." "Now:" counts the Status of the tickets that ran, by their last run, without the root (it
+ * has its own sentence).
  */
 export function describeRunWithChildrenSummary(s: IRunWithChildrenSummary): string {
 	const ranItems = s.items.filter(i => i.outcome !== 'cancelled');
 	const ran = new Set(ranItems.map(i => i.id)).size;
 	const part = (n: readonly string[], label: string) => `${n.length} ${label}${n.length > 0 ? ` (${n.join(', ')})` : ''}`;
-	const counts = [`${s.passed.length} passed`, part(s.failed, 'failed'), part(s.waiting, 'waiting for a person')];
+	const counts = [`${s.succeeded.length} succeeded`, part(s.failed, 'failed'), part(s.waiting, 'waiting for a person')];
 	if (s.cancelled.length > 0) {
 		counts.push(part(s.cancelled, 'not run (cancelled)'));
 	}
@@ -511,8 +589,17 @@ export function describeRunWithChildrenSummary(s: IRunWithChildrenSummary): stri
 	let text = ran === 0 && s.cancelled.length === 0
 		? `Nothing to run for ${s.rootId}: no selected ticket has runnable cards.`
 		: `Ran ${ran} ticket${ran === 1 ? '' : 's'}${runs} for ${s.rootId}: ${counts.join(', ')}.`;
+	const byStatus = new Map<string, number>();
+	for (const i of lastItemPerTicket(ranItems).values()) {
+		if (!i.isRoot && i.statusAfter) {
+			byStatus.set(i.statusAfter, (byStatus.get(i.statusAfter) ?? 0) + 1);
+		}
+	}
+	if (byStatus.size > 0) {
+		text += ` Now: ${[...byStatus].map(([status, n]) => `${n} ${status}`).join(', ')}.`;
+	}
 	if (s.rootStatus) {
-		text += ` ${s.rootId} is now ${s.rootStatus}${s.rootResult ? ` (${s.rootResult.replace(/\.$/, '')})` : ''}.`;
+		text += ` ${s.rootId} is ${s.rootStatus}${s.rootResult ? ` (${s.rootResult.replace(/\.$/, '')})` : ''}.`;
 	}
 	return text;
 }

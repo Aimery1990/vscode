@@ -12,7 +12,7 @@ import { IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { CustomModulesVisualMap } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
 import { IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { describeRunProgress, describeRunWithChildrenSummary, IRunPlan, IRunWithChildrenItem, IRunWithChildrenSummary, RunWithChildrenSelection } from '../common/ticketRunWithChildren.js';
+import { describeRunProgress, describeRunWithChildrenSummary, IRunPlan, IRunWithChildrenItem, IRunWithChildrenSummary, RunSummaryTone, runSummaryTone, RunWithChildrenSelection } from '../common/ticketRunWithChildren.js';
 import { IPreparedRunWithChildren } from './runTicketWithChildren.js';
 
 /**
@@ -22,8 +22,13 @@ import { IPreparedRunWithChildren } from './runTicketWithChildren.js';
  * is running outlives its tab (closing the tab does not stop the run; reopening shows it again).
  */
 
-/** The live state of one planned run. */
-export type RunEntryState = 'queued' | 'running' | 'passed' | 'failed' | 'waiting' | 'cancelled';
+/** The live state of one planned run (UI-49: a run succeeds or fails; `stopped` = it was running when Stop was clicked, `cancelled` = it never started). */
+export type RunEntryState = 'queued' | 'running' | 'succeeded' | 'failed' | 'waiting' | 'stopped' | 'cancelled';
+
+/** A status category by its name when the workspace's statuses are not known. */
+function fallbackCategory(status: string): string | undefined {
+	return /^done$/i.test(status) ? 'Done' : /^blocked$/i.test(status) ? 'Blocked' : undefined;
+}
 
 export type RunSessionPhase = 'confirm' | 'running' | 'done';
 
@@ -130,6 +135,32 @@ export class RunWithChildrenSession extends Disposable {
 		return this._summary ? describeRunWithChildrenSummary(this._summary) : undefined;
 	}
 
+	/** The banner's look (UI-49): never all-green while the root is not Done. */
+	get summaryTone(): RunSummaryTone | undefined {
+		if (this._error) {
+			return 'error';
+		}
+		const lifecycle = this._data.lifecycle;
+		return this._summary ? runSummaryTone(this._summary, status => {
+			try {
+				return lifecycle ? lifecycle.getCategory(status) : fallbackCategory(status);
+			} catch {
+				return fallbackCategory(status);
+			}
+		}) : undefined;
+	}
+
+	/** A ticket's last ended planned entry in this session (the one its tree row describes). */
+	lastItem(folder: string): IRunWithChildrenItem | undefined {
+		let found: IRunWithChildrenItem | undefined;
+		this._plan?.order.forEach((e, i) => {
+			if (e.folder === folder && this._items[i]) {
+				found = this._items[i];
+			}
+		});
+		return found;
+	}
+
 	get doneCount(): number {
 		return this._states.filter(s => s !== 'queued' && s !== 'running').length;
 	}
@@ -203,7 +234,7 @@ export class RunWithChildrenSession extends Disposable {
 				},
 				onItem: (index, item) => {
 					this._items[index] = item;
-					this._states[index] = item.outcome;
+					this._states[index] = item.outcome === 'cancelled' && item.stopped ? 'stopped' : item.outcome;
 					this._onDidChange.fire();
 				},
 				isCancelled: () => this._stopRequested
@@ -211,7 +242,7 @@ export class RunWithChildrenSession extends Disposable {
 		} catch (err) {
 			this._error = (err as Error | undefined)?.message || String(err);
 		}
-		this._states = this._states.map(s => s === 'running' || s === 'queued' ? 'cancelled' : s);
+		this._states = this._states.map(s => s === 'running' ? 'stopped' : s === 'queued' ? 'cancelled' : s);
 		this._phase = 'done';
 		this._onDidChange.fire();
 	}
