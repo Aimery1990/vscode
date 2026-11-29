@@ -59,7 +59,7 @@ import { TicketMentionController } from './ticketMentionChips.js';
 import { readTicketFileResolved } from './ticketFieldFiles.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
-import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -86,6 +86,11 @@ import { canIgnoreError, describeIgnoredFailure, FAILED_IGNORED_BADGE, isIgnoreE
 import { countStepOutcomes, describeStepCounts, skippedBadgeText, stepSkipReason } from '../../workflowsManager/common/stepOutcome.js';
 import { MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredentials, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
+import { computeTemplateChangeState, findLiveTemplate, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
+import { buildRemovedComponentsDisclosure, buildTemplateChangedNotice } from './ticketTemplateNotice.js';
+import { ignoreTemplateChange } from './ticketTemplateUpdate.js';
+import { runTemplateUpdateFlow } from './ticketTemplateUpdateFlow.js';
+import { buildTemplateCompareSession, decorateTemplateCompare, legacyComponentIds, templateCompareSessions } from './templateCompare.js';
 import { ICustomField, ICustomModule, ICompositeComponent, IOutputSpec, IVoiceNoteClip, ITableColumnDefinition, IActionButton, ICredentialPair, IParameterDefinition, ISshQuickCommand, ISshRawCommandEntry, resolveCustomModuleIcon, MEDIA_PLAYER_SPEED_OPTIONS, MEDIA_PLAYER_ALL_EXTENSIONS, detectMediaFileInfo, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshQuickCommands, extractSshOutputLastNLines, normalizeSshCommandsList, cleanInterpolatedSshCommand, formatSshCommandsJsonOutput, normalizeNumberFieldValue, INumberFieldCheck, buildHttpTicketValue, buildSshTicketValue, normalizeSshTicketValue, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import { GIT_CONFIG_KEYS, IGitComponentConfig, buildGitTicketValue, effectiveGitConfig, gitMainOutput, gitOutputFields, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig } from '../../customModules/common/gitComponent.js';
 import { renderGitConfigForm, renderGitResultView } from '../../customModules/browser/gitComponentView.js';
@@ -1054,6 +1059,12 @@ export class EntityDetailEditor extends EditorPane {
 	/** The open Status / Priority dropdown (UI-18) and how to close it. */
 	private _attributePicker: { readonly anchor: HTMLElement; readonly close: (restoreFocus: boolean) => void } | undefined;
 	private _lastCustomModule: ITicketTemplateModule | null | undefined;
+	/** CI-83: the ticket's template snapshot vs. the live template (undefined: no snapshot, old live behaviour). */
+	private _templateChange: { state: ITemplateChangeState } | undefined;
+	/** CI-83: removes the compare / Legacy marks of the last render. */
+	private _templateCompareUndo: (() => void) | undefined;
+	/** CI-83: values of components removed by template updates (read-only list). */
+	private _removedComponentValues: IRemovedValue[] = [];
 	private _workspaceStatuses: IWorkspaceStatusesInfo = {
 		statuses: ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed'],
 		mapping: {
@@ -1162,6 +1173,13 @@ export class EntityDetailEditor extends EditorPane {
 	) {
 		super(EntityDetailEditor.ID, group, telemetryService, themeService, _storageService);
 		this._ticketBoard = this._register(this._instantiationService.createInstance(TicketBoardController));
+		// CI-83: the compare session of this ticket (or of the ticket this template preview is compared with) changed
+		this._register(templateCompareSessions.onDidChange(ticketUri => {
+			const mine = this._isPreviewMode ? this._previewModule?.__templateCompareFor : this._entityUri?.toString();
+			if (mine && mine === ticketUri && this._container) {
+				this._applyTemplateCompareDecorations();
+			}
+		}));
 		// UI-50: the Attributes status follows the live run of this ticket
 		const runActivity = this._runActivityService;
 		if (runActivity) {
@@ -2793,6 +2811,8 @@ export class EntityDetailEditor extends EditorPane {
 		this._syncButtonGroupDecisionState();
 		this._renderBrowserCredentialNames();
 		this._appendWorkflowRuntimeBlocks(mod);
+		this._templateCompareUndo = undefined;
+		this._applyTemplateCompareDecorations();
 		this._applySavedScrollPosition(scrollKey);
 		this._restoreEditableFocus(focusKey);
 		setTimeout(() => this._applySavedScrollPosition(scrollKey), 80);
@@ -2931,7 +2951,21 @@ export class EntityDetailEditor extends EditorPane {
 			const freestyleSchema = isFreestyleTicketType(this._entityType)
 				? (await readFreestyleSchema(this._fileService, this._entityUri) ?? createDefaultFreestyleSchema())
 				: undefined;
-			const customModule = freestyleSchema ?? await this._readCustomModule(this._entityUri, this._entityType);
+			let customModule = freestyleSchema ?? await this._readCustomModule(this._entityUri, this._entityType);
+			// CI-83: a ticket with a template snapshot opens with ITS structure; a changed live template shows a notice
+			this._templateChange = undefined;
+			this._removedComponentValues = [];
+			if (!freestyleSchema && !this._isPreviewMode && isSnapshotTicketType(this._entityType)) {
+				const templateSnapshot = await readTemplateSnapshot(this._fileService, this._entityUri);
+				if (templateSnapshot) {
+					const live = await findLiveTemplate(this._fileService, getAnyAgentGlobalFolders(this._storageService, this._environmentService.userHome).entityType, this._entityUri, this._entityType);
+					const state = computeTemplateChangeState(templateSnapshot, live);
+					this._templateChange = { state };
+					this._removedComponentValues = await readRemovedValues(this._fileService, this._entityUri);
+					// Legacy cards are shown (read-only, see templateCompare.ts); runs never see them
+					customModule = moduleFromSnapshot(templateSnapshot, customModule, true) as ITicketTemplateModule;
+				}
+			}
 			this._lastCustomModule = customModule;
 			this._inheritedRunStatus = freestyleSchema ? undefined : await loadInheritedRunStatusSettings(this._fileService, this._entityUri, this._entityType, customModule ?? undefined).catch(() => undefined);
 			// Kept apart from `customModule` (which rendering may adjust): structure edits start from what is stored
@@ -3039,6 +3073,8 @@ export class EntityDetailEditor extends EditorPane {
 			this._renderBrowserCredentialNames();
 			this._applyAttachmentTamperMarks();
 			this._checkAttachmentIntegrity(this._entityUri, loadSeq);
+			this._templateCompareUndo = undefined;
+			this._applyTemplateCompareDecorations();
 			this._applySavedScrollPosition(scrollKey);
 			this._restoreEditableFocus(focusKey);
 			setTimeout(() => this._applySavedScrollPosition(scrollKey), 80);
@@ -21513,6 +21549,100 @@ ${interpolatedPrompt}`;
 		}
 	}
 
+	/** CI-83: the "Template updated" notice and the "Removed components (n)" list of a snapshot ticket. */
+	private _buildTemplateSnapshotParts(): HTMLElement[] {
+		const parts: HTMLElement[] = [];
+		const change = this._templateChange;
+		const ticketUri = this._entityUri;
+		if (change?.state.showNotice && change.state.live && ticketUri && !this._isEmbeddedInWorkflow) {
+			const state = change.state;
+			const live = state.live!;
+			parts.push(buildTemplateChangedNotice(live.name || state.snapshot.templateName || live.id, {
+				onPreview: () => { void this._openTemplateComparePreview(state); },
+				onUpdate: () => { void this._runTemplateUpdate(state); },
+				onIgnore: async () => {
+					if (state.liveHash) {
+						await ignoreTemplateChange(this._fileService, ticketUri, state.liveHash);
+					}
+					templateCompareSessions.clear(ticketUri.toString());
+					await this._resolvePathsAndLoadData();
+				}
+			}));
+		}
+		if (this._templateChange && this._removedComponentValues.length > 0) {
+			parts.push(buildRemovedComponentsDisclosure(this._removedComponentValues));
+		}
+		return parts;
+	}
+
+	/** CI-83: the new template as a read-only ticket-like preview in the side group, marked against this ticket. */
+	private async _openTemplateComparePreview(state: ITemplateChangeState): Promise<void> {
+		const ticketUri = this._entityUri;
+		if (!ticketUri || !state.live) {
+			return;
+		}
+		const key = ticketUri.toString();
+		const { session, previewFields } = buildTemplateCompareSession(key, state.snapshot.fields, state.liveFields);
+		templateCompareSessions.set(session);
+		const mod: IEntityPreviewModule = { ...state.live, fields: previewFields, __templateCompareFor: key };
+		const existing = this._editorService.editors.find(e => e instanceof EntityDetailEditorInput && e.previewModule?.__templateCompareFor === key) as EntityDetailEditorInput | undefined;
+		if (existing) {
+			existing.updatePreviewModule(mod);
+			// keep it in its own group (beside the ticket), never in the ticket's group
+			const groupId = this._editorService.findEditors(existing)[0]?.groupId;
+			const pane = await this._editorService.openEditor(existing, { pinned: true, preserveFocus: true }, groupId ?? SIDE_GROUP);
+			if (pane instanceof EntityDetailEditor) {
+				await pane.refreshPreviewModule(mod);
+			}
+			return;
+		}
+		const input = new EntityDetailEditorInput(URI.from({ scheme: 'vscode-custom-module-preview', path: `/compare/${encodeURIComponent(mod.id || 'template')}` }), mod.name || mod.id, false, mod);
+		await this._editorService.openEditor(input, { pinned: true, preserveFocus: true }, SIDE_GROUP);
+	}
+
+	/** CI-83: "Update to latest template": the preview opens beside the ticket, then each changed component is confirmed. */
+	private async _runTemplateUpdate(state: ITemplateChangeState): Promise<void> {
+		const ticketUri = this._entityUri;
+		if (!ticketUri || !state.live) {
+			return;
+		}
+		const key = ticketUri.toString();
+		await this._saveChain.catch(() => undefined);
+		await this._openTemplateComparePreview(state);
+		const result = await runTemplateUpdateFlow(
+			{ fileService: this._fileService, dialogService: this._dialogService, notificationService: this._notificationService },
+			[{ folder: ticketUri, ticketId: basename(ticketUri), snapshot: state.snapshot }],
+			state.live,
+			{ highlight: stepKey => templateCompareSessions.setHighlight(key, stepKey) }
+		);
+		if (result.cancelled) {
+			return;
+		}
+		templateCompareSessions.clear(key);
+		for (const e of this._editorService.editors) {
+			if (e instanceof EntityDetailEditorInput && e.previewModule?.__templateCompareFor === key) {
+				await this._editorService.closeEditors(this._editorService.findEditors(e));
+			}
+		}
+		await this._resolvePathsAndLoadData();
+	}
+
+	/** CI-83: (re)applies the compare marks (preview / ticket side) and the Legacy marks of the current render. */
+	private _applyTemplateCompareDecorations(): void {
+		this._templateCompareUndo?.();
+		this._templateCompareUndo = undefined;
+		const compareFor = this._isPreviewMode ? this._previewModule?.__templateCompareFor : undefined;
+		const ticketKey = !this._isPreviewMode && this._templateChange ? this._entityUri?.toString() : undefined;
+		if (!compareFor && !ticketKey) {
+			return;
+		}
+		const cards = [...(this._pageParts.sectionCards ?? []), ...(this._pageParts.customFieldCards ?? [])];
+		const titleOf = (card: HTMLElement) => partsOf(card).sectionTitle as HTMLElement | undefined;
+		this._templateCompareUndo = compareFor
+			? decorateTemplateCompare(cards, 'template', templateCompareSessions.get(compareFor), new Set(), titleOf)
+			: decorateTemplateCompare(cards, 'ticket', templateCompareSessions.get(ticketKey!), legacyComponentIds(this._templateChange!.state.snapshot.fields), titleOf);
+	}
+
 	private _buildContent(
 		data: IParsedTicketData,
 		workLog: string,
@@ -24586,6 +24716,7 @@ ${interpolatedPrompt}`;
 			),
 			part('layoutContainer', $('div', { class: `layout-container ${this._isAttributesCollapsed || wfNode ? 'attributes-collapsed' : ''}${wfNode ? ' wf-node-view' : ''}` },
 				$('div.main-content', undefined,
+					...(!wfNode ? this._buildTemplateSnapshotParts() : []),
 					...(!wfNode && isSubWorkflowTicketType(data.ticketType) ? [this._buildSubWorkflowCard()] : []),
 					...((isAgent || !customModule || !Array.isArray(customModule.fields) || customModule.fields.some(f => (f.id || '').toLowerCase() === 'description' || (f.label || '').toLowerCase() === 'description')) ? [
 						frameDescriptionCard(part('sectionCards', withParts(() => $('div.section-card', undefined,

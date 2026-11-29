@@ -20,6 +20,8 @@ export interface IEntityPreviewModule extends ICustomModule {
 		workflowUri?: string;
 		subWorkflowName?: string;
 	};
+	/** CI-83: the new template shown beside this ticket (folder URI string) to compare it ("Preview new template"). */
+	__templateCompareFor?: string;
 }
 
 const entityDetailEditorIcon = registerIcon('entity-detail-editor-label-icon', Codicon.info, 'Icon of the entity detail editor label.');
@@ -80,6 +82,9 @@ export class EntityDetailEditorInput extends EditorInput {
 	override matches(other: EditorInput | IUntypedEditorInput): boolean {
 		if (other instanceof EntityDetailEditorInput) {
 			if (this.previewModule && other.previewModule) {
+				if (this.previewModule.__templateCompareFor !== other.previewModule.__templateCompareFor) {
+					return false;
+				}
 				return String(this.previewModule.id || '').toLowerCase() === String(other.previewModule.id || '').toLowerCase();
 			}
 			if (!!this.previewModule !== !!other.previewModule) {

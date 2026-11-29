@@ -12,6 +12,7 @@ import { IAgentsManagerService } from '../../../agentsManager/common/agentsManag
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ISqliteTableOperationResult, ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { findTemplateField, getTemplateFields, parseTemplateYaml } from '../../../customModules/common/templateYaml.js';
+import { isSnapshotTicketType, moduleFromSnapshot, readTemplateSnapshot } from '../../../customModules/common/templateSnapshot.js';
 import { getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
@@ -1236,17 +1237,21 @@ export class TicketDataEngine {
 			...(wsUri ? [URI.joinPath(wsUri, '.agents', 'entity_type', `${ticketType}.yaml`)] : []),
 			URI.joinPath(getAnyAgentGlobalFolders(this.storageService, this.pathService.userHome({ preferLocal: true })).entityType, `${ticketType}.yaml`)
 		];
+		let live: object | null = null;
 		for (const typeYamlUri of typeYamlCandidates) {
 			if (await this.fileService.exists(typeYamlUri)) {
 				try {
 					const schema = parseTemplateYaml((await this.fileService.readFile(typeYamlUri)).value.toString());
 					if (schema && typeof schema === 'object' && !Array.isArray(schema)) {
-						return schema;
+						live = schema;
+						break;
 					}
 				} catch { }
 			}
 		}
-		return null;
+		// CI-83: a ticket with a template snapshot is described by ITS structure
+		const templateSnapshot = isSnapshotTicketType(ticketType) ? await readTemplateSnapshot(this.fileService, folderUri) : undefined;
+		return templateSnapshot ? moduleFromSnapshot(templateSnapshot, live) : live;
 	}
 
 	public async updateTicket(options: IUpdateTicketToolOptions) {

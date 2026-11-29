@@ -15,6 +15,7 @@ import { dirname } from '../../../../base/common/resources.js';
 import { FREESTYLE_TYPE_DEFINITION, FREESTYLE_TYPE_PROMPT } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TYPE_DEFINITION, SUB_WORKFLOW_TYPE_PROMPT } from '../../customModules/common/subWorkflowType.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
+import { createTemplateSnapshot, findLiveTemplate, isSnapshotTicketType, templateSnapshotUri, writeTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { normalizeTicketLabels } from '../../workspacesExplorer/common/ticketLabels.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
@@ -615,7 +616,31 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			entityUri: entityFolderUri.toString()
 		});
 
+		// CI-83: a ticket created from a template keeps a snapshot of the template's structure
+		if (isNewFolder) {
+			await this.writeTemplateSnapshotForNewTicket(entityFolderUri, type);
+		}
+
 		return entityFolderUri;
+	}
+
+	/** CI-83: writes `.agents/template_snapshot.json` of a new template ticket (never over an existing one). */
+	private async writeTemplateSnapshotForNewTicket(ticketFolder: URI, type: string): Promise<void> {
+		if (!isSnapshotTicketType(type)) {
+			return;
+		}
+		try {
+			if (await this.fileService.exists(templateSnapshotUri(ticketFolder))) {
+				return;
+			}
+			const globalDir = getAnyAgentGlobalFolders(this.storageService, this.environmentService.userHome).entityType;
+			const template = await findLiveTemplate(this.fileService, globalDir, ticketFolder, type);
+			if (template) {
+				await writeTemplateSnapshot(this.fileService, ticketFolder, createTemplateSnapshot(template, 'created'));
+			}
+		} catch (err) {
+			console.error('Failed to write the template snapshot of the new ticket:', err);
+		}
 	}
 
 	private getFormattedDateTime(): string {

@@ -66,6 +66,7 @@ import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, rende
 import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { showTicketsUsingTemplate } from './templateTicketsUpdate.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
@@ -879,6 +880,26 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}
 		};
 
+		// CI-83: tickets of the current workspaces on an older version of this template; the person picks and updates them
+		const ticketsUsingBtn = append(headerActions, $('button.monaco-button.schema-tickets-using-btn', {
+			type: 'button',
+			style: 'height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; background: rgba(251, 191, 36, 0.12); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.35); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; flex-shrink: 0;',
+			title: 'List the tickets in the current workspaces that use an older version of this template, and update the ones you pick'
+		}));
+		append(ticketsUsingBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.references), { style: 'font-size: 13px;' }));
+		append(ticketsUsingBtn, $('span', {}, 'Tickets using this template'));
+		ticketsUsingBtn.onclick = async (e) => {
+			e.stopPropagation();
+			await this._instantiationService.invokeFunction(accessor => showTicketsUsingTemplate({
+				fileService: accessor.get(IFileService),
+				quickInputService: accessor.get(IQuickInputService),
+				notificationService: this.notificationService,
+				dialogService: accessor.get(IDialogService),
+				workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
+				globalTemplateDir: this.customModulesService.getGlobalEntityTypeDir()
+			}, activeMod.id, activeMod.name || activeMod.id));
+		};
+
 		const toggleStatusBtn = append(headerActions, $('button.monaco-button.schema-header-btn', {
 			type: 'button',
 			style: 'width: 28px; height: 26px; padding: 0; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;'
@@ -902,6 +923,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		if (isFlowchartNodeMode) {
 			statusBadge.style.display = 'none';
 			previewHeaderBtn.style.display = 'none';
+			ticketsUsingBtn.style.display = 'none';
 			toggleStatusBtn.style.display = 'none';
 			deleteBtn.style.display = 'none';
 		}

@@ -16,6 +16,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IEntityPersistenceService, IBaseEntitySnapshot, CustomFieldType, ICustomField, ICustomModule, IOutputSpec, ITableColumnDefinition, ISshRawCommandEntry, generateSmartPythonVarName, detectMediaFileInfo, normalizeSshQuickCommands, normalizeSshCommandsList, cleanInterpolatedSshCommand, buildSshCommandsJsonObject, formatSshCommandsJsonOutput, normalizeNumberFieldValue, normalizeHttpTicketValue, normalizeSshTicketValue, HTTP_REQUEST_CONFIG_KEYS, isHttpTicketValue, isSshTicketValue, httpTicketValueOutputText, sshTicketValueOutputText, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, mergeBrowserRequestHeaders, pickBrowserCredentials, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
+import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
@@ -219,6 +220,8 @@ export interface ITicketGetResult {
 	output?: unknown;
 	outputs?: Record<string, unknown>;
 	schema?: ICustomModule;
+	/** CI-83: values of components removed from the ticket's snapshot (`.agents/removed_values.json`). */
+	removedValues?: IRemovedValue[];
 	/** Sub-Workflow tickets only (CI-23): the full calling contract (inputs, outputs, source workflow). */
 	subWorkflow?: ISubWorkflowContract;
 	error?: string;
@@ -1319,6 +1322,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 			// Load schema definition (search ticket's parent workspace first, then wsUri)
 			let schema: ICustomModule | undefined;
+			let removedValues: IRemovedValue[] = [];
 			if (isFreestyleTicketType(ticketData.ticketType)) {
 				// A Freestyle ticket has no template: its components are stored in the ticket folder
 				schema = await readFreestyleSchema(this.fileService, ticketUri) ?? createDefaultFreestyleSchema();
@@ -1332,6 +1336,19 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				if (!schema && ticketWsUri.toString() !== wsUri.toString()) {
 					const fallbackModules = await this.customModulesService.getCustomModules(wsUri);
 					schema = this._findMatchingCustomModule(fallbackModules, ticketData.ticketType);
+				}
+				// CI-83: a ticket with a template snapshot opens and runs with ITS structure, not the live template
+				if (isSnapshotTicketType(ticketData.ticketType)) {
+					const ticketFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
+					const templateSnapshot = await readTemplateSnapshot(this.fileService, ticketFolder);
+					if (templateSnapshot) {
+						schema = moduleFromSnapshot(templateSnapshot, schema);
+						// archived values and Legacy cards: never injected into runs
+						removedValues = [
+							...await readRemovedValues(this.fileService, ticketFolder),
+							...templateSnapshot.fields.filter(isLegacyComponent).map(f => ({ label: f.label || f.id, id: f.id, type: f.type, value: '', removedAt: '' }))
+						];
+					}
 				}
 			}
 
@@ -1383,6 +1400,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				});
 				Object.defineProperty(ticketResult, 'schema', {
 					value: schema,
+					enumerable: false,
+					configurable: true,
+					writable: true
+				});
+				Object.defineProperty(ticketResult, 'removedValues', {
+					value: removedValues,
 					enumerable: false,
 					configurable: true,
 					writable: true
@@ -1599,7 +1622,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}, { options, ticket: ticketResult, ticketFolder: runFolder, workspace: wsUri, origin: runOrigin, isCancelled, startTime });
 			}
 			const schema = ticketResult.schema;
-			const customMetadata = { ...ticketResult.customMetadata };
+			// CI-83: values of components removed from the ticket's structure (archived by an update) are never injected
+			const customMetadata = filterRunValues({ ...ticketResult.customMetadata }, schema?.fields ?? [], ticketResult.removedValues ?? []);
 			const inputOverrides = options.inputParams || {};
 
 			// Pre-populate context variables with initial ticket metadata
@@ -7406,6 +7430,21 @@ def get_outputs(ticket=None, *, ticket_id=None, ticket_name=None, tickets=None, 
             schema_paths.append(os.path.join(_ANYAGENT_GLOBAL_ENTITY_TYPE_DIR, f'{sv}.yml'))
     has_output_comp = False
     output_specs = []
+    # CI-83: a ticket with a template snapshot uses its own structure, not the live template
+    _snap_path = os.path.join(t_dir, '.agents', 'template_snapshot.json')
+    if os.path.exists(_snap_path):
+        try:
+            with open(_snap_path, 'r', encoding='utf-8') as _sf:
+                _snap = json.load(_sf)
+            for _f in (_snap.get('fields') or []):
+                if isinstance(_f, dict) and _f.get('type') in ('output', 'result'):
+                    has_output_comp = True
+                    for _sp in (_f.get('outputSpecs') or []):
+                        if isinstance(_sp, dict) and _sp.get('fieldKey') and _sp.get('enabled', True) is not False:
+                            output_specs.append({'fieldKey': _sp.get('fieldKey'), 'label': _sp.get('label') or _sp.get('fieldKey'), 'enabled': True})
+            schema_paths = []
+        except Exception:
+            pass
     for sp in schema_paths:
         if os.path.exists(sp):
             try:
