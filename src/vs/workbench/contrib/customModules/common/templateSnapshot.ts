@@ -665,6 +665,27 @@ export async function readRemovedValues(fileService: IFileService, ticketFolder:
 	}
 }
 
+/** CI-85: replaces the archive (an archived value restored by a version change leaves it). */
+export async function writeRemovedValues(fileService: IFileService, ticketFolder: URI, entries: readonly IRemovedValue[]): Promise<void> {
+	await fileService.writeFile(removedValuesUri(ticketFolder), VSBuffer.fromString(JSON.stringify({ version: 1, entries }, null, '\t') + '\n'));
+}
+
+/** CI-85: the archived value of a component that comes back (by id, then by label or a previous label); -1 when none. */
+export function findArchivedValue(entries: readonly IRemovedValue[], field: ICustomField): number {
+	const names = [field.label, field.id, ...previousLabelsOf(field)].filter((n): n is string => !!n);
+	for (let i = entries.length - 1; i >= 0; i--) {
+		if (field.id && entries[i].id === field.id) {
+			return i;
+		}
+	}
+	for (let i = entries.length - 1; i >= 0; i--) {
+		if (names.some(n => sameText(n, entries[i].label))) {
+			return i;
+		}
+	}
+	return -1;
+}
+
 export async function appendRemovedValues(fileService: IFileService, ticketFolder: URI, entries: readonly IRemovedValue[]): Promise<void> {
 	if (entries.length === 0) {
 		return;

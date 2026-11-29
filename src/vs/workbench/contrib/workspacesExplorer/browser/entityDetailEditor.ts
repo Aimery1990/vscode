@@ -87,8 +87,8 @@ import { countStepOutcomes, describeStepCounts, skippedBadgeText, stepSkipReason
 import { MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredentials, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, versionLabel } from '../../customModules/common/templateSnapshot.js';
-import { isSealedTicketStatus, ticketStatusOf, ticketVersionHint } from '../../customModules/common/templateVersions.js';
-import { buildRemovedComponentsDisclosure, buildTemplateVersionHint } from './ticketTemplateNotice.js';
+import { describeAvailableVersion, isSealedTicketStatus, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHint, versionChangeDirection } from '../../customModules/common/templateVersions.js';
+import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionHint } from './ticketTemplateNotice.js';
 import { versionedTemplateTitle } from './templateComparePreview.js';
 import { ticketMdUriOf } from './ticketTemplateUpdate.js';
 import { askNewTicketsChoice, runTemplateUpdateFlow } from './ticketTemplateUpdateFlow.js';
@@ -103,7 +103,7 @@ import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, rende
 import { IHumanDecisionService, IPendingHumanDecision, buildHumanDecision, parseButtonGroupValue } from '../../workflowsManager/common/humanDecision.js';
 import { getPathForFile } from '../../../../platform/dnd/browser/dnd.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
-import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
@@ -1039,6 +1039,11 @@ interface IParsedTicketData {
 	readmeNotes: string;
 	instructionNotes: string;
 	breadcrumbSegments?: Array<{ label: string; uri?: string }>;
+}
+
+/** CI-85: a row of the "Change Template Version" pick. */
+interface IVersionPick extends IQuickPickItem {
+	readonly template: ICustomModule;
 }
 
 export class EntityDetailEditor extends EditorPane {
@@ -21566,21 +21571,66 @@ ${interpolatedPrompt}`;
 		const parts: HTMLElement[] = [];
 		const change = this._templateChange;
 		const ticketUri = this._entityUri;
-		// CI-84: no banner on the ticket; a quiet "v4 available" hint (none on sealed tickets); clicking it opens the
-		// side-by-side preview and the component-by-component update of this ticket
+		// CI-84: no banner on the ticket; a quiet "v4 available" hint when the workspace's template is a newer version
+		// (none on sealed tickets); clicking it changes the ticket to that version (CI-85 flow, side-by-side preview)
 		const state = change?.state;
-		const ticketIsNewer = state?.ticketVersion !== undefined && state.liveVersion !== undefined && state.ticketVersion > state.liveVersion;
-		if (change && state?.changed && state.live && !ticketIsNewer && !this._ticketSealed && ticketUri && !this._isEmbeddedInWorkflow) {
-			parts.push(buildTemplateVersionHint(`${versionLabel(state.liveVersion)} available`, ticketVersionHint(state.liveVersion, state.ticketVersion), async () => {
-				// the workspace has no copy (it uses the global template): skipped components can become its copy
-				const root = change.liveIsGlobal ? await this._workspacesExplorerService.findWorkspaceRootUri(ticketUri).catch(() => undefined) : undefined;
-				void this._runTemplateUpdate(state, root);
-			}));
+		const olderVersion = state?.changed && (state.ticketVersion === undefined || (state.liveVersion !== undefined && state.ticketVersion < state.liveVersion));
+		if (change && state?.live && !this._ticketSealed && ticketUri && !this._isEmbeddedInWorkflow) {
+			const row = $('div.ticket-template-version-row', { style: 'display: flex; justify-content: flex-end; align-items: center; gap: 8px;' });
+			if (olderVersion) {
+				row.appendChild(buildTemplateVersionHint(`${versionLabel(state.liveVersion)} available`, ticketVersionHint(state.liveVersion, state.ticketVersion), () => {
+					void this._changeTemplateVersion(state.live);
+				}));
+			}
+			// CI-85: move this ticket to any version of its template (upgrade or downgrade)
+			row.appendChild(buildChangeTemplateVersionButton(state.ticketVersion, () => { void this._changeTemplateVersion(); }));
+			parts.push(row);
 		}
 		if (this._templateChange && this._removedComponentValues.length > 0) {
 			parts.push(buildRemovedComponentsDisclosure(this._removedComponentValues));
 		}
 		return parts;
+	}
+
+	/**
+	 * CI-85: "Change Template Version": picks a version (workspace / global, current or kept; `target` skips the pick)
+	 * and moves this ticket to it with the side-by-side preview and the component-by-component flow; then asks whether
+	 * new tickets use the choices.
+	 */
+	private async _changeTemplateVersion(target?: ICustomModule): Promise<void> {
+		const ticketUri = this._entityUri;
+		const snapshot = this._templateChange?.state.snapshot;
+		if (!ticketUri || !snapshot) {
+			return;
+		}
+		const globalDir = getAnyAgentGlobalFolders(this._storageService, this._environmentService.userHome).entityType;
+		if (!target) {
+			const versions = await listAvailableTemplateVersions(this._fileService, globalDir, ticketUri, this._entityType);
+			const ticketVersion = this._templateChange?.state.ticketVersion;
+			const picks: IVersionPick[] = versions.map(v => {
+				const current = v.hash === snapshot.hash;
+				const direction = versionChangeDirection(ticketVersion, v.version);
+				return {
+					label: describeAvailableVersion(v),
+					description: current ? 'this ticket' : direction === 'upgrade' ? 'upgrade' : direction === 'downgrade' ? 'downgrade' : 'change',
+					template: v.template
+				};
+			});
+			if (picks.length === 0) {
+				this._notificationService.info('No template version found for this ticket.');
+				return;
+			}
+			const picked = await this._quickInputService.pick(picks, {
+				title: `Change Template Version: ${basename(ticketUri)} uses ${versionLabel(ticketVersion)}`,
+				placeHolder: 'Pick the version to move this ticket to (higher: upgrade, lower: downgrade)'
+			});
+			if (!picked) {
+				return;
+			}
+			target = picked.template;
+		}
+		const root = await this._workspacesExplorerService.findWorkspaceRootUri(ticketUri).catch(() => undefined);
+		await this._runTemplateUpdate(computeTemplateChangeState(snapshot, target), root);
 	}
 
 	/** CI-83: the new template as a read-only ticket-like preview in the side group, marked against this ticket. */

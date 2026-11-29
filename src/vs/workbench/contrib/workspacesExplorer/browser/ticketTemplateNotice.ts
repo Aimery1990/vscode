@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $ } from '../../../../base/browser/dom.js';
-import { IRemovedValue } from '../../customModules/common/templateSnapshot.js';
+import { IRemovedValue, versionLabel } from '../../customModules/common/templateSnapshot.js';
 
 /*
  * CI-83: the read-only "Removed components (n)" list of archived values. CI-84: the "Template updated" banner is gone;
@@ -19,13 +19,24 @@ export function buildTemplateVersionHint(label: string, tooltip: string, onClick
 		type: 'button',
 		title: tooltip,
 		'aria-label': tooltip,
-		style: 'align-self: flex-end; display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; font-size: 11px; border-radius: 10px; cursor: pointer; background: transparent; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.15)); opacity: 0.85;'
+		style: 'display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; font-size: 11px; border-radius: 10px; cursor: pointer; background: transparent; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.15)); opacity: 0.85;'
 	},
 		$('span', { style: 'width: 6px; height: 6px; border-radius: 50%; background: #38bdf8; display: inline-block;' }),
 		$('span', undefined, label)
 	);
 	hint.onclick = e => { e.preventDefault(); onClick(); };
 	return hint;
+}
+
+/** CI-85: "Change Template Version": move the ticket to any version of its template. */
+export function buildChangeTemplateVersionButton(ticketVersion: number | undefined, onClick: () => void): HTMLElement {
+	const btn = $<HTMLButtonElement>('button.ticket-change-template-version-btn', {
+		type: 'button',
+		title: `This ticket uses template ${versionLabel(ticketVersion)}. Move it to another version (upgrade or downgrade), component by component.`,
+		style: 'padding: 1px 8px; font-size: 11px; border-radius: 10px; cursor: pointer; background: transparent; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.15));'
+	}, 'Change Template Version');
+	btn.onclick = e => { e.preventDefault(); onClick(); };
+	return btn;
 }
 
 function preview(value: string): string {

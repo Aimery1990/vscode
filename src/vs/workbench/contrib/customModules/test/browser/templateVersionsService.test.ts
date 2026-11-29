@@ -169,7 +169,7 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 
 		const dialog = new ScriptedDialog((message, labels) => {
 			if (/^Step /.test(message)) {
-				return 'Apply';
+				return labels[0];
 			}
 			if (/still needs? review/.test(message)) {
 				return labels.find(l => l.startsWith('Review'))!;
@@ -186,12 +186,12 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		}, groups, tpl(F3, { version: 3 }), true);
 		assert.strictEqual(result.updated, 3);
 		assert.deepStrictEqual(result.reviewed, ['v:2', 'v:1']);
-		const order = dialog.messages.map(m => m.replace(/^Step \d+ of \d+: .*/, 'Step').replace(/^Update .*/, 'Update?'));
+		const order = dialog.messages.map(m => m.replace(/^Step \d+ of \d+: .*/, 'Step').replace(/^Update .*/, 'Update?').replace(/^(Upgrade|Change|Downgrade) .*/, 'Safe'));
 		const compact = order.filter((m, i) => m !== order[i - 1]);
 		assert.deepStrictEqual(compact, [
-			'Step', 'Update?', 'Use these choices for new CI84 Case tickets from now on?',
+			'Safe', 'Update?', 'Use these choices for new CI84 Case tickets from now on?',
 			'2 tickets on v1 still need review.',
-			'Step', 'Update?'
+			'Safe', 'Step', 'Update?'
 		]);
 		// first group wrote this workspace's copy (v3, the v2 copy kept in the history); for the older group the
 		// result equals the copy already in use, so nothing more was asked or written
@@ -218,7 +218,7 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		const groups = groupByTemplateVersion([await mk('A', F2, 2), await mk('B', F1, 1)], t => t.snapshot);
 		const dialog = new ScriptedDialog((message, labels) => {
 			if (/^Step /.test(message)) {
-				return 'Apply';
+				return labels[0];
 			}
 			if (/still needs? review/.test(message)) {
 				return 'Later';

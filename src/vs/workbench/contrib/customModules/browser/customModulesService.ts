@@ -27,7 +27,8 @@ import { clashesWithBuiltInTicketType, getTemplateNameClashError, getTemplateNam
 import { ICustomModulesService } from '../common/customModules.js';
 import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.js';
 import { getAnyAgentGlobalFolders } from '../common/anyagentGlobalPaths.js';
-import { backupWorkspaceTemplate, nextTemplateVersion, setTemplateSource, templateSourceOf } from '../common/templateVersions.js';
+import { backupTemplateToDir, backupWorkspaceTemplate, globalTemplateHistoryDir, nextTemplateVersion, setTemplateSource, templateSourceOf } from '../common/templateVersions.js';
+import { templateVersionOf } from '../common/templateSnapshot.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 
@@ -505,6 +506,14 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 					// CI-84: saving the global template no longer overwrites the workspace copies; a workspace on an older
 					// global version is told so ("Global template "X" has a newer version") and decides itself
 					const globalFile = URI.joinPath(globalDir, filename);
+					// CI-85: the global template's previous version is kept too (any version can be retrieved)
+					if (existingMod && nextTemplateVersion(existingMod, m) !== templateVersionOf(existingMod)) {
+						try {
+							await backupTemplateToDir(this.fileService, globalTemplateHistoryDir(globalDir, m.id), globalFile);
+						} catch (err) {
+							console.error('Failed to keep the previous version of the global template:', err);
+						}
+					}
 					await this._writeYamlFile(globalFile, { ...fileData, storageScope: 'global' });
 				} else if (targetUri) {
 					const localFile = URI.joinPath(targetUri, '.agents', 'entity_type', filename);

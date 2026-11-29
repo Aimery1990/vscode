@@ -12,19 +12,20 @@ import {
 	TemplateStepDecision, templateVersionOf, versionLabel
 } from '../../customModules/common/templateSnapshot.js';
 import {
-	applyNewTicketsChoice, choicesDifferFromWorkspace, defaultNewTicketsChoice, INewTicketsChoiceResult, newTicketsQuestion, NewTicketsChoice, templateFromChoices
+	applyNewTicketsChoice, choicesDifferFromWorkspace, defaultNewTicketsChoice, INewTicketsChoiceResult, newTicketsQuestion, NewTicketsChoice, templateFromChoices,
+	versionChangeDirection
 } from '../../customModules/common/templateVersions.js';
 import { applyTemplateDecisionsToTicket } from './ticketTemplateUpdate.js';
 
 /*
- * CI-83: "Update to latest template", component by component. Every changed component (new, modified / renamed,
- * deleted) is one step: the person chooses Apply / Skip (a deleted one: "Hide (keep data archived)" / "Keep as Legacy"
- * / Skip) or "Cancel update". Nothing is written until the final confirmation. The same steps serve one ticket (ticket
+ * CI-83 / CI-85: moving tickets to another template version, component by component. New components are added
+ * automatically ("Apply All Safe Changes"); every changed or removed component is one step: "Replace with the vN
+ * version" / "Keep current" (removed: "Hide (keep data archived)" / "Keep as Legacy" / Skip) or "Cancel update".
+ * Nothing is written until the final confirmation. The same steps serve one ticket (ticket
  * page) and a batch (template designer): with tickets on different snapshot versions the steps are the union of their
  * changes, and tickets that can't take a decision cleanly are left unchanged and listed at the final confirmation.
  *
- * Skipped components keep the ticket's current version; the ticket stays marked "Template updated" until they are
- * applied (its snapshot then still differs from the template).
+ * Kept / skipped components keep the ticket's current version; the snapshot records the target version.
  */
 
 export interface ITemplateUpdateTarget {
@@ -57,33 +58,63 @@ export interface ITemplateUpdateFlowResult {
 
 type StepAnswer = TemplateStepDecision | 'cancel';
 
-function stepDetail(step: ITemplateUpdateStep): string {
+function stepDetail(step: ITemplateUpdateStep, to: string): string {
 	switch (step.kind) {
-		case 'added': return 'Apply adds this component to the ticket. Skip leaves it out for now.';
-		case 'modified': return `Apply takes the new version${step.renamedFrom ? ` (its value moves from "${step.renamedFrom}" to "${step.label}")` : ''}: settings this ticket never changed take the template's value, settings it changed are kept. Skip keeps the current version.`;
-		case 'deleted': return 'Hide (keep data archived): the card is no longer shown and its value is archived, not used in runs.\nKeep as Legacy: the card stays visible and read-only with a "Legacy" badge; its value is kept but not used in runs.\nSkip: keep the component as it is for now.';
+		case 'added': return 'Added automatically.';
+		case 'modified': return `Replace with the ${to} version${step.renamedFrom ? ` (its value moves from "${step.renamedFrom}" to "${step.label}")` : ''}: settings this ticket never changed take the template's value, settings it changed are kept.\nKeep current: this ticket keeps its version of the component.`;
+		case 'deleted': return `${to} has no "${step.label}".\nHide (keep data archived): the card is no longer shown and its value is archived, not used in runs (it comes back if the ticket moves to a version that has the component again).\nKeep as Legacy: the card stays visible and read-only with a "Legacy" badge; its value is kept but not used in runs.\nSkip: keep the component as it is for now.`;
 	}
 }
 
-/** Runs the confirmation and, when confirmed, updates the compatible targets. */
+/**
+ * CI-85: moves the tickets to `live` (any version: newer = upgrade, older = downgrade; the tickets' snapshots are the
+ * "from" side). Components only in the target are added without a question ("Apply All Safe Changes"), with their
+ * archived value restored when the ticket has one; for a changed component: "Replace with the vN version" / "Keep
+ * current"; for a component the target doesn't have: Hide (archive) / Keep as Legacy / Skip. Nothing is written
+ * until the final confirmation; the snapshots record the target version.
+ */
 export async function runTemplateUpdateFlow(deps: ITemplateUpdateFlowDeps, targets: readonly ITemplateUpdateTarget[], live: ICustomModule, options: ITemplateUpdateFlowOptions = {}): Promise<ITemplateUpdateFlowResult> {
 	const name = live.name || live.id;
+	const targetVersion = templateVersionOf(live);
+	const to = versionLabel(targetVersion);
 	const liveFields = normalizeTemplateFields(live);
 	const plan = planTemplateBatch(targets.map(t => t.snapshot.fields), liveFields);
 	const decisions = new Map<string, TemplateStepDecision>();
 	const isBatch = targets.length > 1;
+	const who = isBatch ? `${targets.length} tickets` : targets[0]?.ticketId ?? 'the ticket';
+	const from = targets[0]?.snapshot.templateVersion;
+	const direction = versionChangeDirection(isBatch ? undefined : from, targetVersion);
+	const verb = direction === 'upgrade' ? 'Upgrade' : direction === 'downgrade' ? 'Downgrade' : 'Change';
+	const safe = plan.steps.filter(s => s.kind === 'added');
+	const questions = plan.steps.filter(s => s.kind !== 'added');
+	for (const s of safe) {
+		decisions.set(s.key, 'apply');
+	}
 	try {
-		for (let i = 0; i < plan.steps.length; i++) {
-			const step = plan.steps[i];
+		if (safe.length) {
+			options.highlight?.(safe[0].key);
+			const { result: go } = await deps.dialogService.prompt<boolean>({
+				type: 'info',
+				message: `${verb} ${who}${!isBatch && from !== undefined ? ` from ${versionLabel(from)}` : ''} to "${name}" ${to}`,
+				detail: `${safe.length} new component${safe.length === 1 ? '' : 's'} (${safe.map(s => `"${s.label}"`).join(', ')}) will be added automatically; an archived value is restored when the ticket has one.${questions.length ? `\n${questions.length} change${questions.length === 1 ? '' : 's'} need${questions.length === 1 ? 's' : ''} your choice next.` : ''}`,
+				buttons: [{ label: 'Apply All Safe Changes', run: () => true }],
+				cancelButton: { label: 'Cancel', run: () => false }
+			});
+			if (!go) {
+				return { cancelled: true, updated: [], excluded: [], failed: [] };
+			}
+		}
+		for (let i = 0; i < questions.length; i++) {
+			const step = questions[i];
 			options.highlight?.(step.key);
 			const appliesTo = plan.perTicket.filter(steps => steps.some(s => s.key === step.key)).length;
 			const buttons = step.kind === 'deleted'
 				? [{ label: 'Hide (keep data archived)', run: (): StepAnswer => 'hide' }, { label: 'Keep as Legacy', run: (): StepAnswer => 'legacy' }, { label: 'Skip', run: (): StepAnswer => 'skip' }]
-				: [{ label: 'Apply', run: (): StepAnswer => 'apply' }, { label: 'Skip', run: (): StepAnswer => 'skip' }];
+				: [{ label: `Replace with the ${to} version`, run: (): StepAnswer => 'apply' }, { label: 'Keep current', run: (): StepAnswer => 'skip' }];
 			const { result } = await deps.dialogService.prompt<StepAnswer>({
 				type: 'info',
-				message: `Step ${i + 1} of ${plan.steps.length}: ${describeTemplateStep(step)}`,
-				detail: `${stepDetail(step)}${isBatch ? `\n\nApplies to ${appliesTo} of ${targets.length} selected tickets.` : ''}`,
+				message: `Step ${i + 1} of ${questions.length}: ${describeTemplateStep(step)}`,
+				detail: `${stepDetail(step, to)}${isBatch ? `\n\nApplies to ${appliesTo} of ${targets.length} selected tickets.` : ''}`,
 				buttons,
 				cancelButton: { label: 'Cancel update', run: (): StepAnswer => 'cancel' }
 			});
@@ -98,14 +129,12 @@ export async function runTemplateUpdateFlow(deps: ITemplateUpdateFlowDeps, targe
 
 	const excluded = plan.incompatible.map(i => targets[i]);
 	const compatible = targets.filter((_, i) => !plan.incompatible.includes(i));
-	const count = (d: TemplateStepDecision) => [...decisions.values()].filter(v => v === d).length;
+	const count = (kind: string | undefined, d: TemplateStepDecision) => plan.steps.filter(s => (!kind || s.kind === kind) && decisions.get(s.key) === d).length;
 	const summary = [
-		`Apply: ${count('apply')}`, `Skip: ${count('skip')}`, `Hide (archived): ${count('hide')}`, `Keep as Legacy: ${count('legacy')}`
+		`Added: ${safe.length}`, `Replaced: ${count('modified', 'apply')}`, `Kept current: ${count('modified', 'skip')}`,
+		`Hide (archived): ${count('deleted', 'hide')}`, `Keep as Legacy: ${count('deleted', 'legacy')}`, `Skip: ${count('deleted', 'skip')}`
 	].join(' · ');
 	const notes: string[] = [summary];
-	if (count('skip') > 0) {
-		notes.push('Skipped components keep their current version: the ticket stays marked "Template updated" until they are applied.');
-	}
 	if (excluded.length > 0) {
 		notes.push(`These ${excluded.length} tickets can't be updated together and were left unchanged: ${excluded.map(t => t.ticketId).join(', ')}. Update them one by one from their ticket page.`);
 	}
@@ -116,8 +145,8 @@ export async function runTemplateUpdateFlow(deps: ITemplateUpdateFlowDeps, targe
 	const { result: confirmed } = await deps.dialogService.prompt<boolean>({
 		type: 'info',
 		message: isBatch || compatible.length !== 1
-			? `Update ${compatible.length} ticket(s) to the latest template "${name}"?`
-			: `Update ${compatible[0].ticketId} to the latest template "${name}"?`,
+			? `Update ${compatible.length} ticket(s) to template "${name}" ${to}?`
+			: `Update ${compatible[0].ticketId} to template "${name}" ${to}?`,
 		detail: notes.join('\n\n'),
 		buttons: [{ label: 'Update', run: () => true }],
 		cancelButton: { label: 'Cancel', run: () => false }
@@ -127,15 +156,20 @@ export async function runTemplateUpdateFlow(deps: ITemplateUpdateFlowDeps, targe
 	}
 	const updated: ITemplateUpdateTarget[] = [];
 	const failed: { target: ITemplateUpdateTarget; error: string }[] = [];
+	const restored = new Set<string>();
 	for (const target of compatible) {
-		const r = await applyTemplateDecisionsToTicket(deps.fileService, target.folder, live, decisions, 'User');
+		const r = await applyTemplateDecisionsToTicket(deps.fileService, target.folder, live, decisions, 'User', new Date(), { restoreArchived: true, targetVersion });
 		if (r.ok) {
 			updated.push(target);
+			r.restored?.forEach(l => restored.add(l));
 		} else {
 			failed.push({ target, error: r.error || 'unknown error' });
 		}
 	}
-	const parts = [`Updated ${updated.length} ticket(s) to the latest template "${name}" (${summary}).`];
+	const parts = [`Updated ${updated.length} ticket(s) to template "${name}" ${to} (${summary}).`];
+	if (restored.size) {
+		parts.push(`Restored archived value: ${[...restored].map(l => `"${l}"`).join(', ')}.`);
+	}
 	if (excluded.length) {
 		parts.push(`Left unchanged (can't be updated together): ${excluded.map(t => t.ticketId).join(', ')}.`);
 	}

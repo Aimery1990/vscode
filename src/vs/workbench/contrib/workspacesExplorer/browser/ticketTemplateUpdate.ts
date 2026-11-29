@@ -6,8 +6,9 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import {
-	appendRemovedValues, applyTemplateDecisions, describeTemplateStep, ITemplateDecisionResult, ITemplateSnapshot, normalizeTemplateFields,
-	parseTicketValues, readTemplateSnapshot, replaceTicketValues, settingDisplayName, snapshotAfterUpdate, TemplateStepDecision, writeTemplateSnapshot
+	appendRemovedValues, applyTemplateDecisions, describeTemplateStep, findArchivedValue, ITemplateDecisionResult, ITemplateSnapshot, normalizeTemplateFields,
+	parseTicketValues, readRemovedValues, readTemplateSnapshot, replaceTicketValues, settingDisplayName, snapshotAfterUpdate, TemplateStepDecision, versionLabel,
+	writeRemovedValues, writeTemplateSnapshot
 } from '../../customModules/common/templateSnapshot.js';
 import { ticketStatusOf } from '../../customModules/common/templateVersions.js';
 import { TicketChangeActorKind } from '../common/ticketChangeLog.js';
@@ -26,6 +27,15 @@ export interface ITicketTemplateUpdateResult {
 	readonly ok: boolean;
 	readonly error?: string;
 	readonly result?: ITemplateDecisionResult;
+	/** CI-85: components that came back with their archived value ("Restored archived value"). */
+	readonly restored?: string[];
+}
+
+export interface IApplyTemplateOptions {
+	/** CI-85: a component that comes back gets its archived value (from `.agents/removed_values.json`) again. */
+	readonly restoreArchived?: boolean;
+	/** CI-85: the template version the ticket was changed to (recorded in the snapshot). */
+	readonly targetVersion?: number;
 }
 
 export function ticketMdUriOf(ticketFolder: URI): URI {
@@ -60,7 +70,7 @@ export function describeTemplateUpdate(result: ITemplateDecisionResult): string[
  * Applies the confirmed decisions to one snapshot ticket: writes ticket.md (values), the archive, the new snapshot and a
  * work-log entry. Never throws: failures come back as `ok: false`.
  */
-export async function applyTemplateDecisionsToTicket(fileService: IFileService, ticketFolder: URI, live: ICustomModule, decisions: ReadonlyMap<string, TemplateStepDecision>, actor: TicketChangeActorKind = 'User', now: Date = new Date()): Promise<ITicketTemplateUpdateResult> {
+export async function applyTemplateDecisionsToTicket(fileService: IFileService, ticketFolder: URI, live: ICustomModule, decisions: ReadonlyMap<string, TemplateStepDecision>, actor: TicketChangeActorKind = 'User', now: Date = new Date(), options: IApplyTemplateOptions = {}): Promise<ITicketTemplateUpdateResult> {
 	try {
 		const snapshot = await readTemplateSnapshot(fileService, ticketFolder);
 		if (!snapshot) {
@@ -70,23 +80,48 @@ export async function applyTemplateDecisionsToTicket(fileService: IFileService, 
 		const ticketMd = ticketMdUriOf(ticketFolder);
 		const content = (await fileService.readFile(ticketMd)).value.toString();
 		const result = applyTemplateDecisions(parseTicketValues(content), snapshot.fields, liveFields, decisions);
-		const newContent = replaceTicketValues(content, result.values);
+		let values = result.values;
+		// CI-85: a component that comes back (e.g. a downgrade) gets its archived value again
+		const restored: string[] = [];
+		if (options.restoreArchived) {
+			const archive = await readRemovedValues(fileService, ticketFolder);
+			for (const step of result.applied) {
+				const field = step.newField;
+				const label = field && (field.label || field.id);
+				if (step.kind !== 'added' || !field || !label || values[label] !== undefined) {
+					continue;
+				}
+				const idx = findArchivedValue(archive, field);
+				if (idx >= 0) {
+					values = { ...values, [label]: archive[idx].value };
+					archive.splice(idx, 1);
+					restored.push(label);
+				}
+			}
+			if (restored.length) {
+				await writeRemovedValues(fileService, ticketFolder, archive);
+			}
+		}
+		const newContent = replaceTicketValues(content, values);
 		if (newContent !== content) {
 			await writeTicketFile(fileService, ticketMd, newContent, actor);
 		}
 		await appendRemovedValues(fileService, ticketFolder, result.removed.map(r => ({ ...r, removedAt: now.toISOString() })));
-		await writeTemplateSnapshot(fileService, ticketFolder, snapshotAfterUpdate(snapshot, live, result.fields, now));
-		const lines = describeTemplateUpdate(result);
+		const nextSnapshot = snapshotAfterUpdate(snapshot, live, result.fields, now);
+		await writeTemplateSnapshot(fileService, ticketFolder, options.targetVersion !== undefined ? { ...nextSnapshot, templateVersion: options.targetVersion } : nextSnapshot);
+		const lines = [...restored.map(l => `Restored archived value: "${l}"`), ...describeTemplateUpdate(result)];
 		try {
 			await new TicketWorklogStorage(fileService).saveWorklog(ticketFolder, {
-				update_summary: `Updated to the latest template "${live.name || live.id}"${result.skipped.length ? ` (${result.skipped.length} component(s) skipped)` : ''}`,
+				update_summary: options.targetVersion !== undefined
+					? `Changed to template "${live.name || live.id}" ${versionLabel(options.targetVersion)}${result.skipped.length ? ` (${result.skipped.length} component(s) kept as they were)` : ''}`
+					: `Updated to the latest template "${live.name || live.id}"${result.skipped.length ? ` (${result.skipped.length} component(s) skipped)` : ''}`,
 				update_details: lines.length ? lines.map(l => `- ${l}`).join('\n') : '- Component order updated.',
 				update_by: actor
 			}, { customDate: new Date(now.getTime()) });
 		} catch (err) {
 			console.error('Failed to write the template update work-log entry:', err);
 		}
-		return { ticketFolder, ok: true, result };
+		return { ticketFolder, ok: true, result, restored };
 	} catch (err) {
 		return { ticketFolder, ok: false, error: err instanceof Error ? err.message : String(err) };
 	}

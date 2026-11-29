@@ -473,3 +473,95 @@ export function templateSourceOf(template: object): ITemplateSource | undefined 
 	const v = Reflect.get(template, TEMPLATE_SOURCE_KEY);
 	return v && typeof v === 'object' ? v as ITemplateSource : undefined;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-85: every version of a template (global and workspace, current and kept), to move a ticket to any of them
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** `<global root>/entity_type_history/<id>`: the global template's versions, kept before each content change. */
+export function globalTemplateHistoryDir(globalTemplateDir: URI, templateId: string): URI {
+	return URI.joinPath(globalTemplateDir, '..', TEMPLATE_HISTORY_DIR_NAME, fileSafeId(templateId));
+}
+
+export type TemplateVersionSource = 'workspace' | 'global' | 'workspaceHistory' | 'globalHistory';
+
+export interface IAvailableTemplateVersion {
+	readonly version: number;
+	readonly template: ICustomModule;
+	/** Components hash. */
+	readonly hash: string;
+	/** "2026-11-29 10:12:03", when known. */
+	readonly date?: string;
+	/** Where it comes from; the first (most current) source wins when two sources hold the same version. */
+	readonly sources: TemplateVersionSource[];
+}
+
+const SOURCE_LABELS: Record<TemplateVersionSource, string> = {
+	workspace: 'workspace current', global: 'global current', workspaceHistory: 'workspace history', globalHistory: 'global history'
+};
+
+/** "v3 · 2026-11-29 10:12:03 · workspace current, global history" */
+export function describeAvailableVersion(v: IAvailableTemplateVersion): string {
+	return [versionLabel(v.version), ...(v.date ? [v.date] : []), v.sources.map(s => SOURCE_LABELS[s]).join(', ')].join(' · ');
+}
+
+function dateOf(mod: ICustomModule | undefined): string | undefined {
+	const t = mod?.updatedAt;
+	if (typeof t !== 'number' || !Number.isFinite(t) || t <= 0) {
+		return undefined;
+	}
+	const d = new Date(t);
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/**
+ * The versions a ticket of `typeId` in `startFolder` can move to: the workspace copy, the global template and both
+ * histories, one entry per version and content (newest version first).
+ */
+export async function listAvailableTemplateVersions(fileService: IFileService, globalTemplateDir: URI, startFolder: URI, typeId: string): Promise<IAvailableTemplateVersion[]> {
+	const loc = await findTemplateLocations(fileService, globalTemplateDir, startFolder, typeId);
+	const found: { source: TemplateVersionSource; template: ICustomModule; date?: string }[] = [];
+	if (loc.workspaceCopy) {
+		found.push({ source: 'workspace', template: loc.workspaceCopy.module, date: dateOf(loc.workspaceCopy.module) });
+	}
+	if (loc.global) {
+		found.push({ source: 'global', template: loc.global.module, date: dateOf(loc.global.module) });
+	}
+	const id = (loc.workspaceCopy ?? loc.global)?.module.id ?? typeId;
+	const histories: [TemplateVersionSource, ITemplateHistoryEntry[]][] = [
+		['workspaceHistory', loc.workspaceCopy ? await listTemplateHistory(fileService, loc.workspaceCopy.root, id) : []],
+		['globalHistory', await listTemplateHistoryDir(fileService, globalTemplateHistoryDir(globalTemplateDir, id), id)]
+	];
+	for (const [source, entries] of histories) {
+		for (const e of entries) {
+			try {
+				const mod = parseTemplateYaml((await fileService.readFile(e.uri)).value.toString()) as ICustomModule;
+				if (mod && typeof mod === 'object') {
+					found.push({ source, template: mod, date: e.savedAt });
+				}
+			} catch { /* unreadable */ }
+		}
+	}
+	const byKey = new Map<string, { version: number; template: ICustomModule; hash: string; date?: string; sources: TemplateVersionSource[] }>();
+	for (const f of found) {
+		const k = knownTemplateVersion(f.template);
+		const key = `${k.version}:${k.hash}`;
+		const existing = byKey.get(key);
+		if (existing) {
+			if (!existing.sources.includes(f.source)) {
+				existing.sources.push(f.source);
+			}
+		} else {
+			byKey.set(key, { version: k.version, template: f.template, hash: k.hash, date: f.date, sources: [f.source] });
+		}
+	}
+	return [...byKey.values()].sort((a, b) => b.version - a.version);
+}
+
+/** "upgrade" / "downgrade" / "change" (same or unknown version). */
+export function versionChangeDirection(from: number | undefined, to: number): 'upgrade' | 'downgrade' | 'change' {
+	if (from === undefined || from === to) {
+		return 'change';
+	}
+	return to > from ? 'upgrade' : 'downgrade';
+}

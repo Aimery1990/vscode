@@ -14,7 +14,7 @@ import { askNewTicketsChoice, runTemplateUpdateFlow } from '../../workspacesExpl
 import {
 	describeTemplateStep, findTemplateLocations, hashTemplateFields, normalizeTemplateFields, snapshotTemplateVersion, templateUpdateSteps, templateVersionOf, versionLabel
 } from '../common/templateSnapshot.js';
-import { groupByTemplateVersion, isSealedTicketStatus, ITemplateVersionGroup, knownTemplateVersions, stillNeedsReviewMessage } from '../common/templateVersions.js';
+import { describeAvailableVersion, groupByTemplateVersion, isSealedTicketStatus, ITemplateVersionGroup, knownTemplateVersions, listAvailableTemplateVersions, stillNeedsReviewMessage } from '../common/templateVersions.js';
 
 /*
  * CI-83: the template designer's "Tickets using this template": lists the tickets of the current workspaces (the
@@ -109,17 +109,17 @@ export async function runGroupedTemplateUpdate(deps: IGroupedUpdateDeps, groups:
  * group by group. The target is the template this workspace uses (its copy, else the global one). Returns the number
  * of updated tickets.
  */
-export async function showTicketsUsingTemplate(deps: ITemplateTicketsUpdateDeps, templateId: string, templateName: string, workspaceUri?: URI): Promise<number> {
+export async function showTicketsUsingTemplate(deps: ITemplateTicketsUpdateDeps, templateId: string, templateName: string, workspaceUri?: URI, chosenTarget?: ICustomModule): Promise<number> {
 	const roots = (await deps.workspacesExplorerService.getWorkspaces()).map(w => w.uri);
 	const currentRoot = workspaceUri ?? roots[0];
 	const locations = await findTemplateLocations(deps.fileService, deps.globalTemplateDir, currentRoot, templateId);
 	// CI-84: tickets are brought to the template this workspace uses (its copy, else the global one)
-	const target = (locations.workspaceCopy ?? locations.global)?.module;
+	// CI-85: or any version the person picked ("Change Tickets to a Version")
+	const target = chosenTarget ?? (locations.workspaceCopy ?? locations.global)?.module;
 	if (!target) {
 		deps.notificationService.warn(`Template "${templateName}" was not found.`);
 		return 0;
 	}
-	const isGlobalTarget = !locations.workspaceCopy;
 	const groupDeps: IGroupedUpdateDeps = { ...deps, currentRoot, allRoots: roots };
 	// CI-84: sealed tickets (Done, Removed, any terminal status) are never updated and never counted
 	const tickets = (await findTicketsUsingTemplate(deps.fileService, roots, templateId)).filter(t => !isSealedTicketStatus(t.status, target.statuses));
@@ -130,7 +130,7 @@ export async function showTicketsUsingTemplate(deps: ITemplateTicketsUpdateDeps,
 	// a ticket on a newer version than this workspace's template is left alone
 	const pending = tickets.filter(t => {
 		const v = snapshotTemplateVersion(t.snapshot, known);
-		return t.snapshot.hash !== liveHash && (v === undefined || v <= targetVersion);
+		return t.snapshot.hash !== liveHash && (chosenTarget !== undefined || v === undefined || v <= targetVersion);
 	});
 	const groups = groupByTemplateVersion(pending, t => t.snapshot, known);
 	if (groups.length === 0) {
@@ -153,7 +153,9 @@ export async function showTicketsUsingTemplate(deps: ITemplateTicketsUpdateDeps,
 	}
 	const selected = await deps.quickInputService.pick<ITicketPick>(items, {
 		canPickMany: true,
-		title: `Tickets using template "${templateName}" ${versionLabel(templateVersionOf(target))} (${pending.length} of ${tickets.length} on an older version)`,
+		title: chosenTarget
+			? `Change tickets of "${templateName}" to ${versionLabel(targetVersion)} (${pending.length} of ${tickets.length} on another version)`
+			: `Tickets using template "${templateName}" ${versionLabel(templateVersionOf(target))} (${pending.length} of ${tickets.length} on an older version)`,
 		placeHolder: groups.length > 1
 			? `Pick the tickets to update to ${versionLabel(templateVersionOf(target))}; the newest old version is reviewed first, then each older one`
 			: 'Pick the tickets to update to the latest template'
@@ -163,6 +165,31 @@ export async function showTicketsUsingTemplate(deps: ITemplateTicketsUpdateDeps,
 	}
 	const picked = new Set(selected.map(p => p.ticket));
 	const pickedGroups = groups.map(g => ({ ...g, items: g.items.filter(t => picked.has(t)) })).filter(g => g.items.length > 0);
-	const result = await runGroupedTemplateUpdate(groupDeps, pickedGroups, target, isGlobalTarget);
+	const result = await runGroupedTemplateUpdate(groupDeps, pickedGroups, target, true);
 	return result.updated;
+}
+
+/**
+ * CI-85: "Change Tickets to a Version": pick any version of the template (workspace / global, current or kept), then
+ * the tickets on other versions (grouped by their version, sealed ones left out) and move them to it.
+ */
+export async function changeTicketsToVersion(deps: ITemplateTicketsUpdateDeps, templateId: string, templateName: string, workspaceUri: URI | undefined): Promise<number> {
+	const roots = (await deps.workspacesExplorerService.getWorkspaces()).map(w => w.uri);
+	const root = workspaceUri ?? roots[0];
+	if (!root) {
+		return 0;
+	}
+	const versions = await listAvailableTemplateVersions(deps.fileService, deps.globalTemplateDir, root, templateId);
+	if (versions.length === 0) {
+		deps.notificationService.warn(`Template "${templateName}" was not found.`);
+		return 0;
+	}
+	const picked = await deps.quickInputService.pick(versions.map(v => ({ label: describeAvailableVersion(v), version: v })), {
+		title: `Change tickets of "${templateName}" to a version`,
+		placeHolder: 'Pick the version (the tickets on other versions are listed next)'
+	});
+	if (!picked) {
+		return 0;
+	}
+	return showTicketsUsingTemplate(deps, templateId, templateName, root, picked.version.template);
 }

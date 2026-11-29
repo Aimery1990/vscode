@@ -66,7 +66,7 @@ import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, rende
 import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { showTicketsUsingTemplate } from './templateTicketsUpdate.js';
+import { changeTicketsToVersion, showTicketsUsingTemplate } from './templateTicketsUpdate.js';
 import { showTemplateVersionHistory } from './templateVersionHistory.js';
 import { templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
@@ -916,6 +916,26 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}, activeMod.id, activeMod.name || activeMod.id, input.workspaceUri));
 		};
 
+		// CI-85: move tickets to any version of this template (upgrade or downgrade)
+		const changeVersionBtn = append(headerActions, $('button.monaco-button.schema-change-version-btn', {
+			type: 'button',
+			style: 'height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; background: rgba(251, 191, 36, 0.08); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.30); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; flex-shrink: 0;',
+			title: 'Pick any version of this template and move tickets on other versions to it, component by component'
+		}));
+		append(changeVersionBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.versions), { style: 'font-size: 13px;' }));
+		append(changeVersionBtn, $('span', {}, 'Change Tickets to a Version'));
+		changeVersionBtn.onclick = async (e) => {
+			e.stopPropagation();
+			await this._instantiationService.invokeFunction(accessor => changeTicketsToVersion({
+				fileService: accessor.get(IFileService),
+				quickInputService: accessor.get(IQuickInputService),
+				notificationService: this.notificationService,
+				dialogService: accessor.get(IDialogService),
+				workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
+				globalTemplateDir: this.customModulesService.getGlobalEntityTypeDir()
+			}, activeMod.id, activeMod.name || activeMod.id, input.workspaceUri));
+		};
+
 		// CI-84: the versions of this workspace's copy kept before each overwrite; "Use This Version" puts one back
 		const versionHistoryBtn = append(headerActions, $('button.monaco-button.schema-version-history-btn', {
 			type: 'button',
@@ -965,6 +985,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			previewHeaderBtn.style.display = 'none';
 			ticketsUsingBtn.style.display = 'none';
 			versionHistoryBtn.style.display = 'none';
+			changeVersionBtn.style.display = 'none';
 			toggleStatusBtn.style.display = 'none';
 			deleteBtn.style.display = 'none';
 		}
