@@ -12,7 +12,7 @@ import { isLegacyComponent, matchTemplateFields, structuralFields, templateUpdat
  * the ticket. Both pages mark their cards from one compare session:
  * - template side: "New" on added components, "Modified" (with "Renamed from <old>") on changed ones, and the
  *   deleted components' old cards at their old place, greyed out, title struck through, "Deleted";
- * - ticket side: "Modified" / "Deleted" on its cards and an empty slot where a new component will go.
+ * - ticket side: "Modified" (with "Renamed to <new>") / "Deleted" on its cards and an empty slot where a new component will go.
  * While "Update to latest template" walks through the steps, the step's cards are highlighted on both sides.
  * Legacy cards (deleted components kept "as Legacy") are always marked on the ticket page, read-only.
  */
@@ -97,9 +97,9 @@ export function buildTemplateCompareSession(ticketUri: string, snapshotFields: r
 			}
 			placeholders.push({ anchorId, label: step.label, stepKey: step.key });
 		} else if (step.kind === 'modified' && step.newField && step.oldField) {
-			const detail = step.renamedFrom ? `Renamed from ${step.renamedFrom}` : undefined;
-			templateSide.set(step.newField.id, { badge: 'Modified', stepKey: step.key, detail });
-			ticketSide.set(step.oldField.id, { badge: 'Modified', stepKey: step.key, detail });
+			// each side names the other name: the template card has the new name, the ticket card still the old one
+			templateSide.set(step.newField.id, { badge: 'Modified', stepKey: step.key, detail: step.renamedFrom ? `Renamed from ${step.renamedFrom}` : undefined });
+			ticketSide.set(step.oldField.id, { badge: 'Modified', stepKey: step.key, detail: step.renamedFrom ? `Renamed to ${step.label}` : undefined });
 		} else if (step.kind === 'deleted' && step.oldField) {
 			templateSide.set(step.oldField.id, { badge: 'Deleted', stepKey: step.key });
 			ticketSide.set(step.oldField.id, { badge: 'Deleted', stepKey: step.key });
