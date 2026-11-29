@@ -249,6 +249,9 @@ import './contrib/agentGroups/browser/agentGroups.contribution.js';
 // Custom Modules & Data Types
 import './contrib/customModules/browser/customModules.contribution.js';
 
+// Market (UI-53)
+import './contrib/market/browser/market.contribution.js';
+
 
 // Interactive
 import './contrib/interactive/browser/interactive.contribution.js';
