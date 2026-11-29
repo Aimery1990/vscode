@@ -2335,7 +2335,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								renderCanvas();
 							}
 						});
-						ignoreToggle.style.margin = '0 2px';
 						append(headerRight, ignoreToggle);
 					}
 

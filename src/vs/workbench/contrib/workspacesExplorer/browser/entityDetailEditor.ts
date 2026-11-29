@@ -2056,6 +2056,10 @@ export class EntityDetailEditor extends EditorPane {
 		});
 		toggle.classList.add('card-title-ignore-error');
 		const labelGroup = titleRow.firstElementChild;
+		if (isHTMLElement(labelGroup)) {
+			// UI-44: the group may shrink (the variable chip ellipsizes) so the toggle stays inside a narrow card
+			labelGroup.style.minWidth = '0';
+		}
 		(isHTMLElement(labelGroup) ? labelGroup : titleRow).appendChild(toggle);
 
 		const label = (field.label || field.id || '').toLowerCase();

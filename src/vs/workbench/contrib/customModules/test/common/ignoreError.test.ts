@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { canIgnoreError, classifyStepFailure, describeIgnoredFailure, IGNORE_ERROR_TOOLTIP, isIgnoreErrorOn, setIgnoreError, stepFailureOutcome } from '../../common/ignoreError.js';
+import { canIgnoreError, classifyStepFailure, describeIgnoredFailure, describeIgnoreErrorToggle, IGNORE_ERROR_TOOLTIP, isIgnoreErrorOn, setIgnoreError, stepFailureOutcome } from '../../common/ignoreError.js';
 import { ticketLastRunRecordFromSteps } from '../../../workspacesExplorer/common/ticketFailure.js';
 
 const GIT_ON = { type: 'git', ignoreError: true };
@@ -75,5 +75,18 @@ suite('Ignore error (CI-71)', () => {
 
 	test('the note says what the output variable holds', () => {
 		assert.strictEqual(describeIgnoredFailure('checkout_nope', NOPE), `Failed (ignored): the run went on and this failure does not count against the ticket's result. {checkout_nope} = ${JSON.stringify(NOPE)}`);
+	});
+
+	test('UI-44: the toggle tooltip states the state, what is ignored and what never is', () => {
+		const off = describeIgnoreErrorToggle(false).split('\n');
+		assert.strictEqual(off[0], 'Ignore error: off');
+		assert.ok(/keep running and don't count it against the ticket's result/.test(off[1]));
+		assert.ok(/non-zero exit code/.test(off[2]) && /HTTP 4xx \/ 5xx/.test(off[2]) && /failed Check/.test(off[2]), off[2]);
+		assert.ok(/^Never ignores: exceptions \(e\.g\. a Python raise\), crashes, timeouts, connection failures/.test(off[3]) && /still fail the run/.test(off[3]), off[3]);
+		assert.strictEqual(off[4], 'Click to turn it on.');
+		const on = describeIgnoreErrorToggle(true).split('\n');
+		assert.strictEqual(on[0], 'Ignore error: on');
+		assert.strictEqual(on[4], 'Click to turn it off.');
+		assert.strictEqual(describeIgnoreErrorToggle(true, 'Change it in the template designer.').split('\n')[4], 'Change it in the template designer.');
 	});
 });

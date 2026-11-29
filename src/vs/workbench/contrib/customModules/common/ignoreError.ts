@@ -33,6 +33,21 @@ export const IGNORE_ERROR_FIELD_KEY = 'ignoreError';
 /** Text of the switch and of its tooltip (the card, the designer and the AI tools say the same). */
 export const IGNORE_ERROR_LABEL = 'Ignore error';
 export const IGNORE_ERROR_TOOLTIP = 'If this card fails, keep running and don\'t count it against the ticket\'s result. Ignores a reported error result (non-zero exit code, HTTP error status, a failed Check). Crashes, exceptions and timeouts still fail the run.';
+
+/**
+ * Tooltip of the "Ignore error" toggle button (UI-44): the current state first, then what it ignores and what it never
+ * ignores in plain words, then how to change it (`readOnlyHint` when it cannot be changed here).
+ */
+export function describeIgnoreErrorToggle(on: boolean, readOnlyHint?: string): string {
+	return [
+		`${IGNORE_ERROR_LABEL}: ${on ? 'on' : 'off'}`,
+		'If this card fails, keep running and don\'t count it against the ticket\'s result.',
+		'Ignores: an error result the card reported, such as a non-zero exit code, an HTTP 4xx / 5xx status or a failed Check.',
+		'Never ignores: exceptions (e.g. a Python raise), crashes, timeouts, connection failures or a program that cannot start. These still fail the run.',
+		readOnlyHint ?? `Click to turn it ${on ? 'off' : 'on'}.`
+	].join('\n');
+}
+
 /** Note on a card whose failure was NOT ignored although the switch is on. */
 export const NOT_IGNORED_NOTE = 'Not ignored: this is an exception, not an error result';
 /** Badge of a card whose failure was ignored. */

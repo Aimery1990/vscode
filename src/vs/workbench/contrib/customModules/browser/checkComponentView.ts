@@ -6,7 +6,7 @@ import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { CheckMode, checkMainOutput, checkModeOf, criteriaForMode, describeCheckSummary, ICheckComponentConfig, ICheckRunResult } from '../common/checkComponent.js';
-import { FAILED_IGNORED_BADGE, IGNORE_ERROR_LABEL, IGNORE_ERROR_TOOLTIP } from '../common/ignoreError.js';
+import { describeIgnoreErrorToggle, FAILED_IGNORED_BADGE, IGNORE_ERROR_LABEL, IGNORE_ERROR_TOOLTIP } from '../common/ignoreError.js';
 import { renderCheckCriteriaEditor } from './checkCriteriaEditor.js';
 
 /**
@@ -149,21 +149,31 @@ export interface IIgnoreErrorToggleOptions {
 	readonly readOnlyHint?: string;
 }
 
-/** The "Ignore error" switch of a runnable card: checkbox + icon + label, tooltip with the rule. */
+/**
+ * The "Ignore error" switch of a runnable card (UI-44): a compact icon toggle button for the card header, the size of
+ * the header chips (never wraps). Off: muted icon; on: amber, like the "Failed (ignored)" badge. `aria-pressed` holds
+ * the state; the tooltip / label say the state, what it ignores and what it never ignores.
+ */
 export function renderIgnoreErrorToggle(options: IIgnoreErrorToggleOptions): HTMLElement {
-	const tooltip = options.onChange ? IGNORE_ERROR_TOOLTIP : `${IGNORE_ERROR_TOOLTIP}${options.readOnlyHint ? ` ${options.readOnlyHint}` : ''}`;
-	const label = $<HTMLLabelElement>(`label.anyagent-ignore-error-toggle${options.checked ? '.on' : ''}`, {
-		title: tooltip,
-		style: `display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 10px; font-size: 10.5px; font-weight: 600; cursor: ${options.onChange ? 'pointer' : 'default'}; user-select: none; border: 1px solid ${options.checked ? 'rgba(245, 158, 11, 0.55)' : 'rgba(255, 255, 255, 0.14)'}; background: ${options.checked ? 'rgba(245, 158, 11, 0.14)' : 'transparent'}; color: ${options.checked ? '#fbbf24' : 'var(--vscode-descriptionForeground, rgba(255, 255, 255, 0.6))'};`
-	});
-	const box = append(label, $<HTMLInputElement>('input.anyagent-ignore-error-checkbox', { type: 'checkbox', 'aria-label': IGNORE_ERROR_LABEL, style: 'margin: 0; width: 11px; height: 11px; cursor: inherit;' }));
-	box.checked = options.checked;
-	box.disabled = !options.onChange;
-	append(label, $(`span${ThemeIcon.asCSSSelector(Codicon.debugContinue)}`, { style: 'font-size: 11px;', 'aria-hidden': 'true' }));
-	append(label, $('span', undefined, IGNORE_ERROR_LABEL));
-	label.onclick = e => e.stopPropagation();
-	box.onchange = () => options.onChange?.(box.checked);
-	return label;
+	const on = options.checked;
+	const editable = !!options.onChange;
+	const button = $<HTMLButtonElement>(`button.anyagent-ignore-error-toggle${on ? '.on' : ''}${editable ? '' : '.readonly'}`, {
+		type: 'button',
+		title: describeIgnoreErrorToggle(on, editable ? undefined : options.readOnlyHint),
+		'aria-label': `${IGNORE_ERROR_LABEL}: ${on ? 'on' : 'off'}`,
+		'aria-pressed': String(on)
+	}, $(`span${ThemeIcon.asCSSSelector(Codicon.debugContinue)}`, { 'aria-hidden': 'true' }));
+	if (!editable) {
+		button.setAttribute('aria-disabled', 'true');
+	}
+	// keep clicks / drags away from the card (drag handles, card selection)
+	button.onmousedown = e => e.stopPropagation();
+	button.onclick = e => {
+		e.preventDefault();
+		e.stopPropagation();
+		options.onChange?.(!on);
+	};
+	return button;
 }
 
 /** The note under a card whose failure was ignored (amber, not red). */
