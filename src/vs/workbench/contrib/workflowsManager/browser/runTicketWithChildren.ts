@@ -7,7 +7,7 @@ import { hasOwnPart } from '../../workspacesExplorer/common/ticketCompletionRule
 import { readDependsOn } from '../../workspacesExplorer/common/ticketDependencies.js';
 import { TicketRunBy } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readIndependentFromParent } from '../../workspacesExplorer/common/ticketFollowChildren.js';
-import { readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { allTreeNodes, IExternalTicket, IRunPlan, IRunTreeNode, IRunWithChildrenItem, IRunWithChildrenSummary, RunWithChildrenSelection, summarizeRunWithChildren } from '../common/ticketRunWithChildren.js';
 import { IRunCompletionStatusDeps, loadTicketComponentFields } from './runCompletionStatus.js';
@@ -39,6 +39,12 @@ function isRemovedStatus(status: string | undefined, lifecycle: IWorkspaceStatus
 	return /remove|cancel|archive|discard/i.test(status);
 }
 
+/** A metadata value without quotes; `None` and empty are no value. */
+function cleanValue(raw: string | undefined): string | undefined {
+	const v = raw?.trim().replace(/^[`'"]+|[`'"]+$/g, '').trim();
+	return v && v.toLowerCase() !== 'none' ? v : undefined;
+}
+
 async function readText(deps: IRunCompletionStatusDeps, uri: URI): Promise<string | undefined> {
 	try {
 		return (await deps.fileService.readFile(uri)).value.toString();
@@ -51,6 +57,8 @@ interface ITicketInfo {
 	readonly id: string;
 	readonly title?: string;
 	readonly status?: string;
+	readonly type?: string;
+	readonly labels: readonly string[];
 	readonly removed: boolean;
 	readonly ownPart: boolean;
 	readonly waitsForPerson: boolean;
@@ -66,13 +74,16 @@ async function readTicketInfo(deps: IRunCompletionStatusDeps, dir: URI, lifecycl
 	}
 	const name = dir.path.split('/').filter(Boolean).pop() || '';
 	const readme = await readText(deps, URI.joinPath(dir, '.agents', 'README.md'));
-	const title = readme ? readTopLevelMetadata(readme, 'Title')?.trim() : undefined;
+	const title = (readme ? readTopLevelMetadata(readme, 'Title')?.trim() : undefined) || cleanValue(readTopLevelMetadata(text, 'Title'));
 	const status = readTicketStatus(text);
+	const type = cleanValue(readTopLevelMetadata(text, 'Ticket Type') || readTopLevelMetadata(text, 'Entity Type'))?.toLowerCase();
 	const fields = await loadTicketComponentFields(deps, dir, text);
 	return {
 		id: (readTopLevelMetadata(text, 'Ticket ID') || name).trim().toUpperCase(),
 		title: title || undefined,
 		status,
+		type,
+		labels: readTicketLabels(text),
 		removed: isRemovedStatus(status, lifecycle),
 		ownPart: hasOwnPart(fields),
 		waitsForPerson: fields.some(f => (f.type || '').toLowerCase() === 'button_group' && f.disabled !== true),
@@ -159,7 +170,7 @@ export async function prepareRunWithChildren(deps: IRunCompletionStatusDeps, fol
 				const dir = folders.get(id);
 				const info = dir ? await readTicketInfo(deps, dir, lifecycle) : undefined;
 				if (dir && info) {
-					infoById.set(id, { id, folder: dir.toString(), title: info.title, status: info.status, removed: info.removed, ownPart: info.ownPart, waitsForPerson: info.waitsForPerson, dependsOn: info.dependsOn });
+					infoById.set(id, { id, folder: dir.toString(), title: info.title, status: info.status, type: info.type, labels: info.labels, removed: info.removed, ownPart: info.ownPart, waitsForPerson: info.waitsForPerson, dependsOn: info.dependsOn });
 					next.push(...info.dependsOn);
 				}
 			}
@@ -176,6 +187,8 @@ export interface IRunWithChildrenArgs {
 	readonly runByName?: string;
 	/** Before each run: index (1-based), total and the ticket ID. */
 	readonly onProgress?: (index: number, total: number, id: string) => void;
+	/** After each planned entry ends (index 0-based in the plan): its outcome (UI-48: the tab's live rows). */
+	readonly onItem?: (index: number, item: IRunWithChildrenItem) => void;
 	readonly isCancelled?: () => boolean;
 }
 
@@ -188,6 +201,10 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 	const updater = getTicketDependencyUpdater(deps);
 	const runBy = args.runByName ? `${args.runBy} (${args.runByName})` : args.runBy;
 	const items: IRunWithChildrenItem[] = [];
+	const record = (index: number, item: IRunWithChildrenItem) => {
+		items.push(item);
+		args.onItem?.(index, item);
+	};
 	const readStatus = async (folder: URI) => {
 		const text = await readText(deps, URI.joinPath(folder, '.agents', 'ticket.md'));
 		return text === undefined ? undefined : readTicketStatus(text);
@@ -196,7 +213,7 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 		const entry = plan.order[i];
 		const base = { id: entry.id, isRoot: entry.isRoot, pass: entry.pass, ...(entry.external ? { external: true } : {}) };
 		if (args.isCancelled?.()) {
-			items.push({ ...base, outcome: 'cancelled' });
+			record(i, { ...base, outcome: 'cancelled' });
 			continue;
 		}
 		args.onProgress?.(i + 1, plan.order.length, entry.id);
@@ -224,21 +241,21 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 		const folderUri = URI.parse(entry.folder);
 		if (ended.kind === 'waiting') {
 			run.catch(() => undefined);
-			items.push({ ...base, outcome: 'waiting', waitingAt, statusAfter: await readStatus(folderUri) });
+			record(i, { ...base, outcome: 'waiting', waitingAt, statusAfter: await readStatus(folderUri) });
 			continue;
 		}
 		await updater.whenIdle();
 		const r = ended.result;
 		if (!r) {
-			items.push({ ...base, outcome: 'failed', error: 'The run could not start', statusAfter: await readStatus(folderUri) });
+			record(i, { ...base, outcome: 'failed', error: 'The run could not start', statusAfter: await readStatus(folderUri) });
 			continue;
 		}
 		const failed = r.stepResults?.find(s => s.status === 'failed');
 		if (!r.success && args.isCancelled?.() && !failed) {
-			items.push({ ...base, outcome: 'cancelled' });
+			record(i, { ...base, outcome: 'cancelled' });
 			continue;
 		}
-		items.push(r.success
+		record(i, r.success
 			? { ...base, outcome: 'passed', statusAfter: await readStatus(folderUri) }
 			: { ...base, outcome: 'failed', failedStep: failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri) });
 	}

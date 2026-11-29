@@ -34,6 +34,9 @@ export interface IRunTreeNode {
 	readonly folder: string;
 	readonly title?: string;
 	readonly status?: string;
+	/** Its type (lower case, as the Workspaces tree draws it) and labels (UI-48). */
+	readonly type?: string;
+	readonly labels?: readonly string[];
 	readonly removed: boolean;
 	readonly ownPart: boolean;
 	/** It has a Button Group: its run waits for a person. */
@@ -50,6 +53,8 @@ export interface IExternalTicket {
 	readonly folder: string;
 	readonly title?: string;
 	readonly status?: string;
+	readonly type?: string;
+	readonly labels?: readonly string[];
 	readonly removed?: boolean;
 	readonly ownPart: boolean;
 	readonly waitsForPerson?: boolean;

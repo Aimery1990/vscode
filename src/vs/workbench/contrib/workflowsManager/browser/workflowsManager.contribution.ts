@@ -29,6 +29,8 @@ import { WorkflowsManagerPane } from './workflowsManagerPane.js';
 import { WorkflowEditor } from './workflowEditor.js';
 import { WorkflowEditorInput } from './workflowEditorInput.js';
 import { WorkflowNotebookEditor, WorkflowNotebookEditorInput } from './workflowNotebookEditor.js';
+import { RunWithChildrenEditor } from './runWithChildrenEditor.js';
+import { RunWithChildrenEditorInput } from './runWithChildrenEditorInput.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
 import { createWorkflowDialog } from './workflowEditorDialog.js';
@@ -210,6 +212,18 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 	),
 	[
 		new SyncDescriptor(WorkflowNotebookEditorInput)
+	]
+);
+
+// UI-48: the "Run Ticket and Its Children" tab (transient: not restored on start-up)
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+	EditorPaneDescriptor.create(
+		RunWithChildrenEditor,
+		RunWithChildrenEditor.ID,
+		localize('runWithChildrenEditor', "Run Ticket and Its Children")
+	),
+	[
+		new SyncDescriptor(RunWithChildrenEditorInput)
 	]
 );
 

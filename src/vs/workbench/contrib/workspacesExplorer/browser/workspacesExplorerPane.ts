@@ -72,6 +72,7 @@ import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder
 import { readIndependentFromParent, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
 import { readTicketMdForFields } from '../common/ticketMdRead.js';
 import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
+import { appendTicketLabelChips, appendTicketMarker, appendTicketResultMarker, appendTicketStatusChip, buildCustomModulesVisualMap, hexToRgba, resolveTicketTypeVisual } from './ticketRowVisuals.js';
 import { renderLabelDefinitionsEditor, renderStatusLifecycleMatrix, summarizeCategoryMap } from './workspaceLifecycleEditor.js';
 import { IWorkspacePin, isWorkspacePinned, orderByPins, parseWorkspacePins, pinWorkspace, serializeWorkspacePins, unpinWorkspace, WORKSPACE_PINS_STORAGE_KEY } from '../common/workspacePins.js';
 import { readTicketFileResolved } from './ticketFieldFiles.js';
@@ -112,27 +113,6 @@ function getCustomIconForName(name: string | undefined): ThemeIcon {
 	return resolveCustomModuleIcon(undefined, name);
 }
 
-function buildCustomModulesVisualMap(mods: ICustomModule[]): Map<string, { color: string; icon: ThemeIcon }> {
-	const map = new Map<string, { color: string; icon: ThemeIcon }>();
-
-	for (const m of mods) {
-		const keyId = (m.id || '').toLowerCase();
-		const keyName = (m.name || '').toLowerCase();
-		if (!keyId && !keyName) { continue; }
-
-		// Use the persisted icon and color directly so they remain permanently stable
-		const icon = resolveCustomModuleIcon(m.icon, keyId || keyName);
-		const color = m.color || getDefaultCustomModuleColor(keyName || keyId);
-
-		const visual = { color, icon };
-		if (keyId) { map.set(keyId, visual); }
-		if (keyName) { map.set(keyName, visual); }
-	}
-	// Freestyle tickets have no template; they always use the Freestyle look
-	map.set(FREESTYLE_TICKET_TYPE, { color: FREESTYLE_TICKET_COLOR, icon: Codicon.edit });
-	return map;
-}
-
 function getColorForName(name: string | undefined): string {
 	if (!name) { return '#38bdf8'; }
 	const MODERN_PALETTE = [
@@ -156,23 +136,6 @@ function getColorForName(name: string | undefined): string {
 	}
 	const index = Math.abs(hash) % MODERN_PALETTE.length;
 	return MODERN_PALETTE[index];
-}
-
-function hexToRgba(hex: string | undefined, alpha: number): string {
-	if (!hex) {
-		return `rgba(56, 189, 248, ${alpha})`;
-	}
-	let r = 0, g = 0, b = 0;
-	if (hex.length === 4) {
-		r = parseInt(hex[1] + hex[1], 16);
-		g = parseInt(hex[2] + hex[2], 16);
-		b = parseInt(hex[3] + hex[3], 16);
-	} else if (hex.length === 7) {
-		r = parseInt(hex.substring(1, 3), 16);
-		g = parseInt(hex.substring(3, 5), 16);
-		b = parseInt(hex.substring(5, 7), 16);
-	}
-	return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 /** A row of the rendered tree, kept per row element so it survives DOM reconciliation. */
@@ -1071,21 +1034,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	 */
 	private _appendTicketFailureMarker(container: HTMLElement, ticketUri: URI): string {
 		const failure = this.workspacesExplorerService.peekTicketFailure(ticketUri);
-		if (failure) {
-			const text = describeTicketFailure(failure);
-			this._appendTicketMarker(container, 'span.ticket-failing-marker', Codicon.error, 'var(--vscode-errorForeground)', text);
-			return `fail:${text}`;
-		}
-		const checkRun = this.workspacesExplorerService.peekTicketCheckRun(ticketUri);
-		if (!checkRun || checkRun.state === 'failed') {
-			return '';
-		}
-		if (checkRun.state === 'passed') {
-			this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-passed', Codicon.pass, 'var(--vscode-testing-iconPassed, #22c55e)', checkRun.tooltip);
-		} else {
-			this._appendTicketMarker(container, 'span.ticket-test-result-marker.ticket-test-not-run', Codicon.circleLargeOutline, 'var(--vscode-disabledForeground, var(--vscode-descriptionForeground))', checkRun.tooltip, '9.5px');
-		}
-		return `check:${checkRun.state}:${checkRun.tooltip}`;
+		return appendTicketResultMarker(container, failure ? describeTicketFailure(failure) : undefined, failure ? undefined : this.workspacesExplorerService.peekTicketCheckRun(ticketUri));
 	}
 
 	/** CI-64: a small muted icon after the title of a ticket that does not count toward its parent. */
@@ -1098,12 +1047,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	}
 
 	private _appendTicketMarker(container: HTMLElement, selector: string, icon: ThemeIcon, color: string, text: string, fontSize = '11px'): void {
-		const marker = append(container, $(selector + ThemeIcon.asCSSSelector(icon), {
-			style: `flex-shrink: 0; font-size: ${fontSize}; color: ${color};`
-		}));
-		marker.title = text;
-		marker.setAttribute('role', 'img');
-		marker.setAttribute('aria-label', text);
+		appendTicketMarker(container, selector, icon, color, text, fontSize);
 	}
 
 	private _scheduleChildCountRender(): void {
@@ -2660,77 +2604,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 				childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.file)));
 				childIcon.style.opacity = '0.7';
 			} else {
-				const typeLower = (child.type || '').toLowerCase();
-				const configuredVisual = getSubWorkflowTicketVisual(typeLower) || customModulesMap.get(typeLower);
-				if (configuredVisual) {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(configuredVisual.icon)));
-					childIcon.style.color = configuredVisual.color;
-					badgeText = child.type.toUpperCase();
-					badgeBg = hexToRgba(configuredVisual.color, 0.2);
-					badgeFg = configuredVisual.color;
-				} else if (typeLower === 'job') {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.rocket)));
-					childIcon.style.color = '#fbbf24';
-					badgeText = 'JOB';
-					badgeBg = 'rgba(251, 191, 36, 0.2)';
-					badgeFg = '#fbbf24';
-				} else if (typeLower === 'project') {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.project)));
-					childIcon.style.color = '#60a5fa';
-					badgeText = 'PROJECT';
-					badgeBg = 'rgba(96, 165, 250, 0.2)';
-					badgeFg = '#60a5fa';
-				} else if (typeLower === 'agent') {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.robot)));
-					childIcon.style.color = '#38bdf8';
-					badgeText = 'AGENT';
-					badgeBg = 'rgba(56, 189, 248, 0.2)';
-					badgeFg = '#38bdf8';
-				} else if (typeLower === 'task') {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.checklist)));
-					childIcon.style.color = '#a78bfa';
-					badgeText = 'TASK';
-					badgeBg = 'rgba(167, 139, 250, 0.2)';
-					badgeFg = '#a78bfa';
-				} else if (typeLower === 'case') {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.beaker)));
-					childIcon.style.color = '#f472b6';
-					badgeText = 'CASE';
-					badgeBg = 'rgba(244, 114, 182, 0.2)';
-					badgeFg = '#f472b6';
-				} else if (typeLower === 'issue') {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.bug)));
-					childIcon.style.color = '#ef4444';
-					badgeText = 'ISSUE';
-					badgeBg = 'rgba(239, 68, 68, 0.2)';
-					badgeFg = '#ef4444';
-				} else if (typeLower === 'analysis') {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.graph)));
-					childIcon.style.color = '#34d399';
-					badgeText = 'ANALYSIS';
-					badgeBg = 'rgba(52, 211, 153, 0.2)';
-					badgeFg = '#34d399';
-				} else if (typeLower === 'workflow') {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.githubAction)));
-					childIcon.style.color = '#0d9488';
-					badgeText = 'WORKFLOW';
-					badgeBg = 'rgba(13, 148, 136, 0.2)';
-					badgeFg = '#0d9488';
-				} else if (typeLower === 'note') {
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.book)));
-					childIcon.style.color = '#2dd4bf';
-					badgeText = 'NOTE';
-					badgeBg = 'rgba(45, 212, 191, 0.2)';
-					badgeFg = '#2dd4bf';
-				} else {
-					const customIcon = resolveCustomModuleIcon(undefined, child.type);
-					const color = getDefaultCustomModuleColor(child.type);
-					childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(customIcon)));
-					childIcon.style.color = color;
-					badgeText = child.type.toUpperCase();
-					badgeBg = hexToRgba(color, 0.2);
-					badgeFg = color;
-				}
+				// UI-48: the type visual is shared with the "Run Ticket and Its Children" tab
+				const visual = resolveTicketTypeVisual(child.type, customModulesMap);
+				childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(visual.icon)));
+				childIcon.style.color = visual.color;
+				badgeText = visual.badgeText;
+				badgeBg = visual.badgeBg;
+				badgeFg = visual.badgeFg;
 			}
 
 			const childSnapshot = this.workspacesExplorerService.getMetadataSnapshot(child.uri);
@@ -2778,16 +2658,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			const childLabels = isTicketEntity ? (child.labels || []) : [];
 			if (childLabels.length > 0) {
 				childTitleSpan.style.flex = '0 1 auto';
-				const labelsEl = append(childLeft, $('span.ticket-label-chips', {
-					style: 'display: inline-flex; align-items: center; gap: 3px; flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap;'
-				}));
-				labelsEl.title = `Labels: ${childLabels.join(', ')}`;
-				for (const label of childLabels) {
-					const color = getLabelColor(wsLifecycle.labels, label);
-					append(labelsEl, $('span', {
-						style: `flex-shrink: 1; min-width: 14px; max-width: 72px; overflow: hidden; text-overflow: ellipsis; font-size: 8.5px; line-height: 12px; padding: 0 4px; border-radius: 6px; color: ${color}; background: ${hexToRgba(color, 0.16)}; border: 1px solid ${hexToRgba(color, 0.4)};`
-					}, label));
-				}
+				appendTicketLabelChips(childLeft, childLabels, wsLifecycle.labels);
 			}
 
 			// Right-Aligned Badges & Actions Group
@@ -2800,13 +2671,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			// UI-15: the ticket's status as a compact chip colored by its category
 			const statusCategory = isTicketEntity && child.status ? wsLifecycle.getCategory(child.status) : undefined;
 			if (statusCategory && child.status) {
-				const catColor = STATUS_CATEGORY_COLORS[statusCategory];
-				const statusChip = append(childRight, $('span.ticket-status-chip', {
-					style: `display: inline-flex; align-items: center; gap: 3px; max-width: 76px; font-size: 8.5px; line-height: 12px; padding: 0 5px 0 4px; border-radius: 6px; color: ${catColor.text}; background: ${catColor.bg}; border: 1px solid ${catColor.border}; white-space: nowrap;`
-				}));
-				append(statusChip, $('span', { style: `width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; background: ${catColor.text};` }));
-				append(statusChip, $('span', { style: 'overflow: hidden; text-overflow: ellipsis;' }, child.status));
-				statusChip.title = `Status: ${child.status} (${statusCategory})`;
+				const statusChip = appendTicketStatusChip(childRight, child.status, statusCategory);
 				// CI-75: the status is the combined result of Follow Children / Depends On; the tooltip names the reason
 				const chipStatus = child.status;
 				statusChip.onmouseenter = () => { void this._fillStatusChipReason(statusChip, child.uri, chipStatus, statusCategory); };
