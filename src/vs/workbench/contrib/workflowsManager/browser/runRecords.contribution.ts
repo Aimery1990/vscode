@@ -29,7 +29,7 @@ registerSingleton(ITicketRunActivityService, TicketRunActivityService, Instantia
 
 const recordsIcon = registerIcon('anyagent-records-view-icon', Codicon.history, localize('anyagentRecordsIcon', "View icon of the Records view."));
 
-// order 4: right after Workflows (3), before Custom Modules (8)
+// order -0.5: second in the Activity Bar, right after Workspaces (-1) and before Explorer (0)
 const recordsContainer: ViewContainer = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
 	id: RECORDS_VIEWLET_ID,
 	title: localize2('anyagentRecords', "Records"),
@@ -37,12 +37,12 @@ const recordsContainer: ViewContainer = Registry.as<IViewContainersRegistry>(Vie
 	storageId: 'workbench.anyagentRecords.views.state',
 	icon: recordsIcon,
 	hideIfEmpty: false,
-	order: 4,
+	order: -0.5,
 	openCommandActionDescriptor: {
 		id: RECORDS_VIEWLET_ID,
 		title: localize2('anyagentRecords', "Records"),
 		mnemonicTitle: localize({ key: 'miViewAnyagentRecords', comment: ['&& denotes a mnemonic'] }, "&&Records"),
-		order: 4
+		order: -0.5
 	}
 }, ViewContainerLocation.Sidebar, { isDefault: true });
 
