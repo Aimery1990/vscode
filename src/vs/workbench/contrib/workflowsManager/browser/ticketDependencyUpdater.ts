@@ -20,7 +20,8 @@ import {
 import { detectTicketFailure, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readTicketStatus, readTopLevelMetadata, setTicketStatusLine } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { CanonicalStatusCategory, IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { decideStatusAfterRun } from '../common/runCompletionStatus.js';
+import { decideStatusAfterRun, defaultInProgressStatus } from '../common/runCompletionStatus.js';
+import { describeWaitingWhileBlocked, readStatusProvenance, StatusProvenance, unblockWorkLogSummary, writeStatusProvenance } from '../../workspacesExplorer/common/ticketStatusProvenance.js';
 import { IRunCompletionStatusDeps, ITicketStatusSettings, loadTicketStatusSettings } from './runCompletionStatus.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
@@ -41,6 +42,11 @@ import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountM
  * (no change).
  * The ticket itself is re-evaluated when its own run ends ({@link TicketDependencyUpdater.onOutcome}), its children /
  * dependencies are re-evaluated as before when they change.
+ *
+ * CI-86: while the rule waits (nothing failed any more), a Blocked status set automatically by the system is cleared to
+ * the workspace's In Progress status (a Blocked set by a person stays; see ticketStatusProvenance.ts), and up the chain.
+ * Every automatic status write leaves a provenance marker. {@link TicketDependencyUpdater.prime} runs this one rule
+ * once at startup for the Blocked tickets of the workspace (stale automatic Blocked from before CI-86).
  */
 
 /** The live completion state of a ticket (CI-75), for the ticket page and the run status decision. */
@@ -50,6 +56,8 @@ export interface ITicketCompletionState {
 	readonly result: ICompletionResult;
 	/** False for a workspace root ticket or a Removed ticket: never changed automatically. */
 	readonly canChange: boolean;
+	/** CI-86: set while the rule waits and the ticket is Blocked: who set that Blocked. */
+	readonly blockedProvenance?: StatusProvenance;
 }
 
 interface IGathered {
@@ -67,6 +75,8 @@ interface ITicketIndexEntry {
 	readonly parentId?: string;
 	/** Status signature when scanned (the change baseline). */
 	readonly signature: string;
+	/** The Status when scanned (CI-86: the startup pass reads only the Blocked tickets again). */
+	readonly status?: string;
 }
 
 interface IWorkspaceIndex {
@@ -201,6 +211,12 @@ export class TicketDependencyUpdater {
 				return undefined;
 			}
 			const g = await this._gather(index, entry, text);
+			if (g.canChange && g.result.result === 'waiting' && categoryOf(readTicketStatus(text), g.settings.lifecycle) === 'Blocked') {
+				// CI-86: say what happens to this Blocked
+				const blockedProvenance = await readStatusProvenance(this._deps.fileService, entry.folder, readTicketStatus(text));
+				const result = describeWaitingWhileBlocked(g.result, blockedProvenance, defaultInProgressStatus(g.settings.lifecycle, g.settings.templateStatuses));
+				return { ticketId: entry.id, input: g.input, result, canChange: g.canChange, blockedProvenance };
+			}
 			return { ticketId: entry.id, input: g.input, result: g.result, canChange: g.canChange };
 		} catch (err) {
 			this._deps.logService.warn('[TicketDependencies] Failed to describe the completion state:', err);
@@ -235,16 +251,35 @@ export class TicketDependencyUpdater {
 	}
 
 	/**
-	 * Takes the Status baseline of every ticket under these workspace roots (read only, nothing changes), so
-	 * only changes made from now on count (no sweep of existing tickets).
+	 * Takes the Status baseline of every ticket under these workspace roots, so only changes made from now on count
+	 * (no sweep of existing tickets). CI-86: the one exception, a one-time pass over the Blocked tickets only: an
+	 * automatic Blocked whose rule now waits is cleared (see {@link _unblockIfAutomatic}), then up the chain.
 	 */
 	prime(roots: readonly URI[]): Promise<void> {
 		return this._enqueue(async () => {
 			for (const root of roots) {
-				await this._indexForRoot(root);
+				const index = await this._indexForRoot(root);
 				this._primedRoots.add(folderKey(root));
+				await this._clearStaleAutomaticBlocks(index);
 			}
 		});
+	}
+
+	/** CI-86: the startup pass (read only unless a ticket is Blocked automatically and its rule waits). */
+	private async _clearStaleAutomaticBlocks(index: IWorkspaceIndex): Promise<void> {
+		let lifecycle: IWorkspaceStatusesInfo | undefined;
+		try {
+			lifecycle = await this._deps.workspacesExplorerService.getWorkspaceStatuses(index.root);
+		} catch {
+			lifecycle = undefined;
+		}
+		// only the Blocked tickets are read again
+		const blocked = [...index.byId.values()].filter(e => !!e.status && categoryOf(e.status, lifecycle) === 'Blocked');
+		for (const entry of blocked) {
+			if (await this._evaluate(index, { ticketId: entry.id, triggerId: entry.id, depth: 0 }, { onlyUnblock: true })) {
+				await propagateDependencies(entry.id, index.followers, step => this._evaluate(index, step));
+			}
+		}
 	}
 
 	private _enqueue(work: () => Promise<void>): Promise<void> {
@@ -427,7 +462,7 @@ export class TicketDependencyUpdater {
 	 * Re-evaluates one ticket with the CI-75 rule (own run + children + dependencies); true when its status or its
 	 * (derived) outcome changed, so its own followers are visited.
 	 */
-	private async _evaluate(index: IWorkspaceIndex, step: IPropagationStep): Promise<boolean> {
+	private async _evaluate(index: IWorkspaceIndex, step: IPropagationStep, options?: { readonly onlyUnblock?: boolean }): Promise<boolean> {
 		const entry = index.byId.get(step.ticketId);
 		if (!entry) {
 			return false;
@@ -451,6 +486,10 @@ export class TicketDependencyUpdater {
 		if (completion.result === 'none') {
 			return false;
 		}
+		if (options?.onlyUnblock) {
+			// CI-86 startup pass: nothing but clearing an automatic Blocked
+			return completion.result === 'waiting' && await this._unblockIfAutomatic(entry, text, g, step);
+		}
 		if (completion.result === 'waiting') {
 			// no status change; a passed own run is not Done yet: dependents must not read it as a success
 			// (undefined when a Waiting record is already the newest: nothing changed for them)
@@ -459,7 +498,8 @@ export class TicketDependencyUpdater {
 			if (before !== undefined) {
 				await this._deps.fileService.writeFile(derivedUri, VSBuffer.fromString(serializeDerivedOutcome('waiting', new Date(), step.triggerId, completion.tooltip)));
 			}
-			return before !== undefined;
+			const unblocked = await this._unblockIfAutomatic(entry, text, g, step);
+			return before !== undefined || unblocked;
 		}
 		const outcome = completion.result === 'done' ? 'success' : 'failed';
 		const trigger = completion.result === 'blocked'
@@ -485,6 +525,10 @@ export class TicketDependencyUpdater {
 			// this version is seen: the watcher's event for it is no new change (the chain continues here)
 			this._signatures.set(folderKey(entry.folder), ticketSignature(next));
 			await writeTicketFile(this._deps.fileService, ticketMdUri, next, { kind: 'Workflow', name: summary });
+			if (status) {
+				// CI-86: set by the system (an automatic Blocked is cleared once nothing blocks any more)
+				await writeStatusProvenance(this._deps.fileService, entry.folder, status, 'Completion rule');
+			}
 		}
 		this._deps.logService.info(`[TicketDependencies] ${entry.id}: ${summary}`);
 		this.updates.push({ ticketId: entry.id, triggerId: trigger, depth: step.depth, evaluation: outcome, status, summary, reasons: completion.reasons });
@@ -495,6 +539,36 @@ export class TicketDependencyUpdater {
 		const before = await this._readOutcome(entry.folder);
 		await this._deps.fileService.writeFile(derivedUri, VSBuffer.fromString(serializeDerivedOutcome(outcome, new Date(), trigger, completion.tooltip)));
 		return before?.status !== outcome || next !== text;
+	}
+
+	/**
+	 * CI-86: the rule waits (nothing failed) and the ticket is Blocked: an automatic Blocked is cleared to the workspace's
+	 * In Progress status, recorded as the Workflow; a Blocked set by a person stays. True when the status changed.
+	 */
+	private async _unblockIfAutomatic(entry: ITicketIndexEntry, text: string, g: IGathered, step: IPropagationStep): Promise<boolean> {
+		const current = readTicketStatus(text);
+		if (!g.canChange || g.result.result !== 'waiting' || categoryOf(current, g.settings.lifecycle) !== 'Blocked') {
+			return false;
+		}
+		if (await readStatusProvenance(this._deps.fileService, entry.folder, current) !== 'automatic') {
+			this._deps.logService.info(`[TicketDependencies] ${entry.id}: nothing blocks any more, but its Blocked was set by a person → no change`);
+			return false;
+		}
+		const status = defaultInProgressStatus(g.settings.lifecycle, g.settings.templateStatuses);
+		const next = setTicketStatusLine(text, status);
+		if (!next || next === text) {
+			return false;
+		}
+		const summary = unblockWorkLogSummary(status);
+		this._signatures.set(folderKey(entry.folder), ticketSignature(next));
+		await writeTicketFile(this._deps.fileService, URI.joinPath(entry.folder, '.agents', 'ticket.md'), next, { kind: 'Workflow', name: summary });
+		await writeStatusProvenance(this._deps.fileService, entry.folder, status, 'Completion rule');
+		this._deps.logService.info(`[TicketDependencies] ${entry.id}: ${summary}`);
+		this.updates.push({ ticketId: entry.id, triggerId: step.triggerId, depth: step.depth, evaluation: 'pending', status, summary, reasons: g.result.reasons });
+		if (this.updates.length > 200) {
+			this.updates.shift();
+		}
+		return true;
 	}
 
 	private async _readAgentsFile(folder: URI, name: string, length: number): Promise<string | undefined> {
@@ -589,7 +663,7 @@ export class TicketDependencyUpdater {
 					const name = dir.path.split('/').filter(Boolean).pop() || '';
 					const id = (readTopLevelMetadata(text, 'Ticket ID') || (TICKET_ID_RE.test(name) ? name : '')).trim().toUpperCase();
 					if (id) {
-						const entry: ITicketIndexEntry = { id, folder: dir, dependsOn: readDependsOn(text), parentId, signature: ticketSignature(text) };
+						const entry: ITicketIndexEntry = { id, folder: dir, dependsOn: readDependsOn(text), parentId, signature: ticketSignature(text), status: readTicketStatus(text) };
 						byId.set(id, entry);
 						byFolder.set(folderKey(dir), entry);
 						selfId = id;

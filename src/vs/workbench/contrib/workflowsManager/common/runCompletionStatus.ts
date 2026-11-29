@@ -42,6 +42,8 @@ export const FAILED_RUN_STATUS_SETTING_LABEL = 'On unsuccessful run, set status 
 export const FALLBACK_DONE_STATUS = 'Done';
 /** Used when neither the workspace lifecycle nor the template has a Blocked-category status. */
 export const FALLBACK_BLOCKED_STATUS = 'Blocked';
+/** CI-86: used when neither the workspace lifecycle nor the template has an In Progress-category status. */
+export const FALLBACK_IN_PROGRESS_STATUS = 'In Progress';
 
 /** Which run end a setting is for. */
 export type RunStatusSettingKind = 'success' | 'failure';
@@ -98,6 +100,11 @@ export function defaultDoneStatus(lifecycle: IWorkspaceLifecycleLike | undefined
 /** The workspace's Blocked status (default of the failed-run setting). */
 export function defaultBlockedStatus(lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
 	return firstStatusOfCategory('Blocked', FALLBACK_BLOCKED_STATUS, lifecycle, templateStatuses);
+}
+
+/** CI-86: the workspace's In Progress status (an automatic Blocked is cleared to it when nothing blocks any more). */
+export function defaultInProgressStatus(lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
+	return firstStatusOfCategory('In Progress', FALLBACK_IN_PROGRESS_STATUS, lifecycle, templateStatuses);
 }
 
 function defaultStatusOf(kind: RunStatusSettingKind, lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {

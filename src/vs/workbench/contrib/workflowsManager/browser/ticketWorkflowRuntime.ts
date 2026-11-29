@@ -34,6 +34,7 @@ import { checkTicketAttachments, withTicketAttachmentChange } from '../../worksp
 import { readTicketFileResolved, ticketFolderOfFile } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { decideTicketRunStatus } from './runCompletionStatus.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
+import { writeStatusProvenance } from '../../workspacesExplorer/common/ticketStatusProvenance.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { ITicketRunOrigin, ticketLastRunRecordFromSteps, TicketRunBy, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
@@ -3625,6 +3626,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const statusToWrite = explicitStatus || (statusDecision.action === 'set' ? statusDecision.status : undefined);
 			this.logService.info(`[TicketWorkflowRuntime] Status after run of '${ticketResult.ticketId}': ${statusToWrite ? `'${statusToWrite}'` : 'not changed'} (${explicitStatus ? 'set by a step of the run' : statusDecision.reason})`);
 			await this._persistExecutionState(ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite);
+			if (hasFailedSteps && !explicitStatus && statusDecision.action === 'set') {
+				// CI-86: the "on unsuccessful run" status was set by the system (an automatic Blocked can be cleared later)
+				await writeStatusProvenance(this.fileService, ticketFolder, statusDecision.status, `${runActor.name || 'Ticket Run'} (unsuccessful run)`);
+			}
 			if (!stoppedByUser) {
 				// CI-59: the tickets depending on this one follow its new outcome (queued)
 				// CI-75: when Follow Children / Depends On decides this ticket's status, its own evaluation sets it before the

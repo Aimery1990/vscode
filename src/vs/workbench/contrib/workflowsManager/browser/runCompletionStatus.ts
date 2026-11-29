@@ -15,6 +15,7 @@ import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWor
 import { parseTicketChangeRecords, TICKET_CHANGE_RECORDS_HEADING } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
+import { writeStatusProvenance } from '../../workspacesExplorer/common/ticketStatusProvenance.js';
 import { isWorkflowTicketType, workflowFlowchartComponents } from '../common/workflowTicketRun.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { decideStatusAfterRun, effectiveRunStatusSetting, FAILED_RUN_STATUS_SETTING_KEY, hasStatusChangeSince, readTicketRunStatusOverride, RUN_STATUS_SETTING_KEY, RunOutcome, RunStatusDecision } from '../common/runCompletionStatus.js';
@@ -267,6 +268,10 @@ export async function applyStatusAfterWorkflowRun(deps: IRunCompletionStatusDeps
 			return `Status after run: not changed (${decision.reason}).`;
 		}
 		await deps.workspacesExplorerService.setEntityStatus(folder, decision.status, { kind: 'Workflow', name: workflowName || 'Workflow Run' });
+		if (outcome === 'failed') {
+			// CI-86: set by the system (an automatic Blocked can be cleared later)
+			await writeStatusProvenance(deps.fileService, folder, decision.status, `${workflowName || 'Workflow Run'} (unsuccessful run)`);
+		}
 		return `Status after run: set to '${decision.status}' (${decision.reason}).`;
 	} catch (err) {
 		deps.logService.warn('[RunCompletionStatus] Failed to set the status after the workflow run:', err);
