@@ -8,20 +8,20 @@ import { dirname } from '../../../../base/common/resources.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import {
-	DEPENDENCY_OUTCOME_FILE_NAME, DependencyEvaluation, evaluateDependencies, IDependencyState, IOutcomeRecord, IPropagationStep, buildDependentsIndex,
+	DEPENDENCY_OUTCOME_FILE_NAME, DependencyEvaluation, IOutcomeRecord, IPropagationStep, buildDependentsIndex,
 	latestOutcome, MAX_DEPENDENCY_DEPTH, parseDerivedOutcome, parseDerivedWaitingAt, propagateDependencies, readDependsOn, readFollowDependencies, serializeDerivedOutcome,
 	workflowRunOutcome
 } from '../../workspacesExplorer/common/ticketDependencies.js';
-import { completionWorkLogSummary, evaluateCompletion, hasOwnPart, ICompletionInput, ICompletionResult, ICountedTicket, ownRunFromRecord } from '../../workspacesExplorer/common/ticketCompletionRule.js';
+import { completionWorkLogSummary, evaluateCompletion, ICompletionInput, ICompletionResult, ICountedTicket, ownRunFromRecord } from '../../workspacesExplorer/common/ticketCompletionRule.js';
 import {
-	buildFollowersIndex, canFollow, childOutcome, evaluateFollowedTickets, explicitDependencyOutcome, followersAfterTicketChange, readFollowChildren,
+	buildFollowersIndex, canFollow, childOutcome, explicitDependencyOutcome, followersAfterTicketChange, readFollowChildren,
 	readIndependentFromParent
 } from '../../workspacesExplorer/common/ticketFollowChildren.js';
 import { detectTicketFailure, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readTicketStatus, readTopLevelMetadata, setTicketStatusLine } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { CanonicalStatusCategory, IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { decideStatusAfterRun } from '../common/runCompletionStatus.js';
-import { IRunCompletionStatusDeps, ITicketStatusSettings, loadTicketComponentFields, loadTicketStatusSettings } from './runCompletionStatus.js';
+import { IRunCompletionStatusDeps, ITicketStatusSettings, loadTicketStatusSettings } from './runCompletionStatus.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 /**
@@ -36,8 +36,9 @@ import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountM
  * baseline is taken by {@link TicketDependencyUpdater.prime} at startup without changing anything), a child added or
  * a child removed re-evaluates the parent, and up the chain. Field values are never judged (CI-72).
  *
- * CI-75: one completion rule for both (ticketCompletionRule.ts): a ticket with an own part (runnable cards) is Done
- * only when its own last run passed AND its counted children / dependencies are Done; Blocked when either side failed.
+ * CI-75 / UI-52: one completion rule for both (ticketCompletionRule.ts): every ticket is runnable; it is Done only when
+ * its last run passed AND its children / dependencies are Done; Blocked when either side failed; otherwise it waits
+ * (no change).
  * The ticket itself is re-evaluated when its own run ends ({@link TicketDependencyUpdater.onOutcome}), its children /
  * dependencies are re-evaluated as before when they change.
  */
@@ -56,10 +57,6 @@ interface IGathered {
 	readonly result: ICompletionResult;
 	readonly settings: ITicketStatusSettings;
 	readonly canChange: boolean;
-	/** The CI-59 / CI-62 evaluation (its wording is kept in the work log of tickets without an own part). */
-	readonly legacy: DependencyEvaluation;
-	readonly legacyDepsOnly: boolean;
-	readonly legacyStates: readonly IDependencyState[];
 }
 
 interface ITicketIndexEntry {
@@ -374,8 +371,8 @@ export class TicketDependencyUpdater {
 	}
 
 	/**
-	 * Collects what the CI-75 rule reads for one ticket: its own part and own last run, its counted children (CI-62,
-	 * CI-64) and its explicit dependencies (CI-59). Read only.
+	 * Collects what the UI-52 rule reads for one ticket: its own last run, its children (CI-62, CI-64: Independent ones
+	 * left out) and its explicit dependencies (CI-59). Read only.
 	 */
 	private async _gather(index: IWorkspaceIndex, entry: ITicketIndexEntry, text: string): Promise<IGathered> {
 		const followDeps = readFollowDependencies(text);
@@ -383,13 +380,11 @@ export class TicketDependencyUpdater {
 		const settings = await loadTicketStatusSettings(this._deps, entry.folder, text);
 		const type = readTopLevelMetadata(text, 'Ticket Type') || readTopLevelMetadata(text, 'Type');
 		const canChange = canFollow(type, categoryOf(readTicketStatus(text), settings.lifecycle));
-		const states: IDependencyState[] = [];
 		const dependencies: ICountedTicket[] = [];
 		if (followDeps) {
 			for (const id of readDependsOn(text)) {
 				const dep = index.byId.get(id);
 				const outcome = dep ? await this._readOutcome(dep.folder) : undefined;
-				states.push({ id, outcome });
 				const o = explicitDependencyOutcome(outcome);
 				dependencies.push(o === 'failed' ? { id, outcome: o, failure: outcome?.source === 'derived' ? 'derived' : 'run' } : { id, outcome: o });
 			}
@@ -421,16 +416,11 @@ export class TicketDependencyUpdater {
 				}
 			}
 		}
-		const ownPart = (followDeps && dependencies.length > 0) || (followChildren && children.length > 0)
-			? hasOwnPart(await loadTicketComponentFields(this._deps, entry.folder, text))
-			: false;
-		const ownRun = ownPart ? ownRunFromRecord(parseTicketLastRunRecord(await this._readAgentsFile(entry.folder, TICKET_LAST_RUN_FILE_NAME, 16384))) : undefined;
-		const input: ICompletionInput = { ownPart, ownRun, followChildren, followDependencies: followDeps, children, dependencies };
+		// UI-52: every ticket has its own run (no own-part test)
+		const ownRun = ownRunFromRecord(parseTicketLastRunRecord(await this._readAgentsFile(entry.folder, TICKET_LAST_RUN_FILE_NAME, 16384)));
+		const input: ICompletionInput = { ownRun, followChildren, followDependencies: followDeps, children, dependencies };
 		const result = evaluateCompletion(input);
-		// Without children the CI-59 rules and wording apply unchanged
-		const legacyDepsOnly = children.length === 0 && dependencies.every((d, i) => d.outcome === (states[i].outcome?.status ?? 'unfinished'));
-		const legacy = legacyDepsOnly ? evaluateDependencies(states) : evaluateFollowedTickets(children, dependencies);
-		return { input, result, settings, canChange, legacy, legacyDepsOnly, legacyStates: states };
+		return { input, result, settings, canChange };
 	}
 
 	/**
@@ -462,10 +452,7 @@ export class TicketDependencyUpdater {
 			return false;
 		}
 		if (completion.result === 'waiting') {
-			if (!g.input.ownPart) {
-				return false; // today's behaviour: no change, nothing recorded
-			}
-			// a passed own run is not Done yet: dependents must not read it as a success
+			// no status change; a passed own run is not Done yet: dependents must not read it as a success
 			// (undefined when a Waiting record is already the newest: nothing changed for them)
 			const before = await this._readOutcome(entry.folder);
 			this._deps.logService.info(`[TicketDependencies] ${entry.id}: ${completion.reasons.join(' ')} → no change`);
@@ -493,15 +480,7 @@ export class TicketDependencyUpdater {
 			status = decision.status;
 		}
 		const outcomeText = status || `no change (${decision.action === 'keep' ? decision.reason : 'already set'})`;
-		let summary: string;
-		if (g.input.ownPart) {
-			summary = completionWorkLogSummary(completion, outcomeText);
-		} else if (!g.legacyDepsOnly) {
-			summary = `${g.legacy.summary} → ${outcomeText}`;
-		} else {
-			const what = outcome === 'failed' ? 'last run failed' : (step.depth > 1 || g.legacyStates.length > 1 ? 'all dependencies succeeded' : 'last run succeeded');
-			summary = `Depends On ${trigger}: ${what} → ${outcomeText}`;
-		}
+		const summary = completionWorkLogSummary(completion, outcomeText);
 		if (next !== text) {
 			// this version is seen: the watcher's event for it is no new change (the chain continues here)
 			this._signatures.set(folderKey(entry.folder), ticketSignature(next));

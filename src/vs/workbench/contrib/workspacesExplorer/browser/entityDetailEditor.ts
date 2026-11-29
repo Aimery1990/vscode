@@ -5544,12 +5544,12 @@ export class EntityDetailEditor extends EditorPane {
 			: $('span.ticket-depends-on-ids', { style: 'font-size: 0.85em; line-height: 1.9;' }, ids.join(', '));
 		return $('div.sidebar-row.ticket-depends-on-row', undefined,
 			$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-				$('span.sidebar-label', { title: 'This ticket\'s status follows the tickets it depends on: Done when its own run passed (if it has runnable cards) and every ticket it depends on is Done; Blocked when its own run failed or any ticket it depends on failed' }, 'DEPENDS ON'),
+				$('span.sidebar-label', { title: 'This ticket\'s status follows the tickets it depends on and its own run: Done when its last run passed and every ticket it depends on is Done; Blocked if either failed' }, 'DEPENDS ON'),
 				editBtn
 			),
 			$('div', { style: 'padding: 2px 0;' }, value),
-			// CI-75: the rule, then the live state
-			...(ids.length > 0 ? [this._buildCompletionPanel('dependsOn', data)] : [])
+			// UI-52: one short sentence (the details are in the status chip's tooltip)
+			...(ids.length > 0 ? [this._buildCompletionPanel('dependsOn', follow, data)] : [])
 		);
 	}
 
@@ -5560,8 +5560,8 @@ export class EntityDetailEditor extends EditorPane {
 	private _buildFollowChildrenSidebarRow(data: IParsedTicketData): HTMLElement {
 		const follow = isFollowOn(data.metadata?.[FOLLOW_CHILDREN_FIELD_KEY]);
 		const title = follow
-			? 'Follow Children: On. Done when this ticket\'s own run passed (if it has runnable cards) and every counted child is Done; Blocked when its own run failed or any counted child failed (a Blocked status or a failed run). Done / Blocked use the "After a run" statuses. Click to turn off.'
-			: 'Follow Children: Off. This ticket\'s status does not follow its child tickets. Click to turn on.';
+			? 'Follow Children: On. Done when this ticket\'s last run passed and all children are Done; Blocked if either failed. Done / Blocked use the "After a run" statuses. Click to turn off.'
+			: 'Follow Children: Off. Status doesn\'t follow children. Click to turn on.';
 		const toggle = $<HTMLButtonElement>('button.ticket-follow-children-toggle', {
 			type: 'button', title, 'aria-label': 'Follow Children', 'aria-pressed': String(follow), role: 'switch', 'aria-checked': String(follow),
 			style: `display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; border-radius: 4px; cursor: pointer; ${follow
@@ -5578,8 +5578,8 @@ export class EntityDetailEditor extends EditorPane {
 				$('span.sidebar-label', { title }, 'FOLLOW CHILDREN'),
 				toggle
 			),
-			// CI-75: the rule, then the live state
-			this._buildCompletionPanel('children', data)
+			// UI-52: one short sentence (the details are in the status chip's tooltip)
+			this._buildCompletionPanel('children', follow, data)
 		);
 	}
 
@@ -5598,29 +5598,15 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
-	 * CI-75: the Follow Children / Depends On section text: the rule ("Done when", "Blocked when"), then the live state
-	 * ("This ticket", "Children" / "Depends on", "Result"). Filled once the state is read; the status chip's tooltip and
-	 * the "After a run" note are filled from the same state.
+	 * UI-52: the Follow Children / Depends On section text: one short sentence. The reason of the current result goes to
+	 * the status chip's tooltip (read from the live state).
 	 */
-	private _buildCompletionPanel(section: CompletionPanelSection, data: IParsedTicketData): HTMLElement {
-		const panel = $(`div.ticket-completion-panel.ticket-completion-panel-${section}`, { style: `font-size: 0.78em; line-height: 1.45; display: flex; flex-direction: column; gap: 1px; ${THEMED_DESCRIPTION_COLOR}` });
+	private _buildCompletionPanel(section: CompletionPanelSection, on: boolean, data: IParsedTicketData): HTMLElement {
+		const panel = $(`div.ticket-completion-panel.ticket-completion-panel-${section}`, { style: `font-size: 0.78em; line-height: 1.45; ${THEMED_DESCRIPTION_COLOR}` }, describeCompletionPanel(section, on));
 		void this._completionState(data).then(state => {
-			if (!state) {
-				return;
+			if (state) {
+				this._applyCompletionToStatusBadge(state);
 			}
-			const lines = describeCompletionPanel(section, state.input, state.result);
-			reset(panel, ...lines.map(line => {
-				const m = /^([A-Z][A-Za-z ]+?):\s(.*)$/.exec(line);
-				const isResult = line.startsWith('Result: ');
-				const color = !isResult ? '' : state.result.result === 'blocked' ? 'color: var(--vscode-errorForeground);' : state.result.result === 'done' ? 'color: var(--vscode-testing-iconPassed, var(--vscode-foreground));' : 'color: var(--vscode-foreground);';
-				return m && m[1].length <= 14
-					? $('div', { style: color }, $('span', { style: 'font-weight: 600;' }, `${m[1]}: `), m[2])
-					: $('div', { style: color }, line);
-			}));
-			if (state.result.reasons.length > 0) {
-				panel.title = state.result.reasons.join('\n');
-			}
-			this._applyCompletionToStatusBadge(state);
 		}, () => undefined);
 		return panel;
 	}
@@ -5682,7 +5668,7 @@ export class EntityDetailEditor extends EditorPane {
 			}
 		}, () => undefined);
 		return $('div.sidebar-row.run-status-sidebar-row.ticket-run-status-row', undefined,
-			$('span.sidebar-label', { title: 'Status this ticket moves to when its run ends. With Follow Children / Depends On, the rule decides when: Done (own run passed and every counted child / dependency Done) uses the successful status, Blocked uses the unsuccessful one; a passed run alone does not set Done. A status set by the run (a Button Group) wins; a stopped run changes nothing. Unset: the template\'s (or workflow\'s) setting, else Done / Blocked.' }, 'AFTER A RUN'),
+			$('span.sidebar-label', { title: 'Status this ticket moves to when its run ends. With Follow Children / Depends On: the successful status is set when its last run passed and everything it follows is Done, the unsuccessful one when either failed. A status set by the run (a Button Group) wins; a stopped run changes nothing. Unset: the template\'s (or workflow\'s) setting, else Done / Blocked.' }, 'AFTER A RUN'),
 			buildRunStatusSettingsControl({
 				lifecycle: this._workspaceStatuses,
 				templateStatuses: inherited?.templateStatuses,

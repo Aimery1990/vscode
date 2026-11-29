@@ -144,8 +144,8 @@ export async function decideTicketRunStatus(deps: IRunCompletionStatusDeps, args
 }
 
 /**
- * CI-75: the card list of a ticket (its template's fields, or a Freestyle ticket's own structure), to tell whether it
- * has an own part. CI-80: a workflow ticket runs its flowchart, so its list is the steps of its flowchart's nodes. Never
+ * CI-75: the card list of a ticket (its template's fields, or a Freestyle ticket's own structure), for the "waits for a
+ * person" tag and the Check result of "Run Ticket and Its Children". CI-80: a workflow ticket runs its flowchart, so its list is the steps of its flowchart's nodes. Never
  * throws (unknown: no cards).
  */
 export async function loadTicketComponentFields(deps: IRunCompletionStatusDeps, ticketFolder: URI, ticketMd: string): Promise<readonly { readonly type?: string; readonly disabled?: unknown }[]> {

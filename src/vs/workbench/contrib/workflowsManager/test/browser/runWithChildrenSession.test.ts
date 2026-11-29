@@ -9,7 +9,7 @@ import { IRunTreeNode, summarizeRunWithChildren } from '../../common/ticketRunWi
 import { RunEntryState, RunWithChildrenSession } from '../../browser/runWithChildrenEditorInput.js';
 
 function node(id: string, children: IRunTreeNode[] = [], extra: Partial<IRunTreeNode> = {}): IRunTreeNode {
-	return { id, folder: `f:${id}`, removed: false, ownPart: true, children, ...extra };
+	return { id, folder: `f:${id}`, removed: false, children, ...extra };
 }
 
 suite('UI-48 Run Ticket and Its Children — tab session', () => {
@@ -74,7 +74,7 @@ suite('UI-48 Run Ticket and Its Children — tab session', () => {
 	});
 
 	test('UI-49: a stopped entry shows as stopped; all runs succeeded but the root Blocked is a warning, not success', async () => {
-		const tree = node('P', [node('A'), node('B')], { ownPart: false });
+		const tree = node('P', [node('A'), node('B')]);
 		const run = (rootStatus: string, stopB: boolean) => store.add(new RunWithChildrenSession({ folder: URI.parse('file:///ws/P'), prepared: { tree, infoById: new Map() } }, async (plan, cb) => {
 			const items = plan.order.map((e, i) => {
 				cb.onStart(i);
@@ -87,7 +87,7 @@ suite('UI-48 Run Ticket and Its Children — tab session', () => {
 		const blocked = run('Blocked', false);
 		await blocked.run();
 		assert.deepStrictEqual([blocked.entryState(0), blocked.entryState(1)], ['succeeded', 'succeeded']);
-		assert.strictEqual(blocked.summaryText, 'Ran 2 tickets for P: 2 succeeded, 0 failed, 0 waiting for a person. Now: 2 Done. P is Blocked.');
+		assert.strictEqual(blocked.summaryText, 'Ran 3 tickets for P: 3 succeeded, 0 failed, 0 waiting for a person. Now: 2 Done. P is Blocked.');
 		assert.strictEqual(blocked.summaryTone, 'warning');
 		const inProgress = run('In Progress', false);
 		await inProgress.run();

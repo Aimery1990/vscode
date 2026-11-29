@@ -102,7 +102,7 @@ function isRecordValue(raw: unknown): raw is Record<string, unknown> {
 
 /**
  * CI-80 / CI-75: what a workflow ticket runs when it runs as a ticket: the steps of its flowchart's nodes, as a card
- * list for the own-part test (`hasOwnPart`) and the "waits for a person" tag of "Run Ticket and Its Children". A step
+ * list for the "waits for a person" tag of "Run Ticket and Its Children". A step
  * with a component counts as that component (disabled when the step or the component is); a Run Ticket step as
  * `run_tickets`; any other step with code (an expression / function call) as `python`. `flowchart` is the parsed
  * `workflow_flowchart.json`; anything else gives no components.

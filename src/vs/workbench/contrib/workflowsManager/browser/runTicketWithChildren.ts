@@ -4,7 +4,6 @@
 
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
-import { hasOwnPart } from '../../workspacesExplorer/common/ticketCompletionRule.js';
 import { readDependsOn } from '../../workspacesExplorer/common/ticketDependencies.js';
 import { hasCheckComponent, TicketRunBy } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readIndependentFromParent } from '../../workspacesExplorer/common/ticketFollowChildren.js';
@@ -62,7 +61,6 @@ interface ITicketInfo {
 	readonly type?: string;
 	readonly labels: readonly string[];
 	readonly removed: boolean;
-	readonly ownPart: boolean;
 	readonly waitsForPerson: boolean;
 	readonly independent: boolean;
 	readonly dependsOn: readonly string[];
@@ -87,7 +85,6 @@ async function readTicketInfo(deps: IRunCompletionStatusDeps, dir: URI, lifecycl
 		type,
 		labels: readTicketLabels(text),
 		removed: isRemovedStatus(status, lifecycle),
-		ownPart: hasOwnPart(fields),
 		waitsForPerson: fields.some(f => (f.type || '').toLowerCase() === 'button_group' && f.disabled !== true),
 		independent: readIndependentFromParent(text),
 		dependsOn: readDependsOn(text)
@@ -172,7 +169,7 @@ export async function prepareRunWithChildren(deps: IRunCompletionStatusDeps, fol
 				const dir = folders.get(id);
 				const info = dir ? await readTicketInfo(deps, dir, lifecycle) : undefined;
 				if (dir && info) {
-					infoById.set(id, { id, folder: dir.toString(), title: info.title, status: info.status, type: info.type, labels: info.labels, removed: info.removed, ownPart: info.ownPart, waitsForPerson: info.waitsForPerson, dependsOn: info.dependsOn });
+					infoById.set(id, { id, folder: dir.toString(), title: info.title, status: info.status, type: info.type, labels: info.labels, removed: info.removed, waitsForPerson: info.waitsForPerson, dependsOn: info.dependsOn });
 					next.push(...info.dependsOn);
 				}
 			}

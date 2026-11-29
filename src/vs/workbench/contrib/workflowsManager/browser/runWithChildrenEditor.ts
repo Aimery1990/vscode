@@ -141,7 +141,6 @@ interface IRowTicket {
 	readonly type?: string;
 	readonly labels?: readonly string[];
 	readonly removed?: boolean;
-	readonly ownPart: boolean;
 	readonly waitsForPerson?: boolean;
 }
 
@@ -333,7 +332,7 @@ export class RunWithChildrenEditor extends EditorPane {
 		const key = t.folder;
 		const selectable = model.isSelectable(key) && !t.removed;
 		const state = model.state(key);
-		const greyed = !t.ownPart || !!t.removed;
+		const greyed = !!t.removed;
 		const runState = session.ticketState(key);
 		const inTree = list.classList.contains('anyag-rwc-tree');
 		const row = append(list, $(`div.anyag-rwc-row${greyed ? '.greyed' : ''}${runState ? `.state-${runState}` : ''}`, {
@@ -374,8 +373,6 @@ export class RunWithChildrenEditor extends EditorPane {
 		}
 		if (t.removed) {
 			append(right, $('span.anyag-rwc-tag', { title: 'Removed tickets never run' }, 'Removed'));
-		} else if (!t.ownPart) {
-			append(right, $('span.anyag-rwc-tag', { title: 'No runnable cards: shown to keep the tree; its children decide its status' }, 'nothing to run'));
 		}
 		// UI-49: the Status first (the main signal), then how the run went, then the Check result (tickets with Checks)
 		const live = this._runActivityService.getLiveRun(key);
@@ -393,7 +390,7 @@ export class RunWithChildrenEditor extends EditorPane {
 	}
 
 	private _renderOrderRow(list: HTMLElement, session: RunWithChildrenSession, e: IRunPlanEntry, index: number): void {
-		const t = this._infoByFolder.get(e.folder) ?? { id: e.id, folder: e.folder, ownPart: true };
+		const t = this._infoByFolder.get(e.folder) ?? { id: e.id, folder: e.folder };
 		const running = session.phase !== 'confirm';
 		const state = running ? session.entryState(index) : undefined;
 		const li = append(list, $(`li.anyag-rwc-order-item`, { 'data-ticket-id': e.id, 'data-pass': String(e.pass), 'data-index': String(index + 1) }));

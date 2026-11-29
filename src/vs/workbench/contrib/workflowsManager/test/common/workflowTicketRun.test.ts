@@ -4,7 +4,6 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { hasOwnPart } from '../../../workspacesExplorer/common/ticketCompletionRule.js';
 import type { IWorkflowExecutionRun } from '../../common/workflowExecutionModel.js';
 import { isWorkflowTicketType, ticketOutcomeOfWorkflowRun, workflowFlowchartComponents, workflowNodeStepResults, workflowRunFailure, workflowWaitingNodeLabel } from '../../common/workflowTicketRun.js';
 
@@ -78,8 +77,7 @@ suite('CI-80 workflow ticket run (pure part)', () => {
 			{ type: 'python' },
 			{ type: 'run_tickets' }
 		]);
-		assert.strictEqual(hasOwnPart(workflowFlowchartComponents(flowchart)), true);
-		assert.strictEqual(hasOwnPart(workflowFlowchartComponents({ nodes: [{ id: 'start' }, { id: 'n', pipeline: [{ type: 'component', component: { type: 'text' } }] }] })), false, 'only data cards: nothing of its own to run');
+		assert.deepStrictEqual(workflowFlowchartComponents({ nodes: [{ id: 'start' }, { id: 'n', pipeline: [{ type: 'component', component: { type: 'text' } }] }] }).map(c => c.type), ['text']);
 		assert.deepStrictEqual(workflowFlowchartComponents(undefined), []);
 		assert.deepStrictEqual(workflowFlowchartComponents({ nodes: 'x' }), []);
 	});

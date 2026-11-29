@@ -8,9 +8,9 @@ import { describeSkippedSteps, describeStepCounts, IStepCounts } from './stepOut
  * "Run Ticket and Its Children" (CI-75), the pure part: what can run (a tree mirroring the workspace tree, plus the
  * dependencies outside it), what the user selected, the run order, and the summary.
  *
- * What runs: every selected ticket that has an own part (runnable cards, see ticketCompletionRule.ts). Removed tickets
- * are left out with everything below them. Independent children are offered and run too (they just do not count
- * toward their parent). Tickets with nothing to run stay in the tree (greyed) only to keep its shape.
+ * What runs: every selected ticket (UI-52: every ticket is runnable; a ticket without runnable cards runs and its run
+ * succeeds). Removed tickets are left out with everything below them. Independent children are offered and run too
+ * (they just do not count toward their parent).
  *
  * Dependencies outside the tree: when a selected ticket's Depends On names a ticket outside the tree, that ticket is
  * offered under "Also needed (dependencies outside this tree)" (checked by default); their own Depends On is followed
@@ -40,7 +40,6 @@ export interface IRunTreeNode {
 	readonly type?: string;
 	readonly labels?: readonly string[];
 	readonly removed: boolean;
-	readonly ownPart: boolean;
 	/** It has a Button Group: its run waits for a person. */
 	readonly waitsForPerson?: boolean;
 	readonly independent?: boolean;
@@ -58,7 +57,6 @@ export interface IExternalTicket {
 	readonly type?: string;
 	readonly labels?: readonly string[];
 	readonly removed?: boolean;
-	readonly ownPart: boolean;
 	readonly waitsForPerson?: boolean;
 	readonly dependsOn?: readonly string[];
 }
@@ -83,8 +81,6 @@ export interface IRunPlan {
 	readonly skipped: readonly { readonly id: string; readonly reason: string }[];
 }
 
-/** Reason of a ticket that is skipped because it has no runnable cards. */
-export const NOTHING_TO_RUN_REASON = 'nothing to run';
 /** Reason of a Removed ticket (its sub-tree is skipped too). */
 export const REMOVED_REASON = 'Removed';
 /** Reason of a ticket the user unchecked. */
@@ -180,7 +176,6 @@ interface IGraphNode {
 	readonly id: string;
 	readonly folder: string;
 	readonly rank: number;
-	readonly ownPart: boolean;
 	readonly isRoot: boolean;
 	readonly external: boolean;
 	readonly waitsForPerson: boolean;
@@ -199,7 +194,7 @@ export function planRunGraph(root: IRunTreeNode, checked: ReadonlySet<string>, e
 			skipped.push({ id: e.id, reason: UNCHECKED_REASON });
 			return;
 		}
-		graph.set(e.folder, { key: e.folder, id: e.id, folder: e.folder, rank: i - externals.length, ownPart: e.ownPart, isRoot: false, external: true, waitsForPerson: !!e.waitsForPerson });
+		graph.set(e.folder, { key: e.folder, id: e.id, folder: e.folder, rank: i - externals.length, isRoot: false, external: true, waitsForPerson: !!e.waitsForPerson });
 		byId.set(e.id.toUpperCase(), e.folder);
 	});
 	// tree ranks: post-order index (children in ID order before their parent)
@@ -213,7 +208,7 @@ export function planRunGraph(root: IRunTreeNode, checked: ReadonlySet<string>, e
 		visit(root);
 	}
 	postOrder.forEach((n, i) => {
-		graph.set(n.folder, { key: n.folder, id: n.id, folder: n.folder, rank: i, ownPart: n.ownPart, isRoot: n === root, external: false, waitsForPerson: !!n.waitsForPerson });
+		graph.set(n.folder, { key: n.folder, id: n.id, folder: n.folder, rank: i, isRoot: n === root, external: false, waitsForPerson: !!n.waitsForPerson });
 		if (!byId.has(n.id.toUpperCase())) {
 			byId.set(n.id.toUpperCase(), n.folder);
 		}
@@ -304,19 +299,10 @@ export function planRunGraph(root: IRunTreeNode, checked: ReadonlySet<string>, e
 		removeNode(key);
 	}
 
-	// tickets with nothing to run keep the order's shape only
-	const final: IRunPlanEntry[] = [];
-	for (const e of order) {
-		const n = graph.get(e.folder)!;
-		if (!n.ownPart) {
-			if (e.pass === 1 && !final.some(f => f.folder === e.folder) && !skipped.some(s => s.id === e.id)) {
-				skipped.push({ id: e.id, reason: NOTHING_TO_RUN_REASON });
-			}
-			continue;
-		}
+	const final = order.map(e => {
 		const note = notes.get(e.folder);
-		final.push(note ? { ...e, note } : e);
-	}
+		return note ? { ...e, note } : e;
+	});
 	return { order: final, skipped };
 }
 
@@ -592,7 +578,7 @@ export function describeRunWithChildrenSummary(s: IRunWithChildrenSummary): stri
 	}
 	const runs = ranItems.length !== ran ? ` (${ranItems.length} runs)` : '';
 	let text = ran === 0 && s.cancelled.length === 0
-		? `Nothing to run for ${s.rootId}: no selected ticket has runnable cards.`
+		? `Nothing ran for ${s.rootId}: no ticket was selected.`
 		: `Ran ${ran} ticket${ran === 1 ? '' : 's'}${runs} for ${s.rootId}: ${counts.join(', ')}.`;
 	const byStatus = new Map<string, number>();
 	for (const i of lastItemPerTicket(ranItems).values()) {

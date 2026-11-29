@@ -22,7 +22,7 @@ import { ITicketRunOptions, ITicketRunResult, ITicketWorkflowRuntimeService } fr
 
 const MAPPING: { [status: string]: CanonicalStatusCategory } = { 'Todo': 'Todo', 'In Progress': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Removed': 'Removed' };
 
-/** A ticket.md; `type` "checked" has a Check card (an own part), "plain" has only a text card. */
+/** A ticket.md; `type` "checked" has a Check card, "plain" has only a text card (UI-52: it runs too). */
 function ticketMd(id: string, status: string, type: 'checked' | 'plain', extra = ''): string {
 	return `# ${id}\n\n## Overview\n\n- **Ticket ID**: ${id}\n- **Ticket Type**: ${type}\n- **Status**: ${status}\n${extra}`;
 }
@@ -30,7 +30,7 @@ function ticketMd(id: string, status: string, type: 'checked' | 'plain', extra =
 const CHECKED: ICustomModule = { id: 'checked', name: 'checked', color: '#06b6d4', fields: [{ id: 'notes', label: 'Notes', type: 'text' } as ICustomField, { id: 'chk', label: 'Result Is Pass', type: 'check' } as ICustomField] };
 const PLAIN: ICustomModule = { id: 'plain', name: 'plain', color: '#06b6d4', fields: [{ id: 'notes', label: 'Notes', type: 'text' } as ICustomField] };
 
-suite('CI-75 completion rule — updater, "After a run" precedence, Run Ticket and Its Children', () => {
+suite('CI-75 / UI-52 completion rule — updater, "After a run" precedence, Run Ticket and Its Children', () => {
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	let deps: IRunCompletionStatusDeps;
@@ -102,23 +102,23 @@ suite('CI-75 completion rule — updater, "After a run" precedence, Run Ticket a
 		// 1. both fine → Done
 		await ownRun(updater, 'P-1', { status: 'Completed' });
 		assert.strictEqual(await status('P-1'), 'Done');
-		assert.ok((await worklog('P-1')).includes('Done: this ticket\'s own run passed, and all 2 counted children are Done. → Done'));
+		assert.ok((await worklog('P-1')).includes('Done: last run passed and all children are Done. → Done'));
 		// 2. a later child failure makes the Done parent Blocked without a re-run
 		await lastRun('P-1/C-2', { status: 'Failed', at: at(), failedStep: 'Result Is Pass' });
 		await changeChild(updater, 'P-1/C-2', ticketMd('C-2', 'In Progress', 'checked'));
 		assert.strictEqual(await status('P-1'), 'Blocked');
-		assert.ok((await worklog('P-1')).includes('Blocked by C-2: its last run failed. This ticket\'s own run passed. → Blocked'));
+		assert.ok((await worklog('P-1')).includes('Blocked by child C-2. → Blocked'));
 		const tooltip = JSON.parse((await fileService.readFile(URI.joinPath(folder('P-1'), '.agents', 'dependency_outcome.json'))).value.toString()).reason;
 		assert.strictEqual(tooltip, 'Blocked by child C-2');
 		// 4. both failing
 		await ownRun(updater, 'P-1', { status: 'Failed', failedStep: 'Result Is Pass' });
 		const state4 = await updater.describeCompletion(folder('P-1'));
-		assert.deepStrictEqual(state4?.result.reasons, ['Blocked: this ticket\'s own run failed at "Result Is Pass".', 'Blocked by C-2: its last run failed.']);
+		assert.deepStrictEqual(state4?.result.reasons, ['Blocked by child C-2; its last run failed at "Result Is Pass".']);
 		// 3. children fine again, own run failed: stays Blocked until re-run
 		await lastRun('P-1/C-2', { status: 'Completed', at: at() });
 		await changeChild(updater, 'P-1/C-2', ticketMd('C-2', 'Done', 'checked'));
 		assert.strictEqual(await status('P-1'), 'Blocked');
-		assert.match(updater.updates.at(-1)?.summary ?? '', /^Blocked: this ticket's own run failed at "Result Is Pass"\. → no change/);
+		assert.match(updater.updates.at(-1)?.summary ?? '', /^Blocked: last run failed at "Result Is Pass"\. → no change/);
 		// re-run passes → Done
 		await ownRun(updater, 'P-1', { status: 'Completed' });
 		assert.strictEqual(await status('P-1'), 'Done');
@@ -136,14 +136,18 @@ suite('CI-75 completion rule — updater, "After a run" precedence, Run Ticket a
 		assert.strictEqual(await status('D-1'), 'In Progress', 'the dependent does not read the passed run as Done');
 		const state = await updater.describeCompletion(folder('P-1'));
 		assert.strictEqual(state?.result.result, 'waiting');
-		assert.deepStrictEqual(state?.result.reasons, ['Waiting for C-2: not Done yet.', 'This ticket\'s own run passed.']);
+		assert.deepStrictEqual(state?.result.reasons, ['Waiting: C-2 not Done yet.']);
 		// the child finishes: the parent and then its dependent become Done
 		await changeChild(updater, 'P-1/C-2', ticketMd('C-2', 'Done', 'checked'));
 		assert.strictEqual(await status('P-1'), 'Done');
+		// UI-52: D-1 (only a text card) has its own run too: it never ran, so it waits (its status is kept)
+		assert.strictEqual(await status('D-1'), 'In Progress');
+		assert.deepStrictEqual((await updater.describeCompletion(folder('D-1')))?.result.reasons, ['Waiting: not run yet.']);
+		await ownRun(updater, 'D-1', { status: 'Completed' });
 		assert.strictEqual(await status('D-1'), 'Done');
 	});
 
-	test('Depends On: own part + a failed dependency → Blocked with the precise reason', async () => {
+	test('Depends On: a failed dependency → Blocked with the precise reason', async () => {
 		await write('A-1', ticketMd('A-1', 'Done', 'plain'));
 		await write('B-1', ticketMd('B-1', 'In Progress', 'checked', '- **Depends On**: A-1\n- **Follow Children**: Off\n'));
 		const updater = getTicketDependencyUpdater(deps);
@@ -153,22 +157,45 @@ suite('CI-75 completion rule — updater, "After a run" precedence, Run Ticket a
 		assert.strictEqual(await status('B-1'), 'In Progress', 'A-1 never ran: waiting');
 		await ownRun(updater, 'A-1', { status: 'Failed', failedStep: 'x' });
 		assert.strictEqual(await status('B-1'), 'Blocked');
-		assert.ok((await worklog('B-1')).includes('Blocked by A-1: its last run failed. This ticket\'s own run passed. → Blocked'));
+		assert.ok((await worklog('B-1')).includes('Blocked by dependency A-1. → Blocked'));
 		await ownRun(updater, 'A-1', { status: 'Completed' });
 		assert.strictEqual(await status('B-1'), 'Done');
 	});
 
-	test('no own part: the children decide, with the CI-62 wording (today\'s behaviour)', async () => {
+	test('UI-52: a ticket without runnable cards has its own run too; nothing flips at startup or without a change', async () => {
 		await family('In Progress', 'plain');
 		await write('P-1/C-2', ticketMd('C-2', 'In Progress', 'checked'));
+		await write('Q-1', ticketMd('Q-1', 'Done', 'plain', '- **Follow Children**: On\n'));
+		await write('Q-1/K-1', ticketMd('K-1', 'Done', 'checked'));
 		const updater = getTicketDependencyUpdater(deps);
 		updater.invalidate();
 		await updater.prime([root]);
+		assert.deepStrictEqual([await status('P-1'), await status('Q-1')], ['In Progress', 'Done'], 'the startup baseline changes nothing');
+		assert.strictEqual((await updater.describeCompletion(folder('Q-1')))?.result.result, 'waiting', 'Q-1 never ran: its rule waits, but its Done status stays');
+		// all children Done, the parent never ran → waiting, its status is kept
 		await changeChild(updater, 'P-1/C-2', ticketMd('C-2', 'Done', 'checked'));
+		assert.strictEqual(await status('P-1'), 'In Progress');
+		assert.deepStrictEqual((await updater.describeCompletion(folder('P-1')))?.result.reasons, ['Waiting: not run yet.']);
+		// a child of a Done parent that never ran changes → waiting, the parent stays Done
+		await changeChild(updater, 'Q-1/K-1', ticketMd('K-1', 'In Progress', 'checked'));
+		assert.strictEqual(await status('Q-1'), 'Done');
+		// its run (it has nothing to execute, so it succeeds) → Done
+		await ownRun(updater, 'P-1', { status: 'Completed' });
 		assert.strictEqual(await status('P-1'), 'Done');
-		assert.ok((await worklog('P-1')).includes('All 2 children passed (C-1, C-2) → Done'));
-		const state = await updater.describeCompletion(folder('P-1'));
-		assert.strictEqual(state?.input.ownPart, false);
+		assert.ok((await worklog('P-1')).includes('Done: last run passed and all children are Done. → Done'));
+	});
+
+	test('UI-52: no CI-62 guard: one failed child blocks the parent while the others are not Done', async () => {
+		await write('P-1', ticketMd('P-1', 'In Progress', 'plain', '- **Follow Children**: On\n'));
+		await write('P-1/C-1', ticketMd('C-1', 'In Progress', 'checked'));
+		await write('P-1/C-2', ticketMd('C-2', 'In Progress', 'checked'));
+		await write('P-1/C-3', ticketMd('C-3', 'In Progress', 'checked'));
+		const updater = getTicketDependencyUpdater(deps);
+		updater.invalidate();
+		await updater.prime([root]);
+		await ownRun(updater, 'P-1/C-1', { status: 'Failed', failedStep: 'Result Is Pass' });
+		assert.strictEqual(await status('P-1'), 'Blocked');
+		assert.ok((await worklog('P-1')).includes('Blocked by child C-1. → Blocked'));
 	});
 
 	test('"After a run" precedence: the rule decides, a status set by the run wins, a stopped run changes nothing', async () => {
@@ -213,11 +240,11 @@ suite('CI-75 completion rule — updater, "After a run" precedence, Run Ticket a
 		} as unknown as ITicketWorkflowRuntimeService;
 		const progress: string[] = [];
 		const summary = await runTicketWithChildren(runtime, deps, { workspaceUri: root, folder: folder('P-1'), runBy: 'User', onProgress: (i, n, id) => progress.push(`${i}/${n} ${id}`) });
-		assert.deepStrictEqual(ran, ['G-1:User', 'C-1:User', 'C-2:User', 'C-5:User', 'P-1:User']);
-		assert.deepStrictEqual(progress, ['1/5 G-1', '2/5 C-1', '3/5 C-2', '4/5 C-5', '5/5 P-1']);
-		assert.deepStrictEqual([summary.succeeded, summary.failed, summary.waiting], [['G-1', 'C-5', 'P-1'], ['C-1'], ['C-2']]);
-		assert.deepStrictEqual(summary.skipped, [{ id: 'C-4', reason: 'Removed' }, { id: 'C-3', reason: 'nothing to run' }]);
-		assert.deepStrictEqual(summary.plan.map(e => e.id), ['G-1', 'C-1', 'C-2', 'C-5', 'P-1']);
+		assert.deepStrictEqual(ran, ['G-1:User', 'C-1:User', 'C-2:User', 'C-3:User', 'C-5:User', 'P-1:User']);
+		assert.deepStrictEqual(progress, ['1/6 G-1', '2/6 C-1', '3/6 C-2', '4/6 C-3', '5/6 C-5', '6/6 P-1']);
+		assert.deepStrictEqual([summary.succeeded, summary.failed, summary.waiting], [['G-1', 'C-3', 'C-5', 'P-1'], ['C-1'], ['C-2']]);
+		assert.deepStrictEqual(summary.skipped, [{ id: 'C-4', reason: 'Removed' }], 'UI-52: C-3 (only a text card) runs too');
+		assert.deepStrictEqual(summary.plan.map(e => e.id), ['G-1', 'C-1', 'C-2', 'C-3', 'C-5', 'P-1']);
 		assert.strictEqual(summary.items.find(i => i.id === 'C-2')?.waitingAt, 'Approve');
 		assert.strictEqual(summary.items.find(i => i.id === 'C-1')?.failedStep, 'Result Is Pass');
 		// UI-49: the Check result of tickets with Check cards (the template has one); a waiting run has none yet

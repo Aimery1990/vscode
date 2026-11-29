@@ -125,6 +125,11 @@ suite('TicketDependencyUpdater — CI-72: field values are never judged', () => 
 		await change(updater, 'S-1/C-1', ticketMd('C-1', 'Done', 'Error'));
 		assert.ok((await read('S-1')).includes('- **Status**: In Progress\n'), 'C-2 still unfinished');
 		await change(updater, 'S-1/C-2', ticketMd('C-2', 'Done', 'Fail'));
+		assert.ok((await read('S-1')).includes('- **Status**: In Progress\n'), 'UI-52: S-1 never ran: it waits');
+		// S-1's own run passes: Done
+		await fileService.writeFile(URI.joinPath(folder('S-1'), '.agents', 'last_run.json'), VSBuffer.fromString(JSON.stringify({ status: 'Completed', at: new Date().toISOString(), runBy: 'User' })));
+		await updater.onOutcome(folder('S-1'));
+		await updater.whenIdle();
 		let parent = await read('S-1');
 		assert.ok(parent.includes('- **Status**: Done\n'), parent);
 		assert.ok(parent.includes('  - **Result**: Not Run\n'), 'the parent\'s field is untouched');

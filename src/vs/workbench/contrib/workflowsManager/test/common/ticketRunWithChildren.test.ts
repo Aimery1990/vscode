@@ -11,10 +11,10 @@ import {
 import { countStepOutcomes } from '../../common/stepOutcome.js';
 
 function node(id: string, children: IRunTreeNode[] = [], extra: Partial<IRunTreeNode> = {}): IRunTreeNode {
-	return { id, folder: `f:${id}`, removed: false, ownPart: true, children, ...extra };
+	return { id, folder: `f:${id}`, removed: false, children, ...extra };
 }
 function ext(id: string, dependsOn: string[] = [], extra: Partial<IExternalTicket> = {}): IExternalTicket {
-	return { id, folder: `f:${id}`, ownPart: true, dependsOn, ...extra };
+	return { id, folder: `f:${id}`, dependsOn, ...extra };
 }
 const ids = (plan: { order: readonly { id: string }[] }) => plan.order.map(e => e.id);
 
@@ -34,16 +34,16 @@ suite('CI-75 Run Ticket and Its Children — planner', () => {
 		assert.deepStrictEqual(plan.skipped, []);
 	});
 
-	test('Removed tickets (and everything below) are skipped; nothing-to-run tickets keep the shape only; Independent ones run', () => {
+	test('Removed tickets (and everything below) are skipped; UI-52: every other ticket runs (also one without runnable cards); Independent ones run', () => {
 		const tree = node('P', [
 			node('C-1', [node('C-1A')], { removed: true }),
-			node('C-2', [], { ownPart: false }),
+			node('C-2'),
 			node('C-3', [], { independent: true }),
-			node('C-4', [node('C-4A')], { ownPart: false })
-		], { ownPart: false });
+			node('C-4', [node('C-4A')])
+		]);
 		const plan = planRunWithChildren(tree);
-		assert.deepStrictEqual(ids(plan), ['C-3', 'C-4A']);
-		assert.deepStrictEqual(plan.skipped, [{ id: 'C-1', reason: 'Removed' }, { id: 'C-2', reason: 'nothing to run' }, { id: 'C-4', reason: 'nothing to run' }, { id: 'P', reason: 'nothing to run' }]);
+		assert.deepStrictEqual(ids(plan), ['C-2', 'C-3', 'C-4A', 'C-4', 'P']);
+		assert.deepStrictEqual(plan.skipped, [{ id: 'C-1', reason: 'Removed' }]);
 	});
 
 	test('a dependency inside the tree runs before the ticket that depends on it', () => {
@@ -147,7 +147,7 @@ suite('CI-75 Run Ticket and Its Children — planner', () => {
 		assert.strictEqual(describeRunWithChildrenSummary(twice), 'Ran 3 tickets (4 runs) for GP: 2 succeeded, 1 failed (GP), 0 waiting for a person.');
 		const c = summarizeRunWithChildren('P', 'User', [], [{ id: 'C-1', outcome: 'succeeded', isRoot: false }, { id: 'P', outcome: 'cancelled', isRoot: true }], [], 'In Progress');
 		assert.strictEqual(describeRunWithChildrenSummary(c), 'Ran 1 ticket for P: 1 succeeded, 0 failed, 0 waiting for a person, 1 not run (cancelled) (P). P is In Progress.');
-		assert.strictEqual(describeRunWithChildrenSummary(summarizeRunWithChildren('P', 'User', [], [], [{ id: 'P', reason: 'nothing to run' }])), 'Nothing to run for P: no selected ticket has runnable cards.');
+		assert.strictEqual(describeRunWithChildrenSummary(summarizeRunWithChildren('P', 'User', [], [], [{ id: 'P', reason: 'not selected' }])), 'Nothing ran for P: no ticket was selected.');
 	});
 
 	test('UI-49: "Now:" counts the Status after the runs (not the root); the example of the product owner', () => {
