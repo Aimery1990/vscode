@@ -39,6 +39,7 @@ import { IEntityPersistenceService, ICustomModule, ICustomField, IOutputSpec, Cu
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { getNodeComponentPalette } from '../../customModules/common/componentRegistry.js';
 import { getSubWorkflowTicketVisual } from '../../customModules/common/subWorkflowType.js';
+import { findWorkflowNameReferences } from '../../customModules/common/componentNames.js';
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
@@ -21140,6 +21141,8 @@ export class WorkflowEditor extends EditorPane {
 			const ctx = schemaInput.workflowRuntimeContextProvider?.() || {};
 			return this._workflowUri ? this._workflowExecutionService.hydrateContextVariables(this._workflowUri, ctx) : ctx;
 		};
+		// CI-82: the rename confirmation lists the references in the whole workflow (never in other tickets / workflows)
+		schemaInput.workflowNameReferencesProvider = (fieldId, names) => findWorkflowNameReferences(this._data, targetNodeId, fieldId, names);
 		schemaInput.onNodeFieldsChange = (updatedFields: ICustomField[], immediate?: boolean) => {
 			const liveNode = this._data?.nodes?.find(n => n.id === targetNodeId) || node;
 			// Enforce single-instance rule & rebuild liveNode.pipeline in real time while preserving classic non-component [py] capsules

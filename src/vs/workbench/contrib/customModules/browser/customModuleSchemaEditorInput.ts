@@ -12,6 +12,7 @@ import { localize } from '../../../../nls.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { ICustomModule, ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import type { IMediaSubtitleStore } from '../../voiceModels/browser/mediaSubtitleJob.js';
+import type { IComponentNameReference, IComponentNames } from '../common/componentNames.js';
 
 export const customModulesViewIcon = registerIcon(
 	'custom-modules-view-icon',
@@ -36,6 +37,11 @@ export class CustomModuleSchemaEditorInput extends EditorInput {
 		outputs: Array<{ label: string; varName: string; defaultFormat?: string }>;
 	} | undefined>;
 	public onNodeFieldsChange?: (fields: ICustomField[], immediate?: boolean) => void;
+	/**
+	 * Flowchart node mode (CI-82): where the whole workflow (this node's other components, the other nodes, the lines'
+	 * conditions) uses the current name of component `fieldId` of this node, for the rename confirmation.
+	 */
+	public workflowNameReferencesProvider?: (fieldId: string, names: IComponentNames) => IComponentNameReference[];
 	public focusFieldId?: string;
 	/**
 	 * Embedded single-component mode: the designer is hosted inside another page (not as an editor tab) and shows

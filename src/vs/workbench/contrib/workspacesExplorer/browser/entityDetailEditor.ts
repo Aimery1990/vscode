@@ -78,6 +78,7 @@ import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, cr
 import { insertComponent, isDescriptionComponent, isTitleComponent, moveComponent, removeComponent, renameComponent, renameComponentValueKey } from '../../customModules/common/componentSchemaEdits.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { applyOutputVariableName, buildPythonInsertContext, getOutputVariableInfo, replaceOutputVariableReferences, validateOutputVariableName } from '../../customModules/common/outputVariable.js';
+import { describeRenameReferences, findComponentNameReferences } from '../../customModules/common/componentNames.js';
 import { renderOutputVariableChip } from '../../customModules/browser/outputVariableChip.js';
 import { renderCheckConfigForm, renderCheckResultView, renderIgnoreErrorToggle, renderIgnoredFailureNote, renderNotIgnoredNote } from '../../customModules/browser/checkComponentView.js';
 import { buildCheckTicketValue, effectiveCheckConfig, evaluateCheck, ICheckComponentConfig, ICheckRunResult, isCheckTicketValue, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
@@ -1787,8 +1788,38 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
-	private _renameFreestyleComponent(fieldId: string, newLabel: string): void {
-		this._queueFreestyleStructureEdit(schema => {
+	/**
+	 * CI-82: before a component of this Freestyle ticket is renamed, shows where its current name (label and `{var}`) is
+	 * used in THIS ticket (other cards' text, Python code, Check values, prompts). Other tickets are never scanned.
+	 * Without references the rename goes ahead (with a short note). Returns false when the user cancels.
+	 */
+	private async _confirmFreestyleComponentRename(fieldId: string, oldLabel: string): Promise<boolean> {
+		const fields = this._freestyleSchema?.fields ?? [];
+		const field = fields.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+		if (!field) {
+			return true;
+		}
+		const refs = findComponentNameReferences(fields, field.id, { label: oldLabel, variable: getOutputVariableInfo(field, fields)?.name });
+		const text = describeRenameReferences(oldLabel, refs, 'ticket');
+		if (!text.hasReferences) {
+			this._notificationService.info(`${text.message} ${text.detail}`);
+			return true;
+		}
+		const { confirmed } = await this._dialogService.confirm({
+			type: 'warning',
+			message: text.message,
+			detail: text.detail,
+			primaryButton: 'Rename',
+			cancelButton: 'Cancel'
+		});
+		return confirmed;
+	}
+
+	private async _renameFreestyleComponent(fieldId: string, oldLabel: string, newLabel: string): Promise<void> {
+		if (!this._isFreestyleStructureEditable() || !await this._confirmFreestyleComponentRename(fieldId, oldLabel)) {
+			return;
+		}
+		await this._queueFreestyleStructureEdit(schema => {
 			const result = renameComponent(schema, fieldId, newLabel);
 			if (result.error) {
 				this._notificationService.warn(result.error);
@@ -1840,7 +1871,7 @@ export class EntityDetailEditor extends EditorPane {
 			const value = input.value.trim();
 			input.replaceWith(labelEl);
 			if (commit && value && value !== currentLabel) {
-				this._renameFreestyleComponent(fieldId, value);
+				void this._renameFreestyleComponent(fieldId, currentLabel, value);
 			}
 		};
 		input.onkeydown = e => {
@@ -1938,7 +1969,7 @@ export class EntityDetailEditor extends EditorPane {
 				close();
 			}
 		};
-		saveBtn.onclick = () => {
+		saveBtn.onclick = async () => {
 			// The structure keeps its own default media; a file changed in the dialog goes into the ticket's value
 			const draftField = findDraftField(input.draftModule);
 			let changedTicketMedia: ITicketMediaValue | undefined;
@@ -1972,6 +2003,10 @@ export class EntityDetailEditor extends EditorPane {
 					return;
 				}
 				rename = { oldLabel: label, newLabel };
+				// CI-82: list where the current name is used in this ticket; Cancel keeps the dialog open
+				if (!await this._confirmFreestyleComponentRename(fieldId, label)) {
+					return;
+				}
 			}
 			close();
 			this._queueFreestyleStructureEdit(async () => {

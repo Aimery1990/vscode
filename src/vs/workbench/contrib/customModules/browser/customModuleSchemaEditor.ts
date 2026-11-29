@@ -54,6 +54,7 @@ import { IWorkflowExecutionService } from '../../workflowsManager/common/workflo
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField } from '../common/componentPalette.js';
 import { propagateComponentLabelRename } from '../common/componentSchemaEdits.js';
+import { describeRenameReferences, findComponentNameReferences } from '../common/componentNames.js';
 import { applyOutputVariableName, buildPythonInsertContext, generateUniqueOutputVariableName, getOutputVariableInfo, replaceOutputVariableReferences, validateOutputVariableName } from '../common/outputVariable.js';
 import { renderOutputVariableChip } from './outputVariableChip.js';
 import { GIT_CONFIG_KEYS, gitMainOutput, pickGitConfig } from '../common/gitComponent.js';
@@ -559,6 +560,33 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		} finally {
 			this._isSelfPersisting = false;
 		}
+	}
+
+	/**
+	 * CI-82: before a component is renamed, lists where its current name (label and `{var}`) is used: in this template's
+	 * other components, or for a workflow node in the whole workflow (its other components, the other nodes, the lines).
+	 * Other tickets / workflows are never scanned. Without references the rename goes ahead (with a short note).
+	 * Returns false when the user cancels.
+	 */
+	private async _confirmComponentRename(input: CustomModuleSchemaEditorInput, field: ICustomField, fields: readonly ICustomField[], oldLabel: string, oldVariable: string): Promise<boolean> {
+		const names = { label: oldLabel, variable: oldVariable || undefined };
+		const isNode = Boolean(input.isFlowchartNodeMode);
+		const refs = isNode && input.workflowNameReferencesProvider
+			? input.workflowNameReferencesProvider(field.id, names)
+			: findComponentNameReferences(fields, field.id, names);
+		const text = describeRenameReferences(oldLabel, refs, isNode ? 'workflow' : 'template');
+		if (!text.hasReferences) {
+			this.notificationService.info(`${text.message} ${text.detail}`);
+			return true;
+		}
+		const { confirmed } = await this.dialogService.confirm({
+			type: 'warning',
+			message: text.message,
+			detail: text.detail,
+			primaryButton: 'Rename',
+			cancelButton: 'Cancel'
+		});
+		return confirmed;
 	}
 
 	private _renderSeq = 0;
@@ -2495,7 +2523,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					};
 					labelInput.oninput = () => {
 						field.label = labelInput.value.trim() || `Field_${fIdx + 1}`;
-						cardTitleText.textContent = field.label;
 						if (hasOutputVariable && !field.outputVariableManual) {
 							const nextAutoVar = generateUniqueOutputVariableName(field, fields);
 							field.outputVariableName = nextAutoVar;
@@ -2503,13 +2530,43 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								outputVarInput.value = nextAutoVar;
 							}
 						}
-						this._syncDraft();
+						if (!isFlowchartNodeMode) {
+							// CI-82: a node writes its components back right away; the new name is only handed over once confirmed (blur)
+							this._syncDraft();
+						}
 						refreshAllReferenceChipBars();
 					};
-					labelInput.onblur = () => {
+					let renameConfirmPending = false;
+					labelInput.onblur = async () => {
+						if (renameConfirmPending) {
+							return;
+						}
 						const newLabel = labelInput.value.trim() || `Field_${fIdx + 1}`;
+						// CI-82: a rename is confirmed first, listing where the current name is used (in an embedded
+						// component editor the host page asks when it saves)
+						if (lastCommittedLabel && lastCommittedLabel !== newLabel && !isEmbeddedFieldMode) {
+							renameConfirmPending = true;
+							let confirmed = false;
+							try {
+								confirmed = await this._confirmComponentRename(input, field, fields, lastCommittedLabel, lastCommittedOutVar);
+							} finally {
+								renameConfirmPending = false;
+							}
+							if (!confirmed) {
+								field.label = lastCommittedLabel;
+								labelInput.value = lastCommittedLabel;
+								if (hasOutputVariable && !field.outputVariableManual) {
+									field.outputVariableName = lastCommittedOutVar || generateUniqueOutputVariableName(field, fields);
+									if (outputVarInput) {
+										outputVarInput.value = field.outputVariableName;
+									}
+								}
+								this._syncDraft();
+								refreshAllReferenceChipBars();
+								return;
+							}
+						}
 						field.label = newLabel;
-						cardTitleText.textContent = newLabel;
 						if (hasOutputVariable && !field.outputVariableManual) {
 							const nextAutoVar = generateUniqueOutputVariableName(field, fields);
 							field.outputVariableName = nextAutoVar;

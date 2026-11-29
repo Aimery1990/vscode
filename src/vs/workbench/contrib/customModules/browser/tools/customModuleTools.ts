@@ -12,6 +12,7 @@ import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/w
 import { CustomFieldType, ICustomField, ICustomModule, IActionButton, IStatusDefinition, DEFAULT_STATUS_DEFINITIONS, normalizeFieldType } from '../../../entityPersistence/common/entityPersistence.js';
 import { resolveDefaultModel } from '../../../agentsManager/common/agentsManager.js';
 import { getTemplateNameClashError } from '../../common/templateNameClash.js';
+import { keepExistingComponentNames } from '../../common/componentNames.js';
 import { CARD_OUTPUT_RULES, IAiBasePrimitive, IComponentConfigProp, buildAiBasePrimitives, describeAiConfigProps, getAiConfigProps, getAiTemplateComponentTypes, getSecretPropNames } from '../../common/componentRegistry.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../common/componentConfigSchema.js';
 
@@ -323,7 +324,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								},
 								label: {
 									type: 'string',
-									description: 'Display label for the field (e.g. \'Total Amount\', \'Expense Category\', \'Line Items\', \'Receipts\').'
+									description: 'Display label for the field (e.g. \'Total Amount\', \'Expense Category\', \'Line Items\', \'Receipts\'). The label is the key of the field\'s value in every ticket: a field that already exists in the template (same id) keeps its saved label and output variable, whatever is sent here. Only new fields (new ids) take the label given.'
 								},
 								type: {
 									type: 'string',
@@ -498,12 +499,13 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			// Clean and validate fields if provided
 			const rawFields = Array.isArray(params.fields) ? params.fields : [];
 			let finalFields: ICustomField[];
+			const nameNotes: string[] = [];
 
 			if (rawFields.length === 0 && existingMod && Array.isArray(existingMod.fields) && existingMod.fields.length > 0) {
 				// Preserve existing fields verbatim (including Python scripts, Prompt configs, SQLite tables, etc.)
 				finalFields = JSON.parse(JSON.stringify(existingMod.fields));
 			} else {
-				const cleanedFields: ICustomField[] = [];
+				let cleanedFields: ICustomField[] = [];
 
 				for (let idx = 0; idx < rawFields.length; idx++) {
 					const f = rawFields[idx];
@@ -516,9 +518,9 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					}
 
 					const fieldId = f.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-					const existingFieldMatch = existingMod?.fields?.find(
-						ef => ef.id.toLowerCase() === fieldId.toLowerCase() || (ef.label && ef.label.toLowerCase() === f.label.trim().toLowerCase())
-					);
+					// Same id first; else the same label (that component keeps its name, CI-82)
+					const existingFieldMatch = existingMod?.fields?.find(ef => (ef.id || '').toLowerCase() === fieldId.toLowerCase())
+						?? existingMod?.fields?.find(ef => !!ef.label && ef.label.toLowerCase() === f.label.trim().toLowerCase());
 
 					const cleanField: ICustomField = {
 						...(existingFieldMatch ? JSON.parse(JSON.stringify(existingFieldMatch)) : {}),
@@ -671,6 +673,13 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					cleanedFields.push(cleanField);
 				}
 
+				// CI-82: the AI never renames an existing component (compared with the template saved on disk)
+				if (existingMod && Array.isArray(existingMod.fields) && existingMod.fields.length > 0) {
+					const kept = keepExistingComponentNames(existingMod.fields, cleanedFields);
+					cleanedFields = kept.fields;
+					nameNotes.push(...kept.notes);
+				}
+
 				// Enforce only Title as mandatory root field at index 0 (Description is optional)
 				const titleField: ICustomField = {
 					id: 'title',
@@ -772,8 +781,9 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					fields: newModule.fields
 				},
 				designer_opened: designerOpened,
-				total_custom_modules: updatedModules.length
-			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s). Type Definition and Type Prompt are configured.`);
+				total_custom_modules: updatedModules.length,
+				...(nameNotes.length > 0 ? { notes: nameNotes } : {})
+			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s). Type Definition and Type Prompt are configured.${nameNotes.length > 0 ? ` ${nameNotes.join(' ')}` : ''}`);
 		} catch (err) {
 			return toolError(`Failed to generate custom module: ${(err as Error).message || err}`);
 		}
