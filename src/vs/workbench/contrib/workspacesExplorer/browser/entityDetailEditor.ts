@@ -24329,7 +24329,9 @@ ${interpolatedPrompt}`;
 						))
 					)
 				),
-				$('div', { style: `display: ${wfNode ? 'none' : 'flex'}; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px;` },
+				// UI-47: the icon button row has its own line under the title, right-aligned with the content (never beside
+				// the title, so it can not squeeze or overlap it); at a narrow width it wraps, still right-aligned
+				$('div.entity-detail-action-row', { style: `display: ${wfNode ? 'none' : 'flex'}; flex: 1 0 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 4px;` },
 					...(this._isPreviewMode ? [
 						$<HTMLButtonElement>('button.btn-primary.preview-edit-schema-trigger', { type: 'button', style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 0.84em; border-radius: 6px; cursor: pointer; background: rgba(168, 85, 247, 0.22); border: 1px solid rgba(192, 132, 252, 0.45); color: #e9d5ff;', title: 'Switch to Edit Template Schema Mode' },
 							part('codicon', $('span.codicon.codicon-edit', { style: 'font-size: 12px;' })),
