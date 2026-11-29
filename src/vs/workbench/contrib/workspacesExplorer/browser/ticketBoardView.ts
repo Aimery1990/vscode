@@ -26,6 +26,7 @@ import {
 import { getLabelColor, ITicketLabelDefinition } from '../common/ticketLabels.js';
 import { findStatusOption, findTemplateForType, resolveEffectiveStatusOptions } from '../common/ticketStatusPicker.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../common/workspaceLifecycle.js';
+import { readTicketMdForFields } from '../common/ticketMdRead.js';
 import { CanonicalStatusCategory, IWorkspaceStatusesInfo, IWorkspacesExplorerService, WORKSPACE_PANE_VIEW_ID } from '../common/workspacesExplorer.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
 import { NO_TICKET_MENTIONS_ATTRIBUTE } from './ticketMentionChips.js';
@@ -351,8 +352,16 @@ export class TicketBoardController extends Disposable {
 		return { ticketId, title, status: text !== undefined ? readTicketStatus(text) : undefined, breadcrumb };
 	}
 
-	private _readTicketHead(ticketUri: URI): Promise<string | undefined> {
-		return this._readHead([URI.joinPath(ticketUri, '.agents', 'ticket.md'), URI.joinPath(ticketUri, 'ticket.md')]);
+	/** UI-43: Status, Priority, Labels and Current AI Agent follow the data block, which may outgrow the head. */
+	private async _readTicketHead(ticketUri: URI): Promise<string | undefined> {
+		for (const uri of [URI.joinPath(ticketUri, '.agents', 'ticket.md'), URI.joinPath(ticketUri, 'ticket.md')]) {
+			try {
+				return (await readTicketMdForFields(this._fileService, uri, ['Status', 'Priority', 'Labels', 'Current AI Agent'], 16384)).text;
+			} catch {
+				// try the next location
+			}
+		}
+		return undefined;
 	}
 
 	private async _readHead(uris: readonly URI[]): Promise<string | undefined> {

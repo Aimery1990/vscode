@@ -7,7 +7,8 @@ import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js'
 import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, CanonicalStatusCategory, IWorkspaceStatusesInfo, IWorkspaceLifecycleUpdate } from '../common/workspacesExplorer.js';
 import { ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
 import { canonicalTreeKey, flattenTicketSubtree, ITicketSearchEntry, ITicketSearchIndex } from '../common/ticketSearch.js';
-import { readIndependentFromParent } from '../common/ticketFollowChildren.js';
+import { INDEPENDENT_FROM_PARENT_FIELD_KEY, readIndependentFromParent } from '../common/ticketFollowChildren.js';
+import { hasTopLevelTicketField, readTicketMdForFields, TICKET_MD_MAX_BYTES, TICKET_MD_TREE_FIELDS } from '../common/ticketMdRead.js';
 import { describeTicketCheckRun, detectTicketFailure, hasCheckComponent, ITicketCheckRun, ITicketFailure, ITicketLastRunRecord, IWorkflowRunHead, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -79,7 +80,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		labels?: string[];
 		ticketId?: string;
 		title?: string;
-		/** UI-20: ticket.md is longer than the head read (the Link section may follow). */
+		/** UI-20: the parsed ticket.md text was cut before the Link section (UI-43: only beyond the full-read cap). */
 		headTruncated?: boolean;
 		/** CI-64: Independent from Parent (found in the head, or in the full read when the head was truncated). */
 		independent?: boolean;
@@ -1013,10 +1014,13 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 		for (const uri of ticketUris) {
 			try {
-				const content = await this.fileService.readFile(uri, { length: 8192 });
-				const text = content.value.toString();
+				// UI-43: Status, Labels and the Link section follow the "Self Defined Data Value" block (grows with
+				// stored card results): a cut head that lacks one of them is followed by a full read
+				const read = await readTicketMdForFields(this.fileService, uri, TICKET_MD_TREE_FIELDS);
+				const text = read.text;
 				foundTicketFile = true;
-				headTruncated = content.value.byteLength >= 8192;
+				// only a file beyond the full-read cap leaves the CI-64 flag undecided
+				headTruncated = read.truncated && !hasTopLevelTicketField(text, INDEPENDENT_FROM_PARENT_FIELD_KEY);
 				independent = readIndependentFromParent(text);
 
 				const typeMatch = text.match(/-\s+\*\*Ticket\s+Type\*\*:\s*([^\r\n]+)/i) || text.match(/-\s+\*\*Entity\s+Type\*\*:\s*([^\r\n]+)/i);
@@ -1027,10 +1031,9 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					}
 				}
 
-				const statusMatch = text.match(/-\s+\*\*Status\*\*:\s*([^\r\n]+)/i);
-				if (statusMatch && statusMatch[1]) {
-					detectedStatus = statusMatch[1].trim();
-				}
+				// the top-level line first (a card titled "Status" in the data block is no ticket status), else an
+				// indented one as before
+				detectedStatus = readTicketStatus(text) ?? text.match(/^[ \t]+-\s*\*\*Status\*\*:[ \t]*(\S[^\r\n]*)/im)?.[1].trim();
 				const labels = readTicketLabels(text);
 				if (labels.length > 0) {
 					detectedLabels = labels;
@@ -1281,7 +1284,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		if (meta.headTruncated) {
 			for (const uri of [URI.joinPath(configDir, 'ticket.md'), URI.joinPath(ticketUri, 'ticket.md')]) {
 				try {
-					const fullText = (await this.fileService.readFile(uri, { length: 1024 * 1024 })).value.toString();
+					const fullText = (await this.fileService.readFile(uri, { length: TICKET_MD_MAX_BYTES })).value.toString();
 					independent = readIndependentFromParent(fullText);
 					// remember the full read in the metadata cache (dropped with it when ticket.md changes)
 					const cachedMeta = this._childEntityMetaCache.get(this.normalizeUriString(ticketUri));

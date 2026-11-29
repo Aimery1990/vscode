@@ -68,6 +68,7 @@ import { CHILD_COUNT_MODE_STORAGE_KEY, CHILD_COUNT_MODES, ChildCountMode, countS
 import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, dismissTicketRunFailure, formatFailureTime, formatTicketLastRunRecord, IFailingCounts, IFailingSummary, isFailedRunRecord, ITicketLastRunRecord, parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder.js';
 import { readIndependentFromParent, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
+import { readTicketMdForFields } from '../common/ticketMdRead.js';
 import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
 import { renderLabelDefinitionsEditor, renderStatusLifecycleMatrix, summarizeCategoryMap } from './workspaceLifecycleEditor.js';
 import { IWorkspacePin, isWorkspacePinned, orderByPins, parseWorkspacePins, pinWorkspace, serializeWorkspacePins, unpinWorkspace, WORKSPACE_PINS_STORAGE_KEY } from '../common/workspacePins.js';
@@ -813,7 +814,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 	private async _readTicketMd(entityUri: URI): Promise<string | undefined> {
 		for (const uri of [URI.joinPath(entityUri, '.agents', 'ticket.md'), URI.joinPath(entityUri, 'ticket.md')]) {
 			try {
-				return (await this.fileService.readFile(uri, { length: 16384 })).value.toString();
+				// UI-43: Status / Priority follow the data block, which may outgrow the head
+				return (await readTicketMdForFields(this.fileService, uri, ['Status', 'Priority'], 16384)).text;
 			} catch {
 				// try the next location
 			}
