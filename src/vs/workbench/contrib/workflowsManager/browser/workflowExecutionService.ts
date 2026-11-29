@@ -4615,6 +4615,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					inputParams: { ...run.contextVariables, ...inputParams },
 					isCancelled: () => this._cancelledRuns.has(run.runId) || run.status === 'stopped',
 					callChain: this._ticketCallChainOf(run),
+					runBy: 'Workflow',
+					runByName: run.workflowName,
 					humanDecisionContext: { workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 					onStepStart: (info) => {
 						this._emitLog(run, 'info', `  \u25B6 [${ticketName}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
@@ -5340,6 +5342,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					inputParams: inputParams,
 					isCancelled: () => this._cancelledRuns.has(run.runId) || run.status === 'stopped',
 					callChain: this._ticketCallChainOf(run),
+					runBy: 'Workflow',
+					runByName: run.workflowName,
 					humanDecisionContext: { workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 					onStepStart: (info) => {
 						this._emitLog(run, 'info', `  \u25B6 [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
@@ -5451,6 +5455,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					? createParamKeys.map(k => `${k}=${this._fastPreviewString(opts.parameters?.[k], 80)}`).join(', ')
 					: 'none';
 				this._emitLog(run, 'info', `[CREATE_TICKETS] Creating ticket '${opts.title}' (type: ${opts.ticketType}) with ${createParamKeys.length} parameter(s): ${createParamSummary}`, { nodeId: node.id });
+				// CI-74: a ticket run started by auto run is recorded as started by this workflow
+				opts.runBy = 'Workflow';
+				opts.runByName = run.workflowName;
 				const createRes = await this.ticketRuntimeService.CREATE_TICKETS(opts as ITicketCreateOptions);
 				if (!createRes.success) {
 					throw new Error(createRes.error || `Failed to create ticket '${opts.title}'`);
@@ -7845,6 +7852,8 @@ finally:
 					inputParams: { ...cleanCtxParams, ...inputParams },
 					isCancelled: () => this._cancelledRuns.has(run.runId) || run.status === 'stopped',
 					callChain: this._ticketCallChainOf(run),
+					runBy: 'Workflow',
+					runByName: run.workflowName,
 					humanDecisionContext: { workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 					onStepStart: (info) => {
 						this._emitLog(run, 'info', `  \u25B6 [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
@@ -7954,6 +7963,9 @@ finally:
 					? createParamKeys.map(k => `${k}=${this._fastPreviewString(opts.parameters?.[k], 80)}`).join(', ')
 					: 'none';
 				this._emitLog(run, 'info', `[CREATE_TICKETS] Creating ticket '${opts.title}' (type: ${opts.ticketType}) with ${createParamKeys.length} parameter(s): ${createParamSummary}`, { nodeId: node.id });
+				// CI-74: a ticket run started by auto run is recorded as started by this workflow
+				opts.runBy = 'Workflow';
+				opts.runByName = run.workflowName;
 				const createRes = await this.ticketRuntimeService.CREATE_TICKETS(opts as ITicketCreateOptions);
 				if (!createRes.success) {
 					throw new Error(createRes.error || `Failed to create ticket '${opts.title}'`);

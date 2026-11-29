@@ -8,7 +8,9 @@ import { outputVariableNameOf, resolveOutputVariableNames } from '../../customMo
 import { publishResultOutputs } from '../../customModules/common/resultOutputs.js';
 import { normalizeShellTicketValue, shellMainOutput, shellOutputFields } from '../../customModules/common/shellComponent.js';
 import { buttonGroupOutputFields, parseButtonGroupValue } from './humanDecision.js';
+import { ISubWorkflowCallChain } from './subWorkflowCallGraph.js';
 import { checkMainOutput, normalizeCheckTicketValue } from '../../customModules/common/checkComponent.js';
+import { ITicketRunOrigin, TicketRunBy } from '../../workspacesExplorer/common/ticketFailure.js';
 
 /** What a ticket run knows about the ticket (TicketWorkflowRuntime.getTicket result). */
 export interface ITicketRunIdentity {
@@ -122,4 +124,20 @@ export function publishStoredComponentResults(context: Record<string, unknown>, 
 		published.push(label);
 	}
 	return published;
+}
+
+/**
+ * CI-74: who started a ticket run, from its run options: an explicit `runBy` (Run button: User, the
+ * anyagent_run_ticket tool: AI Agent, a workflow: Workflow) wins; else a run inside a workflow (a workflow frame in its
+ * call chain) is a Workflow run; else unknown (the record then has no `runBy`, like records written before CI-74).
+ */
+export function ticketRunOriginOf(options: { readonly runBy?: TicketRunBy; readonly runByName?: string; readonly callChain?: ISubWorkflowCallChain }): ITicketRunOrigin | undefined {
+	if (options.runBy) {
+		return options.runByName ? { by: options.runBy, name: options.runByName } : { by: options.runBy };
+	}
+	const workflow = options.callChain?.frames.find(f => f.kind === 'workflow' || f.kind === 'sub_workflow');
+	if (workflow) {
+		return workflow.label ? { by: 'Workflow', name: workflow.label } : { by: 'Workflow' };
+	}
+	return undefined;
 }

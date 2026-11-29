@@ -31,7 +31,7 @@ import { readTicketFileResolved, ticketFolderOfFile } from '../../workspacesExpl
 import { decideTicketRunStatus } from './runCompletionStatus.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
-import { ticketLastRunRecordFromSteps, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
+import { ITicketRunOrigin, ticketLastRunRecordFromSteps, TicketRunBy, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
@@ -39,7 +39,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
 import { ISubWorkflowDefinition, hasWorkflowProperty, isWorkflowRecord } from '../common/workflowExecutionModel.js';
 import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
-import { publishStoredComponentResults, ticketRunDescription, ticketRunTitle } from '../common/ticketRunContext.js';
+import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { ISubWorkflowCallChain, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ISubWorkflowInvocationResult, IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -174,6 +174,9 @@ export interface ITicketCreateOptions {
 	parameters?: Record<string, unknown>;
 	fieldValues?: Record<string, unknown>;
 	autoRun?: boolean;
+	/** CI-74: who starts the run when `autoRun` is set (see {@link ITicketRunOptions.runBy}). */
+	runBy?: TicketRunBy;
+	runByName?: string;
 }
 
 export interface ITicketCreateResult {
@@ -225,7 +228,16 @@ export interface ITicketRunOptions {
 	callChain?: ISubWorkflowCallChain;
 	/** Workflow run / node that waits when the ticket reaches a Button Group gate (CI-25). */
 	humanDecisionContext?: IHumanDecisionContext;
+	/**
+	 * CI-74: who started the run, recorded in `last_run.json` (information only, every origin counts the same):
+	 * `User` (Run button), `AI Agent` (anyagent_run_ticket tool), `Workflow`. When missing, a run inside a workflow
+	 * (its call chain holds a workflow frame) is recorded as `Workflow`; otherwise the record has no `runBy`.
+	 */
+	runBy?: TicketRunBy;
+	/** CI-74: the AI agent's or workflow's name, when known. */
+	runByName?: string;
 }
+
 
 export interface IPrimitiveExecutionStepResult {
 	fieldId: string;
@@ -500,7 +512,8 @@ export interface ITicketWorkflowRuntimeService {
 		pythonPath: string,
 		code: string,
 		contextVariables?: Record<string, unknown>,
-		externalScripts?: string[]
+		externalScripts?: string[],
+		runOrigin?: ITicketRunOrigin
 	): Promise<IPythonExecutionResult>;
 
 	createVirtualEnv(
@@ -1032,7 +1045,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				const runRes = await this.runTicket({
 					workspaceUri: options.workspaceUri,
 					ticketIdOrPath: ticketCode,
-					inputParams: options.parameters || options.fieldValues
+					inputParams: options.parameters || options.fieldValues,
+					runBy: options.runBy,
+					runByName: options.runByName
 				});
 				if (runRes.success) {
 					return {
@@ -1504,6 +1519,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		let decidedStatus: string | undefined;
 		/** Set when a person stopped the run at a Button Group gate: a stop is not a failure (CI-58). */
 		let stoppedByUser = false;
+		/** CI-74: who started the run; nested runs it starts (RUN_TICKETS card / Python) inherit it. */
+		const runOrigin = ticketRunOriginOf(options);
 
 		try {
 			if (isCancelled()) {
@@ -2374,7 +2391,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const interpolatedCode = this._interpolateVariables(rawCode, contextVariables);
 
 							this.logService.info(`[TicketWorkflowRuntime] Executing Python primitive '${fieldLabel}'...`);
-							const execResult = await this.executePythonScript(wsUri, ticketUri, pythonPath, interpolatedCode, contextVariables, externalScripts);
+							const execResult = await this.executePythonScript(wsUri, ticketUri, pythonPath, interpolatedCode, contextVariables, externalScripts, runOrigin);
 
 							// CI-72: the output is OUTPUT (or set_output / RESULT), None (null) when the script does not set it;
 							// the console output stays on the card and in {var}_logs
@@ -3203,7 +3220,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								ticketIdOrPath: String(resolvedTarget || ''),
 								inputParams: resolvedParams,
 								callChain: ticketCallChain,
-								humanDecisionContext: options.humanDecisionContext
+								humanDecisionContext: options.humanDecisionContext,
+								runBy: runOrigin?.by,
+								runByName: runOrigin?.name
 							});
 							stepOutput = runRes;
 							contextVariables[fieldLabel] = runRes;
@@ -3463,7 +3482,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}
 			// UI-20: run outcome for the Workspaces tree's failure markers (before ticket.md, whose change triggers the rescan)
 			// a run stopped by a person at a gate is recorded as Stopped: not red, not a failure for dependents
-			await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser));
+			await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser, runOrigin));
 			// CI-58: the status after the run: a Button Group target status, else the "on successful / failed run"
 			// setting (Done / Blocked by default); a stopped run leaves it
 			const explicitStatus = hasFailedSteps ? undefined : decidedStatus;
@@ -3832,7 +3851,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				case 'python': {
 					const rawCode = field.pythonCode || field.defaultValue || field.defaultContent || '';
 					const interpolatedCode = this._interpolateVariables(rawCode, contextVariables);
-					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts);
+					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' });
 					const cappedPyOutput = (pyRes.output || '').length > 3000 ? (pyRes.output || '').substring(0, 3000) + ' ... [truncated]' : (pyRes.output || '(Script pipeline completed with no stdout/stderr output)');
 					field.pythonOutput = cappedPyOutput;
 					field.lastExecutionLog = cappedPyOutput;
@@ -4387,10 +4406,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								: this._interpolateVariables(String(pv), contextVariables);
 						}
 					}
+					// a workflow node's component (only workflows run node components)
 					const runTicketRes = await this.runTicket({
 						workspaceUri: wsUri,
 						ticketIdOrPath: String(resolvedTarget || ''),
-						inputParams: resolvedParams
+						inputParams: resolvedParams,
+						runBy: 'Workflow'
 					});
 					stepOutput = runTicketRes;
 					contextVariables[fieldLabel] = runTicketRes;
@@ -6811,7 +6832,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		pythonPath: string,
 		code: string,
 		contextVariables?: Record<string, unknown>,
-		externalScripts?: string[]
+		externalScripts?: string[],
+		runOrigin?: ITicketRunOrigin
 	): Promise<IPythonExecutionResult> {
 		const startTime = Date.now();
 		const startEpoch = this._cancelEpoch;
@@ -7692,7 +7714,9 @@ atexit.register(_anyagent_capture_exit_output)
 									await this.runTicket({
 										workspaceUri: wsUri,
 										ticketIdOrPath: createdTicketRes.entityUri || createdTicketRes.ticketId || createdTicketRes.ticketName || '',
-										inputParams: isWorkflowRecord(payload.parameters) ? payload.parameters : {}
+										inputParams: isWorkflowRecord(payload.parameters) ? payload.parameters : {},
+										runBy: runOrigin?.by,
+										runByName: runOrigin?.name
 									});
 								}
 							} else if (fn === 'RUN_TICKETS') {
@@ -7703,7 +7727,9 @@ atexit.register(_anyagent_capture_exit_output)
 								rpcResult = await this.runTicket({
 									workspaceUri: wsUri,
 									ticketIdOrPath: String(target || ''),
-									inputParams: isWorkflowRecord(payload.parameters) ? payload.parameters : {}
+									inputParams: isWorkflowRecord(payload.parameters) ? payload.parameters : {},
+									runBy: runOrigin?.by,
+									runByName: runOrigin?.name
 								});
 							} else if (fn === 'GET_OUTPUTS') {
 								rpcResult = await this.getOutputs(wsUri, payload.target, payload.field || undefined);

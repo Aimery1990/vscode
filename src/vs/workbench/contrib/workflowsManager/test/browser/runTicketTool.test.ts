@@ -1,0 +1,117 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
+import { ITicketRunOptions, ITicketRunResult, ITicketWorkflowRuntimeService } from '../../browser/ticketWorkflowRuntime.js';
+import { ticketRunOriginOf } from '../../common/ticketRunContext.js';
+import { describeTicketRunForTool, IRunTicketTargetResolver, IRunTicketToolSummary, RUN_TICKET_TOOL_TEXT_LIMIT, RunTicketTool, RunTicketToolId, RunTicketToolReferenceName, summarizeTicketRunForTool } from '../../browser/tools/workflowTools.js';
+
+function step(fieldLabel: string, fieldType: string, status: 'success' | 'failed', extra: { output?: unknown; error?: string; failureIgnored?: boolean } = {}) {
+	return { fieldId: fieldLabel, fieldLabel, fieldType, status, durationMs: 5, ...extra };
+}
+
+function runResult(success: boolean, stepResults: ITicketRunResult['stepResults'], error?: string): ITicketRunResult {
+	return { success, ticketId: 'ANYAG-0202', ticketName: 'ANYAG-0202', title: 'Git fixture', ticketType: 'freestyle', entityUri: 'file:///ws/ANYAG-0202', status: success ? 'success' : 'failed', output: 'done', stepResults, contextVariables: {}, durationMs: 42, error };
+}
+
+function textOf(result: IToolResult): string {
+	const part = result.content[0];
+	return part.kind === 'text' ? part.value : '';
+}
+
+suite('CI-74 anyagent_run_ticket', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the summary: success, Checks, ignored failures, each step with truncated output', () => {
+		const long = 'x'.repeat(RUN_TICKET_TOOL_TEXT_LIMIT + 50);
+		const summary = summarizeTicketRunForTool(runResult(true, [
+			step('Push Rejected', 'git', 'success', { output: long, error: 'exit 1: [rejected]', failureIgnored: true }),
+			step('Check Push Rejected', 'check', 'success', { output: true }),
+			step('Data', 'python', 'success', { output: { a: 1 } })
+		]), 'AI Agent', 'Done');
+		assert.strictEqual(summary.success, true);
+		assert.strictEqual(summary.failedStep, null);
+		assert.strictEqual(summary.runBy, 'AI Agent');
+		assert.strictEqual(summary.statusAfterRun, 'Done');
+		assert.deepStrictEqual(summary.checks, [{ label: 'Check Push Rejected', passed: true }]);
+		assert.deepStrictEqual(summary.ignoredFailures, [{ label: 'Push Rejected', type: 'git', error: 'exit 1: [rejected]' }]);
+		assert.strictEqual(summary.steps[0].status, 'failed (ignored)');
+		assert.ok(summary.steps[0].output!.startsWith('x'.repeat(RUN_TICKET_TOOL_TEXT_LIMIT) + '… [50 more characters]'));
+		assert.strictEqual(summary.steps[1].output, 'true');
+		assert.strictEqual(summary.steps[2].output, '{"a":1}');
+		assert.strictEqual(describeTicketRunForTool(summary), 'Ticket \'ANYAG-0202\' ran successfully in 42ms (3 steps, 1/1 Checks passed, 1 ignored failure(s))');
+	});
+
+	test('the summary of a failed run names the failed step and its reason', () => {
+		const summary = summarizeTicketRunForTool(runResult(false, [
+			step('Result', 'select', 'success', { output: 'Error' }),
+			step('Result Is Pass', 'check', 'failed', { error: 'Expected result is "Pass", got "Error"' })
+		], 'Expected result is "Pass", got "Error"'), 'AI Agent (Claude)');
+		assert.strictEqual(summary.success, false);
+		assert.deepStrictEqual(summary.failedStep, { label: 'Result Is Pass', type: 'check', reason: 'Expected result is "Pass", got "Error"' });
+		assert.deepStrictEqual(summary.checks, [{ label: 'Result Is Pass', passed: false, reason: 'Expected result is "Pass", got "Error"' }]);
+		assert.strictEqual(summary.error, undefined, 'the reason is in failedStep');
+		assert.strictEqual(describeTicketRunForTool(summary), 'Ticket \'ANYAG-0202\' failed at \'Result Is Pass\': Expected result is "Pass", got "Error"');
+		const notRun = summarizeTicketRunForTool(runResult(false, [], 'Unable to locate ticket'), 'AI Agent');
+		assert.strictEqual(notRun.error, 'Unable to locate ticket');
+		assert.strictEqual(describeTicketRunForTool(notRun), 'Ticket \'ANYAG-0202\' did not run: Unable to locate ticket');
+	});
+
+	test('who started a run: explicit runBy wins, a workflow call chain means Workflow, else nothing', () => {
+		assert.deepStrictEqual(ticketRunOriginOf({ runBy: 'User' }), { by: 'User' });
+		assert.deepStrictEqual(ticketRunOriginOf({ runBy: 'AI Agent', runByName: 'Claude' }), { by: 'AI Agent', name: 'Claude' });
+		assert.deepStrictEqual(ticketRunOriginOf({ callChain: { frames: [{ kind: 'workflow', key: 'wf', label: 'Nightly' }, { kind: 'ticket', key: 'T-1', label: 'Ticket T-1' }], abort: {} } }), { by: 'Workflow', name: 'Nightly' });
+		assert.strictEqual(ticketRunOriginOf({ callChain: { frames: [{ kind: 'ticket', key: 'T-1', label: 'Ticket T-1' }], abort: {} } }), undefined);
+		assert.strictEqual(ticketRunOriginOf({}), undefined);
+	});
+
+	test('the tool resolves workspace_id / ticket_id / parent_path, runs the resolved folder as AI Agent, no confirmation', async () => {
+		const folder = URI.file('/ws/ANYAG-0201/ANYAG-0202');
+		const calls: ITicketRunOptions[] = [];
+		const resolverCalls: unknown[] = [];
+		const runtime = {
+			runTicket: async (options: ITicketRunOptions) => { calls.push(options); return runResult(true, [step('Check', 'check', 'success', { output: true })]); },
+			getTicket: async () => ({ success: true, status: 'Done' })
+		} as unknown as ITicketWorkflowRuntimeService;
+		const resolver: IRunTicketTargetResolver = {
+			findWorkspaceUri: async (ws, ticket) => { resolverCalls.push(['ws', ws, ticket]); return ws === 'ANYAG' ? URI.file('/ws') : undefined; },
+			resolveTicketPaths: async (_ws, ticket, parent) => { resolverCalls.push(['ticket', ticket, parent]); return ticket === 'ANYAG-0202' ? { folderUri: folder, ticketId: 'ANYAG-0202' } : undefined; }
+		};
+		const tool = new RunTicketTool(runtime, resolver);
+		const data = tool.getToolData();
+		assert.strictEqual(data.id, RunTicketToolId);
+		assert.strictEqual(RunTicketToolId, 'anyagent_run_ticket');
+		assert.strictEqual(data.toolReferenceName, RunTicketToolReferenceName);
+		assert.deepStrictEqual((data.inputSchema as { required: string[] }).required, ['workspace_id', 'ticket_id']);
+		assert.match(data.modelDescription, /exactly like the Run button/);
+		const prepared = await tool.prepareToolInvocation({ parameters: { ticket_id: 'ANYAG-0202' } } as never, CancellationToken.None);
+		assert.strictEqual(prepared?.confirmationMessages, undefined, 'like the other anyagent_* tools: no confirmation');
+
+		const invoke = (parameters: Record<string, unknown>) => tool.invoke({ callId: 'c', toolId: RunTicketToolId, parameters, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+		const ok = await invoke({ workspace_id: 'ANYAG', ticket_id: 'ANYAG-0202', parent_path: '/ANYAG-0201', agent_name: 'Claude', input_params: { x: 1 } });
+		assert.strictEqual(ok.toolResultError, undefined);
+		assert.deepStrictEqual(resolverCalls, [['ws', 'ANYAG', 'ANYAG-0202'], ['ticket', 'ANYAG-0202', '/ANYAG-0201']]);
+		assert.strictEqual(calls.length, 1);
+		assert.strictEqual(calls[0].ticketIdOrPath, folder.toString());
+		assert.strictEqual(calls[0].runBy, 'AI Agent');
+		assert.strictEqual(calls[0].runByName, 'Claude');
+		assert.deepStrictEqual(calls[0].inputParams, { x: 1 });
+		const summary = JSON.parse(textOf(ok)) as IRunTicketToolSummary;
+		assert.strictEqual(summary.success, true);
+		assert.strictEqual(summary.runBy, 'AI Agent (Claude)');
+		assert.strictEqual(summary.statusAfterRun, 'Done');
+
+		const noTicket = await invoke({ workspace_id: 'ANYAG', ticket_id: 'ANYAG-9999' });
+		assert.match(noTicket.toolResultError as string, /Ticket 'ANYAG-9999' not found/);
+		const noWs = await invoke({ workspace_id: 'NOPE', ticket_id: 'ANYAG-0202' });
+		assert.match(noWs.toolResultError as string, /Workspace 'NOPE' not found/);
+		const missing = await invoke({ ticket_id: 'ANYAG-0202' });
+		assert.match(missing.toolResultError as string, /required/);
+		assert.strictEqual(calls.length, 1, 'nothing ran for the errors');
+	});
+});

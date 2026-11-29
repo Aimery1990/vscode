@@ -40,6 +40,22 @@ export const TICKET_LAST_RUN_FILE_NAME = 'last_run.json';
 /** How many failing descendants a tooltip names before "…". */
 export const FAILING_TOOLTIP_CAP = 5;
 
+/**
+ * Who started a ticket run (CI-74), recorded in `last_run.json` for information only: every origin counts the same.
+ * - `User`: the Run button on the ticket page;
+ * - `AI Agent`: the in-app AI through the `anyagent_run_ticket` tool;
+ * - `Workflow`: a workflow (RUN_TICKETS, a Run Ticket node, CREATE_TICKETS with auto run).
+ * The system never starts a ticket run on its own: Depends On (CI-59) and Follow Children (CI-62) only change the
+ * Status of the depending ticket, they do not run it.
+ */
+export type TicketRunBy = 'User' | 'AI Agent' | 'Workflow';
+
+/** Who started a run: {@link TicketRunBy} plus an optional name (the AI agent's or the workflow's). */
+export interface ITicketRunOrigin {
+	readonly by: TicketRunBy;
+	readonly name?: string;
+}
+
 /** `.agents/last_run.json`: the outcome of the ticket's most recent run. */
 export interface ITicketLastRunRecord {
 	/** `Stopped`: a person stopped the run (CI-25 "Stop this run" at a gate); neither a failure nor a success. */
@@ -53,6 +69,10 @@ export interface ITicketLastRunRecord {
 	readonly dismissedAt?: string;
 	/** Who cleared it (`User`). */
 	readonly dismissedBy?: string;
+	/** CI-74: who started the run ({@link TicketRunBy}); missing in records written before CI-74. */
+	readonly runBy?: string;
+	/** CI-74: the name of the AI agent or workflow that started the run, when known. */
+	readonly runByName?: string;
 }
 
 /** The latest workflow run, read from the head of workflow_runs.json. */
@@ -92,9 +112,12 @@ export function parseTicketLastRunRecord(text: string | undefined): ITicketLastR
 			return undefined;
 		}
 		const str = (key: string) => typeof raw[key] === 'string' && raw[key] ? raw[key] as string : undefined;
+		const runBy = str('runBy');
+		const runByName = str('runByName');
+		const origin = runBy ? (runByName ? { runBy, runByName } : { runBy }) : {};
 		// CI-72: a legacy `Unsuccessful` record (UI-39) is a run whose steps all succeeded: a successful run
 		if (raw.status === 'Unsuccessful') {
-			return { status: 'Completed', at: raw.at };
+			return { status: 'Completed', at: raw.at, ...origin };
 		}
 		const record: { -readonly [K in keyof ITicketLastRunRecord]: ITicketLastRunRecord[K] } = { status: raw.status, at: raw.at };
 		const failedStep = str('failedStep');
@@ -113,7 +136,7 @@ export function parseTicketLastRunRecord(text: string | undefined): ITicketLastR
 		if (dismissedBy) {
 			record.dismissedBy = dismissedBy;
 		}
-		return record;
+		return { ...record, ...origin };
 	} catch {
 		return undefined;
 	}
@@ -129,15 +152,33 @@ export function formatTicketLastRunRecord(record: ITicketLastRunRecord): string 
  * `stoppedByUser`: a person stopped the run at a gate; the step it stopped at "failed", but the run is `Stopped`
  * (not red, not a failure for dependents).
  */
-export function ticketLastRunRecordFromSteps(steps: readonly { readonly status: string; readonly fieldLabel?: string; readonly error?: string }[] | undefined, at: Date, stoppedByUser = false): ITicketLastRunRecord {
+export function ticketLastRunRecordFromSteps(steps: readonly { readonly status: string; readonly fieldLabel?: string; readonly error?: string }[] | undefined, at: Date, stoppedByUser = false, origin?: ITicketRunOrigin): ITicketLastRunRecord {
+	// CI-74: who started the run, written last (after the outcome fields)
+	const by = origin ? (origin.name ? { runBy: origin.by, runByName: origin.name } : { runBy: origin.by }) : {};
 	if (stoppedByUser) {
-		return { status: 'Stopped', at: at.toISOString() };
+		return { status: 'Stopped', at: at.toISOString(), ...by };
 	}
 	const failed = (steps || []).find(s => s.status === 'failed');
 	if (failed) {
-		return { status: 'Failed', at: at.toISOString(), failedStep: failed.fieldLabel || undefined, error: failed.error ? truncate(failed.error, 500) : undefined };
+		return { status: 'Failed', at: at.toISOString(), failedStep: failed.fieldLabel || undefined, error: failed.error ? truncate(failed.error, 500) : undefined, ...by };
 	}
-	return { status: 'Completed', at: at.toISOString() };
+	return { status: 'Completed', at: at.toISOString(), ...by };
+}
+
+/** CI-74: "AI Agent", "AI Agent (Claude)", "Workflow (Nightly)", or '' when the record does not say who ran it. */
+export function describeRunBy(record: Pick<ITicketLastRunRecord, 'runBy' | 'runByName'> | undefined): string {
+	if (!record?.runBy) {
+		return '';
+	}
+	return record.runByName ? `${record.runBy} (${record.runByName})` : record.runBy;
+}
+
+/** "(2026-11-28 10:15 by AI Agent)", "(2026-11-28 10:15)", "(by User)" or '' for the "Last run …" sentences. */
+function lastRunWhenBy(record: ITicketLastRunRecord | undefined): string {
+	const when = record ? formatFailureTime(record.at) : '';
+	const by = describeRunBy(record);
+	const parts = [when, by ? `by ${by}` : ''].filter(p => !!p);
+	return parts.length ? ` (${parts.join(' ')})` : '';
 }
 
 /** Whether a record is a failed run. */
@@ -261,8 +302,7 @@ function describeRunFailure(status: string | undefined, lastRun: ITicketLastRunR
 		if (lastRun.dismissedAt) {
 			return undefined;
 		}
-		const when = formatFailureTime(lastRun.at);
-		let reason = when ? `Last run failed (${when})` : 'Last run failed';
+		let reason = `Last run failed${lastRunWhenBy(lastRun)}`;
 		if (lastRun.failedStep) {
 			reason += ` — component '${lastRun.failedStep}' failed`;
 		}
@@ -524,8 +564,7 @@ export function hasCheckComponent(fields: readonly { readonly type?: string }[] 
  * a cleared failure -> not run.
  */
 export function describeTicketCheckRun(lastRun: ITicketLastRunRecord | undefined): ITicketCheckRun {
-	const when = lastRun ? formatFailureTime(lastRun.at) : '';
-	const at = when ? ` (${when})` : '';
+	const at = lastRunWhenBy(lastRun);
 	if (lastRun?.status === 'Completed') {
 		return { state: 'passed', tooltip: `Last run${at}: all Checks passed and no component failed` };
 	}

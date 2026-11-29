@@ -6777,6 +6777,8 @@ export class EntityDetailEditor extends EditorPane {
 					entityUri: this._entityUri?.toString(),
 					path: (this._ticketFileUri || this._entityUri)?.toString()
 				},
+				// CI-74: recorded in last_run.json (information only)
+				runBy: 'User',
 				onStepStart: (info) => {
 					const liveBtn = (this._pageParts.entityDetailRunTicketBtn as HTMLElement | null) || btnEl;
 					if (liveBtn) {

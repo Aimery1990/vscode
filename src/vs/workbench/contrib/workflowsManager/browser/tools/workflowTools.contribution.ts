@@ -3,10 +3,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { ILanguageModelToolsService, IToolData, IToolImpl } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
+import { TicketDataEngine } from '../../../workspacesExplorer/browser/tools/ticketDataEngine.js';
 import {
 	ExecuteWorkflowTool,
 	GetWorkflowStateTool,
@@ -27,7 +29,8 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 	constructor(
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IWorkflowExecutionService executionService: IWorkflowExecutionService,
-		@ITicketWorkflowRuntimeService ticketRuntimeService: ITicketWorkflowRuntimeService
+		@ITicketWorkflowRuntimeService ticketRuntimeService: ITicketWorkflowRuntimeService,
+		@IInstantiationService instantiationService: IInstantiationService
 	) {
 		super();
 
@@ -39,7 +42,8 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 		const createTicketTool = new CreateTicketTool(ticketRuntimeService);
 		const getTicketTool = new GetTicketTool(ticketRuntimeService);
 		const getOutputsTool = new GetOutputsTool(ticketRuntimeService);
-		const runTicketTool = new RunTicketTool(ticketRuntimeService);
+		// CI-74: workspace_id / ticket_id / parent_path are resolved like the other anyagent_* tools (TicketDataEngine)
+		const runTicketTool = new RunTicketTool(ticketRuntimeService, instantiationService.createInstance(TicketDataEngine));
 		const getCatalogTool = new GetPrimitivesCatalogTool(ticketRuntimeService);
 		const getTicketsTool = new GetTicketsTool(ticketRuntimeService);
 
@@ -59,6 +63,7 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 		registerSafe(getTicketTool.getToolData(), getTicketTool);
 		registerSafe(getTicketsTool.getToolData(), getTicketsTool);
 		registerSafe(getOutputsTool.getToolData(), getOutputsTool);
+		// anyagent_run_ticket (reference name RUN_TICKETS): offered to the in-app AI (centeredChatWidget)
 		registerSafe(runTicketTool.getToolData(), runTicketTool);
 		registerSafe(getCatalogTool.getToolData(), getCatalogTool);
 	}

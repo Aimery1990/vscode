@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { collectFailingDescendants, countFailing, describeBlockedBelow, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTicketCheckRun, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, hasCheckComponent, isDismissedRunFailure, isFailedRunRecord, isFailedRunStatus, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeBlockedBelow, describeRunBy, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTicketCheckRun, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, hasCheckComponent, isDismissedRunFailure, isFailedRunRecord, isFailedRunStatus, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
 import * as ticketFailure from '../../common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../common/ticketSubtreeCount.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
@@ -361,5 +361,41 @@ suite('ticketFailure', () => {
 		assert.match(describeTicketCheckRun(undefined).tooltip, /^Not run yet/);
 		assert.strictEqual(describeTicketCheckRun({ status: 'Stopped', at }).state, 'notRun');
 		assert.strictEqual(describeTicketCheckRun(dismissTicketRunFailure({ status: 'Failed', at }, new Date())).state, 'notRun');
+	});
+
+	test('CI-74: the record says who started the run (runBy / runByName), old records without it still work', () => {
+		const at = new Date(2026, 10, 28, 18, 0);
+		const steps = [{ status: 'success' }, { status: 'failed', fieldLabel: 'Result Is Pass', error: 'got "Error"' }];
+		// written: runBy (and the name when known) after the outcome fields
+		assert.deepStrictEqual(ticketLastRunRecordFromSteps([{ status: 'success' }], at, false, { by: 'User' }), { status: 'Completed', at: at.toISOString(), runBy: 'User' });
+		assert.deepStrictEqual(ticketLastRunRecordFromSteps(steps, at, false, { by: 'AI Agent', name: 'Claude' }), { status: 'Failed', at: at.toISOString(), failedStep: 'Result Is Pass', error: 'got "Error"', runBy: 'AI Agent', runByName: 'Claude' });
+		assert.deepStrictEqual(ticketLastRunRecordFromSteps(steps, at, true, { by: 'Workflow', name: 'Nightly' }), { status: 'Stopped', at: at.toISOString(), runBy: 'Workflow', runByName: 'Nightly' });
+		assert.deepStrictEqual(ticketLastRunRecordFromSteps([{ status: 'success' }], at), { status: 'Completed', at: at.toISOString() }, 'no origin: no runBy key');
+		// round trip through the file text
+		const failed = ticketLastRunRecordFromSteps(steps, at, false, { by: 'AI Agent' });
+		assert.deepStrictEqual(parseTicketLastRunRecord(formatTicketLastRunRecord(failed)), failed);
+		assert.deepStrictEqual(parseTicketLastRunRecord(JSON.stringify({ status: 'Completed', at: at.toISOString(), runBy: 'Workflow', runByName: 'Nightly' })), { status: 'Completed', at: at.toISOString(), runBy: 'Workflow', runByName: 'Nightly' });
+		// old records (no runBy) parse as before; empty / non-string values are dropped
+		assert.deepStrictEqual(parseTicketLastRunRecord(JSON.stringify({ status: 'Failed', at: at.toISOString(), failedStep: 'X' })), { status: 'Failed', at: at.toISOString(), failedStep: 'X' });
+		assert.deepStrictEqual(parseTicketLastRunRecord(JSON.stringify({ status: 'Completed', at: at.toISOString(), runBy: '', runByName: 3 })), { status: 'Completed', at: at.toISOString() });
+		assert.deepStrictEqual(parseTicketLastRunRecord(JSON.stringify({ status: 'Unsuccessful', at: at.toISOString(), runBy: 'User' })), { status: 'Completed', at: at.toISOString(), runBy: 'User' }, 'legacy Unsuccessful keeps runBy');
+		// "Clear Failure Mark" keeps who ran it; a dismissed record is still read back with it
+		const dismissed = dismissTicketRunFailure(failed, new Date(2026, 10, 28, 19, 0));
+		assert.strictEqual(dismissed.runBy, 'AI Agent');
+		assert.strictEqual(parseTicketLastRunRecord(formatTicketLastRunRecord(dismissed))?.runBy, 'AI Agent');
+		// counts the same: the outcome does not depend on who ran it
+		assert.strictEqual(lastRunOutcome(ticketLastRunRecordFromSteps([{ status: 'success' }], at, false, { by: 'AI Agent' })), 'success');
+		assert.strictEqual(lastRunOutcome(failed), 'failed');
+		assert.strictEqual(isFailedRunRecord(failed), true);
+		// shown in the tree tooltips
+		assert.strictEqual(describeRunBy(undefined), '');
+		assert.strictEqual(describeRunBy({ runBy: 'AI Agent' }), 'AI Agent');
+		assert.strictEqual(describeRunBy({ runBy: 'AI Agent', runByName: 'Claude' }), 'AI Agent (Claude)');
+		const iso = at.toISOString();
+		assert.strictEqual(describeTicketCheckRun({ status: 'Completed', at: iso, runBy: 'AI Agent' }).tooltip, 'Last run (2026-11-28 18:00 by AI Agent): all Checks passed and no component failed');
+		assert.strictEqual(describeTicketCheckRun({ status: 'Completed', at: iso, runBy: 'User' }).tooltip, 'Last run (2026-11-28 18:00 by User): all Checks passed and no component failed');
+		assert.strictEqual(describeTicketCheckRun({ status: 'Failed', at: iso, failedStep: 'Result Is Pass', runBy: 'Workflow', runByName: 'Nightly' }).tooltip, 'Last run (2026-11-28 18:00 by Workflow (Nightly)) failed: \'Result Is Pass\' failed');
+		assert.strictEqual(describeTicketCheckRun({ status: 'Completed', at: iso }).tooltip, 'Last run (2026-11-28 18:00): all Checks passed and no component failed', 'old record: unchanged text');
+		assert.deepStrictEqual(detectTicketFailure({ status: 'Todo', removed: false, lastRun: { status: 'Failed', at: iso, failedStep: 'Check', runBy: 'AI Agent' } })?.reasons, ['Last run failed (2026-11-28 18:00 by AI Agent) — component \'Check\' failed — the status (Todo) does not clear it; run again or Clear Failure Mark']);
 	});
 });

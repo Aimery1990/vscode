@@ -4,6 +4,7 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
@@ -14,13 +15,15 @@ export const GetWorkflowStateToolId = 'anyagent_get_workflow_state';
 export const ResumeWorkflowStepToolId = 'anyagent_resume_workflow_step';
 export const StopWorkflowToolId = 'anyagent_stop_workflow';
 
-// Tool ids match the Python built-in function names used inside workflows. Each tool has exactly one id; the
-// human-readable name lives in `displayName` (no aliases).
+// Tool ids match the Python built-in function names used inside workflows (except Run Ticket, see RunTicketToolId).
+// Each tool has exactly one id; the human-readable name lives in `displayName` (no aliases).
 export const CreateTicketsToolId = 'CREATE_TICKETS';
 export const GetTicketToolId = 'GET_TICKET';
 export const GetTicketsToolId = 'GET_TICKETS';
 export const GetOutputsToolId = 'GET_OUTPUTS';
-export const RunTicketsToolId = 'RUN_TICKETS';
+/** CI-74: the in-app AI's "Run Ticket" (anyagent_* like the other AI tools); RUN_TICKETS is its reference name. */
+export const RunTicketToolId = 'anyagent_run_ticket';
+export const RunTicketToolReferenceName = 'RUN_TICKETS';
 export const GetPrimitivesCatalogToolId = 'GET_PRIMITIVES_CATALOG';
 
 
@@ -514,67 +517,228 @@ export class GetTicketsTool implements IToolImpl {
 }
 
 // -------------------------------------------------------------
-// 7. RUN_TICKETS
+// 7. anyagent_run_ticket (reference name RUN_TICKETS, CI-74)
 // -------------------------------------------------------------
+
+/** Finds the workspace and the ticket folder the same way as the other anyagent_* tools (TicketDataEngine). */
+export interface IRunTicketTargetResolver {
+	findWorkspaceUri(workspaceId?: string, ticketId?: string): Promise<URI | undefined>;
+	resolveTicketPaths(workspaceUri: URI, ticketIdOrPath: string, parentPath?: string): Promise<{ readonly folderUri: URI; readonly ticketId: string } | undefined>;
+}
+
+/** Longest text kept for a step's output / error in the tool result. */
+export const RUN_TICKET_TOOL_TEXT_LIMIT = 400;
+
+function truncateForTool(value: unknown, max = RUN_TICKET_TOOL_TEXT_LIMIT): string | undefined {
+	if (value === undefined) {
+		return undefined;
+	}
+	let text: string;
+	if (typeof value === 'string') {
+		text = value;
+	} else {
+		try {
+			text = JSON.stringify(value) ?? String(value);
+		} catch {
+			text = String(value);
+		}
+	}
+	return text.length > max ? `${text.slice(0, max)}… [${text.length - max} more characters]` : text;
+}
+
+/** One step of {@link IRunTicketToolSummary}. */
+export interface IRunTicketToolStep {
+	readonly label: string;
+	readonly type: string;
+	/** `failed (ignored)`: the card failed but its "Ignore error" switch let the run go on (CI-71). */
+	readonly status: 'success' | 'skipped' | 'failed' | 'failed (ignored)';
+	readonly durationMs: number;
+	readonly output?: string;
+	readonly error?: string;
+}
+
+/** What anyagent_run_ticket returns to the AI: the outcome first, then the details. */
+export interface IRunTicketToolSummary {
+	readonly success: boolean;
+	readonly ticketId: string;
+	readonly title?: string;
+	readonly runBy: string;
+	readonly durationMs: number;
+	/** The first failed step and why it failed (a component error or a Check that did not pass); null on success. */
+	readonly failedStep: { readonly label: string; readonly type: string; readonly reason: string } | null;
+	/** Set when the run could not start or stopped before any step failed (e.g. ticket not found, Stop). */
+	readonly error?: string;
+	/** Every Check card that ran: passed = the Check output true. */
+	readonly checks: readonly { readonly label: string; readonly passed: boolean; readonly reason?: string }[];
+	/** Cards that failed with "Ignore error" on: they did not fail the run. */
+	readonly ignoredFailures: readonly { readonly label: string; readonly type: string; readonly error?: string }[];
+	readonly steps: readonly IRunTicketToolStep[];
+	readonly output?: string;
+	/** The ticket's Status after the run (the "After a run" setting may have changed it), when it could be read. */
+	readonly statusAfterRun?: string;
+}
+
+/** The part of a ticket run result the summary reads (ITicketRunResult). */
+export interface IRunTicketResultLike {
+	readonly success: boolean;
+	readonly ticketId: string;
+	readonly title?: string;
+	readonly durationMs: number;
+	readonly output?: unknown;
+	readonly error?: string;
+	readonly stepResults?: readonly {
+		readonly fieldLabel: string;
+		readonly fieldType: string;
+		readonly status: 'success' | 'skipped' | 'failed';
+		readonly durationMs: number;
+		readonly output?: unknown;
+		readonly error?: string;
+		readonly failureIgnored?: boolean;
+	}[];
+}
+
+/** The tool result of a ticket run (CI-74): success, failed step and reason, Checks, ignored failures, each step. */
+export function summarizeTicketRunForTool(result: IRunTicketResultLike, runBy: string, statusAfterRun?: string): IRunTicketToolSummary {
+	const stepResults = result.stepResults ?? [];
+	const failed = stepResults.find(s => s.status === 'failed');
+	const steps: IRunTicketToolStep[] = stepResults.map(s => {
+		const step: { -readonly [K in keyof IRunTicketToolStep]: IRunTicketToolStep[K] } = {
+			label: s.fieldLabel,
+			type: s.fieldType,
+			status: s.failureIgnored ? 'failed (ignored)' : s.status,
+			durationMs: s.durationMs
+		};
+		const output = truncateForTool(s.output);
+		const error = truncateForTool(s.error);
+		if (output !== undefined) {
+			step.output = output;
+		}
+		if (error !== undefined) {
+			step.error = error;
+		}
+		return step;
+	});
+	const summary: { -readonly [K in keyof IRunTicketToolSummary]: IRunTicketToolSummary[K] } = {
+		success: result.success,
+		ticketId: result.ticketId,
+		title: result.title,
+		runBy,
+		durationMs: result.durationMs,
+		failedStep: failed ? { label: failed.fieldLabel, type: failed.fieldType, reason: truncateForTool(failed.error || `Step '${failed.fieldLabel}' failed`, 1000) ?? '' } : null,
+		checks: stepResults.filter(s => s.fieldType === 'check').map(s => s.status === 'success'
+			? { label: s.fieldLabel, passed: true }
+			: { label: s.fieldLabel, passed: false, reason: truncateForTool(s.error) }),
+		ignoredFailures: stepResults.filter(s => s.failureIgnored).map(s => ({ label: s.fieldLabel, type: s.fieldType, error: truncateForTool(s.error) })),
+		steps,
+		output: truncateForTool(result.output)
+	};
+	if (!result.success && !failed && result.error) {
+		summary.error = truncateForTool(result.error, 1000);
+	}
+	if (statusAfterRun) {
+		summary.statusAfterRun = statusAfterRun;
+	}
+	return summary;
+}
+
+/** One line for the chat: "Ticket X passed …" / "Ticket X failed at 'Y': reason". */
+export function describeTicketRunForTool(summary: IRunTicketToolSummary): string {
+	const checks = summary.checks.length ? `, ${summary.checks.filter(c => c.passed).length}/${summary.checks.length} Checks passed` : '';
+	const ignored = summary.ignoredFailures.length ? `, ${summary.ignoredFailures.length} ignored failure(s)` : '';
+	if (summary.success) {
+		return `Ticket '${summary.ticketId}' ran successfully in ${summary.durationMs}ms (${summary.steps.length} steps${checks}${ignored})`;
+	}
+	if (summary.failedStep) {
+		return `Ticket '${summary.ticketId}' failed at '${summary.failedStep.label}': ${summary.failedStep.reason}`;
+	}
+	return `Ticket '${summary.ticketId}' did not run: ${summary.error || 'unknown error'}`;
+}
+
 export class RunTicketTool implements IToolImpl {
 	constructor(
-		private readonly ticketRuntimeService: ITicketWorkflowRuntimeService
+		private readonly ticketRuntimeService: ITicketWorkflowRuntimeService,
+		private readonly resolver: IRunTicketTargetResolver
 	) { }
 
 	getToolData(): IToolData {
 		return {
-			id: RunTicketsToolId,
-			toolReferenceName: 'RUN_TICKETS',
-			displayName: localize('workflow.tool.runTickets.displayName', "Run Tickets"),
-			userDescription: localize('workflow.tool.runTicket.userDescription', "Sequentially execute all primitives on a ticket schema from top to bottom"),
-			modelDescription: 'Execute a ticket as an autonomous runtime unit. Evaluates parameters, performs browser navigations/extractions, triggers AI prompts, aggregates outputs, and persists state.',
+			id: RunTicketToolId,
+			toolReferenceName: RunTicketToolReferenceName,
+			displayName: localize('workflow.tool.runTicket.displayName', "Run Ticket"),
+			userDescription: localize('workflow.tool.runTicket.userDescription', "Run a ticket exactly like its Run button"),
+			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page: its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), and statusAfterRun.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.playCircle,
 			inputSchema: {
 				type: 'object',
 				properties: {
-					workspace_uri: {
+					workspace_id: {
 						type: 'string',
-						description: 'The root workspace URI or path.'
+						description: 'The workspace: its Name or Code (e.g. \'ANYAG\'), or its absolute folder path.'
 					},
-					ticket_id_or_path: {
+					ticket_id: {
 						type: 'string',
-						description: 'Ticket identifier, code, folder name, or relative path.'
+						description: 'The ticket to run: its ID (e.g. \'ANYAG-0202\') or relative path (e.g. \'/ANYAG-0001/ANYAG-0202\').'
+					},
+					parent_path: {
+						type: 'string',
+						description: 'Optional parent path (e.g. \'/ANYAG-0201\') to disambiguate sub-tickets with identical IDs.'
 					},
 					input_params: {
 						type: 'object',
-						description: 'Optional runtime parameter overrides or context variables passed from workflow.'
+						description: 'Optional values for the ticket\'s variables for this run only (like a workflow passing parameters).'
+					},
+					agent_name: {
+						type: 'string',
+						description: 'Optional: your agent name, recorded with the run (runBy "AI Agent (<name>)").'
 					}
 				},
-				required: ['workspace_uri', 'ticket_id_or_path']
+				required: ['workspace_id', 'ticket_id']
 			}
 		};
 	}
 
 	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
-		const tid = context.parameters?.ticket_id_or_path || '';
+		const tid = context.parameters?.ticket_id || '';
 		return {
-			invocationMessage: localize('workflow.tool.runTicket.invoking', "Running ticket '{0}' pipeline...", tid),
-			pastTenseMessage: localize('workflow.tool.runTicket.done', "Finished running ticket '{0}'", tid)
+			invocationMessage: localize('workflow.tool.runTicket.invoking', "Running ticket '{0}'...", tid),
+			pastTenseMessage: localize('workflow.tool.runTicket.done', "Ran ticket '{0}'", tid)
 		};
 	}
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { workspace_uri, ticket_id_or_path, input_params } = invocation.parameters;
-			if (!workspace_uri || !ticket_id_or_path) {
-				return toolError('\'workspace_uri\' and \'ticket_id_or_path\' are required.');
+			const { workspace_id, ticket_id, parent_path, input_params, agent_name } = invocation.parameters || {};
+			if (!workspace_id || !ticket_id) {
+				return toolError('\'workspace_id\' and \'ticket_id\' are required.');
 			}
+			const wsUri = await this.resolver.findWorkspaceUri(String(workspace_id), String(ticket_id));
+			if (!wsUri) {
+				return toolError(`Workspace '${workspace_id}' not found.`);
+			}
+			const paths = await this.resolver.resolveTicketPaths(wsUri, String(ticket_id), parent_path ? String(parent_path) : undefined);
+			if (!paths) {
+				return toolError(`Ticket '${ticket_id}' not found in workspace '${workspace_id}'.`);
+			}
+			const agentName = typeof agent_name === 'string' && agent_name.trim() ? agent_name.trim() : undefined;
 			const res = await this.ticketRuntimeService.runTicket({
-				workspaceUri: workspace_uri,
-				ticketIdOrPath: ticket_id_or_path,
-				inputParams: input_params
+				workspaceUri: wsUri,
+				// the resolved folder: the runtime runs exactly this ticket
+				ticketIdOrPath: paths.folderUri.toString(),
+				inputParams: input_params && typeof input_params === 'object' ? input_params : undefined,
+				runBy: 'AI Agent',
+				runByName: agentName
 			});
-			if (!res.success) {
-				return toolError(res.error || `Execution of ticket '${ticket_id_or_path}' failed.`);
+			let statusAfterRun: string | undefined;
+			try {
+				const after = await this.ticketRuntimeService.getTicket(wsUri, paths.folderUri.toString());
+				statusAfterRun = after.success ? after.status : undefined;
+			} catch {
+				// the summary goes without it
 			}
-			return toolResult(res, `Ticket '${res.ticketId}' executed successfully in ${res.durationMs}ms`);
+			const summary = summarizeTicketRunForTool({ ...res, ticketId: res.ticketId || paths.ticketId }, agentName ? `AI Agent (${agentName})` : 'AI Agent', statusAfterRun);
+			return toolResult(summary, describeTicketRunForTool(summary));
 		} catch (err) {
 			return toolError(err.message || String(err));
 		}
