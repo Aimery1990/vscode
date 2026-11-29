@@ -22,82 +22,17 @@ import {
 	getDefaultCustomModuleIconId,
 	getDefaultCustomModuleColor
 } from '../../entityPersistence/common/entityPersistence.js';
-import { parseTemplateYaml } from '../common/templateYaml.js';
+import { parseTemplateYaml, stringifyYaml } from '../common/templateYaml.js';
 import { clashesWithBuiltInTicketType, getTemplateNameClashError, getTemplateNameClashMessage, isBuiltInTicketTypeName } from '../common/templateNameClash.js';
 import { ICustomModulesService } from '../common/customModules.js';
 import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.js';
 import { getAnyAgentGlobalFolders } from '../common/anyagentGlobalPaths.js';
+import { backupWorkspaceTemplate, nextTemplateVersion, setTemplateSource, templateSourceOf } from '../common/templateVersions.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 
-function formatYamlScalar(val: unknown): unknown {
-	if (typeof val !== 'string') {
-		return val;
-	}
-	if (
-		val === '' ||
-		val === 'true' ||
-		val === 'false' ||
-		val === 'null' ||
-		val === '~' ||
-		(!isNaN(Number(val)) && val.trim() !== '') ||
-		/[\n\r:#,\[\]{}"'\\]|^[\s\-?]|[\s]$/.test(val)
-	) {
-		return JSON.stringify(val);
-	}
-	return val;
-}
-
-export function stringifyYaml(obj: unknown, indent = 0): string {
-	const spacing = ' '.repeat(indent);
-	if (Array.isArray(obj)) {
-		if (obj.length === 0) { return ' []'; }
-		let res = '';
-		for (const item of obj) {
-			if (typeof item === 'object' && item !== null) {
-				const entries = Object.entries(item).filter(([_, v]) => v !== undefined);
-				if (entries.length > 0) {
-					const [firstK, firstV] = entries[0];
-					if (typeof firstV === 'object' && firstV !== null) {
-						const firstVStr = stringifyYaml(firstV, indent + 4);
-						const formattedFirst = (firstVStr === ' []' || firstVStr === ' {}' || firstVStr.startsWith('\n')) ? firstVStr : (firstVStr ? '\n' + firstVStr : ' {}');
-						res += `\n${spacing}- ${firstK}:${formattedFirst}`;
-					} else {
-						res += `\n${spacing}- ${firstK}: ${formatYamlScalar(firstV)}`;
-					}
-					for (let j = 1; j < entries.length; j++) {
-						const [k, v] = entries[j];
-						if (typeof v === 'object' && v !== null) {
-							const subStr = stringifyYaml(v, indent + 4);
-							const formattedSub = (subStr === ' []' || subStr === ' {}' || subStr.startsWith('\n')) ? subStr : (subStr ? '\n' + subStr : ' {}');
-							res += `\n${spacing}  ${k}:${formattedSub}`;
-						} else {
-							res += `\n${spacing}  ${k}: ${formatYamlScalar(v)}`;
-						}
-					}
-				}
-			} else {
-				res += `\n${spacing}- ${formatYamlScalar(item)}`;
-			}
-		}
-		return res;
-	} else if (typeof obj === 'object' && obj !== null) {
-		const entries = Object.entries(obj).filter(([_, v]) => v !== undefined);
-		if (entries.length === 0) { return ' {}'; }
-		let res = '';
-		for (const [k, v] of entries) {
-			if (typeof v === 'object' && v !== null) {
-				const subStr = stringifyYaml(v, indent + 2);
-				const formattedSub = (subStr === ' []' || subStr === ' {}' || subStr.startsWith('\n')) ? subStr : (subStr ? '\n' + subStr : ' {}');
-				res += `${res ? '\n' : ''}${spacing}${k}:${formattedSub}`;
-			} else {
-				res += `${res ? '\n' : ''}${spacing}${k}: ${formatYamlScalar(v)}`;
-			}
-		}
-		return res;
-	}
-	return String(obj);
-}
+/** Moved to `common/templateYaml.ts` (CI-84); re-exported for existing callers. */
+export { stringifyYaml };
 
 /** Plain JSON-like record used when sanitizing data before it is written to YAML. */
 interface IPersistedRecord {
@@ -283,11 +218,20 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		const clone = this._sanitizeModuleForPersistence(mod);
 		delete clone.updatedAt;
 		delete clone.storageScope;
+		// CI-84: the version is bookkeeping (set from the content on save), not content
+		delete clone.version;
 		return clone;
 	}
 
-	async getCustomModules(workspaceUri?: URI): Promise<ICustomModule[]> {
+	/**
+	 * The templates of a workspace. CI-84: a workspace's own copy of a template wins over the global one (new tickets,
+	 * the template list); `preferGlobal` (the template designer and the AI template tools, which edit the global
+	 * template) returns the global template instead when there is one. Every module carries where it was loaded
+	 * from ({@link templateSourceOf}), so saving it writes back to the same file.
+	 */
+	async getCustomModules(workspaceUri?: URI, options?: { preferGlobal?: boolean }): Promise<ICustomModule[]> {
 		const targetUri = await this._resolveTargetWorkspaceUri(workspaceUri);
+		const workspaceIds = new Set<string>();
 		const modulesMap = new Map<string, ICustomModule>();
 		const pendingMigrations: { resource: URI; mod: ICustomModule }[] = [];
 
@@ -316,6 +260,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 									if (!mod.icon || !mod.color) {
 										pendingMigrations.push({ resource: child.resource, mod });
 									}
+									setTemplateSource(mod, { kind: 'global', uri: child.resource });
 									modulesMap.set(mod.id.toLowerCase(), mod);
 								}
 							} catch (fileErr) {
@@ -346,7 +291,10 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 									try {
 										const mod = await this._readYamlFile<ICustomModule>(child.resource);
 										if (mod && mod.id) {
-											if (!modulesMap.has(mod.id.toLowerCase())) {
+											const idLower = mod.id.toLowerCase();
+											// CI-84: the first workspace copy found wins over the global template (unless preferGlobal)
+											if (!workspaceIds.has(idLower) && (!modulesMap.has(idLower) || !options?.preferGlobal)) {
+												workspaceIds.add(idLower);
 												if (typeof mod.description !== 'string') {
 													mod.description = '';
 												}
@@ -361,7 +309,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 												if (!mod.icon || !mod.color) {
 													pendingMigrations.push({ resource: child.resource, mod });
 												}
-												modulesMap.set(mod.id.toLowerCase(), mod);
+												setTemplateSource(mod, { kind: 'workspace', uri: child.resource });
+												modulesMap.set(idLower, mod);
 											}
 										}
 									} catch (fileErr) {
@@ -508,9 +457,13 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 					m.color = getDefaultCustomModuleColor(m.name || m.id);
 				}
 				const filename = `${m.id}.yaml`;
-				const primaryFile = (m.storageScope === 'workspace' && targetUri)
-					? URI.joinPath(targetUri, '.agents', 'entity_type', filename)
-					: URI.joinPath(globalDir, filename);
+				// CI-84: a module loaded from a workspace copy is saved back to that copy (never to the global template)
+				const source = templateSourceOf(m);
+				const workspaceCopyFile = source?.kind === 'workspace' ? source.uri : undefined;
+				const primaryFile = workspaceCopyFile
+					?? ((m.storageScope === 'workspace' && targetUri)
+						? URI.joinPath(targetUri, '.agents', 'entity_type', filename)
+						: URI.joinPath(globalDir, filename));
 
 				let existingMod: ICustomModule | null = null;
 				if (await this.fileService.exists(primaryFile)) {
@@ -519,6 +472,12 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 
 				const isContentChanged = !existingMod ||
 					JSON.stringify(this._stripModuleTransientMeta(m)) !== JSON.stringify(this._stripModuleTransientMeta(existingMod));
+
+				// CI-84: the version follows the file's content: +1 only when the content really changed
+				m.version = nextTemplateVersion(existingMod, m);
+				if (existingMod && typeof existingMod.basedOnGlobalVersion === 'number' && m.basedOnGlobalVersion === undefined) {
+					m.basedOnGlobalVersion = existingMod.basedOnGlobalVersion;
+				}
 
 				if (!isContentChanged) {
 					if (existingMod && typeof existingMod.updatedAt === 'number') {
@@ -533,40 +492,20 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				const fileData = this._sanitizeModuleForPersistence(m);
 				delete fileData.storageScope;
 
-				if (m.storageScope === 'global') {
+				if (workspaceCopyFile) {
+					// CI-84: the previous version of a workspace copy is kept in its history first
+					const copyRoot = dirname(dirname(dirname(workspaceCopyFile)));
+					try {
+						await backupWorkspaceTemplate(this.fileService, copyRoot, m.id, workspaceCopyFile);
+					} catch (err) {
+						console.error('Failed to keep the previous version of the workspace template:', err);
+					}
+					await this._writeYamlFile(workspaceCopyFile, { ...fileData, storageScope: 'workspace' });
+				} else if (m.storageScope === 'global') {
+					// CI-84: saving the global template no longer overwrites the workspace copies; a workspace on an older
+					// global version is told so ("Global template "X" has a newer version") and decides itself
 					const globalFile = URI.joinPath(globalDir, filename);
 					await this._writeYamlFile(globalFile, { ...fileData, storageScope: 'global' });
-					const localCandidateFiles: URI[] = [];
-					if (targetUri) {
-						localCandidateFiles.push(
-							URI.joinPath(targetUri, '.agents', 'entity_type', filename),
-							URI.joinPath(targetUri, '.agents', 'entity_types', filename),
-							URI.joinPath(dirname(targetUri), '.agents', 'entity_type', filename)
-						);
-					}
-					try {
-						const allWorkspaces = await this.workspacesExplorerService.getWorkspaces();
-						for (const ws of allWorkspaces) {
-							localCandidateFiles.push(
-								URI.joinPath(ws.uri, '.agents', 'entity_type', filename),
-								URI.joinPath(ws.uri, '.agents', 'entity_types', filename),
-								URI.joinPath(dirname(ws.uri), '.agents', 'entity_type', filename)
-							);
-						}
-					} catch { }
-					const visitedPaths = new Set<string>();
-					for (const candidateFile of localCandidateFiles) {
-						const key = candidateFile.toString();
-						if (visitedPaths.has(key)) {
-							continue;
-						}
-						visitedPaths.add(key);
-						try {
-							if (await this.fileService.exists(candidateFile)) {
-								await this._writeYamlFile(candidateFile, { ...fileData, storageScope: 'global' });
-							}
-						} catch { }
-					}
 				} else if (targetUri) {
 					const localFile = URI.joinPath(targetUri, '.agents', 'entity_type', filename);
 					await this._writeYamlFile(localFile, { ...fileData, storageScope: 'workspace' });

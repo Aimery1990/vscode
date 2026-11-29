@@ -1113,6 +1113,14 @@ export interface ICustomModule {
 	color: string;
 	storageScope?: 'global' | 'workspace';
 	updatedAt?: number;
+	/** CI-84: template version (integer, missing = 1), raised by every save that changes the template's content. */
+	version?: number;
+	/** CI-84 (workspace copies): the global template version this workspace copy was taken from. */
+	basedOnGlobalVersion?: number;
+	/** CI-84 (workspace copies): the copy differed from the global template when versions were introduced. */
+	localVariant?: boolean;
+	/** CI-84 (workspace copies): "Don't Remind Me" for this global version in the new-ticket picker. */
+	skippedGlobalVersion?: number;
 	fields?: ICustomField[];
 	statuses?: IStatusDefinition[];
 	/**

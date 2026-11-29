@@ -9,6 +9,7 @@ import {
 	appendRemovedValues, applyTemplateDecisions, describeTemplateStep, ITemplateDecisionResult, ITemplateSnapshot, normalizeTemplateFields,
 	parseTicketValues, readTemplateSnapshot, replaceTicketValues, settingDisplayName, snapshotAfterUpdate, TemplateStepDecision, writeTemplateSnapshot
 } from '../../customModules/common/templateSnapshot.js';
+import { ticketStatusOf } from '../../customModules/common/templateVersions.js';
 import { TicketChangeActorKind } from '../common/ticketChangeLog.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
 import { TicketWorklogStorage } from './ticketWorklogStorage.js';
@@ -104,6 +105,8 @@ export interface ITicketUsingTemplate {
 	readonly ticketId: string;
 	readonly title: string;
 	readonly snapshot: ITemplateSnapshot;
+	/** CI-84: the ticket's status (sealed tickets, e.g. Done / Removed, are never updated). */
+	readonly status?: string;
 }
 
 const SKIPPED_DIRS = new Set(['.agents', '.git', 'node_modules', 'attachments', '.vscode']);
@@ -135,16 +138,18 @@ export async function findTicketsUsingTemplate(fileService: IFileService, roots:
 			if (snapshot && snapshot.templateId.trim().toLowerCase() === wanted) {
 				let ticketId = folder.path.split('/').filter(Boolean).pop() || '';
 				let title = '';
+				let status: string | undefined;
 				try {
 					const md = (await fileService.readFile(ticketMdUriOf(folder), { length: 8192 })).value.toString();
 					ticketId = md.match(/^-\s*\*\*Ticket ID\*\*:\s*(.+)$/m)?.[1].trim() || ticketId;
+					status = ticketStatusOf(md);
 					const readme = URI.joinPath(folder, '.agents', 'README.md');
 					if (await fileService.exists(readme)) {
 						const text = (await fileService.readFile(readme, { length: 4096 })).value.toString();
 						title = text.match(/^-\s*\*\*Title\*\*:\s*(.+)$/m)?.[1].trim() || text.match(/^#\s+(.+)$/m)?.[1].trim() || '';
 					}
 				} catch { /* listed with its folder name */ }
-				result.push({ folder, ticketId, title, snapshot });
+				result.push({ folder, ticketId, title, snapshot, ...(status ? { status } : {}) });
 			}
 		}
 		for (const c of children) {

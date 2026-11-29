@@ -87,12 +87,12 @@ suite('ticketTemplateUpdate (CI-83)', () => {
 		assert.deepStrictEqual(found.map(t => t.ticketId), ['WS-0001']);
 	});
 
-	test('live template: the global folder first, then the workspace copy', async () => {
+	test('live template (CI-84): the workspace copy first, the global folder only without a copy', async () => {
 		const globalDir = URI.from({ scheme: Schemas.inMemory, path: '/global/entity_type' });
-		await fileService.writeFile(URI.joinPath(ws, '.agents', 'entity_type', 'ci83-case.yaml'), VSBuffer.fromString('id: ci83-case\nname: Local\nfields:\n  - id: a\n    label: A\n    type: text\n'));
-		assert.strictEqual((await findLiveTemplate(fileService, globalDir, ticket, 'ci83-case'))?.name, 'Local');
 		await fileService.writeFile(URI.joinPath(globalDir, 'ci83-case.yaml'), VSBuffer.fromString('id: ci83-case\nname: Global\nfields: []\n'));
 		assert.strictEqual((await findLiveTemplate(fileService, globalDir, ticket, 'ci83-case'))?.name, 'Global');
+		await fileService.writeFile(URI.joinPath(ws, '.agents', 'entity_type', 'ci83-case.yaml'), VSBuffer.fromString('id: ci83-case\nname: Local\nfields:\n  - id: a\n    label: A\n    type: text\n'));
+		assert.strictEqual((await findLiveTemplate(fileService, globalDir, ticket, 'ci83-case'))?.name, 'Local');
 		assert.strictEqual(await findLiveTemplate(fileService, globalDir, ticket, 'missing'), undefined);
 	});
 });

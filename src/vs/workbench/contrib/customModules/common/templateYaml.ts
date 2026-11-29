@@ -176,3 +176,73 @@ export function findTemplateField(fields: readonly ICustomField[], key: string, 
 	const candidates = options?.type ? fields.filter(f => f.type === options.type) : fields;
 	return candidates.find(f => norm(f.label) === wanted) ?? candidates.find(f => norm(f.id) === wanted);
 }
+
+function formatYamlScalar(val: unknown): unknown {
+	if (typeof val !== 'string') {
+		return val;
+	}
+	if (
+		val === '' ||
+		val === 'true' ||
+		val === 'false' ||
+		val === 'null' ||
+		val === '~' ||
+		(!isNaN(Number(val)) && val.trim() !== '') ||
+		/[\n\r:#,\[\]{}"'\\]|^[\s\-?]|[\s]$/.test(val)
+	) {
+		return JSON.stringify(val);
+	}
+	return val;
+}
+
+/** YAML text of a template (the format every template file is written in; {@link parseTemplateYaml} reads it back). */
+export function stringifyYaml(obj: unknown, indent = 0): string {
+	const spacing = ' '.repeat(indent);
+	if (Array.isArray(obj)) {
+		if (obj.length === 0) { return ' []'; }
+		let res = '';
+		for (const item of obj) {
+			if (typeof item === 'object' && item !== null) {
+				const entries = Object.entries(item).filter(([_, v]) => v !== undefined);
+				if (entries.length > 0) {
+					const [firstK, firstV] = entries[0];
+					if (typeof firstV === 'object' && firstV !== null) {
+						const firstVStr = stringifyYaml(firstV, indent + 4);
+						const formattedFirst = (firstVStr === ' []' || firstVStr === ' {}' || firstVStr.startsWith('\n')) ? firstVStr : (firstVStr ? '\n' + firstVStr : ' {}');
+						res += `\n${spacing}- ${firstK}:${formattedFirst}`;
+					} else {
+						res += `\n${spacing}- ${firstK}: ${formatYamlScalar(firstV)}`;
+					}
+					for (let j = 1; j < entries.length; j++) {
+						const [k, v] = entries[j];
+						if (typeof v === 'object' && v !== null) {
+							const subStr = stringifyYaml(v, indent + 4);
+							const formattedSub = (subStr === ' []' || subStr === ' {}' || subStr.startsWith('\n')) ? subStr : (subStr ? '\n' + subStr : ' {}');
+							res += `\n${spacing}  ${k}:${formattedSub}`;
+						} else {
+							res += `\n${spacing}  ${k}: ${formatYamlScalar(v)}`;
+						}
+					}
+				}
+			} else {
+				res += `\n${spacing}- ${formatYamlScalar(item)}`;
+			}
+		}
+		return res;
+	} else if (typeof obj === 'object' && obj !== null) {
+		const entries = Object.entries(obj).filter(([_, v]) => v !== undefined);
+		if (entries.length === 0) { return ' {}'; }
+		let res = '';
+		for (const [k, v] of entries) {
+			if (typeof v === 'object' && v !== null) {
+				const subStr = stringifyYaml(v, indent + 2);
+				const formattedSub = (subStr === ' []' || subStr === ' {}' || subStr.startsWith('\n')) ? subStr : (subStr ? '\n' + subStr : ' {}');
+				res += `${res ? '\n' : ''}${spacing}${k}:${formattedSub}`;
+			} else {
+				res += `${res ? '\n' : ''}${spacing}${k}: ${formatYamlScalar(v)}`;
+			}
+		}
+		return res;
+	}
+	return String(obj);
+}

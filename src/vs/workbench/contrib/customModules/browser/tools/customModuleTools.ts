@@ -480,7 +480,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			const workspaceUri = await resolveWorkspaceUri(this.workspacesExplorerService, params.workspace_id);
 
 			// CRITICAL: getCustomModules first so we can preserve existing module properties & fields when updating
-			const existingModules = await this.customModulesService.getCustomModules(workspaceUri);
+			const existingModules = await this.customModulesService.getCustomModules(workspaceUri, { preferGlobal: true });
 			const existingMod = existingModules.find(m => m.id.toLowerCase() === cleanId.toLowerCase());
 
 			if (!existingMod && !params.module_name) {

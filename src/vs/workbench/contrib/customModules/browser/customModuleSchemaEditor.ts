@@ -67,6 +67,8 @@ import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecis
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { showTicketsUsingTemplate } from './templateTicketsUpdate.js';
+import { showTemplateVersionHistory } from './templateVersionHistory.js';
+import { templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
@@ -168,6 +170,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	private _workspaceUri?: URI;
 	/** Last call-cycle error shown for this template (CI-38), so auto-save does not repeat it on every edit. */
 	private _lastReportedCycleError: string | undefined;
+	/** CI-84: the "v4" badge next to the template name (updated after a save that raises the version). */
+	private _templateVersionBadge: HTMLElement | undefined;
 	private _isSelfPersisting: boolean = false;
 	/** UI-40: an auto-save was refused while the gate was locked. */
 	private _persistBlocked = false;
@@ -216,7 +220,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}
 			try {
 				const wsUri = this._workspaceUri || (this.input instanceof CustomModuleSchemaEditorInput ? this.input.workspaceUri : undefined);
-				const allMods = await this.customModulesService.getCustomModules(wsUri);
+				const allMods = await this.customModulesService.getCustomModules(wsUri, { preferGlobal: true });
 				const updated = allMods.find(m => m.id.toLowerCase() === this._activeModule!.id.toLowerCase());
 				if (updated && this.input instanceof CustomModuleSchemaEditorInput) {
 					const prevViewport = this._getRenderedViewport(this._mainViewportEl);
@@ -541,7 +545,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}
 				}
 			}
-			const currentModules = await this.customModulesService.getCustomModules(wsUri);
+			const currentModules = await this.customModulesService.getCustomModules(wsUri, { preferGlobal: true });
 			const existingIndex = currentModules.findIndex(m => m.id.toLowerCase() === moduleToSave.id.toLowerCase());
 			if (existingIndex !== -1) {
 				currentModules[existingIndex] = moduleToSave;
@@ -549,6 +553,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				currentModules.push(moduleToSave);
 			}
 			await this.customModulesService.saveCustomModules(currentModules, wsUri);
+			// CI-84: the save sets the version from the content; show it
+			if (typeof moduleToSave.version === 'number' && this._activeModule && this._activeModule.id.toLowerCase() === moduleToSave.id.toLowerCase()) {
+				this._activeModule.version = moduleToSave.version;
+				if (this._templateVersionBadge) {
+					this._templateVersionBadge.textContent = versionLabel(moduleToSave.version);
+				}
+			}
 			// Recursion protection (CI-38): the template is saved (auto-save keeps every edit) but marked invalid: the
 			// error names the call cycle and a ticket run of this template refuses to start until it is fixed
 			const cycleError = await this._instantiationService.invokeFunction(accessor => checkTemplateCallCycle(accessor.get(IWorkflowExecutionService), moduleToSave, wsUri));
@@ -644,7 +655,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		const isEmbeddedFieldMode = Boolean(embeddedFieldId);
 		this._saveCurrentScrollPosition();
 		this._workspaceUri = input.workspaceUri;
-		const allWorkspaceModules = await this.customModulesService.getCustomModules(input.workspaceUri);
+		const allWorkspaceModules = await this.customModulesService.getCustomModules(input.workspaceUri, { preferGlobal: true });
 		if (seq !== this._renderSeq || !this._container) {
 			return;
 		}
@@ -831,6 +842,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			style: `font-size: 18px; color: ${activeMod.color || '#38bdf8'};`
 		}));
 		append(titleEl, $('span', {}, isFlowchartNodeMode ? `Flowchart Node: ${activeMod.name}` : `Edit Module Schema: ${activeMod.name}`));
+		// CI-84: the template version
+		this._templateVersionBadge = isFlowchartNodeMode ? undefined : append(titleEl, $('span.schema-template-version', {
+			style: 'font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.25); color: var(--vscode-foreground); opacity: 0.85;',
+			title: 'Template version: raised by every save that changes the template'
+		}, versionLabel(templateVersionOf(activeMod))));
 		if (isEmbeddedFieldMode) {
 			// The host (e.g. a ticket page dialog) shows its own title and actions
 			header.style.display = 'none';
@@ -897,7 +913,31 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				dialogService: accessor.get(IDialogService),
 				workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
 				globalTemplateDir: this.customModulesService.getGlobalEntityTypeDir()
-			}, activeMod.id, activeMod.name || activeMod.id));
+			}, activeMod.id, activeMod.name || activeMod.id, input.workspaceUri));
+		};
+
+		// CI-84: the versions of this workspace's copy kept before each overwrite; "Use This Version" puts one back
+		const versionHistoryBtn = append(headerActions, $('button.monaco-button.schema-version-history-btn', {
+			type: 'button',
+			style: 'height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; background: rgba(56, 189, 248, 0.10); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; flex-shrink: 0;',
+			title: 'Earlier versions of this template in this workspace; pick one to use it again for new tickets'
+		}));
+		append(versionHistoryBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.history), { style: 'font-size: 13px;' }));
+		append(versionHistoryBtn, $('span', {}, 'Version History'));
+		versionHistoryBtn.onclick = async (e) => {
+			e.stopPropagation();
+			const root = input.workspaceUri;
+			if (!root) {
+				this.notificationService.info('Open a workspace to see the versions of this template kept for it.');
+				return;
+			}
+			await this._instantiationService.invokeFunction(accessor => showTemplateVersionHistory({
+				fileService: accessor.get(IFileService),
+				quickInputService: accessor.get(IQuickInputService),
+				dialogService: accessor.get(IDialogService),
+				notificationService: this.notificationService,
+				globalTemplateDir: this.customModulesService.getGlobalEntityTypeDir()
+			}, root, activeMod.id, activeMod.name || activeMod.id));
 		};
 
 		const toggleStatusBtn = append(headerActions, $('button.monaco-button.schema-header-btn', {
@@ -924,6 +964,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			statusBadge.style.display = 'none';
 			previewHeaderBtn.style.display = 'none';
 			ticketsUsingBtn.style.display = 'none';
+			versionHistoryBtn.style.display = 'none';
 			toggleStatusBtn.style.display = 'none';
 			deleteBtn.style.display = 'none';
 		}
@@ -996,7 +1037,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			activeMod.updatedAt = Date.now();
 			updateStatusVisuals();
 			try {
-				const currentModules = await this.customModulesService.getCustomModules(input.workspaceUri);
+				const currentModules = await this.customModulesService.getCustomModules(input.workspaceUri, { preferGlobal: true });
 				const existingIndex = currentModules.findIndex(m => m.id.toLowerCase() === activeMod.id.toLowerCase());
 				if (existingIndex !== -1) {
 					currentModules[existingIndex] = activeMod;

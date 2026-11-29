@@ -3,47 +3,29 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $ } from '../../../../base/browser/dom.js';
-import { Codicon } from '../../../../base/common/codicons.js';
-import { ThemeIcon } from '../../../../base/common/themables.js';
-import { IRemovedValue, templateChangedMessage } from '../../customModules/common/templateSnapshot.js';
+import { IRemovedValue } from '../../customModules/common/templateSnapshot.js';
 
 /*
- * CI-83: the "Template updated" notice of a ticket page (no modal, no textual diff) and the read-only
- * "Removed components (n)" list of archived values.
+ * CI-83: the read-only "Removed components (n)" list of archived values. CI-84: the "Template updated" banner is gone;
+ * a ticket on an older template version only shows a quiet hint.
  */
 
-export interface ITemplateNoticeActions {
-	readonly onPreview: () => void;
-	readonly onUpdate: () => void;
-	readonly onIgnore: () => void;
-}
-
-const BUTTON_STYLE = 'display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; font-size: 12px; border-radius: 5px; cursor: pointer;';
-const SECONDARY = `${BUTTON_STYLE} background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.18));`;
-
-function button(cls: string, label: string, title: string, style: string, run: () => void): HTMLButtonElement {
-	const btn = $<HTMLButtonElement>(`button.${cls}`, { type: 'button', style, title }, label);
-	btn.onclick = e => { e.preventDefault(); run(); };
-	return btn;
-}
-
-/** `Template "<name>" has been updated.` with "Preview new template", "Update to latest template" and "Ignore". */
-export function buildTemplateChangedNotice(templateName: string, actions: ITemplateNoticeActions): HTMLElement {
-	return $('div.section-card.ticket-template-notice', {
-		role: 'status',
-		style: 'border: 1px solid rgba(251, 191, 36, 0.55); background: rgba(251, 191, 36, 0.08); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;'
+/**
+ * CI-84: the quiet hint of a ticket on an older template version (no banner): a small "v4 available" pill; its tooltip
+ * says `A newer template version is available (v4). This ticket uses v3.`; clicking it changes the ticket's version.
+ */
+export function buildTemplateVersionHint(label: string, tooltip: string, onClick: () => void): HTMLElement {
+	const hint = $<HTMLButtonElement>('button.ticket-template-version-hint', {
+		type: 'button',
+		title: tooltip,
+		'aria-label': tooltip,
+		style: 'align-self: flex-end; display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; font-size: 11px; border-radius: 10px; cursor: pointer; background: transparent; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.15)); opacity: 0.85;'
 	},
-		$('div', { style: 'display: flex; align-items: center; gap: 8px; font-weight: 600;' },
-			$(`span${ThemeIcon.asCSSSelector(Codicon.warning)}`, { style: 'color: var(--vscode-editorWarning-foreground, #fbbf24);' }),
-			$('span.ticket-template-notice-message', undefined, templateChangedMessage(templateName))
-		),
-		$('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' },
-			button('ticket-template-preview-btn', 'Preview new template', 'Open the new template beside this ticket, component by component', SECONDARY, actions.onPreview),
-			button('ticket-template-update-btn', 'Update to latest template', 'Confirm the changed components one at a time; nothing is written until the end',
-				`${BUTTON_STYLE} background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: 1px solid transparent;`, actions.onUpdate),
-			button('ticket-template-ignore-btn', 'Ignore', 'Hide this notice until the template changes again', SECONDARY, actions.onIgnore)
-		)
+		$('span', { style: 'width: 6px; height: 6px; border-radius: 50%; background: #38bdf8; display: inline-block;' }),
+		$('span', undefined, label)
 	);
+	hint.onclick = e => { e.preventDefault(); onClick(); };
+	return hint;
 }
 
 function preview(value: string): string {

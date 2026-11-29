@@ -1205,8 +1205,11 @@ export async function createWorkflowDialog(
 
 				if (activeWorkflowModule && hasCustomSchema) {
 					const localYamlUri = URI.joinPath(wsRootUri, '.agents', 'entity_type', 'workflow.yaml');
-					const yamlContent = stringifyYaml({ ...activeWorkflowModule, storageScope: 'workspace' });
-					await fileService.writeFile(localYamlUri, VSBuffer.fromString(yamlContent));
+					// CI-84: an existing workspace copy is the workspace's template; only a missing one is created
+					if (!await fileService.exists(localYamlUri)) {
+						const yamlContent = stringifyYaml({ ...activeWorkflowModule, storageScope: 'workspace', basedOnGlobalVersion: activeWorkflowModule.basedOnGlobalVersion ?? activeWorkflowModule.version ?? 1 });
+						await fileService.writeFile(localYamlUri, VSBuffer.fromString(yamlContent));
+					}
 				}
 
 				const normLoc = locationUri.path.replace(/\/+$/, '');

@@ -13,7 +13,11 @@ export interface ICustomModulesService {
 	readonly _serviceBrand: undefined;
 	readonly onDidChangeModules: Event<void>;
 
-	getCustomModules(workspaceUri?: URI): Promise<ICustomModule[]>;
+	/**
+	 * The templates of a workspace (CI-84: a workspace's own copy of a template wins over the global one). With
+	 * `preferGlobal` (template designer, AI template tools: they edit the global template), the global one is returned.
+	 */
+	getCustomModules(workspaceUri?: URI, options?: { preferGlobal?: boolean }): Promise<ICustomModule[]>;
 	getSystemModules(): ICustomModule[];
 	/** The global template folder: the user setting, or `<AnyAgent global folder>/entity_type` when unset. */
 	getGlobalEntityTypeDir(): URI;

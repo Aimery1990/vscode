@@ -54,6 +54,10 @@ import { ICustomModule, ICustomField, IParameterDefinition, IActionButton, resol
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { stringifyYaml } from '../../customModules/browser/customModulesService.js';
+import { findTemplateLocations, templateVersionOf } from '../../customModules/common/templateSnapshot.js';
+import { pickerHint, pickerHintTooltip } from '../../customModules/common/templateVersions.js';
+import { runPickerTemplateUpgrade } from './templatePickerUpgrade.js';
+import { showTemplateMergePanel } from './templateMergePanel.js';
 import { parseYaml } from '../../customModules/common/templateYaml.js';
 import { MASKED_SECRET, maskBrowserCredentials } from '../../customModules/common/browserCredentials.js';
 import { FREESTYLE_TICKET_COLOR, FREESTYLE_TICKET_LABEL, FREESTYLE_TICKET_TYPE, FREESTYLE_TYPE_PROMPT, isFreestyleTicketType } from '../../customModules/common/freestyleTicket.js';
@@ -4103,6 +4107,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				selectedType = 'job';
 			}
 
+			const templateVersionHints = new Map<string, HTMLElement>();
 			for (const t of typesList) {
 				const btn = append(categoryGrid, $('.type-option-btn'));
 				btn.style.padding = '8px 6px';
@@ -4133,12 +4138,26 @@ export class MainWorkspaceViewPane extends ViewPane {
 					style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px;'
 				}, t.label));
 
+				// CI-84: "New template version available (v4)": a small dot on the type (never blocks)
+				if (!isFreestyleTicketType(t.type) && t.type !== 'folder' && t.type !== 'file') {
+					void this._addTemplateVersionHint(btn, targetUri, t.type, templateVersionHints);
+				}
+
 				btn.onclick = async () => {
 					selectedType = t.type;
 					for (let i = 0; i < typeButtons.length; i++) {
 						const isSelected = typesList[i].type === selectedType;
 						typeButtons[i].style.border = isSelected ? `1px solid ${typesList[i].color}` : '1px solid rgba(255,255,255,0.08)';
 						typeButtons[i].style.backgroundColor = isSelected ? typesList[i].bg : 'rgba(255,255,255,0.03)';
+					}
+					// CI-84: a type with the hint opens the compare / merge panel before the ticket is created
+					const hint = templateVersionHints.get(t.type);
+					if (hint) {
+						const outcome = await this._runTemplateVersionUpgrade(targetUri, t.type);
+						if (outcome === 'merged' || outcome === 'skipped') {
+							hint.remove();
+							templateVersionHints.delete(t.type);
+						}
 					}
 					await refreshNameAndBadge();
 				};
@@ -4169,6 +4188,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'font-size: 11.5px; font-weight: 600; color: #38bdf8; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; padding: 8px 12px; text-align: center;'
 		}));
 		previewBadge.innerText = 'Generated Ticket ID: calculating...';
+
 
 		// Resource Name Input
 		const nameBox = append(modalBody, $('.form-group'));
@@ -6095,9 +6115,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 						wsRootUri = parent;
 					}
 
-					// 2. Materialize / sync latest YAML in workspace .agents/entity_type/<type>.yaml
+					// 2. Materialize the template in workspace .agents/entity_type/<type>.yaml. CI-84: only when the workspace
+					// has no copy yet (an existing copy is the workspace's template: it changes only when the user agrees)
 					const localYamlUri = URI.joinPath(wsRootUri, '.agents', 'entity_type', `${selectedType}.yaml`);
-					await this._writeYamlFile(localYamlUri, { ...matchingModule, storageScope: 'workspace' });
+					const anyCopy = await this.fileService.exists(localYamlUri) || await this.fileService.exists(URI.joinPath(wsRootUri, '.agents', 'entity_types', `${selectedType}.yaml`));
+					if (!anyCopy) {
+						const version = templateVersionOf(matchingModule);
+						await this._writeYamlFile(localYamlUri, { ...matchingModule, storageScope: 'workspace', version, basedOnGlobalVersion: matchingModule.basedOnGlobalVersion ?? version });
+					}
 				}
 
 				const wsStatuses = await this.workspacesExplorerService.getWorkspaceStatuses(targetUri);
@@ -6255,6 +6280,38 @@ export class MainWorkspaceViewPane extends ViewPane {
 		} catch (e) {
 			console.error('Error writing YAML file:', e);
 			this.notificationService.error(`Failed to write custom module YAML file: ${e}`);
+		}
+	}
+
+	/** CI-84: the new-ticket picker's hint on a type whose global template is newer than this workspace's copy. */
+	private async _addTemplateVersionHint(btn: HTMLElement, targetUri: URI, typeId: string, hints: Map<string, HTMLElement>): Promise<void> {
+		try {
+			const root = await this.workspacesExplorerService.findWorkspaceRootUri(targetUri);
+			const loc = await findTemplateLocations(this.fileService, this._getGlobalEntityTypeDir(), root, typeId);
+			const hint = pickerHint(loc.global?.module, loc.workspaceCopy?.module);
+			if (!hint || !btn.isConnected) {
+				return;
+			}
+			btn.style.position = 'relative';
+			const dot = append(btn, $('span.type-version-hint', {
+				title: pickerHintTooltip(hint.globalVersion),
+				'aria-label': pickerHintTooltip(hint.globalVersion),
+				style: 'position: absolute; top: 3px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: #38bdf8;'
+			}));
+			hints.set(typeId, dot);
+		} catch { /* no hint */ }
+	}
+
+	/** CI-84: the compare / merge panel of the new-ticket picker (manual creation only). */
+	private async _runTemplateVersionUpgrade(targetUri: URI, typeId: string): Promise<string> {
+		try {
+			const root = await this.workspacesExplorerService.findWorkspaceRootUri(targetUri);
+			const allRoots = (await this.workspacesExplorerService.getWorkspaces()).map(w => w.uri);
+			const result = await runPickerTemplateUpgrade({ fileService: this.fileService, notificationService: this.notificationService, globalTemplateDir: this._getGlobalEntityTypeDir(), allRoots }, root, typeId, input => showTemplateMergePanel(input, this.element));
+			return result.outcome;
+		} catch (err) {
+			this.notificationService.error(`Could not update the template: ${err instanceof Error ? err.message : String(err)}`);
+			return 'cancel';
 		}
 	}
 

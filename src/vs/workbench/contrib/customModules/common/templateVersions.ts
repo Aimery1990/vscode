@@ -1,0 +1,475 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { StringSHA1 } from '../../../../base/common/hash.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
+import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule, IStatusDefinition } from '../../entityPersistence/common/entityPersistence.js';
+import {
+	applyTemplateDecisions, canonicalTemplateField, findTemplateLocations, hashTemplateFields, IKnownTemplateVersion, isLegacyComponent,
+	ITemplateSnapshot, ITemplateUpdateStep, knownTemplateVersion, normalizeTemplateFields, snapshotTemplateVersion, stableStringify, structuralFields,
+	TemplateStepDecision, templateVersionOf, versionLabel
+} from './templateSnapshot.js';
+import { parseTemplateYaml, stringifyYaml } from './templateYaml.js';
+
+/*
+ * CI-84: template versions, workspace copies and their history.
+ *
+ * - Every template file has an integer `version` (missing = 1). A save that changes the template's content (by
+ *   {@link templateContentHash}, so a no-op save or the designer writing out defaults does not count) raises it.
+ * - A workspace can have its own copy of a template (`<ws>/.agents/entity_type/<id>.yaml`); in that workspace the copy
+ *   is the template (new tickets, the template list, comparisons). Saving the global template never overwrites
+ *   copies; a copy records the global version it was taken from (`basedOnGlobalVersion`), and a workspace on an older
+ *   one sees "Global template "X" has a newer version (v4). This workspace uses v3."
+ * - Before a workspace copy is overwritten, the previous file is kept in
+ *   `<ws>/.agents/entity_type_history/<id>/v<version>_<yyyyMMdd-HHmmss>.yaml` (never deleted automatically); "Version
+ *   History" lists these and "Use This Version" puts one back (the current copy is kept in the history first).
+ */
+
+export const TEMPLATE_HISTORY_DIR_NAME = 'entity_type_history';
+
+/** Template keys that are bookkeeping, not content: they never change the content hash. */
+const TEMPLATE_META_KEYS = new Set(['updatedAt', 'storageScope', 'version', 'basedOnGlobalVersion', 'localVariant', 'skippedGlobalVersion']);
+
+/** CI-84: hash of everything a template defines (components canonicalised like the snapshot hash; bookkeeping keys left out). */
+export function templateContentHash(template: object): string {
+	const rest: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(template)) {
+		if (TEMPLATE_META_KEYS.has(k) || k === 'fields' || v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || (k === 'isDeprecated' && v === false)) {
+			continue;
+		}
+		// the designer writes the default statuses out when it saves: the same as none
+		if (k === 'statuses' && stableStringify(v) === stableStringify(DEFAULT_STATUS_DEFINITIONS)) {
+			continue;
+		}
+		rest[k] = v;
+	}
+	rest.fields = normalizeTemplateFields(template).map(canonicalTemplateField);
+	const sha = new StringSHA1();
+	sha.update(stableStringify(rest));
+	return sha.digest();
+}
+
+/** CI-84: the version a template gets when saved over `existing`: +1 only when the content really changed. */
+export function nextTemplateVersion(existing: object | null | undefined, next: object): number {
+	if (!existing) {
+		return templateVersionOf(next);
+	}
+	const current = templateVersionOf(existing);
+	return templateContentHash(existing) === templateContentHash(next) ? current : current + 1;
+}
+
+/** CI-84: the global version a workspace copy is based on (copies without it: their own version). */
+export function basedOnGlobalVersionOf(copy: Pick<ICustomModule, 'version' | 'basedOnGlobalVersion'>): number {
+	const v = copy.basedOnGlobalVersion;
+	return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : templateVersionOf(copy);
+}
+
+export interface IGlobalNewerState {
+	readonly globalVersion: number;
+	readonly workspaceVersion: number;
+	/** The global template is a newer version than the one the workspace copy is based on. */
+	readonly newer: boolean;
+}
+
+/** CI-84: whether a workspace copy is based on an older global version (same content is never "newer"). */
+export function globalNewerState(global: ICustomModule | undefined, workspaceCopy: ICustomModule | undefined): IGlobalNewerState | undefined {
+	if (!global || !workspaceCopy) {
+		return undefined;
+	}
+	const globalVersion = templateVersionOf(global);
+	const workspaceVersion = templateVersionOf(workspaceCopy);
+	const newer = globalVersion > basedOnGlobalVersionOf(workspaceCopy) && templateContentHash(global) !== templateContentHash(workspaceCopy);
+	return { globalVersion, workspaceVersion, newer };
+}
+
+/** `Global template "Task" has a new version (v4). This workspace uses v3.` */
+export function globalNewerMessage(templateName: string, globalVersion: number, workspaceVersion: number): string {
+	return `Global template "${templateName}" has a new version (${versionLabel(globalVersion)}). This workspace uses ${versionLabel(workspaceVersion)}.`;
+}
+
+/** The quiet hint of a ticket on an older version: `A newer template version is available (v4). This ticket uses v3.` */
+export function ticketVersionHint(liveVersion: number | undefined, ticketVersion: number | undefined): string {
+	return `A newer template version is available (${versionLabel(liveVersion)}). This ticket uses ${versionLabel(ticketVersion)}.`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sealed tickets: never updated, never counted, no hint
+// ---------------------------------------------------------------------------------------------------------------------
+
+const SEALED_STATUS_NAMES = new Set(['done', 'removed', 'archived', 'closed', 'completed', 'cancelled', 'canceled']);
+
+/**
+ * CI-84: a ticket is sealed when its status is terminal: a status of the template whose category is Done or Removed,
+ * or (statuses not defined) Done / Removed / Archived / Closed / Completed / Cancelled.
+ */
+export function isSealedTicketStatus(status: string | undefined, statuses: readonly IStatusDefinition[] | undefined): boolean {
+	const s = (status || '').trim().toLowerCase();
+	if (!s) {
+		return false;
+	}
+	const def = (statuses && statuses.length ? statuses : DEFAULT_STATUS_DEFINITIONS)
+		.find(d => (d.label || '').trim().toLowerCase() === s || (d.id || '').trim().toLowerCase() === s);
+	if (def) {
+		return def.category === 'Done' || def.category === 'Removed';
+	}
+	return SEALED_STATUS_NAMES.has(s);
+}
+
+/** The `- **Status**:` of a ticket.md. */
+export function ticketStatusOf(ticketMd: string): string | undefined {
+	return ticketMd.match(/^-\s*\*\*Status\*\*:\s*(.+)$/m)?.[1].trim();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The "+" new-ticket type picker: "New template version available (v4)"
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * CI-84: the version hint of a type in the new-ticket picker: the global template is a newer version than this
+ * workspace's copy and the person has not chosen "Don't Remind Me" for that version (`skippedGlobalVersion`).
+ */
+export function pickerHint(global: ICustomModule | undefined, workspaceCopy: ICustomModule | undefined): IGlobalNewerState | undefined {
+	const state = globalNewerState(global, workspaceCopy);
+	if (!state?.newer) {
+		return undefined;
+	}
+	const skipped = workspaceCopy?.skippedGlobalVersion;
+	return typeof skipped === 'number' && skipped >= state.globalVersion ? undefined : state;
+}
+
+/** The hint's tooltip: `New template version available (v4)`. */
+export function pickerHintTooltip(globalVersion: number): string {
+	return `New template version available (${versionLabel(globalVersion)})`;
+}
+
+/**
+ * "Don't Remind Me for v4": records `skippedGlobalVersion` on the workspace copy (bookkeeping only: the template's
+ * content and version stay, so no history entry is needed).
+ */
+export async function skipGlobalVersion(fileService: IFileService, copyFile: URI, globalVersion: number): Promise<void> {
+	const mod = parseTemplateYaml((await fileService.readFile(copyFile)).value.toString()) as ICustomModule;
+	mod.skippedGlobalVersion = globalVersion;
+	await fileService.writeFile(copyFile, VSBuffer.fromString(stringifyYaml(mod) + '\n'));
+}
+
+/**
+ * "Merge All": new components merge in, modified ones take the new version; each deleted component is kept or removed
+ * as the person answers (`deleted`). Nothing is deleted from tickets either way.
+ */
+export function mergeAllDecisions(steps: readonly ITemplateUpdateStep[], deleted: (step: ITemplateUpdateStep) => 'keep' | 'remove'): Map<string, TemplateStepDecision> {
+	return new Map(steps.map(s => [s.key, s.kind === 'deleted' ? (deleted(s) === 'remove' ? 'hide' : 'skip') : 'apply']));
+}
+
+/**
+ * CI-84: the template a NEW ticket uses: this workspace's copy, else the global template. Never asks anything (used by
+ * automated creation: workflows, AI tools, scripts); a manual creation dialog may offer to merge a newer global version
+ * first, but never blocks.
+ */
+export async function templateForNewTicket(fileService: IFileService, globalTemplateDir: URI, folder: URI, typeId: string): Promise<ICustomModule | undefined> {
+	const found = await findTemplateLocations(fileService, globalTemplateDir, folder, typeId);
+	return (found.workspaceCopy ?? found.global)?.module;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Tickets on several old versions
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ITemplateVersionGroup<T> {
+	/** `v:<n>` or, for a snapshot of unknown version, `hash:<hash>`. */
+	readonly key: string;
+	readonly version: number | undefined;
+	/** "v3", or "v? (1a2b3c4)" for an unknown version. */
+	readonly label: string;
+	readonly items: T[];
+}
+
+/**
+ * CI-84: tickets grouped by their snapshot's template version (recorded, or derived from `known` by hash; otherwise by
+ * hash). Newest version first; groups of unknown version last (largest first).
+ */
+export function groupByTemplateVersion<T>(items: readonly T[], snapshotOf: (item: T) => Pick<ITemplateSnapshot, 'templateVersion' | 'hash'>, known: readonly IKnownTemplateVersion[] = []): ITemplateVersionGroup<T>[] {
+	const groups = new Map<string, { key: string; version: number | undefined; label: string; items: T[] }>();
+	for (const item of items) {
+		const snapshot = snapshotOf(item);
+		const version = snapshotTemplateVersion(snapshot, known);
+		const key = version !== undefined ? `v:${version}` : `hash:${snapshot.hash}`;
+		let g = groups.get(key);
+		if (!g) {
+			g = { key, version, label: version !== undefined ? versionLabel(version) : `v? (${snapshot.hash.slice(0, 7)})`, items: [] };
+			groups.set(key, g);
+		}
+		g.items.push(item);
+	}
+	return [...groups.values()].sort((a, b) => {
+		if (a.version !== undefined && b.version !== undefined) {
+			return b.version - a.version;
+		}
+		if (a.version !== undefined) {
+			return -1;
+		}
+		if (b.version !== undefined) {
+			return 1;
+		}
+		return b.items.length - a.items.length;
+	});
+}
+
+/** "3 tickets on v2 still need review." */
+export function stillNeedsReviewMessage(group: Pick<ITemplateVersionGroup<unknown>, 'label' | 'items'>): string {
+	return `${group.items.length} ticket${group.items.length === 1 ? '' : 's'} on ${group.label} still need${group.items.length === 1 ? 's' : ''} review.`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// "Use these choices for new <Type> tickets from now on?"
+// ---------------------------------------------------------------------------------------------------------------------
+
+export type NewTicketsChoice = 'thisWorkspace' | 'allWorkspaces' | 'notNow';
+
+export function newTicketsQuestion(typeName: string): string {
+	return `Use these choices for new ${typeName} tickets from now on?`;
+}
+
+/**
+ * CI-84: the template the choices make: the target (new global) version with the applied components, skipped ones at
+ * their old version (`baseFields`: the structure the tickets had). Legacy-kept components are left out: they only
+ * keep old tickets' data. Version and basedOnGlobalVersion are the target's version.
+ */
+export function templateFromChoices(target: ICustomModule, baseFields: readonly ICustomField[], decisions: ReadonlyMap<string, TemplateStepDecision>): ICustomModule {
+	const { fields } = applyTemplateDecisions({}, structuralFields(baseFields), normalizeTemplateFields(target), decisions);
+	const version = templateVersionOf(target);
+	const result: ICustomModule = { ...JSON.parse(JSON.stringify(target)), fields: fields.filter(f => !isLegacyComponent(f)) };
+	delete result.localVariant;
+	delete result.skippedGlobalVersion;
+	delete result.storageScope;
+	result.version = version;
+	result.basedOnGlobalVersion = version;
+	return result;
+}
+
+/**
+ * CI-84: the answer pre-selected for a group's choices: "Not now" when the workspace copy is already at (or past) the
+ * version these choices make, e.g. a newer group's choices were taken for new tickets before this older group.
+ */
+export function defaultNewTicketsChoice(resultVersion: number, workspaceCopyVersion: number | undefined): NewTicketsChoice {
+	return workspaceCopyVersion !== undefined && workspaceCopyVersion >= resultVersion ? 'notNow' : 'thisWorkspace';
+}
+
+/** Whether to ask at all: the choices give a template different from the one this workspace uses now. */
+export function choicesDifferFromWorkspace(result: ICustomModule, current: ICustomModule | undefined): boolean {
+	return !current || hashTemplateFields(normalizeTemplateFields(result)) !== hashTemplateFields(normalizeTemplateFields(current));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Workspace copies and their history
+// ---------------------------------------------------------------------------------------------------------------------
+
+function pad(n: number, w = 2): string {
+	return String(n).padStart(w, '0');
+}
+
+function stamp(d: Date): string {
+	return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+function fileSafeId(id: string): string {
+	return id.trim().replace(/[^A-Za-z0-9_.-]+/g, '_') || 'template';
+}
+
+export function templateHistoryDir(workspaceRoot: URI, templateId: string): URI {
+	return URI.joinPath(workspaceRoot, '.agents', TEMPLATE_HISTORY_DIR_NAME, fileSafeId(templateId));
+}
+
+/** The default place of a workspace copy. */
+export function workspaceCopyUri(workspaceRoot: URI, templateId: string): URI {
+	return URI.joinPath(workspaceRoot, '.agents', 'entity_type', `${templateId}.yaml`);
+}
+
+/**
+ * Keeps the current file of a workspace copy in its history before it is overwritten. Returns the history file, or
+ * undefined when there was nothing to keep.
+ */
+export async function backupWorkspaceTemplate(fileService: IFileService, workspaceRoot: URI, templateId: string, copyFile: URI, now: Date = new Date()): Promise<URI | undefined> {
+	return backupTemplateToDir(fileService, templateHistoryDir(workspaceRoot, templateId), copyFile, now);
+}
+
+/** Keeps the current content of a template file as `<historyDir>/v<version>_<stamp>.yaml`. */
+export async function backupTemplateToDir(fileService: IFileService, dir: URI, copyFile: URI, now: Date = new Date()): Promise<URI | undefined> {
+	if (!await fileService.exists(copyFile)) {
+		return undefined;
+	}
+	const content = (await fileService.readFile(copyFile)).value;
+	let version = 1;
+	try {
+		version = templateVersionOf(parseTemplateYaml(content.toString()) as ICustomModule);
+	} catch { /* unreadable: kept as v1 */ }
+	let target = URI.joinPath(dir, `v${version}_${stamp(now)}.yaml`);
+	for (let n = 2; await fileService.exists(target); n++) {
+		target = URI.joinPath(dir, `v${version}_${stamp(now)}_${n}.yaml`);
+	}
+	await fileService.writeFile(target, content);
+	return target;
+}
+
+export interface ITemplateHistoryEntry {
+	readonly uri: URI;
+	readonly fileName: string;
+	readonly version: number;
+	readonly basedOnGlobalVersion: number | undefined;
+	/** "2026-11-29 10:12:03" (from the file name). */
+	readonly savedAt: string;
+	readonly name: string;
+}
+
+/** The kept versions of a workspace copy, newest first. */
+export async function listTemplateHistory(fileService: IFileService, workspaceRoot: URI, templateId: string): Promise<ITemplateHistoryEntry[]> {
+	return listTemplateHistoryDir(fileService, templateHistoryDir(workspaceRoot, templateId), templateId);
+}
+
+/** The kept versions in one history folder, newest first. */
+export async function listTemplateHistoryDir(fileService: IFileService, dir: URI, templateId: string): Promise<ITemplateHistoryEntry[]> {
+	if (!await fileService.exists(dir)) {
+		return [];
+	}
+	const entries: ITemplateHistoryEntry[] = [];
+	for (const child of (await fileService.resolve(dir)).children ?? []) {
+		const m = child.name.match(/^v(\d+)_(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:_\d+)?\.ya?ml$/);
+		if (child.isDirectory || !m) {
+			continue;
+		}
+		let mod: ICustomModule | undefined;
+		try {
+			mod = parseTemplateYaml((await fileService.readFile(child.resource)).value.toString()) as ICustomModule | undefined;
+		} catch { /* listed from its name */ }
+		entries.push({
+			uri: child.resource,
+			fileName: child.name,
+			version: mod ? templateVersionOf(mod) : Number(m[1]),
+			basedOnGlobalVersion: typeof mod?.basedOnGlobalVersion === 'number' ? mod.basedOnGlobalVersion : undefined,
+			savedAt: `${m[2]}-${m[3]}-${m[4]} ${m[5]}:${m[6]}:${m[7]}`,
+			name: (mod && typeof mod.name === 'string' && mod.name) || templateId
+		});
+	}
+	return entries.sort((a, b) => b.savedAt.localeCompare(a.savedAt) || b.fileName.localeCompare(a.fileName, undefined, { numeric: true }));
+}
+
+/** One line of the Version History list: "v3 · saved 2026-11-29 10:12:03 · based on global v3". */
+export function describeHistoryEntry(entry: ITemplateHistoryEntry): string {
+	return `${versionLabel(entry.version)} · saved ${entry.savedAt}${entry.basedOnGlobalVersion !== undefined ? ` · based on global ${versionLabel(entry.basedOnGlobalVersion)}` : ''}`;
+}
+
+/** A module as written to a workspace copy (bookkeeping kept, run state dropped by the caller's normalisation). */
+function workspaceCopyData(template: ICustomModule, now: Date): Record<string, unknown> {
+	const data: Record<string, unknown> = JSON.parse(JSON.stringify(template));
+	data.storageScope = 'workspace';
+	data.updatedAt = now.getTime();
+	return data;
+}
+
+/**
+ * Writes a workspace copy (keeping the previous file in the history first). Returns the history file of the
+ * previous version, if any.
+ */
+export async function writeWorkspaceTemplateCopy(fileService: IFileService, workspaceRoot: URI, copyFile: URI, template: ICustomModule, now: Date = new Date()): Promise<URI | undefined> {
+	const kept = await backupWorkspaceTemplate(fileService, workspaceRoot, template.id, copyFile, now);
+	await fileService.writeFile(copyFile, VSBuffer.fromString(stringifyYaml(workspaceCopyData(template, now)) + '\n'));
+	return kept;
+}
+
+/**
+ * "Use This Version": the history file becomes the workspace copy again (the current copy is kept in the history
+ * first). Tickets are not changed.
+ */
+export async function restoreTemplateVersion(fileService: IFileService, workspaceRoot: URI, templateId: string, entry: Pick<ITemplateHistoryEntry, 'uri'>, copyFile: URI, now: Date = new Date()): Promise<URI | undefined> {
+	const content = (await fileService.readFile(entry.uri)).value;
+	const kept = await backupWorkspaceTemplate(fileService, workspaceRoot, templateId, copyFile, now);
+	await fileService.writeFile(copyFile, content);
+	return kept;
+}
+
+/** The workspace copy's file for `templateId` under `workspaceRoot` (existing copy, else the default place). */
+export async function workspaceCopyFileOf(fileService: IFileService, globalTemplateDir: URI, workspaceRoot: URI, templateId: string): Promise<URI> {
+	const found = (await findTemplateLocations(fileService, globalTemplateDir, workspaceRoot, templateId)).workspaceCopy;
+	return found && found.root.toString() === workspaceRoot.toString() ? found.uri : workspaceCopyUri(workspaceRoot, templateId);
+}
+
+export interface INewTicketsChoiceResult {
+	/** The workspace copies written. */
+	readonly written: URI[];
+	/** History files of the versions they replaced. */
+	readonly kept: URI[];
+}
+
+/**
+ * Applies the answer to "Use these choices for new <Type> tickets from now on?":
+ * - thisWorkspace: `template` becomes this workspace's copy (created when it had none);
+ * - allWorkspaces: the same for this workspace and every other workspace that has a copy of the template;
+ * - notNow: nothing is written (new tickets keep using the current template).
+ */
+export async function applyNewTicketsChoice(fileService: IFileService, choice: NewTicketsChoice, template: ICustomModule, globalTemplateDir: URI, currentRoot: URI | undefined, allRoots: readonly URI[], now: Date = new Date()): Promise<INewTicketsChoiceResult> {
+	const written: URI[] = [];
+	const kept: URI[] = [];
+	if (choice === 'notNow') {
+		return { written, kept };
+	}
+	const targets: { root: URI; file: URI }[] = [];
+	if (currentRoot) {
+		targets.push({ root: currentRoot, file: await workspaceCopyFileOf(fileService, globalTemplateDir, currentRoot, template.id) });
+	}
+	if (choice === 'allWorkspaces') {
+		for (const root of allRoots) {
+			const copy = (await findTemplateLocations(fileService, globalTemplateDir, root, template.id)).workspaceCopy;
+			if (copy) {
+				targets.push({ root: copy.root, file: copy.uri });
+			}
+		}
+	}
+	const seen = new Set<string>();
+	for (const t of targets) {
+		if (seen.has(t.file.toString())) {
+			continue;
+		}
+		seen.add(t.file.toString());
+		const k = await writeWorkspaceTemplateCopy(fileService, t.root, t.file, template, now);
+		written.push(t.file);
+		if (k) {
+			kept.push(k);
+		}
+	}
+	return { written, kept };
+}
+
+/** The versions a workspace knows of a template (global, its copy, its history): to recognise legacy snapshots. */
+export async function knownTemplateVersions(fileService: IFileService, templates: readonly (ICustomModule | undefined)[], historyOf?: { root: URI; templateId: string }): Promise<IKnownTemplateVersion[]> {
+	const known: IKnownTemplateVersion[] = templates.filter((t): t is ICustomModule => !!t).map(knownTemplateVersion);
+	if (historyOf) {
+		for (const e of await listTemplateHistory(fileService, historyOf.root, historyOf.templateId)) {
+			try {
+				known.push(knownTemplateVersion(parseTemplateYaml((await fileService.readFile(e.uri)).value.toString()) as ICustomModule));
+			} catch { /* unreadable */ }
+		}
+	}
+	return known;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Where a loaded template came from (never written to a file: non-enumerable, lost on JSON copies)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ITemplateSource {
+	readonly kind: 'global' | 'workspace';
+	readonly uri: URI;
+}
+
+const TEMPLATE_SOURCE_KEY = '__templateSource';
+
+export function setTemplateSource(template: object, source: ITemplateSource): void {
+	Object.defineProperty(template, TEMPLATE_SOURCE_KEY, { value: source, enumerable: false, configurable: true, writable: true });
+}
+
+export function templateSourceOf(template: object): ITemplateSource | undefined {
+	const v = Reflect.get(template, TEMPLATE_SOURCE_KEY);
+	return v && typeof v === 'object' ? v as ITemplateSource : undefined;
+}

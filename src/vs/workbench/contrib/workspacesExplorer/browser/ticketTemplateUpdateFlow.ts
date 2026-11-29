@@ -6,10 +6,14 @@ import { URI } from '../../../../base/common/uri.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
+import { ICustomField, ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import {
-	describeTemplateStep, ITemplateSnapshot, ITemplateUpdateStep, normalizeTemplateFields, planTemplateBatch, TemplateStepDecision
+	describeTemplateStep, findTemplateLocations, ITemplateSnapshot, ITemplateUpdateStep, normalizeTemplateFields, planTemplateBatch, structuralFields,
+	TemplateStepDecision, templateVersionOf, versionLabel
 } from '../../customModules/common/templateSnapshot.js';
+import {
+	applyNewTicketsChoice, choicesDifferFromWorkspace, defaultNewTicketsChoice, INewTicketsChoiceResult, newTicketsQuestion, NewTicketsChoice, templateFromChoices
+} from '../../customModules/common/templateVersions.js';
 import { applyTemplateDecisionsToTicket } from './ticketTemplateUpdate.js';
 
 /*
@@ -42,6 +46,10 @@ export interface ITemplateUpdateFlowOptions {
 
 export interface ITemplateUpdateFlowResult {
 	readonly cancelled: boolean;
+	/** CI-84: the person's choice per step (empty when cancelled). */
+	readonly decisions?: ReadonlyMap<string, TemplateStepDecision>;
+	/** CI-84: the structure the updated tickets had (the first compatible ticket's snapshot). */
+	readonly baseFields?: ICustomField[];
 	readonly updated: ITemplateUpdateTarget[];
 	readonly excluded: ITemplateUpdateTarget[];
 	readonly failed: { target: ITemplateUpdateTarget; error: string }[];
@@ -137,5 +145,69 @@ export async function runTemplateUpdateFlow(deps: ITemplateUpdateFlowDeps, targe
 	} else {
 		deps.notificationService.info(parts.join(' '));
 	}
-	return { cancelled: false, updated, excluded, failed };
+	return { cancelled: false, updated, excluded, failed, decisions, baseFields: structuralFields(compatible[0].snapshot.fields) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-84: "Use these choices for new <Type> tickets from now on?"
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface INewTicketsChoiceDeps {
+	readonly fileService: IFileService;
+	readonly dialogService: IDialogService;
+	readonly notificationService: INotificationService;
+	readonly globalTemplateDir: URI;
+	/** The workspace the person works in ("This workspace"). */
+	readonly currentRoot: URI | undefined;
+	/** Every workspace the app knows ("All workspaces": the ones with a copy of the template). */
+	readonly allRoots: readonly URI[];
+}
+
+export interface INewTicketsChoiceOutcome extends INewTicketsChoiceResult {
+	/** undefined: not asked (the choices give the template this workspace already uses). */
+	readonly choice: NewTicketsChoice | undefined;
+}
+
+/**
+ * Asks, in plain words, whether new tickets of this type use the choices just made: "This workspace" / "All
+ * workspaces" / "Not now". The pre-selected answer comes first (Not now when the workspace already uses this version or
+ * a newer one). Not asked when the choices give the template the workspace already uses.
+ */
+export async function askNewTicketsChoice(deps: INewTicketsChoiceDeps, target: ICustomModule, baseFields: readonly ICustomField[], decisions: ReadonlyMap<string, TemplateStepDecision>): Promise<INewTicketsChoiceOutcome> {
+	const result = templateFromChoices(target, baseFields, decisions);
+	const locations = deps.currentRoot ? await findTemplateLocations(deps.fileService, deps.globalTemplateDir, deps.currentRoot, target.id) : {};
+	const current = (locations.workspaceCopy ?? locations.global)?.module;
+	if (!choicesDifferFromWorkspace(result, current)) {
+		return { choice: undefined, written: [], kept: [] };
+	}
+	const typeName = target.name || target.id;
+	const copyVersion = locations.workspaceCopy ? templateVersionOf(locations.workspaceCopy.module) : undefined;
+	const preselected = defaultNewTicketsChoice(templateVersionOf(result), copyVersion);
+	const options: { label: string; run: () => NewTicketsChoice }[] = [
+		{ label: 'This workspace', run: () => 'thisWorkspace' },
+		{ label: 'All workspaces', run: () => 'allWorkspaces' }
+	];
+	const detail = [
+		`New ${typeName} tickets in this workspace use ${current ? versionLabel(templateVersionOf(current)) : 'the global template'} now.`,
+		'This workspace: new tickets here use the template with your choices.',
+		'All workspaces: the same for every workspace that has its own copy of this template.',
+		'Not now: new tickets keep using the template they use now.',
+		...(preselected === 'notNow' ? [`This workspace already uses ${versionLabel(copyVersion)}, so "Not now" is suggested.`] : [])
+	].join('\n');
+	const buttons = preselected === 'notNow'
+		? [{ label: 'Not now', run: (): NewTicketsChoice => 'notNow' }, ...options]
+		: [...options, { label: 'Not now', run: (): NewTicketsChoice => 'notNow' }];
+	const { result: answer } = await deps.dialogService.prompt<NewTicketsChoice>({
+		type: 'question',
+		message: newTicketsQuestion(typeName),
+		detail,
+		buttons,
+		cancelButton: { label: 'Cancel', run: () => 'notNow' }
+	});
+	const choice = answer ?? 'notNow';
+	const written = await applyNewTicketsChoice(deps.fileService, choice, result, deps.globalTemplateDir, deps.currentRoot, deps.allRoots);
+	if (written.written.length) {
+		deps.notificationService.info(`New ${typeName} tickets now use ${versionLabel(templateVersionOf(result))} with your choices (${written.written.length} workspace${written.written.length === 1 ? '' : 's'}). The previous version is kept in Version History.`);
+	}
+	return { choice, ...written };
 }

@@ -1544,8 +1544,11 @@ export async function createOrEditAgentDialog(
 				const wsRootUri = matchedWs.uri;
 				if (activeAgentModule && hasCustomSchema) {
 					const localYamlUri = URI.joinPath(wsRootUri, '.agents', 'entity_type', 'agent.yaml');
-					const yamlContent = stringifyYaml({ ...activeAgentModule, storageScope: 'workspace' });
-					await fileService.writeFile(localYamlUri, VSBuffer.fromString(yamlContent));
+					// CI-84: an existing workspace copy is the workspace's template; only a missing one is created
+					if (!await fileService.exists(localYamlUri)) {
+						const yamlContent = stringifyYaml({ ...activeAgentModule, storageScope: 'workspace', basedOnGlobalVersion: activeAgentModule.basedOnGlobalVersion ?? activeAgentModule.version ?? 1 });
+						await fileService.writeFile(localYamlUri, VSBuffer.fromString(yamlContent));
+					}
 				}
 
 				const normLoc = locationUri.path.replace(/\/+$/, '');

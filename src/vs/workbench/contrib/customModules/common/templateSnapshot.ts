@@ -39,6 +39,11 @@ export interface ITemplateSnapshot {
 	color?: string;
 	/** The template's `updatedAt` when the snapshot was taken. */
 	templateUpdatedAt?: number;
+	/**
+	 * CI-84: the template version (`version` of the template file) the snapshot was taken from. Missing on snapshots
+	 * taken before versions existed ("v?"; {@link snapshotTemplateVersion} derives it when the hash matches a known version).
+	 */
+	templateVersion?: number;
 	/** {@link hashTemplateFields} of `fields`. */
 	hash: string;
 	/** ISO time the snapshot was taken. */
@@ -168,7 +173,18 @@ export function hashTemplateFields(fields: readonly ICustomField[]): string {
 	return sha.digest();
 }
 
-export function createTemplateSnapshot(template: Pick<ICustomModule, 'id' | 'name' | 'icon' | 'color' | 'updatedAt'> & { fields?: unknown }, source: TemplateSnapshotSource, now: Date = new Date()): ITemplateSnapshot {
+/** CI-84: a template's version: its integer `version` (1 or more); missing or invalid means 1. */
+export function templateVersionOf(template: { version?: unknown } | null | undefined): number {
+	const v = template?.version;
+	return typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : 1;
+}
+
+/** CI-84: "v3", or "v?" when unknown. */
+export function versionLabel(version: number | undefined): string {
+	return typeof version === 'number' ? `v${version}` : 'v?';
+}
+
+export function createTemplateSnapshot(template: Pick<ICustomModule, 'id' | 'name' | 'icon' | 'color' | 'updatedAt' | 'version'> & { fields?: unknown }, source: TemplateSnapshotSource, now: Date = new Date()): ITemplateSnapshot {
 	const fields = normalizeTemplateFields(template);
 	return {
 		version: TEMPLATE_SNAPSHOT_VERSION,
@@ -177,6 +193,7 @@ export function createTemplateSnapshot(template: Pick<ICustomModule, 'id' | 'nam
 		...(template.icon ? { icon: template.icon } : {}),
 		...(template.color ? { color: template.color } : {}),
 		...(typeof template.updatedAt === 'number' ? { templateUpdatedAt: template.updatedAt } : {}),
+		templateVersion: templateVersionOf(template),
 		hash: hashTemplateFields(fields),
 		takenAt: now.toISOString(),
 		source,
@@ -656,60 +673,106 @@ export async function appendRemovedValues(fileService: IFileService, ticketFolde
 	await fileService.writeFile(removedValuesUri(ticketFolder), VSBuffer.fromString(JSON.stringify({ version: 1, entries: all }, null, '\t') + '\n'));
 }
 
-/**
- * The live template of a ticket type, searched like the ticket page always has: the global template folder first, then
- * `.agents/entity_type` (and `entity_types`) of the ticket folder and every folder above it. `undefined` when deleted.
- */
-export async function findLiveTemplate(fileService: IFileService, globalTemplateDir: URI, startFolder: URI | undefined, typeId: string): Promise<ICustomModule | undefined> {
+/** CI-84: a template file found for a ticket type. */
+export interface ITemplateLocation {
+	readonly module: ICustomModule;
+	readonly uri: URI;
+}
+
+/** CI-84: a workspace copy, with the folder that holds its `.agents` folder (the workspace root). */
+export interface IWorkspaceTemplateLocation extends ITemplateLocation {
+	readonly root: URI;
+}
+
+export interface ITemplateLocations {
+	/** The global template (`<global>/entity_type/<id>.yaml`). */
+	readonly global?: ITemplateLocation;
+	/** The nearest workspace copy: `.agents/entity_type` (or `entity_types`) of the start folder or a folder above it. */
+	readonly workspaceCopy?: IWorkspaceTemplateLocation;
+}
+
+function templateTypeMatches(mod: ICustomModule, target: string): boolean {
+	const norm = (s: string) => s.trim().toLowerCase().replace(/[-_\s]+/g, '_');
+	return norm(mod.id) === norm(target) || norm(mod.name || '') === norm(target);
+}
+
+async function readTemplateFile(fileService: IFileService, uri: URI): Promise<ICustomModule | undefined> {
+	try {
+		const mod = parseTemplateYaml((await fileService.readFile(uri)).value.toString()) as ICustomModule | undefined;
+		return mod && typeof mod === 'object' && typeof mod.id === 'string' ? mod : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The template of `typeId` in one template folder (by file name, then by id / name of any file). */
+export async function findTemplateInDir(fileService: IFileService, dir: URI, typeId: string): Promise<ITemplateLocation | undefined> {
 	const target = (typeId || '').trim().toLowerCase();
 	if (!target) {
 		return undefined;
 	}
-	const dirs: URI[] = [globalTemplateDir];
+	try {
+		if (!await fileService.exists(dir)) {
+			return undefined;
+		}
+		for (const name of new Set([`${target}.yaml`, `${target}.yml`, `${target.replace(/[-_\s]+/g, '-')}.yaml`, `${target.replace(/[-_\s]+/g, '_')}.yaml`, `${typeId}.yaml`])) {
+			const uri = URI.joinPath(dir, name);
+			if (await fileService.exists(uri)) {
+				const mod = await readTemplateFile(fileService, uri);
+				if (mod) {
+					return { module: mod, uri };
+				}
+			}
+		}
+		const stat = await fileService.resolve(dir);
+		for (const child of stat.children ?? []) {
+			if (!child.isDirectory && /\.ya?ml$/i.test(child.name)) {
+				const mod = await readTemplateFile(fileService, child.resource);
+				if (mod && templateTypeMatches(mod, target)) {
+					return { module: mod, uri: child.resource };
+				}
+			}
+		}
+	} catch { /* unreadable folder */ }
+	return undefined;
+}
+
+/**
+ * CI-84: the global template and the nearest workspace copy of a ticket type. The workspace copy is searched in
+ * `.agents/entity_type` (and `entity_types`) of `startFolder` and every folder above it.
+ */
+export async function findTemplateLocations(fileService: IFileService, globalTemplateDir: URI, startFolder: URI | undefined, typeId: string): Promise<ITemplateLocations> {
+	if (!(typeId || '').trim()) {
+		return {};
+	}
+	let workspaceCopy: IWorkspaceTemplateLocation | undefined;
 	let curr = startFolder;
-	while (curr && curr.path !== '/' && curr.path !== '.' && curr.path !== '') {
-		dirs.push(URI.joinPath(curr, '.agents', 'entity_type'), URI.joinPath(curr, '.agents', 'entity_types'));
+	while (!workspaceCopy && curr && curr.path !== '/' && curr.path !== '.' && curr.path !== '') {
+		for (const dir of [URI.joinPath(curr, '.agents', 'entity_type'), URI.joinPath(curr, '.agents', 'entity_types')]) {
+			const found = await findTemplateInDir(fileService, dir, typeId);
+			if (found) {
+				workspaceCopy = { ...found, root: curr };
+				break;
+			}
+		}
 		const parent = dirname(curr);
 		if (parent.path === curr.path) {
 			break;
 		}
 		curr = parent;
 	}
-	const norm = (s: string) => s.trim().toLowerCase().replace(/[-_\s]+/g, '_');
-	const read = async (uri: URI): Promise<ICustomModule | undefined> => {
-		try {
-			const mod = parseTemplateYaml((await fileService.readFile(uri)).value.toString()) as ICustomModule | undefined;
-			return mod && typeof mod === 'object' && typeof mod.id === 'string' ? mod : undefined;
-		} catch {
-			return undefined;
-		}
-	};
-	for (const dir of dirs) {
-		try {
-			if (!await fileService.exists(dir)) {
-				continue;
-			}
-			for (const name of new Set([`${target}.yaml`, `${target}.yml`, `${target.replace(/[-_\s]+/g, '-')}.yaml`, `${target.replace(/[-_\s]+/g, '_')}.yaml`, `${typeId}.yaml`])) {
-				const uri = URI.joinPath(dir, name);
-				if (await fileService.exists(uri)) {
-					const mod = await read(uri);
-					if (mod) {
-						return mod;
-					}
-				}
-			}
-			const stat = await fileService.resolve(dir);
-			for (const child of stat.children ?? []) {
-				if (!child.isDirectory && /\.ya?ml$/i.test(child.name)) {
-					const mod = await read(child.resource);
-					if (mod && (norm(mod.id) === norm(target) || norm(mod.name || '') === norm(target))) {
-						return mod;
-					}
-				}
-			}
-		} catch { /* unreadable folder: next one */ }
-	}
-	return undefined;
+	const global = await findTemplateInDir(fileService, globalTemplateDir, typeId);
+	return { ...(global ? { global } : {}), ...(workspaceCopy ? { workspaceCopy } : {}) };
+}
+
+/**
+ * The template a ticket type uses (CI-84: the workspace copy wins): the nearest `.agents/entity_type` (and
+ * `entity_types`) of the ticket folder or a folder above it; the global template only when there is no workspace
+ * copy. `undefined` when deleted.
+ */
+export async function findLiveTemplate(fileService: IFileService, globalTemplateDir: URI, startFolder: URI | undefined, typeId: string): Promise<ICustomModule | undefined> {
+	const found = await findTemplateLocations(fileService, globalTemplateDir, startFolder, typeId);
+	return (found.workspaceCopy ?? found.global)?.module;
 }
 
 /** Live template state for a snapshot ticket: whether the notice shows, and the diff. */
@@ -718,6 +781,10 @@ export interface ITemplateChangeState {
 	readonly live: ICustomModule | undefined;
 	readonly liveFields: ICustomField[];
 	readonly liveHash: string | undefined;
+	/** CI-84: the ticket's template version (undefined: unknown, a snapshot taken before versions). */
+	readonly ticketVersion: number | undefined;
+	/** CI-84: the live template's version (undefined when deleted). */
+	readonly liveVersion: number | undefined;
 	/** The live template differs from the snapshot (false when the template was deleted). */
 	readonly changed: boolean;
 	/** Changed and not ignored for this live hash. */
@@ -729,20 +796,52 @@ export function computeTemplateChangeState(snapshot: ITemplateSnapshot, live: IC
 	const liveFields = live ? normalizeTemplateFields(live) : [];
 	const liveHash = live ? hashTemplateFields(liveFields) : undefined;
 	const changed = !!liveHash && liveHash !== snapshot.hash;
+	const liveVersion = live ? templateVersionOf(live) : undefined;
+	const ticketVersion = snapshotTemplateVersion(snapshot, live ? [{ version: templateVersionOf(live), hash: liveHash! }] : []);
+	// CI-84: a ticket already on a newer version than the template this workspace uses (updated to a newer global
+	// version while the workspace kept its copy) is not offered the older one
+	const ticketIsNewer = ticketVersion !== undefined && liveVersion !== undefined && ticketVersion > liveVersion;
 	return {
 		snapshot,
 		live,
 		liveFields,
 		liveHash,
+		ticketVersion,
+		liveVersion,
 		changed,
-		showNotice: changed && snapshot.ignoredHash !== liveHash,
+		showNotice: changed && !ticketIsNewer && snapshot.ignoredHash !== liveHash,
 		diff: changed ? diffTemplateFields(structuralFields(snapshot.fields), liveFields) : []
 	};
 }
 
-/** The notice headline. */
-export function templateChangedMessage(templateName: string): string {
-	return `Template "${templateName}" has been updated.`;
+/** CI-84: a template version and its component hash (to recognise the version of a snapshot taken before versions). */
+export interface IKnownTemplateVersion {
+	readonly version: number;
+	readonly hash: string;
+}
+
+export function knownTemplateVersion(template: { version?: unknown; fields?: unknown }): IKnownTemplateVersion {
+	return { version: templateVersionOf(template), hash: hashTemplateFields(normalizeTemplateFields(template)) };
+}
+
+/** CI-84: the snapshot's template version: recorded, else the version whose hash it matches, else undefined ("v?"). */
+export function snapshotTemplateVersion(snapshot: Pick<ITemplateSnapshot, 'templateVersion' | 'hash'>, known: readonly IKnownTemplateVersion[]): number | undefined {
+	if (typeof snapshot.templateVersion === 'number') {
+		return snapshot.templateVersion;
+	}
+	return known.find(k => k.hash === snapshot.hash)?.version;
+}
+
+/**
+ * The notice headline: `Template "<name>" has been updated. v3 → v4 available.` (CI-84: with the versions when the
+ * template's version is newer than the ticket's, or the ticket's is unknown).
+ */
+export function templateChangedMessage(templateName: string, ticketVersion?: number, liveVersion?: number): string {
+	const base = `Template "${templateName}" has been updated.`;
+	if (liveVersion === undefined || (ticketVersion !== undefined && ticketVersion >= liveVersion)) {
+		return base;
+	}
+	return `${base} ${versionLabel(ticketVersion)} → ${versionLabel(liveVersion)} available.`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -947,7 +1046,10 @@ export function applyTemplateDecisions(values: Record<string, string>, snapshotF
 }
 
 /** The ticket's snapshot after an update: its new structure, hashed without Legacy cards (equal to the live hash when nothing was skipped). */
-export function snapshotAfterUpdate(previous: ITemplateSnapshot, live: Pick<ICustomModule, 'id' | 'name' | 'icon' | 'color' | 'updatedAt'>, fields: ICustomField[], now: Date = new Date()): ITemplateSnapshot {
+export function snapshotAfterUpdate(previous: ITemplateSnapshot, live: Pick<ICustomModule, 'id' | 'name' | 'icon' | 'color' | 'updatedAt' | 'version'> & { fields?: unknown }, fields: ICustomField[], now: Date = new Date()): ITemplateSnapshot {
+	const hash = hashTemplateFields(structuralFields(fields));
+	// CI-84: the ticket is on the template's version only when nothing was skipped; otherwise it keeps its version
+	const templateVersion = hash === hashTemplateFields(normalizeTemplateFields(live)) ? templateVersionOf(live) : previous.templateVersion;
 	return {
 		version: TEMPLATE_SNAPSHOT_VERSION,
 		templateId: live.id || previous.templateId,
@@ -955,7 +1057,8 @@ export function snapshotAfterUpdate(previous: ITemplateSnapshot, live: Pick<ICus
 		...(live.icon ? { icon: live.icon } : {}),
 		...(live.color ? { color: live.color } : {}),
 		...(typeof live.updatedAt === 'number' ? { templateUpdatedAt: live.updatedAt } : {}),
-		hash: hashTemplateFields(structuralFields(fields)),
+		...(templateVersion !== undefined ? { templateVersion } : {}),
+		hash,
 		takenAt: now.toISOString(),
 		source: 'updated',
 		fields
