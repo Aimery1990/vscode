@@ -44,7 +44,9 @@ import { getLabelColor, hasTicketLabel, isDefinedLabel, parseTicketLabels, TICKE
 import { ensureThemedControlRules, openWorkspaceLifecycleDialog, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLifecycleEditor.js';
 import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOn, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { readTopLevelMetadata } from '../common/workspaceLifecycle.js';
-import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
+import { getTicketDependencyUpdater, invalidateTicketDependencyIndex, ITicketCompletionState } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
+import { AFTER_A_RUN_RULE_NOTE, CompletionPanelSection, describeCompletionPanel } from '../common/ticketCompletionRule.js';
+import { NullLogService } from '../../../../platform/log/common/log.js';
 import { buildPriorityOptions, getPriorityColor, groupStatusOptions, ITemplateStatusLike, resolveEffectiveStatusOptions } from '../common/ticketStatusPicker.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
 import { decodeTicketDescription, formatTicketDescriptionValue, readTicketReadmeDescription, replaceTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
@@ -5526,11 +5528,12 @@ export class EntityDetailEditor extends EditorPane {
 			: $('span.ticket-depends-on-ids', { style: 'font-size: 0.85em; line-height: 1.9;' }, ids.join(', '));
 		return $('div.sidebar-row.ticket-depends-on-row', undefined,
 			$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-				$('span.sidebar-label', { title: 'When the tickets this one depends on get a new run outcome, this ticket\'s status follows: all succeeded → its "on successful run" status, any unsuccessful → its "on unsuccessful run" status' }, 'DEPENDS ON'),
+				$('span.sidebar-label', { title: 'This ticket\'s status follows the tickets it depends on: Done when its own run passed (if it has runnable cards) and every ticket it depends on is Done; Blocked when its own run failed or any ticket it depends on failed' }, 'DEPENDS ON'),
 				editBtn
 			),
 			$('div', { style: 'padding: 2px 0;' }, value),
-			...(ids.length > 0 ? [$('div', { style: `font-size: 0.78em; ${THEMED_DESCRIPTION_COLOR}` }, follow ? 'Status follows these tickets\' runs' : 'Status does not follow these tickets (off)')] : [])
+			// CI-75: the rule, then the live state
+			...(ids.length > 0 ? [this._buildCompletionPanel('dependsOn', data)] : [])
 		);
 	}
 
@@ -5541,7 +5544,7 @@ export class EntityDetailEditor extends EditorPane {
 	private _buildFollowChildrenSidebarRow(data: IParsedTicketData): HTMLElement {
 		const follow = isFollowOn(data.metadata?.[FOLLOW_CHILDREN_FIELD_KEY]);
 		const title = follow
-			? 'Follow Children: On. When all child tickets succeed (a Done status), this ticket moves to its "on successful run" status; when one is unsuccessful (a Blocked status or a failed run), to its "on unsuccessful run" status. Click to turn off.'
+			? 'Follow Children: On. Done when this ticket\'s own run passed (if it has runnable cards) and every counted child is Done; Blocked when its own run failed or any counted child failed (a Blocked status or a failed run). Done / Blocked use the "After a run" statuses. Click to turn off.'
 			: 'Follow Children: Off. This ticket\'s status does not follow its child tickets. Click to turn on.';
 		const toggle = $<HTMLButtonElement>('button.ticket-follow-children-toggle', {
 			type: 'button', title, 'aria-label': 'Follow Children', 'aria-pressed': String(follow), role: 'switch', 'aria-checked': String(follow),
@@ -5559,8 +5562,63 @@ export class EntityDetailEditor extends EditorPane {
 				$('span.sidebar-label', { title }, 'FOLLOW CHILDREN'),
 				toggle
 			),
-			$('div', { style: `font-size: 0.78em; ${THEMED_DESCRIPTION_COLOR}` }, follow ? 'Status follows the child tickets\' results' : 'Status does not follow the child tickets (off)')
+			// CI-75: the rule, then the live state
+			this._buildCompletionPanel('children', data)
 		);
+	}
+
+	/** CI-75: the live completion state of the rendered ticket (one computation per render, shared by every part). */
+	private _completionStatePromise: { readonly data: IParsedTicketData; readonly promise: Promise<ITicketCompletionState | undefined> } | undefined;
+
+	private _completionState(data: IParsedTicketData): Promise<ITicketCompletionState | undefined> {
+		if (this._completionStatePromise?.data !== data) {
+			const folder = this._entityUri;
+			const promise = folder
+				? getTicketDependencyUpdater({ fileService: this._fileService, workspacesExplorerService: this._workspacesExplorerService, customModulesService: this._customModulesService, logService: new NullLogService() }).describeCompletion(folder)
+				: Promise.resolve(undefined);
+			this._completionStatePromise = { data, promise };
+		}
+		return this._completionStatePromise.promise;
+	}
+
+	/**
+	 * CI-75: the Follow Children / Depends On section text: the rule ("Done when", "Blocked when"), then the live state
+	 * ("This ticket", "Children" / "Depends on", "Result"). Filled once the state is read; the status chip's tooltip and
+	 * the "After a run" note are filled from the same state.
+	 */
+	private _buildCompletionPanel(section: CompletionPanelSection, data: IParsedTicketData): HTMLElement {
+		const panel = $(`div.ticket-completion-panel.ticket-completion-panel-${section}`, { style: `font-size: 0.78em; line-height: 1.45; display: flex; flex-direction: column; gap: 1px; ${THEMED_DESCRIPTION_COLOR}` });
+		void this._completionState(data).then(state => {
+			if (!state) {
+				return;
+			}
+			const lines = describeCompletionPanel(section, state.input, state.result);
+			reset(panel, ...lines.map(line => {
+				const m = /^([A-Z][A-Za-z ]+?):\s(.*)$/.exec(line);
+				const isResult = line.startsWith('Result: ');
+				const color = !isResult ? '' : state.result.result === 'blocked' ? 'color: var(--vscode-errorForeground);' : state.result.result === 'done' ? 'color: var(--vscode-testing-iconPassed, var(--vscode-foreground));' : 'color: var(--vscode-foreground);';
+				return m && m[1].length <= 14
+					? $('div', { style: color }, $('span', { style: 'font-weight: 600;' }, `${m[1]}: `), m[2])
+					: $('div', { style: color }, line);
+			}));
+			if (state.result.reasons.length > 0) {
+				panel.title = state.result.reasons.join('\n');
+			}
+			this._applyCompletionToStatusBadge(state);
+		}, () => undefined);
+		return panel;
+	}
+
+	/** CI-75: the status chip shows the combined result; its tooltip names the reason. */
+	private _completionStatusBadge: HTMLElement | undefined;
+
+	private _applyCompletionToStatusBadge(state: ITicketCompletionState): void {
+		const badge = this._completionStatusBadge;
+		if (!badge || !badge.isConnected || state.result.result === 'none' || !state.result.tooltip) {
+			return;
+		}
+		const editable = badge.getAttribute('role') === 'button';
+		badge.title = editable ? `${state.result.tooltip}\nClick to change status` : state.result.tooltip;
 	}
 
 	/**
@@ -5598,8 +5656,17 @@ export class EntityDetailEditor extends EditorPane {
 	 */
 	private _buildTicketRunStatusSidebarRow(data: IParsedTicketData): HTMLElement {
 		const inherited = this._inheritedRunStatus;
+		// CI-75 precedence: a stopped run changes nothing; a status set by the run wins; with Follow Children / Depends On
+		// the completion rule decides when (Done / Blocked use these statuses); otherwise the run's own result does
+		const ruleNote = $('div.ticket-run-status-rule-note', { style: `display: none; font-size: 0.78em; line-height: 1.4; margin-top: 2px; ${THEMED_DESCRIPTION_COLOR}` });
+		void this._completionState(data).then(state => {
+			if (state && state.result.result !== 'none') {
+				ruleNote.textContent = AFTER_A_RUN_RULE_NOTE;
+				ruleNote.style.display = 'block';
+			}
+		}, () => undefined);
 		return $('div.sidebar-row.run-status-sidebar-row.ticket-run-status-row', undefined,
-			$('span.sidebar-label', { title: 'Status this ticket moves to when its run ends, or when its children / dependencies all pass or one fails. Unset: the template\'s (or workflow\'s) setting, else Done / Blocked.' }, 'AFTER A RUN'),
+			$('span.sidebar-label', { title: 'Status this ticket moves to when its run ends. With Follow Children / Depends On, the rule decides when: Done (own run passed and every counted child / dependency Done) uses the successful status, Blocked uses the unsuccessful one; a passed run alone does not set Done. A status set by the run (a Button Group) wins; a stopped run changes nothing. Unset: the template\'s (or workflow\'s) setting, else Done / Blocked.' }, 'AFTER A RUN'),
 			buildRunStatusSettingsControl({
 				lifecycle: this._workspaceStatuses,
 				templateStatuses: inherited?.templateStatuses,
@@ -5610,7 +5677,8 @@ export class EntityDetailEditor extends EditorPane {
 					const kind = key === RUN_STATUS_SETTING_KEY ? 'success' : 'failure';
 					void this._saveTicketMdLine(md => setTicketRunStatusOverrideLine(md, kind, value === RUN_STATUS_INHERIT ? undefined : value), 'the status after a run');
 				}
-			})
+			}),
+			ruleNote
 		);
 	}
 
@@ -5820,6 +5888,7 @@ export class EntityDetailEditor extends EditorPane {
 		const badge = $('span#status-view-val', { style: `display: inline-flex; align-items: center; gap: 4px; font-size: 0.88em; font-weight: 700; color: ${colors.text}; background: ${colors.bg}; border: 1px solid ${colors.border}; padding: 3px 10px; border-radius: 5px; text-transform: uppercase;` },
 			$('span', undefined, status)
 		);
+		this._completionStatusBadge = badge;
 		if (!editable) {
 			return badge;
 		}

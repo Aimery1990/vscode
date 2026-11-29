@@ -107,10 +107,27 @@ export async function decideTicketRunStatus(deps: IRunCompletionStatusDeps, args
 	readonly outcome: RunOutcome;
 	readonly statusAtStart: string | undefined;
 	readonly explicitStatus?: string;
-}): Promise<RunStatusDecision & { readonly currentStatus?: string }> {
+}): Promise<RunStatusDecision & { readonly currentStatus?: string; readonly completionRule?: 'decides' | 'skipped' }> {
 	const text = await readTicketMd(deps.fileService, args.ticketFolder);
 	const currentStatus = text !== undefined ? readTicketStatus(text) : undefined;
 	const changed = !!args.statusAtStart && !!currentStatus && args.statusAtStart.trim().toLowerCase() !== currentStatus.trim().toLowerCase();
+	// CI-75 precedence: 1. a stopped run changes nothing; 2. a status set by a step of the run or during the run wins;
+	// 3. when Follow Children / Depends On applies, the completion rule decides (the ticket's own evaluation right after
+	// the run sets Done / Blocked through these settings, or leaves the status while it waits); 4. else the setting below
+	if (args.outcome !== 'stopped') {
+		let applies = false;
+		try {
+			applies = await getTicketDependencyUpdater(deps).completionRuleApplies(args.ticketFolder);
+		} catch {
+			applies = false;
+		}
+		if (applies) {
+			if (args.explicitStatus?.trim() || changed) {
+				return { action: 'keep', reason: args.explicitStatus?.trim() ? `a step of the run set the status to '${args.explicitStatus.trim()}'` : 'the status was set during the run', currentStatus, completionRule: 'skipped' };
+			}
+			return { action: 'keep', reason: 'Follow Children / Depends On decides (CI-75 completion rule)', currentStatus, completionRule: 'decides' };
+		}
+	}
 	const decision = decideStatusAfterRun({
 		outcome: args.outcome,
 		// the ticket's own setting (ticket.md) wins over the template's / structure's
@@ -123,6 +140,22 @@ export async function decideTicketRunStatus(deps: IRunCompletionStatusDeps, args
 		lifecycle: args.outcome === 'stopped' ? undefined : await workspaceLifecycleOf(deps, args.ticketFolder)
 	});
 	return { ...decision, currentStatus };
+}
+
+/**
+ * CI-75: the card list of a ticket (its template's fields, or a Freestyle ticket's own structure), to tell whether it
+ * has an own part. Never throws (unknown: no cards).
+ */
+export async function loadTicketComponentFields(deps: IRunCompletionStatusDeps, ticketFolder: URI, ticketMd: string): Promise<readonly { readonly type?: string; readonly disabled?: unknown }[]> {
+	const type = readTopLevelMetadata(ticketMd, 'Ticket Type') || readTopLevelMetadata(ticketMd, 'Type');
+	try {
+		if (isFreestyleTicketType(type)) {
+			return (await readFreestyleSchema(deps.fileService, ticketFolder))?.fields ?? [];
+		}
+		return (await templateOfType(deps, ticketFolder, type))?.fields ?? [];
+	} catch {
+		return [];
+	}
 }
 
 /**

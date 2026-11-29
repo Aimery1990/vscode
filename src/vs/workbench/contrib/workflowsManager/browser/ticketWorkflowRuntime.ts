@@ -606,6 +606,9 @@ export interface ITicketWorkflowRuntimeService {
 export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	declare readonly _serviceBrand: undefined;
 
+	/** CI-75: how long a run waits for the completion rule to set its ticket's status (Follow Children / Depends On). */
+	static readonly COMPLETION_RULE_WAIT_MS = 15000;
+
 	private _cancelEpoch = 0;
 	private readonly _activeTerminals = new Set<{ terminal: ITerminalInstance; abort: () => void; label: string }>();
 	private readonly _activeAbortControllers = new Set<AbortController>();
@@ -3498,8 +3501,18 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			this.logService.info(`[TicketWorkflowRuntime] Status after run of '${ticketResult.ticketId}': ${statusToWrite ? `'${statusToWrite}'` : 'not changed'} (${explicitStatus ? 'set by a step of the run' : statusDecision.reason})`);
 			await this._persistExecutionState(ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite);
 			if (!stoppedByUser) {
-				// CI-59: the tickets depending on this one follow its new outcome (queued, not awaited)
-				void getTicketDependencyUpdater({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService }).onOutcome(ticketFolder);
+				// CI-59: the tickets depending on this one follow its new outcome (queued)
+				// CI-75: when Follow Children / Depends On decides this ticket's status, its own evaluation sets it before the
+				// run returns (bounded wait); a status set by the run itself wins (skipSelf)
+				const followers = getTicketDependencyUpdater({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService })
+					.onOutcome(ticketFolder, undefined, { skipSelf: statusDecision.completionRule === 'skipped' });
+				if (statusDecision.completionRule === 'decides') {
+					let timer: ReturnType<typeof setTimeout> | undefined;
+					await Promise.race([followers, new Promise<void>(resolve => { timer = setTimeout(resolve, TicketWorkflowRuntime.COMPLETION_RULE_WAIT_MS); })]);
+					if (timer) {
+						clearTimeout(timer);
+					}
+				}
 			}
 
 			const totalDuration = Date.now() - startTime;

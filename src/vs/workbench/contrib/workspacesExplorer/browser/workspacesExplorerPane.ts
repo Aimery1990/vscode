@@ -35,6 +35,7 @@ import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../..
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, CanonicalStatusCategory } from '../common/workspacesExplorer.js';
+import { DEPENDENCY_OUTCOME_FILE_NAME, parseDerivedReason } from '../common/ticketDependencies.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentsManagerService, IAgentCredentialService, IAgentCredential, IAgentItem, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
@@ -1044,6 +1045,21 @@ export class MainWorkspaceViewPane extends ViewPane {
 			console.error('[WorkspacesExplorer] Failed to log Clear Failure Mark:', err);
 		}
 		this.workspacesExplorerService.refreshCaches(ticketUri);
+	}
+
+	/**
+	 * CI-75: the status chip's tooltip names why the completion rule set the status ("Blocked by child ANYAG-0123"),
+	 * read from the ticket's rule record when it still matches the status (read on hover, nothing is scanned).
+	 */
+	private async _fillStatusChipReason(chip: HTMLElement, ticketUri: URI, status: string, category: CanonicalStatusCategory): Promise<void> {
+		let reason: ReturnType<typeof parseDerivedReason>;
+		try {
+			reason = parseDerivedReason((await this.fileService.readFile(URI.joinPath(ticketUri, '.agents', DEPENDENCY_OUTCOME_FILE_NAME), { length: 4096 })).value.toString());
+		} catch {
+			reason = undefined;
+		}
+		const matches = !!reason && (reason.status === 'Waiting' || (reason.status === 'Completed' && category === 'Done') || (reason.status === 'Failed' && category === 'Blocked'));
+		chip.title = matches ? `Status: ${status} (${category})\n${reason!.reason}` : `Status: ${status} (${category})`;
 	}
 
 	/**
@@ -2438,6 +2454,20 @@ export class MainWorkspaceViewPane extends ViewPane {
 					})
 				);
 
+				// CI-75: run a ticket (like its Run button) or a ticket and its children (deepest first), as the User
+				const childTypeLower = String(child.type).toLowerCase();
+				if (selectedChildren.length <= 1 && isDirectory && child.type !== 'file' && child.type !== 'folder' && childTypeLower !== 'workspace' && childTypeLower !== 'workflow' && !isSubWorkflowTicketType(child.type) && !isRemoved && !(child.status && wsLifecycle.getCategory(child.status) === 'Removed')) {
+					const runOne = new Action('run_ticket', 'Run Ticket', ThemeIcon.asClassName(Codicon.play), true, async () => {
+						await this.commandService.executeCommand('anyagent.workspacesExplorer.runTicket', child.uri, realTicketId);
+					});
+					runOne.tooltip = 'Run this ticket like the Run button on its page (recorded as run by User)';
+					const runAll = new Action('run_ticket_with_children', 'Run Ticket and Its Children', ThemeIcon.asClassName(Codicon.runAll), true, async () => {
+						await this.commandService.executeCommand('anyagent.workspacesExplorer.runTicketWithChildren', child.uri, realTicketId);
+					});
+					runAll.tooltip = 'Run every ticket below this one that has something to run, deepest first, then this ticket';
+					childActions.push(runOne, runAll, new Separator());
+				}
+
 				// UI-20 rework: a run failure stays marked after a manual status change; clearing it is explicit
 				if (selectedChildren.length <= 1 && this.workspacesExplorerService.peekTicketFailure(child.uri)?.runFailure) {
 					const clearMark = new Action('clear_failure_mark', 'Clear Failure Mark', ThemeIcon.asClassName(Codicon.eraser), true, async () => {
@@ -2777,6 +2807,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				append(statusChip, $('span', { style: `width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; background: ${catColor.text};` }));
 				append(statusChip, $('span', { style: 'overflow: hidden; text-overflow: ellipsis;' }, child.status));
 				statusChip.title = `Status: ${child.status} (${statusCategory})`;
+				// CI-75: the status is the combined result of Follow Children / Depends On; the tooltip names the reason
+				const chipStatus = child.status;
+				statusChip.onmouseenter = () => { void this._fillStatusChipReason(statusChip, child.uri, chipStatus, statusCategory); };
 			}
 
 			if (badgeText) {

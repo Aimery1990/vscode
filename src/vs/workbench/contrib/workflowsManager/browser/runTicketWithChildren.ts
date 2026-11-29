@@ -1,0 +1,257 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { URI } from '../../../../base/common/uri.js';
+import { hasOwnPart } from '../../workspacesExplorer/common/ticketCompletionRule.js';
+import { readDependsOn } from '../../workspacesExplorer/common/ticketDependencies.js';
+import { TicketRunBy } from '../../workspacesExplorer/common/ticketFailure.js';
+import { readIndependentFromParent } from '../../workspacesExplorer/common/ticketFollowChildren.js';
+import { readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { allTreeNodes, IExternalTicket, IRunPlan, IRunTreeNode, IRunWithChildrenItem, IRunWithChildrenSummary, RunWithChildrenSelection, summarizeRunWithChildren } from '../common/ticketRunWithChildren.js';
+import { IRunCompletionStatusDeps, loadTicketComponentFields } from './runCompletionStatus.js';
+import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
+import { ITicketRunResult, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
+
+/**
+ * "Run Ticket and Its Children" (CI-75), the reading and running part (the selection, the order and the summary are
+ * in common/ticketRunWithChildren.ts). Used by the Workspaces tree's context menu (after the confirmation panel,
+ * runBy User) and by the in-app AI's anyagent_run_ticket with include_children (no panel, runBy AI Agent).
+ */
+
+const MAX_DEPTH = 12;
+const MAX_NODES = 2000;
+const MAX_EXTERNALS = 200;
+const SKIPPED_FOLDERS = new Set(['node_modules', 'attachments', 'worklogs', 'fields', '__pycache__']);
+
+function isRemovedStatus(status: string | undefined, lifecycle: IWorkspaceStatusesInfo | undefined): boolean {
+	if (!status) {
+		return false;
+	}
+	try {
+		if (lifecycle) {
+			return lifecycle.getCategory(status) === 'Removed';
+		}
+	} catch {
+		// fall back to the name
+	}
+	return /remove|cancel|archive|discard/i.test(status);
+}
+
+async function readText(deps: IRunCompletionStatusDeps, uri: URI): Promise<string | undefined> {
+	try {
+		return (await deps.fileService.readFile(uri)).value.toString();
+	} catch {
+		return undefined;
+	}
+}
+
+interface ITicketInfo {
+	readonly id: string;
+	readonly title?: string;
+	readonly status?: string;
+	readonly removed: boolean;
+	readonly ownPart: boolean;
+	readonly waitsForPerson: boolean;
+	readonly independent: boolean;
+	readonly dependsOn: readonly string[];
+}
+
+/** What the panel and the planner need of one ticket folder, or undefined when it has no ticket.md. */
+async function readTicketInfo(deps: IRunCompletionStatusDeps, dir: URI, lifecycle: IWorkspaceStatusesInfo | undefined): Promise<ITicketInfo | undefined> {
+	const text = await readText(deps, URI.joinPath(dir, '.agents', 'ticket.md'));
+	if (text === undefined) {
+		return undefined;
+	}
+	const name = dir.path.split('/').filter(Boolean).pop() || '';
+	const readme = await readText(deps, URI.joinPath(dir, '.agents', 'README.md'));
+	const title = readme ? readTopLevelMetadata(readme, 'Title')?.trim() : undefined;
+	const status = readTicketStatus(text);
+	const fields = await loadTicketComponentFields(deps, dir, text);
+	return {
+		id: (readTopLevelMetadata(text, 'Ticket ID') || name).trim().toUpperCase(),
+		title: title || undefined,
+		status,
+		removed: isRemovedStatus(status, lifecycle),
+		ownPart: hasOwnPart(fields),
+		waitsForPerson: fields.some(f => (f.type || '').toLowerCase() === 'button_group' && f.disabled !== true),
+		independent: readIndependentFromParent(text),
+		dependsOn: readDependsOn(text)
+	};
+}
+
+async function lifecycleOf(deps: IRunCompletionStatusDeps, folder: URI): Promise<IWorkspaceStatusesInfo | undefined> {
+	try {
+		return await deps.workspacesExplorerService.getWorkspaceStatuses(folder);
+	} catch {
+		return undefined;
+	}
+}
+
+/** The ticket tree under (and including) `folder`: every folder with `.agents/ticket.md`. */
+export async function buildRunTree(deps: IRunCompletionStatusDeps, folder: URI): Promise<IRunTreeNode | undefined> {
+	const lifecycle = await lifecycleOf(deps, folder);
+	let nodes = 0;
+	/** The ticket nodes found in `dir`'s sub-folders (through plain folders). */
+	const collect = async (dir: URI, depth: number): Promise<IRunTreeNode[]> => {
+		if (depth > MAX_DEPTH || nodes >= MAX_NODES) {
+			return [];
+		}
+		let entries;
+		try {
+			entries = (await deps.fileService.resolve(dir)).children ?? [];
+		} catch {
+			return [];
+		}
+		const found: IRunTreeNode[] = [];
+		for (const e of entries) {
+			if (!e.isDirectory || e.name.startsWith('.') || SKIPPED_FOLDERS.has(e.name.toLowerCase())) {
+				continue;
+			}
+			const node = await nodeOf(e.resource, depth + 1);
+			if (node) {
+				found.push(node);
+			} else {
+				found.push(...await collect(e.resource, depth + 1));
+			}
+		}
+		return found;
+	};
+	const nodeOf = async (dir: URI, depth: number): Promise<IRunTreeNode | undefined> => {
+		const info = await readTicketInfo(deps, dir, lifecycle);
+		if (!info) {
+			return undefined;
+		}
+		nodes++;
+		const children = info.removed ? [] : await collect(dir, depth);
+		return { ...info, folder: dir.toString(), children };
+	};
+	return nodeOf(folder, 0);
+}
+
+/** The tree and every ticket outside it that the tree (fully selected) may need, transitively. */
+export interface IPreparedRunWithChildren {
+	readonly tree: IRunTreeNode;
+	/** The workspace's tickets outside the tree that the tree's Depends On can reach, by ID. */
+	readonly infoById: ReadonlyMap<string, IExternalTicket>;
+}
+
+export async function prepareRunWithChildren(deps: IRunCompletionStatusDeps, folder: URI): Promise<IPreparedRunWithChildren> {
+	const tree = await buildRunTree(deps, folder);
+	if (!tree) {
+		throw new Error(`No ticket found at ${folder.toString()}`);
+	}
+	const infoById = new Map<string, IExternalTicket>();
+	const inTree = new Set(allTreeNodes(tree).map(n => n.id));
+	let frontier = allTreeNodes(tree).flatMap(n => n.dependsOn ?? []).filter(id => !inTree.has(id));
+	if (frontier.length > 0) {
+		const lifecycle = await lifecycleOf(deps, folder);
+		const folders = await getTicketDependencyUpdater(deps).ticketFoldersById(folder);
+		const seen = new Set<string>();
+		while (frontier.length > 0 && infoById.size < MAX_EXTERNALS) {
+			const next: string[] = [];
+			for (const id of frontier) {
+				if (seen.has(id) || inTree.has(id)) {
+					continue;
+				}
+				seen.add(id);
+				const dir = folders.get(id);
+				const info = dir ? await readTicketInfo(deps, dir, lifecycle) : undefined;
+				if (dir && info) {
+					infoById.set(id, { id, folder: dir.toString(), title: info.title, status: info.status, removed: info.removed, ownPart: info.ownPart, waitsForPerson: info.waitsForPerson, dependsOn: info.dependsOn });
+					next.push(...info.dependsOn);
+				}
+			}
+			frontier = next;
+		}
+	}
+	return { tree, infoById };
+}
+
+export interface IRunWithChildrenArgs {
+	readonly workspaceUri: URI;
+	readonly folder: URI;
+	readonly runBy: TicketRunBy;
+	readonly runByName?: string;
+	/** Before each run: index (1-based), total and the ticket ID. */
+	readonly onProgress?: (index: number, total: number, id: string) => void;
+	readonly isCancelled?: () => boolean;
+}
+
+/**
+ * Runs a plan one ticket at a time and returns the summary. A failing ticket does not stop the queue; a ticket that
+ * waits for a person stays waiting (its run ends later, like any run) and the queue goes on. Never throws for a single
+ * ticket's failure.
+ */
+export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, deps: IRunCompletionStatusDeps, rootId: string, plan: IRunPlan, args: IRunWithChildrenArgs): Promise<IRunWithChildrenSummary> {
+	const updater = getTicketDependencyUpdater(deps);
+	const runBy = args.runByName ? `${args.runBy} (${args.runByName})` : args.runBy;
+	const items: IRunWithChildrenItem[] = [];
+	const readStatus = async (folder: URI) => {
+		const text = await readText(deps, URI.joinPath(folder, '.agents', 'ticket.md'));
+		return text === undefined ? undefined : readTicketStatus(text);
+	};
+	for (let i = 0; i < plan.order.length; i++) {
+		const entry = plan.order[i];
+		const base = { id: entry.id, isRoot: entry.isRoot, pass: entry.pass, ...(entry.external ? { external: true } : {}) };
+		if (args.isCancelled?.()) {
+			items.push({ ...base, outcome: 'cancelled' });
+			continue;
+		}
+		args.onProgress?.(i + 1, plan.order.length, entry.id);
+		let waitingAt: string | undefined;
+		let onWaiting: (() => void) | undefined;
+		const waiting = new Promise<void>(resolve => { onWaiting = resolve; });
+		const markWaiting = (info: { fieldType: string; fieldLabel: string }) => {
+			if (info.fieldType === 'button_group' && waitingAt === undefined) {
+				waitingAt = info.fieldLabel;
+				onWaiting?.();
+			}
+		};
+		const run = runtime.runTicket({
+			workspaceUri: args.workspaceUri,
+			ticketIdOrPath: entry.folder,
+			runBy: args.runBy,
+			runByName: args.runByName,
+			isCancelled: args.isCancelled,
+			onStepMessage: markWaiting
+		});
+		const ended: { readonly kind: 'ended'; readonly result: ITicketRunResult | undefined } | { readonly kind: 'waiting' } = await Promise.race([
+			run.then(r => ({ kind: 'ended' as const, result: r }), () => ({ kind: 'ended' as const, result: undefined })),
+			waiting.then(() => ({ kind: 'waiting' as const }))
+		]);
+		const folderUri = URI.parse(entry.folder);
+		if (ended.kind === 'waiting') {
+			run.catch(() => undefined);
+			items.push({ ...base, outcome: 'waiting', waitingAt, statusAfter: await readStatus(folderUri) });
+			continue;
+		}
+		await updater.whenIdle();
+		const r = ended.result;
+		if (!r) {
+			items.push({ ...base, outcome: 'failed', error: 'The run could not start', statusAfter: await readStatus(folderUri) });
+			continue;
+		}
+		const failed = r.stepResults?.find(s => s.status === 'failed');
+		if (!r.success && args.isCancelled?.() && !failed) {
+			items.push({ ...base, outcome: 'cancelled' });
+			continue;
+		}
+		items.push(r.success
+			? { ...base, outcome: 'passed', statusAfter: await readStatus(folderUri) }
+			: { ...base, outcome: 'failed', failedStep: failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri) });
+	}
+	await updater.whenIdle();
+	const rootStatus = await readStatus(args.folder);
+	const completion = await updater.describeCompletion(args.folder);
+	const rootResult = completion && completion.result.result !== 'none' && completion.result.result !== 'done' ? completion.result.resultLine : undefined;
+	return summarizeRunWithChildren(rootId, runBy, plan.order, items, plan.skipped, rootStatus, rootResult);
+}
+
+/** The whole thing without a panel (the AI tool): the default selection (everything, every needed dependency). */
+export async function runTicketWithChildren(runtime: ITicketWorkflowRuntimeService, deps: IRunCompletionStatusDeps, args: IRunWithChildrenArgs): Promise<IRunWithChildrenSummary> {
+	const prepared = await prepareRunWithChildren(deps, args.folder);
+	const plan = new RunWithChildrenSelection(prepared.tree, prepared.infoById).plan();
+	return executeRunPlan(runtime, deps, prepared.tree.id, plan, args);
+}

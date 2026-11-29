@@ -9,6 +9,11 @@ import { ILanguageModelToolsService, IToolData, IToolImpl } from '../../../chat/
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
 import { TicketDataEngine } from '../../../workspacesExplorer/browser/tools/ticketDataEngine.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { ILogService } from '../../../../../platform/log/common/log.js';
+import { ICustomModulesService } from '../../../customModules/common/customModules.js';
+import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
+import { runTicketWithChildren } from '../runTicketWithChildren.js';
 import {
 	ExecuteWorkflowTool,
 	GetWorkflowStateTool,
@@ -43,7 +48,13 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 		const getTicketTool = new GetTicketTool(ticketRuntimeService);
 		const getOutputsTool = new GetOutputsTool(ticketRuntimeService);
 		// CI-74: workspace_id / ticket_id / parent_path are resolved like the other anyagent_* tools (TicketDataEngine)
-		const runTicketTool = new RunTicketTool(ticketRuntimeService, instantiationService.createInstance(TicketDataEngine));
+		// CI-75: include_children runs the descendants first (post-order), then the ticket, as the AI Agent
+		const runTicketTool = new RunTicketTool(ticketRuntimeService, instantiationService.createInstance(TicketDataEngine), args => instantiationService.invokeFunction(accessor => runTicketWithChildren(ticketRuntimeService, {
+			fileService: accessor.get(IFileService),
+			workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
+			customModulesService: accessor.get(ICustomModulesService),
+			logService: accessor.get(ILogService)
+		}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName })));
 		const getCatalogTool = new GetPrimitivesCatalogTool(ticketRuntimeService);
 		const getTicketsTool = new GetTicketsTool(ticketRuntimeService);
 

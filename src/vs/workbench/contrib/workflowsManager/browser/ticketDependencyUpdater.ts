@@ -9,18 +9,19 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import {
 	DEPENDENCY_OUTCOME_FILE_NAME, DependencyEvaluation, evaluateDependencies, IDependencyState, IOutcomeRecord, IPropagationStep, buildDependentsIndex,
-	latestOutcome, MAX_DEPENDENCY_DEPTH, parseDerivedOutcome, propagateDependencies, readDependsOn, readFollowDependencies, serializeDerivedOutcome,
+	latestOutcome, MAX_DEPENDENCY_DEPTH, parseDerivedOutcome, parseDerivedWaitingAt, propagateDependencies, readDependsOn, readFollowDependencies, serializeDerivedOutcome,
 	workflowRunOutcome
 } from '../../workspacesExplorer/common/ticketDependencies.js';
+import { completionWorkLogSummary, evaluateCompletion, hasOwnPart, ICompletionInput, ICompletionResult, ICountedTicket, ownRunFromRecord } from '../../workspacesExplorer/common/ticketCompletionRule.js';
 import {
-	buildFollowersIndex, canFollow, childOutcome, evaluateFollowedTickets, explicitDependencyOutcome, followersAfterTicketChange, IFollowedState, readFollowChildren,
+	buildFollowersIndex, canFollow, childOutcome, evaluateFollowedTickets, explicitDependencyOutcome, followersAfterTicketChange, readFollowChildren,
 	readIndependentFromParent
 } from '../../workspacesExplorer/common/ticketFollowChildren.js';
 import { detectTicketFailure, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readTicketStatus, readTopLevelMetadata, setTicketStatusLine } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { CanonicalStatusCategory, IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { decideStatusAfterRun } from '../common/runCompletionStatus.js';
-import { IRunCompletionStatusDeps, loadTicketStatusSettings } from './runCompletionStatus.js';
+import { IRunCompletionStatusDeps, ITicketStatusSettings, loadTicketComponentFields, loadTicketStatusSettings } from './runCompletionStatus.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 /**
@@ -34,7 +35,32 @@ import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountM
  * child's ticket.md whose Status changed (compared with the last version seen: only NEW changes count, the
  * baseline is taken by {@link TicketDependencyUpdater.prime} at startup without changing anything), a child added or
  * a child removed re-evaluates the parent, and up the chain. Field values are never judged (CI-72).
+ *
+ * CI-75: one completion rule for both (ticketCompletionRule.ts): a ticket with an own part (runnable cards) is Done
+ * only when its own last run passed AND its counted children / dependencies are Done; Blocked when either side failed.
+ * The ticket itself is re-evaluated when its own run ends ({@link TicketDependencyUpdater.onOutcome}), its children /
+ * dependencies are re-evaluated as before when they change.
  */
+
+/** The live completion state of a ticket (CI-75), for the ticket page and the run status decision. */
+export interface ITicketCompletionState {
+	readonly ticketId: string;
+	readonly input: ICompletionInput;
+	readonly result: ICompletionResult;
+	/** False for a workspace root ticket or a Removed ticket: never changed automatically. */
+	readonly canChange: boolean;
+}
+
+interface IGathered {
+	readonly input: ICompletionInput;
+	readonly result: ICompletionResult;
+	readonly settings: ITicketStatusSettings;
+	readonly canChange: boolean;
+	/** The CI-59 / CI-62 evaluation (its wording is kept in the work log of tickets without an own part). */
+	readonly legacy: DependencyEvaluation;
+	readonly legacyDepsOnly: boolean;
+	readonly legacyStates: readonly IDependencyState[];
+}
 
 interface ITicketIndexEntry {
 	readonly id: string;
@@ -96,6 +122,8 @@ export interface IDependencyUpdate {
 	readonly evaluation: DependencyEvaluation['result'];
 	readonly status?: string;
 	readonly summary: string;
+	/** CI-75: the precise reasons of the rule. */
+	readonly reasons?: readonly string[];
 }
 
 const INDEX_TTL_MS = 15000;
@@ -149,11 +177,50 @@ export class TicketDependencyUpdater {
 	 * `ticketFolder` got a new outcome: re-evaluates its dependents (queued). `override` is the outcome when the caller
 	 * knows it before it is written (a workflow run). Never throws.
 	 */
-	onOutcome(ticketFolder: URI, override?: IOutcomeRecord): Promise<void> {
+	onOutcome(ticketFolder: URI, override?: IOutcomeRecord, options?: { readonly skipSelf?: boolean }): Promise<void> {
 		if (override) {
 			this._overrides.set(folderKey(ticketFolder), override);
 		}
-		return this._enqueue(() => this._process(ticketFolder));
+		return this._enqueue(() => this._process(ticketFolder, !!options?.skipSelf));
+	}
+
+	/**
+	 * CI-75: the live completion state of the ticket in `ticketFolder` (read only; nothing is written), or undefined
+	 * when it has no ticket.md. Never throws.
+	 */
+	async describeCompletion(ticketFolder: URI): Promise<ITicketCompletionState | undefined> {
+		try {
+			const index = await this._indexFor(ticketFolder);
+			const key = folderKey(ticketFolder);
+			const entry = index.byFolder.get(key) ?? await (async () => {
+				const id = await this._ticketIdOf(ticketFolder);
+				return id ? { id, folder: ticketFolder, dependsOn: [], signature: '' } satisfies ITicketIndexEntry : undefined;
+			})();
+			if (!entry) {
+				return undefined;
+			}
+			const text = await this._readTicketMd(entry.folder);
+			if (text === undefined) {
+				return undefined;
+			}
+			const g = await this._gather(index, entry, text);
+			return { ticketId: entry.id, input: g.input, result: g.result, canChange: g.canChange };
+		} catch (err) {
+			this._deps.logService.warn('[TicketDependencies] Failed to describe the completion state:', err);
+			return undefined;
+		}
+	}
+
+	/** CI-75: the ticket folders of the workspace of `folder`, by ticket ID (from the cached index). */
+	async ticketFoldersById(folder: URI): Promise<ReadonlyMap<string, URI>> {
+		const index = await this._indexFor(folder);
+		return new Map([...index.byId].map(([id, e]) => [id, e.folder]));
+	}
+
+	/** CI-75: whether the completion rule decides this ticket's status (it follows children / dependencies that count). */
+	async completionRuleApplies(ticketFolder: URI): Promise<boolean> {
+		const state = await this.describeCompletion(ticketFolder);
+		return !!state && state.canChange && state.result.result !== 'none';
 	}
 
 	/**
@@ -273,8 +340,8 @@ export class TicketDependencyUpdater {
 		await propagateDependencies(trigger, index.followers, step => this._evaluate(index, step), MAX_DEPENDENCY_DEPTH, [parent.id]);
 	}
 
-	private async _process(folder: URI): Promise<void> {
-		const outcome = await this._readOutcome(folder);
+	private async _process(folder: URI, skipSelf = false): Promise<void> {
+		const outcome = await this._readOutcome(folder, true);
 		const key = folderKey(folder);
 		if (!outcome) {
 			return;
@@ -292,49 +359,42 @@ export class TicketDependencyUpdater {
 		if (selfText !== undefined) {
 			this._signatures.set(key, ticketSignature(selfText));
 		}
-		if (!selfId || !index.followers.has(selfId)) {
+		if (!selfId) {
+			return;
+		}
+		// CI-75: the ticket's own run ended: the ticket itself is re-evaluated first (own run + children / dependencies),
+		// unless a status set by the run itself wins (precedence 2, see decideTicketRunStatus)
+		if (!skipSelf && index.byId.has(selfId)) {
+			await this._evaluate(index, { ticketId: selfId, triggerId: selfId, depth: 0 });
+		}
+		if (!index.followers.has(selfId)) {
 			return;
 		}
 		await propagateDependencies(selfId, index.followers, step => this._evaluate(index, step));
 	}
 
 	/**
-	 * Re-evaluates one ticket from its explicit dependencies (CI-59) and its children (CI-62); true when its status or
-	 * its (derived) outcome changed, so its own followers are visited.
+	 * Collects what the CI-75 rule reads for one ticket: its own part and own last run, its counted children (CI-62,
+	 * CI-64) and its explicit dependencies (CI-59). Read only.
 	 */
-	private async _evaluate(index: IWorkspaceIndex, step: IPropagationStep): Promise<boolean> {
-		const entry = index.byId.get(step.ticketId);
-		if (!entry) {
-			return false;
-		}
-		const ticketMdUri = URI.joinPath(entry.folder, '.agents', 'ticket.md');
-		let text: string;
-		try {
-			text = (await this._deps.fileService.readFile(ticketMdUri)).value.toString();
-		} catch {
-			return false;
-		}
+	private async _gather(index: IWorkspaceIndex, entry: ITicketIndexEntry, text: string): Promise<IGathered> {
 		const followDeps = readFollowDependencies(text);
 		const followChildren = readFollowChildren(text);
-		if (!followDeps && !followChildren) {
-			return false;
-		}
 		const settings = await loadTicketStatusSettings(this._deps, entry.folder, text);
 		const type = readTopLevelMetadata(text, 'Ticket Type') || readTopLevelMetadata(text, 'Type');
-		if (!canFollow(type, categoryOf(readTicketStatus(text), settings.lifecycle))) {
-			return false; // a workspace root ticket, or a Removed ticket: never changed automatically
-		}
-		const dependencies: IFollowedState[] = [];
+		const canChange = canFollow(type, categoryOf(readTicketStatus(text), settings.lifecycle));
 		const states: IDependencyState[] = [];
+		const dependencies: ICountedTicket[] = [];
 		if (followDeps) {
 			for (const id of readDependsOn(text)) {
 				const dep = index.byId.get(id);
 				const outcome = dep ? await this._readOutcome(dep.folder) : undefined;
 				states.push({ id, outcome });
-				dependencies.push({ id, outcome: explicitDependencyOutcome(outcome) });
+				const o = explicitDependencyOutcome(outcome);
+				dependencies.push(o === 'failed' ? { id, outcome: o, failure: outcome?.source === 'derived' ? 'derived' : 'run' } : { id, outcome: o });
 			}
 		}
-		const children: IFollowedState[] = [];
+		const children: ICountedTicket[] = [];
 		if (followChildren) {
 			for (const childId of index.childrenOf.get(entry.id) ?? []) {
 				const child = index.byId.get(childId);
@@ -354,25 +414,77 @@ export class TicketDependencyUpdater {
 					failing = !!detectTicketFailure({ status, removed: false, lastRun, workflowRun });
 				}
 				const outcome = childOutcome({ statusCategory: category, failing });
-				if (outcome !== 'ignored') {
+				if (outcome === 'failed') {
+					children.push(failing ? { id: childId, outcome, failure: 'run' } : { id: childId, outcome, failure: 'status', status });
+				} else if (outcome !== 'ignored') {
 					children.push({ id: childId, outcome });
 				}
 			}
 		}
+		const ownPart = (followDeps && dependencies.length > 0) || (followChildren && children.length > 0)
+			? hasOwnPart(await loadTicketComponentFields(this._deps, entry.folder, text))
+			: false;
+		const ownRun = ownPart ? ownRunFromRecord(parseTicketLastRunRecord(await this._readAgentsFile(entry.folder, TICKET_LAST_RUN_FILE_NAME, 16384))) : undefined;
+		const input: ICompletionInput = { ownPart, ownRun, followChildren, followDependencies: followDeps, children, dependencies };
+		const result = evaluateCompletion(input);
 		// Without children the CI-59 rules and wording apply unchanged
-		const legacy = children.length === 0 && dependencies.every((d, i) => d.outcome === (states[i].outcome?.status ?? 'unfinished'));
-		const evaluation = legacy ? evaluateDependencies(states) : evaluateFollowedTickets(children, dependencies);
-		if (evaluation.result !== 'success' && evaluation.result !== 'failed') {
+		const legacyDepsOnly = children.length === 0 && dependencies.every((d, i) => d.outcome === (states[i].outcome?.status ?? 'unfinished'));
+		const legacy = legacyDepsOnly ? evaluateDependencies(states) : evaluateFollowedTickets(children, dependencies);
+		return { input, result, settings, canChange, legacy, legacyDepsOnly, legacyStates: states };
+	}
+
+	/**
+	 * Re-evaluates one ticket with the CI-75 rule (own run + children + dependencies); true when its status or its
+	 * (derived) outcome changed, so its own followers are visited.
+	 */
+	private async _evaluate(index: IWorkspaceIndex, step: IPropagationStep): Promise<boolean> {
+		const entry = index.byId.get(step.ticketId);
+		if (!entry) {
 			return false;
 		}
-		const trigger = evaluation.result === 'failed' ? (evaluation.failedIds.includes(step.triggerId) ? step.triggerId : evaluation.failedIds[0]) : step.triggerId;
+		const ticketMdUri = URI.joinPath(entry.folder, '.agents', 'ticket.md');
+		let text: string;
+		try {
+			text = (await this._deps.fileService.readFile(ticketMdUri)).value.toString();
+		} catch {
+			return false;
+		}
+		if (!readFollowDependencies(text) && !readFollowChildren(text)) {
+			return false;
+		}
+		const g = await this._gather(index, entry, text);
+		if (!g.canChange) {
+			return false; // a workspace root ticket, or a Removed ticket: never changed automatically
+		}
+		const completion = g.result;
+		const derivedUri = URI.joinPath(entry.folder, '.agents', DEPENDENCY_OUTCOME_FILE_NAME);
+		if (completion.result === 'none') {
+			return false;
+		}
+		if (completion.result === 'waiting') {
+			if (!g.input.ownPart) {
+				return false; // today's behaviour: no change, nothing recorded
+			}
+			// a passed own run is not Done yet: dependents must not read it as a success
+			// (undefined when a Waiting record is already the newest: nothing changed for them)
+			const before = await this._readOutcome(entry.folder);
+			this._deps.logService.info(`[TicketDependencies] ${entry.id}: ${completion.reasons.join(' ')} → no change`);
+			if (before !== undefined) {
+				await this._deps.fileService.writeFile(derivedUri, VSBuffer.fromString(serializeDerivedOutcome('waiting', new Date(), step.triggerId, completion.tooltip)));
+			}
+			return before !== undefined;
+		}
+		const outcome = completion.result === 'done' ? 'success' : 'failed';
+		const trigger = completion.result === 'blocked'
+			? (completion.failedIds.includes(step.triggerId) ? step.triggerId : (completion.failedIds[0] ?? entry.id))
+			: step.triggerId;
 		const decision = decideStatusAfterRun({
-			outcome: evaluation.result,
-			setting: settings.success,
-			failureSetting: settings.failure,
+			outcome,
+			setting: g.settings.success,
+			failureSetting: g.settings.failure,
 			currentStatus: readTicketStatus(text),
-			templateStatuses: settings.templateStatuses,
-			lifecycle: settings.lifecycle
+			templateStatuses: g.settings.templateStatuses,
+			lifecycle: g.settings.lifecycle
 		});
 		let next = text;
 		let status: string | undefined;
@@ -382,10 +494,12 @@ export class TicketDependencyUpdater {
 		}
 		const outcomeText = status || `no change (${decision.action === 'keep' ? decision.reason : 'already set'})`;
 		let summary: string;
-		if (!legacy) {
-			summary = `${evaluation.summary} → ${outcomeText}`;
+		if (g.input.ownPart) {
+			summary = completionWorkLogSummary(completion, outcomeText);
+		} else if (!g.legacyDepsOnly) {
+			summary = `${g.legacy.summary} → ${outcomeText}`;
 		} else {
-			const what = evaluation.result === 'failed' ? 'last run failed' : (step.depth > 1 || states.length > 1 ? 'all dependencies succeeded' : 'last run succeeded');
+			const what = outcome === 'failed' ? 'last run failed' : (step.depth > 1 || g.legacyStates.length > 1 ? 'all dependencies succeeded' : 'last run succeeded');
 			summary = `Depends On ${trigger}: ${what} → ${outcomeText}`;
 		}
 		if (next !== text) {
@@ -394,15 +508,14 @@ export class TicketDependencyUpdater {
 			await writeTicketFile(this._deps.fileService, ticketMdUri, next, { kind: 'Workflow', name: summary });
 		}
 		this._deps.logService.info(`[TicketDependencies] ${entry.id}: ${summary}`);
-		this.updates.push({ ticketId: entry.id, triggerId: trigger, depth: step.depth, evaluation: evaluation.result, status, summary });
+		this.updates.push({ ticketId: entry.id, triggerId: trigger, depth: step.depth, evaluation: outcome, status, summary, reasons: completion.reasons });
 		if (this.updates.length > 200) {
 			this.updates.shift();
 		}
-		// The dependency-driven outcome of this ticket, for the tickets that depend on it (chains)
+		// The rule-driven outcome of this ticket, for the tickets that depend on it (chains)
 		const before = await this._readOutcome(entry.folder);
-		const derivedUri = URI.joinPath(entry.folder, '.agents', DEPENDENCY_OUTCOME_FILE_NAME);
-		await this._deps.fileService.writeFile(derivedUri, VSBuffer.fromString(serializeDerivedOutcome(evaluation.result, new Date(), trigger)));
-		return before?.status !== evaluation.result || next !== text;
+		await this._deps.fileService.writeFile(derivedUri, VSBuffer.fromString(serializeDerivedOutcome(outcome, new Date(), trigger, completion.tooltip)));
+		return before?.status !== outcome || next !== text;
 	}
 
 	private async _readAgentsFile(folder: URI, name: string, length: number): Promise<string | undefined> {
@@ -413,8 +526,12 @@ export class TicketDependencyUpdater {
 		}
 	}
 
-	/** The latest outcome of a ticket: its own run, its workflow run, a derived one, or one reported by the run code. */
-	private async _readOutcome(folder: URI): Promise<IOutcomeRecord | undefined> {
+	/**
+	 * The latest outcome of a ticket: its own run, its workflow run, a derived one, or one reported by the run code.
+	 * CI-75: a newer `Waiting` derived record (its rule waits) means no outcome yet. `ownOnly`: only the ticket's own
+	 * run outcomes (last_run.json, workflow run, reported by the run code), no derived record.
+	 */
+	private async _readOutcome(folder: URI, ownOnly = false): Promise<IOutcomeRecord | undefined> {
 		const read = async (name: string, length: number) => {
 			try {
 				return (await this._deps.fileService.readFile(URI.joinPath(folder, '.agents', name), { length })).value.toString();
@@ -428,7 +545,9 @@ export class TicketDependencyUpdater {
 		const own: IOutcomeRecord | undefined = lastRun && ownStatus ? { status: ownStatus, at: Date.parse(lastRun.at), source: 'run' } : undefined;
 		const head = parseWorkflowRunsHead(await read('workflow_runs.json', 4096));
 		const derivedText = await read(DEPENDENCY_OUTCOME_FILE_NAME, 4096);
-		return latestOutcome([own, workflowRunOutcome(head?.status, head?.at), derivedText ? parseDerivedOutcome(derivedText) : undefined, this._overrides.get(folderKey(folder))]);
+		const latest = latestOutcome([own, workflowRunOutcome(head?.status, head?.at), derivedText && !ownOnly ? parseDerivedOutcome(derivedText) : undefined, this._overrides.get(folderKey(folder))]);
+		const waitingAt = ownOnly ? undefined : parseDerivedWaitingAt(derivedText);
+		return latest && waitingAt !== undefined && waitingAt >= latest.at ? undefined : latest;
 	}
 
 	private async _ticketIdOf(folder: URI): Promise<string | undefined> {

@@ -9,6 +9,7 @@ import { localize } from '../../../../../nls.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
+import { describeRunWithChildrenSummary, IRunWithChildrenSummary } from '../../common/ticketRunWithChildren.js';
 
 export const ExecuteWorkflowToolId = 'anyagent_execute_workflow';
 export const GetWorkflowStateToolId = 'anyagent_get_workflow_state';
@@ -654,10 +655,14 @@ export function describeTicketRunForTool(summary: IRunTicketToolSummary): string
 	return `Ticket '${summary.ticketId}' did not run: ${summary.error || 'unknown error'}`;
 }
 
+/** CI-75: runs a ticket and its children (post-order) as the AI Agent; see runTicketWithChildren.ts. */
+export type RunTicketWithChildrenRunner = (args: { readonly workspaceUri: URI; readonly folder: URI; readonly runByName?: string }) => Promise<IRunWithChildrenSummary>;
+
 export class RunTicketTool implements IToolImpl {
 	constructor(
 		private readonly ticketRuntimeService: ITicketWorkflowRuntimeService,
-		private readonly resolver: IRunTicketTargetResolver
+		private readonly resolver: IRunTicketTargetResolver,
+		private readonly runWithChildren?: RunTicketWithChildrenRunner
 	) { }
 
 	getToolData(): IToolData {
@@ -666,7 +671,7 @@ export class RunTicketTool implements IToolImpl {
 			toolReferenceName: RunTicketToolReferenceName,
 			displayName: localize('workflow.tool.runTicket.displayName', "Run Ticket"),
 			userDescription: localize('workflow.tool.runTicket.userDescription', "Run a ticket exactly like its Run button"),
-			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page: its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), and statusAfterRun.',
+			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page: its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), and statusAfterRun. With include_children: true it runs the ticket\'s descendant tickets first, deepest first, then the ticket itself (like "Run Ticket and Its Children" in the Workspaces tree): every descendant with runnable cards runs, plus the tickets they depend on outside the tree (transitively), children before parents and dependencies before the tickets that depend on them (a ticket in a cycle may run twice); Removed ones are skipped, a failing ticket does not stop the others, a ticket waiting for a person (Button Group) is left waiting; it returns the plan (the numbered run order with notes) and each run\'s outcome (passed / failed / waiting) and the ticket\'s Status at the end.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.playCircle,
@@ -692,6 +697,10 @@ export class RunTicketTool implements IToolImpl {
 					agent_name: {
 						type: 'string',
 						description: 'Optional: your agent name, recorded with the run (runBy "AI Agent (<name>)").'
+					},
+					include_children: {
+						type: 'boolean',
+						description: 'Optional: true runs the ticket\'s descendant tickets first (deepest first), then the ticket itself, and returns a summary of every run.'
 					}
 				},
 				required: ['workspace_id', 'ticket_id']
@@ -709,7 +718,7 @@ export class RunTicketTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { workspace_id, ticket_id, parent_path, input_params, agent_name } = invocation.parameters || {};
+			const { workspace_id, ticket_id, parent_path, input_params, agent_name, include_children } = invocation.parameters || {};
 			if (!workspace_id || !ticket_id) {
 				return toolError('\'workspace_id\' and \'ticket_id\' are required.');
 			}
@@ -722,6 +731,13 @@ export class RunTicketTool implements IToolImpl {
 				return toolError(`Ticket '${ticket_id}' not found in workspace '${workspace_id}'.`);
 			}
 			const agentName = typeof agent_name === 'string' && agent_name.trim() ? agent_name.trim() : undefined;
+			if (include_children === true || include_children === 'true') {
+				if (!this.runWithChildren) {
+					return toolError('Running a ticket with its children is not available here.');
+				}
+				const summary = await this.runWithChildren({ workspaceUri: wsUri, folder: paths.folderUri, runByName: agentName });
+				return toolResult(summary, describeRunWithChildrenSummary(summary));
+			}
 			const res = await this.ticketRuntimeService.runTicket({
 				workspaceUri: wsUri,
 				// the resolved folder: the runtime runs exactly this ticket

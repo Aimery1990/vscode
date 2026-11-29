@@ -113,10 +113,13 @@ export interface IOutcomeRecord {
 
 /** `.agents/dependency_outcome.json`. */
 export interface IDerivedOutcomeFile {
-	readonly status: 'Completed' | 'Failed';
+	/** CI-75: `Waiting` (the rule waits) only for a ticket with an own part: its passed own run is not Done yet. */
+	readonly status: 'Completed' | 'Failed' | 'Waiting';
 	readonly at: string;
 	/** The dependency whose outcome caused it. */
 	readonly from?: string;
+	/** CI-75: why (the status chip's tooltip), e.g. "Blocked by child ANYAG-0123". */
+	readonly reason?: string;
 }
 
 export function parseDerivedOutcome(text: string): IOutcomeRecord | undefined {
@@ -132,9 +135,33 @@ export function parseDerivedOutcome(text: string): IOutcomeRecord | undefined {
 	return undefined;
 }
 
-export function serializeDerivedOutcome(status: DependencyOutcomeStatus, at: Date, from: string): string {
-	const file: IDerivedOutcomeFile = { status: status === 'success' ? 'Completed' : 'Failed', at: at.toISOString(), from };
+export function serializeDerivedOutcome(status: DependencyOutcomeStatus | 'waiting', at: Date, from: string, reason?: string): string {
+	const file: IDerivedOutcomeFile = { status: status === 'success' ? 'Completed' : status === 'failed' ? 'Failed' : 'Waiting', at: at.toISOString(), from, ...(reason ? { reason } : {}) };
 	return JSON.stringify(file, null, '\t') + '\n';
+}
+
+/** CI-75: the time of a `Waiting` derived record (the rule waits), or undefined. */
+export function parseDerivedWaitingAt(text: string | undefined): number | undefined {
+	try {
+		const raw = text ? JSON.parse(text) : undefined;
+		const at = typeof raw?.at === 'string' ? Date.parse(raw.at) : NaN;
+		return raw?.status === 'Waiting' && !isNaN(at) ? at : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** CI-75: the reason and status of a derived record (the status chip's tooltip), or undefined. */
+export function parseDerivedReason(text: string | undefined): { readonly status: IDerivedOutcomeFile['status']; readonly reason: string } | undefined {
+	try {
+		const raw = text ? JSON.parse(text) : undefined;
+		if ((raw?.status === 'Completed' || raw?.status === 'Failed' || raw?.status === 'Waiting') && typeof raw.reason === 'string' && raw.reason) {
+			return { status: raw.status, reason: raw.reason };
+		}
+	} catch {
+		// not a record
+	}
+	return undefined;
 }
 
 /** The latest of a ticket's outcome records (own run, workflow run, derived), or undefined when it never ran. */
