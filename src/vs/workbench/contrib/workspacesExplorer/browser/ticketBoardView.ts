@@ -19,6 +19,8 @@ import { ICustomModulesService } from '../../customModules/common/customModules.
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { openSubWorkflowTicketCanvas } from '../../workflowsManager/browser/subWorkflowLiveView.js';
 import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEditorInput.js';
+import { ITicketRunActivityService, liveRunChipInput, ticketRunKey } from '../../workflowsManager/common/ticketRunActivity.js';
+import { appendTicketRunningChip, ITicketLiveRunChipInput } from './ticketRowVisuals.js';
 import {
 	buildTicketBoard, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority,
 	filterBoardCards, IBoardGroup, IBoardStatusColumn, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, TicketPageMode, updateBoardModeKeys
@@ -110,12 +112,19 @@ export class TicketBoardController extends Disposable {
 		@INotificationService private readonly _notificationService: INotificationService,
 		@ICustomModulesService private readonly _customModulesService: ICustomModulesService,
 		@IContextMenuService private readonly _contextMenuService: IContextMenuService,
-		@IViewsService private readonly _viewsService: IViewsService
+		@IViewsService private readonly _viewsService: IViewsService,
+		@ITicketRunActivityService private readonly _runActivityService: ITicketRunActivityService
 	) {
 		super();
 		this._host = $('div.ticket-board-host');
 		this._host.style.display = 'none';
 		this._register(this._workspacesExplorerService.onDidChangeWorkspaces(() => this._scheduleRefresh()));
+		// UI-50: a running child shows the Running chip on its card until its run ends
+		this._register(this._runActivityService.onDidChangeRunState(e => {
+			if (this._cards?.some(c => ticketRunKey(c.uri) === e.ticketUri)) {
+				this._render();
+			}
+		}));
 		this._register(toDisposable(() => {
 			if (this._refreshTimer) {
 				clearTimeout(this._refreshTimer);
@@ -491,6 +500,10 @@ export class TicketBoardController extends Disposable {
 			collapsed: this._collapsed,
 			labelDefs: statuses?.labels ?? [],
 			isDragging: () => !!this._dragCard,
+			liveRunOf: card => {
+				const run = this._runActivityService.getLiveRun(card.uri);
+				return run ? liveRunChipInput(run) : undefined;
+			},
 			onShowDetails: () => this._setMode('details'),
 			onQuery: query => {
 				this._query = query;
@@ -562,6 +575,8 @@ export interface ITicketBoardRenderOptions {
 	readonly collapsed: ReadonlySet<string>;
 	readonly labelDefs: readonly ITicketLabelDefinition[];
 	isDragging(): boolean;
+	/** UI-50: the Running chip of a card whose ticket runs now. */
+	liveRunOf?(card: ITicketBoardCard): ITicketLiveRunChipInput | undefined;
 	onShowDetails(): void;
 	onQuery(query: string): void;
 	onLabelsMenu(anchor: HTMLElement): void;
@@ -870,12 +885,15 @@ function renderColumn(columnsEl: HTMLElement, group: IBoardGroup<ITicketBoardCar
 }
 
 function renderCard(card: ITicketBoardCard, inDone: boolean, opts: ITicketBoardRenderOptions): HTMLElement {
-	const el = $('div.ticket-board-card', { draggable: 'true', tabindex: '0', role: 'button', 'data-ticket-id': card.ticketId, title: `${card.ticketId}${card.title ? ` ${card.title}` : ''}\nStatus: ${card.status || 'None'}\nClick to open, drag to change status` });
+	const live = opts.liveRunOf?.(card);
+	const el = $('div.ticket-board-card', { draggable: 'true', tabindex: '0', role: 'button', 'data-ticket-id': card.ticketId, title: `${card.ticketId}${card.title ? ` ${card.title}` : ''}\n${live ? live.tooltip : `Status: ${card.status || 'None'}`}\nClick to open, drag to change status` });
 
 	const top = append(el, $('div.line'));
 	append(top, $('span.id', { [NO_TICKET_MENTIONS_ATTRIBUTE]: '' }, card.ticketId));
 	append(top, $('span.grow'));
-	if (inDone) {
+	if (live) {
+		appendTicketRunningChip(top, live);
+	} else if (inDone) {
 		append(top, $('span.prio.done', undefined, card.status || 'Done'));
 	} else {
 		const prio = describeBoardPriority(card.priority);

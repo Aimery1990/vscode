@@ -173,3 +173,36 @@ export function appendTicketResultMarker(container: HTMLElement, failureText: st
 	}
 	return `check:${checkRun.state}:${checkRun.tooltip}`;
 }
+
+/** UI-50: what a live run chip needs (see ILiveTicketRun in workflowsManager/common/ticketRunActivity.ts). */
+export interface ITicketLiveRunChipInput {
+	readonly state: 'running' | 'waiting';
+	/** "Running", "Running · step 3 of 8" or "Waiting for a person" (the tree's short form: "Running 3/8", "Waiting"). */
+	readonly text: string;
+	/** "Running since 01:30:12 (started by User). Previous status: Blocked". */
+	readonly tooltip: string;
+}
+
+/**
+ * UI-50: the chip a ticket shows instead of its status while it runs: a small spinner (theme colours, the codicon spin
+ * animation) and "Running · step i of n", or a person icon and "Waiting for a person". `large` is the ticket page's
+ * Attributes size. It is live, in-memory state: nothing is written into ticket.md.
+ */
+export function appendTicketRunningChip(container: HTMLElement, run: ITicketLiveRunChipInput, size: 'compact' | 'large' = 'compact'): HTMLElement {
+	const waiting = run.state === 'waiting';
+	const color = waiting ? 'var(--vscode-editorWarning-foreground, #d97706)' : 'var(--vscode-progressBar-background, #0e70c0)';
+	const box = size === 'large'
+		? 'gap: 5px; font-size: 0.88em; font-weight: 700; padding: 3px 10px; border-radius: 5px; max-width: 100%;'
+		: 'gap: 2px; font-size: 8.5px; line-height: 12px; padding: 0 4px 0 3px; border-radius: 6px; max-width: 104px;';
+	const chip = append(container, $(`span.ticket-running-chip.${waiting ? 'waiting' : 'running'}`, {
+		style: `display: inline-flex; align-items: center; ${box} color: ${color}; background: color-mix(in srgb, ${color} 13%, transparent); border: 1px solid color-mix(in srgb, ${color} 45%, transparent); white-space: nowrap; flex-shrink: 0; min-width: 0;`,
+		role: 'status',
+		'data-run-state': run.state
+	}));
+	const icon = waiting ? Codicon.person : ThemeIcon.modify(Codicon.loading, 'spin');
+	append(chip, $('span' + ThemeIcon.asCSSSelector(icon), { 'aria-hidden': 'true', style: `font-size: ${size === 'large' ? '12px' : '9px'}; color: inherit; flex-shrink: 0;` }));
+	append(chip, $('span.ticket-running-chip-text', { style: 'overflow: hidden; text-overflow: ellipsis;' }, run.text));
+	chip.title = run.tooltip;
+	chip.setAttribute('aria-label', run.tooltip);
+	return chip;
+}

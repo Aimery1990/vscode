@@ -59,6 +59,10 @@ import { dataComponentOutput } from '../../customModules/common/componentOutput.
 import { buildCheckTicketValue, checkMainOutput, effectiveCheckConfig, evaluateCheck, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { ITicketRunActivityService } from '../common/ticketRunActivity.js';
+import { runStepDetailsFromResults } from '../common/ticketRunHistory.js';
+import { summarizeRunChecks } from '../common/ticketRunWithChildren.js';
+import { readTicketStatus } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 
 export const ITicketWorkflowRuntimeService = createDecorator<ITicketWorkflowRuntimeService>('ticketWorkflowRuntimeService');
 
@@ -239,6 +243,10 @@ export interface ITicketRunOptions {
 	runBy?: TicketRunBy;
 	/** CI-74: the AI agent's or workflow's name, when known. */
 	runByName?: string;
+	/** UI-51: set when the run is part of "Run Ticket and Its Children" (one id per batch, recorded in the run history). */
+	runBatchId?: string;
+	/** UI-51: the ID of the ticket "Run … and its children" was started on. */
+	runBatchRootId?: string;
 }
 
 
@@ -1541,6 +1549,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		let stoppedByUser = false;
 		/** CI-74: who started the run; nested runs it starts (RUN_TICKETS card / Python) inherit it. */
 		const runOrigin = ticketRunOriginOf(options);
+		/** UI-50 / UI-51: the live run (Running chip) and its run history record. */
+		const activity = this._getRunActivityService();
+		let activityRunId: string | undefined;
 
 		try {
 			if (isCancelled()) {
@@ -1586,6 +1597,30 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 			// CI-72: every component's output variable, unique within the ticket (an automatic name never shadows another card's)
 			const runVarNames = resolveOutputVariableNames(fieldsToRun);
+
+			// UI-50 / UI-51: the ticket shows Running (step i of n counts the enabled cards) until the run ends
+			const runnableFieldCount = fieldsToRun.filter(f => f.id !== 'title' && f.id !== 'description' && !f.disabled).length;
+			const enabledCheckCount = fieldsToRun.filter(f => f.type === 'check' && !f.disabled).length;
+			let runnableFieldIndex = 0;
+			if (activity) {
+				try {
+					activityRunId = activity.beginRun({
+						ticketUri: ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri,
+						workspace: wsUri,
+						ticketId: ticketResult.ticketId,
+						title: ticketResult.title,
+						type: ticketResult.ticketType,
+						runBy: runOrigin?.by,
+						runByName: runOrigin?.name,
+						previousStatus: ticketResult.status,
+						batchId: options.runBatchId,
+						batchRootId: options.runBatchRootId,
+						totalSteps: runnableFieldCount
+					});
+				} catch (err) {
+					this.logService.warn('[TicketWorkflowRuntime] could not report the run start', err);
+				}
+			}
 
 			// Result components (git / shell / button_group) that have not run yet in this run show their last stored
 			// result in the canonical shape (label = text, <name>_result = dict), as on a single card run (CI-67)
@@ -1736,6 +1771,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 				let stepOutput: unknown = undefined;
 				let stepDetails: Record<string, unknown> = {};
+				runnableFieldIndex++;
+				if (activityRunId) {
+					activity?.stepRun(activityRunId, { index: runnableFieldIndex, total: runnableFieldCount, label: fieldLabel });
+				}
 
 				try {
 					switch (fieldType) {
@@ -2615,6 +2654,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								throw new Error(`'${fieldLabel}' needs a decision but the decision service is not available.`);
 							}
 							try { options.onStepMessage?.({ fieldId: field.id, fieldLabel, fieldType, message: 'Waiting for your decision' }); } catch { }
+							if (activityRunId) {
+								activity?.waitRun(activityRunId, fieldLabel);
+							}
 							const decision = await decisions.request({
 								fieldId: field.id,
 								fieldLabel,
@@ -2627,6 +2669,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								workflowNodeLabel: options.humanDecisionContext?.workflowNodeLabel,
 								waitingPrompt: resolveWaitingPrompt(field.waitingPrompt, text => this._interpolateVariables(text, contextVariables))
 							}, isCancelled, this._stopRunAtGate(options.humanDecisionContext));
+							if (activityRunId) {
+								activity?.resumeRun(activityRunId);
+							}
 							if (!decision) {
 								stoppedByUser = true;
 								throw new Error(`Stopped: the run was stopped while '${fieldLabel}' was waiting for a decision.`);
@@ -3544,6 +3589,26 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const totalDuration = Date.now() - startTime;
 			this.logService.info(`[TicketWorkflowRuntime] Finished running ticket '${ticketResult.ticketId}' in ${totalDuration}ms (status: ${executionStatus})`);
 
+			if (activityRunId && activity) {
+				// UI-50 / UI-51: the real status chip returns; the run history keeps this run's outcome and details
+				let statusAfter: string | undefined;
+				try {
+					statusAfter = readTicketStatus((await this.fileService.readFile(URI.joinPath(ticketFolder, '.agents', 'ticket.md'))).value.toString());
+				} catch {
+					statusAfter = statusToWrite;
+				}
+				const failedStepRes = stepResults.find(s => s.status === 'failed');
+				const checks = enabledCheckCount > 0 ? summarizeRunChecks(stepResults, enabledCheckCount) : undefined;
+				activity.endRun(activityRunId, {
+					outcome: stoppedByUser ? 'stopped' : hasFailedSteps ? 'failed' : 'succeeded',
+					...(hasFailedSteps && !stoppedByUser ? { failedStep: failedStepRes?.fieldLabel, error: failedStepRes?.error } : {}),
+					...(checks ? { checks } : {}),
+					...(statusAfter ? { statusAfter } : {}),
+					steps: runStepDetailsFromResults(stepResults)
+				});
+				activityRunId = undefined;
+			}
+
 			const outField = schema?.fields?.find(f => f.type === 'output');
 			if (hasFailedSteps) {
 				const failedStep = stepResults.find(s => s.status === 'failed');
@@ -3581,6 +3646,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			};
 		} catch (err) {
 			this.logService.error(`[TicketWorkflowRuntime] Execution failed:`, err);
+			if (activityRunId && activity) {
+				// a Stop (or an error outside a step) ends the live run too
+				const cancelled = isCancelled();
+				activity.endRun(activityRunId, {
+					outcome: cancelled ? 'stopped' : 'failed',
+					...(cancelled ? {} : { error: err?.message || String(err) }),
+					steps: runStepDetailsFromResults(stepResults)
+				});
+				activityRunId = undefined;
+			}
 			return {
 				success: false,
 				ticketId: options.ticketIdOrPath,
@@ -3615,6 +3690,15 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	private _getHumanDecisionService(): IHumanDecisionService | undefined {
 		try {
 			return this.instantiationService.invokeFunction(accessor => accessor.get(IHumanDecisionService));
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** UI-50 / UI-51: live runs and the run history, resolved lazily (missing in a bare test setup). */
+	private _getRunActivityService(): ITicketRunActivityService | undefined {
+		try {
+			return this.instantiationService.invokeFunction(accessor => accessor.get(ITicketRunActivityService));
 		} catch {
 			return undefined;
 		}

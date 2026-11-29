@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
 import { hasOwnPart } from '../../workspacesExplorer/common/ticketCompletionRule.js';
 import { readDependsOn } from '../../workspacesExplorer/common/ticketDependencies.js';
@@ -191,6 +192,8 @@ export interface IRunWithChildrenArgs {
 	/** After each planned entry ends (index 0-based in the plan): its outcome (UI-48: the tab's live rows). */
 	readonly onItem?: (index: number, item: IRunWithChildrenItem) => void;
 	readonly isCancelled?: () => boolean;
+	/** UI-51: the batch id recorded with every run of this plan (default: a new one per call). */
+	readonly batchId?: string;
 }
 
 /**
@@ -202,6 +205,7 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 	const updater = getTicketDependencyUpdater(deps);
 	const runBy = args.runByName ? `${args.runBy} (${args.runByName})` : args.runBy;
 	const items: IRunWithChildrenItem[] = [];
+	const batchId = args.batchId ?? `batch_${Date.now().toString(36)}_${generateUuid().slice(0, 8)}`;
 	const record = (index: number, item: IRunWithChildrenItem) => {
 		items.push(item);
 		args.onItem?.(index, item);
@@ -242,6 +246,8 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 			ticketIdOrPath: entry.folder,
 			runBy: args.runBy,
 			runByName: args.runByName,
+			runBatchId: batchId,
+			runBatchRootId: rootId,
 			isCancelled: args.isCancelled,
 			onStepMessage: markWaiting
 		});

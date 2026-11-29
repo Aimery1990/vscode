@@ -15,13 +15,15 @@ import { IWorkflowExecutionService, IWorkflowDisplayCard, IWorkflowDisplayOutput
 import { ISubWorkflowCallChain, SubWorkflowCallGraphRoot, checkSubWorkflowCall, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, findSubWorkflowCallCycle, findTemplateByTicketType, formatSubWorkflowCycleError, subWorkflowCallFrame, withSubWorkflowCallParentRun } from '../common/subWorkflowCallGraph.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { ITicketCreateOptions, ITicketGetResult, ITicketRunResult, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
+import { ITicketRunActivityService } from '../common/ticketRunActivity.js';
+import { WorkflowRunRecorder } from './ticketRunActivityService.js';
 import { IHumanDecisionService, publishTicketDecisionsToWorkflow, ticketDecisionAliasPrefix } from '../common/humanDecision.js';
 import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { getAnyAgentGlobalFolders, IAnyAgentGlobalFolders, toFolderAccessError } from '../../customModules/common/anyagentGlobalPaths.js';
 import { Sequencer } from '../../../../base/common/async.js';
-import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import {
 	SUB_WORKFLOW_MIGRATED_IDS_STORAGE_KEY,
@@ -1044,6 +1046,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	/** Sub-Workflow library id -> runId of its currently executing child run. */
 	private readonly _activeSubWorkflowRunIds = new Map<string, string>();
 
+	/** UI-51: records this engine's runs into the run history (see WorkflowRunRecorder). */
+	private readonly _runRecording = new DisposableStore();
+
 	constructor(
 		@IEntityPersistenceService private readonly entityPersistenceService: IEntityPersistenceService,
 		@IFileService private readonly fileService: IFileService,
@@ -1055,9 +1060,15 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 		@IPathService private readonly pathService: IPathService,
 		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
-		@IHumanDecisionService private readonly humanDecisionService: IHumanDecisionService
+		@IHumanDecisionService private readonly humanDecisionService: IHumanDecisionService,
+		@ITicketRunActivityService runActivityService: ITicketRunActivityService
 	) {
 		this._cleanupStaleKernelDirsOnStartup().catch(() => { });
+		// UI-51: every workflow run (workflow tickets, Sub-Workflow runs, runs from the editor) is recorded in the run history
+		// (missing when the service is built by hand without it, e.g. an older test setup)
+		if (runActivityService) {
+			this._runRecording.add(new WorkflowRunRecorder(this, runActivityService, workspacesExplorerService));
+		}
 		// Button Group gates (CI-25): mirror pending decisions as the existing waiting_human run / node state
 		this.humanDecisionService.onDidChange(() => this._syncHumanDecisionStates());
 		this.workspacesExplorerService.onDidCreateSubWorkflowTicket(folderUri => {

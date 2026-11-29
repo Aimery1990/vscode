@@ -72,7 +72,8 @@ import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder
 import { readIndependentFromParent, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
 import { readTicketMdForFields } from '../common/ticketMdRead.js';
 import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
-import { appendTicketLabelChips, appendTicketMarker, appendTicketResultMarker, appendTicketStatusChip, buildCustomModulesVisualMap, hexToRgba, resolveTicketTypeVisual } from './ticketRowVisuals.js';
+import { appendTicketLabelChips, appendTicketMarker, appendTicketResultMarker, appendTicketRunningChip, appendTicketStatusChip, buildCustomModulesVisualMap, hexToRgba, resolveTicketTypeVisual } from './ticketRowVisuals.js';
+import { ITicketRunActivityService, liveRunChipInput } from '../../workflowsManager/common/ticketRunActivity.js';
 import { renderLabelDefinitionsEditor, renderStatusLifecycleMatrix, summarizeCategoryMap } from './workspaceLifecycleEditor.js';
 import { IWorkspacePin, isWorkspacePinned, orderByPins, parseWorkspacePins, pinWorkspace, serializeWorkspacePins, unpinWorkspace, WORKSPACE_PINS_STORAGE_KEY } from '../common/workspacePins.js';
 import { readTicketFileResolved } from './ticketFieldFiles.js';
@@ -290,7 +291,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
 		@IContextViewService private readonly contextViewService: IContextViewService,
-		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService,
+		@ITicketRunActivityService private readonly runActivityService: ITicketRunActivityService
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this._storageService = storageService;
@@ -337,6 +339,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}, 60);
 		};
 		this._register(this.workspacesExplorerService.onDidChangeWorkspaces(scheduleRender));
+		// UI-50: a running ticket shows "Running" instead of its status until its run ends
+		this._register(this.runActivityService.onDidChangeRunState(scheduleRender));
 		this._lastIdentityState = this.identityService.identityState;
 		this._register(this.identityService.onDidChangeIdentity(e => {
 			// UI-40: another (or no) account: its workspaces are listed again
@@ -2670,7 +2674,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			// UI-15: the ticket's status as a compact chip colored by its category
 			const statusCategory = isTicketEntity && child.status ? wsLifecycle.getCategory(child.status) : undefined;
-			if (statusCategory && child.status) {
+			// UI-50: while the ticket runs, the Running chip replaces the status chip (live, never written to ticket.md)
+			const liveRun = isTicketEntity ? this.runActivityService.getLiveRun(child.uri) : undefined;
+			const liveChip = liveRun ? liveRunChipInput(liveRun, true) : undefined;
+			if (liveChip) {
+				appendTicketRunningChip(childRight, liveChip);
+			} else if (statusCategory && child.status) {
 				const statusChip = appendTicketStatusChip(childRight, child.status, statusCategory);
 				// CI-75: the status is the combined result of Follow Children / Depends On; the tooltip names the reason
 				const chipStatus = child.status;
@@ -2707,7 +2716,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			childRow.setAttribute(
 				'data-visual-sig',
-				`${isDirectory ? (isExpanded ? 'exp' : 'col') : 'leaf'}|${depth}|${child.type}|${childDisplayText}|${childTicketId}|${badgeText}|${badgeBg}|${badgeFg}|${childIcon.className}|${childIcon.style.color}|${isRemoved ? '1' : '0'}|${isDraggable ? '1' : '0'}|${childLabels.map(l => `${l}:${getLabelColor(wsLifecycle.labels, l)}`).join(',')}|${child.status || ''}:${statusCategory || ''}|${childCountSig}|${searchMatch ? `m:${search!.result.query}` : search ? 'a' : ''}${hiddenByFilterHint ? ':h' : ''}|${filterPathText ?? ''}`
+				`${isDirectory ? (isExpanded ? 'exp' : 'col') : 'leaf'}|${depth}|${child.type}|${childDisplayText}|${childTicketId}|${badgeText}|${badgeBg}|${badgeFg}|${childIcon.className}|${childIcon.style.color}|${isRemoved ? '1' : '0'}|${isDraggable ? '1' : '0'}|${childLabels.map(l => `${l}:${getLabelColor(wsLifecycle.labels, l)}`).join(',')}|${child.status || ''}:${statusCategory || ''}|${liveChip ? `run:${liveChip.text}:${liveChip.tooltip}` : ''}|${childCountSig}|${searchMatch ? `m:${search!.result.query}` : search ? 'a' : ''}${hiddenByFilterHint ? ':h' : ''}|${filterPathText ?? ''}`
 			);
 
 			// Single Click / Cmd+Click (multi-select) / Shift+Click (range-select)

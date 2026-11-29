@@ -21,6 +21,8 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { EntityDetailEditorInput, IEntityPreviewModule } from './entityDetailEditorInput.js';
 import { TicketBoardController } from './ticketBoardView.js';
+import { appendTicketRunningChip } from './ticketRowVisuals.js';
+import { ITicketRunActivityService, liveRunChipInput, ticketRunKey } from '../../workflowsManager/common/ticketRunActivity.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEditorInput.js';
 import { ISubWorkflowDefinition } from '../../workflowsManager/common/workflowExecutionModel.js';
@@ -1159,6 +1161,15 @@ export class EntityDetailEditor extends EditorPane {
 	) {
 		super(EntityDetailEditor.ID, group, telemetryService, themeService, _storageService);
 		this._ticketBoard = this._register(this._instantiationService.createInstance(TicketBoardController));
+		// UI-50: the Attributes status follows the live run of this ticket
+		const runActivity = this._runActivityService;
+		if (runActivity) {
+			this._register(runActivity.onDidChangeRunState(e => {
+				if (this._entityUri && e.ticketUri === ticketRunKey(this._entityUri)) {
+					this._syncRunningStatusBadge();
+				}
+			}));
+		}
 		this._accessGate = this._register(this._instantiationService.createInstance(AnyAgentEditorAccessGate, () => this._resolvePathsAndLoadData()));
 
 		// Button Group gates waiting for a decision (CI-25) are highlighted on their card
@@ -5890,6 +5901,45 @@ export class EntityDetailEditor extends EditorPane {
 	 * statuses, else the workspace lifecycle), grouped by category (UI-18). Agents / workspaces / preview: plain badge.
 	 */
 	private _buildStatusBadge(status: string, colors: { text: string; bg: string; border: string }, templateStatuses: readonly ITemplateStatusLike[] | undefined, editable: boolean): HTMLElement {
+		// UI-50: while this ticket runs, the slot shows the Running chip instead of the status badge (live state only)
+		const badge = this._buildStatusBadgeInner(status, colors, templateStatuses, editable);
+		const slot = $('span.ticket-status-slot', { style: 'display: inline-flex; align-items: center; max-width: 100%;' }, badge);
+		this._statusSlot = { slot, badge, chip: undefined };
+		this._syncRunningStatusBadge();
+		return slot;
+	}
+
+	/** UI-50: the Attributes status slot. */
+	private _statusSlot: { readonly slot: HTMLElement; readonly badge: HTMLElement; chip: HTMLElement | undefined } | undefined;
+	private _runActivityServiceRef: ITicketRunActivityService | undefined;
+
+	private get _runActivityService(): ITicketRunActivityService | undefined {
+		if (!this._runActivityServiceRef) {
+			try {
+				this._runActivityServiceRef = this._instantiationService.invokeFunction(accessor => accessor.get(ITicketRunActivityService));
+			} catch {
+				this._runActivityServiceRef = undefined;
+			}
+		}
+		return this._runActivityServiceRef;
+	}
+
+	/** UI-50: shows "Running · step i of n" / "Waiting for a person" in place of the status while the ticket runs. */
+	private _syncRunningStatusBadge(): void {
+		const parts = this._statusSlot;
+		if (!parts) {
+			return;
+		}
+		parts.chip?.remove();
+		parts.chip = undefined;
+		const run = this._entityUri && !this._isPreviewMode ? this._runActivityService?.getLiveRun(this._entityUri) : undefined;
+		parts.badge.style.display = run ? 'none' : 'inline-flex';
+		if (run) {
+			parts.chip = appendTicketRunningChip(parts.slot, liveRunChipInput(run), 'large');
+		}
+	}
+
+	private _buildStatusBadgeInner(status: string, colors: { text: string; bg: string; border: string }, templateStatuses: readonly ITemplateStatusLike[] | undefined, editable: boolean): HTMLElement {
 		const badge = $('span#status-view-val', { style: `display: inline-flex; align-items: center; gap: 4px; font-size: 0.88em; font-weight: 700; color: ${colors.text}; background: ${colors.bg}; border: 1px solid ${colors.border}; padding: 3px 10px; border-radius: 5px; text-transform: uppercase;` },
 			$('span', undefined, status)
 		);

@@ -18,7 +18,8 @@ import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
-import { appendTicketIdChip, appendTicketLabelChips, appendTicketResultMarker, appendTicketStatusChip, appendTicketTypeIcon, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
+import { appendTicketIdChip, appendTicketLabelChips, appendTicketResultMarker, appendTicketRunningChip, appendTicketStatusChip, appendTicketTypeIcon, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
+import { ITicketRunActivityService, liveRunChipInput, ticketRunKey } from '../common/ticketRunActivity.js';
 import { describeTicketFailure } from '../../workspacesExplorer/common/ticketFailure.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { describeRunCheckResult, describeRunCount, describeRunOutcome, IExternalTicket, IRunCheckResult, IRunPlanEntry, IRunTreeNode, IRunWithChildrenItem, RunSummaryTone } from '../common/ticketRunWithChildren.js';
@@ -101,7 +102,7 @@ button.ticket-id-chip:hover { filter: brightness(1.15); text-decoration: underli
 	.anyag-rwc-row .ticket-label-chips, .anyag-rwc-state-text { display: none !important; }
 }
 @container (max-width: 400px) {
-	.anyag-rwc-row .ticket-status-chip, .anyag-rwc-tag { display: none !important; }
+	.anyag-rwc-row .ticket-status-chip, .anyag-rwc-row .ticket-running-chip, .anyag-rwc-tag { display: none !important; }
 }
 `;
 
@@ -160,9 +161,16 @@ export class RunWithChildrenEditor extends EditorPane {
 		@IThemeService themeService: IThemeService,
 		@IStorageService storageService: IStorageService,
 		@IEditorService private readonly _editorService: IEditorService,
-		@IWorkspacesExplorerService private readonly _workspacesExplorerService: IWorkspacesExplorerService
+		@IWorkspacesExplorerService private readonly _workspacesExplorerService: IWorkspacesExplorerService,
+		@ITicketRunActivityService private readonly _runActivityService: ITicketRunActivityService
 	) {
 		super(RunWithChildrenEditor.ID, group, telemetryService, themeService, storageService);
+		// UI-50: a ticket of this tab that runs (from here or anywhere else) shows the Running chip instead of its status
+		this._register(this._runActivityService.onDidChangeRunState(e => {
+			if (this._session && [...this._infoByFolder.keys()].some(f => ticketRunKey(f) === e.ticketUri)) {
+				this._render();
+			}
+		}));
 	}
 
 	protected override createEditor(parent: HTMLElement): void {
@@ -370,8 +378,13 @@ export class RunWithChildrenEditor extends EditorPane {
 			append(right, $('span.anyag-rwc-tag', { title: 'No runnable cards: shown to keep the tree; its children decide its status' }, 'nothing to run'));
 		}
 		// UI-49: the Status first (the main signal), then how the run went, then the Check result (tickets with Checks)
-		this._appendStatusChip(right, session.statusAfter(key) ?? t.status);
-		if (runState) {
+		const live = this._runActivityService.getLiveRun(key);
+		if (live) {
+			appendTicketRunningChip(right, liveRunChipInput(live));
+		} else {
+			this._appendStatusChip(right, session.statusAfter(key) ?? t.status);
+		}
+		if (runState && !(live && runState === 'running')) {
 			const item = session.lastItem(key);
 			this._appendState(right, runState, runState === 'running' || runState === 'queued' ? undefined : item, this._stateTooltip(session, key));
 			this._appendChecks(right, runState === 'running' || runState === 'queued' ? undefined : item?.checks);
