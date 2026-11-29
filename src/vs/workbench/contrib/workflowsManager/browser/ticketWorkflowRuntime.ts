@@ -19,6 +19,7 @@ import { maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, merg
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
+import { judgePythonScriptEnd, pythonScriptTimeoutMs } from '../common/pythonScriptLimit.js';
 import { ISubWorkflowContract, ISubWorkflowTicketSummary, buildSubWorkflowContract, buildSubWorkflowTicketMetadata, buildSubWorkflowTicketSummary, getSubWorkflowDefinitionUri, parseSubWorkflowDefinition, subWorkflowSummaryFromMetadata } from '../common/subWorkflowTicket.js';
 import { buildPrimitivesCatalog } from '../../customModules/common/componentRegistry.js';
 import { IAgentCredentialService, getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
@@ -7690,6 +7691,9 @@ atexit.register(_anyagent_capture_exit_output)
 
 			let exitCode = 0;
 			let finished = false;
+			// the time limit: the run is stopped (terminal disposed below) and reported as failed
+			let timedOut = false;
+			const timeLimitMs = pythonScriptTimeoutMs(needsHostRpc);
 			let activeEntry: { terminal: ITerminalInstance; abort: () => void; label: string } | undefined;
 
 			let rpcPollTimer: number | null = null;
@@ -7809,8 +7813,11 @@ atexit.register(_anyagent_capture_exit_output)
 				});
 
 				setTimeout(() => {
+					if (!finished) {
+						timedOut = true;
+					}
 					finishOnce();
-				}, needsHostRpc ? 600000 : 60000);
+				}, timeLimitMs);
 			});
 
 			try {
@@ -7876,13 +7883,18 @@ atexit.register(_anyagent_capture_exit_output)
 				};
 			}
 
+			const end = judgePythonScriptEnd(exitCode, timedOut, timeLimitMs);
+			if (!end.success && end.error) {
+				this.logService.warn(`[TicketWorkflowRuntime] ${end.error}`);
+			}
 			return {
-				success: exitCode === 0,
+				success: end.success,
 				output: output.trim(),
-				result: scriptResult,
-				exitCode,
+				result: end.keepResult ? scriptResult : undefined,
+				exitCode: end.exitCode,
 				durationMs: Date.now() - startTime,
-				pythonPath: resolvedPython
+				pythonPath: resolvedPython,
+				...(end.error ? { error: end.error } : {})
 			};
 		} catch (err) {
 			for (const tmpUri of [scriptUri, logUri, resultUri]) {
