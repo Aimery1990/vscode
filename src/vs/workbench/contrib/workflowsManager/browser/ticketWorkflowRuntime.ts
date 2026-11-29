@@ -19,7 +19,7 @@ import { maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, merg
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
-import { judgePythonScriptEnd, pythonScriptTimeoutMs } from '../common/pythonScriptLimit.js';
+import { PYTHON_TIME_LIMIT_KEY, judgePythonScriptEnd, pickPythonTimeLimitSetting, pythonScriptNeedsHostRpc, pythonTimeLimitMs, resolvePythonTimeLimit } from '../common/pythonScriptLimit.js';
 import { ISubWorkflowContract, ISubWorkflowTicketSummary, buildSubWorkflowContract, buildSubWorkflowTicketMetadata, buildSubWorkflowTicketSummary, getSubWorkflowDefinitionUri, parseSubWorkflowDefinition, subWorkflowSummaryFromMetadata } from '../common/subWorkflowTicket.js';
 import { buildPrimitivesCatalog } from '../../customModules/common/componentRegistry.js';
 import { IAgentCredentialService, getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
@@ -344,6 +344,16 @@ export interface IPythonExecutionResult {
 	error?: string;
 }
 
+/** Options of one Python script run. */
+export interface IPythonScriptRunOptions {
+	/**
+	 * The card's "Time limit" in seconds (CI-77) as configured: the ticket's own value, else the template's (see
+	 * `pickPythonTimeLimitSetting`). Empty: the default (120 s, 600 s for scripts calling the app). 0: no limit. Negative / not a number: the
+	 * run fails with an error naming the setting, without running.
+	 */
+	readonly timeLimitSec?: unknown;
+}
+
 export interface IVirtualEnvResult {
 	success: boolean;
 	venvPath: string;
@@ -515,7 +525,8 @@ export interface ITicketWorkflowRuntimeService {
 		code: string,
 		contextVariables?: Record<string, unknown>,
 		externalScripts?: string[],
-		runOrigin?: ITicketRunOrigin
+		runOrigin?: ITicketRunOrigin,
+		options?: IPythonScriptRunOptions
 	): Promise<IPythonExecutionResult>;
 
 	createVirtualEnv(
@@ -2353,6 +2364,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							let rawCode = field.pythonCode || '';
 							let pythonPath = field.pythonPath || '';
 							let externalScripts: string[] = Array.isArray(field.externalScripts) ? [...field.externalScripts] : [];
+							// CI-77: "Time limit" stored on this ticket's card wins over the template's, like code / pythonPath
+							let ticketTimeLimit: unknown = undefined;
 
 							const rawMetaVal: unknown = customMetadata[fieldLabel];
 							if (rawMetaVal) {
@@ -2365,6 +2378,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 											if (parsed.pythonCode !== undefined) { rawCode = String(parsed.pythonCode); }
 											if (parsed.pythonPath !== undefined) { pythonPath = String(parsed.pythonPath); }
 											if (Array.isArray(parsed.externalScripts)) { externalScripts = parsed.externalScripts; }
+											if (parsed[PYTHON_TIME_LIMIT_KEY] !== undefined) { ticketTimeLimit = parsed[PYTHON_TIME_LIMIT_KEY]; }
 										} catch {
 											rawCode = trimmed;
 										}
@@ -2386,6 +2400,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									if (Array.isArray(rawMetaVal.externalScripts)) {
 										externalScripts = rawMetaVal.externalScripts;
 									}
+									if (rawMetaVal[PYTHON_TIME_LIMIT_KEY] !== undefined) { ticketTimeLimit = rawMetaVal[PYTHON_TIME_LIMIT_KEY]; }
 								}
 							}
 
@@ -2396,7 +2411,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const interpolatedCode = this._interpolateVariables(rawCode, contextVariables);
 
 							this.logService.info(`[TicketWorkflowRuntime] Executing Python primitive '${fieldLabel}'...`);
-							const execResult = await this.executePythonScript(wsUri, ticketUri, pythonPath, interpolatedCode, contextVariables, externalScripts, runOrigin);
+							const execResult = await this.executePythonScript(wsUri, ticketUri, pythonPath, interpolatedCode, contextVariables, externalScripts, runOrigin, {
+								timeLimitSec: pickPythonTimeLimitSetting(ticketTimeLimit, field.pythonTimeoutSec)
+							});
 
 							// CI-72: the output is OUTPUT (or set_output / RESULT), None (null) when the script does not set it;
 							// the console output stays on the card and in {var}_logs
@@ -2405,6 +2422,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							customMetadata[fieldLabel] = JSON.stringify({
 								pythonPath: execResult.pythonPath || pythonPath,
 								externalScripts,
+								// the ticket's own "Time limit" is kept (an empty one stays absent: the template's applies)
+								...(ticketTimeLimit !== undefined && String(ticketTimeLimit).trim() !== '' ? { [PYTHON_TIME_LIMIT_KEY]: ticketTimeLimit } : {}),
 								code: rawCode,
 								interpolatedCode: interpolatedCode,
 								result: execResult.result,
@@ -3866,7 +3885,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				case 'python': {
 					const rawCode = field.pythonCode || field.defaultValue || field.defaultContent || '';
 					const interpolatedCode = this._interpolateVariables(rawCode, contextVariables);
-					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' });
+					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec });
 					const cappedPyOutput = (pyRes.output || '').length > 3000 ? (pyRes.output || '').substring(0, 3000) + ' ... [truncated]' : (pyRes.output || '(Script pipeline completed with no stdout/stderr output)');
 					field.pythonOutput = cappedPyOutput;
 					field.lastExecutionLog = cappedPyOutput;
@@ -6849,7 +6868,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		code: string,
 		contextVariables?: Record<string, unknown>,
 		externalScripts?: string[],
-		runOrigin?: ITicketRunOrigin
+		runOrigin?: ITicketRunOrigin,
+		options?: IPythonScriptRunOptions
 	): Promise<IPythonExecutionResult> {
 		const startTime = Date.now();
 		const startEpoch = this._cancelEpoch;
@@ -6866,7 +6886,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const resultUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.result.json`);
 		const rpcReqUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.rpc_req.json`);
 		const rpcResUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.rpc_res.json`);
-		const needsHostRpc = /\b(?:CREATE_TICKETS|create_tickets|RUN_TICKETS|run_tickets|GET_OUTPUTS|get_outputs|GET_TICKET|get_ticket)\s*\(/.test(code || '');
+		const needsHostRpc = pythonScriptNeedsHostRpc(code);
+		// CI-77: the card's visible "Time limit" (empty: 120 s, 600 s for scripts calling the app; 0: no limit)
+		const timeLimit = resolvePythonTimeLimit(options?.timeLimitSec, undefined, needsHostRpc);
+		if (timeLimit.error) {
+			return { success: false, output: '', exitCode: 2, durationMs: 0, pythonPath, error: timeLimit.error };
+		}
 
 		try {
 			if (this._cancelEpoch !== startEpoch) {
@@ -7693,7 +7718,9 @@ atexit.register(_anyagent_capture_exit_output)
 			let finished = false;
 			// the time limit: the run is stopped (terminal disposed below) and reported as failed
 			let timedOut = false;
-			const timeLimitMs = pythonScriptTimeoutMs(needsHostRpc);
+			// undefined: "No limit" (no timer; the run ends by itself or with Stop, which aborts it via _activeTerminals)
+			const timeLimitMs = pythonTimeLimitMs(timeLimit);
+			let limitTimer: ReturnType<typeof setTimeout> | undefined;
 			let activeEntry: { terminal: ITerminalInstance; abort: () => void; label: string } | undefined;
 
 			let rpcPollTimer: number | null = null;
@@ -7788,6 +7815,10 @@ atexit.register(_anyagent_capture_exit_output)
 							mainWindow.clearInterval(rpcPollTimer);
 							rpcPollTimer = null;
 						}
+						if (limitTimer !== undefined) {
+							clearTimeout(limitTimer);
+							limitTimer = undefined;
+						}
 						terminalListeners.data?.dispose();
 						terminalListeners.exit?.dispose();
 						resolve();
@@ -7812,12 +7843,24 @@ atexit.register(_anyagent_capture_exit_output)
 					finishOnce(typeof code === 'number' ? code : exitCode);
 				});
 
-				setTimeout(() => {
-					if (!finished) {
-						timedOut = true;
-					}
-					finishOnce();
-				}, timeLimitMs);
+				if (timeLimitMs !== undefined) {
+					// re-armed in steps: one setTimeout cannot wait longer than ~24.8 days (there is no upper bound)
+					const deadline = Date.now() + timeLimitMs;
+					const armLimit = () => {
+						limitTimer = setTimeout(() => {
+							if (finished) {
+								return;
+							}
+							if (Date.now() < deadline) {
+								armLimit();
+								return;
+							}
+							timedOut = true;
+							finishOnce();
+						}, Math.min(Math.max(deadline - Date.now(), 0), 2_000_000_000));
+					};
+					armLimit();
+				}
 			});
 
 			try {
@@ -7883,7 +7926,7 @@ atexit.register(_anyagent_capture_exit_output)
 				};
 			}
 
-			const end = judgePythonScriptEnd(exitCode, timedOut, timeLimitMs);
+			const end = judgePythonScriptEnd(exitCode, timedOut, timeLimitMs ?? 0);
 			if (!end.success && end.error) {
 				this.logService.warn(`[TicketWorkflowRuntime] ${end.error}`);
 			}

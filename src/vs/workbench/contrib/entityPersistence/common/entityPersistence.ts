@@ -767,6 +767,8 @@ export interface ICustomField {
 	debugPromptOutput?: string;
 	pythonPath?: string;
 	pythonEnvMode?: 'existing' | 'create';
+	/** Python "Time limit" in seconds (CI-77, > 0, 0 = no limit); empty: 120 s, 600 s for scripts calling the app. See `pythonScriptLimit.ts`. */
+	pythonTimeoutSec?: number | string;
 	pythonCode?: string;
 	pythonOutput?: string;
 	pythonResult?: unknown;

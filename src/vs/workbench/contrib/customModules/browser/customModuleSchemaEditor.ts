@@ -59,6 +59,8 @@ import { renderOutputVariableChip } from './outputVariableChip.js';
 import { GIT_CONFIG_KEYS, gitMainOutput, pickGitConfig } from '../common/gitComponent.js';
 import { renderGitConfigForm, renderGitResultView } from './gitComponentView.js';
 import { SHELL_CONFIG_KEYS, pickShellConfig, shellMainOutput } from '../common/shellComponent.js';
+import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
+import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
 import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
@@ -9526,6 +9528,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					updateDetectionStatus();
 
+					// CI-77: visible "Time limit" of the script (empty: 60 s, 600 s for scripts calling the app)
+					const timeLimitRow = createPythonTimeLimitRow({
+						value: field.pythonTimeoutSec,
+						code: () => field.pythonCode || field.defaultContent || '',
+						onChange: seconds => {
+							if (seconds === undefined) {
+								delete field.pythonTimeoutSec;
+							} else {
+								field.pythonTimeoutSec = seconds;
+							}
+							this._syncDraft();
+						}
+					});
+					append(pythonBox, timeLimitRow.element);
+
 					// External Scripts Pipeline Row
 					if (!Array.isArray(field.externalScripts)) {
 						field.externalScripts = [];
@@ -10403,7 +10420,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							}
 
 							const extScripts = Array.isArray(field.externalScripts) ? [...field.externalScripts] : [];
-							const res = await runtime.executePythonScript(wsUri, wsUri, interpInput.value.trim(), scriptCode, schemaContext, extScripts);
+							const res = await runtime.executePythonScript(wsUri, wsUri, interpInput.value.trim(), scriptCode, schemaContext, extScripts, undefined, { timeLimitSec: field.pythonTimeoutSec });
 							const durationStr = `${res.durationMs}ms`;
 							const exitCodeStr = `Exit code: ${res.exitCode}`;
 
@@ -10418,7 +10435,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								: `Failed (${exitCodeStr} | ${durationStr}) · ${nowStr}`;
 							logsStatusBadge.style.color = res.success ? '#4ade80' : '#f87171';
 
-							logsDisplayBox.textContent = res.output ? res.output : '(Script pipeline completed with no stdout/stderr output)';
+							logsDisplayBox.textContent = [res.output || (res.success ? '(Script pipeline completed with no stdout/stderr output)' : ''), !res.success && res.error ? res.error : ''].filter(Boolean).join('\n');
 
 							if (res.result !== undefined) {
 								resultDisplayBox.textContent = typeof res.result === 'object'
@@ -17979,6 +17996,7 @@ Check the network connection or click "Open in Tab" / "+ New Tab" to inspect the
 				}
 			} else if (f.type === 'python') {
 				lines.push(`- **Python Environment Mode**: \`${f.pythonEnvMode || 'existing'}\``);
+				lines.push(`- ${describePythonTimeLimit(resolvePythonTimeLimit(f.pythonTimeoutSec, undefined, pythonScriptNeedsHostRpc(f.pythonCode || f.defaultContent || '')))}`);
 				if (f.pythonPath) {
 					lines.push(`- **Python Interpreter Path**: \`${f.pythonPath}\``);
 				}

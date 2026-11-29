@@ -86,6 +86,8 @@ import { ICustomField, ICustomModule, ICompositeComponent, IOutputSpec, IVoiceNo
 import { GIT_CONFIG_KEYS, IGitComponentConfig, buildGitTicketValue, effectiveGitConfig, gitMainOutput, gitOutputFields, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig } from '../../customModules/common/gitComponent.js';
 import { renderGitConfigForm, renderGitResultView } from '../../customModules/browser/gitComponentView.js';
 import { IShellComponentConfig, IShellTicketValue, SHELL_CONFIG_KEYS, buildShellTicketValue, effectiveShellConfig, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, shellMainOutput, shellOutputFields } from '../../customModules/common/shellComponent.js';
+import { createPythonTimeLimitRow, pythonTimeLimitRowValue } from '../../customModules/browser/pythonTimeLimitView.js';
+import { PYTHON_TIME_LIMIT_KEY, parsePythonTimeLimitSec, pickPythonTimeLimitSetting } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from '../../customModules/browser/shellComponentView.js';
 import { IHumanDecisionService, IPendingHumanDecision, buildHumanDecision, parseButtonGroupValue } from '../../workflowsManager/common/humanDecision.js';
 import { getPathForFile } from '../../../../platform/dnd/browser/dnd.js';
@@ -257,6 +259,8 @@ interface IEditorParts {
 	pythonStatusText?: HTMLElement;
 	pythonTestInterpreterBtn?: HTMLButtonElement;
 	pythonTestStatus?: HTMLElement;
+	pythonTimeLimitInput?: HTMLInputElement;
+	pythonTimeLimitNoLimit?: HTMLInputElement;
 	resultFormatSelector?: HTMLSelectElement;
 	resultRawContent?: HTMLTextAreaElement;
 	resultViewportContainer?: HTMLElement;
@@ -19648,9 +19652,13 @@ ${rawErr}
 			result = cardRuntimeState(card).lastPythonResult;
 		}
 
+		// CI-77: this ticket's own "Time limit" (absent when empty, so the template's / the default applies)
+		const timeLimitText = pythonTimeLimitRowValue(partsOf(card).pythonTimeLimitInput, partsOf(card).pythonTimeLimitNoLimit);
+		const timeLimitParsed = parsePythonTimeLimitSec(timeLimitText);
 		const pythonData: Record<string, unknown> = {
 			pythonPath,
 			externalScripts,
+			...(timeLimitText ? { [PYTHON_TIME_LIMIT_KEY]: timeLimitParsed.seconds ?? timeLimitText } : {}),
 			code,
 			locked,
 			output,
@@ -19805,7 +19813,9 @@ ${rawErr}
 				pythonPath,
 				interpolatedCode,
 				ticketContext,
-				externalScripts
+				externalScripts,
+				undefined,
+				{ timeLimitSec: pickPythonTimeLimitSetting(pythonTimeLimitRowValue(partsOf(card).pythonTimeLimitInput, partsOf(card).pythonTimeLimitNoLimit), card.getAttribute('data-python-template-time-limit')) }
 			);
 
 			cardRuntimeState(card).lastPythonResult = res.result;
@@ -19846,7 +19856,9 @@ ${rawErr}
 			}
 
 			if (outputDisplay) {
-				outputDisplay.textContent = res.output || (res.success ? '(Script completed with 0 exit code and no stdout/stderr output)' : `Error: ${res.error || 'Execution failed'}`);
+				outputDisplay.textContent = res.output
+					? (!res.success && res.error ? `${res.output}\n\nError: ${res.error}` : res.output)
+					: (res.success ? '(Script completed with 0 exit code and no stdout/stderr output)' : `Error: ${res.error || 'Execution failed'}`);
 			}
 
 			if (statusText) {
@@ -21535,6 +21547,7 @@ ${interpolatedPrompt}`;
 			wfRuntime?: IWfStepRuntime;
 			pythonPath?: string;
 			pythonCode?: string;
+			pythonTimeoutSec?: number | string;
 			tableColumns?: ITableColumnDefinition[];
 			tableRows?: Record<string, unknown>[];
 			tableDbEngine?: string;
@@ -21703,6 +21716,7 @@ ${interpolatedPrompt}`;
 					id: f.id,
 					pythonPath: f.pythonPath,
 					pythonCode: f.pythonCode,
+					pythonTimeoutSec: f.pythonTimeoutSec,
 					tableColumns: f.tableColumns,
 					tableRows: f.tableRows,
 					tableDbEngine: f.tableDbEngine,
@@ -22346,6 +22360,8 @@ ${interpolatedPrompt}`;
 					let durationMs: number | undefined;
 					let lastExecutedText = '';
 					let externalScripts: string[] = [];
+					// CI-77: this ticket's own "Time limit" (wins over the template's fieldItem.pythonTimeoutSec)
+					let ticketTimeLimit: unknown = undefined;
 
 					if (v) {
 						if (typeof v === 'string') {
@@ -22371,6 +22387,7 @@ ${interpolatedPrompt}`;
 									if (pObj.durationMs !== undefined) { durationMs = pObj.durationMs; }
 									if (pObj.lastExecuted) { lastExecutedText = pObj.lastExecuted; }
 									if (Array.isArray(pObj.externalScripts)) { externalScripts = pObj.externalScripts; }
+									if (pObj[PYTHON_TIME_LIMIT_KEY] !== undefined) { ticketTimeLimit = pObj[PYTHON_TIME_LIMIT_KEY]; }
 								} catch {
 									pythonCode = trimmed;
 								}
@@ -22397,6 +22414,7 @@ ${interpolatedPrompt}`;
 							if (obj.durationMs !== undefined) { durationMs = Number(obj.durationMs); }
 							if (obj.lastExecuted) { lastExecutedText = String(obj.lastExecuted); }
 							if (Array.isArray(obj.externalScripts)) { externalScripts = obj.externalScripts as string[]; }
+							if (obj[PYTHON_TIME_LIMIT_KEY] !== undefined) { ticketTimeLimit = obj[PYTHON_TIME_LIMIT_KEY]; }
 						}
 					}
 
@@ -22481,10 +22499,33 @@ ${interpolatedPrompt}`;
 							)
 						));
 
+					// CI-77: visible "Time limit"; an edit is saved in this ticket's value of the card (empty: the template's / default)
+					const pythonTemplateTimeLimit = fieldItem.pythonTimeoutSec;
+					// set once built (the row reads the script while it is being built)
+					const pythonTimeLimitRef: { el?: HTMLElement } = {};
+					const pythonTimeLimitRow = createPythonTimeLimitRow({
+						value: ticketTimeLimit,
+						templateValue: pythonTemplateTimeLimit,
+						code: () => {
+							const card = pythonTimeLimitRef.el?.closest('.python-primitive-card');
+							const textarea = card ? partsOf(card).pythonCodeTextarea as HTMLTextAreaElement | undefined : undefined;
+							return textarea?.value ?? pythonCode;
+						},
+						onChange: () => {
+							const card = pythonTimeLimitRef.el?.closest('.python-primitive-card') as HTMLElement | null | undefined;
+							if (card) {
+								void this._savePythonDataFromCard(card, rawKey);
+							}
+						}
+					});
+					pythonTimeLimitRef.el = pythonTimeLimitRow.element;
+					part('pythonTimeLimitInput', pythonTimeLimitRow.input);
+					part('pythonTimeLimitNoLimit', pythonTimeLimitRow.noLimit);
+
 					const pythonCodeDisplay = part('pythonCodeDisplay', $('div.python-code-display', { style: 'position: relative; width: 100%; min-height: 140px; pointer-events: none !important; user-select: none !important; -webkit-user-select: none !important; overflow: hidden; padding: 8px 10px 26px 10px; margin: 0; border: none; font-size: 12px; font-family: var(--monaco-monospace-font, \'SF Mono\', Menlo, Monaco, Consolas, \'Courier New\', monospace); font-weight: 400; font-style: normal; font-variant-ligatures: none; letter-spacing: 0px; word-spacing: 0px; line-height: 18px; tab-size: 4; white-space: pre-wrap; word-break: break-all; overflow-wrap: break-word; color: #d4d4d4; box-sizing: border-box; z-index: 1;' }));
 					renderHighlightedPythonToDOM(pythonCodeDisplay, pythonCode, { showLineNumbers: false, isLiveBackdrop: true, placeholder: 'Enter Python script to execute...' });
 
-					customFieldsContent.push(part(['sectionCards', 'pythonPrimitiveCard', 'pythonPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card python-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'python', 'data-external-scripts': textOf(JSON.stringify(externalScripts)), 'data-python-code': textOf(pythonCode), 'data-python-locked': (pythonLocked ? 'true' : 'false') },
+					customFieldsContent.push(part(['sectionCards', 'pythonPrimitiveCard', 'pythonPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card python-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'python', 'data-external-scripts': textOf(JSON.stringify(externalScripts)), 'data-python-code': textOf(pythonCode), 'data-python-locked': (pythonLocked ? 'true' : 'false'), 'data-python-template-time-limit': textOf(pythonTemplateTimeLimit === undefined || pythonTemplateTimeLimit === null ? '' : String(pythonTemplateTimeLimit)) },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
 								$('span', undefined, k),
@@ -22535,6 +22576,7 @@ ${interpolatedPrompt}`;
 									)
 								)
 							),
+							pythonTimeLimitRow.element,
 							$('div.python-scripts-container', { style: 'display: flex; flex-direction: column; gap: 6px; background: rgba(0, 0, 0, 0.16); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 8px 10px;' },
 								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' },
 									$('span', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' },

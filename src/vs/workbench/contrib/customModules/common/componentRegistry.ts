@@ -832,11 +832,12 @@ export const COMPONENT_SPECS = {
 		ai: 'exposed',
 		purpose: 'Runs a local Python script and publishes its return value.',
 		description: 'Runs a local Python script. Read upstream values from TICKET_CONTEXT (dict) or directly as globals; return the result by assigning OUTPUT = ... (or calling set_output(value)). Built-ins available: CREATE_TICKETS, RUN_TICKETS, GET_TICKET, GET_TICKETS, GET_OUTPUTS, DISPLAY. The return value is the card\'s output (TICKET_CONTEXT["<Title>"], {var}, and the plain variable in Python).',
-		runtime: 'Interpolates {variables}, runs pythonCode with pythonPath (default: system python3) with TICKET_CONTEXT injected, captures stdout / stderr, exit code and the return value (OUTPUT, set_output(...) or RESULT). A non-zero exit fails the step.',
+		runtime: 'Interpolates {variables}, runs pythonCode with pythonPath (default: system python3) with TICKET_CONTEXT injected, captures stdout / stderr, exit code and the return value (OUTPUT, set_output(...) or RESULT). A non-zero exit fails the step. A script still running at pythonTimeoutSec ("Time limit"; default 120 s, 600 s when it calls the app; 0 = no limit) is stopped and fails the step.',
 		props: [
 			{ name: 'pythonCode', kind: 'string', required: true, ticketValue: true, description: 'Script. Read TICKET_CONTEXT, assign OUTPUT.' },
 			{ name: 'pythonPath', kind: 'string', description: 'Interpreter path (e.g. .venv/bin/python). Default: system python3.' },
 			{ name: 'pythonEnvMode', kind: 'string', enum: ['existing', 'create'], default: 'existing', description: 'Use an existing interpreter or create a venv.' },
+			{ name: 'pythonTimeoutSec', kind: 'number', ticketValue: true, description: 'UI "Time limit": seconds the script may run (any positive number) before it is stopped and the card fails; 0 = "No limit" (runs until it ends or Stop is pressed). Empty: 120 s, or 600 s for scripts that call CREATE_TICKETS / RUN_TICKETS / GET_OUTPUTS / GET_TICKET. A value in the ticket wins over the template.' },
 			{ name: 'externalScripts', kind: 'stringArray', default: [], description: 'Extra script files to run.' },
 			{ name: 'defaultContent', kind: 'string', role: 'state', description: 'Older place of the script; read when pythonCode is empty.' },
 			{ name: 'pythonOutput', kind: 'string', role: 'state', description: 'Console output of the last run.' },
@@ -863,6 +864,7 @@ export const COMPONENT_SPECS = {
 			designerConfig: [
 				{ name: 'Field Label / Name', desc: 'Display title for the Python automation step.' },
 				{ name: 'Python Interpreter / Virtualenv', desc: 'Specify path to Python binary (e.g. .venv/bin/python, /usr/bin/python3, or python3).' },
+				{ name: 'Time limit', desc: 'Seconds the script may run (any positive number), or "No limit". Empty: 120 s, or 600 s for scripts that call the app. A ticket can set its own.' },
 				{ name: 'Default Script Template', desc: 'Initial code template preloaded into new tickets of this type.' }
 			],
 			headline: 'How RUN_TICKETS Executes Python Primitive',
