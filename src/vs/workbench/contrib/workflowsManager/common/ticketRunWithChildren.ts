@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { describeSkippedSteps, describeStepCounts, IStepCounts } from './stepOutcome.js';
+
 /**
  * "Run Ticket and Its Children" (CI-75), the pure part: what can run (a tree mirroring the workspace tree, plus the
  * dependencies outside it), what the user selected, the run order, and the summary.
@@ -471,6 +473,8 @@ export interface IRunWithChildrenItem {
 	readonly stopped?: boolean;
 	/** Only for a ticket with Check cards whose run ended. */
 	readonly checks?: IRunCheckResult;
+	/** CI-78: the step counts of a run that ended (skipped = cards that did not run, e.g. disabled). */
+	readonly steps?: IStepCounts;
 }
 
 export interface IRunWithChildrenSummary {
@@ -532,9 +536,10 @@ export function describeRunCheckResult(c: IRunCheckResult): string {
 }
 
 /** The neutral run outcome of a planned entry: "Run succeeded", "Run failed at "<step>"", "Waiting for a person", "Not run", "Stopped". */
-export function describeRunOutcome(item: Pick<IRunWithChildrenItem, 'outcome' | 'failedStep' | 'stopped'>): string {
+export function describeRunOutcome(item: Pick<IRunWithChildrenItem, 'outcome' | 'failedStep' | 'stopped' | 'steps'>): string {
 	switch (item.outcome) {
-		case 'succeeded': return 'Run succeeded';
+		// CI-78: skipped cards did not run: "Run succeeded, 2 skipped (disabled)"
+		case 'succeeded': return item.steps?.skippedTotal ? `Run succeeded, ${describeSkippedSteps(item.steps)}` : 'Run succeeded';
 		case 'failed': return item.failedStep ? `Run failed at "${item.failedStep}"` : 'Run failed';
 		case 'waiting': return 'Waiting for a person';
 		case 'cancelled': return item.stopped ? 'Stopped' : 'Not run';
@@ -597,6 +602,11 @@ export function describeRunWithChildrenSummary(s: IRunWithChildrenSummary): stri
 	}
 	if (byStatus.size > 0) {
 		text += ` Now: ${[...byStatus].map(([status, n]) => `${n} ${status}`).join(', ')}.`;
+	}
+	// CI-78: tickets whose run skipped cards (they did not run): "ANYAG-0118: 7 steps: 5 succeeded, 2 skipped (disabled)"
+	const withSkipped = [...lastItemPerTicket(ranItems).values()].filter(i => i.steps?.skippedTotal);
+	if (withSkipped.length > 0) {
+		text += ` Skipped cards (did not run): ${withSkipped.map(i => `${i.id}: ${describeStepCounts(i.steps!)}`).join('; ')}.`;
 	}
 	if (s.rootStatus) {
 		text += ` ${s.rootId} is ${s.rootStatus}${s.rootResult ? ` (${s.rootResult.replace(/\.$/, '')})` : ''}.`;

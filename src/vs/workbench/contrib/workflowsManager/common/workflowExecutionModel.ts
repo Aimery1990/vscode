@@ -37,7 +37,10 @@ export interface IPrimitiveExecutionStepResult {
 	fieldLabel: string;
 	fieldType: string;
 	output?: unknown;
+	/** `skipped`: the card did not run (see `skipReason`); neither a success nor a failure (CI-78). */
 	status: 'success' | 'skipped' | 'failed';
+	/** CI-78: why a skipped card did not run, e.g. `disabled`. */
+	skipReason?: string;
 	durationMs: number;
 	error?: string;
 	/** CI-71: failed, but "Ignore error" was on (a reported error result): counted as success. */

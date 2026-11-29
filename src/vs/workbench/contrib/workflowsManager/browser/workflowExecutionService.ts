@@ -4632,7 +4632,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						}
 						this._emitLog(
 							run,
-							stepRes.status === 'success' ? 'info' : 'warn',
+							stepRes.status === 'failed' ? 'warn' : 'info',
 							`  ✔ [${ticketName}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
 							{ nodeId: node.id }
 						);
@@ -4709,7 +4709,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				}
 
 				for (const stepRes of execResult.stepResults) {
-					this._emitLog(run, stepRes.status === 'success' ? 'info' : 'warn', `  - [${stepRes.fieldType.toUpperCase()}] ${stepRes.fieldLabel}: ${stepRes.status} (${stepRes.durationMs}ms)`);
+					this._emitLog(run, stepRes.status === 'failed' ? 'warn' : 'info', `  - [${stepRes.fieldType.toUpperCase()}] ${stepRes.fieldLabel}: ${stepRes.status} (${stepRes.durationMs}ms)`);
 				}
 
 				this._emitLog(run, execResult.success ? 'info' : 'error', `Ticket '${ticketName}' finished with status: ${execResult.status} in ${ticketRecord.durationMs}ms`);
@@ -4838,12 +4838,12 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 									.replace(/^>>> Running Python Script\r?\n?/, '')
 									.trim();
 								if (cleanStdout) {
-									this._emitLog(run, compRes.status === 'success' ? 'info' : 'error', `[Step #${i + 1} Python Output] (${stepComp.label || 'Python'}):\n${cleanStdout}`, { nodeId: node.id });
+									this._emitLog(run, compRes.status === 'failed' ? 'error' : 'info', `[Step #${i + 1} Python Output] (${stepComp.label || 'Python'}):\n${cleanStdout}`, { nodeId: node.id });
 								}
 							}
 							this._emitLog(
 								run,
-								compRes.status === 'success' ? 'info' : 'error',
+								compRes.status === 'failed' ? 'error' : 'info',
 								`[Step #${i + 1}] [${stepComp.type.toUpperCase()}] '${stepComp.label}' -> ${compRes.status} (${compRes.durationMs}ms)`
 							);
 							if (!run.fullSpeed) {
@@ -5359,7 +5359,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						}
 						this._emitLog(
 							run,
-							stepRes.status === 'success' ? 'info' : 'warn',
+							stepRes.status === 'failed' ? 'warn' : 'info',
 							`  ✔ [${ticketIdOrPath}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
 							{ nodeId: node.id }
 						);
@@ -7869,7 +7869,7 @@ finally:
 						}
 						this._emitLog(
 							run,
-							stepRes.status === 'success' ? 'info' : 'warn',
+							stepRes.status === 'failed' ? 'warn' : 'info',
 							`  ✔ [${ticketIdOrPath}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
 							{ nodeId: node.id }
 						);

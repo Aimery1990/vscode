@@ -10,6 +10,7 @@ import { readIndependentFromParent } from '../../workspacesExplorer/common/ticke
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { allTreeNodes, IExternalTicket, IRunPlan, IRunTreeNode, IRunCheckResult, IRunWithChildrenItem, IRunWithChildrenSummary, RunWithChildrenSelection, summarizeRunChecks, summarizeRunWithChildren } from '../common/ticketRunWithChildren.js';
+import { countStepOutcomes } from '../common/stepOutcome.js';
 import { IRunCompletionStatusDeps, loadTicketComponentFields } from './runCompletionStatus.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
 import { ITicketRunResult, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
@@ -266,7 +267,7 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 			continue;
 		}
 		const checks = await checksOf(folderUri, r);
-		const withChecks = checks ? { checks } : {};
+		const withChecks = { ...(checks ? { checks } : {}), steps: countStepOutcomes(r.stepResults) };
 		record(i, r.success
 			? { ...base, outcome: 'succeeded', statusAfter: await readStatus(folderUri), ...withChecks }
 			: { ...base, outcome: 'failed', failedStep: failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri), ...withChecks });

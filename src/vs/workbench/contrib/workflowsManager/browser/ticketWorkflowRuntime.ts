@@ -19,6 +19,7 @@ import { maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, merg
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
+import { SKIP_REASON_DISABLED } from '../common/stepOutcome.js';
 import { PYTHON_TIME_LIMIT_KEY, judgePythonScriptEnd, pickPythonTimeLimitSetting, pythonScriptNeedsHostRpc, pythonTimeLimitMs, resolvePythonTimeLimit } from '../common/pythonScriptLimit.js';
 import { ISubWorkflowContract, ISubWorkflowTicketSummary, buildSubWorkflowContract, buildSubWorkflowTicketMetadata, buildSubWorkflowTicketSummary, getSubWorkflowDefinitionUri, parseSubWorkflowDefinition, subWorkflowSummaryFromMetadata } from '../common/subWorkflowTicket.js';
 import { buildPrimitivesCatalog } from '../../customModules/common/componentRegistry.js';
@@ -246,7 +247,10 @@ export interface IPrimitiveExecutionStepResult {
 	fieldLabel: string;
 	fieldType: string;
 	output?: unknown;
+	/** `skipped`: the card did not run (see `skipReason`); neither a success nor a failure (CI-78). */
 	status: 'success' | 'skipped' | 'failed';
+	/** CI-78: why a skipped card did not run, e.g. `disabled`. */
+	skipReason?: string;
 	durationMs: number;
 	error?: string;
 	/**
@@ -1712,7 +1716,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						fieldLabel: fieldLabel,
 						fieldType: fieldType,
 						output: undefined,
-						status: 'success',
+						// CI-78: a disabled card did not run: skipped, never success
+						status: 'skipped',
+						skipReason: SKIP_REASON_DISABLED,
 						durationMs: 0,
 						details: {
 							fieldLabel: fieldLabel,
@@ -3751,7 +3757,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				fieldLabel,
 				fieldType,
 				output: undefined,
-				status: 'success',
+				status: 'skipped',
+				skipReason: SKIP_REASON_DISABLED,
 				durationMs,
 				details: { skipped: true, disabled: true, message: skipMsg }
 			};

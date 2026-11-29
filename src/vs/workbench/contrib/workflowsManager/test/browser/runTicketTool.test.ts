@@ -11,7 +11,7 @@ import { ITicketRunOptions, ITicketRunResult, ITicketWorkflowRuntimeService } fr
 import { ticketRunOriginOf } from '../../common/ticketRunContext.js';
 import { describeTicketRunForTool, IRunTicketTargetResolver, IRunTicketToolSummary, RUN_TICKET_TOOL_TEXT_LIMIT, RunTicketTool, RunTicketToolId, RunTicketToolReferenceName, summarizeTicketRunForTool } from '../../browser/tools/workflowTools.js';
 
-function step(fieldLabel: string, fieldType: string, status: 'success' | 'failed', extra: { output?: unknown; error?: string; failureIgnored?: boolean } = {}) {
+function step(fieldLabel: string, fieldType: string, status: 'success' | 'failed' | 'skipped', extra: { output?: unknown; error?: string; failureIgnored?: boolean; skipReason?: string } = {}) {
 	return { fieldId: fieldLabel, fieldLabel, fieldType, status, durationMs: 5, ...extra };
 }
 
@@ -44,7 +44,30 @@ suite('CI-74 anyagent_run_ticket', () => {
 		assert.ok(summary.steps[0].output!.startsWith('x'.repeat(RUN_TICKET_TOOL_TEXT_LIMIT) + '… [50 more characters]'));
 		assert.strictEqual(summary.steps[1].output, 'true');
 		assert.strictEqual(summary.steps[2].output, '{"a":1}');
-		assert.strictEqual(describeTicketRunForTool(summary), 'Ticket \'ANYAG-0202\' ran successfully in 42ms (3 steps, 1/1 Checks passed, 1 ignored failure(s))');
+		assert.strictEqual(describeTicketRunForTool(summary), 'Ticket \'ANYAG-0202\' ran successfully in 42ms (3 steps: 2 succeeded, 1 failed (ignored), 1/1 Checks passed)');
+	});
+
+	test('CI-78: disabled cards are skipped (reason "disabled"), never success; the run still succeeds', () => {
+		const summary = summarizeTicketRunForTool(runResult(true, [
+			step('Init Repo', 'git', 'success', { output: 'ok' }),
+			step('Commit Step', 'git', 'skipped', { skipReason: 'disabled' }),
+			step('Checkout Step', 'git', 'skipped', { skipReason: 'disabled' }),
+			step('Check Off', 'check', 'skipped', { skipReason: 'disabled' }),
+			step('Check On', 'check', 'success', { output: true })
+		]), 'AI Agent');
+		assert.strictEqual(summary.success, true);
+		assert.strictEqual(summary.failedStep, null);
+		assert.deepStrictEqual(summary.steps.filter(s => s.label.endsWith('Step')).map(s => ({ label: s.label, status: s.status, reason: s.reason, output: s.output })), [
+			{ label: 'Commit Step', status: 'skipped', reason: 'disabled', output: undefined },
+			{ label: 'Checkout Step', status: 'skipped', reason: 'disabled', output: undefined }
+		]);
+		assert.strictEqual(summary.steps[0].reason, undefined, 'a card that ran has no skip reason');
+		assert.deepStrictEqual(summary.checks, [{ label: 'Check On', passed: true }], 'a disabled Check did not run: not listed as passed');
+		assert.strictEqual(summary.stepCounts, '5 steps: 2 succeeded, 3 skipped (disabled)');
+		assert.strictEqual(describeTicketRunForTool(summary), 'Ticket \'ANYAG-0202\' ran successfully in 42ms (5 steps: 2 succeeded, 3 skipped (disabled), 1/1 Checks passed)');
+		const legacy = summarizeTicketRunForTool(runResult(true, [{ ...step('Old', 'git', 'skipped'), details: { skipped: true, disabled: true } }]), 'AI Agent');
+		assert.strictEqual(legacy.steps[0].reason, 'disabled');
+		assert.match(new RunTicketTool({} as ITicketWorkflowRuntimeService, {} as IRunTicketTargetResolver).getToolData().modelDescription, /"skipped" \(reason "disabled": the card is disabled\) did NOT run/);
 	});
 
 	test('the summary of a failed run names the failed step and its reason', () => {

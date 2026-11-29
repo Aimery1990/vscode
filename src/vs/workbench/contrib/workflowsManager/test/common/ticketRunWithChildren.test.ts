@@ -8,6 +8,7 @@ import {
 	collectExternalDependencies, defaultTreeSelection, describeRunCheckResult, describeRunCount, describeRunOutcome, describeRunProgress, describeRunWithChildrenSummary, runSummaryTone, summarizeRunChecks, IExternalTicket, IRunTreeNode, planRunGraph,
 	planRunWithChildren, RunWithChildrenSelection, summarizeRunWithChildren
 } from '../../common/ticketRunWithChildren.js';
+import { countStepOutcomes } from '../../common/stepOutcome.js';
 
 function node(id: string, children: IRunTreeNode[] = [], extra: Partial<IRunTreeNode> = {}): IRunTreeNode {
 	return { id, folder: `f:${id}`, removed: false, ownPart: true, children, ...extra };
@@ -189,5 +190,21 @@ suite('CI-75 Run Ticket and Its Children — planner', () => {
 		for (const text of [describeRunOutcome({ outcome: 'succeeded' }), describeRunWithChildrenSummary(summarizeRunWithChildren('P', 'User', [], [{ id: 'P', outcome: 'succeeded', isRoot: true }], [], 'Done'))]) {
 			assert.ok(!/\bpass(ed)?\b/i.test(text), `no "pass" for a run: ${text}`);
 		}
+	});
+
+	test('CI-78: a run with skipped (disabled) cards never reads as "all succeeded"', () => {
+		const steps = countStepOutcomes([
+			{ status: 'success' }, { status: 'success' }, { status: 'success' }, { status: 'success' }, { status: 'success' },
+			{ status: 'skipped', skipReason: 'disabled' }, { status: 'skipped', details: { skipped: true, disabled: true } }
+		]);
+		assert.strictEqual(describeRunOutcome({ outcome: 'succeeded', steps }), 'Run succeeded, 2 skipped (disabled)');
+		assert.strictEqual(describeRunOutcome({ outcome: 'succeeded', steps: countStepOutcomes([{ status: 'success' }]) }), 'Run succeeded');
+		const s = summarizeRunWithChildren('P', 'AI Agent', [], [
+			{ id: 'C', outcome: 'succeeded', isRoot: false, statusAfter: 'Done', steps },
+			{ id: 'P', outcome: 'succeeded', isRoot: true, statusAfter: 'Done', steps: countStepOutcomes([{ status: 'success' }]) }
+		], [], 'Done');
+		assert.strictEqual(describeRunWithChildrenSummary(s), 'Ran 2 tickets for P: 2 succeeded, 0 failed, 0 waiting for a person. Now: 1 Done. Skipped cards (did not run): C: 7 steps: 5 succeeded, 2 skipped (disabled). P is Done.');
+		// a disabled Check did not run: it is not counted as passed
+		assert.deepStrictEqual(summarizeRunChecks([{ fieldType: 'check', fieldLabel: 'Off', status: 'skipped' }, { fieldType: 'check', fieldLabel: 'On', status: 'success' }], 1), { total: 1, passed: 1 });
 	});
 });
