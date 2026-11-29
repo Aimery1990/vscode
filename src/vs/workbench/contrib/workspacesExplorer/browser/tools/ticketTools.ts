@@ -153,7 +153,7 @@ export class CreateTicketTool implements IToolImpl {
 					},
 					description: {
 						type: 'string',
-						description: 'Optional detailed description text.'
+						description: 'Optional detailed description text. Multi-line text is supported: use real line breaks (\\n), e.g. one numbered item per line.'
 					},
 					status: {
 						type: 'string',

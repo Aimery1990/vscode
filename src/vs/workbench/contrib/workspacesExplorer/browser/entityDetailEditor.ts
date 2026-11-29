@@ -47,6 +47,7 @@ import { readTopLevelMetadata } from '../common/workspaceLifecycle.js';
 import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { buildPriorityOptions, getPriorityColor, groupStatusOptions, ITemplateStatusLike, resolveEffectiveStatusOptions } from '../common/ticketStatusPicker.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
+import { decodeTicketDescription, formatTicketDescriptionValue, readTicketReadmeDescription, replaceTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
 import { checkTicketAttachments, readTicketAttachmentManifest, withTicketAttachmentChange } from './ticketAttachmentIntegrity.js';
 import { attachmentTamperTooltip, IAttachmentManifest } from '../common/ticketAttachmentIntegrity.js';
 import { clampFocusSelection, findFocusRestoreIndex, focusKindOf, focusOrdinalOf, IEditableFocusKey, IFocusTargetInfo, isStrayKeyboardClick, TICKET_PAGE_DESTRUCTIVE_BUTTON_SELECTOR, wasFocusedByTab } from '../common/ticketPageFocus.js';
@@ -6073,9 +6074,7 @@ export class EntityDetailEditor extends EditorPane {
 				readmeTitle = titleMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
 				continue;
 			}
-			const descMatch = line.match(/^\s*-\s*\*\*Description\*\*:\s*(.*)$/i);
-			if (descMatch) {
-				readmeDesc = descMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
+			if (/^\s*-\s*\*\*Description\*\*:/i.test(line)) {
 				continue;
 			}
 			if (line.startsWith('---') || (line.startsWith('## ') && !line.startsWith('## Overview'))) {
@@ -6085,6 +6084,8 @@ export class EntityDetailEditor extends EditorPane {
 				readmeNotesLines.push(line);
 			}
 		}
+		// UI-46: the Description is stored on one line with `<br>` for its line breaks
+		readmeDesc = (readTicketReadmeDescription(readmeContent) ?? '').replace(/^[`'"]+|[`'"]+$/g, '');
 
 		// 3. Parse instruction.md
 		let typePrompt = '';
@@ -6146,7 +6147,7 @@ export class EntityDetailEditor extends EditorPane {
 		const workspaceId = metadata['Workspace ID'] || instWorkspaceId || readmeWorkspaceId || '';
 		const ticketType = metadata['Ticket Type'] || this._entityType || 'job';
 		const title = readmeTitle || metadata['Title'] || customMetadata['Title'] || customMetadata['title'] || this._entityName || ticketId;
-		const description = (readmeDesc && readmeDesc !== 'None') ? readmeDesc : (metadata['Description'] || customMetadata['Description'] || customMetadata['description'] || '');
+		const description = (readmeDesc && readmeDesc !== 'None') ? readmeDesc : decodeTicketDescription(metadata['Description'] || customMetadata['Description'] || customMetadata['description'] || '');
 
 		const resolvedGitRemote = metadata['Git Remote URL'] ||
 			metadata['Git Repository'] ||
@@ -6199,7 +6200,6 @@ export class EntityDetailEditor extends EditorPane {
 		const lines = content.split(/\r?\n/);
 		const newLines: string[] = [];
 		let foundTitle = false;
-		let foundDesc = false;
 
 		for (let i = 0; i < lines.length; i++) {
 			const line = lines[i];
@@ -6213,27 +6213,26 @@ export class EntityDetailEditor extends EditorPane {
 				}
 				continue;
 			}
-			if (line.match(/^\s*-\s*\*\*Description\*\*:/i)) {
-				if (newDesc !== undefined) {
-					newLines.push(`- **Description**: ${newDesc}`);
-					foundDesc = true;
-				} else {
-					newLines.push(line);
-					foundDesc = true;
-				}
-				continue;
-			}
 			newLines.push(line);
 		}
 
 		if (!foundTitle && newTitle !== undefined) {
 			newLines.splice(1, 0, `- **Title**: ${newTitle}`);
 		}
-		if (!foundDesc && newDesc !== undefined) {
-			newLines.splice(2, 0, `- **Description**: ${newDesc}`);
+		let updated = newLines.join('\n');
+		if (newDesc !== undefined) {
+			// UI-46: one line in the file, `<br>` for each line break (legacy continuation lines are folded in)
+			const replaced = replaceTicketReadmeDescription(updated, newDesc);
+			if (replaced.found) {
+				updated = replaced.content;
+			} else {
+				const withDesc = updated.split('\n');
+				withDesc.splice(2, 0, `- **Description**: ${formatTicketDescriptionValue(newDesc)}`);
+				updated = withDesc.join('\n');
+			}
 		}
 
-		return newLines.join('\n');
+		return updated;
 	}
 
 	private _updateTicketMdContent(content: string, updates: { [key: string]: string }, customUpdates?: { [key: string]: string }): string {
@@ -6289,7 +6288,8 @@ export class EntityDetailEditor extends EditorPane {
 			if (match && !inSelfDefined) {
 				const key = match[1].trim();
 				if (updates[key] !== undefined) {
-					newLines.push(`- **${key}**: ${updates[key]}`);
+					// UI-46: a Description line keeps its line breaks as `<br>` (one line in the file)
+					newLines.push(`- **${key}**: ${key === 'Description' ? formatTicketDescriptionValue(updates[key]) : updates[key]}`);
 					continue;
 				}
 			}
@@ -7666,7 +7666,7 @@ export class EntityDetailEditor extends EditorPane {
 		textarea.className = 'input-field';
 		textarea.rows = 8;
 		textarea.value = curDesc;
-		textarea.placeholder = 'Enter description (Markdown supported)...';
+		textarea.placeholder = 'Enter description (Markdown supported, one item per line)...';
 		textarea.style.cssText = 'width: 100%; box-sizing: border-box; background: var(--vscode-input-background, #1e1e1e); color: var(--vscode-input-foreground, #eee); border: 1px solid var(--vscode-focusBorder, #007acc); border-radius: 6px; padding: 10px 12px; font-size: 12.5px; font-family: var(--vscode-editor-font-family, inherit); line-height: 1.5; outline: none; resize: vertical;';
 		wrapper.appendChild(textarea);
 
@@ -7675,7 +7675,7 @@ export class EntityDetailEditor extends EditorPane {
 
 		const hint = document.createElement('span');
 		hint.style.cssText = 'font-size: 11px; opacity: 0.55;';
-		hint.textContent = 'Ctrl+Enter or Cmd+Enter to save, Esc to cancel';
+		hint.textContent = 'Enter for a new line · Ctrl+Enter or Cmd+Enter to save · Esc to cancel';
 		btnRow.appendChild(hint);
 
 		const cancelBtn = document.createElement('button');
@@ -8270,17 +8270,15 @@ export class EntityDetailEditor extends EditorPane {
 
 		// 3. Summary from Description
 		if (meta['Description'] && meta['Description'] !== 'None' && meta['Description'] !== 'null') {
-			summary = meta['Description'].trim();
+			summary = ticketDescriptionOneLine(decodeTicketDescription(meta['Description'].trim()));
 		}
 
 		if (!summary && readmeContent) {
 			const lines = readmeContent.split(/\r?\n/);
-			for (const line of lines) {
-				const descMatch = line.match(/^\s*-\s*\*\*Description\*\*:\s*(.*)$/i);
-				if (descMatch && descMatch[1].trim() && descMatch[1].trim() !== 'None') {
-					summary = descMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-					break;
-				}
+			// UI-46: the stored Description has `<br>` line breaks; a summary is one line
+			const readmeDescription = (readTicketReadmeDescription(readmeContent) ?? '').trim();
+			if (readmeDescription && readmeDescription !== 'None') {
+				summary = ticketDescriptionOneLine(readmeDescription).replace(/^[`'"]+|[`'"]+$/g, '');
 			}
 			if (!summary) {
 				for (const line of lines) {

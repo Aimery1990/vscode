@@ -27,6 +27,7 @@ import { isIndependentValue, setIndependentFromParentLine } from '../../common/t
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode, getRetiredGlobalWorkspaceMessage } from '../../../customModules/common/anyagentGlobalPaths.js';
 import { parseDependsOn, readDependsOn, setDependsOnLine, setFollowDependenciesLine } from '../../common/ticketDependencies.js';
+import { decodeTicketDescription, readTicketReadmeDescription, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { invalidateTicketDependencyIndex } from '../../../workflowsManager/browser/ticketDependencyUpdater.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
@@ -1332,8 +1333,9 @@ export class TicketDataEngine {
 			}
 			// 2. Description
 			else if (path === '/Description' || path === 'Description' || path === '/README/Description') {
-				const descVal = rawVal || 'None';
-				readmeContent = readmeContent.replace(/^-\s*\*\*Description\*\*:\s*.*$/m, () => `- **Description**: ${descVal}`);
+				// UI-46: the tool takes real line breaks; the file keeps the value on one line (`<br>` per break)
+				const descVal = (rawVal === undefined || rawVal === null) ? '' : (typeof rawVal === 'string' ? rawVal : String(rawVal));
+				readmeContent = replaceTicketReadmeDescription(readmeContent, descVal).content;
 				readmeModified = true;
 			}
 			// 3. Status
@@ -1707,6 +1709,10 @@ export class TicketDataEngine {
 						change.new_full_text = await readTicketFieldVersion(this.fileService, paths.folderUri, r.newPath);
 					}
 				}
+				if (r.field === 'description') {
+					// UI-46: the change log keeps the stored form (`<br>`); the AI sees real line breaks
+					decodeHistoryDescription(change);
+				}
 				changes.push(change);
 			}
 		}
@@ -1819,10 +1825,11 @@ export class TicketDataEngine {
 
 	private _parseReadmeMd(content: string): { title?: string; description?: string } {
 		const titleMatch = content.match(/^-\s*\*\*Title\*\*:\s*(.+)$/m);
-		const descMatch = content.match(/^-\s*\*\*Description\*\*:\s*(.+)$/m);
+		// UI-46: decoded to real line breaks (stored with `<br>`)
+		const description = readTicketReadmeDescription(content)?.trim();
 		return {
 			title: titleMatch ? titleMatch[1].trim() : undefined,
-			description: descMatch ? descMatch[1].trim() : undefined
+			description: description || undefined
 		};
 	}
 
@@ -2426,5 +2433,21 @@ export class TicketDataEngine {
 			db_table_name: tableName,
 			sqlite_result: sqliteResult
 		};
+	}
+}
+
+/** UI-46: the Description values of a history record with real line breaks instead of the stored `<br>` tokens. */
+function decodeHistoryDescription(change: ITicketHistoryChange): void {
+	if (change.old !== undefined) {
+		change.old = decodeTicketDescription(change.old);
+	}
+	if (change.new !== undefined) {
+		change.new = decodeTicketDescription(change.new);
+	}
+	if (change.old_full_text !== undefined) {
+		change.old_full_text = decodeTicketDescription(change.old_full_text);
+	}
+	if (change.new_full_text !== undefined) {
+		change.new_full_text = decodeTicketDescription(change.new_full_text);
 	}
 }

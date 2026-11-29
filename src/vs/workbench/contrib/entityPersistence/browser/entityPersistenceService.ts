@@ -18,6 +18,7 @@ import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlo
 import { normalizeTicketLabels } from '../../workspacesExplorer/common/ticketLabels.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
+import { formatTicketDescriptionValue } from '../../workspacesExplorer/common/ticketDescription.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 const SNAPSHOTS_STORAGE_KEY = 'anyagent.entityPersistence.snapshots';
@@ -496,7 +497,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		readmeContent += `- **Ticket ID**: ${ticketId}\n`;
 		readmeContent += `- **Ticket Type**: ${type}\n`;
 		readmeContent += `- **Title**: ${snapshot.title || snapshot.entityName}\n`;
-		readmeContent += `- **Description**: ${description || 'None'}\n`;
+		readmeContent += `- **Description**: ${formatTicketDescriptionValue(description)}\n`;
 		readmeContent += `- **Parent Path**: ${parentRelPath}\n`;
 		readmeContent += `- **Ego MDs Paths**:\n`;
 		readmeContent += `  - [instruction.md](${instructionRel})\n`;

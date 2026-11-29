@@ -61,6 +61,7 @@ import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlo
 import { createDefaultCategoryMap, readTicketStatus, readTopLevelMetadata, STATUS_CATEGORIES, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { buildPriorityOptions, DEFAULT_TICKET_PRIORITY, findStatusOption, findTemplateForType, groupStatusOptions, resolveEffectiveStatusOptions } from '../common/ticketStatusPicker.js';
 import { describeRestoreDecision } from '../common/ticketRestore.js';
+import { decodeTicketDescription, readTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
 import { describeHiddenTickets, describeStatusFilter, FINISHED_CATEGORIES, HIDDEN_STATUS_CATEGORIES_STORAGE_KEY, LEGACY_HIDE_FINISHED_TICKETS_STORAGE_KEY, resolveHiddenCategories, serializeHiddenCategories, toggleHiddenCategory } from '../common/ticketVisibility.js';
 import { getLabelColor } from '../common/ticketLabels.js';
 import { applyStatusFilterWithPaths, describeFilterPathRow, IStatusFilterVerdict } from '../common/ticketFilterPath.js';
@@ -6413,16 +6414,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 	private _extractEntityTitleAndSummary(meta: { [key: string]: string }, readmeContent: string, fallbackName: string): { title: string; summary: string } {
 		let title = meta['Title'] || meta['Entity Name'] || '';
-		let summary = meta['Description'] || meta['Summary'] || '';
+		// UI-46: the stored Description has `<br>` line breaks; a summary is one line
+		let summary = meta['Description'] ? ticketDescriptionOneLine(decodeTicketDescription(meta['Description'])) : (meta['Summary'] || '');
 
 		if (!summary && readmeContent) {
 			const lines = readmeContent.split(/\r?\n/);
-			for (const line of lines) {
-				const descMatch = line.match(/^\s*-\s*\*\*Description\*\*:\s*(.*)$/i);
-				if (descMatch && descMatch[1].trim() && descMatch[1].trim() !== 'None') {
-					summary = descMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-					break;
-				}
+			const readmeDescription = (readTicketReadmeDescription(readmeContent) ?? '').trim();
+			if (readmeDescription && readmeDescription !== 'None') {
+				summary = ticketDescriptionOneLine(readmeDescription).replace(/^[`'"]+|[`'"]+$/g, '');
 			}
 			if (!summary) {
 				for (const line of lines) {

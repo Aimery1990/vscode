@@ -26,6 +26,7 @@ import { defaultTtsModelFor, defaultTtsVoiceFor } from '../../agentsManager/comm
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWorklogStorage.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
+import { decodeTicketDescription } from '../../workspacesExplorer/common/ticketDescription.js';
 import { checkTicketAttachments, withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import { readTicketFileResolved, ticketFolderOfFile } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { decideTicketRunStatus } from './runCompletionStatus.js';
@@ -6479,7 +6480,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							} else if (key === 'Title') {
 								if (val) { title = val; }
 							} else if (key === 'Description') {
-								if (val) { description = val; }
+								if (val) { description = decodeTicketDescription(val); }
 							} else if (key === 'Status') {
 								if (val) { status = val; }
 							} else if (key === 'Priority') {
@@ -6507,7 +6508,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						const tMatch = line.match(/^\s*-\s*\*\*Title\*\*:\s*(.*)$/i);
 						if (tMatch && tMatch[1].trim()) { title = tMatch[1].trim(); }
 						const dMatch = line.match(/^\s*-\s*\*\*Description\*\*:\s*(.*)$/i);
-						if (dMatch && dMatch[1].trim()) { description = dMatch[1].trim(); }
+						// UI-46: the stored Description has `<br>` for its line breaks
+						if (dMatch && dMatch[1].trim()) { description = decodeTicketDescription(dMatch[1].trim()); }
 						const idMatch = line.match(/^\s*-\s*\*\*Ticket ID\*\*:\s*(.*)$/i);
 						if (idMatch && idMatch[1].trim() && !ticketId) { ticketId = idMatch[1].trim(); }
 						const typeMatch = line.match(/^\s*-\s*\*\*Ticket Type\*\*:\s*(.*)$/i);
@@ -6524,7 +6526,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			title = customMetadata['Title'];
 		}
 		if (!description && customMetadata['Description']) {
-			description = customMetadata['Description'];
+			description = decodeTicketDescription(customMetadata['Description']);
 		}
 
 		const folderName = ticketUri.path.split('/').filter(Boolean).pop() || 'ticket';
