@@ -106,9 +106,20 @@ suite('ticketFieldFiles (CI-51)', () => {
 		await writeTicketFile(fileService, ticketUri, ticketMd(LONG_A), 'User');
 		const stored = await raw(ticketUri);
 		await fileService.del(rawCodeUri);
-		assert.strictEqual(await readTicketFileResolved(fileService, ticketUri), stored);
-		await writeTicketFile(fileService, ticketUri, stored.replace('Todo', 'Doing'), 'User');
-		assert.strictEqual(await raw(ticketUri), stored.replace('Todo', 'Doing'));
+		// CI-96 (2026-11-30): a dangling reference is real data damage, so the reader warns about it on purpose
+		// (ticketFieldFiles.ts readCurrentValues). Capture and expect the warning instead of leaking it into the
+		// suite's "unexpected console output" check.
+		const warnings: string[] = [];
+		const originalWarn = console.warn;
+		console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); };
+		try {
+			assert.strictEqual(await readTicketFileResolved(fileService, ticketUri), stored);
+			await writeTicketFile(fileService, ticketUri, stored.replace('Todo', 'Doing'), 'User');
+			assert.strictEqual(await raw(ticketUri), stored.replace('Todo', 'Doing'));
+		} finally {
+			console.warn = originalWarn;
+		}
+		assert.ok(warnings.length > 0 && warnings.every(w => w === `[TicketFieldFiles] Referenced field file is missing: ${rawCodeUri.toString()}`), warnings.join('\n'));
 	});
 
 	test('README description and instruction prompt are externalized; title never', async () => {

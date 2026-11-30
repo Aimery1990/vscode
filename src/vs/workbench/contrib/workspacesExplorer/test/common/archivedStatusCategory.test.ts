@@ -21,8 +21,8 @@ suite('Archived status category (CI-88)', () => {
 		const others = STATUS_CATEGORIES.filter(c => c !== 'Archived').map(c => STATUS_CATEGORY_COLORS[c].text);
 		assert.ok(!others.includes(STATUS_CATEGORY_COLORS['Archived'].text));
 		assert.deepStrictEqual(createEmptyCategoryMap()['Archived'], []);
-		// the default lifecycle gets no Archived status; it is added by the user
-		assert.deepStrictEqual(lifecycleFromCategoryMap(createDefaultCategoryMap()).statuses, ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed']);
+		// 2026-11-30 (CI-96): CI-94 gives the default lifecycle an Archived status (CI-88 had left it to the user); category order here
+		assert.deepStrictEqual(lifecycleFromCategoryMap(createDefaultCategoryMap()).statuses, ['Todo', 'In Progress', 'Done', 'Blocked', 'Archived', 'Removed']);
 	});
 
 	test('inferCategory: names with "archive" are Archived, no longer Removed', () => {
