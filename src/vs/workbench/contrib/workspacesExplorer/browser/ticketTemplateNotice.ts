@@ -3,6 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $ } from '../../../../base/browser/dom.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { IRemovedValue, versionLabel } from '../../customModules/common/templateSnapshot.js';
 
 /*
@@ -53,20 +55,48 @@ ${sel('.ticket-template-version-hint-dismiss')} {
 }
 ${sel('.ticket-template-version-hint:hover')} { text-decoration: underline; }
 ${sel('.ticket-template-version-hint-dismiss:hover')} { opacity: 1; background: rgba(167, 139, 250, 0.18); }
+${sel('.ticket-template-version-controls')} {
+	display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; flex: none; white-space: nowrap;
+}
+${sel('.ticket-template-version-controls .ticket-template-version-hint')} { padding: 0 6px 0 7px; font-size: 10.5px; line-height: 16px; }
+${sel('.ticket-change-template-version-icon')} {
+	display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; margin: 0;
+	border: none; border-radius: 4px; background: transparent; cursor: pointer; opacity: 0.8;
+	color: var(--vscode-descriptionForeground);
+}
+${sel('.ticket-change-template-version-icon .codicon')} { font-size: 12px; }
+${sel('.ticket-change-template-version-icon:hover')} {
+	opacity: 1; color: var(--vscode-foreground); background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.15));
+}
+${sel('.ticket-change-template-version-icon:focus-visible')} { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
 ${sel('.ticket-template-version-pill', LIGHT)} { background: rgba(124, 58, 237, 0.07); border-color: rgba(124, 58, 237, 0.35); color: #6d28d9; }
 ${sel('.ticket-template-version-hint-dot', LIGHT)} { background: #7c3aed; }
 ${sel('.ticket-template-version-hint-dismiss:hover', LIGHT)} { background: rgba(124, 58, 237, 0.12); }
 `;
 
-/** CI-85: "Change Template Version": move the ticket to any version of its template. */
+/**
+ * CI-85: "Change Template Version": move the ticket to any version of its template.
+ * UI-69: a very small plain grey icon at the end of the breadcrumb row (no pill, no colored background or border; a
+ * subtle hover), tooltip "Change Template Version" (see {@link TEMPLATE_VERSION_HINT_CSS}).
+ */
 export function buildChangeTemplateVersionButton(ticketVersion: number | undefined, onClick: () => void): HTMLElement {
-	const btn = $<HTMLButtonElement>('button.ticket-change-template-version-btn', {
+	const label = 'Change Template Version';
+	const btn = $<HTMLButtonElement>('button.ticket-change-template-version-icon', {
 		type: 'button',
-		title: `This ticket uses template ${versionLabel(ticketVersion)}. Move it to another version (upgrade or downgrade), component by component.`,
-		style: 'padding: 1px 8px; font-size: 11px; border-radius: 10px; cursor: pointer; background: transparent; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.15));'
-	}, 'Change Template Version');
-	btn.onclick = e => { e.preventDefault(); onClick(); };
+		title: label,
+		'aria-label': `${label} (this ticket uses template ${versionLabel(ticketVersion)})`,
+		'data-ticket-version': versionLabel(ticketVersion)
+	}, $(`span${ThemeIcon.asCSSSelector(Codicon.versions)}`));
+	btn.onclick = e => { e.preventDefault(); e.stopPropagation(); onClick(); };
 	return btn;
+}
+
+/**
+ * UI-69: the template version controls at the end of the breadcrumb row: the purple "vN available" hint (CI-99, only
+ * when given) next to the small "Change Template Version" icon; kept on one line.
+ */
+export function buildTemplateVersionControls(changeButton: HTMLElement, hint?: HTMLElement): HTMLElement {
+	return $('span.ticket-template-version-controls', undefined, ...(hint ? [hint] : []), changeButton);
 }
 
 function preview(value: string): string {
