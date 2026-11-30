@@ -76,6 +76,26 @@ export interface ITicketStorageEnvironment {
 	ticketType: string;
 }
 
+/**
+ * CI-98: saves into one Worklogs folder run one at a time (in this process). Picking a free file name is "exists?
+ * then write", so two saves at once (e.g. the dependency updater and a run logging the same ticket) could pick the
+ * same name and one entry overwrote the other.
+ */
+const worklogsDirQueues = new Map<string, Promise<unknown>>();
+
+function serializeByWorklogsDir<T>(key: string, task: () => Promise<T>): Promise<T> {
+	const previous = worklogsDirQueues.get(key) ?? Promise.resolve();
+	const next = previous.then(task, task);
+	const settled = next.then(() => undefined, () => undefined);
+	worklogsDirQueues.set(key, settled);
+	settled.then(() => {
+		if (worklogsDirQueues.get(key) === settled) {
+			worklogsDirQueues.delete(key);
+		}
+	});
+	return next;
+}
+
 export class TicketWorklogStorage {
 
 	private _splitThresholdBytes: number;
@@ -249,19 +269,23 @@ export class TicketWorklogStorage {
 	 */
 	public async saveWorklog(entityUri: URI, record: IWorklogRecord, options?: { customDate?: Date; splitThresholdBytes?: number }): Promise<IWorklogEntry> {
 		const env = await this.resolveAndEnsureTicketEnvironment(entityUri);
+		return serializeByWorklogsDir(env.worklogsDir.toString(), () => this._saveWorklogIn(env, record, options));
+	}
+
+	private async _saveWorklogIn(env: ITicketStorageEnvironment, record: IWorklogRecord, options?: { customDate?: Date; splitThresholdBytes?: number }): Promise<IWorklogEntry> {
 		const dateObj = options?.customDate || new Date();
 		let dateStamp = this.formatDateStamp(dateObj);
 		const fullDateTime = this.formatFullDateTime(dateObj);
 		const threshold = options?.splitThresholdBytes || this._splitThresholdBytes;
 
-		// Ensure collision resistance: if Ticket_{id}_{dateStamp}_001.log already exists, increment dateStamp
+		// Ensure collision resistance: if Ticket_{id}_{dateStamp}_001.log already exists, increment dateStamp.
+		// CI-98: no cap on the attempts (after 10 taken seconds the 10th file used to be overwritten: a burst of
+		// entries, e.g. "Run Ticket and Its Children", lost work log entries).
 		let checkFilename = this.buildLogFilename(env.ticketId, dateStamp, 1);
-		let attempts = 0;
-		while (await this.fileService.exists(URI.joinPath(env.worklogsDir, checkFilename)) && attempts < 10) {
+		while (await this.fileService.exists(URI.joinPath(env.worklogsDir, checkFilename))) {
 			dateObj.setSeconds(dateObj.getSeconds() + 1);
 			dateStamp = this.formatDateStamp(dateObj);
 			checkFilename = this.buildLogFilename(env.ticketId, dateStamp, 1);
-			attempts++;
 		}
 
 		// Compose entry body and header
