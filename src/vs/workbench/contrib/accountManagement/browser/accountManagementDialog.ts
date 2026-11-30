@@ -24,9 +24,10 @@ import { IVoiceModel, IVoiceModelService, VOICE_PROVIDER_CATALOG, VoiceModelProv
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { IRequestService } from '../../../../platform/request/common/request.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
+import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPriceCatalog, lookupModelPrice } from '../../agentsManager/browser/modelPricing.js';
 
-export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
+export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Credentials' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
 
 const ttPolicy = createTrustedTypesPolicy('accountManagementDialog', { createHTML: value => value });
 
@@ -59,6 +60,9 @@ export class AccountManagementDialog extends Disposable {
 		super();
 	}
 
+	/** The Credentials tab (CI-34); cleared whenever a tab is rendered again or the dialog closes. */
+	private readonly _credentialsDisposables = this._register(new DisposableStore());
+
 	/** Listeners of the Agent Customizations tab; cleared whenever the tab is rendered again or the dialog closes. */
 	private readonly _customizationsDisposables = this._register(new DisposableStore());
 
@@ -81,6 +85,7 @@ export class AccountManagementDialog extends Disposable {
 		}
 		this.renderNavFn = undefined;
 		this._customizationsDisposables.clear();
+		this._credentialsDisposables.clear();
 	}
 
 	public async show(initialTab: AccountPanelTab = 'Account'): Promise<void> {
@@ -230,7 +235,8 @@ export class AccountManagementDialog extends Disposable {
 				items: [
 					{ id: 'Account', label: 'Account Profile' },
 					{ id: 'General', label: 'General' },
-					{ id: 'Permissions', label: 'Workspace Permissions' }
+					{ id: 'Permissions', label: 'Workspace Permissions' },
+					{ id: 'Credentials', label: 'Credentials' }
 				]
 			},
 			{
@@ -325,11 +331,17 @@ export class AccountManagementDialog extends Disposable {
 
 	private async renderContent(container: HTMLElement, targetDocument: Document): Promise<void> {
 		container.textContent = '';
+		this._credentialsDisposables.clear();
 
 		if (this.activeTab === 'Account') {
 			await this.renderAccountTab(container, targetDocument);
 		} else if (this.activeTab === 'Permissions') {
 			await this.renderPermissionsTab(container, targetDocument);
+		} else if (this.activeTab === 'Credentials') {
+			// CI-34: Settings → Credentials
+			this._credentialsDisposables.clear();
+			const tab = this._credentialsDisposables.add(this.instantiationService.createInstance(CredentialsSettingsTab));
+			await tab.render(container, targetDocument);
 		} else if (this.activeTab === 'Models') {
 			await this.renderModelsTab(container, targetDocument);
 		} else if (this.activeTab === 'VoiceModels') {

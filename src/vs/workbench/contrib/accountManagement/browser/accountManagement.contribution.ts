@@ -74,8 +74,28 @@ export class AccountPreferencesAction extends Action2 {
 	}
 }
 
+/** CI-34: Settings → Credentials (also the "Manage Credentials" button next to every credential picker). */
+export class OpenCredentialsSettingsAction extends Action2 {
+	static readonly ID = 'anyagent.openCredentialsSettings';
+	constructor() {
+		super({
+			id: OpenCredentialsSettingsAction.ID,
+			title: localize2('openCredentialsSettings', "Open Credentials Settings"),
+			category: localize2('accounts', "Accounts"),
+			f1: true
+		});
+	}
+
+	public override run(accessor: ServicesAccessor): void {
+		const instantiationService = accessor.get(IInstantiationService);
+		const dialog = instantiationService.createInstance(AccountManagementDialog);
+		dialog.show('Credentials');
+	}
+}
+
 // Register actions globally at module load time
 registerAction2(OpenAccountPanelAction);
+registerAction2(OpenCredentialsSettingsAction);
 registerAction2(SignInOrLogInAction);
 registerAction2(AccountPreferencesAction);
 
