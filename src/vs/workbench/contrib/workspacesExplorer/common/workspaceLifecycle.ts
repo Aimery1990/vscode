@@ -66,8 +66,14 @@ export function createEmptyCategoryMap(): StatusCategoryMap {
 	return { 'Todo': [], 'In Progress': [], 'Done': [], 'Blocked': [], 'Archived': [], 'Removed': [] };
 }
 
+/** CI-94: the lifecycle of a new workspace: Archived is always there, last. */
+export const DEFAULT_WORKSPACE_STATUSES: readonly string[] = ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed', 'Archived'];
+export const DEFAULT_WORKSPACE_STATUS_MAPPING: { readonly [status: string]: CanonicalStatusCategory } = {
+	'Todo': 'Todo', 'In Progress': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Removed': 'Removed', 'Archived': 'Archived'
+};
+
 export function createDefaultCategoryMap(): StatusCategoryMap {
-	return { 'Todo': ['Todo'], 'In Progress': ['In Progress'], 'Done': ['Done'], 'Blocked': ['Blocked'], 'Archived': [], 'Removed': ['Removed'] };
+	return { 'Todo': ['Todo'], 'In Progress': ['In Progress'], 'Done': ['Done'], 'Blocked': ['Blocked'], 'Archived': ['Archived'], 'Removed': ['Removed'] };
 }
 
 export function cloneCategoryMap(map: StatusCategoryMap): StatusCategoryMap {

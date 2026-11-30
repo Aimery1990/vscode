@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule, IStatusDefinition } from '../../../entityPersistence/common/entityPersistence.js';
+import { ICustomField, ICustomModule, IStatusDefinition, LEGACY_DEFAULT_STATUS_DEFINITIONS } from '../../../entityPersistence/common/entityPersistence.js';
 import { applyMergeRows, statusMergeRows, templateMergeRows } from '../../common/templateMergeRows.js';
 import { templateContentHash } from '../../common/templateSnapshot.js';
 import { pickerHint } from '../../common/templateVersions.js';
@@ -29,8 +29,8 @@ suite('merge panel rows (UI-57)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('the xxx case: the only change is the "Archived" status: one row', () => {
-		const copy = tpl(F1, { version: 1, basedOnGlobalVersion: 1 });
-		const global = tpl(F1, { version: 2, statuses: [...DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
+		const copy = tpl(F1, { version: 1, basedOnGlobalVersion: 1, statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS] });
+		const global = tpl(F1, { version: 2, statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
 		const rows = templateMergeRows(copy, global);
 		assert.deepStrictEqual(rows.map(r => [r.key, r.change, r.label]), [['status:archived', 'added', '+ Status: Archived (category Removed)']]);
 		const merged = applyMergeRows(copy, global, rows, new Set(rows.map(r => r.key)));
@@ -60,8 +60,8 @@ suite('merge panel rows (UI-57)', () => {
 	});
 
 	test('component, after-run and other setting rows; N counts all of them', () => {
-		const copy = tpl(F1, { version: 3, prompt: 'old prompt', statusOnSuccessfulRun: 'Done' });
-		const global = tpl(F2, { version: 4, prompt: 'new prompt', icon: 'rocket', statusOnSuccessfulRun: 'Archived', statuses: [...DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
+		const copy = tpl(F1, { version: 3, prompt: 'old prompt', statusOnSuccessfulRun: 'Done', statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS] });
+		const global = tpl(F2, { version: 4, prompt: 'new prompt', icon: 'rocket', statusOnSuccessfulRun: 'Archived', statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
 		const rows = templateMergeRows(copy, global);
 		assert.deepStrictEqual(rows.map(r => r.key), [
 			'component:modified:notes', 'component:added:owner', 'component:deleted:amount', 'status:archived',
@@ -75,8 +75,8 @@ suite('merge panel rows (UI-57)', () => {
 	});
 
 	test('partial apply: only the checked rows; based on the global version and content; the rest recorded as skipped', () => {
-		const copy = tpl(F1, { version: 3, prompt: 'old prompt', basedOnGlobalVersion: 3 });
-		const global = tpl(F2, { version: 4, prompt: 'new prompt', icon: 'rocket', statuses: [...DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
+		const copy = tpl(F1, { version: 3, prompt: 'old prompt', basedOnGlobalVersion: 3, statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS] });
+		const global = tpl(F2, { version: 4, prompt: 'new prompt', icon: 'rocket', statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
 		const rows = templateMergeRows(copy, global);
 		const selected = new Set(['component:modified:notes', 'status:archived', 'setting:icon', 'component:deleted:amount']);
 		const merged = applyMergeRows(copy, global, rows, selected, new Set(['component:deleted:amount']));

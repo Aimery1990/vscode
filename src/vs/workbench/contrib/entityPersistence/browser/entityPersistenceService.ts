@@ -17,6 +17,7 @@ import { SUB_WORKFLOW_TYPE_DEFINITION, SUB_WORKFLOW_TYPE_PROMPT } from '../../cu
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { createTemplateSnapshot, isSnapshotTicketType, templateSnapshotUri, writeTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { templateForNewTicket } from '../../customModules/common/templateVersions.js';
+import { DEFAULT_WORKSPACE_STATUSES, DEFAULT_WORKSPACE_STATUS_MAPPING } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { normalizeTicketLabels } from '../../workspacesExplorer/common/ticketLabels.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
@@ -353,9 +354,9 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		mainMdContent += `- **Created At**: ${dateTimeFormatted}\n`;
 		mainMdContent += `- **Ticket Code**: ${snapshot.entityCode || 'None'}\n`;
 		if (type === 'workspace' || (snapshot.customMetadata && (snapshot.customMetadata['Ticket Statuses'] || snapshot.customMetadata['Removed Status'] || snapshot.customMetadata['Status Mapping']))) {
-			const statusesVal = (snapshot.customMetadata && snapshot.customMetadata['Ticket Statuses']) || 'Todo, In Progress, Done, Blocked, Removed';
+			const statusesVal = (snapshot.customMetadata && snapshot.customMetadata['Ticket Statuses']) || DEFAULT_WORKSPACE_STATUSES.join(', ');
 			const removedVal = (snapshot.customMetadata && snapshot.customMetadata['Removed Status']) || 'Removed';
-			const mappingVal = (snapshot.customMetadata && snapshot.customMetadata['Status Mapping']) || '{"Todo":"Todo","In Progress":"In Progress","Done":"Done","Blocked":"Blocked","Removed":"Removed"}';
+			const mappingVal = (snapshot.customMetadata && snapshot.customMetadata['Status Mapping']) || JSON.stringify(DEFAULT_WORKSPACE_STATUS_MAPPING);
 			mainMdContent += `- **Ticket Statuses**: ${statusesVal}\n`;
 			mainMdContent += `- **Status Mapping**: ${mappingVal}\n`;
 			mainMdContent += `- **Removed Status**: ${removedVal}\n`;

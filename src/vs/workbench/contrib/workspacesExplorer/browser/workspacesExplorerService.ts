@@ -13,7 +13,7 @@ import { describeTicketCheckRun, detectTicketFailure, hasCheckComponent, ITicket
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ITicketLabelDefinition, parseLabelDefinitions, renameTicketLabels, serializeLabelDefinitions, TICKET_LABELS_METADATA_KEY } from '../common/ticketLabels.js';
-import { inferStatusCategory, migrateStatus, readTicketLabels, readTicketStatus, REMOVED_STATUS_KEY, setTicketLabelsLine, setTicketStatusLine, STATUS_MAPPING_KEY, TICKET_STATUSES_KEY, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
+import { DEFAULT_WORKSPACE_STATUSES, DEFAULT_WORKSPACE_STATUS_MAPPING, inferStatusCategory, migrateStatus, readTicketLabels, readTicketStatus, REMOVED_STATUS_KEY, setTicketLabelsLine, setTicketStatusLine, STATUS_MAPPING_KEY, TICKET_STATUSES_KEY, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspacesService, isRecentFolder, isRecentWorkspace } from '../../../../platform/workspaces/common/workspaces.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -1598,7 +1598,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		}
 
 		const buildInfo = (statuses: string[], mapping: { [key: string]: CanonicalStatusCategory }, removedStatus?: string, labels: readonly ITicketLabelDefinition[] = []): IWorkspaceStatusesInfo => {
-			const safeStatuses = statuses.length > 0 ? statuses : ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed'];
+			const safeStatuses = statuses.length > 0 ? statuses : [...DEFAULT_WORKSPACE_STATUSES];
 			const safeMapping: { [key: string]: CanonicalStatusCategory } = { ...mapping };
 			for (const st of safeStatuses) {
 				if (!safeMapping[st]) {
@@ -1692,14 +1692,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		}
 
 		const fallbackInfo = buildInfo(
-			['Todo', 'In Progress', 'Done', 'Blocked', 'Removed'],
-			{
-				'Todo': 'Todo',
-				'In Progress': 'In Progress',
-				'Done': 'Done',
-				'Blocked': 'Blocked',
-				'Removed': 'Removed'
-			},
+			[...DEFAULT_WORKSPACE_STATUSES],
+			{ ...DEFAULT_WORKSPACE_STATUS_MAPPING },
 			'Removed',
 			fallbackLabels
 		);

@@ -65,7 +65,7 @@ import { MASKED_SECRET, maskBrowserCredentials } from '../../customModules/commo
 import { FREESTYLE_TICKET_COLOR, FREESTYLE_TICKET_LABEL, FREESTYLE_TICKET_TYPE, FREESTYLE_TYPE_PROMPT, isFreestyleTicketType } from '../../customModules/common/freestyleTicket.js';
 import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
-import { createDefaultCategoryMap, readTicketStatus, readTopLevelMetadata, STATUS_CATEGORIES, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
+import { createDefaultCategoryMap, DEFAULT_WORKSPACE_STATUSES, readTicketStatus, readTopLevelMetadata, STATUS_CATEGORIES, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { buildPriorityOptions, DEFAULT_TICKET_PRIORITY, findStatusOption, findTemplateForType, groupStatusOptions, resolveEffectiveStatusOptions } from '../common/ticketStatusPicker.js';
 import { describeRestoreDecision } from '../common/ticketRestore.js';
 import { decodeTicketDescription, readTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
@@ -3235,7 +3235,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		const headerLeft = append(statusHeader, $('div', { style: 'display: flex; align-items: center; gap: 6px;' }));
 		append(headerLeft, $('label', { style: 'font-size: 11.5px; opacity: 0.85; font-weight: 500; cursor: pointer; color: inherit;' }, 'Ticket Statuses Lifecycle (6 Categories):'));
-		const summarySpan = append(headerLeft, $('span', { style: 'font-size: 10px; opacity: 0.45;' }, '(Todo, In Progress, Done, Blocked, Removed)'));
+		const summarySpan = append(headerLeft, $('span', { style: 'font-size: 10px; opacity: 0.45;' }, `(${DEFAULT_WORKSPACE_STATUSES.join(', ')})`));
 
 		const toggleBtn = append(statusHeader, $('span', {
 			style: 'font-size: 10px; opacity: 0.65; background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.1); cursor: pointer;'

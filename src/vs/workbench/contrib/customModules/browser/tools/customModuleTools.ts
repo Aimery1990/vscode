@@ -434,7 +434,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					},
 					statuses: {
 						type: 'array',
-						description: 'Custom operational lifecycle statuses for tickets of this module type. If omitted, defaults to the 5 default stages (Todo, In Progress, Done, Blocked, Removed). Categories: Todo, In Progress, Done, Blocked, Archived (finished and kept for the record: counts as done, stays visible), Removed (cancelled: hidden).',
+						description: 'Custom operational lifecycle statuses for tickets of this module type. If omitted, defaults to the 6 default stages (Todo, In Progress, Done, Blocked, Removed, Archived). Categories: Todo, In Progress, Done, Blocked, Archived (finished and kept for the record: counts as done, stays visible), Removed (cancelled: hidden).',
 						items: {
 							type: 'object',
 							properties: {

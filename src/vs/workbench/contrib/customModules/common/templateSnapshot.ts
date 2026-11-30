@@ -6,7 +6,7 @@ import { StringSHA1 } from '../../../../base/common/hash.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
+import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule, LEGACY_DEFAULT_STATUS_DEFINITIONS, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { legacyComponentId, matchSavedComponents } from './componentNames.js';
 import { isFreestyleTicketType } from './freestyleTicket.js';
 import { parseTemplateYaml } from './templateYaml.js';
@@ -730,7 +730,8 @@ export function templateContentHash(template: object): string {
 			continue;
 		}
 		// the designer writes the default statuses out when it saves: the same as none
-		if (k === 'statuses' && stableStringify(v) === stableStringify(DEFAULT_STATUS_DEFINITIONS)) {
+		// (the pre-CI-94 defaults too: hashes of existing templates stay as they were; Archived is always there)
+		if (k === 'statuses' && (stableStringify(v) === stableStringify(DEFAULT_STATUS_DEFINITIONS) || stableStringify(v) === stableStringify(LEGACY_DEFAULT_STATUS_DEFINITIONS))) {
 			continue;
 		}
 		rest[k] = v;

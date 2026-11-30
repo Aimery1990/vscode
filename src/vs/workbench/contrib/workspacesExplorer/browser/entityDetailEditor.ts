@@ -49,7 +49,7 @@ import { CanonicalStatusCategory, IWorkspacesExplorerService, IWorkspaceStatuses
 import { getLabelColor, hasTicketLabel, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
 import { ensureThemedControlRules, openWorkspaceLifecycleDialog, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLifecycleEditor.js';
 import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOn, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
-import { readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
+import { DEFAULT_WORKSPACE_STATUSES, DEFAULT_WORKSPACE_STATUS_MAPPING, readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { getTicketDependencyUpdater, invalidateTicketDependencyIndex, ITicketCompletionState } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { AFTER_A_RUN_RULE_NOTE, CompletionPanelSection, describeCompletionPanel } from '../common/ticketCompletionRule.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
@@ -1079,14 +1079,8 @@ export class EntityDetailEditor extends EditorPane {
 	/** CI-83: values of components removed by template updates (read-only list). */
 	private _removedComponentValues: IRemovedValue[] = [];
 	private _workspaceStatuses: IWorkspaceStatusesInfo = {
-		statuses: ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed'],
-		mapping: {
-			'Todo': 'Todo',
-			'In Progress': 'In Progress',
-			'Done': 'Done',
-			'Blocked': 'Blocked',
-			'Removed': 'Removed'
-		},
+		statuses: [...DEFAULT_WORKSPACE_STATUSES],
+		mapping: { ...DEFAULT_WORKSPACE_STATUS_MAPPING },
 		removedStatus: 'Removed',
 		initialStatus: 'Todo',
 		getCategory: (st?: string) => {

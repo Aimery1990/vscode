@@ -1102,13 +1102,23 @@ export interface IStatusDefinition {
 	description?: string;
 }
 
-export const DEFAULT_STATUS_DEFINITIONS: IStatusDefinition[] = [
+/**
+ * The status lifecycle before CI-94 (no Archived). Kept so the content hash of a template that wrote these defaults
+ * out stays what it was (CI-84 versions / CI-90 hints); never used as a lifecycle.
+ */
+export const LEGACY_DEFAULT_STATUS_DEFINITIONS: readonly IStatusDefinition[] = [
 	{ id: 'todo', label: 'Todo', color: '#818cf8', category: 'Todo', description: 'Initial backlog / pending' },
 	{ id: 'in_progress', label: 'In Progress', color: '#fbbf24', category: 'In Progress', description: 'Active development' },
 	{ id: 'done', label: 'Done', color: '#34d399', category: 'Done', description: 'Completed & delivered' },
 	{ id: 'blocked', label: 'Blocked', color: '#f43f5e', category: 'Blocked', description: 'Waiting / on hold' },
 	{ id: 'removed', label: 'Removed', color: '#94a3b8', category: 'Removed', description: 'Archived / purged' }
 ];
+
+/** CI-94: the system always has an Archived status (finished and kept for the record), last. */
+export const ARCHIVED_STATUS_DEFINITION: IStatusDefinition = { id: 'archived', label: 'Archived', color: '#38bdf8', category: 'Archived' };
+
+/** The status lifecycle of a new template (and of a template without statuses). */
+export const DEFAULT_STATUS_DEFINITIONS: IStatusDefinition[] = [...LEGACY_DEFAULT_STATUS_DEFINITIONS.map(s => ({ ...s })), { ...ARCHIVED_STATUS_DEFINITION }];
 
 export interface ICustomModule {
 	id: string;
