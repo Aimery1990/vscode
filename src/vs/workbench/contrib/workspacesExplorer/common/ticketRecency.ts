@@ -63,3 +63,81 @@ export function parseTicketTimestamp(value: string | undefined): number | undefi
 	const t = Date.parse(v);
 	return Number.isFinite(t) ? t : undefined;
 }
+
+// ------------------------------------------------------------------------------------------------
+// UI-68: Last Updated At / By of a content change
+// ------------------------------------------------------------------------------------------------
+
+/** A ticket timestamp as the app writes `Created At` / `Last Updated At`: `YYYY-MM-DD HH:mm` (local time). */
+export function formatTicketTimestamp(d: Date): string {
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+const LAST_UPDATED_LINE_RE = /^-\s*\*\*Last Updated (?:At|By)\*\*:/i;
+
+function setProfileLine(lines: string[], key: string, value: string, insertAt: () => number | undefined): void {
+	const re = new RegExp(`^(-\\s*\\*\\*${key}\\*\\*:)[ \\t]*.*$`, 'i');
+	const idx = lines.findIndex(l => re.test(l));
+	if (idx >= 0) {
+		lines[idx] = lines[idx].replace(re, `$1 ${value}`);
+		return;
+	}
+	const at = insertAt();
+	if (at !== undefined) {
+		lines.splice(at, 0, `- **${key}**: ${value}`);
+	}
+}
+
+/**
+ * UI-68: sets `Last Updated At` / `Last Updated By` of a ticket.md text (each line replaced in place; a missing line is
+ * added at the end of the Profile Data list, a ticket.md without Profile Data is left as it is). Returns the same
+ * string when nothing changed.
+ */
+export function stampTicketLastUpdated(content: string, at: string, by: string): string {
+	const eol = content.includes('\r\n') ? '\r\n' : '\n';
+	const lines = content.split(/\r?\n/);
+	const endOfProfile = (): number | undefined => {
+		const start = lines.findIndex(l => /^###\s+Profile Data/i.test(l));
+		if (start < 0) {
+			return undefined;
+		}
+		let last = start;
+		for (let i = start + 1; i < lines.length && !/^#{1,6}\s/.test(lines[i]) && !lines[i].startsWith('---'); i++) {
+			if (/^-\s*\*\*[^*]+\*\*:/.test(lines[i])) {
+				last = i;
+			}
+		}
+		return last + 1;
+	};
+	setProfileLine(lines, 'Last Updated At', at, endOfProfile);
+	setProfileLine(lines, 'Last Updated By', by, () => {
+		const atIdx = lines.findIndex(l => /^-\s*\*\*Last Updated At\*\*:/i.test(l));
+		return atIdx >= 0 ? atIdx + 1 : endOfProfile();
+	});
+	const next = lines.join(eol);
+	return next === content ? content : next;
+}
+
+/**
+ * UI-68: the ticket.md text that is not a tracked field value (those are compared resolved by the change log) and not
+ * `Last Updated At / By`: trimmed, blank lines left out. Two contents with the same text here differ at most in how they
+ * are serialized (whitespace, a value inline or in its field file), which is no change of the ticket.
+ */
+export function ticketMdUntrackedText(content: string, trackedSpans: readonly { readonly startLine: number; readonly endLine: number }[]): string {
+	const lines = content.split(/\r?\n/);
+	const skip = new Array<boolean>(lines.length).fill(false);
+	for (const s of trackedSpans) {
+		for (let i = s.startLine; i < s.endLine && i < lines.length; i++) {
+			skip[i] = true;
+		}
+	}
+	const out: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const t = lines[i].trim();
+		if (!skip[i] && t && !LAST_UPDATED_LINE_RE.test(t)) {
+			out.push(t);
+		}
+	}
+	return out.join('\n');
+}

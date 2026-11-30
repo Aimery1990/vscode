@@ -6,12 +6,14 @@ import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import {
-	diffTicketFieldMaps, ITicketChangeActor, ITicketChangeRecord, ITicketFieldChange, planTicketFieldChange,
+	diffTicketFieldMaps, ITicketChangeActor, ITicketChangeRecord, ITicketFieldChange, locateTicketFieldSpans, planTicketFieldChange,
 	renderTicketChangeEntry, TICKET_CHANGE_ENTRY_KIND, TicketChangeActorInput,
 	TicketChangeCoalescer, ticketChangeCoalescer, toTicketChangeActor
 } from '../common/ticketChangeLog.js';
 import { isTicketFieldVersionRelativePath } from '../common/ticketFieldStore.js';
-import { ensureExternalizedVersions, executeTicketFileWritePlan, gunzip, planTicketFileWrites, storeTicketFieldVersion, ticketConfigDirOf } from './ticketFieldFiles.js';
+import { ensureExternalizedVersions, executeTicketFileWritePlan, gunzip, ITicketFileWritePlan, ITicketFileWritePlanItem, planTicketFileWrites, storeTicketFieldVersion, ticketConfigDirOf } from './ticketFieldFiles.js';
+import { formatTicketTimestamp, readTicketRecency, stampTicketLastUpdated, ticketMdUntrackedText } from '../common/ticketRecency.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { TicketWorklogStorage } from './ticketWorklogStorage.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
@@ -83,15 +85,26 @@ export async function writeTicketFiles(fileService: IFileService, writes: readon
 
 async function writeGroup(fileService: IFileService, configDir: URI, writes: readonly ITicketFileWrite[], actor: ITicketChangeActor): Promise<void> {
 	const plan = await planTicketFileWrites(fileService, configDir, writes);
-	await executeTicketFileWritePlan(fileService, plan);
-	try {
-		const changes: ITicketFieldChange[] = [];
-		for (const item of plan.items) {
-			if (!item.source || item.oldFields === undefined) {
-				continue;
-			}
+	const changes: ITicketFieldChange[] = [];
+	for (const item of plan.items) {
+		if (item.source && item.oldFields !== undefined) {
 			changes.push(...diffTicketFieldMaps(item.oldFields, item.newFields));
 		}
+	}
+	// UI-68: a content change sets Last Updated At / By of ticket.md (a no-op write or a re-serialization does not)
+	const changed = changes.length > 0 || plan.items.some(isUntrackedTicketMdChange);
+	const now = new Date();
+	const stampedTicketMd = applyLastUpdated(plan, changed, actor, now);
+	await executeTicketFileWritePlan(fileService, plan);
+	if (changed && !stampedTicketMd) {
+		// e.g. a Title / Description edit writes README.md only
+		try {
+			await stampTicketMdFile(fileService, configDir, actor, now);
+		} catch (err) {
+			console.warn('[TicketChangeRecorder] Failed to set Last Updated At:', err);
+		}
+	}
+	try {
 		if (changes.length > 0) {
 			await recordTicketFieldChanges(fileService, configDir, changes, actor);
 		}
@@ -103,6 +116,72 @@ async function writeGroup(fileService: IFileService, configDir: URI, writes: rea
 	} catch (err) {
 		console.warn('[TicketChangeRecorder] Failed to store versions of externalized field values:', err);
 	}
+}
+
+/** UI-68: an existing ticket.md whose lines outside the tracked field values changed (e.g. Follow Children, sections). */
+function isUntrackedTicketMdChange(item: ITicketFileWritePlanItem): boolean {
+	if (item.source !== 'ticket.md' || item.oldRaw === undefined || item.oldRaw === item.finalContent) {
+		return false;
+	}
+	const untracked = (text: string) => ticketMdUntrackedText(text, locateTicketFieldSpans('ticket.md', text));
+	return untracked(item.oldRaw) !== untracked(item.finalContent);
+}
+
+/**
+ * UI-68: sets Last Updated At / By in the ticket.md items of a planned write: now and the actor when `changed`, else
+ * the persisted values again (a writer's own stamp on a write that changes nothing is dropped). Returns whether a
+ * ticket.md item is part of the write.
+ */
+function applyLastUpdated(plan: ITicketFileWritePlan, changed: boolean, actor: ITicketChangeActor, now: Date): boolean {
+	let found = false;
+	plan.items.forEach((item, idx) => {
+		if (item.source !== 'ticket.md' || item.oldRaw === undefined) {
+			return;
+		}
+		found = true;
+		let at: string | undefined;
+		let by: string | undefined;
+		if (changed) {
+			at = formatTicketTimestamp(now);
+			by = actor.kind;
+		} else {
+			const old = readTicketRecency(item.oldRaw);
+			at = old.updatedAt;
+			by = old.updatedBy;
+			if (!at || !by) {
+				return;
+			}
+		}
+		const finalContent = stampTicketLastUpdated(item.finalContent, at, by);
+		if (finalContent !== item.finalContent) {
+			plan.items[idx] = { ...item, finalContent, inlineContent: stampTicketLastUpdated(item.inlineContent, at, by) };
+		}
+	});
+	return found;
+}
+
+/** UI-68: sets Last Updated At / By in the ticket's ticket.md (`.agents/ticket.md`, else the legacy one) on disk. */
+async function stampTicketMdFile(fileService: IFileService, configDir: URI, actor: ITicketChangeActor, now: Date): Promise<void> {
+	for (const uri of [URI.joinPath(configDir, 'ticket.md'), URI.joinPath(dirname(configDir), 'ticket.md')]) {
+		if (!await fileService.exists(uri)) {
+			continue;
+		}
+		const raw = (await fileService.readFile(uri)).value.toString();
+		const next = stampTicketLastUpdated(raw, formatTicketTimestamp(now), actor.kind);
+		if (next !== raw) {
+			await fileService.writeFile(uri, VSBuffer.fromString(next));
+		}
+		return;
+	}
+}
+
+/**
+ * UI-68: records a change of the ticket that is not a ticket file write (e.g. a template version change that kept every
+ * value) as its Last Updated At / By, serialized with the ticket's writes.
+ */
+export function touchTicketLastUpdated(fileService: IFileService, ticketFileUri: URI, actorInput?: TicketChangeActorInput, now: Date = new Date()): Promise<void> {
+	const configDir = ticketConfigDirOf(ticketFileUri);
+	return enqueue(configDir.toString(), () => stampTicketMdFile(fileService, configDir, toTicketChangeActor(actorInput), now));
 }
 
 // ------------------------------------------------------------------------------------------------

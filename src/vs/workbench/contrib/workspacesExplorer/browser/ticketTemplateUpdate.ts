@@ -12,7 +12,7 @@ import {
 } from '../../customModules/common/templateSnapshot.js';
 import { ticketStatusOf } from '../../customModules/common/templateVersions.js';
 import { TicketChangeActorKind } from '../common/ticketChangeLog.js';
-import { writeTicketFile } from './ticketChangeRecorder.js';
+import { touchTicketLastUpdated, writeTicketFile } from './ticketChangeRecorder.js';
 import { TicketWorklogStorage } from './ticketWorklogStorage.js';
 
 /*
@@ -108,6 +108,9 @@ export async function applyTemplateDecisionsToTicket(fileService: IFileService, 
 		const newContent = replaceTicketValues(content, values);
 		if (newContent !== content) {
 			await writeTicketFile(fileService, ticketMd, newContent, actor);
+		} else {
+			// UI-68: the template changed while every value stayed: still a change of the ticket (Last Updated At / By)
+			await touchTicketLastUpdated(fileService, ticketMd, actor, now);
 		}
 		const nextSnapshot = snapshotAfterUpdate(snapshot, live, result.fields, now);
 		await writeTemplateSnapshot(fileService, ticketFolder, options.targetVersion !== undefined ? { ...nextSnapshot, templateVersion: options.targetVersion } : nextSnapshot);
