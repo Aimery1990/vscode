@@ -17947,7 +17947,14 @@ ${rawErr}
 				}).catch(() => undefined);
 				if (saveTimer) { clearTimeout(saveTimer); }
 				saveTimer = setTimeout(() => { void edits.then(persist); }, 350);
-			}, { fallback: templateConfig });
+			}, {
+				fallback: templateConfig,
+				// CI-107: environment values can reference a credential
+				attachCredentialPicker: (input, container, label, secret) => {
+					const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, container, fieldLabel: label, secret });
+					picker.element.style.width = 'auto';
+				}
+			});
 			void refreshBar();
 
 			const actions = append(mount, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));

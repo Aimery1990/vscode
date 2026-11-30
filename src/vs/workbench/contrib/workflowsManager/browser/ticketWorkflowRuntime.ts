@@ -58,7 +58,7 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { env as processEnv } from '../../../../base/common/process.js';
 import { IHumanDecisionContext, IHumanDecisionService, normalizeDecisionButtons, publishButtonGroupOutputs, resolveWaitingPrompt } from '../common/humanDecision.js';
-import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicketValue, effectiveShellConfig, getShellConfirmationKey, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, publishShellOutputs, runShellPlan, shellFailureResult, shellMainOutput, shellNeedsConfirmationMessage, shellTicketValueOutputText, SHELL_MAX_OUTPUT_BYTES } from '../../customModules/common/shellComponent.js';
+import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicketValue, effectiveShellConfig, getShellConfirmationKey, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, publishShellOutputs, runShellPlan, shellFailureResult, shellMainOutput, shellNeedsConfirmationMessage, shellTicketValueOutputText, shellCredentialKey, shellCredentialRefs, SHELL_MAX_OUTPUT_BYTES } from '../../customModules/common/shellComponent.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
@@ -7069,6 +7069,22 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			return shellFailureResult(config, `The shell script could not be checked for confirmation: ${err?.message || String(err)}`, { needsConfirmation: true });
 		}
 
+		// CI-107: {{credential:Title/item}} in environment values / the script, read from secret storage only here; a
+		// missing one stops the step before anything runs; every resolved value is masked in the result
+		const credentials = this._createCredentialResolver();
+		const credentialValues = new Map<string, string>();
+		try {
+			for (const ref of shellCredentialRefs(config)) {
+				const key = shellCredentialKey(ref);
+				if (!credentialValues.has(key)) {
+					credentialValues.set(key, await credentials.resolveText(ref.raw));
+				}
+			}
+		} catch (err) {
+			return shellFailureResult(config, err instanceof Error ? err.message : String(err));
+		}
+		const masked = (result: IShellRunResult): IShellRunResult => credentials.secrets.length ? credentials.maskDeep(result) : result;
+
 		// 2. Build: variables become environment variables
 		const resolve = options.resolve ?? ((text: string) => this._interpolateVariables(text, options.contextVariables ?? {}));
 		let homeDir: string | undefined;
@@ -7078,7 +7094,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		} catch {
 			homeDir = processEnv['HOME'] || processEnv['USERPROFILE'] || undefined;
 		}
-		const built: ShellPlanResult = buildShellPlan(config, { resolve, baseDir: options.baseDir, homeDir });
+		const built: ShellPlanResult = buildShellPlan(config, { resolve, baseDir: options.baseDir, homeDir, credentialValues });
 		if (!built.ok) {
 			return shellFailureResult(config, built.error);
 		}
@@ -7103,7 +7119,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		this._activeAbortControllers.add(controller);
 		const startEpoch = this._cancelEpoch;
 		try {
-			return await runShellPlan(built.plan, async plan => {
+			return masked(await runShellPlan(built.plan, async plan => {
 				if (controller.signal.aborted || this._cancelEpoch !== startEpoch) {
 					return { exitCode: 130, stdout: '', stderr: '', durationMs: 0, cancelled: true, error: 'Cancelled by Stop request' };
 				}
@@ -7116,9 +7132,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				} finally {
 					controller.signal.removeEventListener('abort', onAbort);
 				}
-			});
+			}));
 		} catch (err) {
-			return shellFailureResult(config, `The shell script could not run: ${err?.message || String(err)}`, { cwd: built.plan.cwd, shell: built.plan.shell, command: built.plan.script });
+			return masked(shellFailureResult(config, `The shell script could not run: ${err?.message || String(err)}`, { cwd: built.plan.cwd, shell: built.plan.shell, command: built.plan.script }));
 		} finally {
 			this._activeAbortControllers.delete(controller);
 		}

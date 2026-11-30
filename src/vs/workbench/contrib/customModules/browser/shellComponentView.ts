@@ -27,7 +27,15 @@ export interface IShellConfigFormOptions {
 	/** Values shown as placeholders when a setting is empty (e.g. the template values on a ticket). */
 	readonly fallback?: IShellComponentConfig;
 	readonly readOnly?: boolean;
+	/**
+	 * CI-107: attaches the credential picker (Title, then item; "(lock) Title > item", Change / Clear / Manage Credentials)
+	 * to the value input of one environment variable. `container` receives the picker; `secret` = a secret-looking name.
+	 */
+	readonly attachCredentialPicker?: (input: HTMLInputElement, container: HTMLElement, label: string, secret: boolean) => void;
 }
+
+/** Environment names that look like secrets (same rule as the plain-text check of parseShellEnv). */
+const SECRET_LOOKING_ENV = /(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH)/i;
 
 /** Renders the settings form; `onChange` receives the full config and the edited setting after every edit. */
 export function renderShellConfigForm(parent: HTMLElement, initial: IShellComponentConfig, onChange: (config: IShellComponentConfig, changed: ShellConfigKey) => void, options: IShellConfigFormOptions = {}): void {
@@ -114,7 +122,48 @@ export function renderShellConfigForm(parent: HTMLElement, initial: IShellCompon
 		config.shellEnv = envInput.value;
 		checkEnv();
 		emit('shellEnv');
+		scheduleEnvRows();
 	};
+
+	// CI-107: one row per KEY=VALUE line with the credential picker for its value (edits write back into the lines)
+	const attach = options.attachCredentialPicker;
+	const envRows = append(envRow, $('div.shell-env-credentials', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
+	let rowsTimer: ReturnType<typeof setTimeout> | undefined;
+	const scheduleEnvRows = () => {
+		if (rowsTimer) {
+			clearTimeout(rowsTimer);
+		}
+		rowsTimer = setTimeout(renderEnvRows, 350);
+	};
+	const setLineValue = (lineIdx: number, key: string, value: string) => {
+		const lines = envInput.value.split(/\r?\n/);
+		lines[lineIdx] = `${key}=${value}`;
+		envInput.value = lines.join('\n');
+		config.shellEnv = envInput.value;
+		checkEnv();
+		emit('shellEnv');
+	};
+	function renderEnvRows(): void {
+		clearNode(envRows);
+		if (!attach || options.readOnly) {
+			return;
+		}
+		envInput.value.split(/\r?\n/).forEach((raw, lineIdx) => {
+			const m = raw.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/);
+			if (!m) {
+				return;
+			}
+			const key = m[1];
+			const row = append(envRows, $('div.shell-env-credential-row', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
+			row.setAttribute('data-env', key);
+			append(row, $('span', { style: `${MONO} font-size: 11px; opacity: 0.85; min-width: 90px;` }, `${key} =`));
+			const valueInput = append(row, $('input', { type: 'text', spellcheck: 'false', style: `${INPUT_STYLE} ${MONO} flex: 1 1 160px; width: auto; padding: 3px 6px; font-size: 11px;`, 'aria-label': `Value of ${key}` })) as HTMLInputElement;
+			valueInput.value = m[2].trim();
+			valueInput.oninput = () => setLineValue(lineIdx, key, valueInput.value);
+			attach(valueInput, row, `Environment ${key}`, SECRET_LOOKING_ENV.test(key));
+		});
+	}
+	renderEnvRows();
 }
 
 // ---------------------------------------------------------------------------------------------

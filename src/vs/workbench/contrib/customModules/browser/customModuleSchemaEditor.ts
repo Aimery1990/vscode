@@ -169,6 +169,10 @@ function notifyCopiedComponentChanged(): void {
 	});
 }
 
+
+/** Header / query parameter names whose value is a secret (CI-107: plain text there shows the warning). */
+const SECRET_HTTP_NAME = /authorization|token|api[-_]?key|apikey|secret|password|passwd|cookie|session/i;
+
 export class CustomModuleSchemaEditor extends EditorPane {
 	static readonly ID = 'workbench.editor.customModuleSchema';
 
@@ -513,8 +517,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		return { creds: await resolveCredentialRefsInPairs(pairs, resolver), resolver };
 	}
 
-	private _attachCredentialPicker(input: HTMLInputElement, fieldLabel: string, secret: boolean, extraHidden?: HTMLElement[]): void {
-		const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel, secret, extraHidden });
+	private _attachCredentialPicker(input: HTMLInputElement, fieldLabel: string, secret: boolean, extraHidden?: HTMLElement[], container?: HTMLElement): void {
+		const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel, secret, extraHidden, container });
 		// inline after the input in a row: the input keeps the free width, the picker takes what its buttons need
 		picker.element.style.width = 'auto';
 		picker.element.style.flex = '0 1 auto';
@@ -4203,8 +4207,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							field.shellConfirmedHash = await shellMarkerAfterUiEdit(this._storageService, before, beforeMarkers, pickShellConfig(field), changed === 'shellScript');
 							this._syncDraft();
 							await refreshShellBar();
+							if (changed === 'shellEnv') {
+								// CI-107: auto-save environment edits (e.g. a credential picked for a value), like the other settings (CI-87)
+								await this._persistCurrentModule();
+							}
 						}).catch(() => undefined);
-					});
+					}, { attachCredentialPicker: (input, container, label, secret) => this._attachCredentialPicker(input, label, secret, undefined, container) });
 					void refreshShellBar();
 
 					const shellRunRow = append(shellSchemaBox, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
@@ -10963,6 +10971,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									param.value = vIn.value;
 									this._syncDraft();
 								};
+								vIn.onchange = () => { this._persistCurrentModule().catch(() => { }); };
+								row.style.flexWrap = 'wrap';
+								// CI-107: a query parameter value can reference a credential (e.g. an api_key parameter)
+								this._attachCredentialPicker(vIn, `Parameter ${param.key || pIdx + 1}`, SECRET_HTTP_NAME.test(param.key || ''));
 
 								const delBtn = append(row, $('button.action-delete-btn', {
 									type: 'button',
@@ -11065,6 +11077,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									hdr.value = vIn.value;
 									this._syncDraft();
 								};
+								vIn.onchange = () => { this._persistCurrentModule().catch(() => { }); };
+								row.style.flexWrap = 'wrap';
+								// CI-107: a header value can reference a credential (e.g. X-Api-Key, Cookie)
+								this._attachCredentialPicker(vIn, `Header ${hdr.key || hIdx + 1}`, SECRET_HTTP_NAME.test(hdr.key || ''));
 
 								const delBtn = append(row, $('button.action-delete-btn', {
 									type: 'button',

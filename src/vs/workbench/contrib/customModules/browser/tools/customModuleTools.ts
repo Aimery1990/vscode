@@ -102,6 +102,14 @@ export function hideSecretValuesForAi(fields: readonly ICustomField[]): ICustomF
 		if (Array.isArray(copy.credentials)) {
 			copy.credentials = copy.credentials.map(c => isPlaintextSecretValue(c.value) ? { ...c, value: CREDENTIAL_MASK } : c);
 		}
+		// CI-107: secret-looking headers / query parameters typed as plain text
+		const secretName = /authorization|token|api[-_]?key|apikey|secret|password|passwd|cookie|session/i;
+		if (Array.isArray(copy.httpHeaders)) {
+			copy.httpHeaders = copy.httpHeaders.map(h => secretName.test(h.key || '') && isPlaintextSecretValue(h.value) ? { ...h, value: CREDENTIAL_MASK } : h);
+		}
+		if (Array.isArray(copy.httpParams)) {
+			copy.httpParams = copy.httpParams.map(h => secretName.test(h.key || '') && isPlaintextSecretValue(h.value) ? { ...h, value: CREDENTIAL_MASK } : h);
+		}
 		return copy;
 	});
 }

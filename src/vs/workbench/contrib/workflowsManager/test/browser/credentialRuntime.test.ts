@@ -13,6 +13,11 @@ import type { ITerminalService } from '../../../terminal/browser/terminal.js';
 import type { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { CREDENTIAL_MASK, credentialNotFoundMessage, formatCredentialRef, ICredentialResolvedValue, ICredentialVaultService } from '../../../customModules/common/credentialVault.js';
 import { IRuntimeCustomField, TicketWorkflowRuntime } from '../../browser/ticketWorkflowRuntime.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { ILocalGitService } from '../../../../../platform/git/common/localGitService.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { buildShellPlan, computeShellConfirmationHash, getShellConfirmationKey, IShellComponentConfig, parseShellEnv } from '../../../customModules/common/shellComponent.js';
 
 const FAKE_TOKEN = 'fake-ci34-token-0001';
 const FAKE_PASS = 'fake-ci34-pass-0002';
@@ -93,3 +98,96 @@ suite('CI-34 credentials in the component runner', () => {
 		assert.strictEqual(res.ok, true);
 	});
 });
+
+suite('CI-107 credentials in Shell environment values and HTTP headers / params', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const values = { 'Deploy Key/token': { value: FAKE_TOKEN, secret: true } };
+	const ENV_REF = formatCredentialRef('Deploy Key', 'token');
+
+	async function shellRuntime(execCalls: IShellExecRequestLike[]) {
+		const storage = store.add(new InMemoryStorageService());
+		const services = new Map<unknown, unknown>([
+			[ICredentialVaultService, vault(values)],
+			[IStorageService, storage],
+			[IPathService, { userHome: async () => URI.file('/home/test') }],
+			[ILocalGitService, {
+				execShell: async (_id: string, req: IShellExecRequestLike) => {
+					execCalls.push(req);
+					// the script echoes the variable: the real value comes back in stdout / stderr
+					return { exitCode: 0, stdout: `token is ${req.env['API_TOKEN'] ?? req.env['ANYAGENT_VAR_credential_Deploy_Key_token']}\n`, stderr: `warn ${req.env['API_TOKEN']}`, durationMs: 1 };
+				},
+				cancel: async () => { }
+			}]
+		]);
+		const inst = { invokeFunction: <R>(fn: (accessor: ServicesAccessor) => R) => fn({ get: (id: unknown) => services.get(id) } as unknown as ServicesAccessor) } as unknown as IInstantiationService;
+		const rt = new TicketWorkflowRuntime({} as IEntityPersistenceService, {} as ICustomModulesService, {} as IFileService, inst, new NullLogService(), {} as IWorkspacesExplorerService, {} as ITerminalService);
+		const marker = async (config: IShellComponentConfig) => computeShellConfirmationHash(getShellConfirmationKey(storage), config);
+		return { rt, marker };
+	}
+
+	test('Shell: an environment value resolves for the process; stdout / stderr / result show •••• instead', async () => {
+		const calls: IShellExecRequestLike[] = [];
+		const { rt, marker } = await shellRuntime(calls);
+		const config: IShellComponentConfig = { shellScript: 'echo "token is $API_TOKEN"', shellEnv: `API_TOKEN=${ENV_REF}\nMODE={mode}`, shellCwd: '/tmp' };
+		const res = await rt.executeShellComponent(config, { contextVariables: { mode: 'test' }, baseDir: '/tmp', confirmationMarkers: [await marker(config)], confirmWhere: 'test' });
+		assert.strictEqual(calls.length, 1);
+		assert.strictEqual(calls[0].env['API_TOKEN'], FAKE_TOKEN, 'the process gets the real value');
+		assert.strictEqual(calls[0].env['MODE'], 'test');
+		assert.strictEqual(res.ok, true);
+		assert.strictEqual(res.stdout, `token is ${CREDENTIAL_MASK}\n`);
+		assert.ok(!JSON.stringify(res).includes(FAKE_TOKEN), 'nothing in the result holds the value');
+	});
+
+	test('Shell: an inline {{credential:...}} in the script is passed as an environment variable, never pasted', async () => {
+		const calls: IShellExecRequestLike[] = [];
+		const { rt, marker } = await shellRuntime(calls);
+		const config: IShellComponentConfig = { shellScript: `curl -H "X-Key: ${ENV_REF}" http://127.0.0.1:9`, shellCwd: '/tmp' };
+		const res = await rt.executeShellComponent(config, { baseDir: '/tmp', confirmationMarkers: [await marker(config)], confirmWhere: 'test' });
+		assert.strictEqual(calls.length, 1);
+		assert.ok(!calls[0].script.includes(FAKE_TOKEN) && calls[0].script.includes('${ANYAGENT_VAR_'), calls[0].script);
+		assert.ok(Object.values(calls[0].env).includes(FAKE_TOKEN));
+		assert.ok(!JSON.stringify(res).includes(FAKE_TOKEN));
+	});
+
+	test('Shell: a missing credential stops the step before anything runs', async () => {
+		const calls: IShellExecRequestLike[] = [];
+		const { rt, marker } = await shellRuntime(calls);
+		const config: IShellComponentConfig = { shellScript: 'echo hi', shellEnv: `API_TOKEN=${formatCredentialRef('Gone', 'token')}`, shellCwd: '/tmp' };
+		const res = await rt.executeShellComponent(config, { baseDir: '/tmp', confirmationMarkers: [await marker(config)], confirmWhere: 'test' });
+		assert.strictEqual(calls.length, 0, 'nothing ran');
+		assert.strictEqual(res.ok, false);
+		assert.strictEqual(res.error, credentialNotFoundMessage('Gone', 'token'));
+	});
+
+	test('Shell plan: env references are never interpolated; the plain-text secret rule accepts references', () => {
+		assert.deepStrictEqual(parseShellEnv(`API_TOKEN=${ENV_REF}`).errors, []);
+		assert.strictEqual(parseShellEnv('API_TOKEN=plain-secret').errors.length, 1, 'plain text for a secret-looking name is still refused');
+		const built = buildShellPlan({ shellScript: 'echo', shellEnv: `API_TOKEN=Bearer ${ENV_REF}` }, { resolve: t => t.replace('{x}', 'X'), baseDir: '/tmp', credentialValues: new Map([['Deploy Key/token', '{x}-literal']]) });
+		assert.ok(built.ok && built.plan.env['API_TOKEN'] === 'Bearer {x}-literal', 'the value is not interpolated again');
+		const missing = buildShellPlan({ shellScript: 'echo', shellEnv: `API_TOKEN=${ENV_REF}` }, { resolve: t => t, baseDir: '/tmp' });
+		assert.deepStrictEqual(missing, { ok: false, error: credentialNotFoundMessage('Deploy Key', 'token') });
+	});
+
+	test('HTTP: credential references in custom headers and query parameters are resolved and masked', async () => {
+		const realFetch = globalThis.fetch;
+		const seen: { url: string; headers: Record<string, string> }[] = [];
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const headers = { ...(init?.headers as Record<string, string>) };
+			seen.push({ url: String(input), headers });
+			return new Response(JSON.stringify({ echo: headers['X-Api-Key'], url: String(input) }), { status: 200 });
+		}) as typeof fetch;
+		try {
+			const rt = runtime(vault(values));
+			const res = await rt.executeHttpRequest({ id: 'h', label: 'H', type: 'http_request', httpUrl: 'http://127.0.0.1:9/h', httpHeaders: [{ id: '1', key: 'X-Api-Key', value: ENV_REF, enabled: true }], httpParams: [{ id: '2', key: 'api_key', value: ENV_REF, enabled: true }] } as IRuntimeCustomField, {});
+			assert.strictEqual(seen[0].headers['X-Api-Key'], FAKE_TOKEN);
+			assert.ok(seen[0].url.endsWith(`api_key=${FAKE_TOKEN}`));
+			assert.ok(!JSON.stringify(res).includes(FAKE_TOKEN));
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+	});
+});
+
+interface IShellExecRequestLike { readonly script: string; readonly env: Record<string, string> }

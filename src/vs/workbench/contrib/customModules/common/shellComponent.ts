@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isAbsolute, join } from '../../../../base/common/path.js';
+import { containsCredentialRef, credentialNotFoundMessage, ICredentialRef, parseCredentialRefs, parseSingleCredentialRef } from './credentialVault.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
@@ -148,7 +149,7 @@ export function parseShellEnv(text: string | undefined): { entries: IShellEnvEnt
 			errors.push(`line ${idx + 1}: '${key}' is not a valid variable name`);
 		} else if (FORBIDDEN_ENV_KEYS.has(upper) || FORBIDDEN_ENV_PREFIXES.some(p => upper.startsWith(p))) {
 			errors.push(`line ${idx + 1}: ${key} cannot be set (it changes how the shell starts or is reserved)`);
-		} else if (SECRET_ENV_KEY.test(key) && value && !PURE_REFERENCE.test(value)) {
+		} else if (SECRET_ENV_KEY.test(key) && value && !PURE_REFERENCE.test(value) && !containsCredentialRef(value)) {
 			errors.push(`line ${idx + 1}: ${key} looks like a secret; do not write it in plain text, reference a variable instead (e.g. ${key}={${key}})`);
 		} else {
 			entries.push({ key, value });
@@ -458,6 +459,21 @@ export interface IShellBuildOptions {
 	readonly baseDir?: string;
 	/** Home directory, for `~` paths. */
 	readonly homeDir?: string;
+	/**
+	 * CI-107: values of the `{{credential:Title/item}}` references in the environment values and the script, by
+	 * `Title/item` (fetched from secret storage by the runner just before). A reference missing here fails the build.
+	 */
+	readonly credentialValues?: ReadonlyMap<string, string>;
+}
+
+/** Key of a credential reference in {@link IShellBuildOptions.credentialValues}. */
+export function shellCredentialKey(ref: Pick<ICredentialRef, 'title' | 'item'>): string {
+	return `${ref.title}/${ref.item}`;
+}
+
+/** Every credential reference of a shell config (environment values and script). */
+export function shellCredentialRefs(config: IShellComponentConfig): ICredentialRef[] {
+	return [...parseCredentialRefs(String(config.shellEnv ?? '')), ...parseCredentialRefs(String(config.shellScript ?? ''))];
 }
 
 export type ShellPlanResult = { readonly ok: true; readonly plan: IShellPlan } | { readonly ok: false; readonly error: string };
@@ -524,19 +540,44 @@ export function buildShellPlan(config: IShellComponentConfig, options: IShellBui
 	}
 	const env: Record<string, string> = {};
 	for (const entry of parsedEnv.entries) {
-		const value = options.resolve(entry.value);
+		// CI-107: credential references are kept out of the {variable} interpolation and filled in afterwards
+		const refs = parseCredentialRefs(entry.value);
+		let protectedValue = entry.value;
+		refs.forEach((ref, idx) => { protectedValue = protectedValue.split(ref.raw).join(`\u0001CRED${idx}\u0001`); });
+		const value = options.resolve(protectedValue);
 		const unresolved = UNRESOLVED_VARIABLE.exec(value);
-		if (unresolved && UNRESOLVED_VARIABLE.test(entry.value)) {
+		if (unresolved && UNRESOLVED_VARIABLE.test(protectedValue)) {
 			return { ok: false, error: `Environment ${entry.key}: variable ${unresolved[0]} has no value.` };
 		}
-		env[entry.key] = value.replace(/\0/g, '');
+		let finalValue = value;
+		for (let idx = 0; idx < refs.length; idx++) {
+			const secret = options.credentialValues?.get(shellCredentialKey(refs[idx]));
+			if (secret === undefined) {
+				return { ok: false, error: credentialNotFoundMessage(refs[idx].title, refs[idx].item) };
+			}
+			finalValue = finalValue.split(`\u0001CRED${idx}\u0001`).join(secret);
+		}
+		env[entry.key] = finalValue.replace(/\0/g, '');
 	}
 
 	// Script: references become environment variables
+	let missingCredential: ICredentialRef | undefined;
 	const substitution = substituteShellVariables(rawScript, reference => {
+		// CI-107: an inline {{credential:Title/item}} is passed like a variable: as an environment variable, never pasted
+		const ref = parseSingleCredentialRef(reference);
+		if (ref) {
+			const secret = options.credentialValues?.get(shellCredentialKey(ref));
+			if (secret === undefined) {
+				missingCredential ??= ref;
+			}
+			return secret;
+		}
 		const value = options.resolve(reference);
 		return value === reference ? undefined : value;
 	});
+	if (missingCredential) {
+		return { ok: false, error: credentialNotFoundMessage(missingCredential.title, missingCredential.item) };
+	}
 	let varBytes = 0;
 	for (const value of Object.values(substitution.env)) {
 		varBytes += new TextEncoder().encode(value).length;

@@ -17,7 +17,7 @@ export const ListCredentialsToolId = 'anyagent_list_credentials';
 export async function buildCredentialListForAi(vault: Pick<ICredentialVaultService, 'listNames'>): Promise<{ credentials: readonly ICredentialNameSummary[]; usage: string }> {
 	return {
 		credentials: await vault.listNames(),
-		usage: 'Write the "reference" text, e.g. {{credential:Title/item}}, into a secret component setting (httpAuthToken, httpApiKeyValue, httpAuthPassword, httpAuthUsername, sshPassword, sshUser, a browser credentials value). Values are resolved only when the component runs and are never available to AI tools. To add or change a credential, ask the user to open Settings → Credentials.'
+		usage: 'Write the "reference" text, e.g. {{credential:Title/item}}, into a secret component setting (httpAuthToken, httpApiKeyValue, httpAuthPassword, httpAuthUsername, sshPassword, sshUser, a browser credentials value, a shellEnv value such as API_TOKEN={{credential:Title/item}}, an httpHeaders / httpParams value). Values are resolved only when the component runs and are never available to AI tools. To add or change a credential, ask the user to open Settings → Credentials.'
 	};
 }
 
