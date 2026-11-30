@@ -19,6 +19,8 @@ import { IQuickInputService } from '../../../../platform/quickinput/common/quick
 import { registerSingleton, InstantiationType } from '../../../../platform/instantiation/common/extensions.js';
 import { ICustomModulesService } from '../common/customModules.js';
 import { CustomModulesService } from './customModulesService.js';
+import { ICredentialVaultService } from '../common/credentialVault.js';
+import { CredentialVaultService } from './credentialVaultService.js';
 import { CustomModulesPane, CustomModulesViewPaneId } from './customModulesPane.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
@@ -29,6 +31,7 @@ import { isLegacyFreestyleDesignerModuleId } from '../common/freestyleTicket.js'
 
 // 1. Register Singleton Service
 registerSingleton(ICustomModulesService, CustomModulesService, InstantiationType.Delayed);
+registerSingleton(ICredentialVaultService, CredentialVaultService, InstantiationType.Delayed);
 
 export { customModulesViewIcon };
 

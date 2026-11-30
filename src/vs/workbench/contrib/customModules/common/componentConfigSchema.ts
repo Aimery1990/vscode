@@ -33,7 +33,7 @@ export interface IValidateComponentConfigOptions {
 	readonly label?: string;
 }
 
-/** `{name}` / `{{name}}`: the value references a variable instead of containing a secret. */
+/** `{name}` / `{{name}}` / `{{credential:Title/item}}`: the value references a variable or a credential instead of containing a secret. */
 const VARIABLE_REFERENCE = /\{[^{}]+\}/;
 
 function roleOf(prop: IComponentConfigProp): ConfigPropRole {
@@ -122,10 +122,10 @@ export function validateComponentConfig(type: string, config: Readonly<Record<st
 			if (prop.kind === 'credentialArray') {
 				const plaintext = findPlaintextBrowserCredentials(value);
 				if (plaintext.length > 0) {
-					errors.push({ code: 'plaintextSecret', prop: key, message: `'${label}.${key}' value(s) for ${plaintext.join(', ')} must reference a variable such as {SITE_API_KEY}; plain-text secrets are not allowed.` });
+					errors.push({ code: 'plaintextSecret', prop: key, message: `'${label}.${key}' value(s) for ${plaintext.join(', ')} must reference a credential such as {{credential:Title/item}} (Settings → Credentials) or a variable such as {SITE_API_KEY}; plain-text secrets are not allowed.` });
 				}
 			} else if (String(value).trim() && !VARIABLE_REFERENCE.test(String(value))) {
-				errors.push({ code: 'plaintextSecret', prop: key, message: `'${label}.${key}' must reference a variable such as {API_TOKEN}; plain-text secrets are not allowed.` });
+				errors.push({ code: 'plaintextSecret', prop: key, message: `'${label}.${key}' must reference a credential such as {{credential:Title/item}} (Settings → Credentials) or a variable such as {API_TOKEN}; plain-text secrets are not allowed.` });
 			}
 		}
 	}
