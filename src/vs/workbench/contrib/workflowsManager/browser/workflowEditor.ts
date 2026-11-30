@@ -4,11 +4,12 @@
 
 import './media/workflowEditor.css';
 import { collectSubWorkflowRefsFromNodes, SubWorkflowCallGraphRoot } from '../common/subWorkflowCallGraph.js';
-import { buildExtractInputBindings, buildSubWorkflowCallNode, collectCanvasVariableNames, extractSubWorkflowFromCanvas, findVariablesUsedOutsideSelection } from '../common/subWorkflowExtract.js';
+import { IExtractExternalVariable, addSubWorkflowInputs, buildExternalInputBindings, buildExtractInputBindings, buildSubWorkflowCallNode, collectCanvasVariableNames, describeDownstreamUse, detectExtractVariables, extractSubWorkflowFromCanvas, rewriteTitleReferences, selectExtractInputs } from '../common/subWorkflowExtract.js';
+import { showExtractVariablesDialog } from './subWorkflowExtractDialog.js';
 import { getSubWorkflowDefinitionUri } from '../common/subWorkflowTicket.js';
 import { voiceNoteClipHasAudio } from '../common/subWorkflowVoiceNotes.js';
 import { hydrateVoiceNoteAudio, readVoiceNoteAudioDataUrl } from '../common/subWorkflowVoiceNoteFiles.js';
-import { $, append, clearNode, h, addDisposableListener, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
+import { $, append, clearNode, h, addDisposableListener, getActiveWindow, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { isCodeEditor } from '../../../../editor/browser/editorBrowser.js';
@@ -10268,12 +10269,50 @@ export class WorkflowEditor extends EditorPane {
 		const newId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 		const callNodeId = newId('node');
 		const placeholder = (frame: { x: number; y: number; width: number; height: number }): IFlowchartNode => ({ id: callNodeId, type: 'round-rect', ...frame, label: cleanName });
+		const precheck = extractSubWorkflowFromCanvas<IFlowchartNode, IFlowchartLink>(this._data.nodes || [], this._data.links || [], nodeIds, placeholder);
+		if (precheck.error !== undefined) {
+			this._notificationService.warn(precheck.error);
+			return undefined;
+		}
+
+		// CI-101: variables used inside the selection but set outside it become inputs of the Sub-Workflow (the user may
+		// untick some); variables set inside and used after it are reported. Nothing detected: extract directly.
+		const report = detectExtractVariables(this._data.nodes || [], this._data.links || [], nodeIds);
+		const callResultVariable = generateSmartPythonVarName(cleanName, 'sub_workflow');
+		let externalInputs: IExtractExternalVariable[] = [];
+		if (report.inputs.length > 0 || report.outputs.length > 0) {
+			const picked = await showExtractVariablesDialog(this._container ?? this._canvas ?? getActiveWindow().document.body, cleanName, callResultVariable, report);
+			if (!picked) {
+				return undefined;
+			}
+			externalInputs = selectExtractInputs(report.inputs, picked);
+		}
+		// The canvas may have changed while the dialog was open: plan on the current data
 		const plan = extractSubWorkflowFromCanvas<IFlowchartNode, IFlowchartLink>(this._data.nodes || [], this._data.links || [], nodeIds, placeholder);
 		if (plan.error !== undefined) {
 			this._notificationService.warn(plan.error);
 			return undefined;
 		}
-		const contract = this._workflowExecutionService.resolveWorkflowIOContract({ nodes: plan.subNodes, links: plan.subLinks });
+		let subNodes = plan.subNodes;
+		let subLinks = plan.subLinks;
+		if (externalInputs.length > 0) {
+			rewriteTitleReferences(subNodes, subLinks, externalInputs);
+			const withInputs = addSubWorkflowInputs<IFlowchartNode, IFlowchartLink>(subNodes, subLinks, externalInputs, {
+				newId,
+				node: (frame, label, pipeline) => ({ id: newId('node'), type: 'round-rect', ...frame, label, pipeline: pipeline as INodePipelineStep[] }),
+				link: (from, to) => ({ id: newId('link'), from, to, style: 'arrow-single' })
+			});
+			subNodes = withInputs.nodes;
+			subLinks = withInputs.links;
+			const inputsNode = subNodes.find(n => n.id === withInputs.inputsNodeId);
+			if (inputsNode) {
+				for (const step of inputsNode.pipeline || []) {
+					this._syncComponentStepMetadata(step);
+				}
+				this._ensureNodeFitsPipeline(inputsNode);
+			}
+		}
+		const contract = this._workflowExecutionService.resolveWorkflowIOContract({ nodes: subNodes, links: subLinks });
 
 		// On a Sub-Workflow's own canvas, the new ticket goes next to it (inside the same workflow folder)
 		const sourceUri = this._subWorkflowTicket?.sourceWorkflowUri || curUri;
@@ -10285,8 +10324,8 @@ export class WorkflowEditor extends EditorPane {
 			sourceWorkflowUri: sourceUri,
 			sourceWorkflowName: this._subWorkflowTicket ? undefined : (this.input?.getName() || 'Workflow'),
 			nodeIds: plan.subNodes.map(n => n.id),
-			nodes: JSON.parse(JSON.stringify(plan.subNodes)),
-			links: JSON.parse(JSON.stringify(plan.subLinks)),
+			nodes: JSON.parse(JSON.stringify(subNodes)),
+			links: JSON.parse(JSON.stringify(subLinks)),
 			inputs: contract.inputs,
 			outputs: contract.outputs,
 			createdAt: now,
@@ -10317,7 +10356,7 @@ export class WorkflowEditor extends EditorPane {
 			return def;
 		}
 		const remainingNodes = result.parentNodes.filter(n => n.id !== callNodeId);
-		const bindings = buildExtractInputBindings(def.inputs || [], collectCanvasVariableNames(remainingNodes));
+		const bindings = { ...buildExtractInputBindings(def.inputs || [], collectCanvasVariableNames(remainingNodes)), ...buildExternalInputBindings(externalInputs) };
 		const callNode = buildSubWorkflowCallNode({
 			nodeId: callNodeId,
 			stepId: newId('step'),
@@ -10343,9 +10382,12 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		const notes = [...result.warnings];
-		const leaked = findVariablesUsedOutsideSelection(plan.subNodes, remainingNodes);
-		if (leaked.length > 0) {
-			notes.push(`Other nodes still use ${leaked.map(v => `'${v}'`).join(', ')}, set inside the extracted nodes: read them from the call step result '${callNode.pipeline?.[0]?.component?.outputVariableName || def.name}' instead.`);
+		const callVar = callNode.pipeline?.[0]?.component?.outputVariableName || callResultVariable;
+		for (const use of report.outputs) {
+			notes.push(describeDownstreamUse(use, callVar));
+		}
+		if (externalInputs.length > 0) {
+			notes.push(`Input(s) ${externalInputs.map(v => v.name).join(', ')} are passed from this workflow.`);
 		}
 		const unbound = Object.entries(bindings).filter(([, v]) => !v).map(([k]) => k);
 		if (unbound.length > 0) {

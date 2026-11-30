@@ -8849,3 +8849,160 @@ Node Component Palette & Configuration Modal
 	outline-offset: -1px;
 	box-shadow: 0 0 8px rgba(250, 204, 21, 0.35);
 }
+
+/* CI-101: Extract to Sub-Workflow, variables crossing the selection border */
+.wf-extract-vars-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 100010;
+	background: rgba(0, 0, 0, 0.45);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 20px;
+	font-family: var(--vscode-font-family);
+}
+
+.wf-extract-vars-dialog {
+	width: 620px;
+	max-width: 94vw;
+	max-height: 86vh;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	background: var(--vscode-editorWidget-background);
+	color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, transparent));
+	border-radius: 8px;
+	box-shadow: 0 12px 40px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.4));
+}
+
+.wf-extract-vars-header {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	padding: 12px 16px;
+	border-bottom: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, transparent));
+}
+
+.wf-extract-vars-title {
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.wf-extract-vars-name {
+	font-size: 12px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.wf-extract-vars-body {
+	padding: 14px 16px;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	font-size: 12px;
+	line-height: 1.45;
+}
+
+.wf-extract-vars-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.wf-extract-vars-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 6px 8px;
+	border-radius: 6px;
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, transparent));
+	background: var(--vscode-editor-background);
+	cursor: pointer;
+}
+
+.wf-extract-vars-row.note {
+	cursor: default;
+}
+
+.wf-extract-vars-row.warn {
+	border-color: var(--vscode-editorWarning-foreground);
+}
+
+.wf-extract-vars-check {
+	margin: 2px 0 0;
+	accent-color: var(--vscode-button-background);
+}
+
+.wf-extract-vars-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.wf-extract-vars-line {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.wf-extract-vars-var {
+	font-family: var(--monaco-monospace-font);
+	font-weight: 600;
+	color: var(--vscode-textPreformat-foreground);
+}
+
+.wf-extract-vars-type {
+	font-size: 10px;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+}
+
+.wf-extract-vars-detail {
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	overflow-wrap: anywhere;
+}
+
+.wf-extract-vars-row.warn .wf-extract-vars-detail {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.wf-extract-vars-footer {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 10px 16px;
+	border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, transparent));
+}
+
+.wf-extract-vars-btn {
+	font-size: 12px;
+	padding: 5px 14px;
+	border-radius: 4px;
+	cursor: pointer;
+	border: 1px solid var(--vscode-button-border, transparent);
+}
+
+.wf-extract-vars-btn.primary {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.wf-extract-vars-btn.primary:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.wf-extract-vars-btn.secondary {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+}
+
+.wf-extract-vars-btn.secondary:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
