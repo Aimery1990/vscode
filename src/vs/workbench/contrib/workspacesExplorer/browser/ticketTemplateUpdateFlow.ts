@@ -15,7 +15,8 @@ import {
 	applyNewTicketsChoice, choicesDifferFromWorkspace, defaultNewTicketsChoice, INewTicketsChoiceResult, newTicketsQuestion, NewTicketsChoice, templateFromChoices,
 	versionChangeDirection
 } from '../../customModules/common/templateVersions.js';
-import { applyTemplateDecisionsToTicket } from './ticketTemplateUpdate.js';
+import { ITicketVersionCompare, TicketRowChoice, ticketDecisions, ticketVersionCompare } from '../../customModules/common/ticketVersionCompare.js';
+import { applyTemplateDecisionsToTicket, recordTicketTemplateVersion } from './ticketTemplateUpdate.js';
 
 /*
  * CI-83 / CI-85: moving tickets to another template version, component by component. New components are added
@@ -180,6 +181,85 @@ export async function runTemplateUpdateFlow(deps: ITemplateUpdateFlowDeps, targe
 		deps.notificationService.info(parts.join(' '));
 	}
 	return { cancelled: false, updated, excluded, failed, decisions, baseFields: structuralFields(compatible[0].snapshot.fields) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// UI-66: one ticket's "Change Template Version" as the aligned comparison (the ticket page)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ITicketVersionPanelInput {
+	readonly ticketId: string;
+	/** The target template's name. */
+	readonly name: string;
+	readonly fromVersion: number | undefined;
+	readonly toVersion: number;
+	readonly direction: 'upgrade' | 'downgrade' | 'change';
+	readonly compare: ITicketVersionCompare;
+}
+
+export type TicketVersionPanelResult =
+	/** "Upgrade to vN" (etc.): the choice per line (by row key). */
+	| { readonly kind: 'update'; readonly choices: ReadonlyMap<string, TicketRowChoice> }
+	/** "OK" of "This ticket already matches vN". */
+	| { readonly kind: 'ok' }
+	| { readonly kind: 'cancel' };
+
+export type TicketVersionPanel = (input: ITicketVersionPanelInput) => Promise<TicketVersionPanelResult>;
+
+export interface ITicketVersionChangeResult extends ITemplateUpdateFlowResult {
+	/** The ticket already had the target's components: only its version was recorded (no update, no question). */
+	readonly matched?: boolean;
+}
+
+/**
+ * UI-66: moves one ticket to `target` (any version: upgrade or downgrade) through the aligned comparison panel. `base`:
+ * the template of the ticket's current version (its statuses and settings for the left column; the workspace's
+ * template when unknown). When the components already match, the panel only says so ("OK") and the ticket is recorded
+ * as on the target version, so no hint or prompt remains. Otherwise the choices on the lines are the update's
+ * decisions (new components are added, archived values restored), applied on "Upgrade / Downgrade / Change to vN".
+ */
+export async function runTicketVersionChange(deps: ITemplateUpdateFlowDeps, ticket: ITemplateUpdateTarget, target: ICustomModule, base: ICustomModule | undefined, panel: TicketVersionPanel): Promise<ITicketVersionChangeResult> {
+	const toVersion = templateVersionOf(target);
+	const fromVersion = ticket.snapshot.templateVersion;
+	const compare = ticketVersionCompare(ticket.snapshot, base, target);
+	const answer = await panel({
+		ticketId: ticket.ticketId, name: target.name || target.id, fromVersion, toVersion,
+		direction: versionChangeDirection(fromVersion, toVersion), compare
+	});
+	if (compare.matches) {
+		if (answer.kind === 'cancel') {
+			return { cancelled: true, updated: [], excluded: [], failed: [] };
+		}
+		try {
+			await recordTicketTemplateVersion(deps.fileService, ticket.folder, target);
+		} catch (err) {
+			const error = err instanceof Error ? err.message : String(err);
+			deps.notificationService.error(`Could not record ${ticket.ticketId} as on ${versionLabel(toVersion)}: ${error}`);
+			return { cancelled: false, updated: [], excluded: [], failed: [{ target: ticket, error }], matched: true };
+		}
+		return { cancelled: false, updated: [ticket], excluded: [], failed: [], matched: true };
+	}
+	if (answer.kind !== 'update') {
+		return { cancelled: true, updated: [], excluded: [], failed: [] };
+	}
+	const decisions = ticketDecisions(compare.rows, answer.choices);
+	const r = await applyTemplateDecisionsToTicket(deps.fileService, ticket.folder, target, decisions, 'User', new Date(), { restoreArchived: true, targetVersion: toVersion });
+	const name = target.name || target.id;
+	if (!r.ok) {
+		deps.notificationService.error(`Could not change ${ticket.ticketId} to template "${name}" ${versionLabel(toVersion)}: ${r.error || 'unknown error'}`);
+		return { cancelled: false, updated: [], excluded: [], failed: [{ target: ticket, error: r.error || 'unknown error' }] };
+	}
+	const res = r.result;
+	const summary = res ? [
+		`Added: ${res.applied.filter(s => s.kind === 'added').length}`, `Replaced: ${res.applied.filter(s => s.kind === 'modified').length}`,
+		`Kept current: ${res.skipped.filter(s => s.kind === 'modified').length}`, `Hide (archived): ${res.hidden.length}`,
+		`Keep as Legacy: ${res.legacy.length}`, `Skip: ${res.skipped.filter(s => s.kind === 'deleted').length}`
+	].join(' · ') : '';
+	deps.notificationService.info([
+		`Changed ${ticket.ticketId} to template "${name}" ${versionLabel(toVersion)}${summary ? ` (${summary})` : ''}.`,
+		...(r.restored?.length ? [`Restored archived value: ${r.restored.map(l => `"${l}"`).join(', ')}.`] : [])
+	].join(' '));
+	return { cancelled: false, updated: [ticket], excluded: [], failed: [], decisions, baseFields: structuralFields(ticket.snapshot.fields) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

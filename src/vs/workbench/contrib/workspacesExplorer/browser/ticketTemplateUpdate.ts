@@ -7,7 +7,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import {
 	appendRemovedValues, applyTemplateDecisions, describeTemplateStep, findArchivedValue, ITemplateDecisionResult, ITemplateSnapshot, normalizeTemplateFields,
-	parseTicketValues, readRemovedValues, readTemplateSnapshot, replaceTicketValues, settingDisplayName, snapshotAfterUpdate, TemplateStepDecision, versionLabel,
+	parseTicketValues, readRemovedValues, readTemplateSnapshot, replaceTicketValues, settingDisplayName, snapshotAfterUpdate, TemplateStepDecision, templateVersionOf, versionLabel,
 	writeRemovedValues, writeTemplateSnapshot
 } from '../../customModules/common/templateSnapshot.js';
 import { ticketStatusOf } from '../../customModules/common/templateVersions.js';
@@ -127,6 +127,20 @@ export async function applyTemplateDecisionsToTicket(fileService: IFileService, 
 	} catch (err) {
 		return { ticketFolder, ok: false, error: err instanceof Error ? err.message : String(err) };
 	}
+}
+
+/**
+ * UI-66: the ticket's components already are `target`'s (nothing to update): records the ticket as on that version
+ * (its snapshot takes the target's version, order and hash; Legacy cards stay; a dismissed hint is cleared) so no hint or
+ * prompt remains. Values and the work log are not touched: nothing changed in the ticket.
+ */
+export async function recordTicketTemplateVersion(fileService: IFileService, ticketFolder: URI, target: ICustomModule, now: Date = new Date()): Promise<void> {
+	const snapshot = await readTemplateSnapshot(fileService, ticketFolder);
+	if (!snapshot) {
+		return;
+	}
+	const { fields } = applyTemplateDecisions({}, snapshot.fields, normalizeTemplateFields(target), new Map());
+	await writeTemplateSnapshot(fileService, ticketFolder, { ...snapshotAfterUpdate(snapshot, target, fields, now), templateVersion: templateVersionOf(target) });
 }
 
 /**

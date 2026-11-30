@@ -71,7 +71,7 @@ import { TicketMentionController } from './ticketMentionChips.js';
 import { readTicketFileResolved } from './ticketFieldFiles.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
-import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -98,13 +98,14 @@ import { canIgnoreError, describeIgnoredFailure, FAILED_IGNORED_BADGE, isIgnoreE
 import { countStepOutcomes, describeStepCounts, skippedBadgeText, stepSkipReason } from '../../workflowsManager/common/stepOutcome.js';
 import { MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredentials, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
-import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, versionLabel } from '../../customModules/common/templateSnapshot.js';
+import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionHint, TEMPLATE_VERSION_HINT_CSS } from './ticketTemplateNotice.js';
-import { versionedTemplateTitle } from './templateComparePreview.js';
 import { dismissTemplateVersionHint, ticketMdUriOf } from './ticketTemplateUpdate.js';
-import { askNewTicketsChoice, runTemplateUpdateFlow } from './ticketTemplateUpdateFlow.js';
-import { buildTemplateCompareSession, decorateTemplateCompare, legacyComponentIds, templateCompareSessions } from './templateCompare.js';
+import { askNewTicketsChoice, runTicketVersionChange } from './ticketTemplateUpdateFlow.js';
+import { showTicketVersionComparePanel } from './templateMergePanel.js';
+import { ticketVersionTemplate } from '../../customModules/common/ticketVersionCompare.js';
+import { decorateTemplateCompare, legacyComponentIds, templateCompareSessions } from './templateCompare.js';
 import { ICustomField, ICustomModule, ICompositeComponent, IOutputSpec, IVoiceNoteClip, ITableColumnDefinition, IActionButton, ICredentialPair, IParameterDefinition, ISshQuickCommand, ISshRawCommandEntry, resolveCustomModuleIcon, MEDIA_PLAYER_SPEED_OPTIONS, MEDIA_PLAYER_ALL_EXTENSIONS, detectMediaFileInfo, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshQuickCommands, extractSshOutputLastNLines, normalizeSshCommandsList, cleanInterpolatedSshCommand, formatSshCommandsJsonOutput, normalizeNumberFieldValue, INumberFieldCheck, buildHttpTicketValue, buildSshTicketValue, normalizeSshTicketValue, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import { GIT_CONFIG_KEYS, IGitComponentConfig, buildGitTicketValue, effectiveGitConfig, gitMainOutput, gitOutputFields, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig } from '../../customModules/common/gitComponent.js';
 import { renderGitConfigForm, renderGitResultView } from '../../customModules/browser/gitComponentView.js';
@@ -21857,8 +21858,9 @@ ${interpolatedPrompt}`;
 
 	/**
 	 * CI-85: "Change Template Version": picks a version of this ticket's workspace (CI-99; `target` skips the pick)
-	 * and moves this ticket to it with the side-by-side preview and the component-by-component flow; then asks whether
-	 * new tickets use the choices.
+	 * and moves this ticket to it. UI-66: the move is shown as the UI-61 aligned comparison (this ticket now | the
+	 * target), with the per-ticket choices on the lines; a ticket that already matches gets "This ticket already matches
+	 * vN" (and is recorded as on it). Then asks whether new tickets use the choices.
 	 */
 	private async _changeTemplateVersion(target?: ICustomModule): Promise<void> {
 		const ticketUri = this._entityUri;
@@ -21867,11 +21869,11 @@ ${interpolatedPrompt}`;
 			return;
 		}
 		const globalDir = getAnyAgentGlobalFolders(this._storageService, this._environmentService.userHome).entityType;
+		// CI-99: only the versions of this ticket's workspace (newest first; "Latest" = the workspace's template)
+		const versions = await listAvailableTemplateVersions(this._fileService, globalDir, ticketUri, this._entityType).catch(() => []);
+		const ticketVersion = this._templateChange?.state.ticketVersion;
 		if (!target) {
-			// CI-99: only the versions of this ticket's workspace (newest first; "Latest" = the workspace's template)
-			const versions = await listAvailableTemplateVersions(this._fileService, globalDir, ticketUri, this._entityType);
-			const ticketVersion = this._templateChange?.state.ticketVersion;
-			const picks: IVersionPick[] = ticketVersionPicks(versions, snapshot.hash, ticketVersion).map(p => ({
+			const picks: IVersionPick[] = ticketVersionPicks(versions, snapshotContentHash(snapshot), ticketVersion).map(p => ({
 				label: p.label,
 				description: p.description,
 				template: p.version.template
@@ -21890,55 +21892,30 @@ ${interpolatedPrompt}`;
 			target = picked.template;
 		}
 		const root = await this._workspacesExplorerService.findWorkspaceRootUri(ticketUri).catch(() => undefined);
-		await this._runTemplateUpdate(computeTemplateChangeState(snapshot, target), root);
+		// the left column's statuses / settings: those of the ticket's version (else the workspace's template)
+		const base = ticketVersionTemplate(versions, snapshot, ticketVersion) ?? this._templateChange?.state.live;
+		await this._runTemplateUpdate(snapshot, target, base, root);
 	}
 
-	/** CI-83: the new template as a read-only ticket-like preview in the side group, marked against this ticket. */
-	private async _openTemplateComparePreview(state: ITemplateChangeState): Promise<void> {
+	/** CI-85 / UI-66: moves this ticket to `target` through the aligned comparison panel, then reloads the page. */
+	private async _runTemplateUpdate(snapshot: ITemplateSnapshot, target: ICustomModule, base: ICustomModule | undefined, newTicketsRoot?: URI): Promise<void> {
 		const ticketUri = this._entityUri;
-		if (!ticketUri || !state.live) {
+		if (!ticketUri) {
 			return;
 		}
-		const key = ticketUri.toString();
-		const { session, previewFields } = buildTemplateCompareSession(key, state.snapshot.fields, state.liveFields);
-		templateCompareSessions.set(session);
-		// CI-84: the preview's title carries the version ("Task v4")
-		const mod: IEntityPreviewModule = { ...state.live, name: versionedTemplateTitle(state.live), fields: previewFields, __templateCompareFor: key };
-		const existing = this._editorService.editors.find(e => e instanceof EntityDetailEditorInput && e.previewModule?.__templateCompareFor === key) as EntityDetailEditorInput | undefined;
-		if (existing) {
-			existing.updatePreviewModule(mod);
-			// keep it in its own group (beside the ticket), never in the ticket's group
-			const groupId = this._editorService.findEditors(existing)[0]?.groupId;
-			const pane = await this._editorService.openEditor(existing, { pinned: true, preserveFocus: true }, groupId ?? SIDE_GROUP);
-			if (pane instanceof EntityDetailEditor) {
-				await pane.refreshPreviewModule(mod);
-			}
-			return;
-		}
-		const input = new EntityDetailEditorInput(URI.from({ scheme: 'vscode-custom-module-preview', path: `/compare/${encodeURIComponent(mod.id || 'template')}` }), mod.name || mod.id, false, mod);
-		await this._editorService.openEditor(input, { pinned: true, preserveFocus: true }, SIDE_GROUP);
-	}
-
-	/** CI-83: "Update to latest template": the preview opens beside the ticket, then each changed component is confirmed. */
-	private async _runTemplateUpdate(state: ITemplateChangeState, newTicketsRoot?: URI): Promise<void> {
-		const ticketUri = this._entityUri;
-		if (!ticketUri || !state.live) {
-			return;
-		}
-		const key = ticketUri.toString();
 		await this._saveChain.catch(() => undefined);
-		await this._openTemplateComparePreview(state);
-		const result = await runTemplateUpdateFlow(
+		const result = await runTicketVersionChange(
 			{ fileService: this._fileService, dialogService: this._dialogService, notificationService: this._notificationService },
-			[{ folder: ticketUri, ticketId: basename(ticketUri), snapshot: state.snapshot }],
-			state.live,
-			{ highlight: stepKey => templateCompareSessions.setHighlight(key, stepKey) }
+			{ folder: ticketUri, ticketId: basename(ticketUri), snapshot },
+			target,
+			base,
+			input => showTicketVersionComparePanel(input, this._container ?? undefined)
 		);
 		if (result.cancelled) {
 			return;
 		}
-		// CI-84: updated to the newer global version: "Use these choices for new <Type> tickets from now on?"
-		if (newTicketsRoot && result.decisions && result.baseFields) {
+		// CI-84: "Use these choices for new <Type> tickets from now on?" (not after "already matches": nothing changed)
+		if (!result.matched && newTicketsRoot && result.decisions && result.baseFields) {
 			let allRoots: URI[] = [];
 			try {
 				allRoots = (await this._workspacesExplorerService.getWorkspaces()).map(w => w.uri);
@@ -21947,13 +21924,7 @@ ${interpolatedPrompt}`;
 				fileService: this._fileService, dialogService: this._dialogService, notificationService: this._notificationService,
 				globalTemplateDir: getAnyAgentGlobalFolders(this._storageService, this._environmentService.userHome).entityType,
 				currentRoot: newTicketsRoot, allRoots
-			}, state.live, result.baseFields, result.decisions);
-		}
-		templateCompareSessions.clear(key);
-		for (const e of this._editorService.editors) {
-			if (e instanceof EntityDetailEditorInput && e.previewModule?.__templateCompareFor === key) {
-				await this._editorService.closeEditors(this._editorService.findEditors(e));
-			}
+			}, target, result.baseFields, result.decisions);
 		}
 		await this._resolvePathsAndLoadData();
 	}

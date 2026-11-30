@@ -916,12 +916,23 @@ export interface ITemplateChangeState {
 	readonly diff: ITemplateDiffEntry[];
 }
 
+/**
+ * UI-66: the hash of the components the ticket has now, computed from the snapshot's fields (Legacy cards left out),
+ * never the `hash` stored when the snapshot was written: a hash stored by an older canonicalisation (or a hand-edited
+ * snapshot) must not make a ticket that matches its template look different.
+ */
+export function snapshotContentHash(snapshot: Pick<ITemplateSnapshot, 'fields' | 'hash'>): string {
+	return Array.isArray(snapshot.fields) ? hashTemplateFields(structuralFields(snapshot.fields)) : snapshot.hash;
+}
+
 export function computeTemplateChangeState(snapshot: ITemplateSnapshot, live: ICustomModule | undefined): ITemplateChangeState {
 	const liveFields = live ? normalizeTemplateFields(live) : [];
 	const liveHash = live ? hashTemplateFields(liveFields) : undefined;
-	const changed = !!liveHash && liveHash !== snapshot.hash;
+	const changed = !!liveHash && liveHash !== snapshotContentHash(snapshot);
 	const liveVersion = live ? templateVersionOf(live) : undefined;
-	const ticketVersion = snapshotTemplateVersion(snapshot, live ? [{ version: templateVersionOf(live), hash: liveHash! }] : []);
+	// UI-66: a ticket whose components are the workspace template's IS on that version, whatever number its snapshot
+	// recorded (e.g. "v3" kept after the template's versions were renumbered): no "uses v3" next to "v1 · Latest · Current"
+	const ticketVersion = live && !changed ? liveVersion : snapshotTemplateVersion(snapshot, live ? [{ version: templateVersionOf(live), hash: liveHash! }] : []);
 	// CI-84: a ticket already on a newer version than the template this workspace uses (updated to a newer global
 	// version while the workspace kept its copy) is not offered the older one
 	const ticketIsNewer = ticketVersion !== undefined && liveVersion !== undefined && ticketVersion > liveVersion;
