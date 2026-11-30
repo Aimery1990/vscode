@@ -15,6 +15,7 @@ import { IInstantiationService, createDecorator } from '../../../../platform/ins
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IEntityPersistenceService, IBaseEntitySnapshot, CustomFieldType, ICustomField, ICustomModule, IOutputSpec, ITableColumnDefinition, ISshRawCommandEntry, generateSmartPythonVarName, detectMediaFileInfo, normalizeSshQuickCommands, normalizeSshCommandsList, cleanInterpolatedSshCommand, buildSshCommandsJsonObject, formatSshCommandsJsonOutput, normalizeNumberFieldValue, normalizeHttpTicketValue, normalizeSshTicketValue, HTTP_REQUEST_CONFIG_KEYS, isHttpTicketValue, isSshTicketValue, httpTicketValueOutputText, sshTicketValueOutputText, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
+import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
 import { maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, mergeBrowserRequestHeaders, pickBrowserCredentials, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
@@ -1983,7 +1984,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 							// The template's credentials: {name} in the URL -> its encoded value, the others are request headers.
 							// Only the masked URL is logged, shown or stored.
-							const browserCreds = pickBrowserCredentials(ticketCreds, field.credentials);
+							// CI-34: credential references in the values are resolved here (missing one: the step fails) and masked
+							const browserCredentials = this._createCredentialResolver();
+							const browserCreds = await resolveCredentialRefsInPairs(pickBrowserCredentials(ticketCreds, field.credentials), browserCredentials);
 							const resolvedBrowserUrl = resolveBrowserCredentialUrl(targetUrl, browserCreds, t => this._interpolateVariables(t, contextVariables));
 							const interpolatedUrl = resolvedBrowserUrl.url;
 							const shownUrl = resolvedBrowserUrl.maskedUrl;
@@ -2040,7 +2043,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									stepOutput = existingContent;
 									finalFetchError = undefined;
 								} else {
-									stepOutput = extracted.content || existingContent || (finalFetchError ? `[Fetch Failed: ${finalFetchError}]` : '');
+									stepOutput = browserCredentials.mask(extracted.content || existingContent || (finalFetchError ? `[Fetch Failed: ${finalFetchError}]` : ''));
 								}
 
 								// The raw URL template (with {name}) and any credential list already on the ticket are kept as stored
@@ -4215,7 +4218,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				case 'browser': {
 					// {name} of a credential -> its encoded value, the other credentials are request headers; only the masked URL
 					// is logged, shown or stored
-					const resolvedBrowserUrl = resolveBrowserCredentialUrl((field.defaultUrl || '').trim(), field.credentials, t => this._interpolateVariables(t, contextVariables));
+					// CI-34: credential references in the values are resolved here (missing one: the step fails) and masked
+					const browserCredentials = this._createCredentialResolver();
+					const browserCredList = await resolveCredentialRefsInPairs(field.credentials, browserCredentials);
+					const resolvedBrowserUrl = resolveBrowserCredentialUrl((field.defaultUrl || '').trim(), browserCredList, t => this._interpolateVariables(t, contextVariables));
 					const interpolatedUrl = resolvedBrowserUrl.url.trim();
 					const shownUrl = resolvedBrowserUrl.maskedUrl.trim();
 					if (interpolatedUrl) {
@@ -4240,7 +4246,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							checkCancelled: ensureNotCancelled
 						})
 						: { title: '', content: '', attempts: 0, retryLogs: [] as string[], lastError: 'Invalid or empty URL' };
-					const extractedText = extracted.content || '';
+					const extractedText = browserCredentials.mask(extracted.content || '');
 					stepOutput = extractedText;
 					stepDetails = {
 						rawUrl: field.defaultUrl,
@@ -9403,9 +9409,34 @@ atexit.register(_anyagent_capture_exit_output)
 		}
 	}
 
+	/**
+	 * CI-34: a resolver of `{{credential:Title/item}}` references for one component run (Settings → Credentials, read
+	 * through secret storage only here, at execution time). It remembers the secret values it handed out for masking.
+	 */
+	private _createCredentialResolver(): CredentialRunResolver {
+		let vault: ICredentialVaultService | undefined;
+		try {
+			vault = this.instantiationService.invokeFunction(accessor => accessor.get(ICredentialVaultService));
+		} catch {
+			vault = undefined;
+		}
+		return new CredentialRunResolver(vault ? (title, item) => vault.resolveValue(title, item) : undefined);
+	}
+
 	async executeHttpRequest(
 		field: IRuntimeCustomField,
 		contextVariables: Record<string, unknown>
+	): Promise<IHttpRequestExecutionResult> {
+		// CI-34: credential references are resolved here only; every resolved secret is masked in the result
+		const credentials = this._createCredentialResolver();
+		const result = await this._executeHttpRequestWithCredentials(field, contextVariables, credentials);
+		return credentials.secrets.length ? credentials.maskDeep(result) : result;
+	}
+
+	private async _executeHttpRequestWithCredentials(
+		field: IRuntimeCustomField,
+		contextVariables: Record<string, unknown>,
+		credentials: CredentialRunResolver
 	): Promise<IHttpRequestExecutionResult> {
 		const start = Date.now();
 		const startEpoch = this._cancelEpoch;
@@ -9419,46 +9450,79 @@ atexit.register(_anyagent_capture_exit_output)
 		if (!rawUrl && field.defaultUrl) {
 			rawUrl = field.defaultUrl.trim();
 		}
-		let interpolatedUrl = this._interpolateVariables(rawUrl, contextVariables).trim();
-
-		// 3. Query Parameters
-		const paramsList = Array.isArray(field.httpParams) ? field.httpParams : [];
+		const interp = (text: string) => credentials.resolveText(text, t => this._interpolateVariables(t, contextVariables));
+		let interpolatedUrl = rawUrl;
 		const activeParams: Array<{ key: string; value: string }> = [];
-		for (const p of paramsList) {
-			if (p && p.enabled !== false && p.key) {
-				const interKey = this._interpolateVariables(p.key, contextVariables).trim();
-				const interVal = this._interpolateVariables(p.value ?? '', contextVariables);
-				if (interKey) {
-					activeParams.push({ key: interKey, value: interVal });
-				}
-			}
-		}
-
-		// 4. Authentication & Headers
 		const reqHeaders: Record<string, string> = {};
 		const authType = (field.httpAuthType || 'none').toLowerCase();
+		try {
+			interpolatedUrl = (await interp(rawUrl)).trim();
 
-		if (authType === 'bearer') {
-			const token = this._interpolateVariables(field.httpAuthToken || '', contextVariables).trim();
-			if (token) {
-				reqHeaders['Authorization'] = `Bearer ${token}`;
-			}
-		} else if (authType === 'api_key') {
-			const keyName = this._interpolateVariables(field.httpApiKeyName || 'X-API-Key', contextVariables).trim() || 'X-API-Key';
-			const keyVal = this._interpolateVariables(field.httpApiKeyValue || '', contextVariables).trim();
-			const keyLoc = (field.httpApiKeyLocation || 'header').toLowerCase();
-			if (keyVal) {
-				if (keyLoc === 'query') {
-					activeParams.push({ key: keyName, value: keyVal });
-				} else {
-					reqHeaders[keyName] = keyVal;
+			// 3. Query Parameters
+			const paramsList = Array.isArray(field.httpParams) ? field.httpParams : [];
+			for (const p of paramsList) {
+				if (p && p.enabled !== false && p.key) {
+					const interKey = (await interp(p.key)).trim();
+					const interVal = await interp(p.value ?? '');
+					if (interKey) {
+						activeParams.push({ key: interKey, value: interVal });
+					}
 				}
 			}
-		} else if (authType === 'basic') {
-			const u = this._interpolateVariables(field.httpAuthUsername || '', contextVariables);
-			const p = this._interpolateVariables(field.httpAuthPassword || '', contextVariables);
-			const b64 = typeof btoa === 'function' ? btoa(`${u}:${p}`) : Buffer.from(`${u}:${p}`).toString('base64');
-			reqHeaders['Authorization'] = `Basic ${b64}`;
+
+			// 4. Authentication & Headers
+			if (authType === 'bearer') {
+				const token = (await interp(field.httpAuthToken || '')).trim();
+				if (token) {
+					reqHeaders['Authorization'] = `Bearer ${token}`;
+				}
+			} else if (authType === 'api_key') {
+				const keyName = (await interp(field.httpApiKeyName || 'X-API-Key')).trim() || 'X-API-Key';
+				const keyVal = (await interp(field.httpApiKeyValue || '')).trim();
+				const keyLoc = (field.httpApiKeyLocation || 'header').toLowerCase();
+				if (keyVal) {
+					if (keyLoc === 'query') {
+						activeParams.push({ key: keyName, value: keyVal });
+					} else {
+						reqHeaders[keyName] = keyVal;
+					}
+				}
+			} else if (authType === 'basic') {
+				const u = await interp(field.httpAuthUsername || '');
+				const p = await interp(field.httpAuthPassword || '');
+				const b64 = typeof btoa === 'function' ? btoa(`${u}:${p}`) : Buffer.from(`${u}:${p}`).toString('base64');
+				if (credentials.secrets.length) {
+					credentials.addSecret(b64);
+				}
+				reqHeaders['Authorization'] = `Basic ${b64}`;
+			}
+
+			// 5. Custom Headers
+			const headersList = Array.isArray(field.httpHeaders) ? field.httpHeaders : [];
+			for (const h of headersList) {
+				if (h && h.enabled !== false && h.key) {
+					const hk = (await interp(h.key)).trim();
+					const hv = await interp(h.value ?? '');
+					if (hk) {
+						reqHeaders[hk] = hv;
+					}
+				}
+			}
+		} catch (err) {
+			// a missing credential (or any resolution failure) fails the request before anything is sent
+			return {
+				status: 0,
+				statusText: 'Credential Error',
+				ok: false,
+				headers: {},
+				body: null,
+				data: null,
+				rawText: '',
+				url: rawUrl,
+				method,
+				durationMs: Date.now() - start,
+				error: err instanceof Error ? err.message : String(err)
+			};
 		}
 
 		// Append activeParams to URL query string
@@ -9468,24 +9532,17 @@ atexit.register(_anyagent_capture_exit_output)
 			interpolatedUrl = urlHasQuery ? `${interpolatedUrl}&${qs}` : `${interpolatedUrl}?${qs}`;
 		}
 
-		// 5. Custom Headers
-		const headersList = Array.isArray(field.httpHeaders) ? field.httpHeaders : [];
-		for (const h of headersList) {
-			if (h && h.enabled !== false && h.key) {
-				const hk = this._interpolateVariables(h.key, contextVariables).trim();
-				const hv = this._interpolateVariables(h.value ?? '', contextVariables);
-				if (hk) {
-					reqHeaders[hk] = hv;
-				}
-			}
-		}
-
 		// 6. Request Body
 		let bodyData: string | undefined = undefined;
 		const bodyType = (field.httpBodyType || 'none').toLowerCase();
 		if (method !== 'GET' && method !== 'HEAD' && bodyType !== 'none') {
 			const rawBodyContent = field.httpBodyContent || '';
-			const interpolatedBody = this._interpolateVariables(rawBodyContent, contextVariables);
+			let interpolatedBody: string;
+			try {
+				interpolatedBody = await interp(rawBodyContent);
+			} catch (err) {
+				return { status: 0, statusText: 'Credential Error', ok: false, headers: {}, body: null, data: null, rawText: '', url: credentials.mask(interpolatedUrl), method, durationMs: Date.now() - start, error: err instanceof Error ? err.message : String(err) };
+			}
 
 			if (bodyType === 'json') {
 				const hasContentType = Object.keys(reqHeaders).some(k => k.toLowerCase() === 'content-type');
@@ -9615,13 +9672,33 @@ atexit.register(_anyagent_capture_exit_output)
 	}
 
 	async executeSshBatchCommands(options: ISshBatchExecutionOptions): Promise<ISshBatchExecutionResult> {
+		// CI-34: Username / Password may reference a credential; resolved here only, and masked in the result
+		const credentials = this._createCredentialResolver();
+		const ctx = options.contextVariables;
+		const interpolate = ctx ? (t: string) => this._interpolateVariables(t, ctx) : undefined;
+		let user: string;
+		let password: string;
+		try {
+			user = (await credentials.resolveText(String(options.user || 'root'), interpolate)).trim() || 'root';
+			password = await credentials.resolveText(String(options.password ?? ''), interpolate);
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			return {
+				success: false, connectionFailed: true, host: String(options.host || ''), port: Number(options.port) || 22, user: String(options.user || 'root'),
+				cwd: String(options.cwd || ''), resolvedCommands: [], rawEntries: [], jsonOutput: '{}',
+				terminalTranscript: options.existingTerminalLog || '', exitCode: 1, durationMs: 0, error: message
+			};
+		}
+		const result = await this._executeSshBatchCommands(options, user, password);
+		return credentials.secrets.length ? credentials.maskDeep(result) : result;
+	}
+
+	private async _executeSshBatchCommands(options: ISshBatchExecutionOptions, resolvedUser: string, resolvedPassword: string): Promise<ISshBatchExecutionResult> {
 		const ctx = options.contextVariables;
 		const interp = (val: string) => ctx ? this._interpolateVariables(val, ctx) : val;
 
 		const resolvedHost = interp(String(options.host || '')).trim();
 		const resolvedPort = Number(interp(String(options.port || 22)).trim()) || 22;
-		const resolvedUser = interp(String(options.user || 'root')).trim() || 'root';
-		const resolvedPassword = interp(String(options.password ?? ''));
 		let currentCwd = interp(String(options.cwd || '')).trim();
 		const validOutputLines = typeof options.outputLines === 'number' && !isNaN(options.outputLines) && options.outputLines > 0
 			? Math.floor(options.outputLines)
@@ -9822,6 +9899,23 @@ atexit.register(_anyagent_capture_exit_output)
 	}
 
 	async executeSshCommand(options: ISshCommandOptions): Promise<ISshCommandResult> {
+		// CI-34: credential references in Username / Password (already resolved when called from a batch)
+		const credentials = this._createCredentialResolver();
+		let resolved: ISshCommandOptions;
+		try {
+			resolved = { ...options, user: await credentials.resolveText(options.user ?? ''), password: await credentials.resolveText(options.password ?? '') };
+		} catch (err) {
+			return {
+				success: false, connectionFailed: true, host: (options.host || '').trim(), port: Number(options.port) || 22, user: (options.user || 'root').trim(),
+				cwd: (options.cwd || '').trim(), command: options.command || '', output: '', exitCode: 1, durationMs: 0,
+				error: err instanceof Error ? err.message : String(err)
+			};
+		}
+		const result = await this._executeSshCommand(resolved);
+		return credentials.secrets.length ? credentials.maskDeep(result) : result;
+	}
+
+	private async _executeSshCommand(options: ISshCommandOptions): Promise<ISshCommandResult> {
 		const startTime = Date.now();
 		const host = (options.host || '').trim();
 		const port = Number(options.port) || 22;
@@ -10285,8 +10379,10 @@ atexit.register(_anyagent_capture_exit_output)
 	async openInteractiveSshTerminal(options: ISshCommandOptions): Promise<void> {
 		const host = (options.host || '').trim();
 		const port = Number(options.port) || 22;
-		const user = (options.user || 'root').trim() || 'root';
-		const password = options.password ?? '';
+		// CI-34: a missing credential throws "Credential '...' not found — open Settings → Credentials"
+		const credentials = this._createCredentialResolver();
+		const user = (await credentials.resolveText(options.user || 'root')).trim() || 'root';
+		const password = await credentials.resolveText(options.password ?? '');
 		if (!host) {
 			return;
 		}
