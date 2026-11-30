@@ -22010,6 +22010,10 @@ ${interpolatedPrompt}`;
 			statusColor = '#f87171';
 			statusBg = 'rgba(248, 113, 113, 0.16)';
 			statusBorder = 'rgba(248, 113, 113, 0.35)';
+		} else if (statusCategory === 'Error') {
+			statusColor = STATUS_CATEGORY_COLORS['Error'].text;
+			statusBg = STATUS_CATEGORY_COLORS['Error'].bg;
+			statusBorder = STATUS_CATEGORY_COLORS['Error'].border;
 		} else if (statusCategory === 'Archived') {
 			statusColor = STATUS_CATEGORY_COLORS['Archived'].text;
 			statusBg = STATUS_CATEGORY_COLORS['Archived'].bg;
@@ -25327,6 +25331,7 @@ ${interpolatedPrompt}`;
 										{ id: 'In Progress', label: 'In Progress', color: '#fbbf24', bg: 'rgba(251, 191, 36, 0.15)', desc: 'Active development' },
 										{ id: 'Done', label: 'Done', color: '#34d399', bg: 'rgba(52, 211, 153, 0.15)', desc: 'Completed & delivered' },
 										{ id: 'Blocked', label: 'Blocked', color: '#f43f5e', bg: 'rgba(244, 63, 94, 0.15)', desc: 'Waiting / on hold' },
+										{ id: 'Error', label: 'Error', color: '#e11d48', bg: 'rgba(225, 29, 72, 0.15)', desc: 'Failed, needs attention' },
 										{ id: 'Archived', label: 'Archived', color: '#93c5fd', bg: 'rgba(147, 197, 253, 0.15)', desc: 'Finished, kept for the record' },
 										{ id: 'Removed', label: 'Removed', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.15)', desc: 'Cancelled / purged' }
 									];
@@ -25336,6 +25341,7 @@ ${interpolatedPrompt}`;
 										'In Progress': [],
 										'Done': [],
 										'Blocked': [],
+										'Error': [],
 										'Archived': [],
 										'Removed': []
 									};

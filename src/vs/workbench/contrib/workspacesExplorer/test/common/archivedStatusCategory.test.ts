@@ -15,7 +15,7 @@ suite('Archived status category (CI-88)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('the categories (dialogs, AI tools, tree filter) include Archived, with its own light blue color', () => {
-		assert.deepStrictEqual([...STATUS_CATEGORIES], ['Todo', 'In Progress', 'Done', 'Blocked', 'Archived', 'Removed']);
+		assert.deepStrictEqual([...STATUS_CATEGORIES], ['Todo', 'In Progress', 'Done', 'Blocked', 'Error', 'Archived', 'Removed']);
 		assert.strictEqual(STATUS_CATEGORY_COLORS['Archived'].text, '#93c5fd');
 		const others = STATUS_CATEGORIES.filter(c => c !== 'Archived').map(c => STATUS_CATEGORY_COLORS[c].text);
 		assert.ok(!others.includes(STATUS_CATEGORY_COLORS['Archived'].text));

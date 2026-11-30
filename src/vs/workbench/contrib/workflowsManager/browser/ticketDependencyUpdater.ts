@@ -104,9 +104,10 @@ function ticketSignature(text: string): string {
 /** Category of a status by its name when the ticket's lifecycle does not know it. */
 function guessCategory(status: string | undefined): CanonicalStatusCategory {
 	const s = (status || '').toLowerCase();
+	if (/error|fail/.test(s)) { return 'Error'; }
 	if (/archive/.test(s)) { return 'Archived'; }
 	if (/remove|cancel|discard/.test(s)) { return 'Removed'; }
-	if (/block|fail/.test(s)) { return 'Blocked'; }
+	if (/block/.test(s)) { return 'Blocked'; }
 	if (/done|complete|closed|resolved|finish/.test(s)) { return 'Done'; }
 	if (/progress|review|verif|doing|testing/.test(s)) { return 'In Progress'; }
 	return 'Todo';

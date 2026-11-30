@@ -41,16 +41,16 @@ suite('Template statuses (CI-95)', () => {
 		assert.strictEqual(info.getColor('Completed'), '#34d399');
 	});
 
-	test('a template without statuses borrows exactly the system default (6 statuses)', () => {
+	test('a template without statuses borrows exactly the system default (7 statuses, CI-104)', () => {
 		for (const statuses of [undefined, []]) {
 			const info = buildTicketStatusInfo(statuses);
 			assert.strictEqual(info.source, 'default');
-			assert.deepStrictEqual([...info.statuses], ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed', 'Archived']);
-			assert.deepStrictEqual(info.options.map(o => o.category), ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed', 'Archived']);
+			assert.deepStrictEqual([...info.statuses], ['Todo', 'In Progress', 'Done', 'Blocked', 'Error', 'Removed', 'Archived']);
+			assert.deepStrictEqual(info.options.map(o => o.category), ['Todo', 'In Progress', 'Done', 'Blocked', 'Error', 'Removed', 'Archived']);
 			assert.strictEqual(info.initialStatus, 'Todo');
 			assert.strictEqual(info.removedStatus, 'Removed');
 		}
-		assert.deepStrictEqual([...DEFAULT_TICKET_STATUS_INFO.statuses], ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed', 'Archived']);
+		assert.deepStrictEqual([...DEFAULT_TICKET_STATUS_INFO.statuses], ['Todo', 'In Progress', 'Done', 'Blocked', 'Error', 'Removed', 'Archived']);
 	});
 
 	test('the filter union: deduplicated by name, workspace-copy statuses and the borrowed default included, ordered by category', () => {
@@ -64,7 +64,7 @@ suite('Template statuses (CI-95)', () => {
 			'Todo:Todo', 'Todo:New',
 			'In Progress:In Progress', 'In Progress:In Review',
 			'Done:Done', 'Done:Shipped',
-			'Blocked:Blocked', 'Blocked:Stuck',
+			'Blocked:Blocked', 'Blocked:Stuck', 'Error:Error',
 			'Removed:Removed', 'Removed:Won\'t Fix',
 			'Archived:Archived', 'Archived:Shelved'
 		]);

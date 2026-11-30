@@ -21,7 +21,7 @@ suite('ticketStatusPicker', () => {
 		for (const tpl of [undefined, [], [{ id: '', label: '' }]]) {
 			const res = resolveEffectiveStatusOptions(tpl);
 			assert.strictEqual(res.source, 'default');
-			assert.deepStrictEqual(res.options.map(o => `${o.status}:${o.category}`), ['Todo:Todo', 'In Progress:In Progress', 'Done:Done', 'Blocked:Blocked', 'Removed:Removed', 'Archived:Archived']);
+			assert.deepStrictEqual(res.options.map(o => `${o.status}:${o.category}`), ['Todo:Todo', 'In Progress:In Progress', 'Done:Done', 'Blocked:Blocked', 'Error:Error', 'Removed:Removed', 'Archived:Archived']);
 		}
 	});
 

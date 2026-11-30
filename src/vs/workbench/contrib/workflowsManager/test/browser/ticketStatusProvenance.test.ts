@@ -26,7 +26,7 @@ import { IRunCompletionStatusDeps } from '../../browser/runCompletionStatus.js';
 import { TicketDependencyUpdater } from '../../browser/ticketDependencyUpdater.js';
 import { defaultInProgressStatus } from '../../common/runCompletionStatus.js';
 
-const MAPPING: { [status: string]: CanonicalStatusCategory } = { 'Todo': 'Todo', 'Doing': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Removed': 'Removed' };
+const MAPPING: { [status: string]: CanonicalStatusCategory } = { 'Todo': 'Todo', 'Doing': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Error': 'Error', 'Removed': 'Removed' };
 
 function ticketMd(id: string, status: string, extra = ''): string {
 	return `# ${id}\n\n## Overview\n\n- **Ticket ID**: ${id}\n- **Ticket Type**: plain\n- **Status**: ${status}\n${extra}`;
@@ -182,6 +182,22 @@ suite('CI-86: an automatic Blocked is cleared when nothing blocks any more', () 
 		await setStatusAs('P-1', 'P-1', 'Blocked', { kind: 'AI Agent', name: 'Coder' });
 		await change(updater, 'P-1/C-1', ticketMd('C-1', 'Todo'));
 		assert.strictEqual(await status('P-1'), 'Blocked');
+	});
+
+	test('CI-104: an Error child blocks its parent like Blocked; the parent is unblocked once no child is Blocked or Error', async () => {
+		await family();
+		const updater = await primed();
+		await change(updater, 'P-1/C-1', ticketMd('C-1', 'Error'));
+		assert.strictEqual(await status('P-1'), 'Blocked', 'an Error child counts as failed');
+		assert.strictEqual((await updater.describeCompletion(folder('P-1')))?.result.result, 'blocked');
+		await change(updater, 'P-1/C-3', ticketMd('C-3', 'Blocked'));
+		await change(updater, 'P-1/C-1', ticketMd('C-1', 'Todo'));
+		assert.strictEqual(await status('P-1'), 'Blocked', 'C-3 still Blocked');
+		await change(updater, 'P-1/C-1', ticketMd('C-1', 'Error'));
+		await change(updater, 'P-1/C-3', ticketMd('C-3', 'Todo'));
+		assert.strictEqual(await status('P-1'), 'Blocked', 'C-1 still Error');
+		await change(updater, 'P-1/C-1', ticketMd('C-1', 'Doing'));
+		assert.strictEqual(await status('P-1'), 'Doing', 'no child is Blocked or Error any more: the automatic Blocked is cleared');
 	});
 
 	test('a still-failed child keeps the parent Blocked; all Done + own run passed → Done', async () => {

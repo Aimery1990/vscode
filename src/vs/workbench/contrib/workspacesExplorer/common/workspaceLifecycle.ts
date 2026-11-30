@@ -14,7 +14,7 @@ import { parseTicketLabels, serializeTicketLabels, TICKET_LABELS_FIELD_KEY } fro
  * template (`templateStatuses.ts`).
  */
 
-export const STATUS_CATEGORIES: readonly CanonicalStatusCategory[] = ['Todo', 'In Progress', 'Done', 'Blocked', 'Archived', 'Removed'];
+export const STATUS_CATEGORIES: readonly CanonicalStatusCategory[] = ['Todo', 'In Progress', 'Done', 'Blocked', 'Error', 'Archived', 'Removed'];
 
 /** Colors of the canonical status categories (lifecycle matrix, Workspaces tree status chips). */
 export const STATUS_CATEGORY_COLORS: { [cat in CanonicalStatusCategory]: { text: string; bg: string; border: string } } = {
@@ -22,23 +22,28 @@ export const STATUS_CATEGORY_COLORS: { [cat in CanonicalStatusCategory]: { text:
 	'In Progress': { text: '#38bdf8', bg: 'rgba(56, 189, 248, 0.16)', border: 'rgba(56, 189, 248, 0.3)' },
 	'Done': { text: '#34d399', bg: 'rgba(52, 211, 153, 0.16)', border: 'rgba(52, 211, 153, 0.3)' },
 	'Blocked': { text: '#f87171', bg: 'rgba(248, 113, 113, 0.16)', border: 'rgba(248, 113, 113, 0.3)' },
+	'Error': { text: '#e11d48', bg: 'rgba(225, 29, 72, 0.16)', border: 'rgba(225, 29, 72, 0.35)' },
 	'Archived': { text: '#93c5fd', bg: 'rgba(147, 197, 253, 0.16)', border: 'rgba(147, 197, 253, 0.3)' },
 	'Removed': { text: '#94a3b8', bg: 'rgba(148, 163, 184, 0.16)', border: 'rgba(148, 163, 184, 0.3)' }
 };
 
 /**
  * The category of a status its template does not define, guessed from its name. CI-88: a name with "archive"
- * is Archived (it used to be Removed).
+ * is Archived (it used to be Removed). CI-104: a name with "error" or "fail" is Error (it used to be Blocked).
  */
 export function inferStatusCategory(name: string): CanonicalStatusCategory {
 	const lower = name.toLowerCase();
+	// CI-104: a failure ("Error", "Failed", "Run failed") is Error (it used to be Blocked); checked first
+	if (lower.includes('error') || lower.includes('fail')) {
+		return 'Error';
+	}
 	if (lower.includes('progress') || lower.includes('dev') || lower.includes('doing') || lower.includes('test') || lower.includes('review') || lower.includes('deploy') || lower.includes('working') || lower.includes('wip')) {
 		return 'In Progress';
 	}
 	if (lower.includes('done') || lower.includes('finish') || lower.includes('complete') || lower.includes('release') || lower.includes('close') || lower.includes('merged')) {
 		return 'Done';
 	}
-	if (lower.includes('block') || lower.includes('fail') || lower.includes('hold') || lower.includes('pause') || lower.includes('wait') || lower.includes('reject') || lower.includes('issue')) {
+	if (lower.includes('block') || lower.includes('hold') || lower.includes('pause') || lower.includes('wait') || lower.includes('reject') || lower.includes('issue')) {
 		return 'Blocked';
 	}
 	if (lower.includes('archive')) {

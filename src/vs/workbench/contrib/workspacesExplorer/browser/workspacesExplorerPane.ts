@@ -1119,7 +1119,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		} catch {
 			reason = undefined;
 		}
-		const matches = !!reason && (reason.status === 'Waiting' || (reason.status === 'Completed' && (category === 'Done' || category === 'Archived')) || (reason.status === 'Failed' && category === 'Blocked'));
+		const matches = !!reason && (reason.status === 'Waiting' || (reason.status === 'Completed' && (category === 'Done' || category === 'Archived')) || (reason.status === 'Failed' && (category === 'Blocked' || category === 'Error')));
 		chip.title = matches ? `Status: ${status} (${category})\n${reason!.reason}` : `Status: ${status} (${category})`;
 	}
 

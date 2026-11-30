@@ -101,7 +101,7 @@ suite('ticketBoardModel', () => {
 
 	test('lifecycle grouping drops duplicate statuses', () => {
 		const map = groupLifecycleStatuses({ statuses: ['Todo', 'todo', ' Doing ', 'Done'], getCategory: s => s?.trim() === 'Doing' ? 'In Progress' : s === 'Done' ? 'Done' : 'Todo' });
-		assert.deepStrictEqual(map, { 'Todo': ['Todo'], 'In Progress': ['Doing'], 'Done': ['Done'], 'Blocked': [], 'Archived': [], 'Removed': [] });
+		assert.deepStrictEqual(map, { 'Todo': ['Todo'], 'In Progress': ['Doing'], 'Done': ['Done'], 'Blocked': [], 'Error': [], 'Archived': [], 'Removed': [] });
 	});
 
 	test('remembered Board mode keys', () => {

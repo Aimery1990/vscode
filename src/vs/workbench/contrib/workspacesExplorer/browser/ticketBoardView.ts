@@ -596,6 +596,7 @@ const BOARD_CATEGORY_COLORS: { readonly [kind: string]: string } = {
 	'In Progress': '#3b82f6',
 	'Done': '#22c55e',
 	'Blocked': '#ef4444',
+	'Error': '#e11d48',
 	'Archived': '#93c5fd',
 	'Removed': '#71717a',
 	[OTHER_BOARD_GROUP]: '#a1a1aa'

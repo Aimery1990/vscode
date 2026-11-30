@@ -86,6 +86,7 @@ export interface IChildOutcomeInput {
 /**
  * A child's outcome for its parent; 'ignored' for a Removed child or one independent from its parent (CI-64).
  * CI-88: an Archived child is finished work and counts like Done (success), even with an old failed run.
+ * CI-104: an Error child counts as failed, like Blocked.
  */
 export function childOutcome(input: IChildOutcomeInput): FollowedOutcome | 'ignored' {
 	if (input.statusCategory === 'Removed' || input.independent) {
@@ -94,7 +95,7 @@ export function childOutcome(input: IChildOutcomeInput): FollowedOutcome | 'igno
 	if (input.statusCategory === 'Archived') {
 		return 'success';
 	}
-	if (input.failing || input.statusCategory === 'Blocked') {
+	if (input.failing || input.statusCategory === 'Blocked' || input.statusCategory === 'Error') {
 		return 'failed';
 	}
 	return input.statusCategory === 'Done' ? 'success' : 'unfinished';

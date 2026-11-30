@@ -16,9 +16,9 @@ suite('the Archived status is always there (CI-94)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('a new template\'s lifecycle ends with Archived, spelled like xxx.yaml', () => {
-		assert.deepStrictEqual(DEFAULT_STATUS_DEFINITIONS.map(s => s.id), ['todo', 'in_progress', 'done', 'blocked', 'removed', 'archived']);
-		assert.deepStrictEqual(DEFAULT_STATUS_DEFINITIONS[5], { id: 'archived', label: 'Archived', color: '#38bdf8', category: 'Archived' });
-		assert.deepStrictEqual(ARCHIVED_STATUS_DEFINITION, DEFAULT_STATUS_DEFINITIONS[5]);
+		assert.deepStrictEqual(DEFAULT_STATUS_DEFINITIONS.map(s => s.id), ['todo', 'in_progress', 'done', 'blocked', 'error', 'removed', 'archived']);
+		assert.deepStrictEqual(DEFAULT_STATUS_DEFINITIONS[6], { id: 'archived', label: 'Archived', color: '#38bdf8', category: 'Archived' });
+		assert.deepStrictEqual(ARCHIVED_STATUS_DEFINITION, DEFAULT_STATUS_DEFINITIONS[6]);
 		// a template without statuses uses it too
 		assert.deepStrictEqual(templateStatuses(tpl()).map(s => s.id).pop(), 'archived');
 		// Archived is a closed status (sealed tickets: no template hint, not in bulk updates)
@@ -26,7 +26,7 @@ suite('the Archived status is always there (CI-94)', () => {
 	});
 
 	test('CI-95: the borrowed system default (a template without statuses) has Archived last, in the Archived category', () => {
-		assert.deepStrictEqual([...DEFAULT_TICKET_STATUS_INFO.statuses], ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed', 'Archived']);
+		assert.deepStrictEqual([...DEFAULT_TICKET_STATUS_INFO.statuses], ['Todo', 'In Progress', 'Done', 'Blocked', 'Error', 'Removed', 'Archived']);
 		assert.strictEqual(DEFAULT_TICKET_STATUS_INFO.getCategory('Archived'), 'Archived');
 	});
 

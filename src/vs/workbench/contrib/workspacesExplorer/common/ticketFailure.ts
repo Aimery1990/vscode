@@ -345,9 +345,9 @@ export interface IFailingSummary {
 	readonly blocked?: readonly IBlockedDescendant[];
 }
 
-/** Whether a ticket's status belongs to the Blocked category of the ticket's lifecycle (UI-14 / UI-34); removed tickets never count. */
+/** Whether a ticket's status belongs to the Blocked (or, CI-104, Error) category of the ticket's lifecycle (UI-14 / UI-34); removed tickets never count. */
 export function isBlockedSubtreeNode(node: ITicketSubtreeNode): boolean {
-	return !node.removed && node.category === 'Blocked';
+	return !node.removed && (node.category === 'Blocked' || node.category === 'Error');
 }
 
 /** UI-34: a "problem" ticket fails (UI-20) or has a Blocked-category status; it counts once either way. */

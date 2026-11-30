@@ -28,7 +28,7 @@ export type RunEntryState = 'queued' | 'running' | 'succeeded' | 'failed' | 'wai
 
 /** A status category by its name when the workspace's statuses are not known. */
 function fallbackCategory(status: string): string | undefined {
-	return /^done$/i.test(status) ? 'Done' : /^blocked$/i.test(status) ? 'Blocked' : undefined;
+	return /^done$/i.test(status) ? 'Done' : /^blocked$/i.test(status) ? 'Blocked' : /^error$/i.test(status) ? 'Error' : undefined;
 }
 
 export type RunSessionPhase = 'confirm' | 'running' | 'done';

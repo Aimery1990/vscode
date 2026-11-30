@@ -65,7 +65,7 @@ function sameText(a: string, b: string): boolean {
 
 /** The lifecycle statuses grouped by category (lifecycle order, duplicates dropped case-insensitively). */
 export function groupLifecycleStatuses(lifecycle: IStatusLifecycleLike): { [cat in CanonicalStatusCategory]: string[] } {
-	const map: { [cat in CanonicalStatusCategory]: string[] } = { 'Todo': [], 'In Progress': [], 'Done': [], 'Blocked': [], 'Archived': [], 'Removed': [] };
+	const map: { [cat in CanonicalStatusCategory]: string[] } = { 'Todo': [], 'In Progress': [], 'Done': [], 'Blocked': [], 'Error': [], 'Archived': [], 'Removed': [] };
 	const seen: string[] = [];
 	for (const raw of lifecycle.statuses) {
 		const status = raw.trim();
@@ -129,8 +129,8 @@ export function buildTicketBoard<T extends IBoardItemLike>(items: readonly T[], 
 			continue;
 		}
 		const statuses = byCategory[cat];
-		// CI-88: Archived is optional; a lifecycle without an Archived status gets no empty Archived group
-		if (cat === 'Archived' && statuses.length === 0) {
+		// CI-88 / CI-104: Archived and Error are optional; a lifecycle without such a status gets no empty group
+		if ((cat === 'Archived' || cat === 'Error') && statuses.length === 0) {
 			continue;
 		}
 		const canCreate = boardCategoryOffersCreate(cat);

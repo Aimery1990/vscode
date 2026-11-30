@@ -107,8 +107,9 @@ export interface ICreateResourceOptions {
 /**
  * The canonical status categories. CI-88: 'Archived' is terminal like Done (finished work kept for the record): it counts
  * as done for a parent, seals the ticket (no template hints) and, unlike Removed, stays visible in the tree.
+ * CI-104: 'Error' is a failure state: it counts as failed for a parent (like Blocked), is not sealed and stays visible.
  */
-export type CanonicalStatusCategory = 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Archived' | 'Removed';
+export type CanonicalStatusCategory = 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Error' | 'Archived' | 'Removed';
 
 /** A change to a workspace's label definitions (UI-13). CI-95: workspaces have no status list of their own any more. */
 export interface IWorkspaceLabelsUpdate {

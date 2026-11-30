@@ -1098,7 +1098,7 @@ export interface IStatusDefinition {
 	id: string;
 	label: string;
 	color: string;
-	category: 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Archived' | 'Removed';
+	category: 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Error' | 'Archived' | 'Removed';
 	description?: string;
 	/**
 	 * UI-61: a status the new template version removed and this workspace chose to Hide: tickets already in it keep it
@@ -1122,8 +1122,31 @@ export const LEGACY_DEFAULT_STATUS_DEFINITIONS: readonly IStatusDefinition[] = [
 /** CI-94: the system always has an Archived status (finished and kept for the record), last. */
 export const ARCHIVED_STATUS_DEFINITION: IStatusDefinition = { id: 'archived', label: 'Archived', color: '#38bdf8', category: 'Archived' };
 
-/** The status lifecycle of a new template (and of a template without statuses). */
-export const DEFAULT_STATUS_DEFINITIONS: IStatusDefinition[] = [...LEGACY_DEFAULT_STATUS_DEFINITIONS.map(s => ({ ...s })), { ...ARCHIVED_STATUS_DEFINITION }];
+/** CI-104: the system always has an Error status (a failure that needs attention), after Blocked, before Removed / Archived. */
+export const ERROR_STATUS_DEFINITION: IStatusDefinition = { id: 'error', label: 'Error', color: '#e11d48', category: 'Error' };
+
+/**
+ * The status lifecycle of CI-94 (Archived last, no Error). Like {@link LEGACY_DEFAULT_STATUS_DEFINITIONS}, kept only so
+ * the content hash of a template that wrote these defaults out stays what it was; never used as a lifecycle.
+ */
+export const CI94_DEFAULT_STATUS_DEFINITIONS: readonly IStatusDefinition[] = [...LEGACY_DEFAULT_STATUS_DEFINITIONS, ARCHIVED_STATUS_DEFINITION];
+
+/**
+ * The status lifecycle of a new template (and of a template without statuses): Todo, In Progress, Done, Blocked,
+ * Error (CI-104), Removed, Archived (CI-94).
+ */
+export const DEFAULT_STATUS_DEFINITIONS: IStatusDefinition[] = [
+	...LEGACY_DEFAULT_STATUS_DEFINITIONS.slice(0, 4).map(s => ({ ...s })),
+	{ ...ERROR_STATUS_DEFINITION },
+	...LEGACY_DEFAULT_STATUS_DEFINITIONS.slice(4).map(s => ({ ...s })),
+	{ ...ARCHIVED_STATUS_DEFINITION }
+];
+
+/**
+ * Status lists that count as "no statuses" for the content hash (the designer writes the defaults out when it saves):
+ * the current defaults and the earlier ones (pre-CI-94, CI-94), so existing versions / hints never move.
+ */
+export const DEFAULT_STATUS_DEFINITION_LISTS: readonly (readonly IStatusDefinition[])[] = [DEFAULT_STATUS_DEFINITIONS, CI94_DEFAULT_STATUS_DEFINITIONS, LEGACY_DEFAULT_STATUS_DEFINITIONS];
 
 export interface ICustomModule {
 	id: string;

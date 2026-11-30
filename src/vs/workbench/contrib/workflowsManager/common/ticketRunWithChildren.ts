@@ -540,10 +540,11 @@ export function describeRunOutcome(item: Pick<IRunWithChildrenItem, 'outcome' | 
 export type RunSummaryTone = 'success' | 'neutral' | 'warning' | 'error';
 
 export function runSummaryTone(s: IRunWithChildrenSummary, categoryOf: (status: string) => string | undefined): RunSummaryTone {
-	if (s.failed.length > 0) {
+	const rootCategory = s.rootStatus ? categoryOf(s.rootStatus) : undefined;
+	// CI-104: a root that ended in an Error status failed too
+	if (s.failed.length > 0 || rootCategory === 'Error') {
 		return 'error';
 	}
-	const rootCategory = s.rootStatus ? categoryOf(s.rootStatus) : undefined;
 	if (s.waiting.length > 0 || s.cancelled.length > 0 || rootCategory === 'Blocked') {
 		return 'warning';
 	}

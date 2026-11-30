@@ -11,7 +11,7 @@ import { findStatusOption, IStatusLifecycleLike, IStatusOption, ITemplateStatusL
  *
  * - The status options of a ticket and the category of each status are its template's `statuses` (the workspace copy
  *   of the template when there is one, else the global template; a Freestyle ticket's own structure). A template
- *   without statuses borrows the system default (Todo, In Progress, Done, Blocked, Removed, Archived).
+ *   without statuses borrows the system default (Todo, In Progress, Done, Blocked, Error, Removed, Archived).
  * - Workspaces have no status list of their own any more (the UI-14 `Ticket Statuses` / `Status Mapping` /
  *   `Removed Status` lines of the workspace ticket.md are not read).
  * - A ticket whose current status is not one of its template's statuses keeps it; its category is guessed from the
@@ -21,7 +21,7 @@ import { findStatusOption, IStatusLifecycleLike, IStatusOption, ITemplateStatusL
  */
 
 /** The category order of the status filter's options (CI-95). */
-export const STATUS_FILTER_CATEGORY_ORDER: readonly CanonicalStatusCategory[] = ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed', 'Archived'];
+export const STATUS_FILTER_CATEGORY_ORDER: readonly CanonicalStatusCategory[] = ['Todo', 'In Progress', 'Done', 'Blocked', 'Error', 'Removed', 'Archived'];
 
 function sameText(a: string, b: string): boolean {
 	return a.trim().toLowerCase() === b.trim().toLowerCase();
