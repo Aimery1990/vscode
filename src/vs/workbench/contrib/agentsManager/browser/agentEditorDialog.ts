@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { buildTicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
 import { ServicesAccessor, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -1556,8 +1557,8 @@ export async function createOrEditAgentDialog(
 				const normWs = wsRootUri.path.replace(/\/+$/, '');
 				const isSubFolder = normLoc !== normWs && normLoc.startsWith(normWs + '/');
 
-				const wsStatuses = await workspacesExplorerService.getWorkspaceStatuses(wsRootUri);
-				const initialStatus = initialStatusOverride || (wsStatuses.statuses[0] || 'Todo');
+				// CI-95: a new agent starts in the initial status of its template (none: the system default)
+				const initialStatus = initialStatusOverride || buildTicketStatusInfo(activeAgentModule?.statuses).initialStatus;
 
 				const createRes = await workspacesExplorerService.createResourceUnderWorkspace({
 					workspaceUri: wsRootUri,

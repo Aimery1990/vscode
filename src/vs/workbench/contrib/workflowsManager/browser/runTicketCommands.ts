@@ -13,7 +13,8 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { describeRunWithChildrenSummary } from '../common/ticketRunWithChildren.js';
+import { allTreeNodes, describeRunWithChildrenSummary } from '../common/ticketRunWithChildren.js';
+import { ITicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
 import { IRunCompletionStatusDeps } from './runCompletionStatus.js';
 import { executeRunPlan, prepareRunWithChildren } from './runTicketWithChildren.js';
 import { IRunWithChildrenSessionData, RunWithChildrenEditorInput, RunWithChildrenSession } from './runWithChildrenEditorInput.js';
@@ -179,11 +180,21 @@ async function openTab(editorService: IEditorService, key: string, entry: ISessi
 
 async function loadSessionData(deps: IRunCompletionStatusDeps, folder: URI): Promise<IRunWithChildrenSessionData> {
 	const prepared = await prepareRunWithChildren(deps, folder);
-	let lifecycle;
+	// CI-95: each ticket's statuses come from its own template
+	const statusInfos = new Map<string, ITicketStatusInfo>();
+	const folders = [...allTreeNodes(prepared.tree).map(n => n.folder), ...[...prepared.infoById.values()].map(e => e.folder)];
+	await Promise.all(folders.map(async f => {
+		try {
+			statusInfos.set(f, await deps.workspacesExplorerService.getStatusInfoForTicket(URI.parse(f)));
+		} catch {
+			// no lifecycle: the chip falls back to Todo
+		}
+	}));
+	let labels;
 	try {
-		lifecycle = await deps.workspacesExplorerService.getWorkspaceStatuses(folder);
+		labels = await deps.workspacesExplorerService.getWorkspaceLabels(folder);
 	} catch {
-		lifecycle = undefined;
+		labels = undefined;
 	}
 	let customModulesMap;
 	try {
@@ -191,5 +202,5 @@ async function loadSessionData(deps: IRunCompletionStatusDeps, folder: URI): Pro
 	} catch {
 		customModulesMap = undefined;
 	}
-	return { folder, prepared, lifecycle, customModulesMap };
+	return { folder, prepared, statusInfos, labels, customModulesMap };
 }

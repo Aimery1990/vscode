@@ -15,7 +15,6 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
-import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { openSubWorkflowTicketCanvas } from '../../workflowsManager/browser/subWorkflowLiveView.js';
 import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEditorInput.js';
@@ -26,13 +25,14 @@ import {
 	filterBoardCards, IBoardGroup, IBoardStatusColumn, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, TicketPageMode, updateBoardModeKeys
 } from '../common/ticketBoardModel.js';
 import { getLabelColor, ITicketLabelDefinition } from '../common/ticketLabels.js';
-import { findStatusOption, findTemplateForType, resolveEffectiveStatusOptions } from '../common/ticketStatusPicker.js';
+import { findStatusOption, IStatusLifecycleLike } from '../common/ticketStatusPicker.js';
+import { buildTemplateStatusUnion, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../common/templateStatuses.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../common/workspaceLifecycle.js';
 import { readTicketMdForFields } from '../common/ticketMdRead.js';
-import { CanonicalStatusCategory, IWorkspaceStatusesInfo, IWorkspacesExplorerService, WORKSPACE_PANE_VIEW_ID } from '../common/workspacesExplorer.js';
+import { CanonicalStatusCategory, IWorkspacesExplorerService, WORKSPACE_PANE_VIEW_ID } from '../common/workspacesExplorer.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
 import { NO_TICKET_MENTIONS_ATTRIBUTE } from './ticketMentionChips.js';
-import { openWorkspaceLifecycleDialog } from './workspaceLifecycleEditor.js';
+import { openWorkspaceLabelsDialog } from './workspaceLabelsEditor.js';
 
 /**
  * Board (kanban) mode of the ticket page (UI-25): the ticket's direct child tickets grouped by category and status.
@@ -98,7 +98,9 @@ export class TicketBoardController extends Disposable {
 	private readonly _host: HTMLElement;
 	private _cards: readonly ITicketBoardCard[] | undefined;
 	private _parent: ITicketBoardParent | undefined;
-	private _statuses: IWorkspaceStatusesInfo | undefined;
+	/** CI-95: the board's lifecycle: the union of the statuses of the children's templates (none: the system default). */
+	private _statuses: IStatusLifecycleLike | undefined;
+	private _labelDefs: readonly ITicketLabelDefinition[] = [];
 	private _loadSeq = 0;
 	private _refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	/** The card being dragged on this board (drops from anywhere else are ignored). */
@@ -110,7 +112,6 @@ export class TicketBoardController extends Disposable {
 		@IStorageService private readonly _storageService: IStorageService,
 		@IEditorService private readonly _editorService: IEditorService,
 		@INotificationService private readonly _notificationService: INotificationService,
-		@ICustomModulesService private readonly _customModulesService: ICustomModulesService,
 		@IContextMenuService private readonly _contextMenuService: IContextMenuService,
 		@IViewsService private readonly _viewsService: IViewsService,
 		@ITicketRunActivityService private readonly _runActivityService: ITicketRunActivityService
@@ -291,11 +292,15 @@ export class TicketBoardController extends Disposable {
 		}
 		const seq = ++this._loadSeq;
 		try {
-			const [statuses, summary, parent] = await Promise.all([
-				this._workspacesExplorerService.getWorkspaceStatuses(ticketUri),
+			const [parentInfo, labelDefs, summary, parent] = await Promise.all([
+				this._workspacesExplorerService.getStatusInfoForTicket(ticketUri),
+				this._workspacesExplorerService.getWorkspaceLabels(ticketUri),
 				this._workspacesExplorerService.getTicketSubtreeSummary(ticketUri),
 				this._loadParent(ticketUri)
 			]);
+			// CI-95: the columns are the statuses of the children's templates (each child's category from its own template)
+			const childInfos = await Promise.all(summary.children.filter(n => !!n.resource).map(n => this._workspacesExplorerService.getStatusInfoForTicket(n.resource!, n.type)));
+			const statuses = boardLifecycle(childInfos);
 			const cards = await Promise.all(summary.children.filter(n => !!n.resource).map(async (node): Promise<ITicketBoardCard> => {
 				const uri = node.resource!;
 				const text = await this._readTicketHead(uri);
@@ -318,8 +323,9 @@ export class TicketBoardController extends Disposable {
 				return;
 			}
 			this._statuses = statuses;
+			this._labelDefs = labelDefs;
 			this._cards = cards;
-			this._parent = { ...parent, category: parent.status ? statuses.getCategory(parent.status) : undefined };
+			this._parent = { ...parent, category: parent.status ? parentInfo.getCategory(parent.status) : undefined };
 			this._render();
 		} catch (err) {
 			console.error('[TicketBoard] Failed to load child tickets:', err);
@@ -400,18 +406,13 @@ export class TicketBoardController extends Disposable {
 		}
 	}
 
-	/** The status a card may take (the same effective lifecycle as the tree's Set Status, UI-18), or undefined. */
-	private async _matchStatus(type: string | undefined, status: string): Promise<string | undefined> {
-		if (!this._statuses) {
+	/** The status a card may take (its template's statuses, like the tree's Set Status, UI-18 / CI-95), or undefined. */
+	private async _matchStatus(card: ITicketBoardCard, status: string): Promise<string | undefined> {
+		try {
+			return findStatusOption((await this._workspacesExplorerService.getStatusInfoForTicket(card.uri, card.type)).options, status)?.status;
+		} catch {
 			return undefined;
 		}
-		let templates: Awaited<ReturnType<ICustomModulesService['getCustomModules']>> = [];
-		try {
-			templates = await this._customModulesService.getCustomModules(this._ticketUri);
-		} catch {
-			// no templates: the workspace lifecycle applies
-		}
-		return findStatusOption(resolveEffectiveStatusOptions(findTemplateForType(templates, type)?.statuses, this._statuses).options, status)?.status;
 	}
 
 	/** Drop on a status column: the same "Set Status" path as the tree (UI-18), recorded as User (CI-50). */
@@ -419,7 +420,7 @@ export class TicketBoardController extends Disposable {
 		if (!column.droppable || (card.status ?? '').trim().toLowerCase() === column.status.toLowerCase()) {
 			return;
 		}
-		const match = await this._matchStatus(card.type, column.status);
+		const match = await this._matchStatus(card, column.status);
 		if (!match) {
 			this._notificationService.warn(`'${column.status}' is not a status of ${card.ticketId} (its template defines its own statuses).`);
 			return;
@@ -458,12 +459,12 @@ export class TicketBoardController extends Disposable {
 		view.showCreateResourceModal(parentUri, this._parent?.ticketId ?? basename(parentUri), () => this._scheduleRefresh(), undefined, status);
 	}
 
-	private async _openStatusMapping(anchor: HTMLElement): Promise<void> {
+	private async _openLabelsEditor(anchor: HTMLElement): Promise<void> {
 		if (!this._ticketUri) {
 			return;
 		}
 		const wsRoot = await this._workspacesExplorerService.findWorkspaceRootUri(this._ticketUri);
-		await openWorkspaceLifecycleDialog({
+		await openWorkspaceLabelsDialog({
 			workspacesExplorerService: this._workspacesExplorerService,
 			notificationService: this._notificationService,
 			workspaceUri: wsRoot,
@@ -487,7 +488,7 @@ export class TicketBoardController extends Disposable {
 		const filter = { query: this._query, labels: this._labelFilter };
 		const cards = all ? filterBoardCards(all, filter) : undefined;
 		const board = statuses && cards ? buildTicketBoard(cards, statuses, { showRemoved: this._showRemoved, showEmptyStatuses: this._showEmptyStatuses }) : undefined;
-		const labelOptions = collectBoardLabels(all ?? [], (statuses?.labels ?? []).map(l => l.name));
+		const labelOptions = collectBoardLabels(all ?? [], this._labelDefs.map(l => l.name));
 		renderTicketBoard(this._host, {
 			board,
 			error,
@@ -498,7 +499,7 @@ export class TicketBoardController extends Disposable {
 			labelFilter: this._labelFilter,
 			customStatusCount: statuses?.statuses.length ?? 0,
 			collapsed: this._collapsed,
-			labelDefs: statuses?.labels ?? [],
+			labelDefs: this._labelDefs,
 			isDragging: () => !!this._dragCard,
 			liveRunOf: card => {
 				const run = this._runActivityService.getLiveRun(card.uri);
@@ -527,7 +528,7 @@ export class TicketBoardController extends Disposable {
 				toAction({ id: 'board.showRemoved', label: 'Show Removed', checked: this._showRemoved, run: () => { this._showRemoved = !this._showRemoved; this._render(); } }),
 				toAction({ id: 'board.showEmpty', label: 'Show empty statuses', checked: this._showEmptyStatuses, run: () => { this._showEmptyStatuses = !this._showEmptyStatuses; this._render(); } })
 			]),
-			onStatusMapping: anchor => this._openStatusMapping(anchor),
+			onEditLabels: anchor => this._openLabelsEditor(anchor),
 			onCreate: status => this._createChild(status),
 			onColumnMenu: (anchor, column) => this._showMenu(anchor, [
 				...(column.canCreate ? [toAction({ id: 'board.column.create', label: 'Create ticket here', run: () => this._createChild(column.status) })] : []),
@@ -540,9 +541,7 @@ export class TicketBoardController extends Disposable {
 						}
 						this._render();
 					}
-				}),
-				new Separator(),
-				toAction({ id: 'board.column.mapping', label: 'Open status mapping', run: () => this._openStatusMapping(anchor) })
+				})
 			]),
 			onOpen: card => this._openCard(card),
 			onDragStart: card => { this._dragCard = card; },
@@ -581,7 +580,7 @@ export interface ITicketBoardRenderOptions {
 	onQuery(query: string): void;
 	onLabelsMenu(anchor: HTMLElement): void;
 	onViewOptions(anchor: HTMLElement): void;
-	onStatusMapping(anchor: HTMLElement): void;
+	onEditLabels(anchor: HTMLElement): void;
 	/** Creates a direct child; with a status, the child gets it. */
 	onCreate(status?: string): void;
 	onColumnMenu(anchor: HTMLElement, column: IBoardStatusColumn<ITicketBoardCard>): void;
@@ -754,7 +753,7 @@ export function renderTicketBoard(host: HTMLElement, opts: ITicketBoardRenderOpt
 		const footer = append(root, $('div.ticket-board-footer'));
 		append(footer, $('span', undefined, 'System statuses group your workflow. Each custom status has its own column.'));
 		const shown = board.total - board.hiddenRemovedCount;
-		append(footer, $('span', undefined, `${pluralize(opts.customStatusCount, 'custom status', 'custom statuses')} · ${pluralize(shown, 'ticket')}`));
+		append(footer, $('span', undefined, `${pluralize(opts.customStatusCount, 'status', 'statuses')} · ${pluralize(shown, 'ticket')}`));
 	} else if (!opts.error) {
 		append(root, $('div.ticket-board-empty', undefined, 'Loading child tickets…'));
 	}
@@ -789,7 +788,7 @@ function renderHeader(root: HTMLElement, opts: ITicketBoardRenderOptions): void 
 
 	const actions = append(head, $('div.ticket-board-head-actions'));
 	append(actions, button('ticket-board-btn icon', undefined, Codicon.layoutPanelLeft, 'Switch to Details view', () => opts.onShowDetails()));
-	append(actions, button('ticket-board-btn', 'Status mapping', Codicon.settings, 'Edit the workspace lifecycle (statuses and categories) and labels', btn => opts.onStatusMapping(btn)));
+	append(actions, button('ticket-board-btn', 'Edit Labels', Codicon.tag, 'Edit the labels tickets of this workspace can carry (statuses come from each ticket\'s template)', btn => opts.onEditLabels(btn)));
 	append(actions, button('ticket-board-btn primary', 'Create ticket', Codicon.add, 'Create a child ticket', () => opts.onCreate()));
 }
 
@@ -949,4 +948,16 @@ function renderCard(card: ITicketBoardCard, inDone: boolean, opts: ITicketBoardR
 		opts.onDragEnd();
 	});
 	return el;
+}
+
+/**
+ * CI-95: the lifecycle of a board: the union of its children's lifecycles (each one its template's statuses, or the
+ * system default); no children: the system default.
+ */
+function boardLifecycle(childInfos: readonly ITicketStatusInfo[]): IStatusLifecycleLike {
+	const distinct = Array.from(new Set(childInfos));
+	if (distinct.length === 0) {
+		return DEFAULT_TICKET_STATUS_INFO;
+	}
+	return buildTemplateStatusUnion(distinct.map((info, i) => ({ name: `template ${i + 1}`, statuses: info.templateStatuses })));
 }

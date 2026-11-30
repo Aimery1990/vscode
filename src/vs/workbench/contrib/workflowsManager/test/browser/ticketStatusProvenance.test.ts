@@ -20,7 +20,8 @@ import {
 	decideStatusProvenance, describeWaitingWhileBlocked, isAutomaticBlockActorName, latestStatusChange, parseStatusProvenance, serializeStatusProvenance,
 	STATUS_PROVENANCE_FILE_NAME
 } from '../../../workspacesExplorer/common/ticketStatusProvenance.js';
-import { CanonicalStatusCategory, IWorkspacesExplorerService, IWorkspaceStatusesInfo } from '../../../workspacesExplorer/common/workspacesExplorer.js';
+import { CanonicalStatusCategory, IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
+import { buildTicketStatusInfo, ITicketStatusInfo } from '../../../workspacesExplorer/common/templateStatuses.js';
 import { IRunCompletionStatusDeps } from '../../browser/runCompletionStatus.js';
 import { TicketDependencyUpdater } from '../../browser/ticketDependencyUpdater.js';
 import { defaultInProgressStatus } from '../../common/runCompletionStatus.js';
@@ -90,13 +91,11 @@ suite('CI-86: an automatic Blocked is cleared when nothing blocks any more', () 
 		fileService = disposables.add(new FileService(new NullLogService()));
 		disposables.add(fileService.registerProvider(Schemas.inMemory, disposables.add(new InMemoryFileSystemProvider())));
 		await fileService.writeFile(URI.joinPath(root, '.agents', 'ticket.md'), VSBuffer.fromString('# WS\n\n- **Ticket Type**: Workspace\n- **Status**: Todo\n'));
-		const lifecycle: IWorkspaceStatusesInfo = {
-			statuses: Object.keys(MAPPING), mapping: MAPPING, removedStatus: 'Removed', initialStatus: 'Todo', labels: [],
-			getCategory: (s?: string) => (s && MAPPING[s.trim()]) || 'Todo'
-		};
+		// CI-95: the tickets' template defines these statuses
+		const lifecycle: ITicketStatusInfo = buildTicketStatusInfo(Object.entries(MAPPING).map(([label, category]) => ({ label, category })));
 		deps = {
 			fileService,
-			workspacesExplorerService: { findWorkspaceRootUri: async () => root, getWorkspaceStatuses: async () => lifecycle } as unknown as IWorkspacesExplorerService,
+			workspacesExplorerService: { findWorkspaceRootUri: async () => root, getStatusInfoForTicket: async () => lifecycle, getWorkspaceLabels: async () => [] } as unknown as IWorkspacesExplorerService,
 			customModulesService: { getCustomModules: async () => [PLAIN] } as unknown as ICustomModulesService,
 			logService: new NullLogService()
 		};

@@ -233,7 +233,7 @@ export class RunRecordsView extends ViewPane {
 			let category: CanonicalStatusCategory | undefined;
 			if (status) {
 				try {
-					category = (await this._explorer.getWorkspaceStatuses(uri)).getCategory(status);
+					category = (await this._explorer.getStatusInfoForTicket(uri)).getCategory(status);
 				} catch {
 					category = undefined;
 				}

@@ -3,8 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, append, getWindow } from '../../../../base/browser/dom.js';
-import { ITemplateStatusLike, IWorkspaceLifecycleLike } from '../../workspacesExplorer/common/ticketStatusPicker.js';
-import { themedOverlayHost } from '../../workspacesExplorer/browser/workspaceLifecycleEditor.js';
+import { ITemplateStatusLike, IStatusLifecycleLike } from '../../workspacesExplorer/common/ticketStatusPicker.js';
+import { themedOverlayHost } from '../../workspacesExplorer/browser/workspaceLabelsEditor.js';
 import {
 	buildRunStatusOptionGroups, describeRunStatusSetting, FAILED_RUN_STATUS_SETTING_KEY, FAILED_RUN_STATUS_SETTING_LABEL, inheritRunStatusLabel, RUN_STATUS_INHERIT,
 	RUN_STATUS_SETTING_KEY, RUN_STATUS_SETTING_LABEL, RunStatusSettingKind, runStatusSelectValue
@@ -19,7 +19,7 @@ import {
 export type RunStatusSettingKey = typeof RUN_STATUS_SETTING_KEY | typeof FAILED_RUN_STATUS_SETTING_KEY;
 
 export interface IRunStatusSettingsControlOptions {
-	readonly lifecycle: IWorkspaceLifecycleLike | undefined;
+	readonly lifecycle: IStatusLifecycleLike | undefined;
 	readonly templateStatuses?: readonly ITemplateStatusLike[];
 	/** Stored values (undefined / empty: the default). */
 	readonly success: unknown;

@@ -365,7 +365,7 @@ export class RunWithChildrenEditor extends EditorPane {
 		const uri = URI.parse(t.folder);
 		const failure = this._workspacesExplorerService.peekTicketFailure(uri);
 		appendTicketResultMarker(left, failure ? describeTicketFailure(failure) : undefined, failure ? undefined : this._workspacesExplorerService.peekTicketCheckRun(uri));
-		appendTicketLabelChips(left, t.labels ?? [], session.data.lifecycle?.labels);
+		appendTicketLabelChips(left, t.labels ?? [], session.data.labels);
 
 		const right = append(row, $('div.anyag-rwc-right'));
 		if (t.waitsForPerson) {
@@ -379,7 +379,7 @@ export class RunWithChildrenEditor extends EditorPane {
 		if (live) {
 			appendTicketRunningChip(right, liveRunChipInput(live));
 		} else {
-			this._appendStatusChip(right, session.statusAfter(key) ?? t.status);
+			this._appendStatusChip(right, session.statusAfter(key) ?? t.status, t.folder);
 		}
 		if (runState && !(live && runState === 'running')) {
 			const item = session.lastItem(key);
@@ -414,7 +414,7 @@ export class RunWithChildrenEditor extends EditorPane {
 		}
 		if (state) {
 			const item = session.entryItem(index);
-			this._appendStatusChip(right, item?.statusAfter);
+			this._appendStatusChip(right, item?.statusAfter, e.folder);
 			this._appendState(right, state, item, this._itemTooltip(session, index));
 			this._appendChecks(right, item?.checks);
 		}
@@ -445,17 +445,13 @@ export class RunWithChildrenEditor extends EditorPane {
 		append(el, $('span.anyag-rwc-state-text', undefined, text));
 	}
 
-	private _appendStatusChip(container: HTMLElement, status: string | undefined): void {
+	/** CI-95: colored by the ticket's own template (its folder's lifecycle). */
+	private _appendStatusChip(container: HTMLElement, status: string | undefined, folder: string): void {
 		if (!status) {
 			return;
 		}
-		let category;
-		try {
-			category = this._session?.data.lifecycle?.getCategory(status);
-		} catch {
-			category = undefined;
-		}
-		appendTicketStatusChip(container, status, category ?? 'Todo');
+		const info = this._session?.data.statusInfos?.get(folder);
+		appendTicketStatusChip(container, status, info?.getCategory(status) ?? 'Todo', info?.getColor(status));
 	}
 
 	private _appendIdChip(container: HTMLElement, t: IRowTicket, visual: ReturnType<typeof resolveTicketTypeVisual>): void {

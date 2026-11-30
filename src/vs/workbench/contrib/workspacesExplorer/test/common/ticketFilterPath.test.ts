@@ -75,16 +75,16 @@ suite('ticketFilterPath (UI-35)', () => {
 			{ name: 'unscanned done', category: 'Done' },
 			{ name: 'done', category: 'Done', node: deep.children[2] }
 		];
-		const result = applyStatusFilterWithPaths(items, ONLY_DONE, false, i => i.category, i => i.node);
+		const result = applyStatusFilterWithPaths(items, ONLY_DONE, false, i => i.category ? { category: i.category } : undefined, i => i.node);
 		assert.deepStrictEqual(result.visible.map(i => i.name), ['folder', 'job', 'unscanned done', 'done']);
 		assert.deepStrictEqual(result.visible.map(i => result.verdicts.get(i)?.role), [undefined, 'path', 'match', 'match']);
 		// busy branch (2 tickets) + the unscanned Todo (1)
 		assert.strictEqual(result.hiddenCount, 3);
 		// the row's own (fresher) status wins over the summary node's
-		const fresher = applyStatusFilterWithPaths([{ name: 'x', category: 'Done' as CanonicalStatusCategory, node: deep.children[1] }], ONLY_DONE, false, i => i.category, i => i.node);
+		const fresher = applyStatusFilterWithPaths([{ name: 'x', category: 'Done' as CanonicalStatusCategory, node: deep.children[1] }], ONLY_DONE, false, i => i.category ? { category: i.category } : undefined, i => i.node);
 		assert.strictEqual(fresher.verdicts.get(fresher.visible[0])?.role, 'match');
 		// nothing hidden: everything visible, no verdicts
-		const all = applyStatusFilterWithPaths(items, new Set(), false, i => i.category, i => i.node);
+		const all = applyStatusFilterWithPaths(items, new Set(), false, i => i.category ? { category: i.category } : undefined, i => i.node);
 		assert.strictEqual(all.visible.length, items.length);
 		assert.strictEqual(all.hiddenCount, 0);
 		assert.strictEqual(all.verdicts.size, 0);

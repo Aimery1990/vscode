@@ -6,10 +6,12 @@ import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { parseTicketLabels, serializeTicketLabels, TICKET_LABELS_FIELD_KEY } from './ticketLabels.js';
 
 /**
- * Workspace status lifecycle editing (UI-14) and the `ticket.md` metadata line helpers shared with ticket labels (UI-13).
+ * Status categories and the `ticket.md` metadata line helpers (ticket status / labels, workspace labels UI-13).
  *
- * The workspace root `ticket.md` keeps `Ticket Statuses`, `Status Mapping`, `Removed Status` (and `Ticket Labels`)
- * twice: as top-level lines in "Profile Data" and as `  - **Key**: value` entries of "Self Defined Data Value".
+ * The workspace root `ticket.md` keeps `Ticket Labels` twice: as a top-level line in "Profile Data" and as a
+ * `  - **Key**: value` entry of "Self Defined Data Value". CI-95: workspaces have no status list of their own any more
+ * (the UI-14 `Ticket Statuses` / `Status Mapping` / `Removed Status` lines are gone); a ticket's statuses come from its
+ * template (`templateStatuses.ts`).
  */
 
 export const STATUS_CATEGORIES: readonly CanonicalStatusCategory[] = ['Todo', 'In Progress', 'Done', 'Blocked', 'Archived', 'Removed'];
@@ -25,7 +27,7 @@ export const STATUS_CATEGORY_COLORS: { [cat in CanonicalStatusCategory]: { text:
 };
 
 /**
- * The category of a status the workspace lifecycle does not map, guessed from its name. CI-88: a name with "archive"
+ * The category of a status its template does not define, guessed from its name. CI-88: a name with "archive"
  * is Archived (it used to be Removed).
  */
 export function inferStatusCategory(name: string): CanonicalStatusCategory {
@@ -46,201 +48,6 @@ export function inferStatusCategory(name: string): CanonicalStatusCategory {
 		return 'Removed';
 	}
 	return 'Todo';
-}
-
-export const TICKET_STATUSES_KEY = 'Ticket Statuses';
-export const STATUS_MAPPING_KEY = 'Status Mapping';
-export const REMOVED_STATUS_KEY = 'Removed Status';
-
-/** Statuses grouped by their canonical category (the create / edit dialog's matrix). */
-export type StatusCategoryMap = { [cat in CanonicalStatusCategory]: string[] };
-
-export interface IWorkspaceLifecycleConfig {
-	statuses: string[];
-	mapping: { [status: string]: CanonicalStatusCategory };
-	initialStatus: string;
-	removedStatus: string;
-}
-
-export function createEmptyCategoryMap(): StatusCategoryMap {
-	return { 'Todo': [], 'In Progress': [], 'Done': [], 'Blocked': [], 'Archived': [], 'Removed': [] };
-}
-
-/** CI-94: the lifecycle of a new workspace: Archived is always there, last. */
-export const DEFAULT_WORKSPACE_STATUSES: readonly string[] = ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed', 'Archived'];
-export const DEFAULT_WORKSPACE_STATUS_MAPPING: { readonly [status: string]: CanonicalStatusCategory } = {
-	'Todo': 'Todo', 'In Progress': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Removed': 'Removed', 'Archived': 'Archived'
-};
-
-export function createDefaultCategoryMap(): StatusCategoryMap {
-	return { 'Todo': ['Todo'], 'In Progress': ['In Progress'], 'Done': ['Done'], 'Blocked': ['Blocked'], 'Archived': ['Archived'], 'Removed': ['Removed'] };
-}
-
-export function cloneCategoryMap(map: StatusCategoryMap): StatusCategoryMap {
-	const result = createEmptyCategoryMap();
-	for (const cat of STATUS_CATEGORIES) {
-		result[cat] = [...map[cat]];
-	}
-	return result;
-}
-
-/**
- * Groups a lifecycle into the matrix. Statuses keep their order inside a category; the removed status is put first
- * in "Removed" (the dialog saves the first "Removed" status as the removed status). Unknown categories fall back to "Todo".
- */
-export function categoryMapFromLifecycle(statuses: readonly string[], mapping: { readonly [status: string]: string }, removedStatus?: string): StatusCategoryMap {
-	const map = createEmptyCategoryMap();
-	for (const st of statuses) {
-		const raw = mapping[st];
-		const cat = (STATUS_CATEGORIES as readonly string[]).includes(raw) ? raw as CanonicalStatusCategory : 'Todo';
-		if (!map[cat].includes(st)) {
-			map[cat].push(st);
-		}
-	}
-	if (removedStatus) {
-		const idx = map['Removed'].findIndex(s => s.toLowerCase() === removedStatus.toLowerCase());
-		if (idx > 0) {
-			const [rem] = map['Removed'].splice(idx, 1);
-			map['Removed'].unshift(rem);
-		}
-	}
-	return map;
-}
-
-/** The lifecycle the matrix describes (same rules the create dialog always used). */
-export function lifecycleFromCategoryMap(map: StatusCategoryMap): IWorkspaceLifecycleConfig {
-	const statuses: string[] = [];
-	const mapping: { [status: string]: CanonicalStatusCategory } = {};
-	for (const cat of STATUS_CATEGORIES) {
-		for (const st of map[cat]) {
-			if (!statuses.includes(st)) {
-				statuses.push(st);
-			}
-			mapping[st] = cat;
-		}
-	}
-	return {
-		statuses,
-		mapping,
-		initialStatus: map['Todo'][0] || statuses[0] || 'Todo',
-		removedStatus: map['Removed'][0] || 'Removed'
-	};
-}
-
-/** Problems that block saving a matrix (empty lifecycle, no Removed status). */
-export function validateCategoryMap(map: StatusCategoryMap): string | undefined {
-	const config = lifecycleFromCategoryMap(map);
-	if (config.statuses.length === 0) {
-		return 'Add at least one status.';
-	}
-	if (map['Removed'].length === 0) {
-		return 'The "Removed" category needs at least one status.';
-	}
-	return undefined;
-}
-
-export interface IStatusUsage {
-	readonly status: string;
-	readonly count: number;
-}
-
-export interface IStatusMigrationPlan {
-	/** Renamed statuses (old -> new) that tickets still use; they are migrated automatically. */
-	readonly renames: { readonly [oldStatus: string]: string };
-	/** Statuses removed from the lifecycle that tickets still use, with the number of tickets. */
-	readonly removedInUse: readonly IStatusUsage[];
-}
-
-function findCaseInsensitive(list: readonly string[], value: string): string | undefined {
-	return list.find(s => s.toLowerCase() === value.toLowerCase());
-}
-
-/**
- * What happens to tickets when the lifecycle changes from `oldStatuses` to `newStatuses`.
- *
- * - `renames` (old -> new, as made in the editor) whose new name is in the new lifecycle migrate automatically.
- * - Any other status of the old lifecycle that is gone and still used (per `usage`, status -> ticket count) is reported
- *   in `removedInUse`; the user picks a replacement or cancels.
- * Statuses used by tickets that were not part of the old lifecycle are left alone.
- */
-export function planStatusMigration(
-	oldStatuses: readonly string[],
-	newStatuses: readonly string[],
-	renames: { readonly [oldStatus: string]: string },
-	usage: { readonly [status: string]: number }
-): IStatusMigrationPlan {
-	const usageOf = (status: string): number => {
-		let total = 0;
-		for (const [st, count] of Object.entries(usage)) {
-			if (st.toLowerCase() === status.toLowerCase()) {
-				total += count;
-			}
-		}
-		return total;
-	};
-	const effectiveRenames: { [oldStatus: string]: string } = {};
-	const removedInUse: IStatusUsage[] = [];
-	for (const oldSt of oldStatuses) {
-		if (findCaseInsensitive(newStatuses, oldSt) && !Object.keys(renames).some(r => r.toLowerCase() === oldSt.toLowerCase())) {
-			continue;
-		}
-		const renameKey = Object.keys(renames).find(r => r.toLowerCase() === oldSt.toLowerCase());
-		const renamedTo = renameKey !== undefined ? findCaseInsensitive(newStatuses, renames[renameKey]) : undefined;
-		const count = usageOf(oldSt);
-		if (renamedTo) {
-			if (renamedTo !== oldSt && count > 0) {
-				effectiveRenames[oldSt] = renamedTo;
-			}
-			continue;
-		}
-		if (findCaseInsensitive(newStatuses, oldSt)) {
-			continue;
-		}
-		if (count > 0) {
-			removedInUse.push({ status: oldSt, count });
-		}
-	}
-	return { renames: effectiveRenames, removedInUse };
-}
-
-/**
- * The status changes to apply to tickets: the plan's renames plus every removed status in use mapped to `replacement`.
- * Keys are matched case-insensitively by {@link migrateStatus}.
- */
-export function buildStatusMigration(plan: IStatusMigrationPlan, replacement?: string): { [oldStatus: string]: string } {
-	const result: { [oldStatus: string]: string } = { ...plan.renames };
-	if (replacement) {
-		for (const item of plan.removedInUse) {
-			result[item.status] = replacement;
-		}
-	}
-	return result;
-}
-
-/** The new status of a ticket under a migration (case-insensitive), or undefined when it does not change. */
-export function migrateStatus(status: string | undefined, migration: { readonly [oldStatus: string]: string }): string | undefined {
-	if (!status) {
-		return undefined;
-	}
-	const key = Object.keys(migration).find(k => k.toLowerCase() === status.trim().toLowerCase());
-	if (key === undefined || migration[key] === status) {
-		return undefined;
-	}
-	return migration[key];
-}
-
-/** Records a rename in the editor's rename map, following chains (a -> b, then b -> c gives a -> c). */
-export function recordStatusRename(renames: { [original: string]: string }, from: string, to: string): void {
-	const original = Object.keys(renames).find(k => renames[k] === from);
-	if (original !== undefined) {
-		if (original === to) {
-			delete renames[original];
-		} else {
-			renames[original] = to;
-		}
-	} else if (from !== to) {
-		renames[from] = to;
-	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -268,9 +75,9 @@ export function readTopLevelMetadata(text: string, key: string): string | undefi
 }
 
 /**
- * Sets a workspace lifecycle metadata entry in both places of a workspace `ticket.md`: the top-level line in
+ * Sets a workspace metadata entry in both places of a workspace `ticket.md`: the top-level line in
  * "Profile Data" and the `  - **key**:` entry of "Self Defined Data Value". Existing lines are replaced in place
- * (all of them); a missing line is added (Profile Data: after the other lifecycle lines, before "Last Updated At").
+ * (all of them); a missing line is added (Profile Data: after the labels line, before "Last Updated At").
  */
 export function upsertWorkspaceMetadata(text: string, key: string, value: string): string {
 	const eol = text.includes('\r\n') ? '\r\n' : '\n';
@@ -315,7 +122,7 @@ function insertProfileLine(lines: string[], newLine: string): void {
 	while (end < lines.length && /^-\s*\*\*/.test(lines[end])) {
 		end++;
 	}
-	const lifecycleKeys = [TICKET_STATUSES_KEY, STATUS_MAPPING_KEY, REMOVED_STATUS_KEY, 'Ticket Labels'].map(k => k.toLowerCase());
+	const lifecycleKeys = ['ticket labels'];
 	let insertAt = -1;
 	for (let i = profileIdx + 1; i < end; i++) {
 		const m = lines[i].match(/^-\s*\*\*([^*]+)\*\*:/);

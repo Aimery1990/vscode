@@ -7,7 +7,8 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
-import { IWorkspacesExplorerService, IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { ITicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
 import { findTemplateForType, ITemplateStatusLike } from '../../workspacesExplorer/common/ticketStatusPicker.js';
 import { readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { readTicketFileResolvedIfExists } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
@@ -50,9 +51,10 @@ async function readTicketMd(fileService: IFileService, ticketFolder: URI): Promi
 	return undefined;
 }
 
-async function workspaceLifecycleOf(deps: IRunCompletionStatusDeps, ticketFolder: URI): Promise<IWorkspaceStatusesInfo | undefined> {
+/** CI-95: the ticket's lifecycle: its template's statuses (none: the system default). */
+async function ticketLifecycleOf(deps: IRunCompletionStatusDeps, ticketFolder: URI): Promise<ITicketStatusInfo | undefined> {
 	try {
-		return await deps.workspacesExplorerService.getWorkspaceStatuses(ticketFolder);
+		return await deps.workspacesExplorerService.getStatusInfoForTicket(ticketFolder);
 	} catch {
 		return undefined;
 	}
@@ -139,7 +141,7 @@ export async function decideTicketRunStatus(deps: IRunCompletionStatusDeps, args
 		statusChangedDuringRun: changed,
 		currentStatus,
 		templateStatuses: args.schema?.statuses,
-		lifecycle: args.outcome === 'stopped' ? undefined : await workspaceLifecycleOf(deps, args.ticketFolder)
+		lifecycle: args.outcome === 'stopped' ? undefined : await ticketLifecycleOf(deps, args.ticketFolder)
 	});
 	return { ...decision, currentStatus };
 }
@@ -190,7 +192,7 @@ export interface ITicketStatusSettings {
 	readonly inheritedFailure: unknown;
 	readonly source: 'template' | 'workflow' | 'structure';
 	readonly templateStatuses?: readonly ITemplateStatusLike[];
-	readonly lifecycle?: IWorkspaceStatusesInfo;
+	readonly lifecycle?: ITicketStatusInfo;
 }
 
 /**
@@ -215,7 +217,7 @@ export async function loadInheritedRunStatusSettings(fileService: IFileService, 
  */
 export async function loadTicketStatusSettings(deps: IRunCompletionStatusDeps, ticketFolder: URI, ticketMd: string): Promise<ITicketStatusSettings> {
 	const type = readTopLevelMetadata(ticketMd, 'Ticket Type') || readTopLevelMetadata(ticketMd, 'Type');
-	const lifecycle = await workspaceLifecycleOf(deps, ticketFolder);
+	const lifecycle = await ticketLifecycleOf(deps, ticketFolder);
 	const template = isFreestyleTicketType(type) ? undefined : await templateOfType(deps, ticketFolder, type);
 	const inherited = await loadInheritedRunStatusSettings(deps.fileService, ticketFolder, type, template);
 	return {
@@ -262,7 +264,7 @@ export async function applyStatusAfterWorkflowRun(deps: IRunCompletionStatusDeps
 			statusChangedDuringRun: await statusChangedSince(deps.fileService, folder, startedAt),
 			currentStatus: readTicketStatus(text),
 			templateStatuses: template?.statuses,
-			lifecycle: await workspaceLifecycleOf(deps, folder)
+			lifecycle: await ticketLifecycleOf(deps, folder)
 		});
 		if (decision.action === 'keep') {
 			return `Status after run: not changed (${decision.reason}).`;

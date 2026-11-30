@@ -124,9 +124,15 @@ export function appendTicketLabelChips(container: HTMLElement, labels: readonly 
 	return labelsEl;
 }
 
-/** UI-15: the status as a compact chip coloured by its category. */
-export function appendTicketStatusChip(container: HTMLElement, status: string, category: CanonicalStatusCategory): HTMLElement {
-	const catColor = STATUS_CATEGORY_COLORS[category];
+/**
+ * UI-15: the status as a compact chip. CI-95: coloured by the template's color of the status (`color`), falling back to
+ * the colour of its category.
+ */
+export function appendTicketStatusChip(container: HTMLElement, status: string, category: CanonicalStatusCategory, color?: string): HTMLElement {
+	const own = color?.trim();
+	const catColor = own && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(own)
+		? { text: own, bg: hexToRgba(own, 0.16), border: hexToRgba(own, 0.3) }
+		: STATUS_CATEGORY_COLORS[category];
 	const chip = append(container, $('span.ticket-status-chip', {
 		style: `display: inline-flex; align-items: center; gap: 3px; max-width: 76px; font-size: 8.5px; line-height: 12px; padding: 0 5px 0 4px; border-radius: 6px; color: ${catColor.text}; background: ${catColor.bg}; border: 1px solid ${catColor.border}; white-space: nowrap;`
 	}));

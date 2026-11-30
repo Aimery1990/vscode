@@ -4,7 +4,7 @@
 
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
-import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, CanonicalStatusCategory, IWorkspaceStatusesInfo, IWorkspaceLifecycleUpdate } from '../common/workspacesExplorer.js';
+import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, IWorkspaceLabelsUpdate } from '../common/workspacesExplorer.js';
 import { ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
 import { canonicalTreeKey, flattenTicketSubtree, ITicketSearchEntry, ITicketSearchIndex } from '../common/ticketSearch.js';
 import { INDEPENDENT_FROM_PARENT_FIELD_KEY, readIndependentFromParent } from '../common/ticketFollowChildren.js';
@@ -13,7 +13,9 @@ import { describeTicketCheckRun, detectTicketFailure, hasCheckComponent, ITicket
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ITicketLabelDefinition, parseLabelDefinitions, renameTicketLabels, serializeLabelDefinitions, TICKET_LABELS_METADATA_KEY } from '../common/ticketLabels.js';
-import { DEFAULT_WORKSPACE_STATUSES, DEFAULT_WORKSPACE_STATUS_MAPPING, inferStatusCategory, migrateStatus, readTicketLabels, readTicketStatus, REMOVED_STATUS_KEY, setTicketLabelsLine, setTicketStatusLine, STATUS_MAPPING_KEY, TICKET_STATUSES_KEY, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
+import { readTicketLabels, readTicketStatus, setTicketLabelsLine, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
+import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITemplateStatusSource, ITemplateStatusUnion, ITicketStatusInfo } from '../common/templateStatuses.js';
+import { templateSourceOf } from '../../customModules/common/templateVersions.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspacesService, isRecentFolder, isRecentWorkspace } from '../../../../platform/workspaces/common/workspaces.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -23,12 +25,12 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
-import { findStatusOption, findTemplateForType, ITemplateStatusLike, resolveEffectiveStatusOptions, setTicketPriorityLine } from '../common/ticketStatusPicker.js';
+import { findTemplateForType, setTicketPriorityLine } from '../common/ticketStatusPicker.js';
 import { ITicketRestoreResult, resolveRestoreStatus } from '../common/ticketRestore.js';
 import { ITicketChangeRecord, parseTicketChangeRecords, TICKET_CHANGE_RECORDS_HEADING, TicketChangeActorInput } from '../common/ticketChangeLog.js';
 import { TicketWorklogStorage } from './ticketWorklogStorage.js';
 import { AgentScopeType, IAgentsManagerService, getGlobalDefaultModel } from '../../agentsManager/common/agentsManager.js';
-import { IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
+import { ICustomModule, IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
 import { FREESTYLE_PROGRAMMATIC_CREATE_ERROR, ensureFreestyleSchema, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { ISubWorkflowDefinition } from '../../workflowsManager/common/workflowExecutionModel.js';
@@ -90,10 +92,16 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		independent?: boolean;
 		timestamp: number;
 	}>();
-	private readonly _workspaceStatusesCache = new Map<string, {
-		info: IWorkspaceStatusesInfo;
-		timestamp: number;
-	}>();
+	/** UI-13: label definitions per workspace root. */
+	private readonly _workspaceLabelsCache = new Map<string, { labels: readonly ITicketLabelDefinition[]; timestamp: number }>();
+	/** CI-95: the templates of a workspace root (workspace copies win), cached briefly; dropped when templates change. */
+	private readonly _templatesCache = new Map<string, { at: number; templates: Promise<readonly ICustomModule[]> }>();
+	/** CI-95: a Freestyle ticket's own lifecycle (its structure's statuses), per ticket folder. */
+	private readonly _freestyleStatusCache = new Map<string, { at: number; info: Promise<ITicketStatusInfo> }>();
+	/** CI-95: the lifecycle built from a template object (templates are replaced, never mutated, when reloaded). */
+	private _templateStatusInfos = new WeakMap<object, ITicketStatusInfo>();
+	/** CI-95: the union of all templates' statuses (the status filter). */
+	private _allTemplateStatuses: { at: number; union: Promise<ITemplateStatusUnion> } | undefined;
 
 	/** UI-17: per folder, its direct child ticket folders with their raw status (ticket folders only). */
 	private readonly _subtreeLevelCache = new Map<string, { entries: readonly ISubtreeLevelEntry[]; timestamp: number }>();
@@ -150,7 +158,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		}
 	}
 
-	/** Status categories may have changed (workspace lifecycle edit): summaries are reassembled from the cached levels. */
+	/** Status categories may have changed (a template changed, CI-95): summaries are reassembled from the cached levels. */
 	private _markAllSubtreeSummariesStale(): void {
 		for (const computation of this._subtreeComputations) {
 			if (computation.isSummary) {
@@ -199,9 +207,13 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			} else if (isRelevantMetaFile(u)) {
 				this._invalidateCacheForUri(u);
 				if (u.path.endsWith('/ticket.md') || u.path.endsWith('/workspace.md')) {
-					this._workspaceStatusesCache.clear();
+					this._workspaceLabelsCache.clear();
 					this._markAllSubtreeSummariesStale();
 				}
+			} else if (/\/\.agents\/entity_types?\//.test(u.path) || u.path.endsWith('/freestyle_schema.json')) {
+				// CI-95: a template (or a Freestyle structure) changed: ticket lifecycles may change
+				this._clearTemplateStatusCaches();
+				this._markAllSubtreeSummariesStale();
 			} else if (deletedSet.has(u)) {
 				this._invalidateCacheForUri(u);
 			}
@@ -256,7 +268,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 	refreshCaches(uri?: URI): void {
 		if (!uri) {
-			this._workspaceStatusesCache.clear();
+			this._workspaceLabelsCache.clear();
+			this._clearTemplateStatusCaches();
 			this._childEntityMetaCache.clear();
 			this._subtreeLevelCache.clear();
 			this._subtreeLevelInFlight.clear();
@@ -287,9 +300,16 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					}
 				}
 			}
-			this._workspaceStatusesCache.clear();
+			this._workspaceLabelsCache.clear();
 		}
 		this._onDidChangeWorkspaces.fire();
+	}
+
+	private _clearTemplateStatusCaches(): void {
+		this._templatesCache.clear();
+		this._freestyleStatusCache.clear();
+		this._templateStatusInfos = new WeakMap();
+		this._allTemplateStatuses = undefined;
 	}
 
 	constructor(
@@ -810,15 +830,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		}
 
 		const customMetadata = options.customMetadata || {};
-		if (options.customStatuses && options.customStatuses.length > 0) {
-			customMetadata['Ticket Statuses'] = options.customStatuses.join(', ');
-		}
-		if (options.statusMapping && Object.keys(options.statusMapping).length > 0) {
-			customMetadata['Status Mapping'] = JSON.stringify(options.statusMapping);
-		}
-		if (options.removedStatus) {
-			customMetadata['Removed Status'] = options.removedStatus;
-		}
 		if (options.labelDefinitions && options.labelDefinitions.length > 0) {
 			customMetadata[TICKET_LABELS_METADATA_KEY] = serializeLabelDefinitions(options.labelDefinitions);
 		}
@@ -832,7 +843,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			ownerAccount: this.activeUserEmail || 'unauthenticated',
 			createdAt: '',
 			description: options.description || `Workspace for ${options.name}`,
-			status: options.status || (options.customStatuses && options.customStatuses.length > 0 ? options.customStatuses[0] : 'open'),
+			status: options.status || 'open',
 			priority: options.priority || 'Medium',
 			assignedAgentId: options.assignedAgentId,
 			assignedAgentName: options.assignedAgentName,
@@ -1201,7 +1212,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			// Deterministic natural sort so paginated slices are stable
 			validChildren.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
 
-			const wsStatuses = await this.getWorkspaceStatuses(targetBase);
+			const statusOf = await this._statusResolver(targetBase);
 			const childrenItems: IWorkspaceChildItem[] = [];
 			const BATCH_SIZE = 25;
 			let processedCount = 0;
@@ -1221,7 +1232,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					const childUri = child.resource;
 					const meta = await this._readChildEntityMetadataFast(childUri, child.name);
 					const childStatus = meta.status;
-					const isRemoved = this._isRemovedStatus(childStatus, wsStatuses);
+					const isRemoved = this._isRemovedStatus(childStatus, await statusOf(meta.type, childUri));
 
 					if (isRemoved && !includeRemoved) {
 						return null;
@@ -1270,17 +1281,12 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		}
 	}
 
-	/** Whether a ticket with `status` is hidden from the tree unless "show removed items" is on (CI-88: Archived is not). */
-	private _isRemovedStatus(status: string | undefined, wsStatuses: IWorkspaceStatusesInfo): boolean {
-		if (!status) {
-			return false;
-		}
-		const lower = status.toLowerCase();
-		return wsStatuses.getCategory(status) === 'Removed' ||
-			lower === wsStatuses.removedStatus.toLowerCase() ||
-			lower === 'removed' ||
-			lower === 'canceled' ||
-			lower === 'cancelled';
+	/**
+	 * Whether a ticket with `status` is hidden from the tree unless "show removed items" is on (CI-88: Archived is not).
+	 * CI-95: by the category its template gives the status (a status outside the template: guessed from the name).
+	 */
+	private _isRemovedStatus(status: string | undefined, info: ITicketStatusInfo): boolean {
+		return !!status?.trim() && info.getCategory(status) === 'Removed';
 	}
 
 	/**
@@ -1419,13 +1425,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			return cached.hasChecks;
 		}
 		try {
-			const customModulesService = this.instantiationService.invokeFunction(accessor => accessor.get(ICustomModulesService));
-			if (!this._listeningToTemplates) {
-				this._listeningToTemplates = true;
-				// a template gained or lost a Check card: the icons may change
-				this._register(customModulesService.onDidChangeModules(() => this.refreshCaches()));
-			}
-			const modules = await customModulesService.getCustomModules(root);
+			const modules = await this._templatesOfRoot(root);
 			const memo = new Map<string, boolean>();
 			const hasChecks = (type: string) => {
 				const k = (type || '').toLowerCase();
@@ -1492,7 +1492,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		const computation = { key, isSummary: true, dirty: false };
 		this._subtreeComputations.add(computation);
 		const promise = (async (): Promise<ITicketSubtreeSummary> => {
-			const wsStatuses = await this.getWorkspaceStatuses(base);
+			const statusOf = await this._statusResolver(base);
 			const templateHasChecks = await this._checkTemplatesResolver(base);
 			const maxDepth = WorkspacesExplorerService.SUBTREE_MAX_DEPTH;
 			const maxNodes = WorkspacesExplorerService.SUBTREE_MAX_NODES;
@@ -1532,8 +1532,9 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				}
 				nodeCount += entries.length;
 				const childLists = await Promise.all(entries.map(e => build(e.uri, depth + 1)));
+				const infos = await Promise.all(entries.map(e => statusOf(e.type, e.uri)));
 				return entries.map((e, i): ITicketSubtreeNode => {
-					const removed = this._isRemovedStatus(e.status, wsStatuses);
+					const removed = this._isRemovedStatus(e.status, infos[i]);
 					const failure = detectTicketFailure({ status: e.status, removed, lastRun: e.lastRun, workflowRun: e.workflowRun });
 					const failureKey = this.normalizeUriString(e.uri);
 					if (failure) {
@@ -1554,7 +1555,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 						this._ticketCheckRuns.delete(failureKey);
 					}
 					return {
-						category: e.status ? wsStatuses.getCategory(e.status) : undefined,
+						category: e.status ? infos[i].getCategory(e.status) : undefined,
 						removed,
 						children: childLists[i],
 						label: e.label,
@@ -1590,115 +1591,161 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		return page.items;
 	}
 
-	public async getWorkspaceStatuses(targetUri: URI): Promise<IWorkspaceStatusesInfo> {
-		const cacheKey = this.normalizeUriString(targetUri);
-		const cached = this._workspaceStatusesCache.get(cacheKey);
-		if (cached && (Date.now() - cached.timestamp) < 60000) {
+	/** The templates service, looked up lazily (it depends on this service); undefined when unavailable. */
+	private _customModulesService(): ICustomModulesService | undefined {
+		try {
+			const customModulesService = this.instantiationService.invokeFunction(accessor => accessor.get(ICustomModulesService));
+			if (!this._listeningToTemplates) {
+				this._listeningToTemplates = true;
+				// a template changed (statuses, Check cards): lifecycles, chips and icons may change
+				this._register(customModulesService.onDidChangeModules(() => this.refreshCaches()));
+			}
+			return customModulesService;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** CI-95: the templates of a workspace root (CI-84: a workspace copy wins over the global template), cached briefly. */
+	private _templatesOfRoot(root: URI, preferGlobal = false): Promise<readonly ICustomModule[]> {
+		const key = `${preferGlobal ? 'global|' : ''}${this.normalizeUriString(root)}`;
+		const cached = this._templatesCache.get(key);
+		if (cached && Date.now() - cached.at < WorkspacesExplorerService.TEMPLATE_CACHE_TTL) {
+			return cached.templates;
+		}
+		const service = this._customModulesService();
+		const templates: Promise<readonly ICustomModule[]> = service
+			? service.getCustomModules(root, preferGlobal ? { preferGlobal: true } : undefined).catch(err => {
+				console.error('[WorkspacesExplorer] Failed to load templates:', err);
+				return [];
+			})
+			: Promise.resolve([]);
+		this._templatesCache.set(key, { at: Date.now(), templates });
+		return templates;
+	}
+
+	private static readonly TEMPLATE_CACHE_TTL = 30000;
+
+	private _statusInfoOfTemplate(template: ICustomModule): ITicketStatusInfo {
+		let info = this._templateStatusInfos.get(template);
+		if (!info) {
+			info = buildTicketStatusInfo(template.statuses);
+			this._templateStatusInfos.set(template, info);
+		}
+		return info;
+	}
+
+	private _freestyleStatusInfo(ticketUri: URI): Promise<ITicketStatusInfo> {
+		const key = this.normalizeUriString(ticketUri);
+		const cached = this._freestyleStatusCache.get(key);
+		if (cached && Date.now() - cached.at < WorkspacesExplorerService.TEMPLATE_CACHE_TTL) {
 			return cached.info;
 		}
+		const info = readFreestyleSchema(this.fileService, ticketUri)
+			.then(schema => buildTicketStatusInfo(schema?.statuses))
+			.catch(() => DEFAULT_TICKET_STATUS_INFO);
+		this._freestyleStatusCache.set(key, { at: Date.now(), info });
+		return info;
+	}
 
-		const buildInfo = (statuses: string[], mapping: { [key: string]: CanonicalStatusCategory }, removedStatus?: string, labels: readonly ITicketLabelDefinition[] = []): IWorkspaceStatusesInfo => {
-			const safeStatuses = statuses.length > 0 ? statuses : [...DEFAULT_WORKSPACE_STATUSES];
-			const safeMapping: { [key: string]: CanonicalStatusCategory } = { ...mapping };
-			for (const st of safeStatuses) {
-				if (!safeMapping[st]) {
-					safeMapping[st] = inferStatusCategory(st);
-				}
-			}
-
-			let rem = removedStatus;
-			if (!rem || !safeStatuses.some(s => s.toLowerCase() === rem!.toLowerCase())) {
-				rem = safeStatuses.find(s => safeMapping[s] === 'Removed') || safeStatuses.find(s => /remove|cancel|discard/i.test(s)) || safeStatuses[safeStatuses.length - 1];
-			}
-
-			const initial = safeStatuses.find(s => safeMapping[s] === 'Todo') || safeStatuses[0] || 'Todo';
-
-			return {
-				statuses: safeStatuses,
-				mapping: safeMapping,
-				removedStatus: rem || 'Removed',
-				initialStatus: initial,
-				labels,
-				getCategory: (statusName?: string): CanonicalStatusCategory => {
-					if (!statusName) { return 'Todo'; }
-					if (safeMapping[statusName]) { return safeMapping[statusName]; }
-					const matchedKey = Object.keys(safeMapping).find(k => k.toLowerCase() === statusName.toLowerCase());
-					if (matchedKey) { return safeMapping[matchedKey]; }
-					return inferStatusCategory(statusName);
-				}
-			};
-		};
-
-		let fallbackLabels: ITicketLabelDefinition[] = [];
+	/**
+	 * CI-95: resolves the lifecycle of the tickets below `folder` by type (one template lookup for all of them): the
+	 * template's statuses, a Freestyle ticket's own structure, else the system default.
+	 */
+	private async _statusResolver(folder: URI): Promise<(type: string | undefined, ticketUri: URI) => Promise<ITicketStatusInfo>> {
+		let root: URI;
 		try {
-			const workspaces = await this.getWorkspaces();
-			const targetPath = targetUri.path.toLowerCase();
-			const matchedWs = workspaces
-				.filter(ws => targetPath === ws.uri.path.toLowerCase() || targetPath.startsWith(ws.uri.path.toLowerCase() + '/'))
-				.sort((a, b) => b.uri.path.length - a.uri.path.length)[0];
+			root = await this.findWorkspaceRootUri(folder);
+		} catch {
+			root = folder;
+		}
+		const templates = await this._templatesOfRoot(root);
+		return async (type, ticketUri) => {
+			if (isFreestyleTicketType(type)) {
+				return this._freestyleStatusInfo(ticketUri);
+			}
+			const template = findTemplateForType(templates, type);
+			return template ? this._statusInfoOfTemplate(template) : DEFAULT_TICKET_STATUS_INFO;
+		};
+	}
 
-			if (matchedWs) {
-				const wsCacheKey = this.normalizeUriString(matchedWs.uri);
-				const wsCached = this._workspaceStatusesCache.get(wsCacheKey);
-				if (wsCached && (Date.now() - wsCached.timestamp) < 60000) {
-					this._workspaceStatusesCache.set(cacheKey, wsCached);
-					return wsCached.info;
-				}
+	public async getStatusInfoForTicket(ticketUri: URI, ticketType?: string): Promise<ITicketStatusInfo> {
+		try {
+			const type = ticketType ?? (await this._readChildEntityMetadataFast(ticketUri, ticketUri.path.split('/').filter(Boolean).pop() || '')).type;
+			return await (await this._statusResolver(ticketUri))(type, ticketUri);
+		} catch (err) {
+			console.error('[WorkspacesExplorer] Failed to resolve the ticket\'s statuses:', err);
+			return DEFAULT_TICKET_STATUS_INFO;
+		}
+	}
 
-				const wsTicketUri = URI.joinPath(matchedWs.uri, '.agents', 'ticket.md');
-				const rootTicketUri = URI.joinPath(matchedWs.uri, 'ticket.md');
-				for (const uri of [wsTicketUri, rootTicketUri]) {
-					try {
-						const content = (await this.fileService.readFile(uri, { length: 8192 })).value.toString();
-						const statusesMatch = content.match(/-\s+\*\*Ticket\s+Statuses\*\*:\s*([^\r\n]+)/i);
-						const mappingMatch = content.match(/-\s+\*\*Status\s+Mapping\*\*:\s*([^\r\n]+)/i);
-						const removedMatch = content.match(/-\s+\*\*Removed\s+Status\*\*:\s*([^\r\n]+)/i);
-						const labelsMatch = content.match(/-\s+\*\*Ticket\s+Labels\*\*:\s*([^\r\n]+)/i);
-						const parsedLabels = parseLabelDefinitions(labelsMatch?.[1]);
-						fallbackLabels = parsedLabels;
-
-						let parsedStatuses: string[] = [];
-						if (statusesMatch && statusesMatch[1]) {
-							parsedStatuses = statusesMatch[1].split(/[,;\n\uFF0C]+/).map(s => s.trim()).filter(Boolean);
-						}
-
-						let parsedMapping: { [key: string]: CanonicalStatusCategory } = {};
-						if (mappingMatch && mappingMatch[1]) {
-							try {
-								parsedMapping = JSON.parse(mappingMatch[1].trim());
-							} catch {
-								// ignore json parse error
-							}
-						}
-
-						if (parsedStatuses.length > 0 || Object.keys(parsedMapping).length > 0) {
-							if (parsedStatuses.length === 0) {
-								parsedStatuses = Object.keys(parsedMapping);
-							}
-							const info = buildInfo(parsedStatuses, parsedMapping, removedMatch?.[1]?.trim(), parsedLabels);
-							const entry = { info, timestamp: Date.now() };
-							this._workspaceStatusesCache.set(wsCacheKey, entry);
-							this._workspaceStatusesCache.set(cacheKey, entry);
-							return info;
-						}
-						break;
-					} catch {
-						// file does not exist
+	public getAllTemplateStatuses(): Promise<ITemplateStatusUnion> {
+		const cached = this._allTemplateStatuses;
+		if (cached && Date.now() - cached.at < WorkspacesExplorerService.TEMPLATE_CACHE_TTL) {
+			return cached.union;
+		}
+		const union = (async (): Promise<ITemplateStatusUnion> => {
+			// the system default: tickets without a template (or whose template has no statuses) borrow it
+			const sources = new Map<string, ITemplateStatusSource>([['', { name: 'System default' }]]);
+			const add = (templates: readonly ICustomModule[]) => {
+				for (const template of templates) {
+					const source = templateSourceOf(template);
+					const key = source ? source.uri.toString() : `id:${template.id.toLowerCase()}`;
+					if (!sources.has(key)) {
+						const where = source?.kind === 'workspace' ? (dirname(dirname(dirname(source.uri))).path.split('/').pop() || 'workspace') : 'global';
+						sources.set(key, { name: `${template.name || template.id} (${where})`, statuses: template.statuses });
 					}
 				}
+			};
+			let roots: URI[] = [];
+			try {
+				roots = (await this.getWorkspaces()).map(w => w.uri.path.endsWith('.code-workspace') ? dirname(w.uri) : w.uri);
+			} catch {
+				roots = [];
 			}
-		} catch (err) {
-			console.error('Failed to get workspace statuses:', err);
-		}
+			if (roots.length === 0) {
+				const service = this._customModulesService();
+				add(service ? await service.getCustomModules(undefined, { preferGlobal: true }).catch(() => []) : []);
+			}
+			for (const root of roots) {
+				// every global template (also those a workspace copy replaces), then the workspace's own copies
+				add(await this._templatesOfRoot(root, true));
+				add(await this._templatesOfRoot(root));
+			}
+			const result = buildTemplateStatusUnion(Array.from(sources.values()));
+			if (result.conflicts.length > 0) {
+				console.warn(`[WorkspacesExplorer] Status names with different categories in templates: ${result.conflicts.map(c => `${c.status} → ${c.chosen}`).join(', ')}`);
+			}
+			return result;
+		})();
+		this._allTemplateStatuses = { at: Date.now(), union };
+		return union;
+	}
 
-		const fallbackInfo = buildInfo(
-			[...DEFAULT_WORKSPACE_STATUSES],
-			{ ...DEFAULT_WORKSPACE_STATUS_MAPPING },
-			'Removed',
-			fallbackLabels
-		);
-		this._workspaceStatusesCache.set(cacheKey, { info: fallbackInfo, timestamp: Date.now() });
-		return fallbackInfo;
+	public async getWorkspaceLabels(targetUri: URI): Promise<readonly ITicketLabelDefinition[]> {
+		let root: URI;
+		try {
+			root = await this.findWorkspaceRootUri(targetUri);
+		} catch {
+			return [];
+		}
+		const key = this.normalizeUriString(root);
+		const cached = this._workspaceLabelsCache.get(key);
+		if (cached && (Date.now() - cached.timestamp) < 60000) {
+			return cached.labels;
+		}
+		let labels: readonly ITicketLabelDefinition[] = [];
+		for (const uri of [URI.joinPath(root, '.agents', 'ticket.md'), URI.joinPath(root, 'ticket.md')]) {
+			try {
+				const content = (await this.fileService.readFile(uri, { length: 8192 })).value.toString();
+				labels = parseLabelDefinitions(content.match(/-\s+\*\*Ticket\s+Labels\*\*:\s*([^\r\n]+)/i)?.[1]);
+				break;
+			} catch {
+				// file does not exist
+			}
+		}
+		this._workspaceLabelsCache.set(key, { labels, timestamp: Date.now() });
+		return labels;
 	}
 
 	public async detectCustomEntityIdentityFromDisk(childUri: URI, fallbackName: string): Promise<{ ticketId?: string; title?: string }> {
@@ -1759,18 +1806,14 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		return undefined;
 	}
 
-	public async restoreEntity(entityUri: URI, actor?: TicketChangeActorInput, templateStatuses?: readonly ITemplateStatusLike[]): Promise<ITicketRestoreResult> {
+	public async restoreEntity(entityUri: URI, actor?: TicketChangeActorInput): Promise<ITicketRestoreResult> {
 		const ticketUri = await this._resolveTicketMdUri(entityUri);
 		if (!ticketUri) {
 			throw new Error(`No ticket.md found in '${entityUri.fsPath}'.`);
 		}
 		const current = readTicketStatus((await this.fileService.readFile(ticketUri)).value.toString());
-		const wsStatuses = await this.getWorkspaceStatuses(entityUri);
-		const lifecycle = resolveEffectiveStatusOptions(templateStatuses, wsStatuses);
-		const isRemoved = (status: string): boolean => {
-			const option = lifecycle.source === 'template' ? findStatusOption(lifecycle.options, status) : undefined;
-			return option ? option.category === 'Removed' : this._isRemovedStatus(status, wsStatuses);
-		};
+		const lifecycle = await this.getStatusInfoForTicket(entityUri);
+		const isRemoved = (status: string): boolean => this._isRemovedStatus(status, lifecycle);
 		if (!current || !isRemoved(current)) {
 			return { status: current ?? '', source: 'initial', changed: false, fromStatus: current };
 		}
@@ -1778,7 +1821,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		const decision = resolveRestoreStatus(await this._readStatusChangeRecords(entityUri, isRemoved), {
 			options: lifecycle.options,
 			isRemoved,
-			fallbackInitialStatus: wsStatuses.initialStatus || wsStatuses.statuses[0] || 'Todo'
+			fallbackInitialStatus: lifecycle.initialStatus
 		});
 		await this.setEntityStatus(entityUri, decision.status, actor);
 		return { ...decision, changed: true, fromStatus: current };
@@ -1868,72 +1911,38 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		return result;
 	}
 
-	public async getWorkspaceStatusUsage(targetUri: URI): Promise<{ [status: string]: number }> {
-		const rootUri = await this.findWorkspaceRootUri(targetUri);
-		const usage: { [status: string]: number } = {};
-		for (const { ticketUri } of await this._collectWorkspaceTicketFiles(rootUri)) {
-			try {
-				const status = readTicketStatus((await this.fileService.readFile(ticketUri)).value.toString());
-				if (status) {
-					usage[status] = (usage[status] || 0) + 1;
-				}
-			} catch {
-				// unreadable ticket: not counted
-			}
-		}
-		return usage;
-	}
-
-	public async updateWorkspaceLifecycle(workspaceUri: URI, update: IWorkspaceLifecycleUpdate, actor?: TicketChangeActorInput): Promise<{ migratedTickets: number }> {
+	public async updateWorkspaceLabels(workspaceUri: URI, update: IWorkspaceLabelsUpdate, actor?: TicketChangeActorInput): Promise<{ migratedTickets: number }> {
 		const rootUri = await this.findWorkspaceRootUri(workspaceUri);
 		const rootTicketUri = await this._resolveTicketMdUri(rootUri);
 		if (!rootTicketUri) {
 			throw new Error(`The workspace '${rootUri.fsPath}' has no ticket.md.`);
 		}
 
-		let text = (await this.fileService.readFile(rootTicketUri)).value.toString();
-		if (update.statuses && update.statuses.length > 0) {
-			text = upsertWorkspaceMetadata(text, TICKET_STATUSES_KEY, update.statuses.join(', '));
-		}
-		if (update.mapping && Object.keys(update.mapping).length > 0) {
-			text = upsertWorkspaceMetadata(text, STATUS_MAPPING_KEY, JSON.stringify(update.mapping));
-		}
-		if (update.removedStatus) {
-			text = upsertWorkspaceMetadata(text, REMOVED_STATUS_KEY, update.removedStatus);
-		}
-		if (update.labels) {
-			text = upsertWorkspaceMetadata(text, TICKET_LABELS_METADATA_KEY, serializeLabelDefinitions(update.labels));
-		}
+		const text = upsertWorkspaceMetadata((await this.fileService.readFile(rootTicketUri)).value.toString(), TICKET_LABELS_METADATA_KEY, serializeLabelDefinitions(update.labels));
 		await writeTicketFile(this.fileService, rootTicketUri, text, actor);
 
 		let migratedTickets = 0;
-		const statusMigration = update.statusMigration || {};
 		const labelRenames = update.labelRenames || {};
-		if (Object.keys(statusMigration).length > 0 || Object.keys(labelRenames).length > 0) {
+		if (Object.keys(labelRenames).length > 0) {
 			for (const { folderUri, ticketUri } of await this._collectWorkspaceTicketFiles(rootUri)) {
 				try {
 					const original = (await this.fileService.readFile(ticketUri)).value.toString();
-					let next = original;
-					const newStatus = migrateStatus(readTicketStatus(next), statusMigration);
-					if (newStatus) {
-						next = setTicketStatusLine(next, newStatus) ?? next;
-					}
-					const renamedLabels = renameTicketLabels(readTicketLabels(next), labelRenames);
+					const renamedLabels = renameTicketLabels(readTicketLabels(original), labelRenames);
 					if (renamedLabels) {
-						next = setTicketLabelsLine(next, renamedLabels);
-					}
-					if (next !== original) {
-						await writeTicketFile(this.fileService, ticketUri, next, actor);
-						this._invalidateCacheForUri(folderUri);
-						migratedTickets++;
+						const next = setTicketLabelsLine(original, renamedLabels);
+						if (next !== original) {
+							await writeTicketFile(this.fileService, ticketUri, next, actor);
+							this._invalidateCacheForUri(folderUri);
+							migratedTickets++;
+						}
 					}
 				} catch (err) {
-					console.error('Failed to migrate ticket status / labels:', err);
+					console.error('Failed to rename ticket labels:', err);
 				}
 			}
 		}
 
-		this._workspaceStatusesCache.clear();
+		this._workspaceLabelsCache.clear();
 		this._childEntityMetaCache.clear();
 		this._subtreeLevelCache.clear();
 		this._markAllSubtreeSummariesStale();

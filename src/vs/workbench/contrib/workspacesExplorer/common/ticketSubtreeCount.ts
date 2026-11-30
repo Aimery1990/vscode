@@ -4,6 +4,7 @@
 
 import { URI } from '../../../../base/common/uri.js';
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
+import { IStatusFilter, isHiddenByStatusFilter } from './ticketVisibility.js';
 
 /**
  * Descendant-ticket counts shown as a small pill after a ticket's title in the Workspaces tree (UI-17).
@@ -72,11 +73,11 @@ export function parseChildCountMode(raw: string | undefined): ChildCountMode {
 	return raw === 'all' || raw === 'direct' || raw === 'off' ? raw : DEFAULT_CHILD_COUNT_MODE;
 }
 
-export function isSubtreeNodeVisible(node: ITicketSubtreeNode, hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean): boolean {
+export function isSubtreeNodeVisible(node: ITicketSubtreeNode, hidden: IStatusFilter, includeRemoved: boolean): boolean {
 	if (node.removed && !includeRemoved) {
 		return false;
 	}
-	return !(node.category && hidden.has(node.category));
+	return !isHiddenByStatusFilter(hidden, node.status, node.category);
 }
 
 /**
@@ -84,7 +85,7 @@ export function isSubtreeNodeVisible(node: ITicketSubtreeNode, hidden: ReadonlyS
  * is always walked (a non-matching ticket no longer hides the matches below it). Removed tickets are skipped with
  * their sub-tree unless "show removed items" is on, like in the tree's scan.
  */
-function countVisible(children: readonly ITicketSubtreeNode[], hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean): number {
+function countVisible(children: readonly ITicketSubtreeNode[], hidden: IStatusFilter, includeRemoved: boolean): number {
 	let count = 0;
 	for (const child of children) {
 		if (child.removed && !includeRemoved) {
@@ -98,7 +99,7 @@ function countVisible(children: readonly ITicketSubtreeNode[], hidden: ReadonlyS
 	return count;
 }
 
-function countDirect(children: readonly ITicketSubtreeNode[], hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean): number {
+function countDirect(children: readonly ITicketSubtreeNode[], hidden: IStatusFilter, includeRemoved: boolean): number {
 	let count = 0;
 	for (const child of children) {
 		if (isSubtreeNodeVisible(child, hidden, includeRemoved)) {
@@ -108,9 +109,9 @@ function countDirect(children: readonly ITicketSubtreeNode[], hidden: ReadonlySe
 	return count;
 }
 
-const NOTHING_HIDDEN: ReadonlySet<CanonicalStatusCategory> = new Set();
+const NOTHING_HIDDEN: IStatusFilter = new Set<CanonicalStatusCategory>();
 
-export function countSubtree(summary: ITicketSubtreeSummary, hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean): ITicketSubtreeCounts {
+export function countSubtree(summary: ITicketSubtreeSummary, hidden: IStatusFilter, includeRemoved: boolean): ITicketSubtreeCounts {
 	const total = countVisible(summary.children, NOTHING_HIDDEN, includeRemoved);
 	const directTotal = countDirect(summary.children, NOTHING_HIDDEN, includeRemoved);
 	return {

@@ -4,6 +4,7 @@
 
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { isSubtreeNodeVisible, ITicketSubtreeNode } from './ticketSubtreeCount.js';
+import { IStatusFilter, isHiddenByStatusFilter } from './ticketVisibility.js';
 
 /**
  * Status filter with ancestor paths (UI-35).
@@ -35,17 +36,17 @@ function isExcluded(node: ITicketSubtreeNode, includeRemoved: boolean): boolean 
 }
 
 /** Whether the ticket's own status category passes the filter (tickets without a status always do). */
-export function matchesStatusFilter(node: ITicketSubtreeNode, hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean): boolean {
+export function matchesStatusFilter(node: ITicketSubtreeNode, hidden: IStatusFilter, includeRemoved: boolean): boolean {
 	return isSubtreeNodeVisible(node, hidden, includeRemoved);
 }
 
 /** Matching tickets below `node` at any depth, regardless of whether the tickets between match. */
-export function countMatchingBelow(node: ITicketSubtreeNode, hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean): number {
+export function countMatchingBelow(node: ITicketSubtreeNode, hidden: IStatusFilter, includeRemoved: boolean): number {
 	return countMatchingIn(node.children, hidden, includeRemoved);
 }
 
 /** Matching tickets among `nodes` and their descendants (all levels). */
-export function countMatchingIn(nodes: readonly ITicketSubtreeNode[], hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean): number {
+export function countMatchingIn(nodes: readonly ITicketSubtreeNode[], hidden: IStatusFilter, includeRemoved: boolean): number {
 	let count = 0;
 	for (const node of nodes) {
 		if (isExcluded(node, includeRemoved)) {
@@ -75,7 +76,7 @@ export function countTicketsInBranch(node: ITicketSubtreeNode, includeRemoved: b
  * Role of a ticket under the filter. `selfMatches` overrides the summary's own category when the caller knows a
  * fresher status (the tree row's); the descendants always come from the summary node.
  */
-export function classifyStatusFilterNode(node: ITicketSubtreeNode, hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean, selfMatches?: boolean): IStatusFilterVerdict {
+export function classifyStatusFilterNode(node: ITicketSubtreeNode, hidden: IStatusFilter, includeRemoved: boolean, selfMatches?: boolean): IStatusFilterVerdict {
 	if (isExcluded(node, includeRemoved)) {
 		return { role: 'hidden', matchingBelow: 0, hiddenTickets: 0 };
 	}
@@ -99,16 +100,16 @@ export interface IStatusFilterPathResult<T> {
 }
 
 /**
- * Splits one tree level for the filter. `categoryOf` returns an item's status category, or undefined for items that
+ * Splits one tree level for the filter. `statusOf` returns an item's status and its category, or undefined for items that
  * are not tickets / have no status (always shown). `nodeOf` returns the item's node in the parent's sub-tree summary;
  * without one (summary not ready yet) only the item's own status decides, like before UI-35.
  * With nothing hidden every item is shown.
  */
 export function applyStatusFilterWithPaths<T>(
 	items: readonly T[],
-	hidden: ReadonlySet<CanonicalStatusCategory>,
+	hidden: IStatusFilter,
 	includeRemoved: boolean,
-	categoryOf: (item: T) => CanonicalStatusCategory | undefined,
+	statusOf: (item: T) => { readonly status?: string; readonly category: CanonicalStatusCategory } | undefined,
 	nodeOf: (item: T) => ITicketSubtreeNode | undefined
 ): IStatusFilterPathResult<T> {
 	const verdicts = new Map<T, IStatusFilterVerdict>();
@@ -118,12 +119,12 @@ export function applyStatusFilterWithPaths<T>(
 	const visible: T[] = [];
 	let hiddenCount = 0;
 	for (const item of items) {
-		const category = categoryOf(item);
-		if (!category) {
+		const own = statusOf(item);
+		if (!own) {
 			visible.push(item);
 			continue;
 		}
-		const selfMatches = !hidden.has(category);
+		const selfMatches = !isHiddenByStatusFilter(hidden, own.status, own.category);
 		const node = nodeOf(item);
 		const verdict: IStatusFilterVerdict = node
 			? classifyStatusFilterNode(node, hidden, includeRemoved, selfMatches)

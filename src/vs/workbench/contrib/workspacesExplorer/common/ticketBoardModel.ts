@@ -4,7 +4,7 @@
 
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { STATUS_CATEGORIES } from './workspaceLifecycle.js';
-import { IWorkspaceLifecycleLike } from './ticketStatusPicker.js';
+import { IStatusLifecycleLike } from './ticketStatusPicker.js';
 
 /**
  * Board (kanban) view of a ticket's direct child tickets (UI-25): the pure grouping.
@@ -64,7 +64,7 @@ function sameText(a: string, b: string): boolean {
 }
 
 /** The lifecycle statuses grouped by category (lifecycle order, duplicates dropped case-insensitively). */
-export function groupLifecycleStatuses(lifecycle: IWorkspaceLifecycleLike): { [cat in CanonicalStatusCategory]: string[] } {
+export function groupLifecycleStatuses(lifecycle: IStatusLifecycleLike): { [cat in CanonicalStatusCategory]: string[] } {
 	const map: { [cat in CanonicalStatusCategory]: string[] } = { 'Todo': [], 'In Progress': [], 'Done': [], 'Blocked': [], 'Archived': [], 'Removed': [] };
 	const seen: string[] = [];
 	for (const raw of lifecycle.statuses) {
@@ -89,7 +89,7 @@ export interface IBuildTicketBoardOptions {
 	readonly showEmptyStatuses?: boolean;
 }
 
-export function buildTicketBoard<T extends IBoardItemLike>(items: readonly T[], lifecycle: IWorkspaceLifecycleLike, options: IBuildTicketBoardOptions): ITicketBoard<T> {
+export function buildTicketBoard<T extends IBoardItemLike>(items: readonly T[], lifecycle: IStatusLifecycleLike, options: IBuildTicketBoardOptions): ITicketBoard<T> {
 	const byCategory = groupLifecycleStatuses(lifecycle);
 	const buckets = new Map<string, T[]>();
 	const other: T[] = [];

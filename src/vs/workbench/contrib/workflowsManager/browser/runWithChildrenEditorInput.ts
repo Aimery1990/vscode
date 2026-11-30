@@ -11,7 +11,8 @@ import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js'
 import { IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { CustomModulesVisualMap } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
-import { IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { ITicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
+import { ITicketLabelDefinition } from '../../workspacesExplorer/common/ticketLabels.js';
 import { describeRunProgress, describeRunWithChildrenSummary, IRunPlan, IRunWithChildrenItem, IRunWithChildrenSummary, RunSummaryTone, runSummaryTone, RunWithChildrenSelection } from '../common/ticketRunWithChildren.js';
 import { IPreparedRunWithChildren } from './runTicketWithChildren.js';
 
@@ -42,7 +43,10 @@ export type RunWithChildrenRunner = (plan: IRunPlan, callbacks: {
 export interface IRunWithChildrenSessionData {
 	readonly folder: URI;
 	readonly prepared: IPreparedRunWithChildren;
-	readonly lifecycle?: IWorkspaceStatusesInfo;
+	/** CI-95: each ticket's lifecycle (its template's statuses), by folder URI string (the tree and the externals). */
+	readonly statusInfos?: ReadonlyMap<string, ITicketStatusInfo>;
+	/** The workspace's label definitions (label chip colors). */
+	readonly labels?: readonly ITicketLabelDefinition[];
 	readonly customModulesMap?: CustomModulesVisualMap;
 }
 
@@ -140,7 +144,8 @@ export class RunWithChildrenSession extends Disposable {
 		if (this._error) {
 			return 'error';
 		}
-		const lifecycle = this._data.lifecycle;
+		// the root ticket's own lifecycle decides whether its status is Done
+		const lifecycle = this._data.statusInfos?.get(this._data.folder.toString());
 		return this._summary ? runSummaryTone(this._summary, status => {
 			try {
 				return lifecycle ? lifecycle.getCategory(status) : fallbackCategory(status);

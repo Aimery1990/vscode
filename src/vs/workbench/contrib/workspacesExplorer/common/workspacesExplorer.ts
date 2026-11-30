@@ -4,7 +4,7 @@
 
 import { TicketChangeActorInput } from './ticketChangeLog.js';
 import { ITicketRestoreResult } from './ticketRestore.js';
-import { ITemplateStatusLike } from './ticketStatusPicker.js';
+import { ITicketStatusInfo, ITemplateStatusUnion } from './templateStatuses.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -80,9 +80,6 @@ export interface ICreateResourceOptions {
 	typePrompt?: string;
 	ticketPrompt?: string;
 	customMetadata?: { [key: string]: string };
-	customStatuses?: string[];
-	statusMapping?: { [statusName: string]: CanonicalStatusCategory };
-	removedStatus?: string;
 	/** Workspace creation: the workspace's label definitions (`Ticket Labels`). */
 	labelDefinitions?: ITicketLabelDefinition[];
 	/** Ticket creation: the ticket's labels (`Labels`). */
@@ -113,24 +110,9 @@ export interface ICreateResourceOptions {
  */
 export type CanonicalStatusCategory = 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Archived' | 'Removed';
 
-export interface IWorkspaceStatusesInfo {
-	statuses: string[];
-	mapping: { [statusName: string]: CanonicalStatusCategory };
-	removedStatus: string;
-	initialStatus: string;
-	/** The workspace's label definitions (`Ticket Labels` in the workspace ticket.md); empty when none. */
-	labels?: readonly ITicketLabelDefinition[];
-	getCategory(statusName?: string): CanonicalStatusCategory;
-}
-
-/** A change to a workspace's status lifecycle and / or label definitions (UI-13, UI-14). */
-export interface IWorkspaceLifecycleUpdate {
-	statuses?: string[];
-	mapping?: { [statusName: string]: CanonicalStatusCategory };
-	removedStatus?: string;
-	labels?: ITicketLabelDefinition[];
-	/** Ticket status changes (old -> new, case-insensitive) applied to every ticket of the workspace. */
-	statusMigration?: { [oldStatus: string]: string };
+/** A change to a workspace's label definitions (UI-13). CI-95: workspaces have no status list of their own any more. */
+export interface IWorkspaceLabelsUpdate {
+	labels: ITicketLabelDefinition[];
 	/** Label renames (old -> new, case-insensitive) applied to every ticket of the workspace. */
 	labelRenames?: { [oldLabel: string]: string };
 }
@@ -215,22 +197,34 @@ export interface IWorkspacesExplorerService {
 	 * Restores a removed ticket (UI-19) to the status it had right before it was (last) moved to a Removed category
 	 * status, read from its field change log (CI-50); falls back to the lifecycle's initial status when there is no such
 	 * record, the previous status was a removed status or it is no longer in the ticket's effective lifecycle
-	 * (`templateStatuses` when the ticket's template defines any, else the workspace lifecycle). The write is recorded
+	 * (`templateStatuses` when the ticket's template defines any, else the ticket's lifecycle). The write is recorded
 	 * as `actor` (default User). A ticket that is not removed is left unchanged (`changed: false`).
 	 */
-	restoreEntity(entityUri: URI, actor?: TicketChangeActorInput, templateStatuses?: readonly ITemplateStatusLike[]): Promise<ITicketRestoreResult>;
+	restoreEntity(entityUri: URI, actor?: TicketChangeActorInput): Promise<ITicketRestoreResult>;
 	/** Writes a ticket's priority (`- **Priority**:` line of its ticket.md); recorded in its work log as `actor` (default User, UI-18). */
 	setEntityPriority(entityUri: URI, priority: string, actor?: TicketChangeActorInput): Promise<void>;
 	/** Writes a ticket's labels (`- **Labels**:` line of its ticket.md); recorded in its work log as `actor` (default User). */
 	setEntityLabels(entityUri: URI, labels: string[], actor?: TicketChangeActorInput): Promise<void>;
-	/** Number of tickets (including the workspace root ticket) per status in the workspace containing `targetUri`. */
-	getWorkspaceStatusUsage(targetUri: URI): Promise<{ [status: string]: number }>;
 	/**
-	 * Saves the lifecycle / labels in the workspace root ticket.md (Profile Data and Self Defined Data Value), applies
-	 * the status migration and label renames to the workspace's tickets, and refreshes caches and views.
+	 * Saves the label definitions in the workspace root ticket.md (Profile Data and Self Defined Data Value), applies
+	 * the label renames to the workspace's tickets, and refreshes caches and views.
 	 */
-	updateWorkspaceLifecycle(workspaceUri: URI, update: IWorkspaceLifecycleUpdate, actor?: TicketChangeActorInput): Promise<{ migratedTickets: number }>;
-	getWorkspaceStatuses(targetUri: URI): Promise<IWorkspaceStatusesInfo>;
+	updateWorkspaceLabels(workspaceUri: URI, update: IWorkspaceLabelsUpdate, actor?: TicketChangeActorInput): Promise<{ migratedTickets: number }>;
+	/** The label definitions of the workspace containing `targetUri` (`Ticket Labels` of its root ticket.md); empty when none. */
+	getWorkspaceLabels(targetUri: URI): Promise<readonly ITicketLabelDefinition[]>;
+	/**
+	 * CI-95: the status lifecycle of the ticket folder `ticketUri`: its template's statuses (the workspace copy of the
+	 * template when there is one, else the global one; a Freestyle ticket's own structure), or the system default when
+	 * the template has none. A folder that is not a ticket gets the system default. `ticketType` skips reading the
+	 * ticket's type when the caller has it. Cached; dropped when templates change.
+	 */
+	getStatusInfoForTicket(ticketUri: URI, ticketType?: string): Promise<ITicketStatusInfo>;
+	/**
+	 * CI-95: the union of every template's statuses (global templates and the workspace copies of all managed
+	 * workspaces; a template without statuses counts as the system default), deduplicated by name and ordered by
+	 * category, with the names templates put into different categories. Cached; dropped when templates change.
+	 */
+	getAllTemplateStatuses(): Promise<ITemplateStatusUnion>;
 	/**
 	 * The ticket sub-tree below `folderUri` (ticket folders only, all levels, depth / size capped) with each ticket's
 	 * status category, for the child-count pill (UI-17). Cached; invalidated by file changes under the folder.

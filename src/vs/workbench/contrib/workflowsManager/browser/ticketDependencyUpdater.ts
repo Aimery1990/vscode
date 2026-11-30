@@ -19,7 +19,8 @@ import {
 } from '../../workspacesExplorer/common/ticketFollowChildren.js';
 import { detectTicketFailure, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readTicketStatus, readTopLevelMetadata, setTicketStatusLine } from '../../workspacesExplorer/common/workspaceLifecycle.js';
-import { CanonicalStatusCategory, IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { CanonicalStatusCategory } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { IStatusLifecycleLike } from '../../workspacesExplorer/common/ticketStatusPicker.js';
 import { decideStatusAfterRun, defaultInProgressStatus } from '../common/runCompletionStatus.js';
 import { describeWaitingWhileBlocked, readStatusProvenance, StatusProvenance, unblockWorkLogSummary, writeStatusProvenance } from '../../workspacesExplorer/common/ticketStatusProvenance.js';
 import { IRunCompletionStatusDeps, ITicketStatusSettings, loadTicketStatusSettings } from './runCompletionStatus.js';
@@ -100,7 +101,7 @@ function ticketSignature(text: string): string {
 	return `${(readTicketStatus(text) || '').trim().toLowerCase()}\u0000${readIndependentFromParent(text) ? 'independent' : ''}`;
 }
 
-/** Category of a status by its name when the workspace lifecycle does not know it. */
+/** Category of a status by its name when the ticket's lifecycle does not know it. */
 function guessCategory(status: string | undefined): CanonicalStatusCategory {
 	const s = (status || '').toLowerCase();
 	if (/archive/.test(s)) { return 'Archived'; }
@@ -111,7 +112,7 @@ function guessCategory(status: string | undefined): CanonicalStatusCategory {
 	return 'Todo';
 }
 
-function categoryOf(status: string | undefined, lifecycle: IWorkspaceStatusesInfo | undefined): CanonicalStatusCategory {
+function categoryOf(status: string | undefined, lifecycle: IStatusLifecycleLike | undefined): CanonicalStatusCategory {
 	if (lifecycle) {
 		try {
 			return lifecycle.getCategory(status);
@@ -266,16 +267,24 @@ export class TicketDependencyUpdater {
 		});
 	}
 
+	/** CI-95: a ticket's lifecycle (its template's statuses, else the system default); undefined: guessed from the name. */
+	private async _lifecycleOf(folder: URI): Promise<IStatusLifecycleLike | undefined> {
+		try {
+			return await this._deps.workspacesExplorerService.getStatusInfoForTicket(folder);
+		} catch {
+			return undefined;
+		}
+	}
+
 	/** CI-86: the startup pass (read only unless a ticket is Blocked automatically and its rule waits). */
 	private async _clearStaleAutomaticBlocks(index: IWorkspaceIndex): Promise<void> {
-		let lifecycle: IWorkspaceStatusesInfo | undefined;
-		try {
-			lifecycle = await this._deps.workspacesExplorerService.getWorkspaceStatuses(index.root);
-		} catch {
-			lifecycle = undefined;
+		// only the Blocked tickets are read again (CI-95: Blocked by each ticket's own template)
+		const blocked: ITicketIndexEntry[] = [];
+		for (const e of index.byId.values()) {
+			if (e.status && categoryOf(e.status, await this._lifecycleOf(e.folder)) === 'Blocked') {
+				blocked.push(e);
+			}
 		}
-		// only the Blocked tickets are read again
-		const blocked = [...index.byId.values()].filter(e => !!e.status && categoryOf(e.status, lifecycle) === 'Blocked');
 		for (const entry of blocked) {
 			if (await this._evaluate(index, { ticketId: entry.id, triggerId: entry.id, depth: 0 }, { onlyUnblock: true })) {
 				await propagateDependencies(entry.id, index.followers, step => this._evaluate(index, step));
@@ -437,7 +446,8 @@ export class TicketDependencyUpdater {
 					continue; // CI-64: cut off from its parent's evaluation (explicit Depends On is not affected)
 				}
 				const status = readTicketStatus(childText);
-				const category = categoryOf(status, settings.lifecycle);
+				// CI-95: the child's category comes from the child's own template
+				const category = categoryOf(status, await this._lifecycleOf(child.folder));
 				let failing = false;
 				if (category !== 'Removed' && category !== 'Archived') {
 					const lastRun = parseTicketLastRunRecord(await this._readAgentsFile(child.folder, TICKET_LAST_RUN_FILE_NAME, 16384));

@@ -14,6 +14,8 @@ import { ISqliteTableOperationResult, ITicketWorkflowRuntimeService } from '../.
 import { findTemplateField, getTemplateFields, parseTemplateYaml } from '../../../customModules/common/templateYaml.js';
 import { isSnapshotTicketType, moduleFromSnapshot, readTemplateSnapshot } from '../../../customModules/common/templateSnapshot.js';
 import { getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
+import { DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../../common/templateStatuses.js';
+import { findStatusOption } from '../../common/ticketStatusPicker.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { hasKey } from '../../../../../base/common/types.js';
@@ -983,8 +985,9 @@ export class TicketDataEngine {
 		const readmeContent = await this._safeRead(paths.readmeMdUri);
 		const instructionContent = await this._safeRead(paths.instructionMdUri);
 
-		// Get workspace statuses & mapping
-		const wsStatuses = await this.workspacesExplorerService.getWorkspaceStatuses(paths.folderUri);
+		// CI-95: the ticket's statuses come from its template (none: the system default); labels from its workspace
+		const statusInfo = await this.workspacesExplorerService.getStatusInfoForTicket(paths.folderUri, paths.ticketType);
+		const workspaceLabels = await this.workspacesExplorerService.getWorkspaceLabels(paths.folderUri);
 
 		// Dynamically discover children under this ticket's directory (no static file modification)
 		const discoveredChildren = await this._discoverChildren(paths.folderUri, wsUri);
@@ -1037,13 +1040,14 @@ export class TicketDataEngine {
 				ticket_type_prompt: parsedInstruction.typePrompt || '',
 				ticket_prompt: parsedInstruction.ticketPrompt || ''
 			},
-			workspace_status_flow: {
-				statuses: wsStatuses.statuses,
-				mapping: wsStatuses.mapping,
-				initial_status: wsStatuses.initialStatus,
-				removed_status: wsStatuses.removedStatus
+			status_flow: {
+				source: statusInfo.source === 'template' ? 'ticket template' : 'system default (the template defines no statuses)',
+				statuses: statusInfo.statuses,
+				mapping: Object.fromEntries(statusInfo.options.map(o => [o.status, o.category])),
+				initial_status: statusInfo.initialStatus,
+				removed_status: statusInfo.removedStatus
 			},
-			workspace_labels: (wsStatuses.labels || []).map(l => ({ name: l.name, color: l.color })),
+			workspace_labels: workspaceLabels.map(l => ({ name: l.name, color: l.color })),
 			schema_definition: schemaDefinition
 		};
 		return fullData;
@@ -1078,9 +1082,11 @@ export class TicketDataEngine {
 		// 2. Generate sequential name & code
 		const { name, code } = await this.workspacesExplorerService.generateNextSequentialName(parentFolderUri, options.ticket_type);
 
-		// 3. Workspace statuses
-		const wsStatuses = await this.workspacesExplorerService.getWorkspaceStatuses(wsUri);
-		const initialStatus = options.status || wsStatuses.initialStatus || 'Todo';
+		// 3. CI-95: the statuses of the new ticket's template (none / Freestyle: the system default)
+		const statusInfo = isFreestyleTicketType(options.ticket_type) ? DEFAULT_TICKET_STATUS_INFO : await this.workspacesExplorerService.getStatusInfoForTicket(parentFolderUri, options.ticket_type);
+		const statusCheck = options.status ? checkTicketStatus(statusInfo, options.status) : undefined;
+		const initialStatus = statusCheck?.status || statusInfo.initialStatus;
+		const workspaceLabels = await this.workspacesExplorerService.getWorkspaceLabels(wsUri);
 		const labels = coerceTicketLabelsInput(options.labels);
 
 		// 4. Create resource (a sub_workflow ticket must be inside a workflow folder; its definition is validated there)
@@ -1124,7 +1130,8 @@ export class TicketDataEngine {
 			title: options.title,
 			status: initialStatus,
 			labels,
-			...this._undefinedLabelsWarning(labels, wsStatuses.labels)
+			...(statusCheck?.warning ? { status_warning: statusCheck.warning } : {}),
+			...this._undefinedLabelsWarning(labels, workspaceLabels)
 		};
 	}
 
@@ -1148,8 +1155,8 @@ export class TicketDataEngine {
 		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id, options.parent_path);
 		if (!paths) { throw new Error(`Ticket '${options.ticket_id}' not found.`); }
 
-		const wsStatuses = await this.workspacesExplorerService.getWorkspaceStatuses(paths.folderUri);
-		const removedStatusName = wsStatuses.removedStatus || 'Removed';
+		// CI-95: the first Removed-category status of the ticket's template
+		const removedStatusName = (await this.workspacesExplorerService.getStatusInfoForTicket(paths.folderUri, paths.ticketType)).removedStatus;
 
 		// 1. Mark target ticket as Removed
 		await this.workspacesExplorerService.setEntityStatus(paths.folderUri, removedStatusName, 'AI Agent');
@@ -1210,7 +1217,9 @@ export class TicketDataEngine {
 		for (const child of children) {
 			if (child.uri && child.type !== 'file' && child.type !== 'folder') {
 				try {
-					await this.workspacesExplorerService.setEntityStatus(child.uri, removedStatus, 'AI Agent');
+					// CI-95: each child takes the Removed status of its own template
+					const childRemoved = (await this.workspacesExplorerService.getStatusInfoForTicket(child.uri, child.type)).removedStatus || removedStatus;
+					await this.workspacesExplorerService.setEntityStatus(child.uri, childRemoved, 'AI Agent');
 					await this.workspacesExplorerService.removeSnapshot(child.uri);
 					if (child.name) { collectedIds.push(child.name); }
 				} catch { }
@@ -1288,6 +1297,7 @@ export class TicketDataEngine {
 		let schemaFields: ICustomField[] | undefined = undefined;
 		const updates: Record<string, unknown> = { ...(options.updates || {}) };
 		let newLabels: string[] | undefined;
+		let statusWarning: string | undefined;
 		for (const labelsPath of ['/Labels', 'Labels', '/Attributes/Labels']) {
 			if (Object.keys(updates).includes(labelsPath)) {
 				newLabels = coerceTicketLabelsInput(updates[labelsPath]);
@@ -1346,10 +1356,13 @@ export class TicketDataEngine {
 			// 3. Status
 			else if (path === '/Status' || path === '/Attributes/Status' || path === 'Status') {
 				if (rawVal) {
-					ticketContent = ticketContent.replace(/^-\s*\*\*Status\*\*:\s*.*$/m, () => `- **Status**: ${rawVal}`);
+					// CI-95: checked against the ticket's template statuses (spelling normalized; an unknown one is kept with a warning)
+					const checked = checkTicketStatus(await this.workspacesExplorerService.getStatusInfoForTicket(paths.folderUri, paths.ticketType), String(rawVal));
+					statusWarning = checked.warning;
+					ticketContent = ticketContent.replace(/^-\s*\*\*Status\*\*:\s*.*$/m, () => `- **Status**: ${checked.status}`);
 					ticketModified = true;
 					// Synchronize through explorer service as well
-					await this.workspacesExplorerService.setEntityStatus(paths.folderUri, rawVal as string, 'AI Agent');
+					await this.workspacesExplorerService.setEntityStatus(paths.folderUri, checked.status, 'AI Agent');
 				}
 			}
 			// 4. Priority
@@ -1533,7 +1546,8 @@ export class TicketDataEngine {
 			].filter(Boolean),
 			applied_updates: updates,
 			...(independent !== undefined ? { independent_from_parent: independent } : {}),
-			...(newLabels !== undefined ? { labels: newLabels, ...this._undefinedLabelsWarning(newLabels, (await this.workspacesExplorerService.getWorkspaceStatuses(paths.folderUri)).labels) } : {}),
+			...(statusWarning ? { status_warning: statusWarning } : {}),
+			...(newLabels !== undefined ? { labels: newLabels, ...this._undefinedLabelsWarning(newLabels, await this.workspacesExplorerService.getWorkspaceLabels(paths.folderUri)) } : {}),
 			...(missingAttachments.length > 0 ? {
 				missing_attachments: missingAttachments,
 				warning: `Attachment file(s) not found in the ticket's attachments/ folder and NOT linked: ${missingAttachments.join(', ')}. Ask the user to add the file(s) to the ticket (e.g. by uploading them in the ticket view); do not guess other locations.`
@@ -2455,4 +2469,20 @@ function decodeHistoryDescription(change: ITicketHistoryChange): void {
 	if (change.new_full_text !== undefined) {
 		change.new_full_text = decodeTicketDescription(change.new_full_text);
 	}
+}
+
+/**
+ * CI-95: a status given by an AI tool, checked against the ticket's template statuses: a known one gets the template's
+ * spelling; an unknown one is kept (existing workflows may use it) with a warning naming the valid statuses.
+ */
+export function checkTicketStatus(info: ITicketStatusInfo, status: string): { readonly status: string; readonly warning?: string } {
+	const wanted = status.trim();
+	const match = findStatusOption(info.options, wanted);
+	if (match) {
+		return { status: match.status };
+	}
+	return {
+		status: wanted,
+		warning: `'${wanted}' is not a status of this ticket's ${info.source === 'template' ? 'template' : 'lifecycle (the system default; its template defines no statuses)'}. It was set anyway; valid statuses: ${info.statuses.join(', ')}.`
+	};
 }

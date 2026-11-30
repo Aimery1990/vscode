@@ -5,7 +5,7 @@
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { CanonicalStatusCategory } from './workspacesExplorer.js';
+import { IStatusFilter } from './ticketVisibility.js';
 import { ChildCountMode, CHILD_COUNT_MODES, isSubtreeNodeVisible, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary } from './ticketSubtreeCount.js';
 
 /**
@@ -345,7 +345,7 @@ export interface IFailingSummary {
 	readonly blocked?: readonly IBlockedDescendant[];
 }
 
-/** Whether a ticket's status belongs to the Blocked category of the workspace lifecycle (UI-14 / UI-34); removed tickets never count. */
+/** Whether a ticket's status belongs to the Blocked category of the ticket's lifecycle (UI-14 / UI-34); removed tickets never count. */
 export function isBlockedSubtreeNode(node: ITicketSubtreeNode): boolean {
 	return !node.removed && node.category === 'Blocked';
 }
@@ -360,7 +360,7 @@ export function isProblemSubtreeNode(node: ITicketSubtreeNode): boolean {
  * regardless of the status filter (flagged `hiddenByFilter`); removed tickets (unless "show removed items" is on) and
  * their sub-trees are skipped, like in the tree.
  */
-export function collectFailingDescendants(summary: ITicketSubtreeSummary, hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean): IFailingSummary {
+export function collectFailingDescendants(summary: ITicketSubtreeSummary, hidden: IStatusFilter, includeRemoved: boolean): IFailingSummary {
 	const failing: IFailingDescendant[] = [];
 	const blocked: IBlockedDescendant[] = [];
 	const visit = (nodes: readonly ITicketSubtreeNode[]) => {
@@ -446,7 +446,7 @@ export interface IFailingCounts {
  * the denominator); removed tickets and their sub-trees are skipped unless "show removed items" is on, and a removed
  * ticket is never a problem itself.
  */
-export function countFailing(summary: ITicketSubtreeSummary, hidden: ReadonlySet<CanonicalStatusCategory>, includeRemoved: boolean): IFailingCounts {
+export function countFailing(summary: ITicketSubtreeSummary, hidden: IStatusFilter, includeRemoved: boolean): IFailingCounts {
 	let all = 0;
 	let allHidden = 0;
 	let allBlocked = 0;

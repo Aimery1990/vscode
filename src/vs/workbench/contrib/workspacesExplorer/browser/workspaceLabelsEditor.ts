@@ -9,13 +9,13 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { CanonicalStatusCategory, IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
+import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketLabelDefinition, LABEL_COLOR_PALETTE, nextLabelColor, normalizeLabelDefinitions, sanitizeLabelName } from '../common/ticketLabels.js';
-import { buildStatusMigration, categoryMapFromLifecycle, cloneCategoryMap, IWorkspaceLifecycleConfig, lifecycleFromCategoryMap, planStatusMigration, recordStatusRename, STATUS_CATEGORIES, STATUS_CATEGORY_COLORS, StatusCategoryMap, validateCategoryMap } from '../common/workspaceLifecycle.js';
 
 /**
- * Shared editors for a workspace's status lifecycle (the 5-category matrix, UI-14) and its label definitions (UI-13),
- * used by the create-workspace dialog and the "Edit Lifecycle & Labels" dialog of the workspace page.
+ * The label definitions editor of a workspace (UI-13), used by the create-workspace dialog and the "Edit Labels" dialog,
+ * plus the theme-aware styles shared by the Workspaces dialogs. CI-95: the workspace status lifecycle editor (UI-14) is
+ * gone; a ticket's statuses come from its template.
  */
 
 // --- theme-aware styles (UI-24) ---
@@ -57,223 +57,18 @@ export function ensureThemedControlRules(): void {
 	createCSSRule('.anyag-menu-row:hover', 'background: var(--vscode-list-hoverBackground) !important; color: var(--vscode-list-hoverForeground, inherit);');
 }
 
-export const STATUS_LIFECYCLE_PRESETS: { readonly [name: string]: StatusCategoryMap } = {
-	'Default': {
-		'Todo': ['Todo'],
-		'In Progress': ['In Progress'],
-		'Done': ['Done'],
-		'Blocked': ['Blocked'],
-		'Archived': [],
-		'Removed': ['Removed']
-	},
-	'Agile / Scrum': {
-		'Todo': ['Backlog', 'Ready'],
-		'In Progress': ['Developing', 'Testing', 'Reviewing', 'Deploying'],
-		'Done': ['Done', 'Released'],
-		'Blocked': ['Blocked', 'On Hold'],
-		'Archived': [],
-		'Removed': ['Canceled']
-	},
-	'Kanban': {
-		'Todo': ['To Do'],
-		'In Progress': ['Doing'],
-		'Done': ['Done'],
-		'Blocked': ['Blocked'],
-		'Archived': ['Archived'],
-		'Removed': ['Removed']
-	}
-};
-
-export interface IStatusLifecycleMatrix {
-	getCategoryMap(): StatusCategoryMap;
-	getConfig(): IWorkspaceLifecycleConfig;
-	/** Statuses renamed in the editor (original name -> current name). */
-	getRenames(): { [original: string]: string };
-}
-
-export interface IStatusLifecycleMatrixOptions {
-	/** Called after every change (add, remove, rename, preset). */
-	onChange?: () => void;
-	/** Double-click a status chip to rename it (the edit dialog; tickets are migrated on save). */
-	allowRename?: boolean;
-	/**
-	 * Show the "Preset:" row (Default / Agile / Scrum / Kanban), which replaces ALL statuses, custom ones included.
-	 * Only the New Workspace dialog sets it; default false (UI-33: never in the edit lifecycle dialog).
-	 */
-	showPresets?: boolean;
-}
-
-/** Renders the preset buttons (only with `showPresets`) and the 5-category status matrix into `parent`. */
-export function renderStatusLifecycleMatrix(parent: HTMLElement, initial: StatusCategoryMap, options: IStatusLifecycleMatrixOptions = {}): IStatusLifecycleMatrix {
-	let currentCategoryMap = cloneCategoryMap(initial);
-	let renames: { [original: string]: string } = {};
-	const changed = () => options.onChange?.();
-	ensureThemedControlRules();
-
-	// Presets Row (new workspaces only, UI-33)
-	const presetsRow = options.showPresets ? append(parent, $('div.status-lifecycle-presets', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' })) : undefined;
-	if (presetsRow) {
-		append(presetsRow, $('span', { style: `font-size: 10.5px; font-weight: 500; ${THEMED_DESCRIPTION_COLOR}` }, 'Preset:'));
-	}
-
-	const matrixContainer = append(parent, $('.category-matrix-container', {
-		style: 'display: flex; flex-direction: column; gap: 5px;'
-	}));
-
-	const statusExists = (name: string, except?: { cat: CanonicalStatusCategory; idx: number }) => STATUS_CATEGORIES.some(cat =>
-		currentCategoryMap[cat].some((st, idx) => st.toLowerCase() === name.toLowerCase() && !(except && except.cat === cat && except.idx === idx)));
-
-	const startRename = (labelEl: HTMLElement, cat: CanonicalStatusCategory, idx: number) => {
-		const oldName = currentCategoryMap[cat][idx];
-		const input = $<HTMLInputElement>('input.monaco-inputbox.anyag-themed-input', {
-			style: `padding: 0 4px; font-size: 10px; border-radius: 3px; ${THEMED_INPUT_COLORS} width: 96px; height: 16px; box-sizing: border-box;`
-		});
-		input.value = oldName;
-		labelEl.replaceWith(input);
-		input.focus();
-		input.select();
-		let done = false;
-		const commit = (save: boolean) => {
-			if (done) {
-				return;
-			}
-			done = true;
-			const next = input.value.trim();
-			if (save && next && next !== oldName && !statusExists(next, { cat, idx })) {
-				currentCategoryMap[cat][idx] = next;
-				recordStatusRename(renames, oldName, next);
-				changed();
-			}
-			renderMatrix();
-		};
-		input.onkeydown = (e) => {
-			if (e.key === 'Enter') {
-				e.preventDefault();
-				commit(true);
-			} else if (e.key === 'Escape') {
-				e.preventDefault();
-				e.stopPropagation();
-				commit(false);
-			}
-		};
-		input.onblur = () => commit(true);
-	};
-
-	const renderMatrix = () => {
-		clearNode(matrixContainer);
-		for (const cat of STATUS_CATEGORIES) {
-			const color = STATUS_CATEGORY_COLORS[cat];
-			const catRow = append(matrixContainer, $('.category-row', {
-				style: `background: ${NEUTRAL_FILL}; border: 1px solid ${color.border}; border-radius: 5px; padding: 4px 8px; display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 10px;`
-			}));
-
-			// Left group: Category badge + chips
-			const leftGroup = append(catRow, $('div', {
-				style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0;'
-			}));
-
-			// Category Badge
-			append(leftGroup, $('span', {
-				style: `font-size: 9px; font-weight: 700; color: ${color.text}; background: ${color.bg}; border: 1px solid ${color.border}; padding: 1.5px 6px; border-radius: 3px; text-transform: uppercase; letter-spacing: 0.4px; flex-shrink: 0; min-width: 72px; text-align: center;`
-			}, cat));
-
-			// Chips
-			for (let idx = 0; idx < currentCategoryMap[cat].length; idx++) {
-				const stName = currentCategoryMap[cat][idx];
-				const chip = append(leftGroup, $('.status-chip', {
-					style: `display: inline-flex; align-items: center; gap: 4px; background: ${NEUTRAL_FILL}; border: 1px solid ${NEUTRAL_BORDER}; padding: 1.5px 6px; border-radius: 3px; font-size: 10px; color: ${color.text}; font-weight: 500;`
-				}));
-				const labelEl = append(chip, $('span', {}, stName));
-				if (options.allowRename) {
-					labelEl.title = cat === 'Removed' && idx === 0
-						? 'Removed status (tickets moved out of view use it). Double-click to rename'
-						: 'Double-click to rename';
-					labelEl.style.cursor = 'text';
-					labelEl.ondblclick = (e) => {
-						e.preventDefault();
-						e.stopPropagation();
-						startRename(labelEl, cat, idx);
-					};
-				}
-				if (currentCategoryMap[cat].length > 1 || cat !== 'Removed') {
-					const removeChipBtn = append(chip, $('span', {
-						style: 'cursor: pointer; opacity: 0.75; font-size: 9px; margin-left: 2px; line-height: 1;',
-						title: 'Remove status'
-					}, '\u2715'));
-					removeChipBtn.onclick = () => {
-						currentCategoryMap[cat].splice(idx, 1);
-						renderMatrix();
-						changed();
-					};
-				}
-			}
-
-			// Right aligned Inline Add Status Input Form
-			const addForm = append(catRow, $('div', {
-				style: 'display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; margin-left: auto;'
-			}));
-			const addInput = append(addForm, $('input.monaco-inputbox.anyag-themed-input', {
-				placeholder: `+ Add status...`,
-				style: `padding: 1.5px 5px; font-size: 10px; border-radius: 3px; ${THEMED_INPUT_COLORS} width: 105px; height: 20px; box-sizing: border-box;`
-			})) as HTMLInputElement;
-
-			const doAdd = () => {
-				const val = addInput.value.trim();
-				if (val && !currentCategoryMap[cat].includes(val)) {
-					currentCategoryMap[cat].push(val);
-					renderMatrix();
-					changed();
-				}
-			};
-
-			addInput.onkeydown = (e) => {
-				if (e.key === 'Enter') {
-					e.preventDefault();
-					doAdd();
-				}
-			};
-
-			const addBtn = append(addForm, $('button.monaco-button.anyag-btn-secondary', {
-				title: `Add a status to ${cat}`,
-				style: `padding: 1px 5px; font-size: 9.5px; border-radius: 3px; cursor: pointer; ${THEMED_SECONDARY_BUTTON_COLORS} height: 20px; line-height: 16px;`
-			}));
-			addBtn.innerText = 'Add';
-			addBtn.onclick = (e) => {
-				e.preventDefault();
-				doAdd();
-			};
+/** Records a rename in an editor's rename map, following chains (a -> b, then b -> c gives a -> c). */
+function recordRename(renames: { [original: string]: string }, from: string, to: string): void {
+	const original = Object.keys(renames).find(k => renames[k] === from);
+	if (original !== undefined) {
+		if (original === to) {
+			delete renames[original];
+		} else {
+			renames[original] = to;
 		}
-	};
-
-	renderMatrix();
-
-	if (presetsRow) {
-		for (const [pName, pMap] of Object.entries(STATUS_LIFECYCLE_PRESETS)) {
-			const prBtn = append(presetsRow, $('button.monaco-button.anyag-btn-secondary', {
-				title: `Replace the statuses with the ${pName} preset`,
-				style: `padding: 2px 7px; font-size: 10px; border-radius: 3px; cursor: pointer; ${THEMED_SECONDARY_BUTTON_COLORS}`
-			}));
-			prBtn.innerText = pName;
-			prBtn.onclick = (e) => {
-				e.preventDefault();
-				currentCategoryMap = cloneCategoryMap(pMap);
-				renames = {};
-				renderMatrix();
-				changed();
-			};
-		}
+	} else if (from !== to) {
+		renames[from] = to;
 	}
-
-	return {
-		getCategoryMap: () => cloneCategoryMap(currentCategoryMap),
-		getConfig: () => lifecycleFromCategoryMap(currentCategoryMap),
-		getRenames: () => ({ ...renames })
-	};
-}
-
-/** All statuses of a matrix in order, for summaries. */
-export function summarizeCategoryMap(map: StatusCategoryMap): string {
-	return STATUS_CATEGORIES.flatMap(cat => map[cat]).join(', ');
 }
 
 export interface ILabelDefinitionsEditor {
@@ -354,7 +149,7 @@ export function renderLabelDefinitionsEditor(parent: HTMLElement, initial: reado
 			const next = sanitizeLabelName(input.value);
 			if (save && next && next !== oldName && !exists(next, idx)) {
 				labels[idx].name = next;
-				recordStatusRename(renames, oldName, next);
+				recordRename(renames, oldName, next);
 				onChange?.();
 			}
 			render();
@@ -439,7 +234,7 @@ export function renderLabelDefinitionsEditor(parent: HTMLElement, initial: reado
 	};
 }
 
-export interface IWorkspaceLifecycleDialogOptions {
+export interface IWorkspaceLabelsDialogOptions {
 	readonly workspacesExplorerService: IWorkspacesExplorerService;
 	readonly notificationService: INotificationService;
 	/** The workspace root (or any folder inside it). */
@@ -458,57 +253,37 @@ const BUTTON_STYLE = `padding: 6px 14px; font-size: 12px; border-radius: 6px; cu
 const PRIMARY_BUTTON_STYLE = `padding: 6px 16px; font-size: 12px; font-weight: 600; border-radius: 6px; cursor: pointer; ${THEMED_PRIMARY_BUTTON_COLORS}`;
 
 /**
- * The "Edit Lifecycle & Labels" dialog of a workspace (UI-13 / UI-14). Saving writes the lifecycle and labels to the
- * workspace ticket.md; renamed statuses / labels are migrated on all tickets; removed statuses still in use ask for a
- * replacement status first.
+ * The "Edit Labels" dialog of a workspace (UI-13). Saving writes the label definitions to the workspace ticket.md;
+ * renamed labels are migrated on all tickets. CI-95: statuses are not edited here (they come from the templates).
  */
-export async function openWorkspaceLifecycleDialog(options: IWorkspaceLifecycleDialogOptions): Promise<void> {
+export async function openWorkspaceLabelsDialog(options: IWorkspaceLabelsDialogOptions): Promise<void> {
 	const { workspacesExplorerService: service, notificationService } = options;
-	const info = await service.getWorkspaceStatuses(options.workspaceUri);
-	const oldStatuses = [...info.statuses];
+	const labels = await service.getWorkspaceLabels(options.workspaceUri);
 	const doc = mainWindow.document;
 	ensureThemedControlRules();
 
-	const overlay = $('.workspace-lifecycle-dialog-overlay', { style: 'position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 10000; padding: 20px;' });
+	const overlay = $('.workspace-labels-dialog-overlay', { style: 'position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 10000; padding: 20px;' });
 	const modal = append(overlay, $('div', { role: 'dialog', style: `width: 100%; max-width: 680px; max-height: 86vh; background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background)); color: var(--vscode-foreground); border: 1px solid ${NEUTRAL_BORDER}; border-radius: 12px; padding: 20px 24px; box-shadow: 0 20px 50px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.6)); display: flex; flex-direction: column; overflow: hidden; gap: 12px;` }));
 
 	const header = append(modal, $('div', { style: 'display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;' }));
 	const titleEl = append(header, $('div', { style: 'font-weight: 600; font-size: 14px; color: #38bdf8; display: flex; align-items: center; gap: 8px;' }));
-	append(titleEl, $('span' + ThemeIcon.asCSSSelector(Codicon.edit)));
-	append(titleEl, $('span', {}, options.workspaceName ? `Edit Lifecycle & Labels - ${options.workspaceName}` : 'Edit Lifecycle & Labels'));
+	append(titleEl, $('span' + ThemeIcon.asCSSSelector(Codicon.tag)));
+	append(titleEl, $('span', {}, options.workspaceName ? `Edit Labels - ${options.workspaceName}` : 'Edit Labels'));
 	const closeBtn = append(header, $<HTMLButtonElement>('button', { type: 'button', title: 'Close', style: 'display: inline-flex; background: transparent; border: none; cursor: pointer; color: var(--vscode-icon-foreground, var(--vscode-foreground)); padding: 2px;' }));
 	append(closeBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
 
 	const body = append(modal, $('div', { style: 'flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 6px;' }));
 
-	// Status lifecycle
-	const statusSection = append(body, $('div', { style: SECTION_STYLE }));
-	append(statusSection, $('div', { style: SECTION_TITLE_STYLE }, 'Ticket Statuses Lifecycle (5 Categories)'));
-	append(statusSection, $('div', { style: HELP_TEXT_STYLE }, 'Double-click a status to rename it (tickets using it follow the rename). The first status of "Todo" is the initial status, the first of "Removed" is the removed status. Template-defined statuses still take precedence for tickets of that template.'));
-	const matrix = renderStatusLifecycleMatrix(statusSection, categoryMapFromLifecycle(info.statuses, info.mapping, info.removedStatus), { allowRename: true, onChange: () => resetMigration() });
-
-	// Labels
 	const labelSection = append(body, $('div', { style: SECTION_STYLE }));
 	append(labelSection, $('div', { style: SECTION_TITLE_STYLE }, 'Ticket Labels'));
-	append(labelSection, $('div', { style: HELP_TEXT_STYLE }, 'Labels tickets of this workspace can carry. Click a color dot to change its color, double-click a name to rename it (tickets follow the rename). Removing a label keeps it on tickets, shown in a neutral color.'));
-	const labelsEditor = renderLabelDefinitionsEditor(labelSection, info.labels || []);
-
-	// Migration panel (shown when removed statuses are still used)
-	const migrationPanel = append(body, $('div', { style: 'display: none; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 6px; background: rgba(251, 191, 36, 0.08); border: 1px solid rgba(251, 191, 36, 0.35);' }));
+	append(labelSection, $('div', { style: HELP_TEXT_STYLE }, 'Labels tickets of this workspace can carry. Click a color dot to change its color, double-click a name to rename it (tickets follow the rename). Removing a label keeps it on tickets, shown in a neutral color. Ticket statuses come from each ticket\'s template (edit them in Custom Modules).'));
+	const labelsEditor = renderLabelDefinitionsEditor(labelSection, labels);
 
 	const errorEl = append(modal, $('div', { style: 'display: none; font-size: 11.5px; color: #f87171; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); padding: 6px 10px; border-radius: 6px; flex-shrink: 0;' }));
 
 	const footer = append(modal, $('div', { style: 'display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-shrink: 0;' }));
 	const cancelBtn = append(footer, $<HTMLButtonElement>('button.anyag-btn-secondary', { type: 'button', title: 'Discard the changes', style: BUTTON_STYLE }, 'Cancel'));
-	const saveBtn = append(footer, $<HTMLButtonElement>('button.anyag-btn-primary', { type: 'button', title: 'Save the lifecycle and labels', style: PRIMARY_BUTTON_STYLE }, 'Save'));
-
-	let replacementSelect: HTMLSelectElement | undefined;
-	function resetMigration(): void {
-		replacementSelect = undefined;
-		migrationPanel.style.display = 'none';
-		clearNode(migrationPanel);
-		saveBtn.textContent = 'Save';
-	}
+	const saveBtn = append(footer, $<HTMLButtonElement>('button.anyag-btn-primary', { type: 'button', title: 'Save the labels', style: PRIMARY_BUTTON_STYLE }, 'Save'));
 
 	const showError = (message: string | undefined) => {
 		errorEl.textContent = message || '';
@@ -539,63 +314,22 @@ export async function openWorkspaceLifecycleDialog(options: IWorkspaceLifecycleD
 		if (saving) {
 			return;
 		}
-		const categoryMap = matrix.getCategoryMap();
-		const invalid = validateCategoryMap(categoryMap);
-		if (invalid) {
-			showError(invalid);
-			return;
-		}
 		showError(undefined);
 		saving = true;
 		saveBtn.disabled = true;
 		try {
-			const config = lifecycleFromCategoryMap(categoryMap);
-			const usage = await service.getWorkspaceStatusUsage(options.workspaceUri);
-			const plan = planStatusMigration(oldStatuses, config.statuses, matrix.getRenames(), usage);
-
-			if (plan.removedInUse.length > 0 && !replacementSelect) {
-				// Ask for a replacement status first
-				clearNode(migrationPanel);
-				migrationPanel.style.display = 'flex';
-				const total = plan.removedInUse.reduce((n, u) => n + u.count, 0);
-				append(migrationPanel, $('div', { style: 'font-size: 11.5px; font-weight: 600; color: #fbbf24;' },
-					`${total} ticket${total === 1 ? '' : 's'} still use${total === 1 ? 's' : ''} removed status${plan.removedInUse.length === 1 ? '' : 'es'}:`));
-				append(migrationPanel, $('div', { style: 'display: flex; flex-wrap: wrap; gap: 5px;' },
-					...plan.removedInUse.map(u => $('span', { style: `font-size: 10.5px; padding: 1px 7px; border-radius: 4px; background: ${NEUTRAL_FILL}; border: 1px solid ${NEUTRAL_BORDER};` }, `${u.status} (${u.count})`))));
-				const row = append(migrationPanel, $('div', { style: 'display: flex; align-items: center; gap: 8px; font-size: 11px;' }));
-				append(row, $('span', { style: 'opacity: 0.8;' }, 'Move them to:'));
-				const select = append(row, $<HTMLSelectElement>('select.monaco-select-box.anyag-themed-input', { style: `padding: 3px 8px; font-size: 11px; border-radius: 4px; ${THEMED_INPUT_COLORS}` }));
-				for (const st of config.statuses) {
-					append(select, $('option', { value: st }, st));
-				}
-				select.value = config.initialStatus;
-				replacementSelect = select;
-				append(migrationPanel, $('div', { style: HELP_TEXT_STYLE }, 'Click "Migrate & Save" to apply, or Cancel to keep the current lifecycle.'));
-				saveBtn.textContent = 'Migrate & Save';
-				migrationPanel.scrollIntoView({ block: 'nearest' });
-				return;
-			}
-
-			const migration = buildStatusMigration(plan, replacementSelect?.value);
-			const labels = labelsEditor.getLabels();
+			const newLabels = labelsEditor.getLabels();
 			const labelRenames: { [from: string]: string } = {};
 			for (const [from, to] of Object.entries(labelsEditor.getRenames())) {
-				if (labels.some(l => l.name === to)) {
+				if (newLabels.some(l => l.name === to)) {
 					labelRenames[from] = to;
 				}
 			}
-			const result = await service.updateWorkspaceLifecycle(options.workspaceUri, {
-				statuses: config.statuses,
-				mapping: config.mapping,
-				removedStatus: config.removedStatus,
-				labels,
-				statusMigration: migration,
-				labelRenames
-			});
+			const result = await service.updateWorkspaceLabels(options.workspaceUri, { labels: newLabels, labelRenames });
 			close();
 			notificationService.info(result.migratedTickets > 0
-				? `Workspace lifecycle & labels saved. ${result.migratedTickets} ticket${result.migratedTickets === 1 ? '' : 's'} updated.`
-				: 'Workspace lifecycle & labels saved.');
+				? `Workspace labels saved. ${result.migratedTickets} ticket${result.migratedTickets === 1 ? '' : 's'} updated.`
+				: 'Workspace labels saved.');
 			options.onSaved?.();
 		} catch (err) {
 			showError(`Failed to save: ${(err as Error | undefined)?.message || err}`);

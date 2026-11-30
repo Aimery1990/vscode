@@ -65,11 +65,12 @@ import { MASKED_SECRET, maskBrowserCredentials } from '../../customModules/commo
 import { FREESTYLE_TICKET_COLOR, FREESTYLE_TICKET_LABEL, FREESTYLE_TICKET_TYPE, FREESTYLE_TYPE_PROMPT, isFreestyleTicketType } from '../../customModules/common/freestyleTicket.js';
 import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
-import { createDefaultCategoryMap, DEFAULT_WORKSPACE_STATUSES, readTicketStatus, readTopLevelMetadata, STATUS_CATEGORIES, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
-import { buildPriorityOptions, DEFAULT_TICKET_PRIORITY, findStatusOption, findTemplateForType, groupStatusOptions, resolveEffectiveStatusOptions } from '../common/ticketStatusPicker.js';
+import { readTicketStatus, readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
+import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, describeStatusCategoryConflicts, ITemplateStatusUnion, ITicketStatusInfo, STATUS_FILTER_CATEGORY_ORDER } from '../common/templateStatuses.js';
+import { buildPriorityOptions, DEFAULT_TICKET_PRIORITY, findStatusOption, findTemplateForType, groupStatusOptions } from '../common/ticketStatusPicker.js';
 import { describeRestoreDecision } from '../common/ticketRestore.js';
 import { decodeTicketDescription, readTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
-import { describeHiddenTickets, describeStatusFilter, FINISHED_CATEGORIES, HIDDEN_STATUS_CATEGORIES_STORAGE_KEY, LEGACY_HIDE_FINISHED_TICKETS_STORAGE_KEY, resolveHiddenCategories, serializeHiddenCategories, toggleHiddenCategory } from '../common/ticketVisibility.js';
+import { describeHiddenTickets, describeStatusFilter, FINISHED_CATEGORIES, HIDDEN_STATUS_CATEGORIES_STORAGE_KEY, HIDDEN_STATUS_NAMES_STORAGE_KEY, isCategoryHidden, isHiddenByStatusFilter, LEGACY_HIDE_FINISHED_TICKETS_STORAGE_KEY, parseHiddenStatusNames, resolveHiddenCategories, serializeHiddenCategories, StatusFilter, toggleStatusFilterCategory, toggleStatusFilterName } from '../common/ticketVisibility.js';
 import { getLabelColor } from '../common/ticketLabels.js';
 import { applyStatusFilterWithPaths, describeFilterPathRow, IStatusFilterVerdict } from '../common/ticketFilterPath.js';
 import { CHILD_COUNT_MODE_STORAGE_KEY, CHILD_COUNT_MODES, ChildCountMode, countSubtree, describeChildCountPill, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary, parseChildCountMode } from '../common/ticketSubtreeCount.js';
@@ -80,7 +81,7 @@ import { readTicketMdForFields } from '../common/ticketMdRead.js';
 import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
 import { appendTicketLabelChips, appendTicketMarker, appendTicketResultMarker, appendTicketRunningChip, appendTicketStatusChip, buildCustomModulesVisualMap, hexToRgba, resolveTicketTypeVisual } from './ticketRowVisuals.js';
 import { ITicketRunActivityService, liveRunChipInput } from '../../workflowsManager/common/ticketRunActivity.js';
-import { renderLabelDefinitionsEditor, renderStatusLifecycleMatrix, summarizeCategoryMap } from './workspaceLifecycleEditor.js';
+import { renderLabelDefinitionsEditor } from './workspaceLabelsEditor.js';
 import { IWorkspacePin, isWorkspacePinned, orderByPins, parseWorkspacePins, pinWorkspace, serializeWorkspacePins, unpinWorkspace, WORKSPACE_PINS_STORAGE_KEY } from '../common/workspacePins.js';
 import { readTicketFileResolved } from './ticketFieldFiles.js';
 import { computeTicketRevealPath, describeRevealHiddenByFilter, WORKSPACES_AUTO_REVEAL_SETTING } from '../common/ticketReveal.js';
@@ -267,7 +268,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	private readonly _storageService: IStorageService;
 	private _showRemovedItems: boolean = false;
 	/** Status categories hidden by the tree's status filter (UI-16). */
-	private _hiddenStatusCategories: ReadonlySet<CanonicalStatusCategory> = new Set();
+	private _hiddenStatusCategories: StatusFilter = StatusFilter.EMPTY;
 	private _statusFilterMenu?: IOpenContextView;
 	/** Child-count pill mode, one global choice for the tree (UI-17). */
 	private _childCountMode: ChildCountMode;
@@ -784,8 +785,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 				continue;
 			}
 			try {
-				const wsStatuses = await this.workspacesExplorerService.getWorkspaceStatuses(item.uri);
-				const removedStatus = wsStatuses.removedStatus || 'Removed';
+				// CI-95: the first Removed-category status of the ticket's template
+				const removedStatus = (await this.workspacesExplorerService.getStatusInfoForTicket(item.uri, item.type)).removedStatus;
 				await this.workspacesExplorerService.setEntityStatus(item.uri, removedStatus);
 				updatedCount++;
 			} catch { }
@@ -800,12 +801,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 	 * log, else the lifecycle's initial status), recorded with actor User. Agents are also set back to idle.
 	 */
 	private async _restoreTickets(items: readonly IWorkspaceChildItem[]): Promise<void> {
-		const templates = items.length > 0 ? await this._getCustomModules(items[0].uri) : [];
 		const messages: string[] = [];
 		let failed = 0;
 		for (const item of items) {
 			try {
-				const result = await this.workspacesExplorerService.restoreEntity(item.uri, 'User', findTemplateForType(templates, item.type)?.statuses);
+				const result = await this.workspacesExplorerService.restoreEntity(item.uri, 'User');
 				if (item.type === 'agent' && this.agentsManagerService) {
 					const agentsList = await this.agentsManagerService.getAgents();
 					const matchingAgent = agentsList.find(a => a.folderPath === item.uri.fsPath);
@@ -829,8 +829,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 		await this.renderContent();
 	}
 
-	/** Reads the hidden status categories, migrating the UI-15 boolean "Hide Done & Removed" key once (UI-16). */
-	private _loadHiddenStatusCategories(): Set<CanonicalStatusCategory> {
+	/**
+	 * Reads the status filter: the hidden categories (migrating the UI-15 boolean "Hide Done & Removed" key once, UI-16)
+	 * and the hidden status names (CI-95).
+	 */
+	private _loadHiddenStatusCategories(): StatusFilter {
 		const raw = this._storageService.get(HIDDEN_STATUS_CATEGORIES_STORAGE_KEY, StorageScope.PROFILE);
 		const legacyRaw = this._storageService.get(LEGACY_HIDE_FINISHED_TICKETS_STORAGE_KEY, StorageScope.PROFILE);
 		const hidden = resolveHiddenCategories(raw, legacyRaw === undefined ? undefined : legacyRaw === 'true');
@@ -840,14 +843,19 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 			this._storageService.remove(LEGACY_HIDE_FINISHED_TICKETS_STORAGE_KEY, StorageScope.PROFILE);
 		}
-		return hidden;
+		return new StatusFilter(hidden, parseHiddenStatusNames(this._storageService.get(HIDDEN_STATUS_NAMES_STORAGE_KEY, StorageScope.PROFILE)));
 	}
 
-	private _setHiddenStatusCategories(hidden: ReadonlySet<CanonicalStatusCategory>, filterIcon: HTMLElement): void {
+	private _setHiddenStatusCategories(hidden: StatusFilter, filterIcon: HTMLElement): void {
 		this._hiddenStatusCategories = hidden;
 		this._filterPathKeys.clear();
 		this._filterPathCollapsed.clear();
-		this._storageService.store(HIDDEN_STATUS_CATEGORIES_STORAGE_KEY, serializeHiddenCategories(hidden), StorageScope.PROFILE, StorageTarget.USER);
+		this._storageService.store(HIDDEN_STATUS_CATEGORIES_STORAGE_KEY, serializeHiddenCategories(hidden.categories), StorageScope.PROFILE, StorageTarget.USER);
+		if (hidden.statuses.length > 0) {
+			this._storageService.store(HIDDEN_STATUS_NAMES_STORAGE_KEY, JSON.stringify(hidden.statuses), StorageScope.PROFILE, StorageTarget.USER);
+		} else {
+			this._storageService.remove(HIDDEN_STATUS_NAMES_STORAGE_KEY, StorageScope.PROFILE);
+		}
 		this._updateStatusFilterIcon(filterIcon);
 		this.renderContent();
 	}
@@ -891,8 +899,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (targets.length === 0) {
 			return [];
 		}
-		const templates = await this._getCustomModules(child.uri);
-		const lifecycleOf = async (item: IWorkspaceChildItem) => resolveEffectiveStatusOptions(findTemplateForType(templates, item.type)?.statuses, await this.workspacesExplorerService.getWorkspaceStatuses(item.uri));
+		// CI-95: each ticket's statuses come from its template
+		const lifecycleOf = (item: IWorkspaceChildItem) => this.workspacesExplorerService.getStatusInfoForTicket(item.uri, item.type);
 		const current = await Promise.all(targets.map(async item => {
 			const text = await this._readTicketMd(item.uri);
 			return {
@@ -1003,7 +1011,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (!summary) {
 			return 'pending';
 		}
-		const filterKey = `${Array.from(this._hiddenStatusCategories).sort().join(',')}|${this._showRemovedItems ? '1' : '0'}`;
+		const filterKey = `${this._hiddenStatusCategories.signature}|${this._showRemovedItems ? '1' : '0'}`;
 		let memo = this._childCountMemo.get(summary);
 		if (!memo || memo.key !== filterKey) {
 			memo = {
@@ -1455,21 +1463,26 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 	}
 
-	/** Multi-select status-category filter dropdown (UI-16). Stays open while toggling; closes on outside click / Escape. */
-	private _showStatusFilterMenu(anchor: HTMLElement): void {
+	/**
+	 * Multi-select status filter dropdown (UI-16). Stays open while toggling; closes on outside click / Escape.
+	 * CI-95: lists the union of all templates' statuses grouped by category; a category row toggles all its statuses,
+	 * a status row toggles that name (in every template). The presets work by category.
+	 */
+	private _showStatusFilterMenu(anchor: HTMLElement, union: ITemplateStatusUnion): void {
 		this._statusFilterMenu = this.contextViewService.showContextView({
 			getAnchor: () => anchor,
 			render: (container) => {
 				const store = new DisposableStore();
 				const menu = append(container, $('.anyagent-status-filter-menu', {
-					style: 'min-width: 190px; padding: 4px 0; border-radius: 6px; font-size: 12px; background: var(--vscode-menu-background, var(--vscode-editorWidget-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35))); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);'
+					style: 'min-width: 190px; max-height: 70vh; overflow-y: auto; padding: 4px 0; border-radius: 6px; font-size: 12px; background: var(--vscode-menu-background, var(--vscode-editorWidget-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35))); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);'
 				}));
 				menu.setAttribute('role', 'menu');
 
-				const addItem = (label: string, checked: boolean | undefined, dotColor: string | undefined, title: string, onSelect: () => void) => {
+				const addItem = (label: string, checked: boolean | undefined, dotColor: string | undefined, title: string, onSelect: () => void, indent = false, bold = false) => {
 					const row = append(menu, $('div', {
-						style: 'display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px 6px; cursor: pointer; white-space: nowrap;'
+						style: `display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px ${indent ? 20 : 6}px; cursor: pointer; white-space: nowrap;${bold ? ' font-weight: 600;' : ''}`
 					}));
+					row.classList.add(indent ? 'anyagent-status-filter-status' : checked === undefined ? 'anyagent-status-filter-action' : 'anyagent-status-filter-category');
 					row.setAttribute('role', checked === undefined ? 'menuitem' : 'menuitemcheckbox');
 					if (checked !== undefined) {
 						row.setAttribute('aria-checked', String(checked));
@@ -1517,18 +1530,29 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 				const renderItems = () => {
 					const hidden = this._hiddenStatusCategories;
-					for (const category of STATUS_CATEGORIES) {
-						const isVisible = !hidden.has(category);
-						addItem(category, isVisible, STATUS_CATEGORY_COLORS[category].text, isVisible ? `Hide ${category} tickets` : `Show ${category} tickets`, () => {
-							this._setHiddenStatusCategories(toggleHiddenCategory(this._hiddenStatusCategories, category), anchor);
-						});
+					const options = union.options;
+					for (const category of STATUS_FILTER_CATEGORY_ORDER) {
+						const isVisible = !isCategoryHidden(hidden, category, options);
+						addItem(category, isVisible, STATUS_CATEGORY_COLORS[category].text, isVisible ? `Hide every ${category} status` : `Show every ${category} status`, () => {
+							this._setHiddenStatusCategories(toggleStatusFilterCategory(this._hiddenStatusCategories, category, options), anchor);
+						}, false, true);
+						for (const option of options.filter(o => o.category === category)) {
+							const statusVisible = !hidden.has(category) && !hidden.hasStatus(option.status);
+							const conflict = union.conflicts.find(c => c.status.toLowerCase() === option.status.toLowerCase());
+							const title = conflict
+								? `Templates put '${option.status}' into different categories: ${describeStatusCategoryConflicts([conflict])[0]}. Filtering goes by name.`
+								: `${statusVisible ? 'Hide' : 'Show'} tickets in '${option.status}' (${category})`;
+							addItem(conflict ? `${option.status} ⚠` : option.status, statusVisible, union.getColor(option.status), title, () => {
+								this._setHiddenStatusCategories(toggleStatusFilterName(this._hiddenStatusCategories, option, options), anchor);
+							}, true);
+						}
 					}
 					addSeparator();
 					addItem('Show All', undefined, undefined, 'Show tickets of every status', () => {
-						this._setHiddenStatusCategories(new Set(), anchor);
+						this._setHiddenStatusCategories(StatusFilter.EMPTY, anchor);
 					});
-					addItem('Hide Done, Archived & Removed', undefined, undefined, 'Show only Todo, In Progress and Blocked tickets', () => {
-						this._setHiddenStatusCategories(new Set(FINISHED_CATEGORIES), anchor);
+					addItem('Hide Done, Archived & Removed', undefined, undefined, 'Hide every status of the Done, Archived and Removed categories', () => {
+						this._setHiddenStatusCategories(new StatusFilter(FINISHED_CATEGORIES, []), anchor);
 					});
 				};
 				renderItems();
@@ -1602,7 +1626,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 				this._statusFilterMenu.close();
 				return;
 			}
-			this._showStatusFilterMenu(statusFilterIcon);
+			// CI-95: the options are the statuses of all templates (read once, cached by the service)
+			void this.workspacesExplorerService.getAllTemplateStatuses().then(union => {
+				if (!this._statusFilterMenu) {
+					this._showStatusFilterMenu(statusFilterIcon, union);
+				}
+			}, err => this.notificationService.error(`Failed to read the template statuses: ${err}`));
 		};
 
 		const addWsIcon = append(headerIcons, $('span' + ThemeIcon.asCSSSelector(Codicon.add)));
@@ -2316,7 +2345,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 			: (this.nodeVisibleLimitMap.get(parentCanonicalKey) || MainWorkspaceViewPane.INITIAL_CHILDREN_BATCH_SIZE);
 
 		const page = await this.workspacesExplorerService.scanWorkspaceChildrenPaginated(folderUri, this._showRemovedItems, visibleLimit);
-		const wsLifecycle = await this.workspacesExplorerService.getWorkspaceStatuses(folderUri);
+		// CI-95: each ticket's status category and color come from its own template
+		const statusInfos = new Map<IWorkspaceChildItem, ITicketStatusInfo>(await Promise.all(page.items.map(async c =>
+			[c, c.type !== 'folder' && c.type !== 'file' ? await this.workspacesExplorerService.getStatusInfoForTicket(c.uri, c.type) : DEFAULT_TICKET_STATUS_INFO] as const)));
+		const categoryOf = (c: IWorkspaceChildItem, status: string) => (statusInfos.get(c) ?? DEFAULT_TICKET_STATUS_INFO).getCategory(status);
+		const workspaceLabels = await this.workspacesExplorerService.getWorkspaceLabels(folderUri);
 		if (this.renderVersion !== currentVersion || !this.containerEl) {
 			return;
 		}
@@ -2341,7 +2374,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const { visible: children, hiddenCount, verdicts } = search
 			? { visible: page.items.filter(c => search.tree.visible.has(this.getCanonicalId(c.id))), hiddenCount: 0, verdicts: new Map<IWorkspaceChildItem, IStatusFilterVerdict>() }
 			: applyStatusFilterWithPaths(page.items, this._hiddenStatusCategories, this._showRemovedItems,
-				c => isTicketItem(c) && c.status ? wsLifecycle.getCategory(c.status) : undefined,
+				c => isTicketItem(c) && c.status ? { status: c.status, category: categoryOf(c, c.status) } : undefined,
 				c => summaryNodes.get(this.getCanonicalId(c.uri)));
 		if (currentVersion === this.renderVersion && !this._treeLoad.isLoaded) {
 			// UI-54: "N tickets so far" under "Loading workspaces…"
@@ -2553,7 +2586,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 				// CI-75: run a ticket (like its Run button) or a ticket and its children (deepest first), as the User
 				const childTypeLower = String(child.type).toLowerCase();
-				if (selectedChildren.length <= 1 && isDirectory && child.type !== 'file' && child.type !== 'folder' && childTypeLower !== 'workspace' && childTypeLower !== 'workflow' && !isSubWorkflowTicketType(child.type) && !isRemoved && !(child.status && wsLifecycle.getCategory(child.status) === 'Removed')) {
+				if (selectedChildren.length <= 1 && isDirectory && child.type !== 'file' && child.type !== 'folder' && childTypeLower !== 'workspace' && childTypeLower !== 'workflow' && !isSubWorkflowTicketType(child.type) && !isRemoved && !(child.status && categoryOf(child, child.status) === 'Removed')) {
 					const runOne = new Action('run_ticket', 'Run Ticket', ThemeIcon.asClassName(Codicon.play), true, async () => {
 						await this.commandService.executeCommand('anyagent.workspacesExplorer.runTicket', child.uri, realTicketId);
 					});
@@ -2654,9 +2687,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					);
 				}
 
-				const isRemovedTicket = (item: IWorkspaceChildItem) => item.type !== 'file' && item.type !== 'folder' && !!item.status && (
-					wsLifecycle.getCategory(item.status) === 'Removed' || ['removed', 'canceled', 'cancelled'].includes(item.status.toLowerCase())
-				);
+				const isRemovedTicket = (item: IWorkspaceChildItem) => item.type !== 'file' && item.type !== 'folder' && !!item.status && categoryOf(item, item.status) === 'Removed';
 				if (isRemoved || isRemovedTicket(child)) {
 					const restoreTargets = selectedChildren.length > 1 ? selectedChildren.filter(isRemovedTicket) : [child];
 					const restoreLabel = restoreTargets.length > 1 ? `Restore Selected (${restoreTargets.length} Tickets)` : 'Restore Ticket (Reactivate to Active)';
@@ -2798,7 +2829,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			// UI-21: a search result whose status category is hidden by the funnel is still shown, with a hint
 			let hiddenByFilterHint = false;
-			if (search && isTicketEntity && child.status && this._hiddenStatusCategories.has(wsLifecycle.getCategory(child.status))) {
+			if (search && isTicketEntity && child.status && isHiddenByStatusFilter(this._hiddenStatusCategories, child.status, categoryOf(child, child.status))) {
 				hiddenByFilterHint = true;
 				const hint = append(childLeft, $('span.ticket-search-hidden-hint', { style: 'flex-shrink: 0; font-size: 9.5px; font-style: italic; color: var(--vscode-descriptionForeground);' }, '(hidden by filter)'));
 				hint.title = `${describeStatusFilter(this._hiddenStatusCategories)}. Shown because it is on the path to a search result`;
@@ -2811,7 +2842,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			const childLabels = isTicketEntity ? (child.labels || []) : [];
 			if (childLabels.length > 0) {
 				childTitleSpan.style.flex = '0 1 auto';
-				appendTicketLabelChips(childLeft, childLabels, wsLifecycle.labels);
+				appendTicketLabelChips(childLeft, childLabels, workspaceLabels);
 			}
 
 			// Right-Aligned Badges & Actions Group
@@ -2822,14 +2853,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 			childRight.style.flexShrink = '0';
 
 			// UI-15: the ticket's status as a compact chip colored by its category
-			const statusCategory = isTicketEntity && child.status ? wsLifecycle.getCategory(child.status) : undefined;
+			const statusCategory = isTicketEntity && child.status ? categoryOf(child, child.status) : undefined;
+			const statusColor = isTicketEntity && child.status ? statusInfos.get(child)?.getColor(child.status) : undefined;
 			// UI-50: while the ticket runs, the Running chip replaces the status chip (live, never written to ticket.md)
 			const liveRun = isTicketEntity ? this.runActivityService.getLiveRun(child.uri) : undefined;
 			const liveChip = liveRun ? liveRunChipInput(liveRun, true) : undefined;
 			if (liveChip) {
 				appendTicketRunningChip(childRight, liveChip);
 			} else if (statusCategory && child.status) {
-				const statusChip = appendTicketStatusChip(childRight, child.status, statusCategory);
+				const statusChip = appendTicketStatusChip(childRight, child.status, statusCategory, statusColor);
 				// CI-75: the status is the combined result of Follow Children / Depends On; the tooltip names the reason
 				const chipStatus = child.status;
 				statusChip.onmouseenter = () => { void this._fillStatusChipReason(statusChip, child.uri, chipStatus, statusCategory); };
@@ -2865,7 +2897,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			childRow.setAttribute(
 				'data-visual-sig',
-				`${isDirectory ? (isExpanded ? 'exp' : 'col') : 'leaf'}|${depth}|${child.type}|${childDisplayText}|${childTicketId}|${badgeText}|${badgeBg}|${badgeFg}|${childIcon.className}|${childIcon.style.color}|${isRemoved ? '1' : '0'}|${isDraggable ? '1' : '0'}|${childLabels.map(l => `${l}:${getLabelColor(wsLifecycle.labels, l)}`).join(',')}|${child.status || ''}:${statusCategory || ''}|${liveChip ? `run:${liveChip.text}:${liveChip.tooltip}` : ''}|${childCountSig}|${searchMatch ? `m:${search!.result.query}` : search ? 'a' : ''}${hiddenByFilterHint ? ':h' : ''}|${filterPathText ?? ''}`
+				`${isDirectory ? (isExpanded ? 'exp' : 'col') : 'leaf'}|${depth}|${child.type}|${childDisplayText}|${childTicketId}|${badgeText}|${badgeBg}|${badgeFg}|${childIcon.className}|${childIcon.style.color}|${isRemoved ? '1' : '0'}|${isDraggable ? '1' : '0'}|${childLabels.map(l => `${l}:${getLabelColor(workspaceLabels, l)}`).join(',')}|${child.status || ''}:${statusCategory || ''}:${statusColor || ''}|${liveChip ? `run:${liveChip.text}:${liveChip.tooltip}` : ''}|${childCountSig}|${searchMatch ? `m:${search!.result.query}` : search ? 'a' : ''}${hiddenByFilterHint ? ':h' : ''}|${filterPathText ?? ''}`
 			);
 
 			// Single Click / Cmd+Click (multi-select) / Shift+Click (range-select)
@@ -3221,58 +3253,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: inherit;'
 		})) as HTMLTextAreaElement;
 		descInput.placeholder = 'Brief purpose or detailed description of this workspace...';
-
-		// Ticket Statuses Lifecycle Matrix (6 Canonical Categories, CI-88)
-		const statusCard = append(modalBody, $('.form-group', {
-			style: 'background: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px;'
-		}));
-
-		let isMatrixExpanded = false;
-
-		const statusHeader = append(statusCard, $('div', {
-			style: 'display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none; padding: 2px 0;'
-		}));
-
-		const headerLeft = append(statusHeader, $('div', { style: 'display: flex; align-items: center; gap: 6px;' }));
-		append(headerLeft, $('label', { style: 'font-size: 11.5px; opacity: 0.85; font-weight: 500; cursor: pointer; color: inherit;' }, 'Ticket Statuses Lifecycle (6 Categories):'));
-		const summarySpan = append(headerLeft, $('span', { style: 'font-size: 10px; opacity: 0.45;' }, `(${DEFAULT_WORKSPACE_STATUSES.join(', ')})`));
-
-		const toggleBtn = append(statusHeader, $('span', {
-			style: 'font-size: 10px; opacity: 0.65; background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.1); cursor: pointer;'
-		}, 'Customize'));
-
-		const statusBody = append(statusCard, $('div', {
-			style: 'display: none; flex-direction: column; gap: 8px; margin-top: 2px;'
-		}));
-
-		const toggleAccordion = () => {
-			isMatrixExpanded = !isMatrixExpanded;
-			if (isMatrixExpanded) {
-				statusBody.style.display = 'flex';
-				toggleBtn.innerText = 'Collapse';
-				toggleBtn.style.opacity = '0.9';
-			} else {
-				statusBody.style.display = 'none';
-				toggleBtn.innerText = 'Customize';
-				toggleBtn.style.opacity = '0.65';
-			}
-		};
-
-		statusHeader.onclick = () => {
-			toggleAccordion();
-		};
-
-		const statusMatrix = renderStatusLifecycleMatrix(statusBody, createDefaultCategoryMap(), {
-			showPresets: true,
-			onChange: () => {
-				summarySpan.innerText = `(${summarizeCategoryMap(statusMatrix.getCategoryMap())})`;
-			}
-		});
-
-		const getCustomStatusesConfig = () => {
-			const config = statusMatrix.getConfig();
-			return { customStatuses: config.statuses, statusMapping: config.mapping, initialStatus: config.initialStatus, removedStatus: config.removedStatus };
-		};
 
 		// Ticket Labels (UI-13): the labels tickets of this workspace can carry
 		const labelsCard = append(modalBody, $('.form-group', {
@@ -3831,8 +3811,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 				const assignedAgentId = agentSelect.value || undefined;
 				const matchingAgent = availableAgents.find(a => a.id === assignedAgentId);
 
-				const statusConfig = getCustomStatusesConfig();
-
 				const res = await this.workspacesExplorerService.createWorkspace({
 					name,
 					title: titleInput.value.trim() || name,
@@ -3841,10 +3819,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					description: descInput.value.trim(),
 					code: wsCode,
 					type: 'workspace',
-					status: statusConfig.initialStatus,
-					customStatuses: statusConfig.customStatuses,
-					statusMapping: statusConfig.statusMapping,
-					removedStatus: statusConfig.removedStatus,
+					status: DEFAULT_TICKET_STATUS_INFO.initialStatus,
 					labelDefinitions: labelsEditor.getLabels(),
 					priority: selectedPriority,
 					assignedAgentId: assignedAgentId,
@@ -3881,7 +3856,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	/**
 	 * Renders a spacious Create Resource Modal Overlay under the target Workspace or Folder.
 	 * `requestedStatus` (the board's Todo columns, UI-25): the new item starts in that status when it is one of the
-	 * chosen type's statuses (template statuses, else the workspace lifecycle); otherwise in the default initial status.
+	 * chosen type's statuses (template statuses, else the ticket's lifecycle); otherwise in the default initial status.
 	 */
 	public showCreateResourceModal(target?: IWorkspaceItem | URI, parentName?: string, onSuccess?: (type: string, name: string) => void, initialType?: string, requestedStatus?: string): void {
 		// No target location: use the current workspace (tickets always live inside a workspace); without one, refuse (CI-26)
@@ -6272,16 +6247,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 					}
 				}
 
-				const wsStatuses = await this.workspacesExplorerService.getWorkspaceStatuses(targetUri);
+				// CI-95: the new ticket's statuses are its template's (none: the system default)
+				const effective = buildTicketStatusInfo(findTemplateForType(customModules, selectedType)?.statuses);
 				let requestedInitialStatus = '';
 				if (requestedStatus && selectedType !== 'agent') {
-					const effective = resolveEffectiveStatusOptions(findTemplateForType(customModules, selectedType)?.statuses, wsStatuses);
 					requestedInitialStatus = findStatusOption(effective.options, requestedStatus)?.status ?? '';
 					if (!requestedInitialStatus) {
 						this.notificationService.warn(`'${requestedStatus}' is not a status of ${selectedType}; the new item starts in its initial status.`);
 					}
 				}
-				const initialStatus = initialStatusOverride || requestedInitialStatus || ((selectedType === 'agent') ? 'idle' : (wsStatuses.statuses[0] || 'Todo'));
+				const initialStatus = initialStatusOverride || requestedInitialStatus || ((selectedType === 'agent') ? 'idle' : effective.initialStatus);
 
 				const wsRootUri = await this.workspacesExplorerService.findWorkspaceRootUri(targetUri);
 				const isSubEntity = wsRootUri.path !== targetUri.path;

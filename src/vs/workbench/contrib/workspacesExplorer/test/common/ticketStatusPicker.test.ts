@@ -6,36 +6,33 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
 import { STATUS_CATEGORY_COLORS } from '../../common/workspaceLifecycle.js';
-import { buildPriorityOptions, findStatusOption, findTemplateForType, getPriorityColor, groupStatusOptions, hasStatusOption, IWorkspaceLifecycleLike, NEUTRAL_PRIORITY_COLOR, normalizePriority, resolveEffectiveStatusOptions, setTicketPriorityLine } from '../../common/ticketStatusPicker.js';
+import { buildPriorityOptions, findStatusOption, findTemplateForType, getPriorityColor, groupStatusOptions, hasStatusOption, ITemplateStatusLike, NEUTRAL_PRIORITY_COLOR, normalizePriority, resolveEffectiveStatusOptions, setTicketPriorityLine } from '../../common/ticketStatusPicker.js';
 
-function workspaceLifecycle(mapping: { [status: string]: CanonicalStatusCategory }): IWorkspaceLifecycleLike {
-	return {
-		statuses: Object.keys(mapping),
-		getCategory: (status?: string) => (status && Object.entries(mapping).find(([k]) => k.toLowerCase() === status.toLowerCase())?.[1]) || 'Todo'
-	};
+function templateStatuses(mapping: { [status: string]: CanonicalStatusCategory }): ITemplateStatusLike[] {
+	return Object.entries(mapping).map(([label, category]) => ({ id: label.toLowerCase(), label, category }));
 }
 
 suite('ticketStatusPicker', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	const ws = workspaceLifecycle({ 'Backlog': 'Todo', 'In Dev': 'In Progress', 'In Test': 'In Progress', 'Released': 'Done', 'On Hold': 'Blocked', 'Dropped': 'Removed' });
+	const ws = templateStatuses({ 'Backlog': 'Todo', 'In Dev': 'In Progress', 'In Test': 'In Progress', 'Released': 'Done', 'On Hold': 'Blocked', 'Dropped': 'Removed' });
 
-	test('workspace lifecycle is used when the template defines no statuses', () => {
-		for (const tpl of [undefined, []]) {
-			const res = resolveEffectiveStatusOptions(tpl, ws);
-			assert.strictEqual(res.source, 'workspace');
-			assert.deepStrictEqual(res.options.map(o => `${o.status}:${o.category}`), ['Backlog:Todo', 'In Dev:In Progress', 'In Test:In Progress', 'Released:Done', 'On Hold:Blocked', 'Dropped:Removed']);
+	test('CI-95: a template without statuses borrows the system default (there is no workspace status list)', () => {
+		for (const tpl of [undefined, [], [{ id: '', label: '' }]]) {
+			const res = resolveEffectiveStatusOptions(tpl);
+			assert.strictEqual(res.source, 'default');
+			assert.deepStrictEqual(res.options.map(o => `${o.status}:${o.category}`), ['Todo:Todo', 'In Progress:In Progress', 'Done:Done', 'Blocked:Blocked', 'Removed:Removed', 'Archived:Archived']);
 		}
 	});
 
-	test('template statuses win, with their own category (else the workspace category)', () => {
+	test('template statuses win, with their own category (else guessed from the name)', () => {
 		const res = resolveEffectiveStatusOptions([
 			{ id: 'draft', label: 'Draft', category: 'Todo' },
 			{ id: 'review', label: 'Review', category: 'in progress' },
 			{ id: 'released', label: '', category: 'bogus' },
 			{ id: '', label: '' },
 			{ id: 'dup', label: 'draft', category: 'Done' }
-		], ws);
+		]);
 		assert.strictEqual(res.source, 'template');
 		assert.deepStrictEqual(res.options, [
 			{ status: 'Draft', category: 'Todo' },
@@ -45,7 +42,7 @@ suite('ticketStatusPicker', () => {
 	});
 
 	test('grouping follows the canonical category order and drops empty groups', () => {
-		const opts = resolveEffectiveStatusOptions(undefined, workspaceLifecycle({ 'Gone': 'Removed', 'Done': 'Done', 'Doing': 'In Progress', 'New': 'Todo' })).options;
+		const opts = resolveEffectiveStatusOptions(templateStatuses({ 'Gone': 'Removed', 'Done': 'Done', 'Doing': 'In Progress', 'New': 'Todo' })).options;
 		const groups = groupStatusOptions(opts, 'doing');
 		assert.deepStrictEqual(groups.map(g => g.category), ['Todo', 'In Progress', 'Done', 'Removed']);
 		assert.strictEqual(groups[1].color, STATUS_CATEGORY_COLORS['In Progress'].text);
@@ -55,7 +52,7 @@ suite('ticketStatusPicker', () => {
 	});
 
 	test('a current status outside the lifecycle is still shown as checked', () => {
-		const opts = resolveEffectiveStatusOptions(undefined, ws).options;
+		const opts = resolveEffectiveStatusOptions(ws).options;
 		const groups = groupStatusOptions(opts, 'Legacy', 'Blocked');
 		const blocked = groups.find(g => g.category === 'Blocked')!;
 		assert.deepStrictEqual(blocked.items.map(i => [i.status, i.isCurrent, i.isOutsideLifecycle]), [['On Hold', false, false], ['Legacy', true, true]]);
@@ -64,7 +61,7 @@ suite('ticketStatusPicker', () => {
 	});
 
 	test('status lookup is case-insensitive and returns the lifecycle spelling', () => {
-		const opts = resolveEffectiveStatusOptions(undefined, ws).options;
+		const opts = resolveEffectiveStatusOptions(ws).options;
 		assert.strictEqual(hasStatusOption(opts, 'in dev'), true);
 		assert.strictEqual(hasStatusOption(opts, 'Todo'), false);
 		assert.strictEqual(findStatusOption(opts, 'RELEASED')?.status, 'Released');

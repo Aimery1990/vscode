@@ -12,7 +12,7 @@ import { findStatusOption, IStatusOption } from './ticketStatusPicker.js';
  * read from its field change log (CI-50 `status` records: `old` → `new`; a coalesced entry keeps the first old value,
  * so `old` is still the status before the entry). It falls back to the lifecycle's initial status when no such
  * record exists, when the previous status was itself a removed status, or when it is no longer part of the ticket's
- * effective lifecycle (template statuses override the workspace lifecycle).
+ * effective lifecycle (the template's statuses, else the system default; CI-95).
  */
 
 export type TicketRestoreFallbackReason = 'no_record' | 'removed_status' | 'not_in_lifecycle';

@@ -30,7 +30,6 @@ import { openSubWorkflowLiveView, SubWorkflowCanvasEditorInput } from './subWork
 import { isOutlineBlankClickTarget, OutlineListOverscroll } from './outlineListOverscroll.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { findTemplateForType } from '../../workspacesExplorer/common/ticketStatusPicker.js';
 import { showRunStatusSettingsPopover } from './runStatusSettingControl.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -4527,12 +4526,11 @@ export class WorkflowEditor extends EditorPane {
 		if (workflowUri) {
 			try {
 				const explorer = this._instantiationService.invokeFunction(accessor => accessor.get(IWorkspacesExplorerService));
-				lifecycle = await explorer.getWorkspaceStatuses(workflowUri);
-				let wsRoot: URI | undefined;
-				try { wsRoot = await explorer.findWorkspaceRootUri(workflowUri); } catch { wsRoot = undefined; }
-				templateStatuses = findTemplateForType(await this._customModulesService.getCustomModules(wsRoot), 'workflow')?.statuses;
+				// CI-95: the workflow ticket's statuses are its template's (none: the system default)
+				lifecycle = await explorer.getStatusInfoForTicket(workflowUri);
+				templateStatuses = lifecycle.templateStatuses;
 			} catch {
-				// no lifecycle: the dropdowns list the template statuses only
+				// unreadable: the dropdowns list the system default statuses
 			}
 		}
 		showRunStatusSettingsPopover(anchor, 'Status After Run', {

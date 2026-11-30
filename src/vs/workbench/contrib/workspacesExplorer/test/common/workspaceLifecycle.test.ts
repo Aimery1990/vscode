@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { buildStatusMigration, categoryMapFromLifecycle, createDefaultCategoryMap, lifecycleFromCategoryMap, migrateStatus, planStatusMigration, readTicketLabels, readTicketStatus, readTopLevelMetadata, recordStatusRename, setTicketLabelsLine, setTicketStatusLine, upsertWorkspaceMetadata, validateCategoryMap } from '../../common/workspaceLifecycle.js';
+import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setTicketLabelsLine, setTicketStatusLine, upsertWorkspaceMetadata } from '../../common/workspaceLifecycle.js';
 
 const WORKSPACE_TICKET = [
 	'# WS',
@@ -35,63 +35,6 @@ const WORKSPACE_TICKET = [
 
 suite('workspaceLifecycle', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('matrix <-> lifecycle round trip keeps the removed status first', () => {
-		const map = categoryMapFromLifecycle(
-			['Todo', '待拍板', 'In Progress', 'Done', 'Archived', 'Removed'],
-			{ 'Todo': 'Todo', '待拍板': 'Todo', 'In Progress': 'In Progress', 'Done': 'Done', 'Archived': 'Removed', 'Removed': 'Removed', 'x': 'Bogus' },
-			'Removed'
-		);
-		assert.deepStrictEqual(map['Todo'], ['Todo', '待拍板']);
-		assert.deepStrictEqual(map['Removed'], ['Removed', 'Archived']);
-		const config = lifecycleFromCategoryMap(map);
-		assert.deepStrictEqual(config.statuses, ['Todo', '待拍板', 'In Progress', 'Done', 'Removed', 'Archived']);
-		assert.strictEqual(config.removedStatus, 'Removed');
-		assert.strictEqual(config.initialStatus, 'Todo');
-		assert.strictEqual(config.mapping['待拍板'], 'Todo');
-		// a status with an unknown category lands in Todo
-		assert.deepStrictEqual(categoryMapFromLifecycle(['Odd'], { 'Odd': 'Bogus' })['Todo'], ['Odd']);
-	});
-
-	test('validation', () => {
-		assert.strictEqual(validateCategoryMap(createDefaultCategoryMap()), undefined);
-		const noRemoved = createDefaultCategoryMap();
-		noRemoved['Removed'] = [];
-		assert.ok(validateCategoryMap(noRemoved));
-	});
-
-	test('migration plan: renames migrate, removed statuses in use are reported', () => {
-		const plan = planStatusMigration(
-			['Todo', 'Doing', 'Review', 'Done', 'Removed'],
-			['Todo', 'In Progress', 'Done', 'Removed'],
-			{ 'Doing': 'In Progress' },
-			{ 'todo': 3, 'Doing': 2, 'Review': 1, 'Legacy': 4 }
-		);
-		assert.deepStrictEqual(plan.renames, { 'Doing': 'In Progress' });
-		assert.deepStrictEqual(plan.removedInUse, [{ status: 'Review', count: 1 }]);
-		const migration = buildStatusMigration(plan, 'Todo');
-		assert.deepStrictEqual(migration, { 'Doing': 'In Progress', 'Review': 'Todo' });
-		assert.strictEqual(migrateStatus('doing', migration), 'In Progress');
-		assert.strictEqual(migrateStatus('Todo', migration), undefined);
-		assert.strictEqual(migrateStatus(undefined, migration), undefined);
-		// without a replacement only renames are applied
-		assert.deepStrictEqual(buildStatusMigration(plan), { 'Doing': 'In Progress' });
-	});
-
-	test('migration plan: unused removals and renamed-then-deleted statuses', () => {
-		const plan = planStatusMigration(['A', 'B', 'C'], ['A2'], { 'A': 'A2', 'B': 'B2' }, { 'A': 1, 'B': 2 });
-		assert.deepStrictEqual(plan.renames, { 'A': 'A2' });
-		assert.deepStrictEqual(plan.removedInUse, [{ status: 'B', count: 2 }]);
-	});
-
-	test('rename chains collapse', () => {
-		const renames: { [k: string]: string } = {};
-		recordStatusRename(renames, 'a', 'b');
-		recordStatusRename(renames, 'b', 'c');
-		assert.deepStrictEqual(renames, { a: 'c' });
-		recordStatusRename(renames, 'c', 'a');
-		assert.deepStrictEqual(renames, {});
-	});
 
 	test('upsert replaces both places of existing lifecycle lines', () => {
 		const out = upsertWorkspaceMetadata(WORKSPACE_TICKET, 'Ticket Statuses', 'Todo, Done, Removed');

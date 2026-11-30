@@ -8,7 +8,7 @@ import { readDependsOn } from '../../workspacesExplorer/common/ticketDependencie
 import { hasCheckComponent, TicketRunBy } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readIndependentFromParent } from '../../workspacesExplorer/common/ticketFollowChildren.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
-import { IWorkspaceStatusesInfo } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { ITicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
 import { allTreeNodes, IExternalTicket, IRunPlan, IRunTreeNode, IRunCheckResult, IRunWithChildrenItem, IRunWithChildrenSummary, RunWithChildrenSelection, summarizeRunChecks, summarizeRunWithChildren } from '../common/ticketRunWithChildren.js';
 import { countStepOutcomes } from '../common/stepOutcome.js';
 import { IRunCompletionStatusDeps, loadTicketComponentFields } from './runCompletionStatus.js';
@@ -26,7 +26,7 @@ const MAX_NODES = 2000;
 const MAX_EXTERNALS = 200;
 const SKIPPED_FOLDERS = new Set(['node_modules', 'attachments', 'worklogs', 'fields', '__pycache__']);
 
-function isRemovedStatus(status: string | undefined, lifecycle: IWorkspaceStatusesInfo | undefined): boolean {
+function isRemovedStatus(status: string | undefined, lifecycle: ITicketStatusInfo | undefined): boolean {
 	if (!status) {
 		return false;
 	}
@@ -67,7 +67,7 @@ interface ITicketInfo {
 }
 
 /** What the panel and the planner need of one ticket folder, or undefined when it has no ticket.md. */
-async function readTicketInfo(deps: IRunCompletionStatusDeps, dir: URI, lifecycle: IWorkspaceStatusesInfo | undefined): Promise<ITicketInfo | undefined> {
+async function readTicketInfo(deps: IRunCompletionStatusDeps, dir: URI): Promise<ITicketInfo | undefined> {
 	const text = await readText(deps, URI.joinPath(dir, '.agents', 'ticket.md'));
 	if (text === undefined) {
 		return undefined;
@@ -78,6 +78,8 @@ async function readTicketInfo(deps: IRunCompletionStatusDeps, dir: URI, lifecycl
 	const status = readTicketStatus(text);
 	const type = cleanValue(readTopLevelMetadata(text, 'Ticket Type') || readTopLevelMetadata(text, 'Entity Type'))?.toLowerCase();
 	const fields = await loadTicketComponentFields(deps, dir, text);
+	// CI-95: Removed by the category the ticket's own template gives its status
+	const lifecycle = await lifecycleOf(deps, dir, type);
 	return {
 		id: (readTopLevelMetadata(text, 'Ticket ID') || name).trim().toUpperCase(),
 		title: title || undefined,
@@ -91,9 +93,10 @@ async function readTicketInfo(deps: IRunCompletionStatusDeps, dir: URI, lifecycl
 	};
 }
 
-async function lifecycleOf(deps: IRunCompletionStatusDeps, folder: URI): Promise<IWorkspaceStatusesInfo | undefined> {
+/** CI-95: the ticket's lifecycle (its template's statuses, else the system default). */
+async function lifecycleOf(deps: IRunCompletionStatusDeps, folder: URI, type?: string): Promise<ITicketStatusInfo | undefined> {
 	try {
-		return await deps.workspacesExplorerService.getWorkspaceStatuses(folder);
+		return await deps.workspacesExplorerService.getStatusInfoForTicket(folder, type);
 	} catch {
 		return undefined;
 	}
@@ -101,7 +104,6 @@ async function lifecycleOf(deps: IRunCompletionStatusDeps, folder: URI): Promise
 
 /** The ticket tree under (and including) `folder`: every folder with `.agents/ticket.md`. */
 export async function buildRunTree(deps: IRunCompletionStatusDeps, folder: URI): Promise<IRunTreeNode | undefined> {
-	const lifecycle = await lifecycleOf(deps, folder);
 	let nodes = 0;
 	/** The ticket nodes found in `dir`'s sub-folders (through plain folders). */
 	const collect = async (dir: URI, depth: number): Promise<IRunTreeNode[]> => {
@@ -129,7 +131,7 @@ export async function buildRunTree(deps: IRunCompletionStatusDeps, folder: URI):
 		return found;
 	};
 	const nodeOf = async (dir: URI, depth: number): Promise<IRunTreeNode | undefined> => {
-		const info = await readTicketInfo(deps, dir, lifecycle);
+		const info = await readTicketInfo(deps, dir);
 		if (!info) {
 			return undefined;
 		}
@@ -156,7 +158,6 @@ export async function prepareRunWithChildren(deps: IRunCompletionStatusDeps, fol
 	const inTree = new Set(allTreeNodes(tree).map(n => n.id));
 	let frontier = allTreeNodes(tree).flatMap(n => n.dependsOn ?? []).filter(id => !inTree.has(id));
 	if (frontier.length > 0) {
-		const lifecycle = await lifecycleOf(deps, folder);
 		const folders = await getTicketDependencyUpdater(deps).ticketFoldersById(folder);
 		const seen = new Set<string>();
 		while (frontier.length > 0 && infoById.size < MAX_EXTERNALS) {
@@ -167,7 +168,7 @@ export async function prepareRunWithChildren(deps: IRunCompletionStatusDeps, fol
 				}
 				seen.add(id);
 				const dir = folders.get(id);
-				const info = dir ? await readTicketInfo(deps, dir, lifecycle) : undefined;
+				const info = dir ? await readTicketInfo(deps, dir) : undefined;
 				if (dir && info) {
 					infoById.set(id, { id, folder: dir.toString(), title: info.title, status: info.status, type: info.type, labels: info.labels, removed: info.removed, waitsForPerson: info.waitsForPerson, dependsOn: info.dependsOn });
 					next.push(...info.dependsOn);

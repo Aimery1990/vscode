@@ -86,7 +86,7 @@ suite('runCompletionStatus (CI-58)', () => {
 		assert.strictEqual(todo.action, 'keep');
 		assert.ok(/never moves a ticket back to Todo/.test(todo.reason));
 		const unknown = decideStatusAfterRun({ outcome: 'success', setting: 'Approved', currentStatus: 'Todo', lifecycle: standard });
-		assert.deepStrictEqual(unknown, { action: 'keep', reason: 'status \'Approved\' is not in the template\'s statuses or the workspace lifecycle' });
+		assert.deepStrictEqual(unknown, { action: 'keep', reason: 'status \'Approved\' is not in the template\'s statuses or the ticket\'s lifecycle' });
 		// the default Done of a lifecycle that has none: "Done" is not found, skipped
 		assert.strictEqual(decideStatusAfterRun({ outcome: 'success', setting: undefined, currentStatus: 'Open', lifecycle: lifecycle({ 'Open': 'Todo', 'Working': 'In Progress' }) }).action, 'keep');
 	});

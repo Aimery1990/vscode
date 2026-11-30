@@ -58,7 +58,7 @@ export class GetTicketDataTool implements IToolImpl {
 			toolReferenceName: 'getTicketData',
 			displayName: localize('ticket.tool.get.displayName', "Get Ticket Data"),
 			userDescription: localize('ticket.tool.get.userDescription', "Get ticket field values and schema metadata"),
-			modelDescription: 'Retrieve actual values, field types, allowed scopes, and dynamically discovered direct children sub-tickets of a ticket. If field_path is omitted, returns the entire ticket values (including its labels) alongside its children list, complete YAML type schema definition, workspace status mapping, and the workspace label definitions (workspace_labels). Values only show the current state: to learn what changed, when and by whom (User / AI Agent / Workflow), call anyagent_get_ticket_history (getTicketHistory).',
+			modelDescription: 'Retrieve actual values, field types, allowed scopes, and dynamically discovered direct children sub-tickets of a ticket. If field_path is omitted, returns the entire ticket values (including its labels) alongside its children list, complete YAML type schema definition, the ticket\'s status flow (status_flow: its template\'s statuses with their categories; a template without statuses uses the system default), and the workspace label definitions (workspace_labels). Values only show the current state: to learn what changed, when and by whom (User / AI Agent / Workflow), call anyagent_get_ticket_history (getTicketHistory).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.search,
@@ -124,7 +124,7 @@ export class CreateTicketTool implements IToolImpl {
 			toolReferenceName: 'createTicket',
 			displayName: localize('ticket.tool.create.displayName', "Create Ticket"),
 			userDescription: localize('ticket.tool.create.userDescription', "Create a new ticket and initialize standard 4-MD files"),
-			modelDescription: 'Create a new ticket under a workspace or parent ticket. Automatically initializes all 4 MD files (.agents/README.md, ticket.md, instruction.md, worklog.md), sets status (defaulting to the workspace initial status e.g. Todo), and writes the mandatory initial record to worklog.md.',
+			modelDescription: 'Create a new ticket under a workspace or parent ticket. Automatically initializes all 4 MD files (.agents/README.md, ticket.md, instruction.md, worklog.md), sets status (defaulting to the initial status of the ticket type\'s template, e.g. Todo; a status not in the template is kept with a status_warning), and writes the mandatory initial record to worklog.md.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.plus,
@@ -157,7 +157,7 @@ export class CreateTicketTool implements IToolImpl {
 					},
 					status: {
 						type: 'string',
-						description: 'Initial status name. If omitted, defaults to the status mapped to \'INITIAL\' in the current workspace.'
+						description: 'Initial status name, one of the ticket type\'s template statuses. If omitted, defaults to the template\'s initial status (its first Todo-category status; a template without statuses uses the system default: Todo).'
 					},
 					priority: {
 						type: 'string',

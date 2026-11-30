@@ -14,7 +14,8 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
 import { ICustomField, ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
 import { ticketChangeCoalescer } from '../../../workspacesExplorer/common/ticketChangeLog.js';
-import { CanonicalStatusCategory, IWorkspacesExplorerService, IWorkspaceStatusesInfo } from '../../../workspacesExplorer/common/workspacesExplorer.js';
+import { CanonicalStatusCategory, IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
+import { buildTicketStatusInfo, ITicketStatusInfo } from '../../../workspacesExplorer/common/templateStatuses.js';
 import { TicketDependencyUpdater } from '../../browser/ticketDependencyUpdater.js';
 
 const MAPPING: { [status: string]: CanonicalStatusCategory } = { 'Todo': 'Todo', 'In Progress': 'In Progress', 'In Review': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Removed': 'Removed' };
@@ -53,18 +54,12 @@ suite('TicketDependencyUpdater — CI-72: field values are never judged', () => 
 	});
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createUpdater(): TicketDependencyUpdater {
-		const lifecycle: IWorkspaceStatusesInfo = {
-			statuses: Object.keys(MAPPING),
-			mapping: MAPPING,
-			removedStatus: 'Removed',
-			initialStatus: 'Todo',
-			labels: [{ name: 'Needs Human', color: '#f59e0b' }],
-			getCategory: (s?: string) => (s && MAPPING[s.trim()]) || 'Todo'
-		};
+	function createUpdater(statusInfoOf?: (ticketFolder: URI) => Promise<ITicketStatusInfo>): TicketDependencyUpdater {
+		// CI-95: the tickets' template defines these statuses
+		const lifecycle: ITicketStatusInfo = buildTicketStatusInfo(Object.entries(MAPPING).map(([label, category]) => ({ label, category })));
 		const workspacesExplorerService = {
 			findWorkspaceRootUri: async () => root,
-			getWorkspaceStatuses: async () => lifecycle
+			getStatusInfoForTicket: statusInfoOf ?? (async () => lifecycle), getWorkspaceLabels: async () => [{ name: 'Needs Human', color: '#f59e0b' }]
 		} as unknown as IWorkspacesExplorerService;
 		const customModulesService = { getCustomModules: async () => templates } as unknown as ICustomModulesService;
 		return new TicketDependencyUpdater({ fileService, workspacesExplorerService, customModulesService, logService: new NullLogService() });
@@ -138,5 +133,25 @@ suite('TicketDependencyUpdater — CI-72: field values are never judged', () => 
 		parent = await read('S-1');
 		assert.ok(parent.includes('- **Status**: Blocked\n'), parent);
 		assert.ok(parent.includes('  - **Result**: Not Run\n'), parent);
+	});
+
+	test('CI-95: a child\'s status counts by the category of the child\'s own template', async () => {
+		// the Bug template calls its Done-category status "Review" (the name alone would guess In Progress)
+		const bug = buildTicketStatusInfo([{ label: 'Open', category: 'Todo' }, { label: 'Review', category: 'Done' }, { label: 'Stuck', category: 'Blocked' }]);
+		const testCase = buildTicketStatusInfo(Object.entries(MAPPING).map(([label, category]) => ({ label, category })));
+		const byTemplate = async (ticketFolder: URI) => /\*\*Ticket Type\*\*: Bug/.test((await fileService.readFile(URI.joinPath(ticketFolder, '.agents', 'ticket.md'))).value.toString()) ? bug : testCase;
+		await write('S-1', ticketMd('S-1', 'In Progress', 'Not Run', '', 'Test Case', 'On'));
+		await write('S-1/C-1', ticketMd('C-1', 'Open', 'Not Run', '', 'Bug'));
+		await write('S-1/C-2', ticketMd('C-2', 'Done', 'Not Run'));
+		await fileService.writeFile(URI.joinPath(folder('S-1'), '.agents', 'last_run.json'), VSBuffer.fromString(JSON.stringify({ status: 'Completed', at: new Date().toISOString(), runBy: 'User' })));
+		const updater = createUpdater(byTemplate);
+		await updater.prime([root]);
+		await updater.onOutcome(folder('S-1'));
+		await updater.whenIdle();
+		assert.ok((await read('S-1')).includes('- **Status**: In Progress\n'), 'C-1 is still Open (Todo)');
+		await change(updater, 'S-1/C-1', ticketMd('C-1', 'Review', 'Not Run', '', 'Bug'));
+		assert.ok((await read('S-1')).includes('- **Status**: Done\n'), 'Review is Done in the Bug template');
+		await change(updater, 'S-1/C-1', ticketMd('C-1', 'Stuck', 'Not Run', '', 'Bug'));
+		assert.ok((await read('S-1')).includes('- **Status**: Blocked\n'), 'Stuck is Blocked in the Bug template');
 	});
 });

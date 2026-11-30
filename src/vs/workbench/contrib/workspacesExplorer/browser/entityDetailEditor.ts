@@ -46,15 +46,16 @@ import { IAgentsManagerService, IAgentItem, IAgentCredential, IAgentCredentialSe
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { CanonicalStatusCategory, IWorkspacesExplorerService, IWorkspaceStatusesInfo } from '../common/workspacesExplorer.js';
-import { getLabelColor, hasTicketLabel, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
-import { ensureThemedControlRules, openWorkspaceLifecycleDialog, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLifecycleEditor.js';
+import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
+import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../common/templateStatuses.js';
+import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
+import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
 import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOn, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
-import { DEFAULT_WORKSPACE_STATUSES, DEFAULT_WORKSPACE_STATUS_MAPPING, readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
+import { readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { getTicketDependencyUpdater, invalidateTicketDependencyIndex, ITicketCompletionState } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { AFTER_A_RUN_RULE_NOTE, CompletionPanelSection, describeCompletionPanel } from '../common/ticketCompletionRule.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
-import { buildPriorityOptions, getPriorityColor, groupStatusOptions, ITemplateStatusLike, resolveEffectiveStatusOptions } from '../common/ticketStatusPicker.js';
+import { buildPriorityOptions, getPriorityColor, groupStatusOptions, ITemplateStatusLike } from '../common/ticketStatusPicker.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
 import { decodeTicketDescription, formatTicketDescriptionValue, readTicketReadmeDescription, replaceTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
 import { checkTicketAttachments, readTicketAttachmentManifest, withTicketAttachmentChange } from './ticketAttachmentIntegrity.js';
@@ -1081,22 +1082,10 @@ export class EntityDetailEditor extends EditorPane {
 	private _templateCompareUndo: (() => void) | undefined;
 	/** CI-83: values of components removed by template updates (read-only list). */
 	private _removedComponentValues: IRemovedValue[] = [];
-	private _workspaceStatuses: IWorkspaceStatusesInfo = {
-		statuses: [...DEFAULT_WORKSPACE_STATUSES],
-		mapping: { ...DEFAULT_WORKSPACE_STATUS_MAPPING },
-		removedStatus: 'Removed',
-		initialStatus: 'Todo',
-		getCategory: (st?: string) => {
-			if (!st) { return 'Todo'; }
-			const lower = st.toLowerCase();
-			if (lower.includes('progress') || lower.includes('dev') || lower.includes('doing') || lower.includes('test') || lower.includes('review') || lower.includes('deploy')) { return 'In Progress'; }
-			if (lower.includes('done') || lower.includes('finish') || lower.includes('complete') || lower.includes('release')) { return 'Done'; }
-			if (lower.includes('block') || lower.includes('fail') || lower.includes('hold')) { return 'Blocked'; }
-			if (lower.includes('archive')) { return 'Archived'; }
-			if (lower.includes('remove') || lower.includes('cancel')) { return 'Removed'; }
-			return 'Todo';
-		}
-	};
+	/** CI-95: the ticket's status lifecycle (its template's statuses, else the system default). */
+	private _statusInfo: ITicketStatusInfo = DEFAULT_TICKET_STATUS_INFO;
+	/** The workspace's label definitions (UI-13). */
+	private _workspaceLabels: readonly ITicketLabelDefinition[] = [];
 
 	private _suppressAutoReloadUntil: number = 0;
 	private _loadSeq: number = 0;
@@ -2776,24 +2765,8 @@ export class EntityDetailEditor extends EditorPane {
 			this._lastParsedData = this._buildPreviewParsedData(mod);
 		}
 
-		if (Array.isArray(mod.statuses) && mod.statuses.length > 0) {
-			const stNames = mod.statuses.map(s => s.label || s.id);
-			const mapping: { [status: string]: CanonicalStatusCategory } = {};
-			for (const s of mod.statuses) {
-				const stLabel = s.label || s.id;
-				mapping[stLabel] = s.category || 'Todo';
-			}
-			this._workspaceStatuses = {
-				statuses: stNames,
-				mapping,
-				removedStatus: stNames.find((st: string) => mapping[st] === 'Removed') || 'Removed',
-				initialStatus: stNames[0] || 'Todo',
-				getCategory: (st?: string) => {
-					if (!st) { return 'Todo'; }
-					return mapping[st] || 'Todo';
-				}
-			};
-		}
+		// CI-95: the previewed template's statuses (none: the system default)
+		this._statusInfo = buildTicketStatusInfo(mod.statuses);
 
 		const agents = this._agentsManagerService ? await this._agentsManagerService.getAgents() : [];
 		const allTickets = await this._loadAllAvailableTickets();
@@ -2955,8 +2928,11 @@ export class EntityDetailEditor extends EditorPane {
 			this._entityType = parsed.ticketType || 'task';
 
 			if (this._entityUri && this._workspacesExplorerService) {
+				this._statusInfo = DEFAULT_TICKET_STATUS_INFO;
 				try {
-					this._workspaceStatuses = await this._workspacesExplorerService.getWorkspaceStatuses(this._entityUri);
+					// CI-95: the ticket's statuses come from its template; labels from its workspace
+					this._statusInfo = await this._workspacesExplorerService.getStatusInfoForTicket(this._entityUri, this._entityType);
+					this._workspaceLabels = await this._workspacesExplorerService.getWorkspaceLabels(this._entityUri);
 				} catch { }
 			}
 
@@ -5605,25 +5581,39 @@ export class EntityDetailEditor extends EditorPane {
 		return metadata;
 	}
 
-	/** Workspace page: icon button that opens the lifecycle & labels editor (UI-13 / UI-14). */
-	private _buildEditLifecycleButton(): HTMLButtonElement {
-		const btn = $<HTMLButtonElement>('button.edit-workspace-lifecycle-btn', { type: 'button', title: 'Edit Workspace Status Lifecycle & Labels', style: 'background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.15); cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 50%; padding: 0; font-size: 10px;' },
-			$('span' + ThemeIcon.asCSSSelector(Codicon.edit), { style: 'font-size: 10px; pointer-events: none;' })
+	/**
+	 * Workspace page: the workspace's label definitions with an "Edit Labels" button (UI-13). CI-95: there is no
+	 * workspace status lifecycle to edit any more (a ticket's statuses come from its template).
+	 */
+	private _buildWorkspaceLabelsRow(): HTMLElement {
+		const defs = this._workspaceLabels;
+		const btn = $<HTMLButtonElement>('button.edit-workspace-labels-btn', { type: 'button', title: 'Edit the labels tickets of this workspace can carry', style: 'background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.15); cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; gap: 4px; border-radius: 4px; padding: 1px 7px; font-size: 0.8em;' },
+			$('span' + ThemeIcon.asCSSSelector(Codicon.tag), { style: 'font-size: 11px; pointer-events: none;' }),
+			$('span', { style: 'pointer-events: none;' }, 'Edit Labels')
 		);
 		btn.onclick = (e) => {
 			e.preventDefault();
 			e.stopPropagation();
-			this._openWorkspaceLifecycleEditor();
+			this._openWorkspaceLabelsEditor();
 		};
-		return btn;
+		const chips = defs.length === 0
+			? [$('span', { style: 'font-size: 0.82em; opacity: 0.45; font-style: italic;' }, 'No labels defined')]
+			: defs.map(def => $('span', { title: def.name, style: `display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8em; font-weight: 600; padding: 1px 8px; border-radius: 10px; color: ${def.color}; background: ${def.color}22; border: 1px solid ${def.color}66;` }, def.name));
+		return $('div.sidebar-row.workspace-labels-row', undefined,
+			$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
+				$('span.sidebar-label', undefined, 'LABELS'),
+				btn
+			),
+			$('div', { style: 'display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 0;' }, ...chips)
+		);
 	}
 
-	private async _openWorkspaceLifecycleEditor(): Promise<void> {
+	private async _openWorkspaceLabelsEditor(): Promise<void> {
 		if (!this._entityUri) {
 			return;
 		}
 		const wsRoot = await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri);
-		await openWorkspaceLifecycleDialog({
+		await openWorkspaceLabelsDialog({
 			workspacesExplorerService: this._workspacesExplorerService,
 			notificationService: this._notificationService,
 			workspaceUri: wsRoot,
@@ -5643,7 +5633,7 @@ export class EntityDetailEditor extends EditorPane {
 		return $('div.sidebar-row.run-status-sidebar-row', undefined,
 			$('span.sidebar-label', { title: 'Status this ticket moves to when a whole-ticket run ends (stored in this ticket\'s structure)' }, 'AFTER A RUN'),
 			buildRunStatusSettingsControl({
-				lifecycle: this._workspaceStatuses,
+				lifecycle: this._statusInfo,
 				templateStatuses: schema?.statuses,
 				success: schema?.statusOnSuccessfulRun,
 				failure: schema?.statusOnFailedRun,
@@ -5800,7 +5790,7 @@ export class EntityDetailEditor extends EditorPane {
 		return $('div.sidebar-row.run-status-sidebar-row.ticket-run-status-row', undefined,
 			$('span.sidebar-label', { title: 'Status this ticket moves to when its run ends. With Follow Children / Depends On: the successful status is set when its last run passed and everything it follows is Done, the unsuccessful one when either failed. A status set by the run (a Button Group) wins; a stopped run changes nothing. Unset: the template\'s (or workflow\'s) setting, else Done / Blocked.' }, 'AFTER A RUN'),
 			buildRunStatusSettingsControl({
-				lifecycle: this._workspaceStatuses,
+				lifecycle: this._statusInfo,
 				templateStatuses: inherited?.templateStatuses,
 				success: parseTicketRunStatusOverride(data.metadata?.[TICKET_RUN_STATUS_FIELD_KEY]),
 				failure: ticketRunStatusOverrideFromMetadata(data.metadata, 'failure'),
@@ -5914,7 +5904,7 @@ export class EntityDetailEditor extends EditorPane {
 
 	private _buildLabelsSidebarRow(data: IParsedTicketData): HTMLElement {
 		const labels = parseTicketLabels(data.metadata?.[TICKET_LABELS_FIELD_KEY]);
-		const defs = this._workspaceStatuses?.labels || [];
+		const defs = this._workspaceLabels;
 		const editBtn = $<HTMLButtonElement>('button.ticket-labels-edit-btn', { type: 'button', title: 'Add / remove labels', style: 'background: transparent; border: none; cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; justify-content: center; padding: 2px; border-radius: 4px;' },
 			$('span' + ThemeIcon.asCSSSelector(Codicon.tag), { style: 'font-size: 12px; pointer-events: none;' })
 		);
@@ -5941,7 +5931,7 @@ export class EntityDetailEditor extends EditorPane {
 	private _showLabelsPicker(anchor: HTMLElement, current: string[]): void {
 		const doc = mainWindow.document;
 		this._labelsPicker?.remove();
-		const defs = this._workspaceStatuses?.labels || [];
+		const defs = this._workspaceLabels;
 		let selected = [...current];
 		const rect = anchor.getBoundingClientRect();
 		const picker = this._labelsPicker = $('div.ticket-labels-picker', { style: `position: fixed; top: ${Math.round(rect.bottom + 4)}px; left: ${Math.max(8, Math.round(rect.right - 220))}px; width: 220px; max-height: 320px; overflow-y: auto; ${THEMED_MENU_COLORS} border-radius: 8px; z-index: 10000; padding: 6px; display: flex; flex-direction: column; gap: 2px; font-size: 12px;` });
@@ -5995,14 +5985,14 @@ export class EntityDetailEditor extends EditorPane {
 					await save();
 				};
 			}
-			const manage = append(picker, $('div.anyag-menu-row', { role: 'menuitem', title: 'Edit the workspace labels and status lifecycle', style: 'display: flex; align-items: center; gap: 7px; padding: 5px 6px; margin-top: 4px; border-top: 1px solid var(--vscode-menu-separatorBackground, var(--vscode-widget-border, rgba(128, 128, 128, 0.35))); border-radius: 0 0 5px 5px; cursor: pointer; color: var(--vscode-textLink-foreground, var(--vscode-foreground));' },
+			const manage = append(picker, $('div.anyag-menu-row', { role: 'menuitem', title: 'Edit the workspace labels', style: 'display: flex; align-items: center; gap: 7px; padding: 5px 6px; margin-top: 4px; border-top: 1px solid var(--vscode-menu-separatorBackground, var(--vscode-widget-border, rgba(128, 128, 128, 0.35))); border-radius: 0 0 5px 5px; cursor: pointer; color: var(--vscode-textLink-foreground, var(--vscode-foreground));' },
 				$('span' + ThemeIcon.asCSSSelector(Codicon.settingsGear), { style: 'font-size: 12px; width: 14px;' }),
 				$('span', undefined, 'Manage workspace labels...')
 			));
 			manage.onclick = (e) => {
 				e.preventDefault();
 				close();
-				this._openWorkspaceLifecycleEditor();
+				this._openWorkspaceLabelsEditor();
 			};
 		};
 		render();
@@ -6014,7 +6004,7 @@ export class EntityDetailEditor extends EditorPane {
 
 	/**
 	 * Ticket page sidebar: the Status badge, clickable to pick a status of the ticket's effective lifecycle (template
-	 * statuses, else the workspace lifecycle), grouped by category (UI-18). Agents / workspaces / preview: plain badge.
+	 * statuses, else the ticket's lifecycle), grouped by category (UI-18). Agents / workspaces / preview: plain badge.
 	 */
 	private _buildStatusBadge(status: string, colors: { text: string; bg: string; border: string }, templateStatuses: readonly ITemplateStatusLike[] | undefined, editable: boolean): HTMLElement {
 		// UI-50: while this ticket runs, the slot shows the Running chip instead of the status badge (live state only)
@@ -6071,8 +6061,8 @@ export class EntityDetailEditor extends EditorPane {
 		badge.setAttribute('aria-label', `Status: ${status}. Click to change status`);
 		append(badge, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronDown), { style: 'font-size: 11px; opacity: 0.75; pointer-events: none;' }));
 		const open = () => {
-			const lifecycle = resolveEffectiveStatusOptions(templateStatuses, this._workspaceStatuses);
-			const groups = groupStatusOptions(lifecycle.options, status, this._workspaceStatuses.getCategory(status));
+			const lifecycle = templateStatuses && templateStatuses.length > 0 ? buildTicketStatusInfo(templateStatuses) : this._statusInfo;
+			const groups = groupStatusOptions(lifecycle.options, status, lifecycle.getCategory(status));
 			this._showAttributePicker(badge, lifecycle.source === 'template' ? 'Status (template lifecycle)' : 'Status', groups.map(g => ({
 				header: g.category,
 				headerColor: g.color,
@@ -8886,8 +8876,8 @@ export class EntityDetailEditor extends EditorPane {
 				path: '/Attributes/Status',
 				label: 'Status',
 				fieldType: 'status',
-				currentValue: data.status || this._workspaceStatuses.statuses[0] || 'Todo',
-				options: isAgent ? ['idle', 'busy', 'offline'] : this._workspaceStatuses.statuses
+				currentValue: data.status || this._statusInfo.initialStatus,
+				options: isAgent ? ['idle', 'busy', 'offline'] : [...this._statusInfo.statuses]
 			},
 			{
 				path: '/Attributes/Priority',
@@ -21895,7 +21885,7 @@ ${interpolatedPrompt}`;
 		let statusBg = 'rgba(129, 140, 248, 0.16)';
 		let statusBorder = 'rgba(129, 140, 248, 0.35)';
 
-		const statusCategory = this._workspaceStatuses.getCategory(status);
+		const statusCategory = this._statusInfo.getCategory(status);
 
 		if (statusCategory === 'In Progress') {
 			statusColor = '#38bdf8';
@@ -25157,7 +25147,7 @@ ${interpolatedPrompt}`;
 						$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
 							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
 								$('span.sidebar-label', undefined, 'STATUS'),
-								part('statusLifecycleInfoBtn', $<HTMLButtonElement>('button#status-lifecycle-info-btn.status-lifecycle-info-btn', { type: 'button', title: 'View Workspace Status Lifecycle & Mapping', style: 'background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.15); cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 50%; padding: 0; transition: all 0.15s ease;' },
+								part('statusLifecycleInfoBtn', $<HTMLButtonElement>('button#status-lifecycle-info-btn.status-lifecycle-info-btn', { type: 'button', title: 'View the status lifecycle of this ticket\'s template', style: 'background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.15); cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 50%; padding: 0; transition: all 0.15s ease;' },
 									$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', style: 'pointer-events: none; display: block;' },
 										$.SVG('circle', { cx: '8', cy: '8', r: '6.75' }),
 										' ',
@@ -25166,9 +25156,8 @@ ${interpolatedPrompt}`;
 										$.SVG('circle', { cx: '8', cy: '4.75', r: '0.75', fill: 'currentColor', stroke: 'none' })
 									)
 								)),
-								...(!this._isPreviewMode && (data.ticketType || '').toLowerCase() === 'workspace' ? [this._buildEditLifecycleButton()] : [])
 							),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Status', 'data-ai-field-type': 'status', 'data-ai-field-label': 'Status', 'data-ai-current-value': textOf(status), 'data-ai-options': textOf(JSON.stringify(isAgent ? ['idle', 'busy', 'offline'] : (customModule?.statuses && customModule.statuses.length > 0 ? customModule.statuses.map(s => s.label || s.id) : this._workspaceStatuses.statuses))), title: 'Edit Status with AI' },
+							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Status', 'data-ai-field-type': 'status', 'data-ai-field-label': 'Status', 'data-ai-current-value': textOf(status), 'data-ai-options': textOf(JSON.stringify(isAgent ? ['idle', 'busy', 'offline'] : (customModule?.statuses && customModule.statuses.length > 0 ? customModule.statuses.map(s => s.label || s.id) : this._statusInfo.statuses))), title: 'Edit Status with AI' },
 								$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
 									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
 								)
@@ -25201,33 +25190,13 @@ ${interpolatedPrompt}`;
 							),
 							$('div', { style: 'display: flex; flex-direction: column; gap: 6px;' },
 								...((): HTMLElement[] => {
-									let mappingObj: { [key: string]: string } = {};
-									let hasCustomMapping = false;
-									if (customModule?.statuses && Array.isArray(customModule.statuses) && customModule.statuses.length > 0) {
-										for (const stDef of customModule.statuses) {
-											const stName = stDef.label || stDef.id;
-											mappingObj[stName] = stDef.category || 'Todo';
-										}
-										hasCustomMapping = true;
-									} else if (this._workspaceStatuses?.mapping && Object.keys(this._workspaceStatuses.mapping).length > 0) {
-										mappingObj = { ...this._workspaceStatuses.mapping };
-										hasCustomMapping = true;
-									} else if (data.customMetadata?.['Status Mapping']) {
-										try {
-											mappingObj = JSON.parse(data.customMetadata['Status Mapping']);
-											hasCustomMapping = true;
-										} catch { }
+									// CI-95: the lifecycle of the ticket's template (none: the system default it borrows)
+									const lifecycleOfPage = customModule?.statuses && customModule.statuses.length > 0 ? buildTicketStatusInfo(customModule.statuses) : this._statusInfo;
+									const mappingObj: { [key: string]: string } = {};
+									for (const option of lifecycleOfPage.options) {
+										mappingObj[option.status] = option.category;
 									}
-									if (Object.keys(mappingObj).length === 0) {
-										mappingObj = {
-											'Todo': 'Todo',
-											'In Progress': 'In Progress',
-											'Done': 'Done',
-											'Blocked': 'Blocked',
-											'Removed': 'Removed'
-										};
-										hasCustomMapping = false;
-									}
+									const hasCustomMapping = lifecycleOfPage.source === 'template';
 
 									const categoriesDef = [
 										{ id: 'Todo', label: 'Todo', color: '#818cf8', bg: 'rgba(129, 140, 248, 0.15)', desc: 'Initial backlog / pending' },
@@ -25277,10 +25246,10 @@ ${interpolatedPrompt}`;
 
 									const notice = hasCustomMapping
 										? $('div', { style: 'font-size: 10.5px; color: #34d399; background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.2); padding: 5px 8px; border-radius: 5px; line-height: 1.3;' },
-											`\u2713 Configured with workspace custom status mapping (${Object.keys(mappingObj).length} entries).`
+											`\u2713 The statuses of this ticket's template (${Object.keys(mappingObj).length} statuses).`
 										)
 										: $('div', { style: 'font-size: 10.5px; color: var(--vscode-descriptionForeground); background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); padding: 5px 8px; border-radius: 5px; line-height: 1.3;' },
-											'\u2139\uFE0F No custom mapping configured (using default 1:1 lifecycle mapping for standard stages).'
+											'\u2139\uFE0F The template defines no statuses: the system default lifecycle applies.'
 										);
 
 									return [...rows, notice];
@@ -25302,6 +25271,7 @@ ${interpolatedPrompt}`;
 						)
 					),
 					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildLabelsSidebarRow(data)] : []),
+					...(!this._isPreviewMode && (data.ticketType || '').toLowerCase() === 'workspace' ? [this._buildWorkspaceLabelsRow()] : []),
 					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildDependsOnSidebarRow(data)] : []),
 					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildFollowChildrenSidebarRow(data)] : []),
 					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildIndependentFromParentSidebarRow(data)] : []),

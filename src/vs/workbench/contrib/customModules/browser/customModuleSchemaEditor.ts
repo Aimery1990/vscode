@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { buildTicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
 import { $, addDisposableListener, append, clearNode, Dimension, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
@@ -16853,12 +16854,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			title: 'Status a ticket of this type moves to after a whole-ticket run'
 		}));
 		const renderRunStatusSettings = async () => {
-			let lifecycle;
-			try {
-				lifecycle = input.workspaceUri ? await this._instantiationService.invokeFunction(accessor => accessor.get(IWorkspacesExplorerService)).getWorkspaceStatuses(input.workspaceUri) : undefined;
-			} catch {
-				lifecycle = undefined;
-			}
+			// CI-95: the template's own statuses (none: the system default it borrows)
+			const lifecycle = buildTicketStatusInfo(currentStatuses);
 			clearNode(runStatusBox);
 			append(runStatusBox, buildRunStatusSettingsControl({
 				lifecycle,

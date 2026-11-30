@@ -9,8 +9,7 @@ import { countSubtasks, groupLifecycleStatuses } from '../../common/ticketBoardM
 import { canFollow, childOutcome } from '../../common/ticketFollowChildren.js';
 import { groupStatusOptions, resolveEffectiveStatusOptions } from '../../common/ticketStatusPicker.js';
 import { FINISHED_CATEGORIES, parseHiddenCategories, resolveHiddenCategories } from '../../common/ticketVisibility.js';
-import { categoryMapFromLifecycle, createDefaultCategoryMap, createEmptyCategoryMap, inferStatusCategory, lifecycleFromCategoryMap, STATUS_CATEGORIES, STATUS_CATEGORY_COLORS, validateCategoryMap } from '../../common/workspaceLifecycle.js';
-import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
+import { inferStatusCategory, STATUS_CATEGORIES, STATUS_CATEGORY_COLORS } from '../../common/workspaceLifecycle.js';
 
 suite('Archived status category (CI-88)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -20,9 +19,6 @@ suite('Archived status category (CI-88)', () => {
 		assert.strictEqual(STATUS_CATEGORY_COLORS['Archived'].text, '#93c5fd');
 		const others = STATUS_CATEGORIES.filter(c => c !== 'Archived').map(c => STATUS_CATEGORY_COLORS[c].text);
 		assert.ok(!others.includes(STATUS_CATEGORY_COLORS['Archived'].text));
-		assert.deepStrictEqual(createEmptyCategoryMap()['Archived'], []);
-		// 2026-11-30 (CI-96): CI-94 gives the default lifecycle an Archived status (CI-88 had left it to the user); category order here
-		assert.deepStrictEqual(lifecycleFromCategoryMap(createDefaultCategoryMap()).statuses, ['Todo', 'In Progress', 'Done', 'Blocked', 'Archived', 'Removed']);
 	});
 
 	test('inferCategory: names with "archive" are Archived, no longer Removed', () => {
@@ -32,22 +28,6 @@ suite('Archived status category (CI-88)', () => {
 		assert.strictEqual(inferStatusCategory('Cancelled'), 'Removed');
 		assert.strictEqual(inferStatusCategory('Done'), 'Done');
 		assert.strictEqual(inferStatusCategory('Backlog'), 'Todo');
-	});
-
-	test('the lifecycle matrix keeps an Archived status in Archived; Removed is still required and picks the removed status', () => {
-		const map = categoryMapFromLifecycle(['Todo', 'Done', 'Archived', 'Removed'], { 'Todo': 'Todo', 'Done': 'Done', 'Archived': 'Archived', 'Removed': 'Removed' }, 'Removed');
-		assert.deepStrictEqual(map['Archived'], ['Archived']);
-		const config = lifecycleFromCategoryMap(map);
-		assert.strictEqual(config.mapping['Archived'], 'Archived');
-		assert.strictEqual(config.removedStatus, 'Removed');
-		// a mapping saved earlier with Archived -> Removed stays as saved
-		const legacy = categoryMapFromLifecycle(['Todo', 'Archived'], { 'Todo': 'Todo', 'Archived': 'Removed' }, 'Archived');
-		assert.deepStrictEqual(legacy['Removed'], ['Archived']);
-		assert.deepStrictEqual(legacy['Archived'], []);
-		const onlyArchived = createEmptyCategoryMap();
-		onlyArchived['Todo'] = ['Todo'];
-		onlyArchived['Archived'] = ['Archived'];
-		assert.ok(validateCategoryMap(onlyArchived));
 	});
 
 	test('sealed (CI-84): an Archived-category template status seals the ticket', () => {
@@ -78,14 +58,13 @@ suite('Archived status category (CI-88)', () => {
 	});
 
 	test('status options: a template status with category Archived is grouped under Archived', () => {
-		const ws = { statuses: ['Todo', 'Done', 'Removed'], getCategory: (s?: string): CanonicalStatusCategory => s === 'Done' ? 'Done' : s === 'Removed' ? 'Removed' : 'Todo' };
-		const eff = resolveEffectiveStatusOptions([{ label: 'Todo', category: 'Todo' }, { label: 'Done', category: 'Done' }, { label: 'Archived', category: 'Archived' }], ws);
+		const eff = resolveEffectiveStatusOptions([{ label: 'Todo', category: 'Todo' }, { label: 'Done', category: 'Done' }, { label: 'Archived', category: 'Archived' }]);
 		assert.strictEqual(eff.source, 'template');
 		const groups = groupStatusOptions(eff.options, 'Archived');
 		assert.deepStrictEqual(groups.map(g => g.category), ['Todo', 'Done', 'Archived']);
 		assert.strictEqual(groups[2].color, '#93c5fd');
 		assert.ok(groups[2].items[0].isCurrent);
-		// the board groups an Archived workspace status in its own column group
+		// the board groups an Archived status in its own column group
 		assert.deepStrictEqual(groupLifecycleStatuses({ statuses: ['Todo', 'Archived'], getCategory: s => inferStatusCategory(s || '') })['Archived'], ['Archived']);
 	});
 });

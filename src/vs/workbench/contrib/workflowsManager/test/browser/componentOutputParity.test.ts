@@ -115,7 +115,7 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 		const explorer = {
 			findWorkspaceRootUri: async () => ROOT,
 			getWorkspaces: async () => [],
-			getWorkspaceStatuses: async () => undefined
+			getStatusInfoForTicket: async () => undefined
 		} as unknown as IWorkspacesExplorerService;
 		runtime = new TicketWorkflowRuntime(entity, customModules, fileService, instantiation, new NullLogService(), explorer, {} as ITerminalService);
 		stubOutsideWorld(runtime);

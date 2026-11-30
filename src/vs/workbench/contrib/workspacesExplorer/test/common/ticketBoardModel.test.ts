@@ -5,10 +5,10 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
-import { IWorkspaceLifecycleLike } from '../../common/ticketStatusPicker.js';
+import { IStatusLifecycleLike } from '../../common/ticketStatusPicker.js';
 import { boardCategoryOffersCreate, buildTicketBoard, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority, filterBoardCards, groupLifecycleStatuses, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, updateBoardModeKeys } from '../../common/ticketBoardModel.js';
 
-function lifecycle(mapping: { [status: string]: CanonicalStatusCategory }): IWorkspaceLifecycleLike {
+function lifecycle(mapping: { [status: string]: CanonicalStatusCategory }): IStatusLifecycleLike {
 	return {
 		statuses: Object.keys(mapping),
 		getCategory: (status?: string) => (status && Object.entries(mapping).find(([k]) => k.toLowerCase() === status.toLowerCase())?.[1]) || 'Todo'

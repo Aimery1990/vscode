@@ -32,7 +32,7 @@ import { withTicketAttachmentChange } from '../../../contrib/workspacesExplorer/
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { URI } from '../../../../base/common/uri.js';
-import { DEFAULT_WORKSPACE_STATUSES } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { DEFAULT_TICKET_STATUS_INFO } from '../../workspacesExplorer/common/templateStatuses.js';
 
 interface IAttachment {
 	name: string;
@@ -1083,7 +1083,7 @@ export class CenteredChatWidget extends Disposable {
 					? locator.options
 					: ((activeNode && activeNode.options && activeNode.options.length > 0)
 						? activeNode.options
-						: [...DEFAULT_WORKSPACE_STATUSES])) as string[];
+						: [...DEFAULT_TICKET_STATUS_INFO.statuses])) as string[];
 				statuses.forEach((st: string) => {
 					const opt = append(select, $('option', { value: st }, st)) as HTMLOptionElement;
 					if (st.toLowerCase() === currentVal.toLowerCase()) { opt.selected = true; }

@@ -3,14 +3,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
-import { STATUS_CATEGORIES, STATUS_CATEGORY_COLORS } from './workspaceLifecycle.js';
+import { inferStatusCategory, STATUS_CATEGORIES, STATUS_CATEGORY_COLORS } from './workspaceLifecycle.js';
+import { DEFAULT_STATUS_DEFINITIONS } from '../../entityPersistence/common/entityPersistence.js';
 
 /**
  * Manual Status / Priority editing (UI-18): the options of the ticket page dropdowns and of the Workspaces tree
  * "Set Status" / "Set Priority" submenus.
  *
- * - The effective lifecycle of a ticket is its template's `statuses` when the template defines any, else the
- *   workspace lifecycle (the same rule as the AI edit button's options).
+ * - The effective lifecycle of a ticket is its template's `statuses` when the template defines any, else the system
+ *   default (CI-95: workspaces have no status list of their own any more).
  * - Status options are grouped by the canonical categories (in canonical order, empty groups dropped; CI-88 added Archived).
  * - Priorities are the app's 5 levels (`Very High` .. `Very Low`).
  */
@@ -20,10 +21,11 @@ export interface ITemplateStatusLike {
 	readonly id?: string;
 	readonly label?: string;
 	readonly category?: string;
+	readonly color?: string;
 }
 
-/** The workspace lifecycle (subset of `IWorkspaceStatusesInfo`). */
-export interface IWorkspaceLifecycleLike {
+/** A status lifecycle: a ticket's (`ITicketStatusInfo`, CI-95) or the union of the templates'. */
+export interface IStatusLifecycleLike {
 	readonly statuses: readonly string[];
 	getCategory(status?: string): CanonicalStatusCategory;
 }
@@ -31,11 +33,18 @@ export interface IWorkspaceLifecycleLike {
 export interface IStatusOption {
 	readonly status: string;
 	readonly category: CanonicalStatusCategory;
+	/** The template's color of the status, when it has one. */
+	readonly color?: string;
 }
 
 export interface IEffectiveStatusLifecycle {
-	readonly source: 'template' | 'workspace';
+	/** `template`: the template's own statuses; `default`: the template has none, the system default is borrowed. */
+	readonly source: 'template' | 'default';
 	readonly options: readonly IStatusOption[];
+	/** The status definitions in effect (the template's or the system default). */
+	readonly definitions: readonly ITemplateStatusLike[];
+	/** The category of a status that is not an option (guessed from its name). */
+	categoryOfUnknown(status: string): CanonicalStatusCategory;
 }
 
 export interface IStatusOptionItem extends IStatusOption {
@@ -61,31 +70,30 @@ function asCategory(raw: string | undefined): CanonicalStatusCategory | undefine
 	return STATUS_CATEGORIES.find(c => sameText(c, raw));
 }
 
-/** The statuses a ticket can take: its template's statuses if it defines any, else the workspace lifecycle. */
-export function resolveEffectiveStatusOptions(templateStatuses: readonly ITemplateStatusLike[] | undefined, workspace: IWorkspaceLifecycleLike): IEffectiveStatusLifecycle {
+function optionsOf(definitions: readonly ITemplateStatusLike[]): IStatusOption[] {
 	const options: IStatusOption[] = [];
-	const add = (status: string, category: CanonicalStatusCategory) => {
-		const name = status.trim();
-		if (name && !options.some(o => sameText(o.status, name))) {
-			options.push({ status: name, category });
-		}
-	};
-	for (const def of templateStatuses ?? []) {
+	for (const def of definitions) {
 		if (!def) {
 			continue;
 		}
 		const name = (def.label || def.id || '').trim();
-		if (name) {
-			add(name, asCategory(def.category) ?? workspace.getCategory(name));
+		if (name && !options.some(o => sameText(o.status, name))) {
+			options.push({ status: name, category: asCategory(def.category) ?? inferStatusCategory(name), ...(def.color ? { color: def.color } : {}) });
 		}
 	}
-	if (options.length > 0) {
-		return { source: 'template', options };
+	return options;
+}
+
+/**
+ * The statuses a ticket can take: its template's statuses if it defines any, else the system default (CI-95: the
+ * borrowed default; there is no workspace status list any more).
+ */
+export function resolveEffectiveStatusOptions(templateStatuses: readonly ITemplateStatusLike[] | undefined): IEffectiveStatusLifecycle {
+	const own = optionsOf(templateStatuses ?? []);
+	if (own.length > 0) {
+		return { source: 'template', options: own, definitions: templateStatuses ?? [], categoryOfUnknown: inferStatusCategory };
 	}
-	for (const status of workspace.statuses) {
-		add(status, workspace.getCategory(status));
-	}
-	return { source: 'workspace', options };
+	return { source: 'default', options: optionsOf(DEFAULT_STATUS_DEFINITIONS), definitions: DEFAULT_STATUS_DEFINITIONS, categoryOfUnknown: inferStatusCategory };
 }
 
 /**

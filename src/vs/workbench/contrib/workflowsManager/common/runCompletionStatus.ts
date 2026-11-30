@@ -4,7 +4,7 @@
 
 import { CanonicalStatusCategory } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { readTopLevelMetadata, STATUS_CATEGORIES } from '../../workspacesExplorer/common/workspaceLifecycle.js';
-import { ITemplateStatusLike, IWorkspaceLifecycleLike } from '../../workspacesExplorer/common/ticketStatusPicker.js';
+import { ITemplateStatusLike, IStatusLifecycleLike } from '../../workspacesExplorer/common/ticketStatusPicker.js';
 import { removeTicketLinkSectionLine, setTicketLinkSectionLine } from '../../workspacesExplorer/common/ticketDependencies.js';
 
 /**
@@ -15,13 +15,13 @@ import { removeTicketLinkSectionLine, setTicketLinkSectionLine } from '../../wor
  *   (unsuccessful run: a failed run, or an unsuccessful outcome declared by a select field, UI-38) on the template (`ICustomModule`), on a Freestyle ticket's own structure (`freestyle_schema.json`,
  *   also an `ICustomModule`) and on a workflow (`workflow_flowchart.json`).
  * - Unset / empty / legacy value: the workspace's Done status (success) / Blocked status (failure), i.e. the first
- *   status of that category of the workspace lifecycle. {@link RUN_STATUS_DONT_CHANGE}: the status is left alone.
+ *   status of that category of the ticket's lifecycle. {@link RUN_STATUS_DONT_CHANGE}: the status is left alone.
  *   Any other value: that status name.
  * - A run stopped by the user is not a failure: the status is left alone. The UI-20 failure marker is separate.
  * - A finished run never moves a ticket back to a Todo-category status.
  * - A status set explicitly during the run (a Button Group decision with a target status, a set-status step, a person)
  *   wins over the setting.
- * - The name is resolved against the template's statuses first, then the workspace lifecycle; not found: skipped.
+ * - The name is resolved against the template's statuses first, then the ticket's lifecycle; not found: skipped.
  *
  * Status (the stage of the work) and the run result (pass / fail) are different things: this is only about status.
  */
@@ -38,11 +38,11 @@ export const RUN_STATUS_DONT_CHANGE_LABEL = 'Don\'t change';
 export const RUN_STATUS_SETTING_LABEL = 'On successful run, set status to:';
 /** Caption of the failed-run setting. */
 export const FAILED_RUN_STATUS_SETTING_LABEL = 'On unsuccessful run, set status to:';
-/** Used when neither the workspace lifecycle nor the template has a Done-category status. */
+/** Used when neither the ticket's lifecycle nor the template has a Done-category status. */
 export const FALLBACK_DONE_STATUS = 'Done';
-/** Used when neither the workspace lifecycle nor the template has a Blocked-category status. */
+/** Used when neither the ticket's lifecycle nor the template has a Blocked-category status. */
 export const FALLBACK_BLOCKED_STATUS = 'Blocked';
-/** CI-86: used when neither the workspace lifecycle nor the template has an In Progress-category status. */
+/** CI-86: used when neither the ticket's lifecycle nor the template has an In Progress-category status. */
 export const FALLBACK_IN_PROGRESS_STATUS = 'In Progress';
 
 /** Which run end a setting is for. */
@@ -80,10 +80,10 @@ export function parseRunStatusSetting(raw: unknown): RunStatusSetting {
 }
 
 /**
- * The first status of `category` in the workspace lifecycle, else the template's first status of that category, else
+ * The first status of `category` in the ticket's lifecycle, else the template's first status of that category, else
  * `fallback`.
  */
-export function firstStatusOfCategory(category: CanonicalStatusCategory, fallback: string, lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
+export function firstStatusOfCategory(category: CanonicalStatusCategory, fallback: string, lifecycle: IStatusLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
 	const fromWorkspace = lifecycle?.statuses.find(s => s.trim() && lifecycle.getCategory(s) === category);
 	if (fromWorkspace) {
 		return fromWorkspace.trim();
@@ -93,26 +93,26 @@ export function firstStatusOfCategory(category: CanonicalStatusCategory, fallbac
 }
 
 /** The workspace's Done status (default of the successful-run setting). */
-export function defaultDoneStatus(lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
+export function defaultDoneStatus(lifecycle: IStatusLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
 	return firstStatusOfCategory('Done', FALLBACK_DONE_STATUS, lifecycle, templateStatuses);
 }
 
 /** The workspace's Blocked status (default of the failed-run setting). */
-export function defaultBlockedStatus(lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
+export function defaultBlockedStatus(lifecycle: IStatusLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
 	return firstStatusOfCategory('Blocked', FALLBACK_BLOCKED_STATUS, lifecycle, templateStatuses);
 }
 
 /** CI-86: the workspace's In Progress status (an automatic Blocked is cleared to it when nothing blocks any more). */
-export function defaultInProgressStatus(lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
+export function defaultInProgressStatus(lifecycle: IStatusLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
 	return firstStatusOfCategory('In Progress', FALLBACK_IN_PROGRESS_STATUS, lifecycle, templateStatuses);
 }
 
-function defaultStatusOf(kind: RunStatusSettingKind, lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
+function defaultStatusOf(kind: RunStatusSettingKind, lifecycle: IStatusLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[]): string {
 	return kind === 'success' ? defaultDoneStatus(lifecycle, templateStatuses) : defaultBlockedStatus(lifecycle, templateStatuses);
 }
 
-/** Category of a resolved status: the template's own category first, else the workspace lifecycle's. */
-function categoryOfStatus(status: string, templateStatuses: readonly ITemplateStatusLike[] | undefined, lifecycle: IWorkspaceLifecycleLike | undefined): CanonicalStatusCategory | undefined {
+/** Category of a resolved status: the template's own category first, else the ticket's lifecycle's. */
+function categoryOfStatus(status: string, templateStatuses: readonly ITemplateStatusLike[] | undefined, lifecycle: IStatusLifecycleLike | undefined): CanonicalStatusCategory | undefined {
 	const def = (templateStatuses ?? []).find(d => sameText(templateStatusName(d), status));
 	const fromTemplate = def ? STATUS_CATEGORIES.find(c => sameText(c, def.category || '')) : undefined;
 	if (fromTemplate) {
@@ -122,10 +122,10 @@ function categoryOfStatus(status: string, templateStatuses: readonly ITemplateSt
 }
 
 /**
- * The spelling of `name` among the template's statuses, else among the workspace lifecycle (case-insensitive), or
+ * The spelling of `name` among the template's statuses, else among the ticket's lifecycle (case-insensitive), or
  * undefined when neither has it (the same lookup as the UI-18 Set Status path).
  */
-export function resolveRunStatusName(name: string, templateStatuses: readonly ITemplateStatusLike[] | undefined, lifecycle: IWorkspaceLifecycleLike | undefined): string | undefined {
+export function resolveRunStatusName(name: string, templateStatuses: readonly ITemplateStatusLike[] | undefined, lifecycle: IStatusLifecycleLike | undefined): string | undefined {
 	if (!name.trim()) {
 		return undefined;
 	}
@@ -137,7 +137,7 @@ export function resolveRunStatusName(name: string, templateStatuses: readonly IT
 }
 
 /** The status name the setting asks for (before resolving), or undefined for "Don't change". */
-export function targetStatusOfSetting(setting: RunStatusSetting, lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[], kind: RunStatusSettingKind = 'success'): string | undefined {
+export function targetStatusOfSetting(setting: RunStatusSetting, lifecycle: IStatusLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[], kind: RunStatusSettingKind = 'success'): string | undefined {
 	switch (setting.kind) {
 		case 'dontChange': return undefined;
 		case 'status': return setting.status;
@@ -158,7 +158,7 @@ export interface IRunStatusDecisionInput {
 	/** The ticket's status right now. */
 	readonly currentStatus?: string;
 	readonly templateStatuses?: readonly ITemplateStatusLike[];
-	readonly lifecycle?: IWorkspaceLifecycleLike;
+	readonly lifecycle?: IStatusLifecycleLike;
 }
 
 export type RunStatusDecision =
@@ -185,7 +185,7 @@ export function decideStatusAfterRun(input: IRunStatusDecisionInput): RunStatusD
 	}
 	const resolved = resolveRunStatusName(wanted, input.templateStatuses, input.lifecycle);
 	if (!resolved) {
-		return { action: 'keep', reason: `status '${wanted}' is not in the template's statuses or the workspace lifecycle` };
+		return { action: 'keep', reason: `status '${wanted}' is not in the template's statuses or the ticket's lifecycle` };
 	}
 	if (categoryOfStatus(resolved, input.templateStatuses, input.lifecycle) === 'Todo') {
 		return { action: 'keep', reason: `'${resolved}' is a Todo status; a finished run never moves a ticket back to Todo` };
@@ -203,11 +203,11 @@ export interface IRunStatusOptionGroup {
 }
 
 /**
- * Dropdown options: "Don't change", then the statuses (workspace lifecycle, then template statuses it lacks) grouped
+ * Dropdown options: "Don't change", then the statuses (the ticket's lifecycle, then template statuses it lacks) grouped
  * by category in canonical order (empty groups and the Todo category dropped). A stored status found in neither is listed under its own group
  * so the current value stays visible.
  */
-export function buildRunStatusOptionGroups(lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[], storedValue?: unknown): IRunStatusOptionGroup[] {
+export function buildRunStatusOptionGroups(lifecycle: IStatusLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[], storedValue?: unknown): IRunStatusOptionGroup[] {
 	const entries: { status: string; category: CanonicalStatusCategory }[] = [];
 	const add = (status: string, category: CanonicalStatusCategory) => {
 		const name = status.trim();
@@ -244,7 +244,7 @@ export function buildRunStatusOptionGroups(lifecycle: IWorkspaceLifecycleLike | 
  * The value the dropdown shows for a stored setting: "Don't change", the stored status, or (unset) the workspace's
  * Done status, pre-filled.
  */
-export function runStatusSelectValue(storedValue: unknown, lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[], kind: RunStatusSettingKind = 'success'): string {
+export function runStatusSelectValue(storedValue: unknown, lifecycle: IStatusLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[], kind: RunStatusSettingKind = 'success'): string {
 	const setting = parseRunStatusSetting(storedValue);
 	if (setting.kind === 'dontChange') {
 		return RUN_STATUS_DONT_CHANGE;
@@ -254,7 +254,7 @@ export function runStatusSelectValue(storedValue: unknown, lifecycle: IWorkspace
 }
 
 /** Short text of a stored setting, e.g. for a tooltip: "Done (default)", "Don't change", "In Review". */
-export function describeRunStatusSetting(storedValue: unknown, lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[], kind: RunStatusSettingKind = 'success'): string {
+export function describeRunStatusSetting(storedValue: unknown, lifecycle: IStatusLifecycleLike | undefined, templateStatuses?: readonly ITemplateStatusLike[], kind: RunStatusSettingKind = 'success'): string {
 	const setting = parseRunStatusSetting(storedValue);
 	if (setting.kind === 'dontChange') {
 		return RUN_STATUS_DONT_CHANGE_LABEL;
@@ -350,7 +350,7 @@ export function effectiveRunStatusSetting(ticketOverride: string | undefined, in
 }
 
 /** Label of the "inherit" option: "Use template default (Done)", "Use workflow default (Don't change)". */
-export function inheritRunStatusLabel(source: 'template' | 'workflow' | 'structure', inherited: unknown, lifecycle: IWorkspaceLifecycleLike | undefined, templateStatuses: readonly ITemplateStatusLike[] | undefined, kind: RunStatusSettingKind): string {
+export function inheritRunStatusLabel(source: 'template' | 'workflow' | 'structure', inherited: unknown, lifecycle: IStatusLifecycleLike | undefined, templateStatuses: readonly ITemplateStatusLike[] | undefined, kind: RunStatusSettingKind): string {
 	const value = parseRunStatusSetting(inherited).kind === 'dontChange' ? RUN_STATUS_DONT_CHANGE_LABEL : runStatusSelectValue(inherited, lifecycle, templateStatuses, kind);
 	return `Use ${source === 'structure' ? 'structure' : source} default (${value})`;
 }
