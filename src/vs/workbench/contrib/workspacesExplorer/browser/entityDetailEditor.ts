@@ -38,6 +38,7 @@ import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { resolveTicketPageLink } from '../common/ticketPageLinks.js';
+import { findOutputEntrySource, outputEntryKind } from '../common/outputEntryKind.js';
 import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, OUTPUT_DOWNLOAD_TOOLTIP, outputDownloadFileName } from '../common/outputDownload.js';
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
@@ -20585,11 +20586,7 @@ ${rawErr}
 
 			let resolvedText = '';
 
-			const matchingField = this._lastCustomModule?.fields?.find(f =>
-				(f.label && f.label.toLowerCase() === specKey.toLowerCase()) ||
-				(f.id && f.id.toLowerCase() === specKey.toLowerCase()) ||
-				(f.id && f.id.toLowerCase().replace(/_/g, ' ') === specKey.toLowerCase().replace(/_/g, ' '))
-			);
+			const matchingField = findOutputEntrySource(this._lastCustomModule?.fields, [specKey]);
 
 			if (this._container) {
 				const candidates: Array<(card: HTMLElement) => boolean> = [
@@ -20642,11 +20639,13 @@ ${rawErr}
 
 			if (!resolvedText && this._lastParsedData?.customMetadata) {
 				const mVal = this._lookupCustomMetadataByField(specKey, matchingField);
-				const isBrowserField = matchingField?.type === 'browser' || specKey.toLowerCase().includes('browser');
-				const isPromptField = matchingField?.type === 'prompt' || specKey.toLowerCase().includes('prompt');
-				const isPythonField = matchingField?.type === 'python' || specKey.toLowerCase().includes('python');
-				const isParametersField = matchingField?.type === 'parameters' || specKey.toLowerCase() === 'parameters';
-				const isTableField = matchingField?.type === 'table' || specKey.toLowerCase().includes('table');
+				// UI-55: by the source component's type, never by the entry's name
+				const entryKind = outputEntryKind(matchingField);
+				const isBrowserField = entryKind === 'browser';
+				const isPromptField = entryKind === 'prompt';
+				const isPythonField = entryKind === 'python';
+				const isParametersField = entryKind === 'parameters';
+				const isTableField = entryKind === 'table';
 
 				const extractFromRec = (pRec: Record<string, unknown>): string => {
 					if (isBrowserField) {
@@ -24388,20 +24387,16 @@ ${interpolatedPrompt}`;
 							let itemFormat = spec.defaultFormat || 'text';
 							const specData = savedMap[spec.fieldKey] || savedMap[spec.label];
 
-							// Find matching schema field to determine its primitive type
-							const matchingField = customModule?.fields?.find(f =>
-								(f.label && f.label.toLowerCase() === spec.fieldKey.toLowerCase()) ||
-								(f.id && f.id.toLowerCase() === spec.fieldKey.toLowerCase()) ||
-								(f.label && f.label.toLowerCase() === spec.label.toLowerCase()) ||
-								(f.id && f.id.toLowerCase() === spec.label.toLowerCase())
-							);
-							const isBrowserField = matchingField?.type === 'browser' || spec.fieldKey.toLowerCase().includes('browser') || spec.label.toLowerCase().includes('browser');
-							const isPromptField = matchingField?.type === 'prompt' || spec.fieldKey.toLowerCase().includes('prompt') || spec.label.toLowerCase().includes('summary') || spec.label.toLowerCase().includes('instruction');
-							const isPythonField = matchingField?.type === 'python' || spec.fieldKey.toLowerCase().includes('python') || spec.label.toLowerCase().includes('python');
-							const isParametersField = matchingField?.type === 'parameters' || spec.fieldKey.toLowerCase() === 'parameters' || spec.label.toLowerCase() === 'parameters';
-							const isTableField = matchingField?.type === 'table' || spec.fieldKey.toLowerCase().includes('table') || spec.label.toLowerCase().includes('table');
-							const isSshField = matchingField?.type === 'ssh' || spec.fieldKey.toLowerCase().includes('ssh') || spec.label.toLowerCase().includes('ssh');
-							const isHttpRequestField = matchingField?.type === 'http_request' || spec.fieldKey.toLowerCase().includes('http') || spec.label.toLowerCase().includes('api');
+							// The component the entry comes from; its type (never the entry's name, UI-55) decides how the value is read
+							const matchingField = findOutputEntrySource(customModule?.fields, [spec.fieldKey, spec.label]);
+							const entryKind = outputEntryKind(matchingField);
+							const isBrowserField = entryKind === 'browser';
+							const isPromptField = entryKind === 'prompt';
+							const isPythonField = entryKind === 'python';
+							const isParametersField = entryKind === 'parameters';
+							const isTableField = entryKind === 'table';
+							const isSshField = entryKind === 'ssh';
+							const isHttpRequestField = entryKind === 'http_request';
 
 							const extractSpecItemText = (pRec: Record<string, unknown>): string => {
 								if (isBrowserField) {
