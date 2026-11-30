@@ -6,7 +6,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import {
-	diffTicketFieldMaps, extractTicketFields, ITicketChangeActor, ITicketChangeRecord, ITicketFieldChange, planTicketFieldChange,
+	diffTicketFieldMaps, ITicketChangeActor, ITicketChangeRecord, ITicketFieldChange, planTicketFieldChange,
 	renderTicketChangeEntry, TICKET_CHANGE_ENTRY_KIND, TicketChangeActorInput,
 	TicketChangeCoalescer, ticketChangeCoalescer, toTicketChangeActor
 } from '../common/ticketChangeLog.js';
@@ -87,10 +87,10 @@ async function writeGroup(fileService: IFileService, configDir: URI, writes: rea
 	try {
 		const changes: ITicketFieldChange[] = [];
 		for (const item of plan.items) {
-			if (!item.source || item.oldResolved === undefined || item.oldResolved === item.newResolved) {
+			if (!item.source || item.oldFields === undefined) {
 				continue;
 			}
-			changes.push(...diffTicketFieldMaps(extractTicketFields(item.source, item.oldResolved), extractTicketFields(item.source, item.newResolved)));
+			changes.push(...diffTicketFieldMaps(item.oldFields, item.newFields));
 		}
 		if (changes.length > 0) {
 			await recordTicketFieldChanges(fileService, configDir, changes, actor);

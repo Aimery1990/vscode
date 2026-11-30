@@ -118,8 +118,9 @@ export function ticketFieldSourceOf(fileName: string): TicketFieldSource | undef
 	}
 }
 
-const KEY_LINE_RE = /^-\s*\*\*([^*]+)\*\*:\s?(.*)$/;
-const CUSTOM_KEY_LINE_RE = /^ {1,3}-\s*\*\*([^*]+)\*\*:\s?(.*)$/;
+// `s`: a value may hold U+2028 / U+2029 (e.g. scraped page text in JSON), which `.` does not match (CI-106)
+const KEY_LINE_RE = /^-\s*\*\*([^*]+)\*\*:\s?(.*)$/s;
+const CUSTOM_KEY_LINE_RE = /^ {1,3}-\s*\*\*([^*]+)\*\*:\s?(.*)$/s;
 const ANY_KEY_LINE_RE = /^\s*-\s*\*\*[^*]+\*\*:/;
 
 function isSectionBreak(line: string): boolean {
@@ -152,7 +153,7 @@ function lastContentLine(lines: readonly string[], start: number, end: number): 
  * heading or `---`), as a multi-line description / prompt is stored.
  */
 function readBlockSpan(lines: readonly string[], key: string): { value: string; startLine: number; endLine: number; prefix: string } | undefined {
-	const re = new RegExp(`^\\s*-\\s*\\*\\*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\*\\*:\\s?(.*)$`, 'i');
+	const re = new RegExp(`^\\s*-\\s*\\*\\*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\*\\*:\\s?(.*)$`, 'is');
 	for (let i = 0; i < lines.length; i++) {
 		const m = lines[i].match(re);
 		if (!m) {

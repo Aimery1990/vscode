@@ -6,15 +6,15 @@ import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer, encodeHex } from '../../../../base/common/buffer.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { ticketFieldSourceOf, TicketFieldSource } from '../common/ticketChangeLog.js';
+import { ITicketFieldValue, replaceTicketFieldValues, ticketFieldSourceOf, TicketFieldSource } from '../common/ticketChangeLog.js';
 import { IVoiceNoteAudioPlan, VoiceNoteAudioPlanBuilder } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
-import { externalizeTicketFileVoiceValues, removeOrphanTicketVoiceFiles, voiceRefsDropped, writeTicketVoiceFiles } from '../common/ticketVoiceNotes.js';
+import { externalizeVoiceValueText, removeOrphanTicketVoiceFiles, ticketVoiceOwnerKey, voiceRefsDropped, writeTicketVoiceFiles } from '../common/ticketVoiceNotes.js';
 import {
-	applyTicketFieldReferences, collectTicketFieldReferences, ITicketFieldExternalization, planTicketFieldExternalization,
-	resolveTicketFieldReferencesInContent
+	collectTicketFieldReferences, inlineFormOfTicketFieldValue, ITicketFieldExternalization, ITicketFieldSlot, planTicketFieldSlots,
+	resolveTicketFieldReferencesInContent, restoreUnchangedTicketFieldReferences, ticketFieldSlotsOf
 } from '../common/ticketFieldReferences.js';
 import {
-	findTicketFieldVersionByHash, formatTicketFieldReference, mayContainTicketFieldReference, parseTicketFieldVersionFileName,
+	findTicketFieldVersionByHash, formatTicketFieldReference, mayContainTicketFieldReference, parseTicketFieldReference, parseTicketFieldVersionFileName,
 	sanitizeTicketFieldKey, ticketFieldCurrentValueUri, TICKET_FIELD_VERSION_HASH_CHARS, TICKET_FIELD_VERSION_PLAIN_EXTENSION, ticketFieldVersionFileName, ticketFieldVersionRelativePath, ticketFieldVersionsDir
 } from '../common/ticketFieldStore.js';
 
@@ -156,6 +156,20 @@ export async function readTicketFileResolvedIfExists(fileService: IFileService, 
 	}
 }
 
+/**
+ * CI-106: the full value of one field value as stored (a reference is replaced by the content of its file; a missing
+ * file leaves the reference text). Readers that need a field's full multi-line value use this instead of parsing the
+ * resolved file text (where such a value is put on one line, see `resolveTicketFieldReferencesInContent`).
+ */
+export async function resolveTicketFieldValue(fileService: IFileService, ticketFolder: URI, value: string): Promise<string> {
+	const ref = parseTicketFieldReference(value);
+	if (!ref) {
+		return value;
+	}
+	const values = await readCurrentValues(fileService, ticketFolder, [ref.path]);
+	return values.get(ref.path) ?? value;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Write path (CI-51)
 // ------------------------------------------------------------------------------------------------
@@ -169,11 +183,17 @@ export interface ITicketFileWritePlanItem {
 	readonly source: TicketFieldSource | undefined;
 	/** Persisted content before the write (raw), undefined for a new or untracked file. */
 	readonly oldRaw: string | undefined;
-	/** Old / new content with every reference resolved (what the change log compares). */
-	readonly oldResolved: string | undefined;
-	readonly newResolved: string;
-	/** What is written: long values replaced by references. */
+	/**
+	 * Field values before / after the write with every reference resolved to its full value (what the change log
+	 * compares). CI-106: taken from the spans of the RAW contents, never by parsing a resolved text (a resolved
+	 * multi-line value is no valid ticket file text). `oldFields` is undefined for a new or untracked file.
+	 */
+	readonly oldFields: Map<string, ITicketFieldValue> | undefined;
+	readonly newFields: Map<string, ITicketFieldValue>;
+	/** What is written: long values (and values that cannot stand inline) replaced by references. */
 	finalContent: string;
+	/** What is written when a value file cannot be written: every value inline, in a form that keeps the structure. */
+	readonly inlineContent: string;
 	readonly externalized: ITicketFieldExternalization[];
 }
 
@@ -200,40 +220,67 @@ async function readRaw(fileService: IFileService, uri: URI): Promise<string | un
 	}
 }
 
+/** CI-106: the field values of a raw ticket file content, references resolved (one read per referenced file). */
+async function readTicketFieldSlots(fileService: IFileService, source: TicketFieldSource, ticketFolder: URI, rawContent: string): Promise<ITicketFieldSlot[]> {
+	const refs = collectTicketFieldReferences(source, rawContent);
+	const values = refs.length ? await readCurrentValues(fileService, ticketFolder, refs.map(r => r.ref.path)) : new Map<string, string>();
+	return ticketFieldSlotsOf(source, rawContent, values);
+}
+
+/** CI-92: Voice Note values keep their recordings as files (`.agents/voice_notes/...`), not inline. */
+function externalizeSlotVoice(source: TicketFieldSource, slots: ITicketFieldSlot[], builder: VoiceNoteAudioPlanBuilder): ITicketFieldSlot[] {
+	if (source !== 'ticket.md') {
+		return slots;
+	}
+	return slots.map(s => {
+		if (!s.value.includes('"voiceClips"')) {
+			return s;
+		}
+		const value = externalizeVoiceValueText(s.value, ticketVoiceOwnerKey(s.span.label), builder);
+		return value === undefined || value === s.value ? s : { ...s, value };
+	});
+}
+
+function fieldMapOf(source: TicketFieldSource, slots: readonly ITicketFieldSlot[]): Map<string, ITicketFieldValue> {
+	return new Map(slots.map(s => [s.span.id, { id: s.span.id, label: s.span.label, source, value: s.value }]));
+}
+
 /**
- * Plans a write of one ticket's files: resolves old and new contents and splits the long values of the new contents
- * into current value files. Nothing is written here.
+ * Plans a write of one ticket's files: resolves the field values of the old and new contents and splits the long
+ * values (and the values that cannot stand inline, CI-106) of the new contents into current value files. Nothing is
+ * written here.
+ *
+ * CI-106: the new content is read as written (references stay single lines); a value a writer got resolved from a
+ * reader and wrote back unchanged gets its reference back. A resolved multi-line value is never parsed out of text.
  */
 export async function planTicketFileWrites(fileService: IFileService, configDir: URI, writes: readonly { uri: URI; content: string }[]): Promise<ITicketFileWritePlan> {
 	const ticketFolder = dirname(configDir);
-	const items: ITicketFileWritePlanItem[] = [];
 	const voiceBuilder = new VoiceNoteAudioPlanBuilder();
+	interface IPending { uri: URI; content: string; source: TicketFieldSource; oldRaw: string | undefined; oldSlots: ITicketFieldSlot[] | undefined; written: string; slots: ITicketFieldSlot[] }
+	const pending: { untracked?: ITicketFileWritePlanItem; tracked?: IPending; uri: URI }[] = [];
 	for (const w of writes) {
 		const source = ticketFieldSourceOf(basename(w.uri));
 		if (!source) {
-			items.push({ uri: w.uri, content: w.content, source, oldRaw: undefined, oldResolved: undefined, newResolved: w.content, finalContent: w.content, externalized: [] });
+			pending.push({ uri: w.uri, untracked: { uri: w.uri, content: w.content, source, oldRaw: undefined, oldFields: undefined, newFields: new Map(), finalContent: w.content, inlineContent: w.content, externalized: [] } });
 			continue;
 		}
 		const oldRaw = await readRaw(fileService, w.uri);
-		let oldResolved = oldRaw === undefined ? undefined : await resolveTicketFileContentOf(fileService, source, ticketFolder, oldRaw);
-		let newResolved = await resolveTicketFileContentOf(fileService, source, ticketFolder, w.content);
-		// CI-92: Voice Note values keep their recordings as files (`.agents/voice_notes/...`), not inline. The old content
-		// is compared in the same form, so moving inline audio to files is not recorded as a value change.
-		newResolved = externalizeTicketFileVoiceValues(source, newResolved, voiceBuilder);
-		if (oldResolved !== undefined) {
-			oldResolved = externalizeTicketFileVoiceValues(source, oldResolved, new VoiceNoteAudioPlanBuilder());
-		}
-		items.push({ uri: w.uri, content: w.content, source, oldRaw, oldResolved, newResolved, finalContent: newResolved, externalized: [] });
+		let oldSlots = oldRaw === undefined ? undefined : await readTicketFieldSlots(fileService, source, ticketFolder, oldRaw);
+		const written = oldSlots ? restoreUnchangedTicketFieldReferences(source, w.content, oldSlots) : w.content;
+		const slots = externalizeSlotVoice(source, await readTicketFieldSlots(fileService, source, ticketFolder, written), voiceBuilder);
+		// the old values in the same form, so moving inline audio to files is not recorded as a value change
+		oldSlots = oldSlots && externalizeSlotVoice(source, oldSlots, new VoiceNoteAudioPlanBuilder());
+		pending.push({ uri: w.uri, tracked: { uri: w.uri, content: w.content, source, oldRaw, oldSlots, written, slots } });
 	}
 
 	// Keys claimed by the other tracked files of the ticket (not written now) and by the previous contents.
 	const claimed = new Map<string, string>();
 	const otherKeys = new Set<string>();
-	const written = new Set(items.map(i => i.uri.toString()));
+	const writtenUris = new Set(pending.map(i => i.uri.toString()));
 	for (const name of TRACKED_FILE_NAMES) {
 		const source = ticketFieldSourceOf(name)!;
 		for (const uri of [URI.joinPath(configDir, name), URI.joinPath(ticketFolder, name)]) {
-			if (written.has(uri.toString())) {
+			if (writtenUris.has(uri.toString())) {
 				break;
 			}
 			const raw = await readRaw(fileService, uri);
@@ -247,37 +294,61 @@ export async function planTicketFileWrites(fileService: IFileService, configDir:
 			break;
 		}
 	}
-	const previousKeysOf = new Map<ITicketFileWritePlanItem, Map<string, string>>();
-	for (const item of items) {
+	const previousKeysOf = new Map<IPending, Map<string, string>>();
+	for (const { tracked: p } of pending) {
+		if (!p) {
+			continue;
+		}
 		const previous = new Map<string, string>();
-		if (item.source && item.oldRaw !== undefined) {
-			for (const r of collectTicketFieldReferences(item.source, item.oldRaw)) {
+		if (p.oldRaw !== undefined) {
+			for (const r of collectTicketFieldReferences(p.source, p.oldRaw)) {
 				previous.set(r.fieldId, r.ref.fieldKey);
 				if (!claimed.has(r.ref.fieldKey)) {
-					claimed.set(r.ref.fieldKey, `${item.source}:${r.fieldId}`);
+					claimed.set(r.ref.fieldKey, `${p.source}:${r.fieldId}`);
 				}
 			}
 		}
-		previousKeysOf.set(item, previous);
+		previousKeysOf.set(p, previous);
 	}
 
-	for (const item of items) {
-		if (!item.source) {
+	const items: ITicketFileWritePlanItem[] = [];
+	for (const { untracked, tracked: p } of pending) {
+		if (!p) {
+			items.push(untracked!);
 			continue;
 		}
-		const plan = planTicketFieldExternalization(item.source, item.newResolved, claimed, previousKeysOf.get(item));
-		if (plan.length === 0) {
-			continue;
-		}
-		const refs = new Map<string, string>();
-		for (const e of plan) {
+		const { externalize, inline } = planTicketFieldSlots(p.source, p.slots, claimed, previousKeysOf.get(p));
+		const byId = new Map(p.slots.map(s => [s.span.id, s]));
+		const refs = new Map<string, string>(inline);
+		for (const e of externalize) {
 			refs.set(e.fieldId, formatTicketFieldReference({ fieldKey: e.fieldKey, sha256: await sha256Hex(e.value), chars: e.value.length }));
 		}
-		item.externalized.push(...plan);
-		item.finalContent = applyTicketFieldReferences(item.source, item.newResolved, refs);
+		// voice values changed by the audio externalization are written in their new form
+		for (const s of p.slots) {
+			if (!refs.has(s.span.id) && !s.ref && s.value !== s.span.value) {
+				refs.set(s.span.id, inlineFormOfTicketFieldValue(p.source, s.value));
+			}
+		}
+		const replaceWith = (values: ReadonlyMap<string, string>) => values.size === 0 ? p.written : replaceTicketFieldValues(p.source, p.written, span => {
+			const v = values.get(span.id);
+			return v === undefined || v === span.value ? undefined : v;
+		});
+		const inlineValues = new Map<string, string>(refs);
+		for (const e of externalize) {
+			inlineValues.set(e.fieldId, inlineFormOfTicketFieldValue(p.source, byId.get(e.fieldId)?.value ?? e.value));
+		}
+		items.push({
+			uri: p.uri, content: p.content, source: p.source, oldRaw: p.oldRaw,
+			oldFields: p.oldSlots && fieldMapOf(p.source, p.oldSlots),
+			newFields: fieldMapOf(p.source, p.slots),
+			finalContent: replaceWith(refs),
+			inlineContent: replaceWith(inlineValues),
+			externalized: externalize
+		});
 	}
 	const voiceAudio = voiceBuilder.build();
-	const dropped = items.some(i => i.source && voiceRefsDropped(i.oldRaw === undefined ? undefined : i.oldResolved, i.newResolved));
+	const voiceText = (fields: Map<string, ITicketFieldValue> | undefined) => fields ? [...fields.values()].map(f => f.value).join('\n') : undefined;
+	const dropped = items.some(i => i.source && voiceRefsDropped(voiceText(i.oldFields), voiceText(i.newFields) ?? ''));
 	return { configDir, ticketFolder, items, otherKeys, voiceAudio, voiceRefsDropped: dropped };
 }
 
@@ -300,7 +371,7 @@ export async function executeTicketFileWritePlan(fileService: IFileService, plan
 			}
 		} catch (err) {
 			console.warn('[TicketFieldFiles] Failed to write a field value file, keeping the values inline:', err);
-			item.finalContent = item.newResolved;
+			item.finalContent = item.inlineContent;
 			item.externalized.length = 0;
 		}
 	}

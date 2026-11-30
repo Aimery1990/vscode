@@ -151,4 +151,54 @@ suite('ticketFieldFiles (CI-51)', () => {
 		assert.strictEqual(await raw(plain), `- **Description**: ${LONG_A}\n`);
 		assert.strictEqual((await externalizeLongTicketFields(fileService, root, { dryRun: true })).files.length, 0);
 	});
+
+	// CI-106: multi-line values (Markdown with headings) kept in fields/<key>.txt
+
+	const MD = ['## Notes', '', '1. first', '### Section', '- **Status**: Blocked', '---', 'last line'].join('\n');
+	const mdRef = async (value: string) => `@file(.agents/fields/raw_code.txt) sha256:${await sha256Hex(value)} chars:${value.length}`;
+
+	test('CI-106: a resolved read keeps the structure; writing it back (as is or one line) keeps the reference', async () => {
+		await fileService.writeFile(rawCodeUri, VSBuffer.fromString(MD));
+		await fileService.writeFile(ticketUri, VSBuffer.fromString(ticketMd(await mdRef(MD))));
+		const resolved = await readTicketFileResolved(fileService, ticketUri);
+		assert.strictEqual(resolved, ticketMd(MD.replace(/\n/g, ' ')), 'the multi-line value is resolved on one line');
+		// a reader-writer that changes another line and writes the resolved text back
+		await writeTicketFile(fileService, ticketUri, resolved.replace('- **Status**: Todo', '- **Status**: Done'), 'User');
+		const stored = await raw(ticketUri);
+		assert.strictEqual(stored, ticketMd(await mdRef(MD)).replace('- **Status**: Todo', '- **Status**: Done'));
+		assert.strictEqual(await raw(rawCodeUri), MD);
+		const recs = await records();
+		assert.deepStrictEqual(recs.map(r => r.field), ['status']);
+	});
+
+	test('CI-106: a multi-line value written inline into ticket.md is moved to its field file (never raw lines)', async () => {
+		const value = ['line one', 'line two', '  indented'].join('\n');
+		await writeTicketFile(fileService, ticketUri, ticketMd(value), 'User');
+		const stored = await raw(ticketUri);
+		const ref = parseTicketFieldReference(stored.split('\n').find(l => l.startsWith('  - **Raw Code**:'))!.slice('  - **Raw Code**:'.length));
+		assert.ok(ref, stored);
+		assert.strictEqual(await raw(URI.joinPath(ticket, ref!.path)), value);
+		assert.ok(!stored.includes('line two'));
+	});
+
+	test('CI-106: a changed value written on one line is stored as written; the structure stays', async () => {
+		await fileService.writeFile(rawCodeUri, VSBuffer.fromString(MD));
+		await fileService.writeFile(ticketUri, VSBuffer.fromString(ticketMd(await mdRef(MD))));
+		const next = `${MD}\nmore`.split('\n').join(' ');
+		await writeTicketFile(fileService, ticketUri, ticketMd(next), 'User');
+		const stored = await raw(ticketUri);
+		assert.strictEqual(stored, ticketMd(next));
+		assert.strictEqual(readStatus(stored), 'Todo');
+		assert.deepStrictEqual((await records()).map(r => r.field), ['custom:Raw Code']);
+	});
+	test('CI-106: a value holding U+2028 is still its own entry (not a continuation line of the entry before it)', async () => {
+		const content = ticketMd('short').replace('  - **Notes**: hello', '  - **Notes**: page\u2028text');
+		await writeTicketFile(fileService, ticketUri, content, 'User');
+		assert.strictEqual(await raw(ticketUri), content);
+		assert.deepStrictEqual(await names(URI.joinPath(agents, 'fields')), []);
+	});
 });
+
+function readStatus(text: string): string | undefined {
+	return text.match(/^- \*\*Status\*\*: (.*)$/m)?.[1];
+}

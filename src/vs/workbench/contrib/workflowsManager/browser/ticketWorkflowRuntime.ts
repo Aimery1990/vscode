@@ -35,7 +35,7 @@ import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRe
 import { decodeTicketDescription } from '../../workspacesExplorer/common/ticketDescription.js';
 import { guessComponentTypeFromName } from '../../workspacesExplorer/common/fieldKindFallback.js';
 import { checkTicketAttachments, withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
-import { readTicketFileResolved, ticketFolderOfFile } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
+import { readTicketFileResolved, resolveTicketFieldValue, ticketFolderOfFile } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { decideTicketRunStatus } from './runCompletionStatus.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
 import { writeStatusProvenance } from '../../workspacesExplorer/common/ticketStatusProvenance.js';
@@ -3647,7 +3647,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			});
 			const statusToWrite = explicitStatus || (statusDecision.action === 'set' ? statusDecision.status : undefined);
 			this.logService.info(`[TicketWorkflowRuntime] Status after run of '${ticketResult.ticketId}': ${statusToWrite ? `'${statusToWrite}'` : 'not changed'} (${explicitStatus ? 'set by a step of the run' : statusDecision.reason})`);
-			await this._persistExecutionState(ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite);
+			// CI-106: the run's output is stored in an `Output` value only when the template has an Output component
+			const templateHasOutput = !!schema?.fields?.some(f => f.type === 'output' && /^output$/i.test((f.label || f.id || '').trim()));
+			await this._persistExecutionState(ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite, templateHasOutput);
 			if (hasFailedSteps && !explicitStatus && statusDecision.action === 'set') {
 				// CI-86: the "on unsuccessful run" status was set by the system (an automatic Blocked can be cleared later)
 				await writeStatusProvenance(this.fileService, ticketFolder, statusDecision.status, `${runActor.name || 'Ticket Run'} (unsuccessful run)`);
@@ -6740,7 +6742,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		for (const uri of candidateTicketMd) {
 			if (await this.fileService.exists(uri)) {
 				try {
-					const content = await readTicketFileResolved(this.fileService, uri);
+					// CI-106: the file as stored (a field value kept in `.agents/fields/` is a one line reference there) and
+					// each Self Defined Data value resolved on its own: a multi-line value (Markdown with `##` headings)
+					// resolved into the text would be cut to its first line and end the section
+					const content = (await this.fileService.readFile(uri)).value.toString();
+					const valueFolder = ticketFolderOfFile(uri);
 					let inSelfDefined = false;
 					for (const line of content.split(/\r?\n/)) {
 						if (line.startsWith('### Self Defined Data')) {
@@ -6755,7 +6761,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const key = match[1].trim();
 							const val = match[2].trim().replace(/^[`'"]+|[`'"]+$/g, '');
 							if (inSelfDefined && line.startsWith('  -')) {
-								customMetadata[key] = val;
+								customMetadata[key] = await resolveTicketFieldValue(this.fileService, valueFolder, val);
 							} else if (key === 'Ticket ID') {
 								if (val) { ticketId = val; }
 							} else if (key === 'Ticket Type') {
@@ -6849,11 +6855,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	 * Saves a ticket run's values and work log entry. `newStatus` is the status after the run (CI-58: a Button Group
 	 * target status or the "on successful / failed run" setting); undefined leaves the ticket's status unchanged.
 	 */
-	private async _persistExecutionState(ticketUri: URI, ticket: ITicketGetResult, customMetadata: Record<string, string>, finalOutput: unknown, executionStatus: string = 'Completed', actor: ITicketChangeActor = { kind: 'Workflow' }, newStatus?: string): Promise<void> {
+	private async _persistExecutionState(ticketUri: URI, ticket: ITicketGetResult, customMetadata: Record<string, string>, finalOutput: unknown, executionStatus: string = 'Completed', actor: ITicketChangeActor = { kind: 'Workflow' }, newStatus?: string, templateHasOutput = false): Promise<void> {
 		const ticketStatus = newStatus;
 		try {
-			// Ensure Output field is populated in customMetadata even if schema didn't explicitly run an output step
-			if (finalOutput !== undefined && customMetadata['Output'] === undefined && customMetadata['output'] === undefined) {
+			// An Output component of the template that did not store its value (e.g. skipped) gets the run's output.
+			// CI-106: never without one: the run's output falls back to the last card's value (e.g. a textarea), which
+			// then appeared as a new `Output` value holding that card's text
+			if (templateHasOutput && finalOutput !== undefined && customMetadata['Output'] === undefined && customMetadata['output'] === undefined) {
 				const outPayload = (isWorkflowRecord(finalOutput) && !Array.isArray(finalOutput))
 					? { ...finalOutput, lastUpdated: new Date().toISOString() }
 					: finalOutput;
@@ -6893,7 +6901,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			for (const tMdUri of ticketMdCandidates) {
 				try {
 					if (await this.fileService.exists(tMdUri)) {
-						const mdText = await readTicketFileResolved(this.fileService, tMdUri);
+						// CI-106: the file as stored: its references are one line each, so the line based rewrite below
+						// cannot cut a multi-line value (the Self Defined Data block is rebuilt from `customMetadata`, whose
+						// values the write keeps in / moves to `.agents/fields/`)
+						const mdText = (await this.fileService.readFile(tMdUri)).value.toString();
 						const lines = mdText.split(/\r?\n/);
 						const newLines: string[] = [];
 						let inSelfDefined = false;
