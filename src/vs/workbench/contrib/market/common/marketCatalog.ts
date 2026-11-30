@@ -4,6 +4,7 @@
 
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { ComponentCategory, ComponentUsage, documentedOutputs, getAllComponentSpecs, IComponentSpec } from '../../customModules/common/componentRegistry.js';
+import { sortByComponentLabel } from '../../customModules/common/componentSort.js';
 
 /*
  * UI-53: the data behind the "Market" channel. The Components section is generated from the component registry
@@ -92,9 +93,9 @@ function toEntry(spec: IComponentSpec): IMarketComponentEntry {
 	};
 }
 
-/** Every component type of the registry, in registry order. */
+/** Every component type of the registry, alphabetical by name (UI-72). */
 export function getMarketComponents(): IMarketComponentEntry[] {
-	return getAllComponentSpecs().map(toEntry);
+	return sortByComponentLabel(getAllComponentSpecs().map(toEntry), e => e.name);
 }
 
 /**

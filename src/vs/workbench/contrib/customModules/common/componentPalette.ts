@@ -5,6 +5,7 @@
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { CustomFieldType, IActionButton, ICompositeComponent, ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import { COMPONENT_SPECS, IComponentSpec, TEMPLATE_PALETTE_ORDER } from './componentRegistry.js';
+import { sortByComponentLabel } from './componentSort.js';
 
 /**
  * One entry of the component toolbox ("Base Primitives"): shown by the template designer's palette and by the
@@ -45,8 +46,11 @@ const PALETTE_FACTORIES: Partial<Record<CustomFieldType, Pick<IComponentPaletteI
 	}
 };
 
-/** The base components offered by every component toolbox, in display order (generated from the component registry). */
-export const BASE_COMPONENT_PALETTE: readonly IComponentPaletteItem[] = TEMPLATE_PALETTE_ORDER.map(type => {
+/**
+ * The base components offered by every component toolbox (generated from the component registry), in display order:
+ * alphabetical by label (UI-72, {@link sortByComponentLabel}).
+ */
+export const BASE_COMPONENT_PALETTE: readonly IComponentPaletteItem[] = sortByComponentLabel(TEMPLATE_PALETTE_ORDER.map((type): IComponentPaletteItem => {
 	const spec: IComponentSpec = COMPONENT_SPECS[type];
 	const entry = spec.templatePalette;
 	if (!entry) {
@@ -60,7 +64,7 @@ export const BASE_COMPONENT_PALETTE: readonly IComponentPaletteItem[] = TEMPLATE
 		...(entry.defaultChoices ? { defaultChoices: entry.defaultChoices } : {}),
 		...PALETTE_FACTORIES[spec.type]
 	};
-});
+}), item => item.label);
 
 /** Looks up a base component by its type (e.g. the payload of a toolbox drag). */
 export function findPaletteItem(type: string): IComponentPaletteItem | undefined {

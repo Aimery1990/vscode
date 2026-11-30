@@ -5,15 +5,18 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { COMPONENT_SPECS, getAllComponentSpecs } from '../../../customModules/common/componentRegistry.js';
+import { compareComponentLabels } from '../../../customModules/common/componentSort.js';
 import { filterMarketComponents, getMarketComponents, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_SECTIONS } from '../../common/marketCatalog.js';
 
 suite('marketCatalog (UI-53)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('the Components section lists every registered component type, in registry order', () => {
+	test('the Components section lists every registered component type, alphabetically by name (UI-72)', () => {
 		const entries = getMarketComponents();
 		const registered = getAllComponentSpecs().map(s => s.type);
-		assert.deepStrictEqual(entries.map(e => e.type), registered);
+		assert.deepStrictEqual([...entries.map(e => e.type)].sort(), [...registered].sort());
+		const names = entries.map(e => e.name);
+		assert.deepStrictEqual(names, [...names].sort(compareComponentLabels));
 		assert.deepStrictEqual([...entries.map(e => e.type)].sort(), Object.keys(COMPONENT_SPECS).sort());
 		for (const required of ['shell', 'python', 'ssh', 'check', 'text', 'select', 'prompt', 'http_request', 'git']) {
 			assert.ok(entries.some(e => e.type === required), `missing ${required}`);

@@ -6,6 +6,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { CustomFieldType, ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import { QWEN_TTS_LANGUAGES } from '../../agentsManager/common/qwenTts.js';
+import { sortByComponentLabel } from './componentSort.js';
 
 /*
  * Component registry (CI-30 / CI-32): the ONLY place where component types are described.
@@ -1924,7 +1925,7 @@ export const COMPONENT_SPECS = {
 /** Component types with a spec (every CustomFieldType). */
 export type ComponentType = keyof typeof COMPONENT_SPECS;
 
-/** Order of the template designer / Freestyle toolbox ("Base Primitives"). Every entry needs `templatePalette`. */
+/** Components of the template designer / Freestyle toolbox ("Base Primitives"); shown alphabetically by label (UI-72). Every entry needs `templatePalette`. */
 export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
 	'parameters', 'prompt', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'check', 'python', 'http_request', 'table', 'output',
 	'create_tickets', 'run_tickets', 'get_outputs', 'display', 'sub_workflow',
@@ -1932,7 +1933,7 @@ export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
 	'dynamic_list', 'attachment', 'button_group'
 ];
 
-/** Order of the workflow editor "Node Components" palette. Every entry needs `nodePalette`. */
+/** Components of the workflow editor "Node Components" palette; shown alphabetically by label (UI-72). Every entry needs `nodePalette`. */
 export const NODE_PALETTE_ORDER: readonly ComponentType[] = [
 	'parameters', 'output', 'python', 'create_tickets', 'run_tickets', 'get_outputs', 'get_tickets', 'display',
 	'prompt', 'table', 'browser', 'tts', 'media_player', 'voice_note', 'ssh', 'shell', 'http_request', 'git', 'button_group'
@@ -2053,9 +2054,9 @@ function describeProp(prop: IComponentConfigProp): string {
 	return `${prop.name}${prop.required ? '*' : ''}: ${prop.description}`;
 }
 
-/** Base component entries of GET_PRIMITIVES_CATALOG (AI-exposed types only). */
+/** Base component entries of GET_PRIMITIVES_CATALOG (AI-exposed types only), alphabetical by label (UI-72). */
 export function buildPrimitivesCatalog(): IComponentCatalogEntry[] {
-	return SPEC_LIST.filter(spec => spec.ai === 'exposed').map(spec => {
+	return sortByComponentLabel(SPEC_LIST.filter(spec => spec.ai === 'exposed'), spec => spec.displayName).map(spec => {
 		const inputs = spec.props.filter(prop => prop.role !== 'state');
 		const entry: IComponentCatalogEntry = {
 			type: spec.type,
@@ -2094,10 +2095,10 @@ export interface IAiBasePrimitive {
 	notes?: string[];
 }
 
-/** `base_primitives` of listCustomModules. */
+/** `base_primitives` of listCustomModules, alphabetical by label (UI-72). */
 export function buildAiBasePrimitives(): IAiBasePrimitive[] {
 	const allowed = new Set<string>(getAiTemplateComponentTypes());
-	return SPEC_LIST.filter(spec => allowed.has(spec.type)).map(spec => {
+	return sortByComponentLabel(SPEC_LIST.filter(spec => allowed.has(spec.type)), spec => spec.displayName).map(spec => {
 		const props: readonly IComponentConfigProp[] = spec.props;
 		const entry: IAiBasePrimitive = {
 			type: spec.type,
@@ -2133,16 +2134,16 @@ export interface INodeComponentPaletteItem {
 	readonly desc: string;
 }
 
-/** The workflow "Node Components" palette, in display order. */
+/** The workflow "Node Components" palette, in display order (alphabetical by label, UI-72). */
 export function getNodeComponentPalette(): INodeComponentPaletteItem[] {
-	return NODE_PALETTE_ORDER.map(type => {
+	return sortByComponentLabel(NODE_PALETTE_ORDER.map((type): INodeComponentPaletteItem => {
 		const spec: IComponentSpec = COMPONENT_SPECS[type];
 		const entry = spec.nodePalette;
 		if (!entry) {
 			throw new Error(`Component '${type}' is in NODE_PALETTE_ORDER but has no nodePalette entry.`);
 		}
 		return { compType: spec.type, label: entry.label, icon: entry.icon ?? spec.icon, accent: entry.accent, desc: entry.tooltip ?? spec.purpose };
-	});
+	}), item => item.label);
 }
 
 // ---------------------------------------------------------------------------------------------

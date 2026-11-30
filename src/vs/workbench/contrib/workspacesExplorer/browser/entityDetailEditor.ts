@@ -87,6 +87,7 @@ import { FREESTYLE_SCHEMA_FILE_NAME, createDefaultFreestyleSchema, isFreestyleTi
 import { SUB_WORKFLOW_TICKET_ICON, getSubWorkflowTicketVisual, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
 import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField, findPaletteItem } from '../../customModules/common/componentPalette.js';
+import { sortByComponentLabel } from '../../customModules/common/componentSort.js';
 import { insertComponent, isDescriptionComponent, isTitleComponent, moveComponent, removeComponent, renameComponent, renameComponentValueKey } from '../../customModules/common/componentSchemaEdits.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { applyOutputVariableName, buildPythonInsertContext, getOutputVariableInfo, replaceOutputVariableReferences, validateOutputVariableName } from '../../customModules/common/outputVariable.js';
@@ -1620,7 +1621,7 @@ export class EntityDetailEditor extends EditorPane {
 		}
 		classesSection.textContent = `Reusable Classes (${classes.length})`;
 		classesSection.style.display = '';
-		reset(classesList, ...classes.map(cc => this._buildComponentToolboxItem(cc.name, Codicon.symbolClass, { kind: 'class', id: cc.id }, undefined, cc)));
+		reset(classesList, ...sortByComponentLabel(classes, cc => cc.name).map(cc => this._buildComponentToolboxItem(cc.name, Codicon.symbolClass, { kind: 'class', id: cc.id }, undefined, cc)));
 	}
 
 	private _buildComponentToolboxItem(label: string, icon: ThemeIcon, source: ComponentDragSource, paletteItem?: IComponentPaletteItem, composite?: ICompositeComponent): HTMLElement {

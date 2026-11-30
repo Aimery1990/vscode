@@ -57,6 +57,7 @@ import { isVoiceNoteAudioRelPath } from '../../workflowsManager/common/subWorkfl
 import { IWorkflowExecutionService } from '../../workflowsManager/common/workflowExecutionService.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField } from '../common/componentPalette.js';
+import { sortByComponentLabel } from '../common/componentSort.js';
 import { propagateComponentLabelRename } from '../common/componentSchemaEdits.js';
 import { describeRenameReferences, findComponentNameReferences } from '../common/componentNames.js';
 import { applyOutputVariableName, buildPythonInsertContext, generateUniqueOutputVariableName, getOutputVariableInfo, replaceOutputVariableReferences, validateOutputVariableName } from '../common/outputVariable.js';
@@ -3129,7 +3130,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								{ type: 'attachment', label: 'Attachment' },
 								{ type: 'prompt', label: 'AI Prompt' }
 							];
-							availableSubTypes.forEach(st => {
+							sortByComponentLabel(availableSubTypes, st => st.label).forEach(st => {
 								append(subTypeSelect, $('option', { value: st.type }, st.label));
 							});
 							subTypeSelect.value = subF.type;
@@ -16519,7 +16520,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			const compList = append(reusableSection, $('.composite-classes-list', {
 				style: `display: flex; flex-direction: column; gap: 6px; ${this._isToolboxCompact ? 'align-items: center;' : ''}`
 			}));
-			compositeClasses.forEach(cc => {
+			sortByComponentLabel(compositeClasses, cc => cc.name).forEach(cc => {
 				const ccItem = append(compList, $('.primitive-item', {
 					title: `Class: ${cc.name} (Drag or Click to Add)`,
 					style: this._isToolboxCompact

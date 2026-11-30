@@ -44,8 +44,8 @@ suite('componentRegistry', () => {
 		}
 	});
 
-	test('every palette entry has a spec with a palette entry; palettes are generated in order', () => {
-		assert.deepStrictEqual(BASE_COMPONENT_PALETTE.map(item => item.type), [...TEMPLATE_PALETTE_ORDER]);
+	test('every palette entry has a spec with a palette entry; palettes hold exactly their listed types', () => {
+		assert.deepStrictEqual(BASE_COMPONENT_PALETTE.map(item => item.type).sort(), [...TEMPLATE_PALETTE_ORDER].sort());
 		for (const item of BASE_COMPONENT_PALETTE) {
 			const spec = getComponentSpec(item.type)!;
 			assert.ok(spec.templatePalette && spec.usableIn.includes('ticket'), item.type);
@@ -53,7 +53,7 @@ suite('componentRegistry', () => {
 			assert.strictEqual(item.icon, spec.icon);
 		}
 		const nodePalette = getNodeComponentPalette();
-		assert.deepStrictEqual(nodePalette.map(item => item.compType), [...NODE_PALETTE_ORDER]);
+		assert.deepStrictEqual(nodePalette.map(item => item.compType).sort(), [...NODE_PALETTE_ORDER].sort());
 		for (const item of nodePalette) {
 			assert.ok(getComponentSpec(item.compType)!.usableIn.includes('node'), item.compType);
 			assert.ok(item.label && item.desc && item.accent, item.compType);
@@ -90,7 +90,7 @@ suite('componentRegistry', () => {
 		// Call Sub-Workflow is usable in templates and the AI may configure it (CI-38)
 		assert.ok(aiTypes.has('sub_workflow'));
 		assert.deepStrictEqual(getAiConfigProps('sub_workflow').map(p => p.name).filter(n => !COMMON_COMPONENT_PROPS.some(c => c.name === n)), ['subWorkflowId', 'subWorkflowInputs']);
-		assert.deepStrictEqual(buildAiBasePrimitives().map(p => p.type), [...aiTypes]);
+		assert.deepStrictEqual(buildAiBasePrimitives().map(p => p.type).sort(), [...aiTypes].sort());
 		// usableIn is only listed for restricted types: sub_workflow is no longer node-only
 		assert.ok(buildPrimitivesCatalog().some(e => e.type === 'sub_workflow' && e.usableIn === undefined));
 	});

@@ -21,6 +21,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ICustomModule, resolveCustomModuleIcon } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../common/customModules.js';
+import { sortByComponentLabel } from '../common/componentSort.js';
 
 export const CustomModulesViewPaneId = 'workbench.view.customModules.pane';
 
@@ -385,7 +386,7 @@ export class CustomModulesPane extends ViewPane {
 				const compHeader = append(compSection, $('.custom-modules-section-title'));
 				append(compHeader, $('span', { style: 'color: #06b6d4;' }, `Reusable Composite Classes (${compositeClasses.length})`));
 
-				compositeClasses.forEach(cc => {
+				sortByComponentLabel(compositeClasses, cc => cc.name).forEach(cc => {
 					const ccCard = append(compSection, $('.custom-module-card'));
 
 					const top = append(ccCard, $('.custom-module-card-top'));

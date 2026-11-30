@@ -15,6 +15,7 @@ import { resolveDefaultModel } from '../../../agentsManager/common/agentsManager
 import { getTemplateNameClashError } from '../../common/templateNameClash.js';
 import { keepExistingComponentNames } from '../../common/componentNames.js';
 import { CARD_OUTPUT_RULES, IAiBasePrimitive, IComponentConfigProp, buildAiBasePrimitives, describeAiConfigProps, getAiConfigProps, getAiTemplateComponentTypes, getSecretPropNames } from '../../common/componentRegistry.js';
+import { sortByComponentLabel } from '../../common/componentSort.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../common/componentConfigSchema.js';
 import { CREDENTIAL_MASK, isPlaintextSecretValue } from '../../common/credentialVault.js';
 
@@ -204,7 +205,7 @@ export class ListCustomModulesTool implements IToolImpl {
 				fields: hideSecretValuesForAi(m.fields || [])
 			}));
 
-			const reusableClassesSummary = compositeComponents.map(c => ({
+			const reusableClassesSummary = sortByComponentLabel(compositeComponents, c => c.name).map(c => ({
 				id: c.id,
 				name: c.name,
 				description: c.description || '',
