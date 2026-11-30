@@ -7,7 +7,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ICustomField, ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import { findTemplateLocations, ITemplateUpdateStep, normalizeTemplateFields, TemplateStepDecision, templateUpdateSteps, templateVersionOf, versionLabel } from '../../customModules/common/templateSnapshot.js';
-import { applyNewTicketsChoice, INewTicketsChoiceResult, pickerHint, skipGlobalVersion, templateFromChoices } from '../../customModules/common/templateVersions.js';
+import { applyNewTicketsChoice, INewTicketsChoiceResult, otherTemplateChanges, pickerHint, skipGlobalVersion, templateFromChoices } from '../../customModules/common/templateVersions.js';
 
 /*
  * CI-84 (main entry point): in the "+" new-ticket type picker, a type whose global template is newer than this
@@ -39,6 +39,8 @@ export interface IMergePanelInput {
 	readonly workspaceFields: readonly ICustomField[];
 	readonly globalFields: readonly ICustomField[];
 	readonly steps: readonly ITemplateUpdateStep[];
+	/** CI-90: other settings that differ (e.g. "statuses"); the merge takes them from the global version. */
+	readonly otherChanges?: readonly string[];
 }
 
 export type MergePanel = (input: IMergePanelInput) => Promise<MergePanelResult>;
@@ -73,14 +75,14 @@ export async function runPickerTemplateUpgrade(deps: IPickerUpgradeDeps, workspa
 	const globalFields = normalizeTemplateFields(global);
 	const result = await panel({
 		name: global.name || global.id, workspaceVersion: hint.workspaceVersion, globalVersion: hint.globalVersion,
-		workspaceFields, globalFields, steps: templateUpdateSteps(workspaceFields, globalFields)
+		workspaceFields, globalFields, steps: templateUpdateSteps(workspaceFields, globalFields), otherChanges: otherTemplateChanges(copy.module, global)
 	});
 	switch (result.kind) {
 		case 'notNow':
 		case 'cancel':
 			return { outcome: result.kind };
 		case 'skipVersion':
-			await skipGlobalVersion(deps.fileService, copy.uri, hint.globalVersion);
+			await skipGlobalVersion(deps.fileService, copy.uri, hint.globalVersion, hint.globalHash);
 			return { outcome: 'skipped' };
 	}
 	const merged = templateFromChoices(global, workspaceFields, result.decisions);

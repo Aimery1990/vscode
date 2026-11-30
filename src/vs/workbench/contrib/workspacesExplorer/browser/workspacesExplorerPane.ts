@@ -57,7 +57,7 @@ import { ICustomModulesService } from '../../customModules/common/customModules.
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { stringifyYaml } from '../../customModules/browser/customModulesService.js';
 import { findTemplateLocations, templateVersionOf } from '../../customModules/common/templateSnapshot.js';
-import { pickerHint, pickerHintTooltip } from '../../customModules/common/templateVersions.js';
+import { pickerHint, pickerHintTooltip, templateContentHash } from '../../customModules/common/templateVersions.js';
 import { runPickerTemplateUpgrade } from './templatePickerUpgrade.js';
 import { showTemplateMergePanel } from './templateMergePanel.js';
 import { parseYaml } from '../../customModules/common/templateYaml.js';
@@ -6268,7 +6268,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						// CI-87: the global template's last saved version, never an unsaved draft of the designer
 						const saved: ICustomModule = (await findTemplateLocations(this.fileService, this._getGlobalEntityTypeDir(), wsRootUri, selectedType)).global?.module ?? matchingModule;
 						const version = templateVersionOf(saved);
-						await this._writeYamlFile(localYamlUri, { ...saved, storageScope: 'workspace', version, basedOnGlobalVersion: saved.basedOnGlobalVersion ?? version });
+						await this._writeYamlFile(localYamlUri, { ...saved, storageScope: 'workspace', version, basedOnGlobalVersion: saved.basedOnGlobalVersion ?? version, basedOnGlobalHash: saved.basedOnGlobalHash ?? templateContentHash(saved) });
 					}
 				}
 

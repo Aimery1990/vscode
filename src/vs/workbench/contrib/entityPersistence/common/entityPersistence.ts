@@ -1132,8 +1132,15 @@ export interface ICustomModule {
 	 * this hash; the file content differing from it means unsaved changes.
 	 */
 	versionHash?: string;
+	/**
+	 * CI-90 (workspace copies): content hash of the global template this copy was taken from. "A newer global version"
+	 * is decided by this hash, not by version numbers (a global template reset to v1 still differs).
+	 */
+	basedOnGlobalHash?: string;
 	/** CI-84 (workspace copies): "Don't Remind Me" for this global version in the new-ticket picker. */
 	skippedGlobalVersion?: number;
+	/** CI-90: the content hash of the global version "Don't Remind Me" was chosen for (the skip holds for that content only). */
+	skippedGlobalHash?: string;
 	fields?: ICustomField[];
 	statuses?: IStatusDefinition[];
 	/**

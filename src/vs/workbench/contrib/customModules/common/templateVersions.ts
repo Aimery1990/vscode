@@ -50,19 +50,50 @@ export function basedOnGlobalVersionOf(copy: Pick<ICustomModule, 'version' | 'ba
 export interface IGlobalNewerState {
 	readonly globalVersion: number;
 	readonly workspaceVersion: number;
-	/** The global template is a newer version than the one the workspace copy is based on. */
+	/** The global template's (saved) content hash. */
+	readonly globalHash: string;
+	/** The global template is not the content the workspace copy was taken from: a merge is offered. */
 	readonly newer: boolean;
+	/** CI-90: the version numbers say otherwise (e.g. the global template was reset to v1): logged, never hidden. */
+	readonly inconsistentNumbers?: boolean;
 }
 
-/** CI-84: whether a workspace copy is based on an older global version (same content is never "newer"). */
+/**
+ * CI-84 / CI-90: whether the global template has content the workspace copy was not taken from. Decided by content
+ * hash, never by version numbers alone: `basedOnGlobalHash` (the global content the copy was taken from) when the copy
+ * records it, else (legacy copies) the copy's own content: an equal copy means nothing new. When the numbers disagree
+ * (the copy claims a global version at or above the current one, yet the content differs) the merge is still offered
+ * and a warning is logged.
+ */
 export function globalNewerState(global: ICustomModule | undefined, workspaceCopy: ICustomModule | undefined): IGlobalNewerState | undefined {
 	if (!global || !workspaceCopy) {
 		return undefined;
 	}
 	const globalVersion = templateVersionOf(global);
 	const workspaceVersion = templateVersionOf(workspaceCopy);
-	const newer = globalVersion > basedOnGlobalVersionOf(workspaceCopy) && templateContentHash(global) !== templateContentHash(workspaceCopy);
-	return { globalVersion, workspaceVersion, newer };
+	const globalHash = templateContentHash(global);
+	const basedOnHash = typeof workspaceCopy.basedOnGlobalHash === 'string' && workspaceCopy.basedOnGlobalHash ? workspaceCopy.basedOnGlobalHash : undefined;
+	const newer = basedOnHash !== undefined ? basedOnHash !== globalHash : templateContentHash(workspaceCopy) !== globalHash;
+	const inconsistentNumbers = newer && basedOnGlobalVersionOf(workspaceCopy) >= globalVersion;
+	if (inconsistentNumbers) {
+		console.warn(`[templateVersions] "${global.id}": the workspace copy says it is based on global ${versionLabel(basedOnGlobalVersionOf(workspaceCopy))}, the global template is ${versionLabel(globalVersion)} with other content; offering the merge.`);
+	}
+	return { globalVersion, workspaceVersion, globalHash, newer, ...(inconsistentNumbers ? { inconsistentNumbers } : {}) };
+}
+
+const SETTING_LABELS: Record<string, string> = {
+	name: 'name', description: 'type definition', prompt: 'type prompt', statuses: 'statuses', icon: 'icon', color: 'color',
+	category: 'category', isDeprecated: 'enabled / disabled', statusOnSuccessfulRun: 'status after a successful run', statusOnFailedRun: 'status after a failed run'
+};
+
+/** CI-90: template settings other than components that differ (e.g. "statuses"): the merge takes them from the global version. */
+export function otherTemplateChanges(from: object, to: object): string[] {
+	const skip = new Set(['fields', 'updatedAt', 'storageScope', 'version', 'versionHash', 'basedOnGlobalVersion', 'basedOnGlobalHash', 'localVariant', 'skippedGlobalVersion', 'skippedGlobalHash']);
+	const a = from as Record<string, unknown>, b = to as Record<string, unknown>;
+	const empty = (v: unknown) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
+	return [...new Set([...Object.keys(a), ...Object.keys(b)])]
+		.filter(k => !skip.has(k) && !(empty(a[k]) && empty(b[k])) && JSON.stringify(a[k]) !== JSON.stringify(b[k]))
+		.map(k => SETTING_LABELS[k] ?? k);
 }
 
 /** `Global template "Task" has a new version (v4). This workspace uses v3.` */
@@ -116,8 +147,12 @@ export function pickerHint(global: ICustomModule | undefined, workspaceCopy: ICu
 	if (!state?.newer) {
 		return undefined;
 	}
-	const skipped = workspaceCopy?.skippedGlobalVersion;
-	return typeof skipped === 'number' && skipped >= state.globalVersion ? undefined : state;
+	// CI-90: "Don't Remind Me" holds for the version AND the content it was chosen for
+	const skippedVersion = workspaceCopy?.skippedGlobalVersion;
+	const skippedHash = workspaceCopy?.skippedGlobalHash;
+	const skipped = typeof skippedVersion === 'number' && skippedVersion === state.globalVersion
+		&& (skippedHash === undefined ? !state.inconsistentNumbers : skippedHash === state.globalHash);
+	return skipped ? undefined : state;
 }
 
 /** The hint's tooltip: `New template version available (v4)`. */
@@ -129,9 +164,14 @@ export function pickerHintTooltip(globalVersion: number): string {
  * "Don't Remind Me for v4": records `skippedGlobalVersion` on the workspace copy (bookkeeping only: the template's
  * content and version stay, so no history entry is needed).
  */
-export async function skipGlobalVersion(fileService: IFileService, copyFile: URI, globalVersion: number): Promise<void> {
+export async function skipGlobalVersion(fileService: IFileService, copyFile: URI, globalVersion: number, globalHash?: string): Promise<void> {
 	const mod = parseTemplateYaml((await fileService.readFile(copyFile)).value.toString()) as ICustomModule;
 	mod.skippedGlobalVersion = globalVersion;
+	if (globalHash) {
+		mod.skippedGlobalHash = globalHash;
+	} else {
+		delete mod.skippedGlobalHash;
+	}
 	await fileService.writeFile(copyFile, VSBuffer.fromString(stringifyYaml(mod) + '\n'));
 }
 
@@ -223,10 +263,13 @@ export function templateFromChoices(target: ICustomModule, baseFields: readonly 
 	const result: ICustomModule = { ...JSON.parse(JSON.stringify(target)), fields: fields.filter(f => !isLegacyComponent(f)) };
 	delete result.localVariant;
 	delete result.skippedGlobalVersion;
+	delete result.skippedGlobalHash;
 	delete result.versionHash;
 	delete result.storageScope;
 	result.version = version;
 	result.basedOnGlobalVersion = version;
+	// CI-90: the content it was taken from decides later whether the global template has something new
+	result.basedOnGlobalHash = templateContentHash(target);
 	return result;
 }
 

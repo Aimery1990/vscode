@@ -14,7 +14,7 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ICustomField, ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
 import {
 	computeTemplateChangeState, createTemplateSnapshot, findLiveTemplate, findTemplateLocations, knownTemplateVersion, snapshotAfterUpdate,
-	templateChangedMessage, TemplateStepDecision, templateUpdateSteps, templateVersionOf
+	normalizeTemplateFields, templateChangedMessage, TemplateStepDecision, templateUpdateSteps, templateVersionOf
 } from '../../common/templateSnapshot.js';
 import {
 	applyNewTicketsChoice, backupWorkspaceTemplate, defaultNewTicketsChoice, describeHistoryEntry, globalNewerMessage, globalNewerState,
@@ -101,12 +101,13 @@ suite('template versions (CI-84)', () => {
 		assert.strictEqual(loc.global?.module.name, 'Global');
 		assert.strictEqual(loc.workspaceCopy?.root.path, '/wsA');
 		const state = globalNewerState(loc.global?.module, loc.workspaceCopy?.module);
-		assert.deepStrictEqual(state, { globalVersion: 4, workspaceVersion: 3, newer: true });
+		assert.deepStrictEqual([state?.globalVersion, state?.workspaceVersion, state?.newer], [4, 3, true]);
 		assert.strictEqual(globalNewerMessage('Task', 4, 3), 'Global template "Task" has a new version (v4). This workspace uses v3.');
 		assert.strictEqual(ticketVersionHint(4, 3), 'A newer template version is available (v4). This ticket uses v3.');
 		// same content, or already based on v4: not newer
 		assert.strictEqual(globalNewerState(tpl(F2, { version: 4 }), tpl(F2, { version: 1 }))?.newer, false);
-		assert.strictEqual(globalNewerState(tpl(F2, { version: 4 }), tpl(F1, { version: 4, basedOnGlobalVersion: 4 }))?.newer, false);
+		// CI-90: a copy recording the global content it was taken from: the hash decides, not the numbers
+		assert.strictEqual(globalNewerState(tpl(F2, { version: 4 }), tpl(F1, { version: 4, basedOnGlobalVersion: 4, basedOnGlobalHash: templateContentHash(tpl(F2)) }))?.newer, false);
 	});
 
 	test('tickets grouped by version, newest old version first, unknown versions last', () => {
@@ -184,9 +185,9 @@ suite('template versions (CI-84)', () => {
 		const copy = copyOf(wsA);
 		await write(copy, tpl(F1, { version: 3, basedOnGlobalVersion: 3 }));
 		assert.strictEqual(pickerHint(tpl(F1, { version: 3 }), await read(copy)), undefined, 'same version: no hint');
-		assert.strictEqual(pickerHint(tpl(F2, { version: 2 }), await read(copy)), undefined, 'older global: no hint');
+		assert.strictEqual(pickerHint(tpl(F2, { version: 2 }), await read(copy))?.inconsistentNumbers, true, 'CI-90: other content with a lower number: offered anyway');
 		assert.strictEqual(pickerHint(tpl(F2, { version: 4 }), undefined), undefined, 'no workspace copy (uses global): no hint');
-		assert.deepStrictEqual(pickerHint(tpl(F2, { version: 4 }), await read(copy)), { globalVersion: 4, workspaceVersion: 3, newer: true });
+		assert.deepStrictEqual(pickerHint(tpl(F2, { version: 4 }), await read(copy)), { globalVersion: 4, workspaceVersion: 3, globalHash: templateContentHash(tpl(F2, { version: 4 })), newer: true });
 		assert.strictEqual(pickerHintTooltip(4), 'New template version available (v4)');
 		const before = templateContentHash(await read(copy));
 		await skipGlobalVersion(fileService, copy, 4);
@@ -194,6 +195,46 @@ suite('template versions (CI-84)', () => {
 		assert.deepStrictEqual([skipped.skippedGlobalVersion, skipped.version, templateContentHash(skipped)], [4, 3, before], 'bookkeeping only');
 		assert.strictEqual(pickerHint(tpl(F2, { version: 4 }), skipped), undefined, 'skipped v4: hidden');
 		assert.strictEqual(pickerHint(tpl(F2, { version: 5 }), skipped)?.globalVersion, 5, 'v5: back');
+	});
+
+	test('CI-90: a copy claiming basedOn v3 while global is v2 with other content gets the hint (reset global)', async () => {
+		const STATUSES_V1 = [{ id: 'todo', label: 'Todo', color: '#818cf8', category: 'Todo' as const }, { id: 'done', label: 'Done', color: '#34d399', category: 'Done' as const }];
+		const STATUSES_V2 = [...STATUSES_V1, { id: 'archived', label: 'Archived', color: '#94a3b8', category: 'Removed' as const }];
+		const globalV3 = tpl(F1, { version: 3, statuses: STATUSES_V1 });
+		// the copy was taken from global v3 (recording its content hash)
+		const copy = templateFromChoices(globalV3, F1, new Map());
+		assert.deepStrictEqual([copy.version, copy.basedOnGlobalVersion, copy.basedOnGlobalHash], [3, 3, templateContentHash(globalV3)]);
+		// global reset to v1, then "Archived" added and saved: v2 with other content
+		const globalV2 = tpl(F1, { version: 2, statuses: STATUSES_V2 });
+		const hint = pickerHint(globalV2, copy);
+		assert.deepStrictEqual([hint?.newer, hint?.globalVersion, hint?.inconsistentNumbers], [true, 2, true], 'offered, whatever the numbers say');
+		// the merge takes the new statuses
+		const merged = templateFromChoices(globalV2, normalizeTemplateFields(copy), new Map());
+		assert.deepStrictEqual(merged.statuses?.map(x => x.label), ['Todo', 'Done', 'Archived']);
+		assert.strictEqual(pickerHint(globalV2, merged), undefined, 'after the merge: nothing new');
+		// global reset to v1 with the very content the copy was taken from: nothing new despite the numbers
+		assert.strictEqual(pickerHint(tpl(F1, { version: 1, statuses: STATUSES_V1 }), copy), undefined);
+	});
+
+	test('CI-90: legacy copies (no basedOnGlobalHash) compare content: equal means no hint, different means hint', () => {
+		const legacyEqual = tpl(F1, { version: 3, basedOnGlobalVersion: 3 });
+		assert.strictEqual(pickerHint(tpl(F1, { version: 2 }), legacyEqual), undefined);
+		const legacyOther = tpl(F2, { version: 3, basedOnGlobalVersion: 3 });
+		assert.strictEqual(pickerHint(tpl(F1, { version: 2 }), legacyOther)?.newer, true);
+	});
+
+	test('CI-90: "Don\'t Remind Me" is keyed by version AND content', async () => {
+		const copy = copyOf(wsA);
+		await write(copy, templateFromChoices(tpl(F1, { version: 3 }), F1, new Map()));
+		const g4 = tpl(F2, { version: 4 });
+		await skipGlobalVersion(fileService, copy, 4, templateContentHash(g4));
+		const skipped = await read(copy);
+		assert.strictEqual(skipped.skippedGlobalHash, templateContentHash(g4));
+		assert.strictEqual(pickerHint(g4, skipped), undefined, 'that v4: hidden');
+		const otherV4 = tpl([...F2, { id: 'due', label: 'Due', type: 'date' }], { version: 4 });
+		assert.strictEqual(pickerHint(otherV4, skipped)?.globalVersion, 4, 'another v4 content (e.g. after a reset): shown');
+		// a legacy skip (no hash) never hides a copy whose numbers disagree with the content
+		assert.notStrictEqual(pickerHint(tpl(F2, { version: 3 }), { ...skipped, skippedGlobalVersion: 3, skippedGlobalHash: undefined }), undefined);
 	});
 
 	test('Merge All: new and modified components taken, each deleted one kept or removed as answered', () => {

@@ -22,6 +22,7 @@ import { IWorkspacesExplorerService, WORKSPACE_PANE_VIEW_ID } from '../../worksp
 import { WorkspacesExplorerPane } from '../../workspacesExplorer/browser/workspacesExplorerPane.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { stringifyYaml } from '../../customModules/browser/customModulesService.js';
+import { templateContentHash } from '../../customModules/common/templateSnapshot.js';
 import { ICustomModule, IActionButton, normalizeNumberFieldValue, numberFieldRulesFromAttributes } from '../../entityPersistence/common/entityPersistence.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { AccountManagementDialog } from '../../accountManagement/browser/accountManagementDialog.js';
@@ -1546,7 +1547,7 @@ export async function createOrEditAgentDialog(
 					const localYamlUri = URI.joinPath(wsRootUri, '.agents', 'entity_type', 'agent.yaml');
 					// CI-84: an existing workspace copy is the workspace's template; only a missing one is created
 					if (!await fileService.exists(localYamlUri)) {
-						const yamlContent = stringifyYaml({ ...activeAgentModule, storageScope: 'workspace', basedOnGlobalVersion: activeAgentModule.basedOnGlobalVersion ?? activeAgentModule.version ?? 1 });
+						const yamlContent = stringifyYaml({ ...activeAgentModule, storageScope: 'workspace', basedOnGlobalVersion: activeAgentModule.basedOnGlobalVersion ?? activeAgentModule.version ?? 1, basedOnGlobalHash: activeAgentModule.basedOnGlobalHash ?? templateContentHash(activeAgentModule) });
 						await fileService.writeFile(localYamlUri, VSBuffer.fromString(yamlContent));
 					}
 				}

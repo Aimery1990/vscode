@@ -493,6 +493,9 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				if (existingMod && typeof existingMod.basedOnGlobalVersion === 'number' && m.basedOnGlobalVersion === undefined) {
 					m.basedOnGlobalVersion = existingMod.basedOnGlobalVersion;
 				}
+				if (existingMod && typeof existingMod.basedOnGlobalHash === 'string' && m.basedOnGlobalHash === undefined) {
+					m.basedOnGlobalHash = existingMod.basedOnGlobalHash;
+				}
 
 				const isContentChanged = !existingMod || plan.bumped || existingMod.versionHash !== plan.versionHash ||
 					JSON.stringify(this._stripModuleTransientMeta(m)) !== JSON.stringify(this._stripModuleTransientMeta(existingMod));

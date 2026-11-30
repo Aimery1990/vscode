@@ -93,6 +93,9 @@ function openPanel(input: Parameters<MergePanel>[0], themeSource: HTMLElement | 
 			column('template-merge-right', `Global (${gv})`, 'global', input.globalFields)));
 		const list = append(box, $('div.template-merge-steps', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
 		append(list, $('div', { style: 'font-weight: 600;' }, `Changes (${input.steps.length})`));
+		if (input.otherChanges?.length) {
+			append(list, $('div.template-merge-other-changes', { style: 'opacity: 0.85;' }, `Also changed: ${input.otherChanges.join(', ')} (merged in with the new version)`));
+		}
 		for (const step of input.steps) {
 			const row = append(list, $('div.template-merge-step', { 'data-step-key': step.key, style: 'display: flex; align-items: center; justify-content: space-between; gap: 8px;' }));
 			append(row, $('span', undefined, describeTemplateStep(step)));
