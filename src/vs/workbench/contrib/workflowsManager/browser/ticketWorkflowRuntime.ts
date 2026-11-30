@@ -9587,7 +9587,10 @@ atexit.register(_anyagent_capture_exit_output)
 			const fetchOptions: RequestInit = {
 				method,
 				headers: reqHeaders,
-				signal: controller.signal
+				signal: controller.signal,
+				// CI-34: a request that carries a credential is never written to the browser's HTTP disk cache (a response
+				// that echoes the secret would otherwise end up on disk unmasked)
+				...(credentials.secrets.length ? { cache: 'no-store' as RequestCache } : {})
 			};
 			if (bodyData !== undefined) {
 				fetchOptions.body = bodyData;

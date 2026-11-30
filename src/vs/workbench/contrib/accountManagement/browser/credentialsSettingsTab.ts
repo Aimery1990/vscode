@@ -306,12 +306,25 @@ export class CredentialsSettingsTab extends Disposable {
 		const detail = usage.count > 0
 			? `Used by ${usage.count} component${usage.count === 1 ? '' : 's'} (${usage.files.length} file${usage.files.length === 1 ? '' : 's'}). They will fail with "Credential '${entry.title}/…' not found" until you pick another credential.`
 			: 'Not used by any component.';
-		const { confirmed } = await this.dialogService.confirm({
-			type: usage.count > 0 ? 'warning' : 'question',
-			message: `Delete credential '${entry.title}'?`,
-			detail: `${detail}\nThe secret values are removed from secure storage. This cannot be undone.`,
-			primaryButton: 'Delete'
-		});
+		// the Settings overlay sits above every workbench layer: hide it while the (in-window) confirm dialog is open
+		const overlay = this.container?.closest<HTMLElement>('.anyagent-account-modal-overlay');
+		const display = overlay?.style.display ?? '';
+		if (overlay) {
+			overlay.style.display = 'none';
+		}
+		let confirmed = false;
+		try {
+			confirmed = (await this.dialogService.confirm({
+				type: usage.count > 0 ? 'warning' : 'question',
+				message: `Delete credential '${entry.title}'?`,
+				detail: `${detail}\nThe secret values are removed from secure storage. This cannot be undone.`,
+				primaryButton: 'Delete'
+			})).confirmed;
+		} finally {
+			if (overlay) {
+				overlay.style.display = display;
+			}
+		}
 		if (!confirmed) {
 			return;
 		}
