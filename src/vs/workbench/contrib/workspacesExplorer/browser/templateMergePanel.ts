@@ -136,7 +136,9 @@ function openPanel(input: Parameters<MergePanel>[0], themeSource: HTMLElement | 
 
 	const renderCompare = () => {
 		clearNode(box);
-		append(box, $('div', { style: 'font-size: 14px; font-weight: 600;' }, `New template version available: "${input.name}" ${wv} → ${gv}`));
+		append(box, $('div.template-merge-title', { style: 'font-size: 14px; font-weight: 600;' }, input.workspaceLabel
+			? `${input.workspaceLabel}: "${input.name}" ${wv} → ${gv}`
+			: `New template version available: "${input.name}" ${wv} → ${gv}`));
 		append(box, $('div', { style: 'opacity: 0.75;' }, 'Pick what this workspace\'s template takes from the new version. Unchecked changes keep the workspace\'s version. Existing tickets are not changed; data is never deleted.'));
 		append(box, $('div', { style: 'display: flex; gap: 10px;' },
 			column('template-merge-left', `This workspace (${wv})`, 'workspace'),
@@ -165,8 +167,8 @@ function openPanel(input: Parameters<MergePanel>[0], themeSource: HTMLElement | 
 				...(row.detail ? [$('span', { style: 'opacity: 0.65; margin-left: 6px;' }, `(${row.detail})`)] : [])));
 		}
 
-		// scope
-		const scopeRow = append(box, $('div.template-merge-scope', { style: 'display: flex; gap: 14px; align-items: center; flex-wrap: wrap;' }));
+		// scope (CI-93: a merge for one named workspace is for that workspace only)
+		const scopeRow = append(input.workspaceLabel ? $('div') : box, $('div.template-merge-scope', { style: 'display: flex; gap: 14px; align-items: center; flex-wrap: wrap;' }));
 		append(scopeRow, $('span', { style: 'opacity: 0.75;' }, 'Update:'));
 		for (const [value, text] of [['thisWorkspace', 'This workspace'], ['allWorkspaces', 'All workspaces with a copy of this template']] as const) {
 			const l = append(scopeRow, $('label', { style: 'display: inline-flex; align-items: center; gap: 5px; cursor: pointer;' }));

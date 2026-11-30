@@ -7,7 +7,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ICustomField, ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import { findTemplateLocations, normalizeTemplateFields, templateVersionOf, versionLabel } from '../../customModules/common/templateSnapshot.js';
-import { applyNewTicketsChoice, INewTicketsChoiceResult, pickerHint, skipGlobalVersion } from '../../customModules/common/templateVersions.js';
+import { applyNewTicketsChoice, INewTicketsChoiceResult, pickerHint, skipGlobalVersion, templateContentHash, writeWorkspaceTemplateCopy } from '../../customModules/common/templateVersions.js';
 import { applyMergeRows, ITemplateMergeRow, templateMergeRows } from '../../customModules/common/templateMergeRows.js';
 
 /*
@@ -43,6 +43,8 @@ export interface IMergePanelInput {
 	readonly globalFields: readonly ICustomField[];
 	/** UI-57: every difference, one checkable row each. */
 	readonly rows: readonly ITemplateMergeRow[];
+	/** CI-93: the workspace the merge is for (shown in the title); its scope is that workspace only. */
+	readonly workspaceLabel?: string;
 }
 
 export type MergePanel = (input: IMergePanelInput) => Promise<MergePanelResult>;
@@ -65,6 +67,30 @@ export interface IPickerUpgradeResult {
  * The type picker's upgrade: shows the panel when the hint applies, then saves what the person chose. Only the manual
  * new-ticket dialog calls this; automated creation never does.
  */
+/**
+ * CI-93: the merge panel for one workspace's copy (after "Save Module Schema" made a new global version), labelled with
+ * the workspace; the result is written to that copy only (Version History keeps the old one).
+ */
+export async function runWorkspaceCopyMerge(deps: IPickerUpgradeDeps, copy: { readonly root: URI; readonly uri: URI; readonly module: ICustomModule }, global: ICustomModule, label: string, panel: MergePanel): Promise<IPickerUpgradeResult> {
+	const rows = templateMergeRows(copy.module, global);
+	const result = await panel({
+		name: global.name || global.id, workspaceVersion: templateVersionOf(copy.module), globalVersion: templateVersionOf(global),
+		workspaceTemplate: copy.module, globalTemplate: global,
+		workspaceFields: normalizeTemplateFields(copy.module), globalFields: normalizeTemplateFields(global), rows, workspaceLabel: label
+	});
+	switch (result.kind) {
+		case 'notNow':
+		case 'cancel':
+			return { outcome: result.kind };
+		case 'skipVersion':
+			await skipGlobalVersion(deps.fileService, copy.uri, templateVersionOf(global), templateContentHash(global));
+			return { outcome: 'skipped' };
+	}
+	const merged = applyMergeRows(copy.module, global, rows, result.selected, result.removeComponents);
+	await writeWorkspaceTemplateCopy(deps.fileService, copy.root, copy.uri, merged);
+	return { outcome: 'merged', written: { written: [copy.uri], kept: [] }, template: merged };
+}
+
 export async function runPickerTemplateUpgrade(deps: IPickerUpgradeDeps, workspaceRoot: URI, typeId: string, panel: MergePanel): Promise<IPickerUpgradeResult> {
 	const loc = await findTemplateLocations(deps.fileService, deps.globalTemplateDir, workspaceRoot, typeId);
 	const global = loc.global?.module;

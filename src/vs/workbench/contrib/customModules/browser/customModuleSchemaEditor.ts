@@ -70,7 +70,10 @@ import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/work
 import { STATUS_CATEGORIES } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { changeTicketsToVersion, showTicketsUsingTemplate } from './templateTicketsUpdate.js';
 import { showTemplateVersionHistory } from './templateVersionHistory.js';
-import { hasUnsavedChanges, templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
+import { findTemplateLocations, hasUnsavedChanges, templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
+import { offerWorkspaceUpdates } from './templateSavedWorkspaces.js';
+import { createSavedWorkspacesPanel } from './templateSavedWorkspacesPanel.js';
+import { showTemplateMergePanel } from '../../workspacesExplorer/browser/templateMergePanel.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
@@ -570,7 +573,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			} else {
 				currentModules.push(moduleToSave);
 			}
+			const versionBefore = templateVersionOf(this._activeModule);
 			await this.customModulesService.saveCustomModules(currentModules, wsUri, { autoSave: !options?.explicit });
+			// CI-93: an explicit save that made a new global version: offer it to the workspaces with their own copy
+			if (options?.explicit && typeof moduleToSave.version === 'number' && moduleToSave.version > versionBefore) {
+				void this._offerNewVersionToWorkspaces(moduleToSave.id);
+			}
 			// CI-84: the save sets the version from the content; show it
 			if (typeof moduleToSave.version === 'number' && this._activeModule && this._activeModule.id.toLowerCase() === moduleToSave.id.toLowerCase()) {
 				this._activeModule.version = moduleToSave.version;
@@ -622,6 +630,27 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	}
 
 	private _renderSeq = 0;
+
+	/**
+	 * CI-93: "<name> v3 saved. Workspaces using this template:" (non-blocking), or a short message when no workspace has
+	 * its own copy. Only after "Save Module Schema" made a new global version.
+	 */
+	private async _offerNewVersionToWorkspaces(templateId: string): Promise<void> {
+		try {
+			const fileService = this._instantiationService.invokeFunction(accessor => accessor.get(IFileService));
+			const globalDir = this.customModulesService.getGlobalEntityTypeDir();
+			const global = (await findTemplateLocations(fileService, globalDir, undefined, templateId)).global?.module;
+			if (!global) {
+				return;
+			}
+			const workspaces = (await this._instantiationService.invokeFunction(accessor => accessor.get(IWorkspacesExplorerService)).getWorkspaces()).map(w => ({ uri: w.uri, name: w.name }));
+			const theme = this._container ?? undefined;
+			await offerWorkspaceUpdates({ fileService, notificationService: this.notificationService, globalTemplateDir: globalDir, workspaces }, global,
+				createSavedWorkspacesPanel(theme), input => showTemplateMergePanel(input, theme));
+		} catch (err) {
+			console.error('[CustomModuleSchemaEditor] Failed to list the workspaces using the template:', err);
+		}
+	}
 
 	/** CI-87: shows "Unsaved changes" while the module differs from its last versioned save. */
 	private _updateUnsavedIndicator(mod: ICustomModule): void {
