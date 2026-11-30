@@ -347,8 +347,8 @@ export class WorkflowCanvasSyncController implements IDisposable {
 	// ------------------------------------------------------------------ lock button
 
 	/**
-	 * The toolbox section with the Lock / Unlock button (UI-63): a toolbox item like its neighbours (same box), the codicon
-	 * on top and a small label under it, kept visible in the compact (narrow) toolbox too.
+	 * The toolbox section with the Lock / Unlock button: a toolbox item like its neighbours (same box, UI-63), icon only
+	 * (UI-64): `unlock` in the normal toolbox color, `lock` with an amber tint when locked.
 	 */
 	renderLockButton(parent: HTMLElement, compact: boolean = false): void {
 		this._lockButtonStore.clear();
@@ -362,13 +362,10 @@ export class WorkflowCanvasSyncController implements IDisposable {
 			type: 'button',
 			'data-role': 'workflow-lock-btn',
 			'aria-pressed': String(locked),
-			'aria-label': locked ? 'Locked: click to unlock' : 'Lock this canvas',
-			title: locked
-				? 'Locked: click to unlock'
-				: 'Lock: make this canvas read-only; AI tools, scripts, migrations and template updates can not change it. Runs still work.'
+			'aria-label': locked ? 'Locked: click to unlock' : 'Lock this workflow',
+			title: locked ? 'Locked: click to unlock' : 'Lock this workflow'
 		}));
 		append(btn, $('span' + ThemeIcon.asCSSSelector(locked ? Codicon.lock : Codicon.unlock)));
-		append(btn, $('span.item-label.wf-canvas-lock-btn-label', undefined, locked ? 'Unlock' : 'Lock'));
 		btn.disabled = this._lockBusy;
 		this._lockButtonStore.add(addDisposableListener(btn, 'click', e => {
 			e.stopPropagation();

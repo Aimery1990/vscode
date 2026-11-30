@@ -9014,7 +9014,7 @@ Node Component Palette & Configuration Modal
 	gap: 6px;
 }
 
-/* UI-63: a toolbox item like Run / Step (same box); icon on top, small label under it, also in the compact toolbox */
+/* UI-63 / UI-64: a toolbox item like Run / Step (same box), icon only, centered */
 .workflow-toolbar-item.wf-canvas-lock-btn {
 	/* a <button> is border-box by default; the other toolbox items (divs) are content-box */
 	box-sizing: content-box;
@@ -9022,44 +9022,27 @@ Node Component Palette & Configuration Modal
 	margin: 0;
 	font: inherit;
 	color: var(--vscode-foreground, #cccccc);
-	overflow: hidden;
 }
 
-.workflow-toolbar-item.wf-canvas-lock-btn .wf-canvas-lock-btn-label {
-	max-width: 100%;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+/* the same content height as Run (icon + label) in the full toolbox; the compact toolbox has fixed 36px items */
+.workflow-toolbar-item.wf-canvas-lock-btn:not(.compact-item) {
+	min-height: 40px;
 }
 
-.workflow-toolbar-item.wf-canvas-lock-btn.compact-item {
-	flex-direction: column !important;
-	gap: 1px !important;
-}
-
-.workflow-toolbar-item.wf-canvas-lock-btn.compact-item .codicon {
-	font-size: 13px;
-}
-
-.workflow-toolbar-item.wf-canvas-lock-btn.compact-item .wf-canvas-lock-btn-label {
-	font-size: 8px;
-}
-
-/* locked: a subtle amber tint, the lock icon, label "Unlock" */
+/* locked: the lock icon with an amber tint and a subtle filled background */
 .workflow-toolbar-item.wf-canvas-lock-btn.locked {
-	background: rgba(245, 158, 11, 0.14);
-	border-color: rgba(217, 119, 6, 0.55);
+	background: rgba(245, 158, 11, 0.16);
+	border-color: rgba(217, 119, 6, 0.6);
 	color: var(--vscode-editorWarning-foreground, #cca700);
 }
 
-.workflow-toolbar-item.wf-canvas-lock-btn.locked .wf-canvas-lock-btn-label {
+.workflow-toolbar-item.wf-canvas-lock-btn.locked .codicon {
 	color: var(--vscode-editorWarning-foreground, #cca700);
-	font-weight: 600;
 }
 
 .workflow-toolbar-item.wf-canvas-lock-btn.locked:hover {
-	background: rgba(245, 158, 11, 0.22);
-	border-color: rgba(217, 119, 6, 0.8);
+	background: rgba(245, 158, 11, 0.24);
+	border-color: rgba(217, 119, 6, 0.85);
 }
 
 .workflow-toolbar-item.wf-canvas-lock-btn:disabled {
