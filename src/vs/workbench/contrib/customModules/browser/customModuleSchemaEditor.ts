@@ -30,6 +30,8 @@ import { IClipboardService } from '../../../../platform/clipboard/common/clipboa
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { CredentialFieldPicker } from './credentialFieldPicker.js';
+import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -499,6 +501,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}
 		}
 		return val;
+	}
+
+	/**
+	 * CI-34: credential picker next to a setting that takes a secret or a login (Title, then item; stores only
+	 * `{{credential:Title/item}}`), with "Manage Credentials" and the plain-text warning.
+	 */
+	/** CI-34: browser credential pairs with credential references resolved (preview / new tab in the designer). */
+	private async _resolveCredentialRefs(pairs: unknown): Promise<{ readonly creds: unknown[]; readonly resolver: CredentialRunResolver }> {
+		const resolver = new CredentialRunResolver((title, item) => this._instantiationService.invokeFunction(accessor => accessor.get(ICredentialVaultService)).resolveValue(title, item));
+		return { creds: await resolveCredentialRefsInPairs(pairs, resolver), resolver };
+	}
+
+	private _attachCredentialPicker(input: HTMLInputElement, fieldLabel: string, secret: boolean, extraHidden?: HTMLElement[]): void {
+		const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel, secret, extraHidden });
+		picker.element.style.flex = '1 1 auto';
 	}
 
 	private _syncDraft(immediate: boolean = false): void {
@@ -3841,7 +3858,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						this._syncDraft();
 						const rawUrl = urlInput.value.trim() || 'https://www.google.com';
 						const newTabCtx = await this._getHydratedWorkflowRuntimeContext();
-						let targetUrl = resolveBrowserCredentialUrl(rawUrl, field.credentials, t => this._interpolateSchemaReferences(t, field, allBrowserSchemaFields, newTabCtx)).url;
+						let tabCreds: unknown[];
+						try {
+							tabCreds = (await this._resolveCredentialRefs(field.credentials)).creds;
+						} catch (err) {
+							this.notificationService.error(err instanceof Error ? err.message : String(err));
+							return;
+						}
+						let targetUrl = resolveBrowserCredentialUrl(rawUrl, tabCreds, t => this._interpolateSchemaReferences(t, field, allBrowserSchemaFields, newTabCtx)).url;
 						if (!/^https?:\/\//i.test(targetUrl)) {
 							targetUrl = 'https://' + targetUrl;
 						}
@@ -3924,6 +3948,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									valInp.type = show ? 'text' : 'password';
 									eyeIcon.className = ThemeIcon.asClassName(show ? Codicon.eyeClosed : Codicon.eye);
 								};
+								this._attachCredentialPicker(valInp, `Credential value ${c.key || cIdx + 1}`, true, [eyeBtn]);
 
 								// Delete row button
 								const delBtn = append(row, $('button', {
@@ -11104,6 +11129,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									field.httpAuthToken = tokenIn.value;
 									this._syncDraft();
 								};
+								tokenIn.onchange = () => { this._persistCurrentModule().catch(() => { }); };
+								this._attachCredentialPicker(tokenIn, 'Bearer token', true);
 							} else if (at === 'api_key') {
 								const keyRow1 = append(authConfigContainer, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
 								append(keyRow1, $('span', { style: 'font-size: 10.5px; opacity: 0.7; min-width: 50px;' }, 'Key:'));
@@ -11128,6 +11155,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									field.httpApiKeyValue = keyValIn.value;
 									this._syncDraft();
 								};
+								keyValIn.onchange = () => { this._persistCurrentModule().catch(() => { }); };
+								this._attachCredentialPicker(keyValIn, 'API key value', true);
 
 								const keyRow3 = append(authConfigContainer, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
 								append(keyRow3, $('span', { style: 'font-size: 10.5px; opacity: 0.7; min-width: 50px;' }, 'Add to:'));
@@ -11153,6 +11182,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									field.httpAuthUsername = uIn.value;
 									this._syncDraft();
 								};
+								uIn.onchange = () => { this._persistCurrentModule().catch(() => { }); };
+								this._attachCredentialPicker(uIn, 'Basic auth username', false);
 
 								const pRow = append(authConfigContainer, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
 								append(pRow, $('span', { style: 'font-size: 10.5px; opacity: 0.7; min-width: 50px;' }, 'Password:'));
@@ -11166,6 +11197,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									field.httpAuthPassword = pIn.value;
 									this._syncDraft();
 								};
+								pIn.onchange = () => { this._persistCurrentModule().catch(() => { }); };
+								this._attachCredentialPicker(pIn, 'Basic auth password', true);
 							}
 						};
 						renderAuthConfig();
@@ -17469,14 +17502,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		// {name} of a credential -> its encoded value, the other credentials are request headers; only the masked URL is
 		// shown or stored
 		const runtimeCtx = await this._getHydratedWorkflowRuntimeContext();
-		const resolved = resolveBrowserCredentialUrl(url, field.credentials, t => this._interpolateSchemaReferences(t, field, allFields, runtimeCtx));
+		let vaultCreds: { readonly creds: unknown[]; readonly resolver: CredentialRunResolver };
+		try {
+			vaultCreds = await this._resolveCredentialRefs(field.credentials);
+		} catch (err) {
+			this.notificationService.error(err instanceof Error ? err.message : String(err));
+			return;
+		}
+		const resolved = resolveBrowserCredentialUrl(url, vaultCreds.creds, t => this._interpolateSchemaReferences(t, field, allFields, runtimeCtx));
 		let finalUrl = resolved.url;
 		let shownUrl = resolved.maskedUrl;
 		if (!/^https?:\/\//i.test(finalUrl)) {
 			finalUrl = 'https://' + finalUrl;
 			shownUrl = 'https://' + shownUrl;
 		}
-		const mask = (text: string) => maskSecrets(text, resolved.secrets);
+		const mask = (text: string) => vaultCreds.resolver.mask(maskSecrets(text, resolved.secrets));
 
 		if (openTab) {
 			this._syncDraft();
@@ -17500,7 +17540,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		statusEl.style.color = '#38bdf8';
 
 		try {
-			const result = await this._fetchUrlContent(finalUrl, mask, resolved.headers);
+			const fetched = await this._fetchUrlContent(finalUrl, mask, resolved.headers);
+			const result = { ...fetched, content: vaultCreds.resolver.mask(fetched.content) };
 			if (result.isAuthRequired) {
 				throw new Error(result.rawError || 'Authentication Required');
 			}

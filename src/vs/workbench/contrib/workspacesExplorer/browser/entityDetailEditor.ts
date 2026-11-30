@@ -96,6 +96,8 @@ import { renderCheckConfigForm, renderCheckResultView, renderIgnoreErrorToggle, 
 import { buildCheckTicketValue, effectiveCheckConfig, evaluateCheck, ICheckComponentConfig, ICheckRunResult, isCheckTicketValue, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
 import { canIgnoreError, describeIgnoredFailure, FAILED_IGNORED_BADGE, isIgnoreErrorOn, setIgnoreError } from '../../customModules/common/ignoreError.js';
 import { countStepOutcomes, describeStepCounts, skippedBadgeText, stepSkipReason } from '../../workflowsManager/common/stepOutcome.js';
+import { CredentialFieldPicker } from '../../customModules/browser/credentialFieldPicker.js';
+import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
 import { MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredentials, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
@@ -3801,7 +3803,14 @@ export class EntityDetailEditor extends EditorPane {
 				const card = newTabBtn.closest('.browser-primitive-card') as HTMLElement | null;
 				const urlInput = partsOf(card).browserUrlInput as HTMLInputElement | null;
 				let url = urlInput?.value.trim() || 'https://www.google.com';
-				url = resolveBrowserCredentialUrl(url, this._getBrowserCredentials(newTabBtn.getAttribute('data-field-key') || ''), t => this._interpolateParameters(t)).url;
+				let tabCreds: unknown[];
+				try {
+					tabCreds = (await this._resolveBrowserCredentials(newTabBtn.getAttribute('data-field-key') || '')).creds;
+				} catch (err) {
+					this._notificationService.error(err instanceof Error ? err.message : String(err));
+					return;
+				}
+				url = resolveBrowserCredentialUrl(url, tabCreds, t => this._interpolateParameters(t)).url;
 				if (!/^https?:\/\//i.test(url)) {
 					url = 'https://' + url;
 				}
@@ -9904,14 +9913,21 @@ export class EntityDetailEditor extends EditorPane {
 		}
 
 		// {name} of a credential -> its encoded value; only the masked URL is shown or stored
-		const resolved = resolveBrowserCredentialUrl(url, this._getBrowserCredentials(fieldKey), t => this._interpolateParameters(t));
+		let vaultCreds: { readonly creds: unknown[]; readonly resolver: CredentialRunResolver };
+		try {
+			vaultCreds = await this._resolveBrowserCredentials(fieldKey);
+		} catch (err) {
+			this._notificationService.error(err instanceof Error ? err.message : String(err));
+			return;
+		}
+		const resolved = resolveBrowserCredentialUrl(url, vaultCreds.creds, t => this._interpolateParameters(t));
 		let finalUrl = resolved.url;
 		let shownUrl = resolved.maskedUrl;
 		if (!/^https?:\/\//i.test(finalUrl)) {
 			finalUrl = 'https://' + finalUrl;
 			shownUrl = 'https://' + shownUrl;
 		}
-		const mask = (text: string) => maskSecrets(text, resolved.secrets);
+		const mask = (text: string) => vaultCreds.resolver.mask(maskSecrets(text, resolved.secrets));
 
 		const statusEl = partsOf(card).browserFetchStatus as HTMLElement | null;
 		const contentEl = partsOf(card).browserContentDisplay as HTMLElement | null;
@@ -9938,7 +9954,8 @@ export class EntityDetailEditor extends EditorPane {
 		}
 
 		try {
-			const result = await this._fetchUrlContent(finalUrl, mask, resolved.headers);
+			const fetched = await this._fetchUrlContent(finalUrl, mask, resolved.headers);
+			const result = { ...fetched, content: vaultCreds.resolver.mask(fetched.content) };
 			if (result.isAuthRequired) {
 				throw new Error(result.rawError || 'Authentication Required');
 			}
@@ -10041,6 +10058,15 @@ ${rawErr}
 	 */
 	private _getBrowserCredentials(fieldKey: string): ICredentialPair[] {
 		return pickBrowserCredentials(this._readBrowserTicketValue(fieldKey)?.credentials, this._findTemplateBrowserField(fieldKey)?.credentials);
+	}
+
+	/**
+	 * CI-34: the browser credentials with `{{credential:Title/item}}` references resolved (Settings → Credentials), and
+	 * the resolver that masks the resolved secrets. A missing credential throws its "not found" error.
+	 */
+	private async _resolveBrowserCredentials(fieldKey: string): Promise<{ readonly creds: unknown[]; readonly resolver: CredentialRunResolver }> {
+		const resolver = new CredentialRunResolver((title, item) => this._instantiationService.invokeFunction(accessor => accessor.get(ICredentialVaultService)).resolveValue(title, item));
+		return { creds: await resolveCredentialRefsInPairs(this._getBrowserCredentials(fieldKey), resolver), resolver };
 	}
 
 	/**
@@ -18388,6 +18414,12 @@ ${rawErr}
 			const userInput = createLabeledInput('Username', 'root or {ssh_user}', sshUser, 'text');
 			const passInput = createLabeledInput('Password', 'SSH Password or {ssh_pass}', sshPassword, 'password');
 			const cwdInput = createLabeledInput('Remote Dir (CWD)', '~ or /var/www', sshCwd, 'text');
+			// CI-34: Username / Password can reference a credential (Settings → Credentials) instead of plain text
+			for (const [inp, label, secret] of [[userInput, 'SSH username', false], [passInput, 'SSH password', true]] as const) {
+				const inpWrap = inp.parentElement;
+				const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input: inp, inputHost: inpWrap ?? undefined, container: inpWrap?.parentElement ?? undefined, fieldLabel: label, secret });
+				picker.element.style.fontSize = '10.5px';
+			}
 
 			const getPromptPrefixText = () => {
 				const h = (sshHost || 'remote').trim() || 'remote';
