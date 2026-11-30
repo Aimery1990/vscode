@@ -30,6 +30,9 @@ import { publishStoredComponentResults, ticketRootFieldValue } from '../../workf
 import { SUB_WORKFLOW_DEFINITION_REL_PATH, describeSubWorkflowSource, getSubWorkflowDefinitionUri, parseSubWorkflowDefinition } from '../../workflowsManager/common/subWorkflowTicket.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
+import { isVoiceNoteAudioRelPath } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
+import { hydrateVoiceClipList } from '../../workflowsManager/common/subWorkflowVoiceNoteFiles.js';
+import { inlineVoiceAudioForCopy } from '../common/ticketVoiceNotes.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -1939,6 +1942,11 @@ export class EntityDetailEditor extends EditorPane {
 		input.embeddedFieldId = field.id;
 		input.draftModule = JSON.parse(JSON.stringify(schema));
 		const findDraftField = (module: ICustomModule | undefined) => module?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+		const draftVoiceField = findDraftField(input.draftModule);
+		if (draftVoiceField?.type === 'voice_note' && Array.isArray(draftVoiceField.voiceClips)) {
+			// CI-92: the dialog plays and edits the recordings: load the files into its copy (Save writes them back as files)
+			await hydrateVoiceClipList(this._fileService, ticketUri, draftVoiceField.voiceClips);
+		}
 
 		// The player in the dialog shows the media loaded in this ticket (its value), not the structure's default file
 		const mediaCard = field.type === 'media_player' ? this._findMediaPlayerCard(label) : undefined;
@@ -7103,6 +7111,20 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
+	/** CI-92: what an audio element plays for a Voice Note clip: its inline audio, or its recording file in this ticket. */
+	private _voiceClipAudioSrc(clip: IVoiceNoteClip | undefined): string | undefined {
+		if (!clip) {
+			return undefined;
+		}
+		if (clip.audioDataUrl) {
+			return clip.audioDataUrl;
+		}
+		if (this._entityUri && isVoiceNoteAudioRelPath(clip.audioFile)) {
+			return FileAccess.uriToBrowserUri(URI.joinPath(this._entityUri, ...clip.audioFile.split('/'))).toString(true);
+		}
+		return undefined;
+	}
+
 	public async copyTicketAsJson(btnEl?: HTMLElement | null): Promise<void> {
 		try {
 			await this._flushLiveDomEditsToMemory();
@@ -7115,6 +7137,10 @@ export class EntityDetailEditor extends EditorPane {
 			}
 
 			const payload = EntityDetailEditor._buildTicketJsonObject(this._lastParsedData);
+			if (this._entityUri) {
+				// CI-92: the copy carries the Voice Note recordings inline, so pasting it stores them in the target ticket
+				await inlineVoiceAudioForCopy(this._fileService, this._entityUri, payload);
+			}
 			const jsonStr = JSON.stringify(payload, null, 2);
 			EntityDetailEditor._copiedTicketJsonCache = jsonStr;
 			await this._clipboardService.writeText(jsonStr);
@@ -8277,6 +8303,7 @@ export class EntityDetailEditor extends EditorPane {
 			tempInstance._entityType = 'task';
 			const parsed = tempInstance._parseAllEntityData(ticketContent, readmeContent, instructionContent);
 			const payload = EntityDetailEditor._buildTicketJsonObject(parsed);
+			await inlineVoiceAudioForCopy(fileService, entityUri, payload);
 			const jsonStr = JSON.stringify(payload, null, 2);
 			EntityDetailEditor._copiedTicketJsonCache = jsonStr;
 			await clipboardService.writeText(jsonStr);
@@ -24005,9 +24032,11 @@ ${interpolatedPrompt}`;
 									'#',
 									String(ci + 1)
 								),
-								...(c?.audioDataUrl ? [
-									$<HTMLAudioElement>('audio', { controls: '', preload: 'metadata', src: textOf(c.audioDataUrl), style: 'height: 28px; flex: 1; min-width: 160px;' })
-								] : [])
+								...((() => {
+									// CI-92: a recording is a file in the ticket folder (`audioFile`); old tickets keep it inline
+									const src = this._voiceClipAudioSrc(c);
+									return src ? [$<HTMLAudioElement>('audio', { controls: '', preload: 'metadata', src: textOf(src), style: 'height: 28px; flex: 1; min-width: 160px;' })] : [];
+								})())
 							),
 							...(c?.transcript ? [
 								$('div', { style: 'font-size: 11.5px; line-height: 1.45; color: var(--vscode-foreground); white-space: pre-wrap;' },

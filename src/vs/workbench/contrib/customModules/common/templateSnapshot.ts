@@ -2,7 +2,6 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { VSBuffer } from '../../../../base/common/buffer.js';
 import { StringSHA1 } from '../../../../base/common/hash.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -11,6 +10,7 @@ import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule, normalizeLegac
 import { legacyComponentId, matchSavedComponents } from './componentNames.js';
 import { isFreestyleTicketType } from './freestyleTicket.js';
 import { parseTemplateYaml } from './templateYaml.js';
+import { canonicalVoiceClips, externalizeVoiceArchiveEntries, externalizeVoiceFields, writeTicketStoreWithVoiceFiles } from '../../workspacesExplorer/common/ticketVoiceNotes.js';
 
 /*
  * CI-83 (template update policy B): a ticket created from a template keeps a snapshot of the template's component
@@ -159,6 +159,11 @@ export function canonicalTemplateField(field: ICustomField): Record<string, unkn
 			continue;
 		}
 		if (k === 'outputVariableName' && typeof v === 'string' && v === autoVariableName(field.label)) {
+			continue;
+		}
+		if (k === 'voiceClips' && Array.isArray(v)) {
+			// CI-92: a snapshot keeps the recordings as files, the template inline: the same clips
+			out[k] = canonicalVoiceClips(v);
 			continue;
 		}
 		out[k] = v;
@@ -647,7 +652,12 @@ export async function readTemplateSnapshot(fileService: IFileService, ticketFold
 }
 
 export async function writeTemplateSnapshot(fileService: IFileService, ticketFolder: URI, snapshot: ITemplateSnapshot): Promise<void> {
-	await fileService.writeFile(templateSnapshotUri(ticketFolder), VSBuffer.fromString(JSON.stringify(snapshot, null, '\t') + '\n'));
+	// CI-92: default Voice Note recordings of the template are files in the ticket folder (the clips keep references)
+	await writeTicketStoreWithVoiceFiles(fileService, ticketFolder, templateSnapshotUri(ticketFolder), builder => {
+		const copy = JSON.parse(JSON.stringify(snapshot)) as ITemplateSnapshot;
+		externalizeVoiceFields(copy.fields, builder);
+		return JSON.stringify(copy, null, '\t') + '\n';
+	}, false);
 }
 
 export async function readRemovedValues(fileService: IFileService, ticketFolder: URI): Promise<IRemovedValue[]> {
@@ -667,7 +677,16 @@ export async function readRemovedValues(fileService: IFileService, ticketFolder:
 
 /** CI-85: replaces the archive (an archived value restored by a version change leaves it). */
 export async function writeRemovedValues(fileService: IFileService, ticketFolder: URI, entries: readonly IRemovedValue[]): Promise<void> {
-	await fileService.writeFile(removedValuesUri(ticketFolder), VSBuffer.fromString(JSON.stringify({ version: 1, entries }, null, '\t') + '\n'));
+	await writeRemovedValuesFile(fileService, ticketFolder, entries);
+}
+
+/** CI-92: archived Voice Note values keep their recordings as files in the ticket folder. Never removes recordings. */
+async function writeRemovedValuesFile(fileService: IFileService, ticketFolder: URI, entries: readonly IRemovedValue[]): Promise<void> {
+	await writeTicketStoreWithVoiceFiles(fileService, ticketFolder, removedValuesUri(ticketFolder), builder => {
+		const copy = JSON.parse(JSON.stringify(entries)) as IRemovedValue[];
+		externalizeVoiceArchiveEntries(copy, builder);
+		return JSON.stringify({ version: 1, entries: copy }, null, '\t') + '\n';
+	}, false);
 }
 
 /** CI-85: the archived value of a component that comes back (by id, then by label or a previous label); -1 when none. */
@@ -691,7 +710,7 @@ export async function appendRemovedValues(fileService: IFileService, ticketFolde
 		return;
 	}
 	const all = [...await readRemovedValues(fileService, ticketFolder), ...entries];
-	await fileService.writeFile(removedValuesUri(ticketFolder), VSBuffer.fromString(JSON.stringify({ version: 1, entries: all }, null, '\t') + '\n'));
+	await writeRemovedValuesFile(fileService, ticketFolder, all);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

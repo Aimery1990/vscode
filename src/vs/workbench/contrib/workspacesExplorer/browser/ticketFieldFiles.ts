@@ -7,6 +7,8 @@ import { VSBuffer, encodeHex } from '../../../../base/common/buffer.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ticketFieldSourceOf, TicketFieldSource } from '../common/ticketChangeLog.js';
+import { IVoiceNoteAudioPlan, VoiceNoteAudioPlanBuilder } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
+import { externalizeTicketFileVoiceValues, removeOrphanTicketVoiceFiles, voiceRefsDropped, writeTicketVoiceFiles } from '../common/ticketVoiceNotes.js';
 import {
 	applyTicketFieldReferences, collectTicketFieldReferences, ITicketFieldExternalization, planTicketFieldExternalization,
 	resolveTicketFieldReferencesInContent
@@ -181,6 +183,10 @@ export interface ITicketFileWritePlan {
 	readonly items: ITicketFileWritePlanItem[];
 	/** Field keys referenced by the tracked files of the ticket that are not part of this write. */
 	readonly otherKeys: Set<string>;
+	/** CI-92: the Voice Note recording files to write before the ticket files (values keep only references). */
+	readonly voiceAudio?: IVoiceNoteAudioPlan;
+	/** CI-92: the write dropped a recording reference: unreferenced recording files go to the trash afterwards. */
+	readonly voiceRefsDropped?: boolean;
 }
 
 async function readRaw(fileService: IFileService, uri: URI): Promise<string | undefined> {
@@ -201,6 +207,7 @@ async function readRaw(fileService: IFileService, uri: URI): Promise<string | un
 export async function planTicketFileWrites(fileService: IFileService, configDir: URI, writes: readonly { uri: URI; content: string }[]): Promise<ITicketFileWritePlan> {
 	const ticketFolder = dirname(configDir);
 	const items: ITicketFileWritePlanItem[] = [];
+	const voiceBuilder = new VoiceNoteAudioPlanBuilder();
 	for (const w of writes) {
 		const source = ticketFieldSourceOf(basename(w.uri));
 		if (!source) {
@@ -208,8 +215,14 @@ export async function planTicketFileWrites(fileService: IFileService, configDir:
 			continue;
 		}
 		const oldRaw = await readRaw(fileService, w.uri);
-		const oldResolved = oldRaw === undefined ? undefined : await resolveTicketFileContentOf(fileService, source, ticketFolder, oldRaw);
-		const newResolved = await resolveTicketFileContentOf(fileService, source, ticketFolder, w.content);
+		let oldResolved = oldRaw === undefined ? undefined : await resolveTicketFileContentOf(fileService, source, ticketFolder, oldRaw);
+		let newResolved = await resolveTicketFileContentOf(fileService, source, ticketFolder, w.content);
+		// CI-92: Voice Note values keep their recordings as files (`.agents/voice_notes/...`), not inline. The old content
+		// is compared in the same form, so moving inline audio to files is not recorded as a value change.
+		newResolved = externalizeTicketFileVoiceValues(source, newResolved, voiceBuilder);
+		if (oldResolved !== undefined) {
+			oldResolved = externalizeTicketFileVoiceValues(source, oldResolved, new VoiceNoteAudioPlanBuilder());
+		}
 		items.push({ uri: w.uri, content: w.content, source, oldRaw, oldResolved, newResolved, finalContent: newResolved, externalized: [] });
 	}
 
@@ -263,7 +276,9 @@ export async function planTicketFileWrites(fileService: IFileService, configDir:
 		item.externalized.push(...plan);
 		item.finalContent = applyTicketFieldReferences(item.source, item.newResolved, refs);
 	}
-	return { configDir, ticketFolder, items, otherKeys };
+	const voiceAudio = voiceBuilder.build();
+	const dropped = items.some(i => i.source && voiceRefsDropped(i.oldRaw === undefined ? undefined : i.oldResolved, i.newResolved));
+	return { configDir, ticketFolder, items, otherKeys, voiceAudio, voiceRefsDropped: dropped };
 }
 
 /**
@@ -272,6 +287,9 @@ export async function planTicketFileWrites(fileService: IFileService, configDir:
  * written, its ticket file is written with the values inline instead.
  */
 export async function executeTicketFileWritePlan(fileService: IFileService, plan: ITicketFileWritePlan): Promise<void> {
+	if (plan.voiceAudio) {
+		await writeTicketVoiceFiles(fileService, plan.ticketFolder, plan.voiceAudio);
+	}
 	for (const item of plan.items) {
 		try {
 			for (const e of item.externalized) {
@@ -313,6 +331,13 @@ export async function executeTicketFileWritePlan(fileService: IFileService, plan
 			}
 		} catch (err) {
 			console.warn('[TicketFieldFiles] Failed to remove an unreferenced field value file:', err);
+		}
+	}
+	if (plan.voiceRefsDropped) {
+		try {
+			await removeOrphanTicketVoiceFiles(fileService, plan.ticketFolder);
+		} catch (err) {
+			console.warn('[TicketFieldFiles] Failed to remove unreferenced Voice Note recordings:', err);
 		}
 	}
 }

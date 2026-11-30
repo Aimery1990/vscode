@@ -23,6 +23,9 @@ import { getTemplateCreateTypeError } from '../../customModules/common/templateN
 import { SKIP_REASON_DISABLED } from '../common/stepOutcome.js';
 import { PYTHON_TIME_LIMIT_KEY, judgePythonScriptEnd, pickPythonTimeLimitSetting, pythonScriptNeedsHostRpc, pythonTimeLimitMs, resolvePythonTimeLimit } from '../common/pythonScriptLimit.js';
 import { ISubWorkflowContract, ISubWorkflowTicketSummary, buildSubWorkflowContract, buildSubWorkflowTicketMetadata, buildSubWorkflowTicketSummary, getSubWorkflowDefinitionUri, parseSubWorkflowDefinition, subWorkflowSummaryFromMetadata } from '../common/subWorkflowTicket.js';
+import { voiceNoteClipHasAudio } from '../common/subWorkflowVoiceNotes.js';
+import { readVoiceNoteAudioDataUrl } from '../common/subWorkflowVoiceNoteFiles.js';
+import { stripInlineVoiceAudioFromValueText } from '../../workspacesExplorer/common/ticketVoiceNotes.js';
 import { buildPrimitivesCatalog } from '../../customModules/common/componentRegistry.js';
 import { IAgentCredentialService, getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor } from '../../agentsManager/common/qwenTts.js';
@@ -1353,6 +1356,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 			}
 
+			// CI-92: never hand out Voice Note audio (GET_TICKET / GET_OUTPUTS): an old ticket that still has it inline
+			// keeps only the clip sizes; current tickets reference recording files anyway
+			for (const [k, v] of Object.entries(ticketData.customMetadata || {})) {
+				if (typeof v === 'string' && v.includes('audioDataUrl')) {
+					ticketData.customMetadata[k] = stripInlineVoiceAudioFromValueText(v);
+				}
+			}
 			const strictOutputs = this._extractStrictOutputsComponent(ticketData.customMetadata, schema);
 			const ticketOutputs = strictOutputs !== null ? strictOutputs : this._extractTicketOutputs(ticketData.customMetadata, schema);
 
@@ -2451,9 +2461,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								// Voice Note is commentary-only by default — skip execution
 								continue;
 							}
-							const clips = Array.isArray(field.voiceClips) ? field.voiceClips.filter(c => !!c?.audioDataUrl) : [];
+							const clips = Array.isArray(field.voiceClips) ? field.voiceClips.filter(c => voiceNoteClipHasAudio(c)) : [];
 							const rate = typeof field.voicePlaybackRate === 'number' && Number.isFinite(field.voicePlaybackRate) ? field.voicePlaybackRate : 1.0;
-							const playedCount = await this._playVoiceNoteClipsSequentially(clips, rate);
+							const playedCount = await this._playVoiceNoteClipsSequentially(clips, rate, ticketUri);
 							const combinedTranscript = (field.voiceTranscript || clips.map(c => (c.transcript || '').trim()).filter(Boolean).join('\n\n')).trim();
 							stepOutput = combinedTranscript;
 							contextVariables[fieldLabel] = stepOutput;
@@ -10204,12 +10214,14 @@ atexit.register(_anyagent_capture_exit_output)
 	}
 
 	private async _playVoiceNoteClipsSequentially(
-		clips: ReadonlyArray<{ audioDataUrl?: string; mimeType?: string }>,
-		playbackRate: number
+		clips: ReadonlyArray<{ audioDataUrl?: string; audioFile?: string; mimeType?: string }>,
+		playbackRate: number,
+		baseFolder?: URI
 	): Promise<number> {
 		let playedCount = 0;
 		for (const clip of clips) {
-			const dataUrl = clip?.audioDataUrl;
+			// CI-92: a recording stored as a file (relative to the ticket folder) is read only now, for this playback
+			const dataUrl = clip?.audioDataUrl || (baseFolder && clip?.audioFile ? await readVoiceNoteAudioDataUrl(this.fileService, baseFolder, clip.audioFile, clip.mimeType) : undefined);
 			if (!dataUrl) {
 				continue;
 			}

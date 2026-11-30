@@ -102,11 +102,13 @@ export async function applyTemplateDecisionsToTicket(fileService: IFileService, 
 				await writeRemovedValues(fileService, ticketFolder, archive);
 			}
 		}
+		// Archived first (CI-92): a removed Voice Note value keeps its recording files, which the ticket.md write below
+		// would otherwise see as no longer referenced
+		await appendRemovedValues(fileService, ticketFolder, result.removed.map(r => ({ ...r, removedAt: now.toISOString() })));
 		const newContent = replaceTicketValues(content, values);
 		if (newContent !== content) {
 			await writeTicketFile(fileService, ticketMd, newContent, actor);
 		}
-		await appendRemovedValues(fileService, ticketFolder, result.removed.map(r => ({ ...r, removedAt: now.toISOString() })));
 		const nextSnapshot = snapshotAfterUpdate(snapshot, live, result.fields, now);
 		await writeTemplateSnapshot(fileService, ticketFolder, options.targetVersion !== undefined ? { ...nextSnapshot, templateVersion: options.targetVersion } : nextSnapshot);
 		const lines = [...restored.map(l => `Restored archived value: "${l}"`), ...describeTemplateUpdate(result)];

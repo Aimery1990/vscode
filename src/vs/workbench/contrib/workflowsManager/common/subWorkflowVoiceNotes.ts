@@ -168,54 +168,81 @@ export function forEachVoiceNoteClip(nodes: readonly unknown[] | undefined, visi
 }
 
 /**
- * Turns the clips of `nodes` (modified in place: pass a copy) into file references, and returns what has to be written:
+ * Collects what has to happen on disk while clips are turned into file references (shared by Sub-Workflow tickets,
+ * CI-89, and ticket Voice Note components, CI-92). {@link addClip} modifies the clip in place (pass copies):
  *
- * - a clip with audio (`audioDataUrl`) gets `audioFile` = its canonical path (node id / clip id) and `audioBytes`;
+ * - a clip with audio (`audioDataUrl`) gets `audioFile` = its canonical path (owner key / clip id) and `audioBytes`;
  *   the audio is removed from the clip and listed in `writes`;
- * - a clip with only a reference keeps it; when the reference is not its canonical path (the node was copied or
- *   duplicated), the file is listed in `copies` and the reference moves to the canonical path;
+ * - a clip with only a reference keeps it; when the reference is not its canonical path (the node or component was
+ *   copied, duplicated or renamed), the file is listed in `copies` and the reference moves to the canonical path;
  * - a clip with neither (a recording lost before CI-89) is left as is.
  *
- * The same canonical path used twice (two clips with the same node id and clip id) is written once.
+ * The same canonical path used twice (two clips with the same owner key and clip id) is written once.
  */
-export function externalizeVoiceNoteAudio(nodes: readonly unknown[] | undefined): IVoiceNoteAudioPlan {
-	const writes: IVoiceNoteAudioWrite[] = [];
-	const copies: IVoiceNoteAudioCopy[] = [];
-	const referenced = new Set<string>();
-	forEachVoiceNoteClip(nodes, (clip, nodeId) => {
+export class VoiceNoteAudioPlanBuilder {
+	private readonly _writes: IVoiceNoteAudioWrite[] = [];
+	private readonly _copies: IVoiceNoteAudioCopy[] = [];
+	private readonly _referenced = new Set<string>();
+
+	/** Externalizes one clip owned by `ownerKey` (node id or component key). Returns true when the clip changed. */
+	addClip(clip: IVoiceNoteClipAudioFields, ownerKey: string): boolean {
+		const before = `${clip.audioDataUrl === undefined ? '' : 'd'}|${clip.audioFile ?? ''}|${clip.audioBytes ?? ''}|${clip.mimeType ?? ''}`;
 		const parsed = parseAudioDataUrl(clip.audioDataUrl);
 		if (parsed && parsed.base64.length > 0) {
-			const relPath = voiceNoteAudioRelPath(nodeId, clip.id || '', clip.mimeType || parsed.mime);
+			const relPath = voiceNoteAudioRelPath(ownerKey, clip.id || '', clip.mimeType || parsed.mime);
 			const bytes = base64ByteLength(parsed.base64);
-			if (!referenced.has(relPath)) {
-				writes.push({ relPath, dataUrl: clip.audioDataUrl!, bytes });
+			if (!this._referenced.has(relPath)) {
+				this._writes.push({ relPath, dataUrl: clip.audioDataUrl!, bytes });
 			}
-			referenced.add(relPath);
+			this._referenced.add(relPath);
 			clip.audioFile = relPath;
 			clip.audioBytes = bytes;
 			if (!clip.mimeType && parsed.mime) {
 				clip.mimeType = parsed.mime;
 			}
 			delete clip.audioDataUrl;
-			return;
+			return true;
 		}
 		if (typeof clip.audioDataUrl === 'string') {
-			// An empty or non-data URL is not audio worth keeping in the definition
+			// An empty or non-data URL is not audio worth keeping
 			delete clip.audioDataUrl;
 		}
 		if (isVoiceNoteAudioRelPath(clip.audioFile)) {
-			const relPath = voiceNoteAudioRelPath(nodeId, clip.id || '', clip.mimeType || audioMimeForFileName(clip.audioFile));
-			if (relPath !== clip.audioFile && !referenced.has(relPath)) {
-				copies.push({ fromRelPath: clip.audioFile, toRelPath: relPath });
+			const relPath = voiceNoteAudioRelPath(ownerKey, clip.id || '', clip.mimeType || audioMimeForFileName(clip.audioFile));
+			if (relPath !== clip.audioFile && !this._referenced.has(relPath)) {
+				this._copies.push({ fromRelPath: clip.audioFile, toRelPath: relPath });
 			}
-			referenced.add(relPath);
+			this._referenced.add(relPath);
 			clip.audioFile = relPath;
 		} else if (clip.audioFile !== undefined) {
 			delete clip.audioFile;
 			delete clip.audioBytes;
 		}
-	});
-	return { writes, copies, referenced: [...referenced] };
+		const after = `${clip.audioDataUrl === undefined ? '' : 'd'}|${clip.audioFile ?? ''}|${clip.audioBytes ?? ''}|${clip.mimeType ?? ''}`;
+		return before !== after;
+	}
+
+	/** Externalizes every clip object of a `voiceClips` list. Returns true when any clip changed. */
+	addClips(clips: unknown, ownerKey: string): boolean {
+		let changed = false;
+		for (const clip of Array.isArray(clips) ? clips : []) {
+			if (isRecord(clip) && this.addClip(clip as IVoiceNoteClipAudioFields, ownerKey)) {
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
+	build(): IVoiceNoteAudioPlan {
+		return { writes: [...this._writes], copies: [...this._copies], referenced: [...this._referenced] };
+	}
+}
+
+/** Turns the clips of `nodes` (modified in place: pass a copy) into file references; see {@link VoiceNoteAudioPlanBuilder}. */
+export function externalizeVoiceNoteAudio(nodes: readonly unknown[] | undefined): IVoiceNoteAudioPlan {
+	const builder = new VoiceNoteAudioPlanBuilder();
+	forEachVoiceNoteClip(nodes, (clip, nodeId) => builder.addClip(clip, nodeId));
+	return builder.build();
 }
 
 /** The recording files referenced by the clips of `nodes`. */

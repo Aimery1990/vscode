@@ -2,10 +2,10 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ICustomField, ICustomModule, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
+import { externalizeVoiceFields, writeTicketStoreWithVoiceFiles } from '../../workspacesExplorer/common/ticketVoiceNotes.js';
 
 /**
  * A "Freestyle" ticket is created without a template (Custom Module). Its component structure
@@ -221,7 +221,12 @@ export async function readFreestyleSchema(fileService: IFileService, ticketFolde
 }
 
 export async function writeFreestyleSchema(fileService: IFileService, ticketFolderUri: URI, mod: ICustomModule): Promise<void> {
-	await fileService.writeFile(getFreestyleSchemaUri(ticketFolderUri), VSBuffer.fromString(serializeFreestyleSchema(mod)));
+	// CI-92: Voice Note recordings of the structure are files in the ticket folder (the clips keep references)
+	await writeTicketStoreWithVoiceFiles(fileService, ticketFolderUri, getFreestyleSchemaUri(ticketFolderUri), builder => {
+		const copy = JSON.parse(JSON.stringify(mod)) as ICustomModule;
+		externalizeVoiceFields(copy.fields, builder);
+		return serializeFreestyleSchema(copy);
+	}, true);
 }
 
 /** Writes the default structure for a new Freestyle ticket unless the ticket already has one. */

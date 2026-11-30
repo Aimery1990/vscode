@@ -158,23 +158,29 @@ export async function readVoiceNoteAudioDataUrl(fileService: IFileService, folde
  * their audio and which references had no file.
  */
 export async function hydrateVoiceNoteAudio(fileService: IFileService, folderUri: URI, nodes: readonly unknown[] | undefined): Promise<{ loaded: number; missing: string[] }> {
-	const pending: Array<{ clip: { audioDataUrl?: string; audioFile?: string; mimeType?: string } }> = [];
-	forEachVoiceNoteClip(nodes, clip => {
-		if (!clip.audioDataUrl && isVoiceNoteAudioRelPath(clip.audioFile)) {
-			pending.push({ clip });
-		}
-	});
+	const clips: unknown[] = [];
+	forEachVoiceNoteClip(nodes, clip => clips.push(clip));
+	return hydrateVoiceClipList(fileService, folderUri, clips);
+}
+
+/** {@link hydrateVoiceNoteAudio} for a plain list of clips (a ticket's Voice Note component, CI-92). */
+export async function hydrateVoiceClipList(fileService: IFileService, folderUri: URI, clips: readonly unknown[] | undefined): Promise<{ loaded: number; missing: string[] }> {
 	let loaded = 0;
 	const missing: string[] = [];
-	for (const { clip } of pending) {
-		const dataUrl = await readVoiceNoteAudioDataUrl(fileService, folderUri, clip.audioFile!, clip.mimeType);
+	for (const raw of Array.isArray(clips) ? clips : []) {
+		if (!raw || typeof raw !== 'object') {
+			continue;
+		}
+		const clip = raw as { audioDataUrl?: string; audioFile?: string; mimeType?: string };
+		if (clip.audioDataUrl || !isVoiceNoteAudioRelPath(clip.audioFile)) {
+			continue;
+		}
+		const dataUrl = await readVoiceNoteAudioDataUrl(fileService, folderUri, clip.audioFile, clip.mimeType);
 		if (dataUrl) {
-			if (!clip.audioDataUrl) {
-				clip.audioDataUrl = dataUrl;
-				loaded++;
-			}
+			clip.audioDataUrl = dataUrl;
+			loaded++;
 		} else {
-			missing.push(clip.audioFile!);
+			missing.push(clip.audioFile);
 		}
 	}
 	return { loaded, missing };

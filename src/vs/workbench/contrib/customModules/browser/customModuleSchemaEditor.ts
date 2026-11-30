@@ -50,6 +50,7 @@ import { ILayoutService } from '../../../../platform/layout/browser/layoutServic
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { clashesWithBuiltInTicketType } from '../common/templateNameClash.js';
 import { checkTemplateCallCycle, renderSubWorkflowPickerRow, resolveSubWorkflowContract } from './subWorkflowTemplateCard.js';
+import { isVoiceNoteAudioRelPath } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
 import { IWorkflowExecutionService } from '../../workflowsManager/common/workflowExecutionService.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField } from '../common/componentPalette.js';
@@ -18300,7 +18301,7 @@ Check the network connection or click "Open in Tab" / "+ New Tab" to inspect the
 					durationSeconds: c.durationSeconds,
 					transcript: c.transcript,
 					createdAt: c.createdAt,
-					hasAudio: Boolean(c.audioDataUrl)
+					hasAudio: Boolean(c.audioDataUrl) || isVoiceNoteAudioRelPath(c.audioFile)
 				}));
 			}
 			delete clone.httpResponseData;
