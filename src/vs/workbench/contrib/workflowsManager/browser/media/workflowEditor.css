@@ -9006,3 +9006,150 @@ Node Component Palette & Configuration Modal
 .wf-extract-vars-btn.secondary:hover {
 	background: var(--vscode-button-secondaryHoverBackground);
 }
+
+/* ---------------------------------------------------------------------------------------------
+ * CI-100: canvas lock (Lock / Unlock button, "Locked" badge, read-only canvas) and outside changes
+ * ------------------------------------------------------------------------------------------- */
+.wf-lock-section {
+	gap: 6px;
+}
+
+.wf-canvas-lock-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	width: 100%;
+	padding: 5px 8px;
+	border-radius: 6px;
+	border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, rgba(128, 128, 128, 0.45)));
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	font: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.wf-canvas-lock-btn:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.wf-canvas-lock-btn.locked {
+	border-color: var(--vscode-editorWarning-foreground, #cca700);
+	color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.wf-canvas-lock-btn:disabled {
+	opacity: 0.6;
+	cursor: progress;
+}
+
+.wf-canvas-lock-badge {
+	position: absolute;
+	top: 14px;
+	left: 60px;
+	z-index: 40;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 12px;
+	border-radius: 12px;
+	font-size: 12px;
+	font-weight: 600;
+	background: var(--vscode-editorWidget-background);
+	color: var(--vscode-editorWarning-foreground, #cca700);
+	border: 1px solid var(--vscode-editorWarning-foreground, #cca700);
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+	pointer-events: auto;
+}
+
+.wf-canvas-lock-badge.flash {
+	animation: wf-canvas-lock-flash 0.6s ease-in-out 2;
+}
+
+@keyframes wf-canvas-lock-flash {
+	50% {
+		transform: scale(1.12);
+	}
+}
+
+.wf-canvas-external-note {
+	position: absolute;
+	top: 10px;
+	right: 14px;
+	z-index: 40;
+	padding: 3px 10px;
+	border-radius: 10px;
+	font-size: 11px;
+	background: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	opacity: 0;
+	transition: opacity 0.3s ease;
+	pointer-events: none;
+}
+
+.wf-canvas-external-note.visible {
+	opacity: 0.92;
+}
+
+.wf-canvas-sync-banner {
+	display: none;
+	position: absolute;
+	top: 46px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 45;
+	max-width: min(760px, calc(100% - 32px));
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	font-size: 12px;
+	background: var(--vscode-editorWidget-background);
+	color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+	border: 1px solid var(--vscode-editorWarning-foreground, #cca700);
+	box-shadow: 0 4px 14px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+}
+
+.wf-canvas-sync-banner.visible {
+	display: flex;
+}
+
+.wf-canvas-sync-banner > .codicon {
+	color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.wf-canvas-sync-banner-text {
+	flex: 1 1 260px;
+}
+
+.wf-canvas-sync-btn {
+	padding: 4px 10px;
+	border-radius: 4px;
+	border: 1px solid var(--vscode-button-border, transparent);
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.wf-canvas-sync-btn.reload {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+}
+
+.wf-canvas-sync-btn.keep {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+/* A locked canvas is read-only: the editing tools are dimmed (running, logs and zoom stay usable) */
+.workflow-editor-container.wf-canvas-locked .workflow-editor-toolbar > .workflow-toolbar-section:not(.execution-section):not(.wf-lock-section),
+.workflow-editor-container.wf-canvas-locked .workflow-editor-inspector {
+	opacity: 0.5;
+}
+
+.workflow-editor-container.wf-canvas-locked .node-resize-handle {
+	display: none;
+}

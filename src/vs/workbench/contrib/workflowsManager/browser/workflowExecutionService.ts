@@ -76,6 +76,8 @@ import {
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { applyStatusAfterWorkflowRun } from './runCompletionStatus.js';
+import { guardCanvasWrite, reportBlockedCanvasWrite } from './workflowCanvasLockGuard.js';
+import { WorkflowLockedError, applyCanvasLock, isWorkflowLockedError, readCanvasLock } from '../common/workflowCanvasLock.js';
 
 /** A component step of a node pipeline, plus runtime-only bookkeeping the engine writes onto it. */
 type IWorkflowStepComponent = ICustomField & {
@@ -1693,7 +1695,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		return def;
 	}
 
-	public saveSubWorkflowCanvas(subWorkflowId: string, canvas: { nodes: unknown[]; links: unknown[] }): ISubWorkflowDefinition | undefined {
+	public saveSubWorkflowCanvas(subWorkflowId: string, canvas: { nodes: unknown[]; links: unknown[] }, source: string = 'Sub-Workflow canvas'): ISubWorkflowDefinition | undefined {
 		const def = this.getSubWorkflowById(subWorkflowId);
 		if (!def || !def.ticketFolderUri) {
 			return undefined;
@@ -1710,7 +1712,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			outputs: contract.outputs,
 			updatedAt: Date.now()
 		};
-		this.saveSubWorkflow(next);
+		this.saveSubWorkflow(next, source);
 		return this.getSubWorkflowById(def.id) || next;
 	}
 
@@ -1721,7 +1723,15 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		return def;
 	}
 
-	public saveSubWorkflow(def: ISubWorkflowDefinition): void {
+	public saveSubWorkflow(def: ISubWorkflowDefinition, source: string = 'Sub-Workflow save'): void {
+		// CI-100: a locked Sub-Workflow is refused here (its definition as known) and again right before the file is written
+		// (its file on disk, which any window, script or the ticket page may have locked meanwhile)
+		const known = this.getSubWorkflowById(def.id);
+		if (known?.locked && known.ticketFolderUri) {
+			const fileUri = getSubWorkflowDefinitionUri(URI.parse(known.ticketFolderUri));
+			void reportBlockedCanvasWrite(this.fileService, fileUri, { source, change: 'save the Sub-Workflow canvas', notificationService: this.notificationService });
+			throw new WorkflowLockedError(known.id, source, 'save the Sub-Workflow canvas');
+		}
 		// CI-89: a ticket keeps its Voice Note recordings as files in its folder (the definition only references them);
 		// a legacy definition (profile storage) drops them as before
 		let cleaned: ISubWorkflowDefinition;
@@ -1749,7 +1759,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._rebuildSubWorkflowIndexes(list);
 		if (cleaned.ticketFolderUri) {
 			// The ticket file is the definition: every save of its canvas is written there (and ticket.md is updated)
-			this._queueSubWorkflowTicketWrite(cleaned, audioPlan);
+			this._queueSubWorkflowTicketWrite(cleaned, audioPlan, source);
 		} else {
 			this._storeLegacySubWorkflow(cleaned);
 		}
@@ -1760,6 +1770,11 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		const def = this.getSubWorkflowById(id);
 		if (!def) {
 			return;
+		}
+		if (def.locked && def.ticketFolderUri) {
+			// CI-100: a locked Sub-Workflow is not deleted (unlock it first)
+			void reportBlockedCanvasWrite(this.fileService, getSubWorkflowDefinitionUri(URI.parse(def.ticketFolderUri)), { source: 'Delete Sub-Workflow', change: 'delete the Sub-Workflow ticket', notificationService: this.notificationService });
+			throw new WorkflowLockedError(def.id, 'Delete Sub-Workflow', 'delete the Sub-Workflow ticket');
 		}
 		const list = this.getSubWorkflows().filter(s => s !== def);
 		this._rebuildSubWorkflowIndexes(list);
@@ -2085,6 +2100,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					}
 					const result = removeMigratedSubWorkflowNodesFromCanvas(parsed as { nodes?: unknown; links?: unknown }, defs);
 					if (result) {
+						// CI-100: a locked source workflow keeps its canvas (refused, logged; retried on the next start)
+						await guardCanvasWrite(this.fileService, fileUri, result.canvas, { source: 'Sub-Workflow migration', notificationService: this.notificationService });
 						const backupUri = URI.joinPath(folder, '.agents', 'workflow_flowchart.json.bak-subworkflow-migration');
 						if (!await this.fileService.exists(backupUri)) {
 							await this.fileService.writeFile(backupUri, VSBuffer.fromString(text));
@@ -2098,7 +2115,11 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				continue;
 			}
 			for (const def of defs) {
-				this.saveSubWorkflow({ ...def, isHiddenInSource: false });
+				try {
+					this.saveSubWorkflow({ ...def, isHiddenInSource: false }, 'Sub-Workflow migration');
+				} catch (err) {
+					this.logService.warn(`[WorkflowExecution] Sub-Workflow migration: ${err instanceof Error ? err.message : String(err)}`);
+				}
 			}
 		}
 	}
@@ -2267,10 +2288,15 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	}
 
 	/** Writes a Sub-Workflow ticket's definition (and its ticket.md summary when that changed), in order per ticket. */
-	private _queueSubWorkflowTicketWrite(def: ISubWorkflowDefinition, audioPlan?: IVoiceNoteAudioPlan): void {
+	private _queueSubWorkflowTicketWrite(def: ISubWorkflowDefinition, audioPlan?: IVoiceNoteAudioPlan, source: string = 'Sub-Workflow save'): void {
 		const snapshot: ISubWorkflowDefinition = JSON.parse(JSON.stringify(def));
 		const previous = this._subWorkflowTicketWrites.get(def.id) || Promise.resolve();
-		const next = previous.then(() => this._writeSubWorkflowTicket(snapshot, audioPlan)).catch(err => {
+		const next = previous.then(() => this._writeSubWorkflowTicket(snapshot, audioPlan, source)).catch(err => {
+			if (isWorkflowLockedError(err)) {
+				// CI-100: refused (already logged in the work log and notified); the file on disk is unchanged
+				this.logService.warn(`[WorkflowExecution] ${err.message} (${source})`);
+				return;
+			}
 			this.logService.error(`[WorkflowExecution] Failed to write Sub-Workflow ticket '${def.id}':`, err);
 		});
 		this._subWorkflowTicketWrites.set(def.id, next);
@@ -2281,11 +2307,24 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		});
 	}
 
-	private async _writeSubWorkflowTicket(def: ISubWorkflowDefinition, audioPlan?: IVoiceNoteAudioPlan): Promise<void> {
+	private async _writeSubWorkflowTicket(def: ISubWorkflowDefinition, audioPlan?: IVoiceNoteAudioPlan, source: string = 'Sub-Workflow save'): Promise<void> {
 		if (!def.ticketFolderUri) {
 			return;
 		}
 		const folderUri = URI.parse(def.ticketFolderUri);
+		// CI-100: the lock belongs to the file (only the Lock / Unlock button changes it): a save keeps the lock on disk, and
+		// a save that would change a locked definition is refused before anything (recordings, definition) is written
+		const defUri = getSubWorkflowDefinitionUri(folderUri);
+		let diskLock = readCanvasLock(undefined);
+		try {
+			if (await this.fileService.exists(defUri)) {
+				diskLock = readCanvasLock(JSON.parse((await this.fileService.readFile(defUri)).value.toString()));
+			}
+		} catch { /* unreadable: treated as unlocked */ }
+		applyCanvasLock(def, diskLock);
+		if (diskLock.locked) {
+			await guardCanvasWrite(this.fileService, defUri, JSON.parse(serializeSubWorkflowDefinition(def)), { source, notificationService: this.notificationService });
+		}
 		// CI-89: the recording files first, so the definition never references a file that is not there yet
 		const audioRefsKey = audioPlan ? JSON.stringify([...audioPlan.referenced].sort()) : undefined;
 		if (audioPlan && (audioPlan.writes.length > 0 || audioPlan.copies.length > 0)) {
@@ -6960,6 +6999,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 									}
 								}
 							}
+							// CI-100: a locked workflow's definition is never changed by a run; only this run-state-only merge (the
+							// telemetry keys above) is allowed into its file, which the guard checks
+							await guardCanvasWrite(this.fileService, flowchartFileUri, parsed, { source: 'Run engine', allowRunStateOnly: true, notificationService: this.notificationService });
 							await this.fileService.writeFile(
 								flowchartFileUri,
 								VSBuffer.fromString(JSON.stringify(parsed, null, 2))

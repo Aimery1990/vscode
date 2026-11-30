@@ -140,7 +140,8 @@ export interface IWorkflowExecutionService {
 	getLatestSubWorkflowRun(subWorkflowId: string): IWorkflowExecutionRun | undefined;
 	/** The currently executing run of this Sub-Workflow if any, otherwise its latest finished snapshot. */
 	getActiveSubWorkflowRun(subWorkflowId: string): IWorkflowExecutionRun | undefined;
-	saveSubWorkflow(def: ISubWorkflowDefinition): void;
+	/** CI-100: throws `WorkflowLockedError` when the Sub-Workflow is locked (`source`: who saves, for the work log). */
+	saveSubWorkflow(def: ISubWorkflowDefinition, source?: string): void;
 	/**
 	 * Loads the Sub-Workflow ticket in `folderUri` (its latest saved definition) and keeps it in the known list; used by
 	 * the Sub-Workflow's own canvas. `undefined` when the folder has no valid definition file.
@@ -151,7 +152,7 @@ export interface IWorkflowExecutionService {
 	 * from them. Writes `.agents/sub_workflow.json` and the ticket.md summary; every caller runs this version from now on.
 	 * Returns the saved definition, or `undefined` for an unknown (or not ticket-backed) Sub-Workflow.
 	 */
-	saveSubWorkflowCanvas(subWorkflowId: string, canvas: { nodes: unknown[]; links: unknown[] }): ISubWorkflowDefinition | undefined;
+	saveSubWorkflowCanvas(subWorkflowId: string, canvas: { nodes: unknown[]; links: unknown[] }, source?: string): ISubWorkflowDefinition | undefined;
 	/**
 	 * Runs the one-time migration of legacy (profile-storage) Sub-Workflows to tickets now, at startup. Idempotent;
 	 * failed migrations are retried later. Never rejects.

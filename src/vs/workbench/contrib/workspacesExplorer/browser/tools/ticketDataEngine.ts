@@ -33,6 +33,8 @@ import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode
 import { parseDependsOn, readDependsOn, setDependsOnLine, setFollowDependenciesLine } from '../../common/ticketDependencies.js';
 import { decodeTicketDescription, readTicketReadmeDescription, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { invalidateTicketDependencyIndex } from '../../../workflowsManager/browser/ticketDependencyUpdater.js';
+import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
 type IJsonObject = { [key: string]: unknown };
@@ -95,6 +97,9 @@ export interface IDeleteTicketToolOptions {
 	move_to_trash?: boolean;
 	worklog_record: IWorklogRecord;
 }
+
+/** The AI tool name shown in lock warnings (CI-100). */
+const DELETE_TICKET_TOOL_NAME = 'anyagent_delete_ticket';
 
 export interface IUpdateTicketToolOptions {
 	workspace_id: string;
@@ -1136,12 +1141,29 @@ export class TicketDataEngine {
 	/**
 	 * 3. anyagent_delete_ticket
 	 */
+	/** CI-100: refuses (throws `WorkflowLockedError`) when the ticket folder holds a locked workflow or Sub-Workflow canvas. */
+	private async _guardLockedCanvases(folderUri: URI, source: string, change: string): Promise<void> {
+		let notificationService: INotificationService | undefined;
+		try {
+			notificationService = this.instantiationService.invokeFunction(accessor => accessor.get(INotificationService));
+		} catch {
+			notificationService = undefined;
+		}
+		for (const name of ['workflow_flowchart.json', 'sub_workflow.json']) {
+			await guardCanvasWrite(this.fileService, URI.joinPath(folderUri, '.agents', name), undefined, { source, change, notificationService });
+		}
+	}
+
 	public async deleteTicket(options: IDeleteTicketToolOptions) {
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 
 		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id, options.parent_path);
 		if (!paths) { throw new Error(`Ticket '${options.ticket_id}' not found.`); }
+
+		// CI-100: a locked workflow / Sub-Workflow is not removed (its canvas is the definition): the error tells the AI to
+		// unlock it first; the attempt is logged in the ticket's work log and notified
+		await this._guardLockedCanvases(paths.folderUri, `AI tool ${DELETE_TICKET_TOOL_NAME}`, 'delete the ticket (mark it Removed)');
 
 		// CI-95: the first Removed-category status of the ticket's template
 		const removedStatusName = (await this.workspacesExplorerService.getStatusInfoForTicket(paths.folderUri, paths.ticketType)).removedStatus;

@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { guardCanvasWrite } from './workflowCanvasLockGuard.js';
+import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
 import { $, append, clearNode, getWindow } from '../../../../base/browser/dom.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -2634,8 +2636,18 @@ export class WorkflowPythonEditorBridge {
 
 		// Commit changes to open WorkflowEditor (if open) and persist to disk
 		if (openEditor) {
-			await openEditor.applySynchronizedFlowchartData(workingData);
+			// CI-100: a locked canvas refuses it (returns false, after the work-log warning and the notification)
+			if (!await openEditor.applySynchronizedFlowchartData(workingData, 'Python sync')) {
+				return false;
+			}
 		} else {
+			try {
+				await guardCanvasWrite(fileService, flowchartJsonUri, workingData, { source: 'Python sync' });
+			} catch (err) {
+				// the user asked for the sync: one message every time (the work log has the warning)
+				notificationService.warn(isWorkflowLockedError(err) ? `Blocked a change to locked workflow ${err.workflowId} from Python sync: ${err.message}` : `Synchronization aborted: ${err instanceof Error ? err.message : String(err)}`);
+				return false;
+			}
 			await fileService.writeFile(flowchartJsonUri, VSBuffer.fromString(JSON.stringify(workingData, null, 2)));
 			const snapshot = entityPersistenceService.getSnapshot(targetWorkflowUri);
 			if (snapshot) {

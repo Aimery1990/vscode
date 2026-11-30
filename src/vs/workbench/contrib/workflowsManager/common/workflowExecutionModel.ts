@@ -183,6 +183,10 @@ export interface ISubWorkflowDefinition {
 	inputs: IWorkflowInputParamDef[];
 	outputs: IWorkflowOutputDef[];
 	isHiddenInSource?: boolean;
+	/** CI-100: the canvas is locked (read-only; programmatic writers are refused). Stored in sub_workflow.json. */
+	locked?: boolean;
+	lockedAt?: string;
+	lockedBy?: string;
 	createdAt: number;
 	updatedAt: number;
 }

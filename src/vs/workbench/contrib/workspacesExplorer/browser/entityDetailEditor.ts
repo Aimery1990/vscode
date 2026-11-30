@@ -31,6 +31,10 @@ import { SUB_WORKFLOW_DEFINITION_REL_PATH, describeSubWorkflowSource, getSubWork
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { isVoiceNoteAudioRelPath } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
+import { ICanvasLock } from '../../workflowsManager/common/workflowCanvasLock.js';
+import { readCanvasFileLock, setCanvasLockFile } from '../../workflowsManager/browser/workflowCanvasLockGuard.js';
+import { IWorkflowExecutionService } from '../../workflowsManager/common/workflowExecutionService.js';
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { hydrateVoiceClipList } from '../../workflowsManager/common/subWorkflowVoiceNoteFiles.js';
 import { inlineVoiceAudioForCopy } from '../common/ticketVoiceNotes.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -1143,6 +1147,8 @@ export class EntityDetailEditor extends EditorPane {
 	/** Sub-Workflow tickets only (CI-23): the definition read from `.agents/sub_workflow.json`, shown read-only. */
 	private _subWorkflowDef: ISubWorkflowDefinition | undefined;
 	private _subWorkflowDefMissing = false;
+	/** CI-100: workflow / Sub-Workflow tickets: their canvas file and its lock (the Lock / Unlock button of the page). */
+	private _canvasLockState: { fileUri: URI; lock: ICanvasLock } | undefined;
 	/** Component card frames of the rendered Freestyle structure, by component id (lowercase). */
 	private _freestyleComponentFrames = new Map<string, HTMLElement>();
 	/** What is being dragged from the toolbox or between component cards. */
@@ -2429,6 +2435,72 @@ export class EntityDetailEditor extends EditorPane {
 		this._subWorkflowDefMissing = !this._subWorkflowDef;
 	}
 
+	/** CI-100: the canvas file of a workflow / Sub-Workflow ticket and its lock; `undefined` for other tickets. */
+	private async _loadCanvasLockState(): Promise<void> {
+		this._canvasLockState = undefined;
+		if (!this._entityUri) {
+			return;
+		}
+		const fileUri = isSubWorkflowTicketType(this._entityType)
+			? getSubWorkflowDefinitionUri(this._entityUri)
+			: (this._entityType || '').toLowerCase() === 'workflow' ? URI.joinPath(this._entityUri, '.agents', 'workflow_flowchart.json') : undefined;
+		if (!fileUri || !await this._fileService.exists(fileUri).catch(() => false)) {
+			return;
+		}
+		this._canvasLockState = { fileUri, lock: await readCanvasFileLock(this._fileService, fileUri) };
+	}
+
+	/** CI-100: the "Lock" / "Unlock" text button (and the "Locked" badge) of a workflow / Sub-Workflow ticket page. */
+	private _buildCanvasLockControls(): HTMLElement[] {
+		const state = this._canvasLockState;
+		if (!state) {
+			return [];
+		}
+		const locked = state.lock.locked;
+		const warn = 'var(--vscode-editorWarning-foreground, #cca700)';
+		const badge = locked ? [$('span.entity-detail-lock-badge', {
+			role: 'status',
+			title: `Locked${state.lock.lockedBy ? ` by ${state.lock.lockedBy}` : ''}${state.lock.lockedAt ? ` at ${new Date(state.lock.lockedAt).toLocaleString()}` : ''}: the canvas is read-only; AI tools, scripts, migrations and template updates can not change it. Runs still work.`,
+			style: `display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 10px; font-size: 0.8em; font-weight: 600; color: ${warn}; border: 1px solid ${warn};`
+		}, $(`span${ThemeIcon.asCSSSelector(Codicon.lock)}`, { style: 'font-size: 12px;' }), $('span', undefined, 'Locked'))] : [];
+		const btn = $<HTMLButtonElement>('button#entity-detail-lock-btn.btn-secondary', {
+			type: 'button',
+			'aria-pressed': String(locked),
+			title: locked ? 'Unlock the canvas so it can be edited again (logged in the work log)' : 'Lock the canvas: read-only; AI tools, scripts, migrations and template updates can not change it. Runs still work.',
+			style: `display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 0.84em; border-radius: 6px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: ${locked ? warn : 'var(--vscode-button-secondaryForeground)'}; border: 1px solid ${locked ? warn : 'var(--vscode-widget-border, rgba(128, 128, 128, 0.35))'};`
+		}, $(`span${ThemeIcon.asCSSSelector(locked ? Codicon.unlock : Codicon.lock)}`, { style: 'font-size: 12px;' }), $('span', undefined, locked ? 'Unlock' : 'Lock'));
+		return [...badge, btn];
+	}
+
+	/** CI-100: Lock / Unlock from the ticket page (an open canvas reloads it from the file). */
+	private async _toggleCanvasLock(): Promise<void> {
+		const state = this._canvasLockState;
+		if (!state) {
+			return;
+		}
+		let user = 'User';
+		try {
+			const identity = this._instantiationService.invokeFunction(accessor => accessor.get(IAnyAgentIdentityService)).identity;
+			user = identity?.email || identity?.accountLabel || 'User';
+		} catch { /* no identity service */ }
+		try {
+			if (isSubWorkflowTicketType(this._entityType) && this._entityUri) {
+				// queued saves of the Sub-Workflow are written first, its cached definition follows the file afterwards
+				await this._instantiationService.invokeFunction(accessor => accessor.get(IWorkflowExecutionService)).loadSubWorkflowTicket(this._entityUri);
+			}
+			const lock = await setCanvasLockFile(this._fileService, state.fileUri, !state.lock.locked, user);
+			if (isSubWorkflowTicketType(this._entityType) && this._entityUri) {
+				await this._instantiationService.invokeFunction(accessor => accessor.get(IWorkflowExecutionService)).loadSubWorkflowTicket(this._entityUri);
+			}
+			if (lock) {
+				this._notificationService.info(lock.locked ? 'Locked: the canvas is read-only until it is unlocked.' : 'Unlocked: the canvas can be edited again.');
+			}
+		} catch (err) {
+			this._notificationService.error(`Could not change the lock: ${err instanceof Error ? err.message : String(err)}`);
+		}
+		await this._resolvePathsAndLoadData();
+	}
+
 	/** Summary card of a Sub-Workflow ticket (name, source workflow, inputs, outputs) with a button to open its canvas. */
 	private _buildSubWorkflowCard(): HTMLElement {
 		const def = this._subWorkflowDef;
@@ -2959,6 +3031,7 @@ export class EntityDetailEditor extends EditorPane {
 			const attachments = await this._getAttachments(this._entityUri);
 			this._attachmentManifest = await readTicketAttachmentManifest(this._fileService, this._entityUri);
 			await this._loadSubWorkflowDefinition(parsed.ticketId);
+			await this._loadCanvasLockState();
 			// A Freestyle ticket has no template: its own structure is stored in its folder
 			const freestyleSchema = isFreestyleTicketType(this._entityType)
 				? (await readFreestyleSchema(this._fileService, this._entityUri) ?? createDefaultFreestyleSchema())
@@ -3412,6 +3485,15 @@ export class EntityDetailEditor extends EditorPane {
 				}
 				await this._resolvePathsAndLoadData();
 				this._notificationService.info(`Refreshed ticket data for '${this._entityName || 'ticket'}'.`);
+				return;
+			}
+
+			// CI-100: Lock / Unlock of a workflow / Sub-Workflow ticket
+			const lockBtn = (target.id === 'entity-detail-lock-btn' ? target : target.closest('#entity-detail-lock-btn')) as HTMLElement | null;
+			if (lockBtn) {
+				e.preventDefault();
+				e.stopPropagation();
+				await this._toggleCanvasLock();
 				return;
 			}
 
@@ -24957,6 +25039,8 @@ ${interpolatedPrompt}`;
 						)
 					] : []),
 					' ',
+					// CI-100: Lock / Unlock (text button) and the "Locked" badge of a workflow / Sub-Workflow ticket
+					...(!wfNode ? this._buildCanvasLockControls().flatMap(el => [el, ' ']) : []),
 					...((this._isEmbeddedInWorkflow || (data.ticketType && data.ticketType.toLowerCase() === 'workflow')) ? [
 						$<HTMLButtonElement>('button#entity-detail-switch-flowchart-btn.btn-secondary', { type: 'button', style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 0.84em; border-radius: 6px; cursor: pointer; background: rgba(13, 148, 136, 0.16); border: 1px solid rgba(45, 212, 191, 0.35); color: #2dd4bf;', title: 'Switch back to Workflow Flowchart View' },
 							part('codicon', $('span.codicon.codicon-type-hierarchy-sub', { style: 'font-size: 12px;' })),

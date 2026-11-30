@@ -9,6 +9,10 @@ import { showExtractVariablesDialog } from './subWorkflowExtractDialog.js';
 import { getSubWorkflowDefinitionUri } from '../common/subWorkflowTicket.js';
 import { voiceNoteClipHasAudio } from '../common/subWorkflowVoiceNotes.js';
 import { hydrateVoiceNoteAudio, readVoiceNoteAudioDataUrl } from '../common/subWorkflowVoiceNoteFiles.js';
+import { WorkflowCanvasSyncController, isLockedCanvasKeyAllowed } from './workflowCanvasSync.js';
+import { reportBlockedCanvasWrite } from './workflowCanvasLockGuard.js';
+import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { $, append, clearNode, h, addDisposableListener, getActiveWindow, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
@@ -155,6 +159,10 @@ interface IFlowchartData {
 	statusOnSuccessfulRun?: string;
 	/** Status of the workflow ticket after a failed run (CI-58); unset: the workspace's Blocked status. */
 	statusOnFailedRun?: string;
+	/** CI-100: the canvas is locked (read-only; programmatic writers are refused). Changed only by the Lock / Unlock button. */
+	locked?: boolean;
+	lockedAt?: string;
+	lockedBy?: string;
 }
 
 /**
@@ -217,6 +225,9 @@ interface IRawFlowchartFile {
 	pythonPath?: string;
 	statusOnSuccessfulRun?: unknown;
 	statusOnFailedRun?: unknown;
+	locked?: unknown;
+	lockedAt?: unknown;
+	lockedBy?: unknown;
 }
 
 /**
@@ -555,6 +566,12 @@ export class WorkflowEditor extends EditorPane {
 	private _flowchartSaveBlocked = false;
 	private _flowchartJsonUri: URI | undefined;
 	private _data: IFlowchartData = { nodes: [], links: [] };
+	/** CI-100: the canvas file on disk (outside changes, own writes) and its lock. */
+	private readonly _canvasSync: WorkflowCanvasSyncController;
+	/** CI-100: the next save skips the outside-change check once ("Keep mine (overwrite)"). */
+	private _forceNextCanvasSave = false;
+	/** CI-100: an edit was made on this canvas that is not written yet (set by every user edit, cleared once written). */
+	private _hasUnsavedCanvasEdits = false;
 	/**
 	 * Set when this editor shows a Sub-Workflow ticket's own canvas (SubWorkflowCanvasEditorInput): `_workflowUri` is the
 	 * ticket folder, the canvas is read from / saved to `.agents/sub_workflow.json` through the execution service.
@@ -838,6 +855,46 @@ export class WorkflowEditor extends EditorPane {
 				void this._flushSaveFlowchartData();
 			}
 		}));
+		this._canvasSync = this._register(new WorkflowCanvasSyncController({
+			fileService: this._fileService,
+			notificationService: this._notificationService,
+			fileUri: () => this._isPureDiagram ? undefined : this._flowchartJsonUri,
+			isSubWorkflow: () => !!this._subWorkflowTicket,
+			data: () => this._data,
+			hasPendingSave: () => this._saveFlowchartTimer !== null || this._hasUnsavedCanvasEdits,
+			hasActiveInlineEditor: () => this._hasActiveInlineNodeEditor(),
+			reloadFromDisk: () => this._reloadCanvasFromDisk(),
+			saveNow: async force => {
+				this._forceNextCanvasSave = force;
+				await this._saveFlowchartData(false, true);
+			},
+			cancelPendingSave: () => {
+				if (this._saveFlowchartTimer) {
+					clearTimeout(this._saveFlowchartTimer);
+					this._saveFlowchartTimer = null;
+				}
+			},
+			settleWrites: async () => {
+				if (this._subWorkflowTicket && this._workflowUri) {
+					await this._workflowExecutionService.loadSubWorkflowTicket(this._workflowUri);
+				}
+			},
+			onLockChanged: async () => {
+				if (this._subWorkflowTicket && this._workflowUri) {
+					// the execution service's copy of the definition holds the lock too (it refuses saves while locked)
+					await this._workflowExecutionService.loadSubWorkflowTicket(this._workflowUri);
+				}
+				this._renderEditor();
+			},
+			currentUser: () => {
+				try {
+					const identity = this._instantiationService.invokeFunction(accessor => accessor.get(IAnyAgentIdentityService)).identity;
+					return identity?.email || identity?.accountLabel || 'User';
+				} catch {
+					return 'User';
+				}
+			}
+		}));
 		WorkflowEditor._openWorkflowEditors.add(this);
 		this._register({ dispose: () => WorkflowEditor._openWorkflowEditors.delete(this) });
 		this._register(this._customModulesService.onDidChangeModules(async () => {
@@ -875,7 +932,11 @@ export class WorkflowEditor extends EditorPane {
 						}
 					}
 				}
-				if (changed) {
+				if (changed && this._canvasSync.isLocked() && this._flowchartJsonUri) {
+					// CI-100: a locked canvas keeps its definition: the component rename is not applied here (refused, logged)
+					await this._reloadCanvasFromDisk();
+					void reportBlockedCanvasWrite(this._fileService, this._flowchartJsonUri, { source: 'Component update (renamed component labels)', change: 'rewrite component label references in node scripts', notificationService: this._notificationService });
+				} else if (changed) {
 					await this._saveFlowchartData();
 					this._renderNodesAndLinks();
 					this._renderInspector();
@@ -888,6 +949,8 @@ export class WorkflowEditor extends EditorPane {
 		this._container = h('div.workflow-editor-container').root;
 		parent.appendChild(this._container);
 		this._accessGate.attach(parent);
+		// CI-100: a locked canvas is read-only (no drag, no edit, no delete); running, logs, zoom and approvals still work
+		this._canvasSync.installReadOnlyGuards(this._container, target => target === this._canvasViewport || target === this._canvas || target === this._nodesContainer);
 	}
 
 	override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
@@ -949,6 +1012,8 @@ export class WorkflowEditor extends EditorPane {
 			: undefined;
 
 		await this._loadFlowchartData();
+		// CI-100: outside changes of the canvas file reload this canvas (or ask, with unsaved edits)
+		this._canvasSync.startWatching();
 		const hasSavedViewport = WorkflowEditor._viewportStateByUri.has(this._getViewportKey());
 		this._renderEditor();
 		if (this._subWorkflowTicket && !hasSavedViewport) {
@@ -996,7 +1061,7 @@ export class WorkflowEditor extends EditorPane {
 		return this._workflowUri?.toString() || '';
 	}
 
-	private async _loadFlowchartData(): Promise<void> {
+	private async _loadFlowchartData(fromDisk: boolean = false): Promise<void> {
 		if (this._workflowUri) {
 			try {
 				await this._workflowExecutionService.loadRunsForWorkflow(this._workflowUri);
@@ -1008,7 +1073,7 @@ export class WorkflowEditor extends EditorPane {
 		if (!this._flowchartJsonUri) { return; }
 
 		// Another editor already holds this workflow in memory: share its data instead of reading a second, diverging copy
-		const loadedPeer = this._getPeerEditors().find(peer => Array.isArray(peer._data?.nodes) && peer._data.nodes.length > 0);
+		const loadedPeer = fromDisk ? undefined : this._getPeerEditors().find(peer => Array.isArray(peer._data?.nodes) && peer._data.nodes.length > 0);
 		if (loadedPeer) {
 			this._data = loadedPeer._data;
 			this._activeRoutingMode = this._data.routingMode || 'orthogonal';
@@ -1019,6 +1084,7 @@ export class WorkflowEditor extends EditorPane {
 			return;
 		}
 
+		let loadedFromDisk: unknown = undefined;
 		try {
 			const exists = await this._fileService.exists(this._flowchartJsonUri);
 			if (exists) {
@@ -1038,6 +1104,7 @@ export class WorkflowEditor extends EditorPane {
 					}
 				}
 
+				loadedFromDisk = parsed;
 				// Normalize nodes
 				const rawNodes = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
 				const nodes: IFlowchartNode[] = rawNodes.map((n: IRawFlowchartNode, idx: number) => ({
@@ -1094,7 +1161,9 @@ export class WorkflowEditor extends EditorPane {
 					routingMode: parsed?.routingMode || 'orthogonal',
 					pythonPath: parsed?.pythonPath || undefined,
 					...(typeof parsed?.statusOnSuccessfulRun === 'string' ? { statusOnSuccessfulRun: parsed.statusOnSuccessfulRun } : {}),
-					...(typeof parsed?.statusOnFailedRun === 'string' ? { statusOnFailedRun: parsed.statusOnFailedRun } : {})
+					...(typeof parsed?.statusOnFailedRun === 'string' ? { statusOnFailedRun: parsed.statusOnFailedRun } : {}),
+					// CI-100: the lock is part of the file
+					...(parsed?.locked === true ? { locked: true, ...(typeof parsed.lockedAt === 'string' ? { lockedAt: parsed.lockedAt } : {}), ...(typeof parsed.lockedBy === 'string' ? { lockedBy: parsed.lockedBy } : {}) } : {})
 				};
 
 				if (this._data.routingMode) {
@@ -1183,6 +1252,10 @@ export class WorkflowEditor extends EditorPane {
 			this._undoStack = [];
 			this._redoStack = [];
 			this._lastSavedStateJson = JSON.stringify(this._data);
+			if (loadedFromDisk !== undefined) {
+				// CI-100: what this canvas knows of its file (its own later writes are recognised by content)
+				this._canvasSync.recordLoaded(loadedFromDisk);
+			}
 			this._rebindOpenNodeSchemaEditors();
 			this._syncPeerEditors();
 		} catch (err) {
@@ -1201,6 +1274,7 @@ export class WorkflowEditor extends EditorPane {
 		if (!this._flowchartJsonUri) { return; }
 		if (!skipHistory) {
 			this._saveFlowchartPendingSkipHistory = false;
+			this._hasUnsavedCanvasEdits = true;
 		}
 		if (immediate) {
 			if (this._saveFlowchartTimer) {
@@ -1227,6 +1301,31 @@ export class WorkflowEditor extends EditorPane {
 			return;
 		}
 		this._flowchartSaveBlocked = false;
+		if (!this._isPureDiagram) {
+			// CI-100: waiting for the user's choice (Reload / Keep mine): nothing is written meanwhile
+			if (this._canvasSync.isConflictPending()) {
+				return;
+			}
+			if (this._canvasSync.isLocked()) {
+				// A locked canvas never writes its definition (run telemetry stays in memory; runs record into the run
+				// files). A user edit that got past the read-only canvas is undone.
+				const userEdit = !this._saveFlowchartPendingSkipHistory;
+				this._saveFlowchartPendingSkipHistory = true;
+				if (userEdit && this._canvasSync.hasLocalEdits()) {
+					await this._reloadCanvasFromDisk();
+					if (this._flowchartJsonUri) {
+						void reportBlockedCanvasWrite(this._fileService, this._flowchartJsonUri, { source: 'Workflow canvas (locked)', change: 'edit the locked canvas', notificationService: this._notificationService });
+					}
+				}
+				return;
+			}
+			if (this._forceNextCanvasSave) {
+				this._forceNextCanvasSave = false;
+			} else if (!await this._canvasSync.checkDisk()) {
+				// changed outside: the canvas reloaded it, or asks what to keep
+				return;
+			}
+		}
 		const skipHistory = this._saveFlowchartPendingSkipHistory;
 		this._saveFlowchartPendingSkipHistory = true;
 
@@ -1255,6 +1354,13 @@ export class WorkflowEditor extends EditorPane {
 				this._isSavingSubWorkflowCanvas = true;
 				try {
 					saved = this._workflowExecutionService.saveSubWorkflowCanvas(this._subWorkflowTicket.id, this._data);
+				} catch (err) {
+					if (isWorkflowLockedError(err)) {
+						// CI-100: locked outside meanwhile: show the locked version
+						await this._reloadCanvasFromDisk();
+						return;
+					}
+					throw err;
 				} finally {
 					this._isSavingSubWorkflowCanvas = false;
 				}
@@ -1262,12 +1368,18 @@ export class WorkflowEditor extends EditorPane {
 					this._notificationService.error(`Sub-Workflow ${this._subWorkflowTicket.id} was not found; the canvas was not saved.`);
 					return;
 				}
+				this._canvasSync.recordOwnWrite();
+				this._hasUnsavedCanvasEdits = false;
 				this._syncPeerEditors();
 				void this._reportSubWorkflowCallCycle(this._workflowUri!);
 				return;
 			}
 
 			await this._fileService.writeFile(this._flowchartJsonUri, VSBuffer.fromString(jsonStr));
+			if (!this._isPureDiagram) {
+				this._canvasSync.recordOwnWrite();
+			}
+			this._hasUnsavedCanvasEdits = false;
 			// Keep other open canvases of this workflow on the same data and redraw them
 			this._syncPeerEditors();
 
@@ -1289,6 +1401,25 @@ export class WorkflowEditor extends EditorPane {
 		} catch (err) {
 			this._notificationService.error(`Failed to save flowchart data: ${err}`);
 		}
+	}
+
+	/**
+	 * CI-100: re-reads the canvas file (changed outside, or the user chose "Reload") and redraws: local unsaved edits are
+	 * dropped; other open canvases of this workflow get the new data too.
+	 */
+	private async _reloadCanvasFromDisk(): Promise<void> {
+		if (this._saveFlowchartTimer) {
+			clearTimeout(this._saveFlowchartTimer);
+			this._saveFlowchartTimer = null;
+		}
+		this._saveFlowchartPendingSkipHistory = true;
+		this._hasUnsavedCanvasEdits = false;
+		if (this._subWorkflowTicket && this._workflowUri) {
+			// the execution service's copy of the definition (used for runs and saves) follows the file too
+			await this._workflowExecutionService.loadSubWorkflowTicket(this._workflowUri);
+		}
+		await this._loadFlowchartData(true);
+		this._renderEditor();
 	}
 
 	/** Last call-cycle error shown for this workflow (CI-38), so auto-save does not repeat it on every edit. */
@@ -1338,6 +1469,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 		this._flowchartOwnerRegistration?.dispose();
 		this._flowchartOwnerRegistration = undefined;
+		this._canvasSync.stopWatching();
 		this._accessGate.reset();
 		super.clearInput();
 	}
@@ -1524,7 +1656,10 @@ export class WorkflowEditor extends EditorPane {
 				}
 				this._ensureNodeFitsPipeline(localNode);
 				this._syncToNode(localNode, true);
-				this._saveFlowchartData(true);
+				if (!this._canvasSync.isLocked()) {
+					// CI-100: a locked canvas keeps run telemetry in memory only (the run is recorded in the run files)
+					this._saveFlowchartData(true);
+				}
 				if (this._nodeComponentRenderRaf === null) {
 					this._nodeComponentRenderRaf = this._targetWindow.requestAnimationFrame(() => {
 						this._nodeComponentRenderRaf = null;
@@ -1554,6 +1689,11 @@ export class WorkflowEditor extends EditorPane {
 		// 2. Center Drawing Viewport (Fixed container for floating controls)
 		const canvasViewport = append(this._container, $('.workflow-canvas-viewport'));
 		this._canvasViewport = canvasViewport;
+		if (!this._isPureDiagram) {
+			// CI-100: "Locked" badge, "Updated from outside" note, the Reload / Keep mine choice
+			this._canvasSync.attachOverlay(canvasViewport);
+			this._canvasSync.refreshLockUi(this._container);
+		}
 
 		// Top-Left Floating Sub-Workflows Dropdown Widget
 		if (!this._isPureDiagram) {
@@ -1914,6 +2054,10 @@ export class WorkflowEditor extends EditorPane {
 		// Global Keydown Delete and Copy/Paste handler
 		this._contentDisposables.add(addDisposableListener(this._targetWindow, 'keydown', (e: KeyboardEvent) => {
 			if (!this.isVisible() || !this._container || this._container.offsetParent === null || !this._targetWindow.document.hasFocus()) {
+				return;
+			}
+			if (this._canvasSync.isLocked() && !isLockedCanvasKeyAllowed(e)) {
+				// CI-100: a locked canvas ignores editing keys (delete, paste, undo, ...)
 				return;
 			}
 			if (this._viewMode === 'fields' || this._targetWindow.document.activeElement?.closest('.workflow-fields-view-container')) {
@@ -4573,6 +4717,11 @@ export class WorkflowEditor extends EditorPane {
 			}
 			this._renderToolbar(parent);
 		};
+
+		// CI-100: Lock / Unlock (a text button: a special function)
+		if (!this._isPureDiagram) {
+			this._canvasSync.renderLockButton(parent);
+		}
 
 		// Section 0: Workflow Execution Controls
 		const execSec = append(parent, $('.workflow-toolbar-section.execution-section'));
@@ -10266,6 +10415,13 @@ export class WorkflowEditor extends EditorPane {
 			this._notificationService.warn('Save the workflow first: a Sub-Workflow is stored as a ticket inside the workflow folder.');
 			return undefined;
 		}
+		if (this._canvasSync.isLocked() && this._flowchartJsonUri) {
+			// CI-100: extracting rewrites this (locked) canvas: refused before the Sub-Workflow ticket is created
+			// (the user clicked: one message every time, not the throttled notice of programmatic writers)
+			const err = await reportBlockedCanvasWrite(this._fileService, this._flowchartJsonUri, { source: 'Extract to Sub-Workflow', change: `replace ${nodeIds.length} node(s) with a Sub-Workflow call` });
+			this._notificationService.warn(`Blocked a change to locked workflow ${err.workflowId} from Extract to Sub-Workflow: ${err.message}`);
+			return undefined;
+		}
 		const newId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 		const callNodeId = newId('node');
 		const placeholder = (frame: { x: number; y: number; width: number; height: number }): IFlowchartNode => ({ id: callNodeId, type: 'round-rect', ...frame, label: cleanName });
@@ -10336,6 +10492,12 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		let def: ISubWorkflowDefinition;
+		if (this._canvasSync.isLocked() && this._flowchartJsonUri) {
+			// CI-100: locked while the variables dialog was open: still nothing is written
+			const err = await reportBlockedCanvasWrite(this._fileService, this._flowchartJsonUri, { source: 'Extract to Sub-Workflow', change: `replace ${nodeIds.length} node(s) with a Sub-Workflow call` });
+			this._notificationService.warn(`Blocked a change to locked workflow ${err.workflowId} from Extract to Sub-Workflow: ${err.message}`);
+			return undefined;
+		}
 		try {
 			def = await this._workflowExecutionService.createSubWorkflowTicket(draft);
 		} catch (err) {
@@ -10663,7 +10825,15 @@ export class WorkflowEditor extends EditorPane {
 					return;
 				}
 				this._pendingSubWorkflowDeleteId = undefined;
-				this._workflowExecutionService.deleteSubWorkflow(sw.id);
+				try {
+					this._workflowExecutionService.deleteSubWorkflow(sw.id);
+				} catch (err) {
+					// CI-100: a locked Sub-Workflow is not deleted (the service logged and notified it)
+					this._renderSubWorkflowDropdown();
+					if (!isWorkflowLockedError(err)) {
+						throw err;
+					}
+				}
 			};
 		}
 	}
@@ -20461,7 +20631,13 @@ export class WorkflowEditor extends EditorPane {
 		);
 	}
 
-	public async applySynchronizedFlowchartData(updatedData: IFlowchartData): Promise<void> {
+	/** Applies the Python / notebook sync to this canvas; false (refused, logged) when the canvas is locked (CI-100). */
+	public async applySynchronizedFlowchartData(updatedData: IFlowchartData, source: string = 'Python sync'): Promise<boolean> {
+		if (this._canvasSync.isLocked() && this._flowchartJsonUri) {
+			const err = await reportBlockedCanvasWrite(this._fileService, this._flowchartJsonUri, { source, change: 'rewrite node code from the Python file' });
+			this._notificationService.warn(`Blocked a change to locked workflow ${err.workflowId} from ${source}: ${err.message}`);
+			return false;
+		}
 		this._data = updatedData;
 		for (const node of this._data.nodes) {
 			if (this._deduplicateNodePipeline(node)) {
@@ -20481,6 +20657,7 @@ export class WorkflowEditor extends EditorPane {
 				this._renderPipelinePanel(this._pipelinePanelEl, activeNode);
 			}
 		}
+		return true;
 	}
 
 	private _collectWorkflowAndNodeVariables(currentNode?: IFlowchartNode): { name: string; source: 'workflow' | 'node' | 'handle'; ticketType?: string }[] {

@@ -223,6 +223,18 @@ export function normalizeSubWorkflowDefinition(raw: unknown, fallbackId?: string
 	if (typeof raw.isHiddenInSource === 'boolean') {
 		def.isHiddenInSource = raw.isHiddenInSource;
 	}
+	// CI-100: the lock is part of the definition file
+	if (raw.locked === true) {
+		def.locked = true;
+		const lockedAt = asString(raw.lockedAt);
+		const lockedBy = asString(raw.lockedBy);
+		if (lockedAt !== undefined) {
+			def.lockedAt = lockedAt;
+		}
+		if (lockedBy !== undefined) {
+			def.lockedBy = lockedBy;
+		}
+	}
 	return def;
 }
 
