@@ -9975,11 +9975,12 @@ atexit.register(_anyagent_capture_exit_output)
 		const runnerPyUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_runner_${timestamp}.py`);
 		const logUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_log_${timestamp}.log`);
 
+		// CI-108: the password never goes into a file: the runner gets it through its process environment
+		// (ANYAGENT_SSH_PASSWORD of a transient, hidden terminal) and removes it before starting ssh
 		const payload = {
 			host,
 			port,
 			user,
-			password,
 			command,
 			cwd,
 			action,
@@ -9999,7 +10000,7 @@ atexit.register(_anyagent_capture_exit_output)
 			'    host = str(req.get("host") or "").strip()',
 			'    port = int(req.get("port") or 22)',
 			'    user = str(req.get("user") or "root").strip() or "root"',
-			'    password = str(req.get("password") or "")',
+			'    password = os.environ.pop("ANYAGENT_SSH_PASSWORD", "")',
 			'    cmd = str(req.get("command") or "pwd")',
 			'    cwd = str(req.get("cwd") or "").strip()',
 			'    timeout_sec = float(req.get("timeoutSec") or 30.0)',
@@ -10173,7 +10174,10 @@ atexit.register(_anyagent_capture_exit_output)
 				config: {
 					name: 'AnyAgent SSH Runner',
 					cwd: tmpDirUri,
-					hideFromUser: true
+					hideFromUser: true,
+					// never revived / persisted (its environment holds the password)
+					isTransient: true,
+					env: { ANYAGENT_SSH_PASSWORD: password }
 				}
 			});
 
@@ -10412,38 +10416,34 @@ atexit.register(_anyagent_capture_exit_output)
 			return;
 		}
 
-		const terminal = await this.terminalService.createTerminal({
-			config: {
-				name: `SSH: ${user}@${host}:${port}`
-			}
-		});
-		this.terminalService.setActiveInstance(terminal);
-		await this.terminalService.revealActiveTerminal();
-
 		if (!password) {
-			await terminal.sendText(`ssh -p ${port} -o StrictHostKeyChecking=no ${user}@${host}`, true);
+			const plainTerminal = await this.terminalService.createTerminal({
+				config: {
+					name: `SSH: ${user}@${host}:${port}`
+				}
+			});
+			this.terminalService.setActiveInstance(plainTerminal);
+			await this.terminalService.revealActiveTerminal();
+			await plainTerminal.sendText(`ssh -p ${port} -o StrictHostKeyChecking=no ${user}@${host}`, true);
 			return;
 		}
 
+		// CI-108: no file holds the password: the terminal's own process is the python helper below (not a shell), and it
+		// gets the password through its environment (transient terminal: never revived / persisted)
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 		const tmpDirUri = URI.file('/tmp');
-		const cfgUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_interactive_${timestamp}.json`);
 		const scriptUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_interactive_${timestamp}.py`);
 
 		const pyInteractive = [
-			'import os, sys, json, pty',
-			`CFG_PATH = ${JSON.stringify(cfgUri.fsPath)}`,
-			'with open(CFG_PATH, "r", encoding="utf-8") as f:',
-			'    cfg = json.load(f)',
+			'import os, sys, pty',
 			'try:',
-			'    os.remove(CFG_PATH)',
 			'    os.remove(__file__)',
 			'except Exception:',
 			'    pass',
-			'host = cfg.get("host", "")',
-			'port = str(cfg.get("port", 22))',
-			'user = cfg.get("user", "root")',
-			'password = cfg.get("password", "")',
+			'host = os.environ.pop("ANYAGENT_SSH_HOST", "")',
+			'port = os.environ.pop("ANYAGENT_SSH_PORT", "22")',
+			'user = os.environ.pop("ANYAGENT_SSH_USER", "root")',
+			'password = os.environ.pop("ANYAGENT_SSH_PASSWORD", "")',
 			'pw_sent = [False]',
 			'buf = [b""]',
 			'def master_read(fd):',
@@ -10458,8 +10458,17 @@ atexit.register(_anyagent_capture_exit_output)
 			'pty.spawn(["ssh", "-p", port, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", f"{user}@{host}"], master_read)',
 		].join('\n');
 
-		await this.fileService.writeFile(cfgUri, VSBuffer.fromString(JSON.stringify({ host, port, user, password })));
 		await this.fileService.writeFile(scriptUri, VSBuffer.fromString(pyInteractive));
-		await terminal.sendText(`python3 "${scriptUri.fsPath}"`, true);
+		const terminal = await this.terminalService.createTerminal({
+			config: {
+				name: `SSH: ${user}@${host}:${port}`,
+				executable: 'python3',
+				args: [scriptUri.fsPath],
+				isTransient: true,
+				env: { ANYAGENT_SSH_HOST: host, ANYAGENT_SSH_PORT: String(port), ANYAGENT_SSH_USER: user, ANYAGENT_SSH_PASSWORD: password }
+			}
+		});
+		this.terminalService.setActiveInstance(terminal);
+		await this.terminalService.revealActiveTerminal();
 	}
 }
