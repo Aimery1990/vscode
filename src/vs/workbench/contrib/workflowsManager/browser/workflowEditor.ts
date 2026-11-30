@@ -4728,7 +4728,7 @@ export class WorkflowEditor extends EditorPane {
 
 		// CI-100: Lock / Unlock (a text button: a special function)
 		if (!this._isPureDiagram) {
-			this._canvasSync.renderLockButton(parent);
+			this._canvasSync.renderLockButton(parent, this._isToolbarCompact);
 		}
 
 		// Section 0: Workflow Execution Controls

@@ -346,25 +346,29 @@ export class WorkflowCanvasSyncController implements IDisposable {
 
 	// ------------------------------------------------------------------ lock button
 
-	/** The toolbox section with the "Lock" / "Unlock" text button. */
-	renderLockButton(parent: HTMLElement): void {
+	/**
+	 * The toolbox section with the Lock / Unlock button (UI-63): a toolbox item like its neighbours (same box), the codicon
+	 * on top and a small label under it, kept visible in the compact (narrow) toolbox too.
+	 */
+	renderLockButton(parent: HTMLElement, compact: boolean = false): void {
 		this._lockButtonStore.clear();
 		if (!this._host.fileUri()) {
 			return;
 		}
 		const locked = this.isLocked();
 		const section = append(parent, $('.workflow-toolbar-section.wf-lock-section', { 'data-wf-lock-allow': '' }));
-		const btn = append(section, $<HTMLButtonElement>('button.wf-canvas-lock-btn', {
+		const grid = append(section, $(`.workflow-shape-grid${compact ? '.compact-1col' : ''}`));
+		const btn = append(grid, $<HTMLButtonElement>(`button.workflow-toolbar-item.wf-canvas-lock-btn${compact ? '.compact-item' : ''}${locked ? '.locked' : ''}`, {
 			type: 'button',
 			'data-role': 'workflow-lock-btn',
 			'aria-pressed': String(locked),
+			'aria-label': locked ? 'Locked: click to unlock' : 'Lock this canvas',
 			title: locked
-				? 'Unlock: make this canvas editable again (logged in the work log)'
+				? 'Locked: click to unlock'
 				: 'Lock: make this canvas read-only; AI tools, scripts, migrations and template updates can not change it. Runs still work.'
 		}));
-		append(btn, $('span' + ThemeIcon.asCSSSelector(locked ? Codicon.unlock : Codicon.lock)));
-		append(btn, $('span.wf-canvas-lock-btn-label', undefined, locked ? 'Unlock' : 'Lock'));
-		btn.classList.toggle('locked', locked);
+		append(btn, $('span' + ThemeIcon.asCSSSelector(locked ? Codicon.lock : Codicon.unlock)));
+		append(btn, $('span.item-label.wf-canvas-lock-btn-label', undefined, locked ? 'Unlock' : 'Lock'));
 		btn.disabled = this._lockBusy;
 		this._lockButtonStore.add(addDisposableListener(btn, 'click', e => {
 			e.stopPropagation();

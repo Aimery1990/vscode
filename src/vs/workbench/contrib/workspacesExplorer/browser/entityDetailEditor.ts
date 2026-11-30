@@ -2466,9 +2466,10 @@ export class EntityDetailEditor extends EditorPane {
 		const btn = $<HTMLButtonElement>('button#entity-detail-lock-btn.btn-secondary', {
 			type: 'button',
 			'aria-pressed': String(locked),
-			title: locked ? 'Unlock the canvas so it can be edited again (logged in the work log)' : 'Lock the canvas: read-only; AI tools, scripts, migrations and template updates can not change it. Runs still work.',
-			style: `display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 0.84em; border-radius: 6px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: ${locked ? warn : 'var(--vscode-button-secondaryForeground)'}; border: 1px solid ${locked ? warn : 'var(--vscode-widget-border, rgba(128, 128, 128, 0.35))'};`
-		}, $(`span${ThemeIcon.asCSSSelector(locked ? Codicon.unlock : Codicon.lock)}`, { style: 'font-size: 12px;' }), $('span', undefined, locked ? 'Unlock' : 'Lock'));
+			'aria-label': locked ? 'Locked: click to unlock' : 'Lock the canvas',
+			title: locked ? 'Locked: click to unlock' : 'Lock the canvas: read-only; AI tools, scripts, migrations and template updates can not change it. Runs still work.',
+			style: `display: inline-flex; flex: none; align-items: center; gap: 6px; padding: 5px 12px; font-size: 0.84em; border-radius: 6px; cursor: pointer; background: ${locked ? 'rgba(245, 158, 11, 0.14)' : 'var(--vscode-button-secondaryBackground)'}; color: ${locked ? warn : 'var(--vscode-button-secondaryForeground)'}; border: 1px solid ${locked ? warn : 'var(--vscode-widget-border, rgba(128, 128, 128, 0.35))'};`
+		}, $(`span${ThemeIcon.asCSSSelector(locked ? Codicon.lock : Codicon.unlock)}`, { style: 'font-size: 12px;' }), $('span', { style: 'white-space: nowrap;' }, locked ? 'Unlock' : 'Lock'));
 		return [...badge, btn];
 	}
 

@@ -9014,33 +9014,55 @@ Node Component Palette & Configuration Modal
 	gap: 6px;
 }
 
-.wf-canvas-lock-btn {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 6px;
-	width: 100%;
-	padding: 5px 8px;
-	border-radius: 6px;
-	border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, rgba(128, 128, 128, 0.45)));
-	background: var(--vscode-button-secondaryBackground);
-	color: var(--vscode-button-secondaryForeground);
+/* UI-63: a toolbox item like Run / Step (same box); icon on top, small label under it, also in the compact toolbox */
+.workflow-toolbar-item.wf-canvas-lock-btn {
+	/* a <button> is border-box by default; the other toolbox items (divs) are content-box */
+	box-sizing: content-box;
+	min-width: 0;
+	margin: 0;
 	font: inherit;
-	font-size: 12px;
-	font-weight: 600;
-	cursor: pointer;
+	color: var(--vscode-foreground, #cccccc);
+	overflow: hidden;
 }
 
-.wf-canvas-lock-btn:hover {
-	background: var(--vscode-button-secondaryHoverBackground);
+.workflow-toolbar-item.wf-canvas-lock-btn .wf-canvas-lock-btn-label {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
-.wf-canvas-lock-btn.locked {
-	border-color: var(--vscode-editorWarning-foreground, #cca700);
+.workflow-toolbar-item.wf-canvas-lock-btn.compact-item {
+	flex-direction: column !important;
+	gap: 1px !important;
+}
+
+.workflow-toolbar-item.wf-canvas-lock-btn.compact-item .codicon {
+	font-size: 13px;
+}
+
+.workflow-toolbar-item.wf-canvas-lock-btn.compact-item .wf-canvas-lock-btn-label {
+	font-size: 8px;
+}
+
+/* locked: a subtle amber tint, the lock icon, label "Unlock" */
+.workflow-toolbar-item.wf-canvas-lock-btn.locked {
+	background: rgba(245, 158, 11, 0.14);
+	border-color: rgba(217, 119, 6, 0.55);
 	color: var(--vscode-editorWarning-foreground, #cca700);
 }
 
-.wf-canvas-lock-btn:disabled {
+.workflow-toolbar-item.wf-canvas-lock-btn.locked .wf-canvas-lock-btn-label {
+	color: var(--vscode-editorWarning-foreground, #cca700);
+	font-weight: 600;
+}
+
+.workflow-toolbar-item.wf-canvas-lock-btn.locked:hover {
+	background: rgba(245, 158, 11, 0.22);
+	border-color: rgba(217, 119, 6, 0.8);
+}
+
+.workflow-toolbar-item.wf-canvas-lock-btn:disabled {
 	opacity: 0.6;
 	cursor: progress;
 }
