@@ -950,9 +950,18 @@
 	color: var(--vscode-descriptionForeground);
 }
 .anyagent-output-var-chip .anyagent-output-var-chip-name {
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+/* UI-70: a long name is cut with an ellipsis inside the chip (the copy button shrinks; the arrow stays) */
+.anyagent-output-var-chip .anyagent-output-var-chip-copy {
+	flex: 0 1 auto;
+	overflow: hidden;
+}
+.anyagent-output-var-chip .anyagent-output-var-chip-arrow {
+	flex: 0 0 auto;
 }
 .anyagent-output-var-chip .anyagent-output-var-chip-edit {
 	padding: 0 5px 0 2px;

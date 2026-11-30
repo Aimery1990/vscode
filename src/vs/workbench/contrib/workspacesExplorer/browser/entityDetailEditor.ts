@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, append, clearNode, Dimension, EventType, getActiveElement, getWindow, h, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement, isSVGElement, reset } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, DisposableResizeObserver, EventType, getActiveElement, getWindow, h, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement, isSVGElement, reset } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Mutable } from '../../../../base/common/types.js';
 import { createTrustedTypesPolicy } from '../../../../base/browser/trustedTypes.js';
@@ -100,6 +100,7 @@ import { MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredenti
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
+import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
 import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionControls, buildTemplateVersionHint, TEMPLATE_VERSION_HINT_CSS } from './ticketTemplateNotice.js';
 import { dismissTemplateVersionHint, ticketMdUriOf } from './ticketTemplateUpdate.js';
 import { askNewTicketsChoice, runTicketVersionChange } from './ticketTemplateUpdateFlow.js';
@@ -1282,7 +1283,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._entityType = 'workflow';
 		this.createEditor(parent);
 		if (this._container) {
-			this._container.style.padding = '54px 32px 24px 32px';
+			this._container.style.padding = ticketPagePadding(0, 54);
 			this._container.style.userSelect = 'none';
 			this._container.style.webkitUserSelect = 'none';
 		}
@@ -1323,7 +1324,10 @@ export class EntityDetailEditor extends EditorPane {
 		this._container.style.webkitUserSelect = 'none';
 		this._componentToolboxEl = h('div.component-toolbox').root;
 		this._componentToolboxEl.style.display = 'none';
-		this._rootEl.append($('style', undefined, COMPONENT_STRUCTURE_CSS), this._container, this._componentToolboxEl);
+		this._rootEl.append($('style', undefined, COMPONENT_STRUCTURE_CSS), $('style', undefined, TICKET_PAGE_NARROW_CSS), this._container, this._componentToolboxEl);
+		// UI-70: width classes (stacked / narrow / extra narrow) and the page padding follow the editor's width
+		const widthObserver = this._register(new DisposableResizeObserver('entityDetailEditor.width', () => this._applyPageWidth(), getWindow(parent)));
+		this._register(widthObserver.observe(this._container, { box: 'border-box' }));
 		parent.appendChild(this._rootEl);
 		this._accessGate.attach(this._rootEl);
 
@@ -1338,7 +1342,29 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	override layout(dimension: Dimension): void {
-		// Native DOM in _container auto-sizes smoothly.
+		// Native DOM in _container auto-sizes smoothly; UI-70: the width classes follow the width
+		this._applyPageWidth();
+	}
+
+	/** UI-70: sets the width classes of the page root and the page padding from the editor's width. */
+	private _applyPageWidth(): void {
+		const root = this._rootEl;
+		const container = this._container;
+		if (!root || !container) {
+			return;
+		}
+		const width = container.getBoundingClientRect().width;
+		if (!(width > 0)) {
+			return;
+		}
+		const classes = ticketPageWidthClasses(width);
+		for (const c of TICKET_PAGE_WIDTH_CLASSES) {
+			root.classList.toggle(c, classes.includes(c));
+		}
+		const padding = ticketPagePadding(width, this._isEmbeddedInWorkflow ? 54 : undefined);
+		if (container.style.padding !== padding) {
+			container.style.padding = padding;
+		}
 	}
 
 	private _getScrollStateKey(): string {
@@ -22855,25 +22881,26 @@ ${interpolatedPrompt}`;
 							control = part('ticketParameterInputs', $<HTMLInputElement>('input.ticket-parameter-input.monaco-inputbox', { type: 'text', 'data-field-key': textOf(rawKey), 'data-param-name': textOf(param.name), value: textOf(currentVal), placeholder: textOf(param.defaultValue || ''), style: 'flex: 1; min-width: 140px; padding: 5px 10px; font-size: 12px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(0, 0, 0, 0.3); color: inherit; font-family: var(--vscode-editor-font-family, monospace);' }));
 						}
 
+						// UI-70: name / chip above a full-width value when the page is narrow (see ticketPageNarrow.ts)
 						return $('div.ticket-parameter-row', { style: 'display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.025); border: 1px solid rgba(255, 255, 255, 0.06);' },
-							$('div', { style: 'display: flex; flex-direction: column; gap: 2px; min-width: 130px;' },
-								$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-									$('span', { style: 'font-size: 12px; font-weight: 600; font-family: var(--vscode-editor-font-family, monospace);' }, textOf(param.name)),
+							$('div.ticket-parameter-name', { style: 'display: flex; flex-direction: column; gap: 2px; min-width: 130px;' },
+								$('div.ticket-parameter-name-line', { style: 'display: flex; align-items: center; gap: 6px;' },
+									$('span.ticket-parameter-name-text', { title: textOf(param.name), style: 'font-size: 12px; font-weight: 600; font-family: var(--vscode-editor-font-family, monospace);' }, textOf(param.name)),
 									$<HTMLButtonElement>('button.ticket-param-copy-tag', { type: 'button', 'data-token': textOf(copyToken), title: `Click to copy '${copyToken}'`, style: 'border: 1px solid rgba(168, 85, 247, 0.35); background: rgba(168, 85, 247, 0.12); color: #c084fc; font-family: var(--vscode-editor-font-family, monospace); font-size: 10.5px; font-weight: 700; border-radius: 4px; padding: 1px 6px; cursor: pointer; transition: all 0.15s ease;' },
 										textOf(copyToken)
 									)
 								),
 								...((param.description && param.description !== 'Zero-based pagination start index') ? [$('span', { style: 'font-size: 10px; opacity: 0.55;' }, textOf(param.description))] : [])
 							),
-							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex: 1; max-width: 380px;' }, control)
+							$('div.ticket-parameter-control', { style: 'display: flex; align-items: center; gap: 8px; flex: 1; max-width: 380px;' }, control)
 						);
 					});
 
 					customFieldsContent.push(part(['sectionCards', 'ticketParametersCard'], withParts(() => $('div', { class: `section-card custom-property-card ticket-parameters-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'parameters' },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
+							$('div.ticket-parameters-title-group', { style: 'display: flex; align-items: center; gap: 8px;' },
 								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(168, 85, 247, 0.18); color: #c084fc; font-weight: 700; text-transform: uppercase;' },
+								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(168, 85, 247, 0.18); color: #c084fc; font-weight: 700; text-transform: uppercase; white-space: nowrap;' },
 									'Inputs'
 								),
 								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); color: #a1a1aa; font-weight: 600;' },
@@ -24979,7 +25006,8 @@ ${interpolatedPrompt}`;
 					$('div.header-breadcrumb', undefined,
 						...((data.breadcrumbSegments && data.breadcrumbSegments.length > 0) ? [
 							...data.breadcrumbSegments.flatMap((s, idx) => [
-								$('span.breadcrumb-item', { 'data-uri': textOf(s.uri || ''), 'data-kind': s.kind, style: (s.uri ? 'cursor: pointer;' : ''), title: `${s.uri ? 'Click to navigate to ' + textOf(s.label) : ''}` },
+								// UI-70: segments are cut with an ellipsis when the page is narrow; the tooltip names them
+								$(`span.breadcrumb-item${idx === data.breadcrumbSegments!.length - 1 ? '.breadcrumb-item-current' : ''}`, { 'data-uri': textOf(s.uri || ''), 'data-kind': s.kind, style: (s.uri ? 'cursor: pointer;' : ''), title: s.uri ? `Click to navigate to ${textOf(s.label)}` : textOf(s.label) },
 									textOf(s.label)
 								),
 								' ',
