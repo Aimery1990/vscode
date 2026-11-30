@@ -33,6 +33,7 @@ import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/work
 import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWorklogStorage.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { decodeTicketDescription } from '../../workspacesExplorer/common/ticketDescription.js';
+import { guessComponentTypeFromName } from '../../workspacesExplorer/common/fieldKindFallback.js';
 import { checkTicketAttachments, withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import { readTicketFileResolved, ticketFolderOfFile } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { decideTicketRunStatus } from './runCompletionStatus.js';
@@ -1661,6 +1662,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const fieldsToRun: IRuntimeCustomField[] = (schema?.fields && Array.isArray(schema.fields) && schema.fields.length > 0)
 				? schema.fields
 				: this._synthesizeFieldsFromMetadata(customMetadata);
+			const typesGuessed = !(schema?.fields && Array.isArray(schema.fields) && schema.fields.length > 0);
+			if (typesGuessed) {
+				this.logService.warn(`[TicketWorkflowRuntime] '${ticketResult.ticketId}' has no template, snapshot or structure: component types guessed from field names (${fieldsToRun.map(f => `${f.label}: ${f.type}`).join(', ')})`);
+			}
 
 			// CI-72: every component's output variable, unique within the ticket (an automatic name never shadows another card's)
 			const runVarNames = resolveOutputVariableNames(fieldsToRun);
@@ -3542,7 +3547,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						output: stepOutput,
 						status: 'success',
 						durationMs: Date.now() - stepStart,
-						details: stepDetails
+						details: typesGuessed ? { ...stepDetails, typeGuessed: true } : stepDetails
 					};
 					stepResults.push(successStepRes);
 					try { options.onStepProgress?.(successStepRes, fieldIndex, totalFieldsCount); } catch { }
@@ -3578,7 +3583,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							failureIgnored: true,
 							error: stepError,
 							durationMs: Date.now() - stepStart,
-							details: stepDetails
+							details: typesGuessed ? { ...stepDetails, typeGuessed: true } : stepDetails
 						};
 						stepResults.push(ignoredStepRes);
 						try { options.onStepProgress?.(ignoredStepRes, fieldIndex, totalFieldsCount); } catch { }
@@ -3593,7 +3598,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						error: stepError,
 						...(failure.ignoreRefused ? { ignoreRefused: NOT_IGNORED_NOTE } : {}),
 						durationMs: Date.now() - stepStart,
-						details: stepDetails
+						details: typesGuessed ? { ...stepDetails, typeGuessed: true } : stepDetails
 					};
 					stepResults.push(failedStepRes);
 					try { options.onStepProgress?.(failedStepRes, fieldIndex, totalFieldsCount); } catch { }
@@ -6821,19 +6826,15 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		};
 	}
 
+	/**
+	 * Last resort for a ticket with no structure at all (no template, no template snapshot, no Freestyle structure):
+	 * component types are guessed from the stored keys / values (UI-58: the only place a run still guesses a type from a
+	 * name). The guess is logged as a warning and each such card's step details carry `typeGuessed`.
+	 */
 	private _synthesizeFieldsFromMetadata(meta: Record<string, string>): ICustomField[] {
 		const fields: ICustomField[] = [];
 		for (const [k, v] of Object.entries(meta)) {
-			let type: CustomFieldType = 'text';
-			if (k.toLowerCase().includes('browser') || /^https?:\/\//i.test(v)) {
-				type = 'browser';
-			} else if (k.toLowerCase().includes('python') || k.toLowerCase().includes('script')) {
-				type = 'python';
-			} else if (k.toLowerCase().includes('prompt')) {
-				type = 'prompt';
-			} else if (k.toLowerCase().includes('output') || k.toLowerCase().includes('result')) {
-				type = 'output';
-			}
+			const type = guessComponentTypeFromName(k, v) as CustomFieldType;
 			fields.push({
 				id: this._cleanKey(k),
 				label: k,

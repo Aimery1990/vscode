@@ -39,6 +39,7 @@ import { IDialogService, IFileDialogService } from '../../../../platform/dialogs
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { resolveTicketPageLink } from '../common/ticketPageLinks.js';
 import { findOutputEntrySource, outputEntryKind } from '../common/outputEntryKind.js';
+import { decideAttachment, decideMultiline, decideSwitch, listSubFieldKind, TYPE_GUESSED_LABEL, TYPE_GUESSED_TOOLTIP } from '../common/fieldKindFallback.js';
 import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, OUTPUT_DOWNLOAD_TOOLTIP, outputDownloadFileName } from '../common/outputDownload.js';
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
@@ -1046,7 +1047,8 @@ interface IParsedTicketData {
 	metadata: { [key: string]: string };
 	readmeNotes: string;
 	instructionNotes: string;
-	breadcrumbSegments?: Array<{ label: string; uri?: string }>;
+	/** `kind: 'workflow'`: the segment is a workflow (opens the workflow editor), known from where it comes from. */
+	breadcrumbSegments?: Array<{ label: string; uri?: string; kind?: 'workflow' }>;
 }
 
 /** CI-85: a row of the "Change Template Version" pick. */
@@ -2152,6 +2154,23 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
+	/** UI-58: a card whose type was guessed from its name / value (no template type information) says so. */
+	private _addTypeGuessedChips(content: readonly Node[], starts: readonly number[]): void {
+		for (const start of starts) {
+			const card = content[start];
+			if (!isHTMLElement(card) || !card.classList.contains('section-card')) {
+				continue;
+			}
+			card.setAttribute('data-type-guessed', 'true');
+			const titleRow = Array.from(card.children).find(c => c.classList.contains('section-title'));
+			if (!isHTMLElement(titleRow)) {
+				continue;
+			}
+			const chip = $('span.type-guessed-chip', { title: TYPE_GUESSED_TOOLTIP, style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; border: 1px dashed var(--vscode-editorWarning-foreground, #f59e0b); color: var(--vscode-editorWarning-foreground, #b45309); font-weight: 600; white-space: nowrap; cursor: help;' }, TYPE_GUESSED_LABEL);
+			this._cardTitleControls(titleRow).appendChild(chip);
+		}
+	}
+
 	/**
 	 * UI-45: the chip / control group of a card title row (type chip, interpreter chip, `→ var` chip, "Ignore error").
 	 * The title row's first child holds the title and the chips; the chips are moved into one wrapping group after the
@@ -2742,7 +2761,7 @@ export class EntityDetailEditor extends EditorPane {
 			readmeNotes: '',
 			instructionNotes: '',
 			breadcrumbSegments: wfNode ? [
-				{ label: wfNode.workflowName, uri: wfNode.workflowUri },
+				{ label: wfNode.workflowName, uri: wfNode.workflowUri, kind: 'workflow' as const },
 				...(wfNode.subWorkflowName ? [{ label: `Sub-Workflow: ${wfNode.subWorkflowName}` }] : []),
 				{ label: `Node: ${wfNode.nodeLabel}` }
 			] : [
@@ -3519,7 +3538,8 @@ export class EntityDetailEditor extends EditorPane {
 					e.stopPropagation();
 					const targetUri = URI.parse(uriStr);
 					const label = breadcrumbItem.textContent?.trim() || 'Entity';
-					const isWorkflow = label.toLowerCase().includes('workflow') || (await this._fileService.exists(URI.joinPath(targetUri, '.agents', 'workflow_flowchart.json')));
+					// UI-58: a workflow by its source (a workflow node's own workflow) or its flowchart file, never by its name
+					const isWorkflow = breadcrumbItem.getAttribute('data-kind') === 'workflow' || (await this._fileService.exists(URI.joinPath(targetUri, '.agents', 'workflow_flowchart.json')));
 					if (isWorkflow) {
 						await this._editorService.openEditor(new WorkflowEditorInput(targetUri, label), { pinned: true });
 					} else {
@@ -8953,11 +8973,8 @@ export class EntityDetailEditor extends EditorPane {
 					)
 					: undefined;
 
-				const isAttachment = (modField && modField.type === 'attachment') ||
-					k.toLowerCase().includes('attachment') ||
-					(typeof v === 'string' && (v.trim().startsWith('[{"name":') || v.trim().startsWith('{"name":'))) ||
-					(Array.isArray(v) && v.length > 0 && typeof v[0] === 'object' && v[0] && hasProperty(v[0], 'name')) ||
-					(v && typeof v === 'object' && hasProperty(v, 'name'));
+				// UI-58: by the declared type; the name / value shape only when the field has no type information at all
+				const isAttachment = decideAttachment(modField?.type, k, v).yes;
 
 				if (isAttachment) {
 					const rawVal = v !== undefined && v !== null ? String(v).trim() : '';
@@ -8997,12 +9014,12 @@ export class EntityDetailEditor extends EditorPane {
 							const rawStr = subValRaw !== undefined && subValRaw !== null ? String(subValRaw).trim() : '';
 							const isSubEmpty = !rawStr || rawStr === 'None' || rawStr === 'null' || rawStr === 'undefined' || rawStr === 'N/A';
 							const subVal = isSubEmpty ? 'None' : rawStr;
-							const isDateOrRange = subVal !== 'None' && (subVal.includes('~') || /^\d{4}-\d{2}-\d{2}/.test(subVal) || subK.toLowerCase().includes('period') || subK.toLowerCase().includes('date'));
-							const isLong = subVal.length > 80 || subVal.includes('\n');
+							// UI-58: the list's declared item field type; guessed (value / name) only when it declares none
+							const subDecl = modField?.itemFields?.find(f => (f.label && f.label.toLowerCase().replace(/_/g, ' ') === subK.toLowerCase().replace(/_/g, ' ')) || (f.id && f.id.toLowerCase().replace(/_/g, ' ') === subK.toLowerCase().replace(/_/g, ' ')));
 							itemFields.push({
 								path: `/Custom/${k}/${idxNum}/${subK}`,
 								label: subK,
-								fieldType: isDateOrRange ? 'date_range' : (isLong ? 'textarea' : 'text'),
+								fieldType: listSubFieldKind(subDecl?.type, subK, subVal).kind,
 								currentValue: subVal
 							});
 						}
@@ -21948,6 +21965,8 @@ ${interpolatedPrompt}`;
 			key: string;
 			label: string;
 			type: string;
+			/** UI-58: no template type information: the type was guessed from the name / value (the card says so). */
+			typeGuessed?: boolean;
 			/** Stored value (normally a string; parsed snapshot data may hold objects). */
 			val: unknown;
 			options?: unknown[];
@@ -22192,10 +22211,12 @@ ${interpolatedPrompt}`;
 				if (k.toLowerCase() === 'title' || k.toLowerCase() === 'description' || k.toLowerCase() === 'flowchartjson') {
 					continue;
 				}
-				const isAtt = k.toLowerCase().includes('attachment') || (typeof v === 'string' && (v.trim().startsWith('[{"name":') || v.trim().startsWith('{"name":')));
+				// UI-58: no template: the only place the kind comes from the name / value (the card shows "Type guessed")
+				const isAtt = decideAttachment(undefined, k, v).yes;
 				fieldsToRender.push({
 					key: k,
 					label: k,
+					typeGuessed: true,
 					type: isAtt ? 'attachment' : ((typeof v === 'string' && v.trim().startsWith('[') && v.trim().endsWith(']')) ? 'dynamic_list' : 'text'),
 					val: v,
 					options: []
@@ -22205,9 +22226,14 @@ ${interpolatedPrompt}`;
 
 		/** Where the cards of each rendered component start in `customFieldsContent` (to frame them for Freestyle). */
 		const componentCardStarts: Array<{ fieldId: string; start: number }> = [];
+		/** UI-58: where the cards of fields whose type was guessed (no template type information) start. */
+		const typeGuessedCardStarts: number[] = [];
 		if (fieldsToRender.length > 0) {
 			for (const fieldItem of fieldsToRender) {
 				componentCardStarts.push({ fieldId: fieldItem.id || fieldItem.key, start: customFieldsContent.length });
+				if (fieldItem.typeGuessed) {
+					typeGuessedCardStarts.push(customFieldsContent.length);
+				}
 				const k = fieldItem.label;
 				const rawKey = fieldItem.key;
 				const v = fieldItem.val;
@@ -22267,9 +22293,9 @@ ${interpolatedPrompt}`;
 				))] : [];
 
 				// 1:1 DEDICATED ATTACHMENT COMPONENT - ATOMIC, NEVER TREATED AS DYNAMIC LIST OR CONTAINER
+				// UI-58: by the type; the name / value shape only when there is no type information (decided above)
 				const isAttachmentField = fType === 'attachment' ||
-					(customModule?.fields && Array.isArray(customModule.fields) && customModule.fields.some(f => (f.label?.toLowerCase() === k.toLowerCase() || f.id?.toLowerCase() === k.toLowerCase()) && f.type === 'attachment')) ||
-					((fType === 'text' || !fType) && (k.toLowerCase().includes('attachment') || (typeof v === 'string' && (v.trim().startsWith('[{"name":') || v.trim().startsWith('{"name":')))));
+					(customModule?.fields && Array.isArray(customModule.fields) && customModule.fields.some(f => (f.label?.toLowerCase() === k.toLowerCase() || f.id?.toLowerCase() === k.toLowerCase()) && f.type === 'attachment'));
 
 				if (isAttachmentField) {
 					let parsedAttachmentList: Array<{ name: string; size?: number }> | null = null;
@@ -22452,7 +22478,7 @@ ${interpolatedPrompt}`;
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', undefined, ...subCardsView))
 
 					))));
-				} else if (fType === 'switch' || fType === 'boolean' || k.toLowerCase().includes('flag')) {
+				} else if (decideSwitch(fType, !fieldItem.typeGuessed, k).yes) {
 					const isChecked = String(v).trim().toLowerCase() === 'true';
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
@@ -24709,7 +24735,8 @@ ${interpolatedPrompt}`;
 					customFieldsContent.push(this._renderWorkflowStepCard(fieldItem.wfStep, k, rawKey, fieldItem.id || '', stepCardClass, stepBadge(), fieldItem.wfRuntime));
 				} else {
 					// Textarea or Single-line Text
-					const isMultiline = fType === 'textarea' || (typeof v === 'string' && (v.length > 80 || v.includes('\n') || ['experience', 'description', 'detail', 'content', 'notes', 'summary', 'project', 'background'].some(sub => k.toLowerCase().includes(sub))));
+					// UI-58: type textarea or a value that needs it; a name hint only when there is no type information
+					const isMultiline = decideMultiline(fType, !fieldItem.typeGuessed, k, v).yes;
 					let isJson = false;
 					let formattedJson = '';
 					if (typeof v === 'object' && v !== null) {
@@ -24770,6 +24797,7 @@ ${interpolatedPrompt}`;
 		// CI-69: every card with an exported variable shows it next to its title, read-only (click copies {var}); the
 		// editable chip of the Freestyle structure toolbar replaces it while the component toolbox is open
 		this._addViewModeOutputVariableChips(customFieldsContent, componentCardStarts, customModule?.fields ?? []);
+		this._addTypeGuessedChips(customFieldsContent, typeGuessedCardStarts);
 
 		if (freestyleSchema) {
 			// Frame each component's card(s) with its structure toolbar, in structure order (Title / Description excluded)
@@ -24880,7 +24908,7 @@ ${interpolatedPrompt}`;
 					$('div.header-breadcrumb', undefined,
 						...((data.breadcrumbSegments && data.breadcrumbSegments.length > 0) ? [
 							...data.breadcrumbSegments.flatMap((s, idx) => [
-								$('span.breadcrumb-item', { 'data-uri': textOf(s.uri || ''), style: (s.uri ? 'cursor: pointer;' : ''), title: `${s.uri ? 'Click to navigate to ' + textOf(s.label) : ''}` },
+								$('span.breadcrumb-item', { 'data-uri': textOf(s.uri || ''), 'data-kind': s.kind, style: (s.uri ? 'cursor: pointer;' : ''), title: `${s.uri ? 'Click to navigate to ' + textOf(s.label) : ''}` },
 									textOf(s.label)
 								),
 								' ',
