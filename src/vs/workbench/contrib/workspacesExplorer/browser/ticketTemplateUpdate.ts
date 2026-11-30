@@ -129,6 +129,21 @@ export async function applyTemplateDecisionsToTicket(fileService: IFileService, 
 	}
 }
 
+/**
+ * CI-99: "Dismiss: keep using v1": hides the ticket's "vN available" hint for this workspace version (stored in the
+ * ticket's `.agents/template_snapshot.json`); it comes back when the workspace's template becomes another version.
+ */
+export async function dismissTemplateVersionHint(fileService: IFileService, ticketFolder: URI, workspaceVersion: number | undefined, workspaceHash: string): Promise<void> {
+	const snapshot = await readTemplateSnapshot(fileService, ticketFolder);
+	if (snapshot) {
+		await writeTemplateSnapshot(fileService, ticketFolder, {
+			...snapshot,
+			...(workspaceVersion !== undefined ? { dismissedTemplateVersion: workspaceVersion } : {}),
+			dismissedTemplateHash: workspaceHash
+		});
+	}
+}
+
 /** "Ignore": hides the notice until the live template changes again. */
 export async function ignoreTemplateChange(fileService: IFileService, ticketFolder: URI, liveHash: string): Promise<void> {
 	const snapshot = await readTemplateSnapshot(fileService, ticketFolder);

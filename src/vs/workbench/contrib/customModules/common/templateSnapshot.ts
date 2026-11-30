@@ -51,6 +51,12 @@ export interface ITemplateSnapshot {
 	source: TemplateSnapshotSource;
 	/** "Ignore": the live template hash the person chose not to update to (the notice is hidden while it stays). */
 	ignoredHash?: string;
+	/**
+	 * CI-99: the "vN available" hint dismissed ("Dismiss: keep using v1") for this workspace version (number and
+	 * components hash); the hint comes back when the workspace's template becomes another version.
+	 */
+	dismissedTemplateVersion?: number;
+	dismissedTemplateHash?: string;
 	fields: ICustomField[];
 }
 

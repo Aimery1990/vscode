@@ -166,10 +166,13 @@ suite('change a ticket to any template version (CI-85)', () => {
 		const history = await listTemplateHistoryDir(fileService, globalTemplateHistoryDir(globalDir, 'ci85-case'), 'ci85-case');
 		assert.strictEqual(globalTemplateHistoryDir(globalDir, 'ci85-case').path, '/home/u/.anyagent/entity_type_history/ci85-case');
 		assert.deepStrictEqual(history.map(h => h.version), [2, 1]);
-		// a workspace copy on v2 (same content as global v2): one entry with both sources
+		// no workspace copy: the global template and its history
+		const fromGlobal = await listAvailableTemplateVersions(fileService, globalDir, ticket, 'ci85-case');
+		assert.deepStrictEqual(fromGlobal.map(v => [v.version, v.sources.join('+'), v.latest]), [[3, 'global', true], [2, 'globalHistory', false], [1, 'globalHistory', false]]);
+		// CI-99: a workspace copy on v2: only the workspace's versions (global v3 not taken, not listed)
 		await fileService.writeFile(URI.joinPath(ws, '.agents', 'entity_type', 'ci85-case.yaml'), VSBuffer.fromString(stringifyYaml(tpl(V2, 2)) + '\n'));
 		const available = await listAvailableTemplateVersions(fileService, globalDir, ticket, 'ci85-case');
-		assert.deepStrictEqual(available.map(v => [v.version, v.sources.join('+')]), [[3, 'global'], [2, 'workspace+globalHistory'], [1, 'globalHistory']]);
-		assert.match(describeAvailableVersion(available[1]), /^v2 · .*workspace current, global history$/);
+		assert.deepStrictEqual(available.map(v => [v.version, v.sources.join('+'), v.latest]), [[2, 'workspace', true]]);
+		assert.match(describeAvailableVersion(available[0]), /^v2 · .*workspace current$/);
 	});
 });

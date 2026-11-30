@@ -480,7 +480,9 @@ export function templateSourceOf(template: object): ITemplateSource | undefined 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// CI-85: every version of a template (global and workspace, current and kept), to move a ticket to any of them
+// CI-85 / CI-99: the versions of a template a ticket can move to. CI-99 (two-level push): a new global version first
+// reaches a workspace; tickets only see the versions of their own workspace (its copy and its history, or the global
+// template and its history when the workspace has no copy). Global versions the workspace has not taken are not listed.
 // ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -495,6 +497,8 @@ export interface IAvailableTemplateVersion {
 	readonly date?: string;
 	/** Where it comes from; the first (most current) source wins when two sources hold the same version. */
 	readonly sources: TemplateVersionSource[];
+	/** CI-99: the workspace's current template (its copy, else the global template). */
+	readonly latest: boolean;
 }
 
 const SOURCE_LABELS: Record<TemplateVersionSource, string> = {
@@ -515,36 +519,32 @@ function dateOf(mod: ICustomModule | undefined): string | undefined {
 	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+interface IFoundTemplateVersion {
+	readonly source: TemplateVersionSource;
+	readonly template: ICustomModule;
+	readonly date?: string;
+}
+
+async function readHistoryVersions(fileService: IFileService, source: TemplateVersionSource, entries: readonly ITemplateHistoryEntry[]): Promise<IFoundTemplateVersion[]> {
+	const found: IFoundTemplateVersion[] = [];
+	for (const e of entries) {
+		try {
+			const mod = parseTemplateYaml((await fileService.readFile(e.uri)).value.toString()) as ICustomModule;
+			if (mod && typeof mod === 'object') {
+				found.push({ source, template: mod, date: e.savedAt });
+			}
+		} catch { /* unreadable */ }
+	}
+	return found;
+}
+
 /**
- * The versions a ticket of `typeId` in `startFolder` can move to: the workspace copy, the global template and both
- * histories, one entry per version and content (newest version first).
+ * CI-99: one entry per version and content; the first entry (the current template) is "Latest"; newest version first
+ * (same version: Latest first, then the most recent date).
  */
-export async function listAvailableTemplateVersions(fileService: IFileService, globalTemplateDir: URI, startFolder: URI, typeId: string): Promise<IAvailableTemplateVersion[]> {
-	const loc = await findTemplateLocations(fileService, globalTemplateDir, startFolder, typeId);
-	const found: { source: TemplateVersionSource; template: ICustomModule; date?: string }[] = [];
-	if (loc.workspaceCopy) {
-		found.push({ source: 'workspace', template: loc.workspaceCopy.module, date: dateOf(loc.workspaceCopy.module) });
-	}
-	if (loc.global) {
-		found.push({ source: 'global', template: loc.global.module, date: dateOf(loc.global.module) });
-	}
-	const id = (loc.workspaceCopy ?? loc.global)?.module.id ?? typeId;
-	const histories: [TemplateVersionSource, ITemplateHistoryEntry[]][] = [
-		['workspaceHistory', loc.workspaceCopy ? await listTemplateHistory(fileService, loc.workspaceCopy.root, id) : []],
-		['globalHistory', await listTemplateHistoryDir(fileService, globalTemplateHistoryDir(globalTemplateDir, id), id)]
-	];
-	for (const [source, entries] of histories) {
-		for (const e of entries) {
-			try {
-				const mod = parseTemplateYaml((await fileService.readFile(e.uri)).value.toString()) as ICustomModule;
-				if (mod && typeof mod === 'object') {
-					found.push({ source, template: mod, date: e.savedAt });
-				}
-			} catch { /* unreadable */ }
-		}
-	}
-	const byKey = new Map<string, { version: number; template: ICustomModule; hash: string; date?: string; sources: TemplateVersionSource[] }>();
-	for (const f of found) {
+export function composeAvailableVersions(found: readonly IFoundTemplateVersion[]): IAvailableTemplateVersion[] {
+	const byKey = new Map<string, { version: number; template: ICustomModule; hash: string; date?: string; sources: TemplateVersionSource[]; latest: boolean }>();
+	found.forEach((f, i) => {
 		const k = knownTemplateVersion(f.template);
 		const key = `${k.version}:${k.hash}`;
 		const existing = byKey.get(key);
@@ -553,10 +553,103 @@ export async function listAvailableTemplateVersions(fileService: IFileService, g
 				existing.sources.push(f.source);
 			}
 		} else {
-			byKey.set(key, { version: k.version, template: f.template, hash: k.hash, date: f.date, sources: [f.source] });
+			byKey.set(key, { version: k.version, template: f.template, hash: k.hash, date: f.date, sources: [f.source], latest: i === 0 && (f.source === 'workspace' || f.source === 'global') });
 		}
+	});
+	return [...byKey.values()].sort((a, b) => b.version - a.version || Number(b.latest) - Number(a.latest) || (b.date ?? '').localeCompare(a.date ?? ''));
+}
+
+/**
+ * CI-99: the versions a ticket of `typeId` in `startFolder` can move to: the versions of ITS workspace only. With a
+ * workspace copy: the copy (Latest) and the workspace history; without one: the global template (Latest) and the
+ * global history. Newest version first.
+ */
+export async function listAvailableTemplateVersions(fileService: IFileService, globalTemplateDir: URI, startFolder: URI, typeId: string): Promise<IAvailableTemplateVersion[]> {
+	const loc = await findTemplateLocations(fileService, globalTemplateDir, startFolder, typeId);
+	if (loc.workspaceCopy) {
+		const copy = loc.workspaceCopy.module;
+		const history = await listTemplateHistory(fileService, loc.workspaceCopy.root, copy.id ?? typeId);
+		return composeAvailableVersions([{ source: 'workspace', template: copy, date: dateOf(copy) }, ...await readHistoryVersions(fileService, 'workspaceHistory', history)]);
 	}
-	return [...byKey.values()].sort((a, b) => b.version - a.version);
+	return listGlobalTemplateVersions(fileService, globalTemplateDir, typeId, loc.global?.module);
+}
+
+/** CI-99: the global template (Latest) and its history: the versions of a workspace without its own copy. */
+export async function listGlobalTemplateVersions(fileService: IFileService, globalTemplateDir: URI, typeId: string, global?: ICustomModule): Promise<IAvailableTemplateVersion[]> {
+	const mod = global ?? (await findTemplateLocations(fileService, globalTemplateDir, undefined, typeId)).global?.module;
+	const id = mod?.id ?? typeId;
+	const history = await listTemplateHistoryDir(fileService, globalTemplateHistoryDir(globalTemplateDir, id), id);
+	return composeAvailableVersions([...(mod ? [{ source: 'global' as const, template: mod, date: dateOf(mod) }] : []), ...await readHistoryVersions(fileService, 'globalHistory', history)]);
+}
+
+/** CI-99: whether `version` is one of the versions a workspace has (same content). */
+export function hasAvailableVersion(versions: readonly IAvailableTemplateVersion[], target: { hash: string }): boolean {
+	return versions.some(v => v.hash === target.hash);
+}
+
+/** CI-99: a row of the ticket's "Change Template Version" pick. */
+export interface ITicketVersionPick {
+	readonly label: string;
+	readonly description: string;
+	readonly version: IAvailableTemplateVersion;
+	/** The ticket's own version. */
+	readonly current: boolean;
+}
+
+/**
+ * CI-99: the rows of the ticket's "Change Template Version" pick: the workspace's versions (newest first); the
+ * workspace's current template is tagged "Latest", the ticket's own version "Current", the others upgrade / downgrade.
+ */
+export function ticketVersionPicks(versions: readonly IAvailableTemplateVersion[], ticketHash: string, ticketVersion: number | undefined): ITicketVersionPick[] {
+	return versions.map(v => {
+		const current = v.hash === ticketHash;
+		const direction = versionChangeDirection(ticketVersion, v.version);
+		const tags = [...(v.latest ? ['Latest'] : []), ...(current ? ['Current'] : [])];
+		const move = current ? [] : [direction === 'upgrade' ? 'upgrade' : direction === 'downgrade' ? 'downgrade' : 'change'];
+		return { label: describeAvailableVersion(v), description: [...tags, ...move].join(' · '), version: v, current };
+	});
+}
+
+/** CI-99: the quiet hint of a ticket whose version differs from its workspace's current template. */
+export interface ITicketVersionHint {
+	/** `older`: the workspace has a newer version; `workspaceOlder`: the ticket is on a newer version than the workspace. */
+	readonly kind: 'older' | 'workspaceOlder';
+	/** The pill: "v2 available" / "Workspace uses v2". */
+	readonly label: string;
+	readonly tooltip: string;
+}
+
+/** CI-99: the hint was dismissed for exactly this workspace version (same components hash). */
+export function isTemplateHintDismissed(snapshot: Pick<ITemplateSnapshot, 'dismissedTemplateHash'>, workspaceHash: string | undefined): boolean {
+	return !!workspaceHash && snapshot.dismissedTemplateHash === workspaceHash;
+}
+
+/** CI-99: the tooltip of the hint's "×". */
+export function dismissHintTooltip(ticketVersion: number | undefined): string {
+	return `Dismiss: keep using ${versionLabel(ticketVersion)}`;
+}
+
+/**
+ * CI-99: the hint compares the ticket's snapshot with its WORKSPACE's current template (the copy, else the global
+ * template), never with a global version the workspace has not taken. A legacy snapshot without a version shows "v?".
+ * `changed`: the workspace template's content differs from the snapshot; `dismissed`: hidden for this workspace version
+ * ({@link isTemplateHintDismissed}).
+ */
+export function ticketVersionHintState(changed: boolean, workspaceVersion: number | undefined, ticketVersion: number | undefined, dismissed = false): ITicketVersionHint | undefined {
+	if (!changed || workspaceVersion === undefined || dismissed) {
+		return undefined;
+	}
+	if (ticketVersion === undefined || ticketVersion < workspaceVersion) {
+		return { kind: 'older', label: `${versionLabel(workspaceVersion)} available`, tooltip: ticketVersionHint(workspaceVersion, ticketVersion) };
+	}
+	if (ticketVersion > workspaceVersion) {
+		return {
+			kind: 'workspaceOlder',
+			label: `Workspace uses ${versionLabel(workspaceVersion)}`,
+			tooltip: `This workspace uses template ${versionLabel(workspaceVersion)}. This ticket uses ${versionLabel(ticketVersion)}. Click to move it to the workspace's version.`
+		};
+	}
+	return undefined;
 }
 
 /** "upgrade" / "downgrade" / "change" (same or unknown version). */
