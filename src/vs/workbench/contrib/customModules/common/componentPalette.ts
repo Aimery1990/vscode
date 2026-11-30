@@ -129,6 +129,16 @@ export function createComponentField(item: IComponentPaletteItem, fields: readon
 			field.gitCommand = 'status';
 			field.gitRepoPath = '';
 			break;
+		case 'ssh':
+			// UI-71: offered in the template / Freestyle toolbox
+			field.sshHost = '';
+			field.sshPort = 22;
+			field.sshUser = 'root';
+			field.sshPassword = '';
+			field.sshCwd = '~';
+			field.sshCommands = [];
+			field.sshOutputLines = 50;
+			break;
 		case 'shell':
 			field.shellScript = '';
 			field.shellCwd = '';

@@ -4204,6 +4204,38 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}, { tokens: checkTokens });
 				}
 
+				// SSH Terminal settings (UI-71): host, port, user / password (credential pickers), folder, commands, output lines.
+				// Tickets made from the template start from these values and run from the ticket card.
+				if (field.type === 'ssh') {
+					const sshBox = append(fieldCard, $('.ssh-schema-config', {
+						style: 'display: flex; flex-direction: column; gap: 8px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(52, 211, 153, 0.3);'
+					}));
+					append(sshBox, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4;' }, 'Runs the commands on a remote Linux host over SSH, in order. Use a credential for the user and the password (never plain text); a ticket can change these settings on its card.'));
+					const inputStyle = 'flex: 1 1 160px; min-width: 0; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);';
+					const sshRow = (labelText: string, value: string, placeholder: string, aria: string, set: (v: string) => void): HTMLInputElement => {
+						const row = append(sshBox, $('div.ssh-schema-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }));
+						append(row, $('span', { style: 'font-size: 11px; opacity: 0.8; min-width: 90px;' }, labelText));
+						const input = append(row, $('input.monaco-inputbox', { type: 'text', spellcheck: 'false', placeholder, 'aria-label': aria, style: inputStyle })) as HTMLInputElement;
+						input.value = value;
+						input.oninput = () => { set(input.value); this._syncDraft(); };
+						input.onchange = () => { this._persistCurrentModule().catch(() => { }); };
+						return input;
+					};
+					sshRow('Host / IP', field.sshHost || '', 'e.g. 192.168.1.100 or {server_ip}', 'SSH host', v => { field.sshHost = v; });
+					sshRow('Port', String(field.sshPort ?? 22), '22', 'SSH port', v => { const n = parseInt(v, 10); field.sshPort = !isNaN(n) && n > 0 ? n : 22; });
+					const userIn = sshRow('Username', field.sshUser || '', 'root, {ssh_user} or a credential', 'SSH username', v => { field.sshUser = v; });
+					this._attachCredentialPicker(userIn, 'SSH username', false, undefined, userIn.parentElement ?? undefined);
+					const passIn = sshRow('Password', field.sshPassword || '', '{ssh_pass} or a credential (never plain text)', 'SSH password', v => { field.sshPassword = v; });
+					this._attachCredentialPicker(passIn, 'SSH password', true, undefined, passIn.parentElement ?? undefined);
+					sshRow('Remote folder', field.sshCwd || '', '~ or /var/www', 'SSH remote folder', v => { field.sshCwd = v; });
+					append(sshBox, $('div', { style: 'font-size: 11px; opacity: 0.8;' }, 'Commands (one per line, run in order; {variables} allowed)'));
+					const cmds = append(sshBox, $('textarea.monaco-inputbox.ssh-schema-commands', { rows: '3', spellcheck: 'false', 'aria-label': 'SSH commands', placeholder: 'uptime\ndf -h', style: 'width: 100%; box-sizing: border-box; resize: vertical; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);' })) as HTMLTextAreaElement;
+					cmds.value = (Array.isArray(field.sshCommands) ? field.sshCommands : []).join('\n');
+					cmds.oninput = () => { field.sshCommands = cmds.value.split(/\r?\n/).map(c => c.trim()).filter(Boolean); this._syncDraft(); };
+					cmds.onchange = () => { this._persistCurrentModule().catch(() => { }); };
+					sshRow('Output lines', String(field.sshOutputLines ?? 50), '50', 'SSH output lines', v => { const n = parseInt(v, 10); field.sshOutputLines = !isNaN(n) && n > 0 ? n : 50; });
+				}
+
 				// Shell Primitive Configuration Box (CI-55): script, folder, shell, environment, timeout + confirmation
 				if (field.type === 'shell') {
 					const shellSchemaBox = append(fieldCard, $('.shell-schema-config', {

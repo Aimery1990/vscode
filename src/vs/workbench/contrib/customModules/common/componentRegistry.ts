@@ -1870,6 +1870,7 @@ export const COMPONENT_SPECS = {
 				'Click "IDE Terminal" to open a full interactive PTY session directly in the IDE bottom terminal panel.'
 			]
 		},
+		templatePalette: { defaultName: 'SSH Terminal' },
 		nodePalette: { label: 'SSH Terminal', accent: '#34d399', tooltip: 'SSH Remote Linux Terminal component (IP, Port, Account, Password, Quick Linux Commands & embedded terminal).' }
 	},
 
@@ -1928,7 +1929,7 @@ export type ComponentType = keyof typeof COMPONENT_SPECS;
 /** Components of the template designer / Freestyle toolbox ("Base Primitives"); shown alphabetically by label (UI-72). Every entry needs `templatePalette`. */
 export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
 	'parameters', 'prompt', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'check', 'python', 'http_request', 'table', 'output',
-	'create_tickets', 'run_tickets', 'get_outputs', 'display', 'sub_workflow',
+	'create_tickets', 'run_tickets', 'get_outputs', 'display', 'sub_workflow', 'ssh',
 	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range',
 	'dynamic_list', 'attachment', 'button_group'
 ];

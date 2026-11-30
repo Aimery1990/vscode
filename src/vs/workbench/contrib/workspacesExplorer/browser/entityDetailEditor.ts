@@ -18358,7 +18358,10 @@ ${rawErr}
 			clearNode(mount);
 
 			// Ticket value uses the template config names (sshHost, sshPort, ...); older short names are migrated here.
-			const parsed = normalizeSshTicketValue(rawJson) ?? {};
+			// UI-71: settings the ticket has not set come from the template / Freestyle structure (e.g. a new SSH card)
+			const sshFieldId = card.getAttribute('data-field-id') || '';
+			const sshSchemaField = this._lastCustomModule?.fields?.find(f => (sshFieldId && f.id === sshFieldId) || f.label === fieldKey);
+			const parsed = { ...(sshSchemaField ? buildSshTicketValue(sshSchemaField) : {}), ...(normalizeSshTicketValue(rawJson) ?? {}) };
 
 			let sshHost: string = String(parsed.sshHost ?? '');
 			let sshPort: number | string = parsed.sshPort !== undefined && String(parsed.sshPort).trim() !== ''
