@@ -1542,7 +1542,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							const title = conflict
 								? `Templates put '${option.status}' into different categories: ${describeStatusCategoryConflicts([conflict])[0]}. Filtering goes by name.`
 								: `${statusVisible ? 'Hide' : 'Show'} tickets in '${option.status}' (${category})`;
-							addItem(conflict ? `${option.status} ⚠` : option.status, statusVisible, union.getColor(option.status), title, () => {
+							addItem(conflict ? `${option.status} ⚠` : option.status, statusVisible, STATUS_CATEGORY_COLORS[category].text, title, () => {
 								this._setHiddenStatusCategories(toggleStatusFilterName(this._hiddenStatusCategories, option, options), anchor);
 							}, true);
 						}
@@ -2854,14 +2854,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			// UI-15: the ticket's status as a compact chip colored by its category
 			const statusCategory = isTicketEntity && child.status ? categoryOf(child, child.status) : undefined;
-			const statusColor = isTicketEntity && child.status ? statusInfos.get(child)?.getColor(child.status) : undefined;
 			// UI-50: while the ticket runs, the Running chip replaces the status chip (live, never written to ticket.md)
 			const liveRun = isTicketEntity ? this.runActivityService.getLiveRun(child.uri) : undefined;
 			const liveChip = liveRun ? liveRunChipInput(liveRun, true) : undefined;
 			if (liveChip) {
 				appendTicketRunningChip(childRight, liveChip);
 			} else if (statusCategory && child.status) {
-				const statusChip = appendTicketStatusChip(childRight, child.status, statusCategory, statusColor);
+				const statusChip = appendTicketStatusChip(childRight, child.status, statusCategory);
 				// CI-75: the status is the combined result of Follow Children / Depends On; the tooltip names the reason
 				const chipStatus = child.status;
 				statusChip.onmouseenter = () => { void this._fillStatusChipReason(statusChip, child.uri, chipStatus, statusCategory); };
@@ -2897,7 +2896,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			childRow.setAttribute(
 				'data-visual-sig',
-				`${isDirectory ? (isExpanded ? 'exp' : 'col') : 'leaf'}|${depth}|${child.type}|${childDisplayText}|${childTicketId}|${badgeText}|${badgeBg}|${badgeFg}|${childIcon.className}|${childIcon.style.color}|${isRemoved ? '1' : '0'}|${isDraggable ? '1' : '0'}|${childLabels.map(l => `${l}:${getLabelColor(workspaceLabels, l)}`).join(',')}|${child.status || ''}:${statusCategory || ''}:${statusColor || ''}|${liveChip ? `run:${liveChip.text}:${liveChip.tooltip}` : ''}|${childCountSig}|${searchMatch ? `m:${search!.result.query}` : search ? 'a' : ''}${hiddenByFilterHint ? ':h' : ''}|${filterPathText ?? ''}`
+				`${isDirectory ? (isExpanded ? 'exp' : 'col') : 'leaf'}|${depth}|${child.type}|${childDisplayText}|${childTicketId}|${badgeText}|${badgeBg}|${badgeFg}|${childIcon.className}|${childIcon.style.color}|${isRemoved ? '1' : '0'}|${isDraggable ? '1' : '0'}|${childLabels.map(l => `${l}:${getLabelColor(workspaceLabels, l)}`).join(',')}|${child.status || ''}:${statusCategory || ''}|${liveChip ? `run:${liveChip.text}:${liveChip.tooltip}` : ''}|${childCountSig}|${searchMatch ? `m:${search!.result.query}` : search ? 'a' : ''}${hiddenByFilterHint ? ':h' : ''}|${filterPathText ?? ''}`
 			);
 
 			// Single Click / Cmd+Click (multi-select) / Shift+Click (range-select)

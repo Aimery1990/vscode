@@ -445,13 +445,13 @@ export class RunWithChildrenEditor extends EditorPane {
 		append(el, $('span.anyag-rwc-state-text', undefined, text));
 	}
 
-	/** CI-95: colored by the ticket's own template (its folder's lifecycle). */
+	/** Colored by the status category (UI-60); CI-95: the category comes from the ticket's own template. */
 	private _appendStatusChip(container: HTMLElement, status: string | undefined, folder: string): void {
 		if (!status) {
 			return;
 		}
 		const info = this._session?.data.statusInfos?.get(folder);
-		appendTicketStatusChip(container, status, info?.getCategory(status) ?? 'Todo', info?.getColor(status));
+		appendTicketStatusChip(container, status, info?.getCategory(status) ?? 'Todo');
 	}
 
 	private _appendIdChip(container: HTMLElement, t: IRowTicket, visual: ReturnType<typeof resolveTicketTypeVisual>): void {
