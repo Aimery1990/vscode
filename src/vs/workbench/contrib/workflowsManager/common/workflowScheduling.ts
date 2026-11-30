@@ -84,10 +84,14 @@ export interface IDrainState {
 }
 
 /**
- * Iteration draining barrier (CI-102): a queued loop-back target, or a node of a newer generation, starts a new loop
- * iteration. It must wait while a running node can still reach it (a node of the same loop, or one feeding it), so the
- * previous iteration is drained first. A running node of an unrelated parallel branch (one that only meets the loop at
- * a later join) never holds it back.
+ * Iteration draining barrier (CI-102, CI-105): a queued loop-back target, or a node of a newer generation, starts a new
+ * loop iteration. It waits while a running node is related to it in the graph:
+ * - an ancestor (the running node can still reach it: a node of the same loop, or one feeding it), or
+ * - a descendant (it can reach the running node: the previous round's loop body, including a side branch of the loop
+ *   that never returns to the head, or an inner loop's nodes).
+ * So two rounds of a loop never run at once (the FINDJ-2517 bug the barrier was made for, e5614a991d7). A running node
+ * of an unrelated parallel branch (neither ancestor nor descendant, e.g. a slow branch that only meets the loop at a
+ * later join) never holds it back.
  */
 export function mustDrainBeforeStart(nodeId: string, state: IDrainState): boolean {
 	const isLoopTarget = state.links.some(l => l.to === nodeId && isBackEdge(state.backEdges, l));
@@ -95,8 +99,9 @@ export function mustDrainBeforeStart(nodeId: string, state: IDrainState): boolea
 		return false;
 	}
 	const reachable = state.reachable || ((id: string) => reachableFrom(state.links, id));
+	const descendants = reachable(nodeId);
 	for (const runningId of state.runningNodeIds) {
-		if (reachable(runningId).has(nodeId)) {
+		if (descendants.has(runningId) || reachable(runningId).has(nodeId)) {
 			return true;
 		}
 	}

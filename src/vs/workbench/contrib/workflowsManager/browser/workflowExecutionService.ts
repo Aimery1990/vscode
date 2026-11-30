@@ -4179,8 +4179,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 					/**
 					 * A queued loop-back target or next-generation node starts a new loop iteration: it waits while a running node
-					 * can still reach it (a node of the same loop, or one feeding it). Running nodes of unrelated parallel branches
-					 * never block it (CI-102).
+					 * is its ancestor or descendant (same loop, a node feeding it, the previous round's body or side branch).
+					 * Running nodes of unrelated parallel branches never block it (CI-102, CI-105).
 					 */
 					const mustDrainBefore = (id: string): boolean => mustDrainBeforeStart(id, {
 						links: data.links,
@@ -4232,10 +4232,11 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 								nextId = readyQueue.splice(currentGenIndex, 1)[0];
 							} else {
 								// Only next-generation / loop-back nodes remain in readyQueue.
-								// Iteration Draining Barrier (CI-102): a new loop iteration / generation must wait until the in-flight
-								// nodes of the previous one are drained, but ONLY those that can still reach it (the loop's own nodes and
-								// whatever feeds it). An unrelated parallel branch (e.g. a slow HTTP / ticket node that only joins later)
-								// must not hold the loop back: before, the loop waited for EVERY running node and looked stuck.
+								// Iteration Draining Barrier (CI-102, CI-105): a new loop iteration / generation must wait until the
+								// in-flight nodes of the previous one are drained: those that can still reach it (the loop's own nodes and
+								// whatever feeds it) and those it reaches (the previous round's body, side branches, inner loops), so two
+								// rounds never overlap. An unrelated parallel branch (e.g. a slow HTTP / ticket node that only joins later)
+								// must not hold the loop back: before CI-102, the loop waited for EVERY running node and looked stuck.
 								const drainIndex = readyQueue.findIndex(id => !mustDrainBefore(id));
 								if (drainIndex === -1) {
 									// Every queued node waits for a running node that feeds it: let one finish first
