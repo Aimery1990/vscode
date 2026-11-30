@@ -27,6 +27,12 @@ export interface ICredentialFieldPickerOptions {
 	readonly fieldLabel: string;
 	/** Text of the pick button while no credential is set (default "Use Credential"). */
 	readonly pickLabel?: string;
+	/**
+	 * CI-108: one compact inline control: a "(lock) Use credential" button next to the input, and once chosen the chip
+	 * "(lock) Title > item" (click: change) with a small x to clear. No per-field Manage Credentials button (the section
+	 * shows a single one).
+	 */
+	readonly compact?: boolean;
 }
 
 const BTN = 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit); white-space: nowrap;';
@@ -51,6 +57,7 @@ export class CredentialFieldPicker extends Disposable {
 	private readonly warning: HTMLElement;
 	private entries: readonly ICredentialEntry[] = [];
 	private picking = false;
+	private readonly compactClear: HTMLButtonElement;
 	/** The credential list was read at least once (before that, an unknown reference is not flagged). */
 	private loaded = false;
 	/** Inline `display` of the elements hidden while a reference is set (restored when it is cleared). */
@@ -91,6 +98,18 @@ export class CredentialFieldPicker extends Disposable {
 		manageBtn.title = 'Open Settings → Credentials to view, add or edit credentials';
 		manageBtn.setAttribute('aria-label', 'Manage Credentials');
 		bar.append(this.chip, this.useBtn, this.clearBtn, manageBtn);
+		this.compactClear = make('button', 'credential-chip-clear', 'cursor: pointer; border: none; background: transparent; color: inherit; padding: 0 0 0 4px; font-size: 12px; line-height: 1; opacity: 0.75;', '\u00D7');
+		this.compactClear.type = 'button';
+		this.compactClear.title = 'Clear the credential';
+		this.compactClear.setAttribute('aria-label', `Clear credential for ${options.fieldLabel}`);
+		if (options.compact) {
+			manageBtn.style.display = 'none';
+			this.chip.appendChild(this.compactClear);
+			this.chip.style.cursor = 'pointer';
+			this.element.style.width = 'auto';
+			this.element.style.flex = '0 1 auto';
+			this.element.style.minWidth = '0';
+		}
 
 		this.pickRow = make('div', 'credential-pick-row', 'display: none; align-items: center; gap: 6px; flex-wrap: wrap;');
 		this.titleSelect = make('select', 'credential-title-select', SELECT);
@@ -114,6 +133,13 @@ export class CredentialFieldPicker extends Disposable {
 		this.useBtn.onclick = e => { stop(e); this.picking = true; this.refreshSelects(); this.update(); };
 		cancelBtn.onclick = e => { stop(e); this.picking = false; this.update(); };
 		this.clearBtn.onclick = e => { stop(e); this.setValue(''); this.options.input.focus(); };
+		this.compactClear.onclick = e => { stop(e); this.setValue(''); this.options.input.focus(); };
+		this.chip.onclick = e => {
+			if (this.options.compact) {
+				stop(e);
+				this.startPicking();
+			}
+		};
 		manageBtn.onclick = e => { stop(e); this.commandService.executeCommand(OPEN_CREDENTIALS_SETTINGS_COMMAND).catch(() => { }); };
 		for (const el of [this.titleSelect, this.itemSelect]) {
 			el.onmousedown = e => e.stopPropagation();
@@ -218,9 +244,19 @@ export class CredentialFieldPicker extends Disposable {
 			this.chip.title = hit ? `Reference stored: ${ref.raw}` : `Credential '${ref.title}/${ref.item}' not found — open Settings → Credentials`;
 			this.chip.style.borderColor = hit || !this.loaded ? '' : 'var(--vscode-errorForeground, #f87171)';
 		}
-		this.useBtn.textContent = ref ? 'Change' : (this.options.pickLabel ?? 'Use Credential');
-		this.useBtn.style.display = this.picking ? 'none' : '';
-		this.clearBtn.style.display = ref && !this.picking ? '' : 'none';
+		if (this.options.compact) {
+			// one control: the button while no credential is chosen, the chip (click: change, ×: clear) once it is
+			this.useBtn.textContent = this.options.pickLabel ?? '\u{1F512} Use credential';
+			this.useBtn.style.display = this.picking || ref ? 'none' : '';
+			this.clearBtn.style.display = 'none';
+			if (ref) {
+				this.chip.title = `${this.chip.title} \u2014 click to change`;
+			}
+		} else {
+			this.useBtn.textContent = ref ? 'Change' : (this.options.pickLabel ?? 'Use Credential');
+			this.useBtn.style.display = this.picking ? 'none' : '';
+			this.clearBtn.style.display = ref && !this.picking ? '' : 'none';
+		}
 		this.pickRow.style.display = this.picking ? 'flex' : 'none';
 		this.warning.style.display = this.options.secret && !ref && isPlaintextSecretValue(value) ? '' : 'none';
 	}

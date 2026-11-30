@@ -30,7 +30,7 @@ import { IClipboardService } from '../../../../platform/clipboard/common/clipboa
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { CredentialFieldPicker } from './credentialFieldPicker.js';
+import { CredentialFieldPicker, OPEN_CREDENTIALS_SETTINGS_COMMAND } from './credentialFieldPicker.js';
 import { CredentialRunResolver, ICredentialVaultService, parseSingleCredentialRef, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
@@ -4211,23 +4211,36 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: flex; flex-direction: column; gap: 8px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(52, 211, 153, 0.3);'
 					}));
 					append(sshBox, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4;' }, 'Runs the commands on a remote Linux host over SSH, in order. Use a credential for the user and the password (never plain text); a ticket can change these settings on its card.'));
-					const inputStyle = 'flex: 1 1 160px; min-width: 0; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);';
-					const sshRow = (labelText: string, value: string, placeholder: string, aria: string, set: (v: string) => void): HTMLInputElement => {
-						const row = append(sshBox, $('div.ssh-schema-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }));
-						append(row, $('span', { style: 'font-size: 11px; opacity: 0.8; min-width: 90px;' }, labelText));
-						const input = append(row, $('input.monaco-inputbox', { type: 'text', spellcheck: 'false', placeholder, 'aria-label': aria, style: inputStyle })) as HTMLInputElement;
+					// CI-108: same layout as the ticket card: row 1 Host (wide) / Port (narrow) / Remote folder, row 2 Username /
+					// Password with a compact credential control each, one Manage Credentials button; rows wrap when narrow
+					const inputStyle = 'width: 100%; height: 26px; box-sizing: border-box; min-width: 0; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);';
+					const sshRowBox = (cls: string) => append(sshBox, $(`div.${cls}`, { style: 'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 10px;' }));
+					const row1 = sshRowBox('ssh-conn-row');
+					const row2 = sshRowBox('ssh-credential-rows');
+					const sshField = (row: HTMLElement, flex: string, labelText: string, value: string, placeholder: string, aria: string, set: (v: string) => void, credential?: { label: string; secret: boolean }): HTMLInputElement => {
+						const col = append(row, $(credential ? 'div.ssh-field.ssh-credential-row' : 'div.ssh-field', { style: `display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: ${flex};` }));
+						append(col, $('span', { style: 'font-size: 10px; font-weight: 600; opacity: 0.75; text-transform: uppercase; letter-spacing: 0.03em; line-height: 14px; height: 14px; white-space: nowrap;' }, labelText));
+						const control = append(col, $('div.ssh-field-control', { style: 'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; min-width: 0;' }));
+						const wrap = append(control, $('div', { style: 'flex: 1 1 auto; min-width: 0; display: flex;' }));
+						const input = append(wrap, $('input.monaco-inputbox', { type: 'text', spellcheck: 'false', placeholder, title: placeholder, 'aria-label': aria, style: inputStyle })) as HTMLInputElement;
 						input.value = value;
 						input.oninput = () => { set(input.value); this._syncDraft(); };
 						input.onchange = () => { this._persistCurrentModule().catch(() => { }); };
+						if (credential) {
+							const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, inputHost: wrap, container: control, fieldLabel: credential.label, secret: credential.secret, compact: true });
+							picker.element.style.fontSize = '10.5px';
+						}
 						return input;
 					};
-					sshRow('Host / IP', field.sshHost || '', 'e.g. 192.168.1.100 or {server_ip}', 'SSH host', v => { field.sshHost = v; });
-					sshRow('Port', String(field.sshPort ?? 22), '22', 'SSH port', v => { const n = parseInt(v, 10); field.sshPort = !isNaN(n) && n > 0 ? n : 22; });
-					const userIn = sshRow('Username', field.sshUser || '', 'root, {ssh_user} or a credential', 'SSH username', v => { field.sshUser = v; });
-					this._attachCredentialPicker(userIn, 'SSH username', false, undefined, userIn.parentElement ?? undefined);
-					const passIn = sshRow('Password', field.sshPassword || '', '{ssh_pass} or a credential (never plain text)', 'SSH password', v => { field.sshPassword = v; });
-					this._attachCredentialPicker(passIn, 'SSH password', true, undefined, passIn.parentElement ?? undefined);
-					sshRow('Remote folder', field.sshCwd || '', '~ or /var/www', 'SSH remote folder', v => { field.sshCwd = v; });
+					sshField(row1, '3 1 220px', 'Host / IP', field.sshHost || '', 'e.g. 192.168.1.100 or {server_ip}', 'SSH host', v => { field.sshHost = v; });
+					sshField(row1, '0 0 76px', 'Port', String(field.sshPort ?? 22), '22', 'SSH port', v => { const n = parseInt(v, 10); field.sshPort = !isNaN(n) && n > 0 ? n : 22; });
+					sshField(row1, '2 1 150px', 'Remote folder', field.sshCwd || '', '~ or /var/www', 'SSH remote folder', v => { field.sshCwd = v; });
+					sshField(row2, '1 1 220px', 'Username', field.sshUser || '', 'root or {ssh_user}', 'SSH username', v => { field.sshUser = v; }, { label: 'SSH username', secret: false });
+					sshField(row2, '1 1 220px', 'Password', field.sshPassword || '', '{ssh_pass}', 'SSH password', v => { field.sshPassword = v; }, { label: 'SSH password', secret: true });
+					const manageRow = append(sshBox, $('div', { style: 'display: flex; justify-content: flex-end;' }));
+					const manageBtn = append(manageRow, $('button.ssh-manage-credentials-btn', { type: 'button', title: 'Open Settings \u2192 Credentials', style: 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(255, 255, 255, 0.06); color: inherit;' }, 'Manage Credentials')) as HTMLButtonElement;
+					manageBtn.onclick = e => { e.preventDefault(); e.stopPropagation(); this._commandService.executeCommand(OPEN_CREDENTIALS_SETTINGS_COMMAND).catch(() => { }); };
+					const sshRow = (labelText: string, value: string, placeholder: string, aria: string, set: (v: string) => void): HTMLInputElement => sshField(sshRowBox('ssh-extra-row'), '0 1 200px', labelText, value, placeholder, aria, set);
 					append(sshBox, $('div', { style: 'font-size: 11px; opacity: 0.8;' }, 'Commands (one per line, run in order; {variables} allowed)'));
 					const cmds = append(sshBox, $('textarea.monaco-inputbox.ssh-schema-commands', { rows: '3', spellcheck: 'false', 'aria-label': 'SSH commands', placeholder: 'uptime\ndf -h', style: 'width: 100%; box-sizing: border-box; resize: vertical; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);' })) as HTMLTextAreaElement;
 					cmds.value = (Array.isArray(field.sshCommands) ? field.sshCommands : []).join('\n');

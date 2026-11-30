@@ -99,7 +99,7 @@ import { canIgnoreError, describeIgnoredFailure, FAILED_IGNORED_BADGE, isIgnoreE
 import { countStepOutcomes, describeStepCounts, skippedBadgeText, stepSkipReason } from '../../workflowsManager/common/stepOutcome.js';
 import { CredentialFieldPicker, OPEN_CREDENTIALS_SETTINGS_COMMAND } from '../../customModules/browser/credentialFieldPicker.js';
 import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
-import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
+import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import { getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
 import { BROWSER_LOGIN_CREDENTIAL_KEYS, MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredentials, resolveBrowserCredentialUrl, withTicketLoginCredentials } from '../../customModules/common/browserCredentials.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
@@ -18433,7 +18433,7 @@ ${rawErr}
 				const str = JSON.stringify(payload);
 				card.setAttribute('data-ssh-json', str);
 				if (headerBadgeEl) {
-					headerBadgeEl.textContent = sshHost ? `${sshUser || 'root'}@${sshHost}:${sshPort || 22}` : 'Not Connected';
+					headerBadgeEl.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Not Connected';
 				}
 				const aiBtn = partsOf(card).aiEditBtn as HTMLElement | null;
 				if (aiBtn) {
@@ -18493,7 +18493,7 @@ ${rawErr}
 
 			const connStatusPill = document.createElement('span');
 			connStatusPill.style.cssText = 'font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: rgba(255,255,255,0.06); color: #94a3b8; font-family: var(--vscode-editor-font-family, monospace);';
-			connStatusPill.textContent = sshHost ? `${sshUser || 'root'}@${sshHost}:${sshPort || 22}` : 'Ready';
+			connStatusPill.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Ready';
 			connActionsWrap.appendChild(connStatusPill);
 
 			const testConnBtn = document.createElement('button');
@@ -18519,27 +18519,43 @@ ${rawErr}
 			openIdeTermBtn.appendChild(openIdeLabel);
 			connActionsWrap.appendChild(openIdeTermBtn);
 
+			// CI-108 layout, top-aligned: row 1 IP / Host (wide), Port (narrow), Remote dir; row 2 Username and Password, each an
+			// input with a compact "Use credential" control (the credential chip with x once chosen); one
+			// "Manage Credentials" button for the section. Rows wrap / stack at narrow widths (UI-70).
 			const connGrid = document.createElement('div');
-			connGrid.style.cssText = 'display: grid; grid-template-columns: minmax(0, 1.8fr) 80px minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 1.1fr); gap: 8px; align-items: end; width: 100%; box-sizing: border-box;';
+			connGrid.className = 'ssh-conn-row';
+			connGrid.style.cssText = 'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 10px; width: 100%; box-sizing: border-box;';
 			connCard.appendChild(connGrid);
+			const credRows = document.createElement('div');
+			credRows.className = 'ssh-credential-rows';
+			credRows.style.cssText = 'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 10px; width: 100%; box-sizing: border-box;';
+			connCard.appendChild(credRows);
 
-			const createLabeledInput = (labelText: string, placeholder: string, initialVal: string, type: 'text' | 'number' | 'password' = 'text') => {
+			const createLabeledInput = (labelText: string, placeholder: string, initialVal: string, type: 'text' | 'number' | 'password' = 'text', credentialRow = false, flex = '1 1 160px') => {
 				const col = document.createElement('div');
-				col.style.cssText = 'display: flex; flex-direction: column; gap: 4px; min-width: 0;';
+				col.className = credentialRow ? 'ssh-field ssh-credential-row' : 'ssh-field';
+				col.style.cssText = `display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: ${flex};`;
 				const lbl = document.createElement('label');
-				lbl.style.cssText = 'font-size: 10px; font-weight: 600; opacity: 0.75; text-transform: uppercase; letter-spacing: 0.03em;';
+				lbl.style.cssText = 'font-size: 10px; font-weight: 600; opacity: 0.75; text-transform: uppercase; letter-spacing: 0.03em; line-height: 14px; height: 14px; white-space: nowrap;';
 				lbl.textContent = labelText;
 				col.appendChild(lbl);
 
+				// the control line: the input (or the credential chip) and, for Username / Password, the inline picker
+				const control = document.createElement('div');
+				control.className = 'ssh-field-control';
+				control.style.cssText = 'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; min-width: 0; width: 100%;';
+				col.appendChild(control);
+
 				const inpWrap = document.createElement('div');
-				inpWrap.style.cssText = 'position: relative; display: flex; align-items: center; width: 100%;';
-				col.appendChild(inpWrap);
+				inpWrap.style.cssText = 'position: relative; display: flex; align-items: center; flex: 1 1 auto; min-width: 0;';
+				control.appendChild(inpWrap);
 
 				const inp = document.createElement('input');
 				inp.type = type;
 				inp.value = initialVal;
 				inp.placeholder = placeholder;
-				inp.style.cssText = 'width: 100%; padding: 5px 8px; font-size: 11.5px; font-family: var(--vscode-editor-font-family, monospace); border-radius: 4px; border: 1px solid rgba(255,255,255,0.16); background: rgba(0,0,0,0.3); color: inherit; box-sizing: border-box;';
+				inp.title = placeholder;
+				inp.style.cssText = 'width: 100%; height: 28px; padding: 5px 8px; font-size: 11.5px; font-family: var(--vscode-editor-font-family, monospace); border-radius: 4px; border: 1px solid rgba(255,255,255,0.16); background: rgba(0,0,0,0.3); color: inherit; box-sizing: border-box;';
 				inp.onfocus = () => { activeTargetInput = inp; };
 				inpWrap.appendChild(inp);
 
@@ -18562,34 +18578,45 @@ ${rawErr}
 					inpWrap.appendChild(toggleEye);
 				}
 
-				connGrid.appendChild(col);
+				(credentialRow ? credRows : connGrid).appendChild(col);
 				return inp;
 			};
 
-			const hostInput = createLabeledInput('IP / Host', 'e.g. 192.168.1.100 or {server_ip}', sshHost, 'text');
-			const portInput = createLabeledInput('Port', '22', String(sshPort), 'text');
-			const userInput = createLabeledInput('Username', 'root or {ssh_user}', sshUser, 'text');
-			const passInput = createLabeledInput('Password', 'SSH Password or {ssh_pass}', sshPassword, 'password');
-			const cwdInput = createLabeledInput('Remote Dir (CWD)', '~ or /var/www', sshCwd, 'text');
-			// CI-34: Username / Password can reference a credential (Settings → Credentials) instead of plain text
+			const hostInput = createLabeledInput('IP / Host', 'e.g. 192.168.1.100 or {server_ip}', sshHost, 'text', false, '3 1 240px');
+			const portInput = createLabeledInput('Port', '22', String(sshPort), 'text', false, '0 0 76px');
+			const cwdInput = createLabeledInput('Remote Dir (CWD)', '~ or /var/www', sshCwd, 'text', false, '2 1 160px');
+			const userInput = createLabeledInput('Username', 'root or {ssh_user}', sshUser, 'text', true, '1 1 240px');
+			const passInput = createLabeledInput('Password', '{ssh_pass}', sshPassword, 'password', true, '1 1 240px');
+			// CI-34 / CI-108: Username / Password can reference a credential (Settings → Credentials) instead of plain text
 			for (const [inp, label, secret] of [[userInput, 'SSH username', false], [passInput, 'SSH password', true]] as const) {
 				const inpWrap = inp.parentElement;
-				const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input: inp, inputHost: inpWrap ?? undefined, container: inpWrap?.parentElement ?? undefined, fieldLabel: label, secret });
+				const control = inpWrap?.parentElement ?? undefined;
+				const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input: inp, inputHost: inpWrap ?? undefined, container: control, fieldLabel: label, secret, compact: true });
 				picker.element.style.fontSize = '10.5px';
 			}
+			const manageRow = document.createElement('div');
+			manageRow.style.cssText = 'display: flex; justify-content: flex-end; width: 100%;';
+			const manageBtn = document.createElement('button');
+			manageBtn.type = 'button';
+			manageBtn.className = 'ssh-manage-credentials-btn';
+			manageBtn.textContent = 'Manage Credentials';
+			manageBtn.title = 'Open Settings \u2192 Credentials to view, add or edit credentials';
+			manageBtn.style.cssText = 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit);';
+			manageBtn.onclick = e => { e.preventDefault(); e.stopPropagation(); this._commandService.executeCommand(OPEN_CREDENTIALS_SETTINGS_COMMAND).catch(() => undefined); };
+			manageRow.appendChild(manageBtn);
+			connCard.appendChild(manageRow);
 
 			const getPromptPrefixText = () => {
 				const h = (sshHost || 'remote').trim() || 'remote';
-				const u = (sshUser || 'root').trim() || 'root';
 				const c = (sshCwd || '~').trim() || '~';
-				return `${u}@${h}:${c}$`;
+				return `${sshTargetLabel(sshUser, h)}:${c}$`;
 			};
 
 			let updatePromptPrefix = () => { };
 
 			hostInput.oninput = () => {
 				sshHost = hostInput.value.trim();
-				connStatusPill.textContent = sshHost ? `${sshUser || 'root'}@${sshHost}:${sshPort || 22}` : 'Ready';
+				connStatusPill.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Ready';
 				updatePromptPrefix();
 				persistState();
 			};
@@ -18597,12 +18624,12 @@ ${rawErr}
 				const rawPort = portInput.value.trim();
 				const p = parseInt(rawPort, 10);
 				sshPort = !isNaN(p) && p > 0 ? p : (rawPort || 22);
-				connStatusPill.textContent = sshHost ? `${sshUser || 'root'}@${sshHost}:${sshPort || 22}` : 'Ready';
+				connStatusPill.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Ready';
 				persistState();
 			};
 			userInput.oninput = () => {
 				sshUser = userInput.value.trim() || 'root';
-				connStatusPill.textContent = sshHost ? `${sshUser}@${sshHost}:${sshPort || 22}` : 'Ready';
+				connStatusPill.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Ready';
 				updatePromptPrefix();
 				persistState();
 			};
@@ -19133,7 +19160,7 @@ ${rawErr}
 				}
 
 				setButtonsRunningState(true, undefined, 'connect');
-				connStatusPill.textContent = `Connecting to ${interpolatedUser}@${interpolatedHost}:${interpolatedPort}...`;
+				connStatusPill.textContent = `Connecting to ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)}...`;
 				connStatusPill.style.color = '#fbbf24';
 
 				try {
@@ -19159,12 +19186,12 @@ ${rawErr}
 					termViewport.scrollTop = termViewport.scrollHeight;
 
 					if (!batchRes.success || batchRes.connectionFailed) {
-						const errMsg = batchRes.error || `SSH Connection Failed (${interpolatedUser}@${interpolatedHost}:${interpolatedPort})`;
+						const errMsg = batchRes.error || `SSH Connection Failed (${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)})`;
 						connStatusPill.textContent = `Connection Failed · ${interpolatedHost}:${interpolatedPort}`;
 						connStatusPill.style.color = '#f87171';
 						this._notificationService.error(errMsg);
 					} else {
-						connStatusPill.textContent = `Connected · ${interpolatedUser}@${interpolatedHost}:${interpolatedPort} (${batchRes.durationMs}ms)`;
+						connStatusPill.textContent = `Connected · ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)} (${batchRes.durationMs}ms)`;
 						connStatusPill.style.color = '#34d399';
 					}
 					persistState(true);
@@ -19231,7 +19258,7 @@ ${rawErr}
 				sshOutStatusBadge.style.display = 'inline-block';
 				sshOutStatusBadge.textContent = `Running 0/${totalCmdCount}...`;
 				sshOutStatusBadge.style.color = '#fbbf24';
-				connStatusPill.textContent = `Running (${totalCmdCount} cmd${totalCmdCount > 1 ? 's' : ''}) on ${interpolatedUser}@${interpolatedHost}...`;
+				connStatusPill.textContent = `Running (${totalCmdCount} cmd${totalCmdCount > 1 ? 's' : ''}) on ${sshTargetLabel(interpolatedUser, interpolatedHost)}...`;
 				connStatusPill.style.color = '#fbbf24';
 
 				try {
@@ -19257,7 +19284,7 @@ ${rawErr}
 									}
 									updatePromptPrefix();
 								}
-								const blockHeader = `${interpolatedUser}@${interpolatedHost}:${prog.cwd || interpolatedCwd || '~'}$ ${prog.command}`;
+								const blockHeader = `${sshTargetLabel(interpolatedUser, interpolatedHost)}:${prog.cwd || interpolatedCwd || '~'}$ ${prog.command}`;
 								const blockBody = prog.rawOutput || '(Command completed with no stdout)';
 								liveTranscript = liveTranscript
 									? `${liveTranscript}\n\n${blockHeader}\n${blockBody}`
@@ -19297,7 +19324,7 @@ ${rawErr}
 
 					sshOutStatusBadge.style.display = 'inline-block';
 					if (!batchRes.success || batchRes.connectionFailed) {
-						const connErrMsg = batchRes.error || `SSH Connection Failed (${interpolatedUser}@${interpolatedHost}:${interpolatedPort})`;
+						const connErrMsg = batchRes.error || `SSH Connection Failed (${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)})`;
 						sshOutStatusBadge.textContent = `SSH Connection Failed (${batchRes.durationMs}ms)`;
 						sshOutStatusBadge.style.color = '#f87171';
 						connStatusPill.textContent = `Connection Failed · ${interpolatedHost}:${interpolatedPort}`;
@@ -19306,7 +19333,7 @@ ${rawErr}
 					} else {
 						sshOutStatusBadge.textContent = `${batchRes.durationMs}ms`;
 						sshOutStatusBadge.style.color = '#10b981';
-						connStatusPill.textContent = `Connected · ${interpolatedUser}@${interpolatedHost}:${interpolatedPort}`;
+						connStatusPill.textContent = `Connected · ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)}`;
 						connStatusPill.style.color = '#34d399';
 					}
 					persistState(true);
@@ -24692,7 +24719,7 @@ ${interpolatedPrompt}`;
 						sshQuickCommands,
 						sshLastExecuted: lastExecuted
 					});
-					const connTargetLabel = sshHost ? `${sshUser || 'root'}@${sshHost}:${sshPort}` : 'Not Connected';
+					const connTargetLabel = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort) : 'Not Connected';
 
 					customFieldsContent.push(part(['sectionCards', 'sshPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card ssh-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'ssh', 'data-ssh-json': textOf(sshPayloadStr) },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,

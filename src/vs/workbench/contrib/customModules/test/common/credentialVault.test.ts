@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { CREDENTIAL_MASK, CredentialNotFoundError, CredentialRunResolver, credentialNotFoundMessage, credentialRefLabel, findCredentialItem, formatCredentialRef, ICredentialEntry, isPlaintextSecretValue, isSecretKind, maskCredentialSecrets, maskCredentialSecretsDeep, parseCredentialRefs, parseSingleCredentialRef, resolveCredentialRefsInPairs, validateCredentialItems, validateCredentialTitle } from '../../common/credentialVault.js';
+import { CREDENTIAL_MASK, CredentialNotFoundError, CredentialRunResolver, sshTargetLabel, credentialNotFoundMessage, credentialRefLabel, findCredentialItem, formatCredentialRef, ICredentialEntry, isPlaintextSecretValue, isSecretKind, maskCredentialSecrets, maskCredentialSecretsDeep, parseCredentialRefs, parseSingleCredentialRef, resolveCredentialRefsInPairs, validateCredentialItems, validateCredentialTitle } from '../../common/credentialVault.js';
 import { validateComponentConfig } from '../../common/componentConfigSchema.js';
 import { BROWSER_LOGIN_CREDENTIAL_KEYS, withTicketLoginCredentials } from '../../common/browserCredentials.js';
 
@@ -145,5 +145,16 @@ suite('UI-71 browser login credentials of a ticket', () => {
 		assert.deepStrictEqual(out.map(c => [c.key, c.value]), [['username', formatCredentialRef('Site', 'user')], ['X-Key', '{KEY}'], ['password', ref]]);
 		assert.deepStrictEqual(withTicketLoginCredentials(tpl, undefined), tpl);
 		assert.deepStrictEqual([...BROWSER_LOGIN_CREDENTIAL_KEYS], ['username', 'password']);
+	});
+});
+
+suite('CI-108 SSH target label', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a credential user shows its picker label, never the reference text; a plain user stays user@host', () => {
+		assert.strictEqual(sshTargetLabel(formatCredentialRef('Prod Box', 'user'), 'h.example', 22), '\u{1F512} Prod Box \u203A user @ h.example:22');
+		assert.strictEqual(sshTargetLabel('deploy', 'h.example', 2222), 'deploy@h.example:2222');
+		assert.strictEqual(sshTargetLabel('', 'h.example'), 'root@h.example');
 	});
 });

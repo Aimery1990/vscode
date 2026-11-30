@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import './media/workflowEditor.css';
 import { collectSubWorkflowRefsFromNodes, SubWorkflowCallGraphRoot } from '../common/subWorkflowCallGraph.js';
 import { IExtractExternalVariable, addSubWorkflowInputs, buildExternalInputBindings, buildExtractInputBindings, buildSubWorkflowCallNode, collectCanvasVariableNames, describeDownstreamUse, detectExtractVariables, extractSubWorkflowFromCanvas, rewriteTitleReferences, selectExtractInputs } from '../common/subWorkflowExtract.js';
@@ -5957,7 +5958,7 @@ export class WorkflowEditor extends EditorPane {
 					metadataLabel = 'SSH Target';
 					const cmdsCount = normalizeSshCommandsList(comp.sshCommands, comp.sshCommand).filter(c => c.trim().length > 0).length;
 					metadataValue = comp.sshHost
-						? `${comp.sshUser || 'root'}@${comp.sshHost}:${comp.sshPort || 22}${cmdsCount > 0 ? ` (${cmdsCount} cmd${cmdsCount > 1 ? 's' : ''})` : ''}`
+						? `${sshTargetLabel(comp.sshUser, comp.sshHost, comp.sshPort || 22)}${cmdsCount > 0 ? ` (${cmdsCount} cmd${cmdsCount > 1 ? 's' : ''})` : ''}`
 						: '(no host configured)';
 					break;
 				}
@@ -20840,7 +20841,7 @@ export class WorkflowEditor extends EditorPane {
 			case 'sub_workflow':
 				return `${varName} = ${comp.subWorkflowName || title} (Sub-Workflow)`;
 			case 'ssh':
-				return `${varName} = ${comp.sshHost ? `${comp.sshUser || 'root'}@${comp.sshHost}` : title} (SSH Terminal)`;
+				return `${varName} = ${comp.sshHost ? sshTargetLabel(comp.sshUser, comp.sshHost) : title} (SSH Terminal)`;
 			case 'http_request':
 				return `${varName} = [${comp.httpMethod || 'GET'}] ${comp.httpUrl || title} (HTTP Request)`;
 			case 'git':
