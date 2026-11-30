@@ -12,7 +12,7 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { readIndependentFromParent } from '../../common/ticketFollowChildren.js';
-import { hasTopLevelTicketField, readTicketMdForFields, TICKET_MD_HEAD_BYTES, TICKET_MD_MAX_BYTES, TICKET_MD_TAIL_BYTES, TICKET_MD_TREE_FIELDS, trimToCompleteLines } from '../../common/ticketMdRead.js';
+import { hasTopLevelTicketField, readFileRange, readTicketMdForFields, TICKET_MD_HEAD_BYTES, TICKET_MD_MAX_BYTES, TICKET_MD_TAIL_BYTES, TICKET_MD_TREE_FIELDS, trimToCompleteLines } from '../../common/ticketMdRead.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../../common/workspaceLifecycle.js';
 
 /** A ticket.md shaped like ANYAG-0202: stored card results push Status / Labels / the Link section past 8 KB. */
@@ -89,6 +89,33 @@ suite('ticketMdRead (UI-43)', () => {
 		await fileService.writeFile(uri, VSBuffer.fromString(md));
 		const read = await readTicketMdForFields(fileService, uri, TICKET_MD_TREE_FIELDS);
 		assert.deepStrictEqual(read, { text: md, truncated: false });
+	});
+
+	test('UI-65: a ticket.md between half and all of the head size (ANYAG-0096: 5638 bytes) keeps its Status', async () => {
+		// before: the ranged head read (readFileStream, length 8 KB) returned only `8192 - size` bytes of such a file
+		// (2554 of 5638), which ended before the Status line; the tree then drew the row without a status chip
+		const md = longTicketMd(14);
+		const bytes = VSBuffer.fromString(md);
+		assert.ok(bytes.byteLength > TICKET_MD_HEAD_BYTES / 2 && bytes.byteLength < TICKET_MD_HEAD_BYTES, `fixture is ${bytes.byteLength} bytes`);
+		await fileService.writeFile(uri, bytes);
+		const head = await readFileRange(fileService, uri, { length: TICKET_MD_HEAD_BYTES });
+		assert.strictEqual(head.value.byteLength, bytes.byteLength);
+		const read = await readTicketMdForFields(fileService, uri, TICKET_MD_TREE_FIELDS);
+		assert.deepStrictEqual(read, { text: md, truncated: false });
+		assert.strictEqual(readTicketStatus(read.text), 'Done');
+		assert.deepStrictEqual(readTicketLabels(read.text), ['backend', 'urgent']);
+	});
+
+	test('UI-65: a ranged read returns min(length, size - position) bytes for every size around the head', async () => {
+		for (const size of [1, 100, 4095, 4096, 4097, 5638, 8191, 8192, 8193, 20000]) {
+			const bytes = VSBuffer.fromString('x'.repeat(size));
+			await fileService.writeFile(uri, bytes);
+			const head = await readFileRange(fileService, uri, { length: TICKET_MD_HEAD_BYTES });
+			assert.strictEqual(head.value.byteLength, Math.min(size, TICKET_MD_HEAD_BYTES), `head of ${size} bytes`);
+			assert.strictEqual(head.size, size);
+			const tail = await readFileRange(fileService, uri, { position: Math.floor(size / 2), length: TICKET_MD_TAIL_BYTES });
+			assert.strictEqual(tail.value.byteLength, Math.min(size - Math.floor(size / 2), TICKET_MD_TAIL_BYTES), `tail of ${size} bytes`);
+		}
 	});
 
 	test('a cut head that already has every wanted line is used without a full read (complete lines only)', async () => {

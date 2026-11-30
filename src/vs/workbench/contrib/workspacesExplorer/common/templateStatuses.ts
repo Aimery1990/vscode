@@ -82,6 +82,31 @@ export function buildTicketStatusInfo(templateStatuses: readonly ITemplateStatus
 	};
 }
 
+/** UI-65: what the status chip of a ticket row shows. */
+export interface ITicketStatusChipModel {
+	/** The status, or "No status". */
+	readonly text: string;
+	/** The status's category (undefined: no status). */
+	readonly category?: CanonicalStatusCategory;
+	readonly tooltip: string;
+}
+
+/** UI-65: the text of the chip of a ticket whose ticket.md has no Status line. */
+export const NO_STATUS_CHIP_TEXT = 'No status';
+
+/**
+ * UI-65: the status chip of a ticket row. Every ticket row has one: a ticket without a Status line shows an explicit
+ * "No status" chip instead of none.
+ */
+export function resolveTicketStatusChip(status: string | undefined, info: Pick<ITicketStatusInfo, 'getCategory'>): ITicketStatusChipModel {
+	const name = (status ?? '').trim();
+	if (!name) {
+		return { text: NO_STATUS_CHIP_TEXT, tooltip: 'Status: none (ticket.md has no Status line)' };
+	}
+	const category = info.getCategory(name);
+	return { text: name, category, tooltip: `Status: ${name} (${category})` };
+}
+
 /** The system default lifecycle (a template without statuses, a folder that is not a ticket). */
 export const DEFAULT_TICKET_STATUS_INFO: ITicketStatusInfo = buildTicketStatusInfo(undefined);
 

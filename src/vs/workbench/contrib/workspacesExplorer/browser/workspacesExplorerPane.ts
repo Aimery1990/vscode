@@ -66,7 +66,7 @@ import { FREESTYLE_TICKET_COLOR, FREESTYLE_TICKET_LABEL, FREESTYLE_TICKET_TYPE, 
 import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { readTicketStatus, readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
-import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, describeStatusCategoryConflicts, ITemplateStatusUnion, ITicketStatusInfo, STATUS_FILTER_CATEGORY_ORDER } from '../common/templateStatuses.js';
+import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, describeStatusCategoryConflicts, ITemplateStatusUnion, ITicketStatusInfo, resolveTicketStatusChip, STATUS_FILTER_CATEGORY_ORDER } from '../common/templateStatuses.js';
 import { buildPriorityOptions, DEFAULT_TICKET_PRIORITY, findStatusOption, findTemplateForType, groupStatusOptions } from '../common/ticketStatusPicker.js';
 import { describeRestoreDecision } from '../common/ticketRestore.js';
 import { decodeTicketDescription, readTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
@@ -79,7 +79,7 @@ import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder
 import { readIndependentFromParent, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
 import { readTicketMdForFields } from '../common/ticketMdRead.js';
 import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
-import { appendTicketLabelChips, appendTicketMarker, appendTicketResultMarker, appendTicketRunningChip, appendTicketStatusChip, buildCustomModulesVisualMap, hexToRgba, resolveTicketTypeVisual } from './ticketRowVisuals.js';
+import { appendTicketLabelChips, appendTicketMarker, appendTicketNoStatusChip, appendTicketResultMarker, appendTicketRunningChip, appendTicketStatusChip, buildCustomModulesVisualMap, hexToRgba, resolveTicketTypeVisual } from './ticketRowVisuals.js';
 import { ITicketRunActivityService, liveRunChipInput } from '../../workflowsManager/common/ticketRunActivity.js';
 import { renderLabelDefinitionsEditor } from './workspaceLabelsEditor.js';
 import { IWorkspacePin, isWorkspacePinned, orderByPins, parseWorkspacePins, pinWorkspace, serializeWorkspacePins, unpinWorkspace, WORKSPACE_PINS_STORAGE_KEY } from '../common/workspacePins.js';
@@ -2852,18 +2852,22 @@ export class MainWorkspaceViewPane extends ViewPane {
 			childRight.style.gap = '4px';
 			childRight.style.flexShrink = '0';
 
-			// UI-15: the ticket's status as a compact chip colored by its category
-			const statusCategory = isTicketEntity && child.status ? categoryOf(child, child.status) : undefined;
+			// UI-15: the ticket's status as a compact chip colored by its category; UI-65: every ticket row has a chip
+			// (no Status line: an explicit "No status")
+			const statusChipModel = isTicketEntity ? resolveTicketStatusChip(child.status, { getCategory: s => categoryOf(child, s ?? '') }) : undefined;
+			const statusCategory = statusChipModel?.category;
 			// UI-50: while the ticket runs, the Running chip replaces the status chip (live, never written to ticket.md)
 			const liveRun = isTicketEntity ? this.runActivityService.getLiveRun(child.uri) : undefined;
 			const liveChip = liveRun ? liveRunChipInput(liveRun, true) : undefined;
 			if (liveChip) {
 				appendTicketRunningChip(childRight, liveChip);
-			} else if (statusCategory && child.status) {
-				const statusChip = appendTicketStatusChip(childRight, child.status, statusCategory);
+			} else if (statusChipModel && statusCategory) {
+				const statusChip = appendTicketStatusChip(childRight, statusChipModel.text, statusCategory);
 				// CI-75: the status is the combined result of Follow Children / Depends On; the tooltip names the reason
-				const chipStatus = child.status;
+				const chipStatus = statusChipModel.text;
 				statusChip.onmouseenter = () => { void this._fillStatusChipReason(statusChip, child.uri, chipStatus, statusCategory); };
+			} else if (statusChipModel) {
+				appendTicketNoStatusChip(childRight, statusChipModel.text, statusChipModel.tooltip);
 			}
 
 			if (badgeText) {

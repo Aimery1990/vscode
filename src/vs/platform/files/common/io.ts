@@ -98,14 +98,12 @@ async function doReadFileIntoStream<T>(provider: IFileSystemProviderWithOpenRead
 			}
 		} while (bytesRead > 0 && (typeof allowedRemainingBytes !== 'number' || allowedRemainingBytes > 0) && throwIfCancelled(token) && throwIfTooLarge(totalBytesRead, options));
 
-		// wrap up with last buffer (also respect maxBytes if provided)
+		// wrap up with last buffer. UI-65 (AnyAgent): every buffer is allocated no larger than the bytes still allowed by
+		// `length`, so the bytes in it are all within the limit. (Upstream cut the last chunk to the bytes still allowed
+		// *after* the reads: a `length` larger than the file returned only `length - size` bytes, e.g. 2554 of a 5638-byte
+		// file read with length 8192, which lost the ticket.md Status line.)
 		if (posInBuffer > 0) {
-			let lastChunkLength = posInBuffer;
-			if (typeof allowedRemainingBytes === 'number') {
-				lastChunkLength = Math.min(posInBuffer, allowedRemainingBytes);
-			}
-
-			target.write(transformer(buffer.slice(0, lastChunkLength)));
+			target.write(transformer(buffer.slice(0, posInBuffer)));
 		}
 	} catch (error) {
 		throw ensureFileSystemProviderError(error);

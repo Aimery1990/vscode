@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { isSealedTicketStatus } from '../../../customModules/common/templateVersions.js';
 import { decideStatusAfterRun, defaultBlockedStatus, defaultDoneStatus, defaultInProgressStatus } from '../../../workflowsManager/common/runCompletionStatus.js';
-import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
+import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, NO_STATUS_CHIP_TEXT, resolveTicketStatusChip } from '../../common/templateStatuses.js';
 import { buildTicketBoard } from '../../common/ticketBoardModel.js';
 import { applyStatusFilterWithPaths } from '../../common/ticketFilterPath.js';
 import { countSubtree } from '../../common/ticketSubtreeCount.js';
@@ -170,5 +170,17 @@ suite('Template statuses (CI-95)', () => {
 		]);
 		assert.deepStrictEqual(info.statuses, ['Todo', 'Done']);
 		assert.deepStrictEqual([info.getCategory('Review'), info.getColor('Review'), info.hasStatus('review')], ['In Progress', '#fbbf24', true]);
+	});
+
+	test('UI-65: every ticket row has a status chip; no Status line gives an explicit "No status"', () => {
+		const info = buildTicketStatusInfo(BUG);
+		assert.deepStrictEqual(resolveTicketStatusChip('Shipped', info), { text: 'Shipped', category: 'Done', tooltip: 'Status: Shipped (Done)' });
+		assert.deepStrictEqual(resolveTicketStatusChip(' Done ', DEFAULT_TICKET_STATUS_INFO), { text: 'Done', category: 'Done', tooltip: 'Status: Done (Done)' });
+		for (const missing of [undefined, '', '   ']) {
+			const chip = resolveTicketStatusChip(missing, info);
+			assert.strictEqual(chip.text, NO_STATUS_CHIP_TEXT);
+			assert.strictEqual(chip.category, undefined);
+			assert.ok(/no Status line/.test(chip.tooltip));
+		}
 	});
 });

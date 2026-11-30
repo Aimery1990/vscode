@@ -139,6 +139,16 @@ export function appendTicketStatusChip(container: HTMLElement, status: string, c
 	return chip;
 }
 
+/** UI-65: the chip of a ticket without a Status line: an explicit muted "No status" (dashed border), never no chip. */
+export function appendTicketNoStatusChip(container: HTMLElement, text: string, tooltip: string): HTMLElement {
+	const chip = append(container, $('span.ticket-status-chip.ticket-status-unknown', {
+		style: 'display: inline-flex; align-items: center; max-width: 76px; font-size: 8.5px; line-height: 12px; padding: 0 5px; border-radius: 6px; color: var(--vscode-descriptionForeground); border: 1px dashed var(--vscode-descriptionForeground); white-space: nowrap; font-style: italic; opacity: 0.85;'
+	}));
+	append(chip, $('span', { style: 'overflow: hidden; text-overflow: ellipsis;' }, text));
+	chip.title = tooltip;
+	return chip;
+}
+
 /** The ID chip in the type's colours (the text is filled by the caller when it highlights a match). */
 export function appendTicketIdChip(container: HTMLElement, visual: ITicketTypeVisual, text?: string): HTMLElement {
 	const chip = append(container, $('span.ticket-id-chip', { style: `flex-shrink: 0; font-size: 8px; padding: 1px 5px; border-radius: 3px; background: ${visual.badgeBg}; color: ${visual.badgeFg}; font-weight: 600; text-transform: uppercase; white-space: nowrap;` }));
