@@ -32,6 +32,8 @@ import { IEntityPersistenceService } from '../../entityPersistence/common/entity
 import { FREESTYLE_PROGRAMMATIC_CREATE_ERROR, ensureFreestyleSchema, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { ISubWorkflowDefinition } from '../../workflowsManager/common/workflowExecutionModel.js';
+import { externalizeVoiceNoteAudio } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
+import { applyVoiceNoteAudioPlan } from '../../workflowsManager/common/subWorkflowVoiceNoteFiles.js';
 import { buildSubWorkflowDraftFromInput, findEnclosingWorkflowFolder, buildSubWorkflowTicketDescription, buildSubWorkflowTicketMetadata, getSubWorkflowDefinitionUri, getSubWorkflowParentError, normalizeSubWorkflowDefinition, serializeSubWorkflowDefinition } from '../../workflowsManager/common/subWorkflowTicket.js';
 import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -2431,7 +2433,12 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 		// A Sub-Workflow ticket stores its definition (with the ticket ID as id) in the ticket folder
 		if (subWorkflowDraft) {
-			const definition: ISubWorkflowDefinition = { ...subWorkflowDraft, id: name };
+			const definition: ISubWorkflowDefinition = JSON.parse(JSON.stringify({ ...subWorkflowDraft, id: name }));
+			// CI-89: Voice Note recordings of the encapsulated nodes become files in the ticket folder (referenced by the clips)
+			const audioPlan = externalizeVoiceNoteAudio(definition.nodes);
+			if (audioPlan.writes.length > 0) {
+				await applyVoiceNoteAudioPlan(this.fileService, entityFolderUri, audioPlan, false);
+			}
 			await this.fileService.writeFile(getSubWorkflowDefinitionUri(entityFolderUri), VSBuffer.fromString(serializeSubWorkflowDefinition(definition)));
 		}
 

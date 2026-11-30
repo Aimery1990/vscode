@@ -460,6 +460,14 @@ export interface IVoiceNoteClip {
 	id: string;
 	title?: string;
 	audioDataUrl: string;
+	/**
+	 * CI-89: in a Sub-Workflow ticket the recording is a file in the ticket folder
+	 * (`.agents/voice_notes/<node id>/<clip id>.<ext>`) and `sub_workflow.json` keeps only this reference (relative to
+	 * the ticket folder); `audioDataUrl` is then empty on disk and filled when the canvas loads the file.
+	 */
+	audioFile?: string;
+	/** CI-89: size of the recording file in bytes (with `audioFile`). */
+	audioBytes?: number;
 	mimeType?: string;
 	durationSeconds?: number;
 	transcript?: string;

@@ -111,7 +111,8 @@ export function getSubWorkflowSourceFolder(sourceWorkflowUri: string | undefined
 
 /**
  * Removes heavy media that is never needed to run a Sub-Workflow (Voice Note `audioDataUrl`) from a copy of the
- * definition. `changed` tells whether anything was removed.
+ * definition. `changed` tells whether anything was removed. A ticket keeps its recordings as files referenced by
+ * `audioFile` (CI-89, `subWorkflowVoiceNotes.ts`): those references stay; the files are written before this runs.
  */
 export function stripHeavyMediaFromSubWorkflow(def: ISubWorkflowDefinition): { cleaned: ISubWorkflowDefinition; changed: boolean } {
 	let changed = false;

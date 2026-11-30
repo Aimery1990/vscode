@@ -52,6 +52,8 @@ import {
 	ISubWorkflowTicketCandidate,
 	withoutDeletedSubWorkflowTickets
 } from '../common/subWorkflowTicket.js';
+import { externalizeVoiceNoteAudio, IVoiceNoteAudioPlan } from '../common/subWorkflowVoiceNotes.js';
+import { applyVoiceNoteAudioPlan, hydrateVoiceNoteAudio } from '../common/subWorkflowVoiceNoteFiles.js';
 import {
 	ISubWorkflowDefinition,
 	SUB_WORKFLOWS_STORAGE_KEY,
@@ -1006,6 +1008,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	private readonly _subWorkflowTicketWrites = new Map<string, Promise<void>>();
 	private readonly _lastWrittenSubWorkflowJson = new Map<string, string>();
 	private readonly _lastWrittenSubWorkflowMeta = new Map<string, string>();
+	/** CI-89: the Voice Note recording files last known to be referenced per Sub-Workflow ticket (orphan cleanup key). */
+	private readonly _lastVoiceNoteRefs = new Map<string, string>();
 	private _subWorkflowDiscoveryTimer: ReturnType<typeof setTimeout> | undefined;
 	private _subWorkflowSnapshotListener: IDisposable | undefined;
 	private _subWorkflowFileListener: IDisposable | undefined;
@@ -1718,7 +1722,17 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	}
 
 	public saveSubWorkflow(def: ISubWorkflowDefinition): void {
-		const { cleaned } = stripHeavyMediaFromSubWorkflow(def);
+		// CI-89: a ticket keeps its Voice Note recordings as files in its folder (the definition only references them);
+		// a legacy definition (profile storage) drops them as before
+		let cleaned: ISubWorkflowDefinition;
+		let audioPlan: IVoiceNoteAudioPlan | undefined;
+		const knownFolder = def.ticketFolderUri || this.getSubWorkflowById(def.id)?.ticketFolderUri;
+		if (knownFolder) {
+			cleaned = JSON.parse(JSON.stringify(def));
+			audioPlan = externalizeVoiceNoteAudio(cleaned.nodes);
+		} else {
+			cleaned = stripHeavyMediaFromSubWorkflow(def).cleaned;
+		}
 		const list = [...this.getSubWorkflows()];
 		const idx = list.findIndex(s => s.id === cleaned.id);
 		if (idx >= 0) {
@@ -1735,7 +1749,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._rebuildSubWorkflowIndexes(list);
 		if (cleaned.ticketFolderUri) {
 			// The ticket file is the definition: every save of its canvas is written there (and ticket.md is updated)
-			this._queueSubWorkflowTicketWrite(cleaned);
+			this._queueSubWorkflowTicketWrite(cleaned, audioPlan);
 		} else {
 			this._storeLegacySubWorkflow(cleaned);
 		}
@@ -2253,10 +2267,10 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	}
 
 	/** Writes a Sub-Workflow ticket's definition (and its ticket.md summary when that changed), in order per ticket. */
-	private _queueSubWorkflowTicketWrite(def: ISubWorkflowDefinition): void {
+	private _queueSubWorkflowTicketWrite(def: ISubWorkflowDefinition, audioPlan?: IVoiceNoteAudioPlan): void {
 		const snapshot: ISubWorkflowDefinition = JSON.parse(JSON.stringify(def));
 		const previous = this._subWorkflowTicketWrites.get(def.id) || Promise.resolve();
-		const next = previous.then(() => this._writeSubWorkflowTicket(snapshot)).catch(err => {
+		const next = previous.then(() => this._writeSubWorkflowTicket(snapshot, audioPlan)).catch(err => {
 			this.logService.error(`[WorkflowExecution] Failed to write Sub-Workflow ticket '${def.id}':`, err);
 		});
 		this._subWorkflowTicketWrites.set(def.id, next);
@@ -2267,15 +2281,28 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		});
 	}
 
-	private async _writeSubWorkflowTicket(def: ISubWorkflowDefinition): Promise<void> {
+	private async _writeSubWorkflowTicket(def: ISubWorkflowDefinition, audioPlan?: IVoiceNoteAudioPlan): Promise<void> {
 		if (!def.ticketFolderUri) {
 			return;
 		}
 		const folderUri = URI.parse(def.ticketFolderUri);
+		// CI-89: the recording files first, so the definition never references a file that is not there yet
+		const audioRefsKey = audioPlan ? JSON.stringify([...audioPlan.referenced].sort()) : undefined;
+		if (audioPlan && (audioPlan.writes.length > 0 || audioPlan.copies.length > 0)) {
+			const res = await applyVoiceNoteAudioPlan(this.fileService, folderUri, audioPlan, false);
+			if (res.missing.length > 0) {
+				this.logService.warn(`[WorkflowExecution] Sub-Workflow '${def.id}': Voice Note recording file(s) not found: ${res.missing.join(', ')}`);
+			}
+		}
 		const text = serializeSubWorkflowDefinition(def);
 		if (this._lastWrittenSubWorkflowJson.get(def.id) !== text) {
 			await this.fileService.writeFile(getSubWorkflowDefinitionUri(folderUri), VSBuffer.fromString(text));
 			this._lastWrittenSubWorkflowJson.set(def.id, text);
+		}
+		if (audioPlan && audioRefsKey !== this._lastVoiceNoteRefs.get(def.id)) {
+			// A deleted clip (or node) leaves its recording file behind: removed once the definition no longer references it
+			await applyVoiceNoteAudioPlan(this.fileService, folderUri, { writes: [], copies: [], referenced: audioPlan.referenced }, true);
+			this._lastVoiceNoteRefs.set(def.id, audioRefsKey!);
 		}
 		const meta = buildSubWorkflowTicketMetadata(def);
 		const metaKey = JSON.stringify(meta);
@@ -4835,13 +4862,32 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						if (isDirectComponentStep) {
 							const wsUri = URI.parse(run.workflowUri);
 							this._emitLog(run, 'info', `[Step #${i + 1}] Component [${stepComp.type.toUpperCase()}] '${stepComp.label || step.label || stepComp.type}'`);
-							const compRes = await this.ticketRuntimeService.executeNodeComponent(
-								wsUri,
-								wsUri,
-								stepComp,
-								run.contextVariables,
-								{ workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label }
-							);
+							// CI-89: a Voice Note set to play during the run, inside a Sub-Workflow ticket: its recordings are files, read
+							// only now and only for this step (dropped again afterwards, so the run never keeps the audio)
+							const voiceFolder = stepComp.type === 'voice_note' && stepComp.voiceRunInFlow && run.subWorkflowId
+								? this.getSubWorkflowById(run.subWorkflowId)?.ticketFolderUri
+								: undefined;
+							if (voiceFolder) {
+								await hydrateVoiceNoteAudio(this.fileService, URI.parse(voiceFolder), [{ id: node.id, pipeline: [{ component: stepComp }] }]);
+							}
+							let compRes: Awaited<ReturnType<ITicketWorkflowRuntimeService['executeNodeComponent']>>;
+							try {
+								compRes = await this.ticketRuntimeService.executeNodeComponent(
+									wsUri,
+									wsUri,
+									stepComp,
+									run.contextVariables,
+									{ workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label }
+								);
+							} finally {
+								if (voiceFolder) {
+									for (const clip of Array.isArray(stepComp.voiceClips) ? stepComp.voiceClips : []) {
+										if (clip && clip.audioFile) {
+											Reflect.deleteProperty(clip, 'audioDataUrl');
+										}
+									}
+								}
+							}
 							if (this._cancelledRuns.has(run.runId) || run.status === 'stopped') {
 								throw new Error('Workflow execution was stopped');
 							}

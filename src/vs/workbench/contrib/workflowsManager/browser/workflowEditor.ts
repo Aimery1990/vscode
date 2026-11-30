@@ -6,6 +6,8 @@ import './media/workflowEditor.css';
 import { collectSubWorkflowRefsFromNodes, SubWorkflowCallGraphRoot } from '../common/subWorkflowCallGraph.js';
 import { buildExtractInputBindings, buildSubWorkflowCallNode, collectCanvasVariableNames, extractSubWorkflowFromCanvas, findVariablesUsedOutsideSelection } from '../common/subWorkflowExtract.js';
 import { getSubWorkflowDefinitionUri } from '../common/subWorkflowTicket.js';
+import { voiceNoteClipHasAudio } from '../common/subWorkflowVoiceNotes.js';
+import { hydrateVoiceNoteAudio, readVoiceNoteAudioDataUrl } from '../common/subWorkflowVoiceNoteFiles.js';
 import { $, append, clearNode, h, addDisposableListener, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
@@ -1026,6 +1028,14 @@ export class WorkflowEditor extends EditorPane {
 					parsed = JSON.parse(content.value.toString());
 				} catch {
 					parsed = {};
+				}
+				if (this._subWorkflowTicket && this._workflowUri && Array.isArray(parsed?.nodes)) {
+					// CI-89: a Sub-Workflow ticket keeps its Voice Note recordings as files; the canvas loads them into the clips
+					// (playback, the component editor, copy / paste work on them as in a normal workflow; saving writes files again)
+					const hydrated = await hydrateVoiceNoteAudio(this._fileService, this._workflowUri, parsed.nodes);
+					if (hydrated.missing.length > 0) {
+						this._notificationService.warn(`Sub-Workflow ${this._subWorkflowTicket.id}: Voice Note recording file(s) not found: ${hydrated.missing.join(', ')}`);
+					}
 				}
 
 				// Normalize nodes
@@ -10067,7 +10077,7 @@ export class WorkflowEditor extends EditorPane {
 				const rate = typeof comp.voicePlaybackRate === 'number' && Number.isFinite(comp.voicePlaybackRate) ? comp.voicePlaybackRate : 1.0;
 				const compClips = Array.isArray(comp.voiceClips) ? comp.voiceClips : [];
 				for (const clip of compClips) {
-					if (clip && clip.audioDataUrl) {
+					if (voiceNoteClipHasAudio(clip)) {
 						clips.push({ clip, compLabel: comp.label || 'Voice Note', playbackRate: rate });
 					}
 				}
@@ -10182,6 +10192,20 @@ export class WorkflowEditor extends EditorPane {
 					URL.revokeObjectURL(this._activeVoiceBlobUrl);
 				} catch { }
 				this._activeVoiceBlobUrl = null;
+			}
+			if (!entry.clip.audioDataUrl && entry.clip.audioFile && this._subWorkflowTicket && this._workflowUri) {
+				// CI-89: a Sub-Workflow clip whose recording file was not loaded yet: read it now, then play
+				const folderUri = this._workflowUri;
+				void readVoiceNoteAudioDataUrl(this._fileService, folderUri, entry.clip.audioFile, entry.clip.mimeType).then(dataUrl => {
+					if (dataUrl) {
+						entry.clip.audioDataUrl = dataUrl;
+						playAtIndex(idx);
+					} else if (this._activeVoicePlayNodeId === node.id) {
+						this._notificationService.warn(`The recording of voice clip #${idx + 1} (${entry.clip.audioFile}) was not found, skipping...`);
+						playAtIndex(idx + 1);
+					}
+				});
+				return;
 			}
 			let audioSrc = entry.clip.audioDataUrl;
 			try {
