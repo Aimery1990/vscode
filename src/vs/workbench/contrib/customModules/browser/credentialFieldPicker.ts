@@ -25,6 +25,8 @@ export interface ICredentialFieldPickerOptions {
 	readonly secret: boolean;
 	/** Name of the setting, used in tooltips / aria labels (e.g. "Bearer token"). */
 	readonly fieldLabel: string;
+	/** Text of the pick button while no credential is set (default "Use Credential"). */
+	readonly pickLabel?: string;
 }
 
 const BTN = 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit); white-space: nowrap;';
@@ -140,6 +142,14 @@ export class CredentialFieldPicker extends Disposable {
 		this.load().catch(() => { });
 	}
 
+	/** Opens the Title / item selection (as the "Use Credential" button does). */
+	startPicking(): void {
+		this.picking = true;
+		this.refreshSelects();
+		this.update();
+		this.titleSelect.focus();
+	}
+
 	private async load(): Promise<void> {
 		this.entries = [...await this.vault.getEntries()].sort((a, b) => a.title.localeCompare(b.title));
 		this.loaded = true;
@@ -208,7 +218,7 @@ export class CredentialFieldPicker extends Disposable {
 			this.chip.title = hit ? `Reference stored: ${ref.raw}` : `Credential '${ref.title}/${ref.item}' not found — open Settings → Credentials`;
 			this.chip.style.borderColor = hit || !this.loaded ? '' : 'var(--vscode-errorForeground, #f87171)';
 		}
-		this.useBtn.textContent = ref ? 'Change' : 'Use Credential';
+		this.useBtn.textContent = ref ? 'Change' : (this.options.pickLabel ?? 'Use Credential');
 		this.useBtn.style.display = this.picking ? 'none' : '';
 		this.clearBtn.style.display = ref && !this.picking ? '' : 'none';
 		this.pickRow.style.display = this.picking ? 'flex' : 'none';

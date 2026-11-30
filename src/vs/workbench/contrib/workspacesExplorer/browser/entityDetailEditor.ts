@@ -97,9 +97,11 @@ import { renderCheckConfigForm, renderCheckResultView, renderIgnoreErrorToggle, 
 import { buildCheckTicketValue, effectiveCheckConfig, evaluateCheck, ICheckComponentConfig, ICheckRunResult, isCheckTicketValue, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
 import { canIgnoreError, describeIgnoredFailure, FAILED_IGNORED_BADGE, isIgnoreErrorOn, setIgnoreError } from '../../customModules/common/ignoreError.js';
 import { countStepOutcomes, describeStepCounts, skippedBadgeText, stepSkipReason } from '../../workflowsManager/common/stepOutcome.js';
-import { CredentialFieldPicker } from '../../customModules/browser/credentialFieldPicker.js';
-import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
-import { MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredentials, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
+import { CredentialFieldPicker, OPEN_CREDENTIALS_SETTINGS_COMMAND } from '../../customModules/browser/credentialFieldPicker.js';
+import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
+import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
+import { getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
+import { BROWSER_LOGIN_CREDENTIAL_KEYS, MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredentials, resolveBrowserCredentialUrl, withTicketLoginCredentials } from '../../customModules/common/browserCredentials.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
@@ -110,7 +112,7 @@ import { askNewTicketsChoice, runTicketVersionChange } from './ticketTemplateUpd
 import { showTicketVersionComparePanel } from './templateMergePanel.js';
 import { ticketVersionTemplate } from '../../customModules/common/ticketVersionCompare.js';
 import { decorateTemplateCompare, legacyComponentIds, templateCompareSessions } from './templateCompare.js';
-import { ICustomField, ICustomModule, ICompositeComponent, IOutputSpec, IVoiceNoteClip, ITableColumnDefinition, IActionButton, ICredentialPair, IParameterDefinition, ISshQuickCommand, ISshRawCommandEntry, resolveCustomModuleIcon, MEDIA_PLAYER_SPEED_OPTIONS, MEDIA_PLAYER_ALL_EXTENSIONS, detectMediaFileInfo, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshQuickCommands, extractSshOutputLastNLines, normalizeSshCommandsList, cleanInterpolatedSshCommand, formatSshCommandsJsonOutput, normalizeNumberFieldValue, INumberFieldCheck, buildHttpTicketValue, buildSshTicketValue, normalizeSshTicketValue, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
+import { ICustomField, ICustomModule, ICompositeComponent, IOutputSpec, IVoiceNoteClip, ITableColumnDefinition, IActionButton, ICredentialPair, IParameterDefinition, ISshQuickCommand, ISshRawCommandEntry, resolveCustomModuleIcon, MEDIA_PLAYER_SPEED_OPTIONS, MEDIA_PLAYER_ALL_EXTENSIONS, detectMediaFileInfo, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshQuickCommands, extractSshOutputLastNLines, normalizeSshCommandsList, cleanInterpolatedSshCommand, formatSshCommandsJsonOutput, normalizeNumberFieldValue, INumberFieldCheck, buildHttpTicketValue, buildSshTicketValue, normalizeSshTicketValue, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, IGitRunResult, IShellRunResult, HTTP_REQUEST_CONFIG_KEYS } from '../../entityPersistence/common/entityPersistence.js';
 import { GIT_CONFIG_KEYS, IGitComponentConfig, buildGitTicketValue, effectiveGitConfig, gitMainOutput, gitOutputFields, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig } from '../../customModules/common/gitComponent.js';
 import { renderGitConfigForm, renderGitResultView } from '../../customModules/browser/gitComponentView.js';
 import { IShellComponentConfig, IShellTicketValue, SHELL_CONFIG_KEYS, buildShellTicketValue, effectiveShellConfig, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, shellMainOutput, shellOutputFields } from '../../customModules/common/shellComponent.js';
@@ -124,7 +126,7 @@ import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickin
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
-import { ITicketWorkflowRuntimeService, IPrimitiveExecutionStepResult } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { ITicketWorkflowRuntimeService, IPrimitiveExecutionStepResult, IRuntimeCustomField } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { parseMediaSubtitlesState, pickMediaSubtitlesState, resolveMediaSubtitlesConfig, IMediaSubtitleFieldProps } from '../../voiceModels/common/subtitleConfig.js';
@@ -309,6 +311,8 @@ interface IEditorParts {
 	gitPrimitiveCards?: HTMLElement[];
 	shellCardMount?: HTMLElement;
 	shellPrimitiveCards?: HTMLElement[];
+	httpPrimitiveCards?: HTMLElement[];
+	httpCardMount?: HTMLElement;
 	checkCardMount?: HTMLElement;
 	checkPrimitiveCards?: HTMLElement[];
 	ignoredFailureNote?: HTMLElement;
@@ -369,7 +373,7 @@ const SHOW_TICKET_INSTRUCTIONS = false;
 type EditorPartRole = keyof IEditorParts;
 
 /** Roles that keep every element built for them (in build order). */
-const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'checkPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
+const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'httpPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'checkPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
 
 const partRolesOf = new WeakMap<Element, readonly EditorPartRole[]>();
 const builtParts = new WeakMap<Element, IEditorParts>();
@@ -2919,6 +2923,7 @@ export class EntityDetailEditor extends EditorPane {
 		await this._hydrateSshPrimitiveCards();
 		this._hydrateGitPrimitiveCards();
 		this._hydrateShellPrimitiveCards();
+		this._hydrateHttpPrimitiveCards();
 		this._hydrateCheckPrimitiveCards();
 		this._syncButtonGroupDecisionState();
 		this._renderBrowserCredentialNames();
@@ -3192,6 +3197,7 @@ export class EntityDetailEditor extends EditorPane {
 			await this._hydrateSshPrimitiveCards();
 			this._hydrateGitPrimitiveCards();
 			this._hydrateShellPrimitiveCards();
+			this._hydrateHttpPrimitiveCards();
 			this._hydrateCheckPrimitiveCards();
 			this._syncButtonGroupDecisionState();
 			this._renderBrowserCredentialNames();
@@ -10058,7 +10064,43 @@ ${rawErr}
 	 * tickets carry stale copies) is ignored and left untouched.
 	 */
 	private _getBrowserCredentials(fieldKey: string): ICredentialPair[] {
-		return pickBrowserCredentials(this._readBrowserTicketValue(fieldKey)?.credentials, this._findTemplateBrowserField(fieldKey)?.credentials);
+		const ticketValue = this._readBrowserTicketValue(fieldKey);
+		// UI-71: plus the login credentials (credential references) the ticket added
+		return withTicketLoginCredentials(pickBrowserCredentials(ticketValue?.credentials, this._findTemplateBrowserField(fieldKey)?.credentials), Reflect.get(ticketValue ?? {}, 'loginCredentials')) as ICredentialPair[];
+	}
+
+	/**
+	 * UI-71: the always-visible "Login credentials" row of a browser card: Username / Password, each with the credential
+	 * picker ("(lock) Title > item") and Manage Credentials. Only references are stored on the ticket (`loginCredentials`).
+	 */
+	private _renderBrowserLoginRow(fieldKey: string, mount: HTMLElement): void {
+		const box = append(mount, $('div.browser-login-credentials', { style: 'border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25)); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px;' }));
+		const header = append(box, $('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }));
+		append(header, $('span', { style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;' }, '\u{1F512} Login credentials'));
+		append(header, $('span', { style: 'font-size: 10.5px; opacity: 0.65; flex: 1;' }, 'Use {username} / {password} in the URL (e.g. https://{username}:{password}@host/...); a credential not in the URL is sent as a request header named after it.'));
+		const readLogin = (): Array<{ key: string; value: string }> => {
+			const raw: unknown = Reflect.get(this._readBrowserTicketValue(fieldKey) ?? {}, 'loginCredentials');
+			return Array.isArray(raw) ? raw.filter(e => e && typeof e.key === 'string' && typeof e.value === 'string') : [];
+		};
+		for (const key of BROWSER_LOGIN_CREDENTIAL_KEYS) {
+			const row = append(box, $('div.browser-login-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;', 'data-login-key': key }));
+			append(row, $('span', { style: 'font-size: 11px; min-width: 72px; opacity: 0.85;' }, key === 'username' ? 'Username' : 'Password'));
+			const input = append(row, $('input', { type: 'text', readonly: 'true', placeholder: 'not set', 'aria-label': `Login ${key}`, style: 'width: 90px; padding: 2px 6px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35)); background: transparent; color: inherit; opacity: 0.7;' })) as HTMLInputElement;
+			input.value = readLogin().find(e => e.key === key)?.value ?? '';
+			const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, container: row, fieldLabel: `Login ${key}`, secret: false, pickLabel: '\u{1F512} Choose credential' });
+			picker.element.style.width = 'auto';
+			input.addEventListener('change', () => {
+				const value = input.value.trim();
+				const login = readLogin().filter(e => e.key !== key);
+				if (value) {
+					login.push({ key, value });
+				}
+				const current = { ...(this._readBrowserTicketValue(fieldKey) ?? {}), loginCredentials: login };
+				if (!this._isPreviewMode) {
+					void this._persistCustomFieldQuietly(fieldKey, JSON.stringify(current));
+				}
+			});
+		}
 	}
 
 	/**
@@ -10083,8 +10125,9 @@ ${rawErr}
 				continue;
 			}
 			clearNode(mount);
-			const names = maskBrowserCredentials(this._getBrowserCredentials(fieldKey)).map(c => c.key);
-			mount.style.display = names.length > 0 ? '' : 'none';
+			mount.style.display = '';
+			this._renderBrowserLoginRow(fieldKey, mount);
+			const names = maskBrowserCredentials(this._findTemplateBrowserField(fieldKey)?.credentials ?? []).map(c => c.key);
 			if (names.length === 0) {
 				continue;
 			}
@@ -10117,9 +10160,12 @@ ${rawErr}
 				}
 			} catch { }
 		}
+		// UI-71: the login credential references the ticket added are kept
+		const login: unknown = Reflect.get(this._readBrowserTicketValue(fieldKey) ?? {}, 'loginCredentials');
 		const bData = {
 			url,
 			credentials: creds,
+			...(Array.isArray(login) ? { loginCredentials: login } : {}),
 			content,
 			lastFetched
 		};
@@ -17883,6 +17929,105 @@ ${rawErr}
 	 * and last result. A script written / changed by AI runs only after the Confirm dialog; editing the script here
 	 * confirms it implicitly.
 	 */
+	/**
+	 * UI-71: HTTP Request cards: the request settings (ticket values win over the template / Freestyle structure; only
+	 * the settings that differ from it are saved on the ticket), credential pickers on the secret settings, Send and the
+	 * last response.
+	 */
+	private _hydrateHttpPrimitiveCards(): void {
+		if (!this._container) { return; }
+		const cards = Array.from((this._pageParts.httpPrimitiveCards ?? [])) as HTMLElement[];
+		for (const card of cards) {
+			const fieldKey = card.getAttribute('data-field-key') || '';
+			const fieldId = card.getAttribute('data-field-id') || '';
+			const mount = partsOf(card).httpCardMount as HTMLElement | null;
+			if (!mount || !fieldKey) { continue; }
+			clearNode(mount);
+			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
+			let storedRaw: unknown;
+			try { storedRaw = JSON.parse(card.getAttribute('data-http-json') || '{}'); } catch { storedRaw = {}; }
+			const stored: Record<string, unknown> = { ...(normalizeHttpTicketValue(storedRaw) ?? {}) };
+			const templateValue = (key: string): unknown => schemaField ? Reflect.get(schemaField, key) : undefined;
+			let current: HttpRequestConfig = {};
+			for (const key of HTTP_REQUEST_CONFIG_KEYS) {
+				const value = stored[key] !== undefined ? stored[key] : templateValue(key);
+				if (value !== undefined) {
+					Reflect.set(current, key, value);
+				}
+			}
+			const persist = () => {
+				const value: Record<string, unknown> = {};
+				for (const [k, val] of Object.entries(stored)) {
+					if (!HTTP_REQUEST_CONFIG_KEYS.includes(k)) {
+						value[k] = val;
+					}
+				}
+				for (const key of HTTP_REQUEST_CONFIG_KEYS) {
+					const val: unknown = Reflect.get(current, key);
+					if (val !== undefined && JSON.stringify(val) !== JSON.stringify(templateValue(key))) {
+						value[key] = val;
+					}
+				}
+				const str = JSON.stringify(value);
+				card.setAttribute('data-http-json', str);
+				if (!this._isPreviewMode) {
+					this._persistCustomFieldQuietly(fieldKey, str);
+				}
+			};
+			let saveTimer: ReturnType<typeof setTimeout> | undefined;
+			const responseOf = (): IHttpResponseView | undefined => {
+				const status = Number(stored.httpResponseStatus ?? 0);
+				if (!status && stored.httpResponseBody === undefined) {
+					return undefined;
+				}
+				const data = stored.httpResponseData;
+				const body = data !== undefined && data !== null ? (typeof data === 'object' ? JSON.stringify(data, null, 2) : String(data)) : String(stored.httpResponseBody ?? '');
+				return { status, statusText: String(stored.httpResponseStatusText ?? ''), durationMs: typeof stored.httpLastDurationMs === 'number' ? stored.httpLastDurationMs : undefined, body, at: stored.httpLastExecutionTime ? String(stored.httpLastExecutionTime) : undefined };
+			};
+			const editor = renderHttpRequestEditor(mount, current, next => {
+				current = next;
+				if (saveTimer) { clearTimeout(saveTimer); }
+				saveTimer = setTimeout(persist, 350);
+			}, {
+				readOnly: this._isPreviewMode,
+				attachCredentialPicker: (input, container, label, secret) => {
+					const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, container, fieldLabel: label, secret });
+					picker.element.style.width = 'auto';
+					return picker;
+				},
+				manageCredentials: () => { this._commandService.executeCommand(OPEN_CREDENTIALS_SETTINGS_COMMAND).catch(() => undefined); },
+				onSend: async () => {
+					const runtime = this._instantiationService.invokeFunction(accessor => {
+						try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+					});
+					if (!runtime) {
+						this._notificationService.error('Ticket workflow runtime service is not available.');
+						return;
+					}
+					if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined; }
+					editor.setSending(true);
+					editor.showResponse(responseOf(), true, true);
+					try {
+						const field: IRuntimeCustomField = { ...(schemaField ?? {}), ...current, id: fieldId || fieldKey, label: fieldKey, type: 'http_request' };
+						const res = await runtime.executeHttpRequest(field, Object.fromEntries(this._buildInterpolationParamMap()));
+						stored.httpResponseStatus = res.status;
+						stored.httpResponseStatusText = res.statusText;
+						stored.httpResponseHeaders = res.headers;
+						stored.httpResponseBody = res.rawText;
+						stored.httpResponseData = res.data;
+						stored.httpLastExecutionTime = new Date().toLocaleString();
+						stored.httpLastDurationMs = res.durationMs;
+						persist();
+						editor.showResponse({ ...responseOf()!, error: res.error }, false, true);
+					} finally {
+						editor.setSending(false);
+					}
+				}
+			});
+			editor.showResponse(responseOf());
+		}
+	}
+
 	private _hydrateShellPrimitiveCards(): void {
 		if (!this._container) { return; }
 		const cards = Array.from((this._pageParts.shellPrimitiveCards ?? [])) as HTMLElement[];
@@ -17954,6 +18099,7 @@ ${rawErr}
 				attachCredentialPicker: (input, container, label, secret) => {
 					const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, container, fieldLabel: label, secret });
 					picker.element.style.width = 'auto';
+					return picker;
 				}
 			});
 			void refreshBar();
@@ -24423,6 +24569,23 @@ ${interpolatedPrompt}`;
 						))),
 						part('gitCardMount', $('div.git-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' }))
 					))));
+				} else if (fType === 'http_request') {
+					// UI-71: HTTP Request card: method, URL, Send, Params / Headers / Auth / Body / Response; hydrated by _hydrateHttpPrimitiveCards
+					const httpStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
+					customFieldsContent.push(part(['sectionCards', 'httpPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card http-request-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'http_request', 'data-http-json': textOf(httpStored) },
+						part('sectionTitle', withParts(() => $('div.section-title', undefined,
+							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
+								$('span', undefined, k),
+								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(6, 182, 212, 0.16); color: #06b6d4; font-weight: 700; text-transform: uppercase;' },
+									'HTTP Request'
+								)
+							),
+							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
+								...stepBadge()
+							)
+						))),
+						part('httpCardMount', $('div.http-card-mount', { style: 'display: flex; flex-direction: column; gap: 8px; padding: 4px 0;' }))
+					))));
 				} else if (fType === 'shell') {
 					// Shell component card (CI-55): settings + confirmation + Run + last result; hydrated by _hydrateShellPrimitiveCards
 					const shellStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
@@ -24871,6 +25034,50 @@ ${interpolatedPrompt}`;
 					))));
 				} else if (fieldItem.wfStep) {
 					customFieldsContent.push(this._renderWorkflowStepCard(fieldItem.wfStep, k, rawKey, fieldItem.id || '', stepCardClass, stepBadge(), fieldItem.wfRuntime));
+				} else if (fType && fType !== 'text' && fType !== 'textarea' && getComponentSpec(fType)) {
+					// UI-71: a component without its own ticket card (Create / Run / Get Tickets, Get Outputs, Display,
+					// Sub-Workflow ...) shows its type, its settings and its last output, never the plain text box
+					const spec = getComponentSpec(fType)!;
+					const schemaField = customModule?.fields?.find(f => (fieldItem.id && f.id === fieldItem.id) || f.label === k);
+					const settingRows: HTMLElement[] = [];
+					for (const prop of getComponentProps(fType)) {
+						if ((prop.role ?? 'config') === 'state' || ['id', 'label', 'type', 'outputVariableName', 'ignoreError', 'disabled', 'required'].includes(String(prop.name))) {
+							continue;
+						}
+						const raw: unknown = schemaField ? Reflect.get(schemaField, prop.name) : undefined;
+						if (raw === undefined || raw === null || raw === '' || (Array.isArray(raw) && raw.length === 0)) {
+							continue;
+						}
+						let shown = typeof raw === 'string' ? raw : JSON.stringify(raw);
+						if (prop.secret && isPlaintextSecretValue(shown)) {
+							shown = CREDENTIAL_MASK;
+						}
+						settingRows.push($('div.component-config-row', { style: 'display: flex; gap: 8px; font-size: 11.5px; min-width: 0;' },
+							$('span', { style: 'opacity: 0.65; flex: 0 0 auto; font-family: var(--vscode-editor-font-family, monospace);' }, String(prop.name)),
+							$('span', { style: 'flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-family: var(--vscode-editor-font-family, monospace);' }, textOf(shown.length > 300 ? shown.slice(0, 300) + '...' : shown))
+						));
+					}
+					let lastOutput = '';
+					if (v !== undefined && v !== null && v !== '') {
+						lastOutput = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+					}
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card component-config-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': fType },
+						part('sectionTitle', withParts(() => $('div.section-title', undefined,
+							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
+								$('span', undefined, k),
+								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(128, 128, 128, 0.16); font-weight: 700; text-transform: uppercase;' }, spec.displayName)
+							),
+							$('div', { style: 'display: flex; align-items: center; gap: 6px;' }, ...stepBadge())
+						))),
+						$('div.component-config-body', { style: 'display: flex; flex-direction: column; gap: 6px; padding: 4px 0;' },
+							$('div', { style: 'font-size: 11px; opacity: 0.7;' }, spec.purpose || ''),
+							...(settingRows.length ? settingRows : [$('div', { style: 'font-size: 11px; opacity: 0.55; font-style: italic;' }, 'No settings yet: configure the component (gear icon of a Freestyle ticket, or the template designer).')]),
+							...(lastOutput ? [
+								$('div', { style: 'font-size: 10.5px; font-weight: 700; opacity: 0.7; text-transform: uppercase; margin-top: 4px;' }, 'Last output'),
+								$('pre', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto;' }, textOf(lastOutput.length > 4000 ? lastOutput.slice(0, 4000) + '...' : lastOutput))
+							] : [])
+						)
+					))));
 				} else {
 					// Textarea or Single-line Text
 					// UI-58: type textarea or a value that needs it; a name hint only when there is no type information

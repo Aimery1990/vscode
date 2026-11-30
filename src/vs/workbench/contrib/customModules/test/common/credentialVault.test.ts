@@ -6,6 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CREDENTIAL_MASK, CredentialNotFoundError, CredentialRunResolver, credentialNotFoundMessage, credentialRefLabel, findCredentialItem, formatCredentialRef, ICredentialEntry, isPlaintextSecretValue, isSecretKind, maskCredentialSecrets, maskCredentialSecretsDeep, parseCredentialRefs, parseSingleCredentialRef, resolveCredentialRefsInPairs, validateCredentialItems, validateCredentialTitle } from '../../common/credentialVault.js';
 import { validateComponentConfig } from '../../common/componentConfigSchema.js';
+import { BROWSER_LOGIN_CREDENTIAL_KEYS, withTicketLoginCredentials } from '../../common/browserCredentials.js';
 
 const FAKE_TOKEN = 'fake-token-ABC123';
 const FAKE_PASS = 'fake pass/&x';
@@ -130,5 +131,19 @@ suite('CI-34 run-time resolution', () => {
 		assert.strictEqual(errors.length, 1);
 		assert.match(errors[0].message, /\{\{credential:Title\/item\}\}/);
 		assert.ok(!errors[0].message.includes(FAKE_TOKEN), 'the error never repeats the value');
+	});
+});
+
+suite('UI-71 browser login credentials of a ticket', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('only credential references are taken from the ticket; they replace a template entry of the same name', () => {
+		const tpl = [{ id: 'a', key: 'Username', value: '{SITE_USER}' }, { id: 'b', key: 'X-Key', value: '{KEY}' }];
+		const ref = formatCredentialRef('Site', 'password');
+		const out = withTicketLoginCredentials(tpl, [{ key: 'username', value: formatCredentialRef('Site', 'user') }, { key: 'password', value: ref }, { key: 'leak', value: 'plain-secret' }, 'bad']);
+		assert.deepStrictEqual(out.map(c => [c.key, c.value]), [['username', formatCredentialRef('Site', 'user')], ['X-Key', '{KEY}'], ['password', ref]]);
+		assert.deepStrictEqual(withTicketLoginCredentials(tpl, undefined), tpl);
+		assert.deepStrictEqual([...BROWSER_LOGIN_CREDENTIAL_KEYS], ['username', 'password']);
 	});
 });

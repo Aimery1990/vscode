@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { parseSingleCredentialRef } from './credentialVault.js';
+
 /**
  * Credentials of the `browser` component: any number of `name -> value` pairs set by the template author. The URL
  * references a credential as `{name}`; at run time the placeholder is replaced with the (URL-encoded) value. A credential
@@ -252,4 +254,37 @@ export function findPlaintextBrowserCredentials(rawCredentials: unknown): string
  */
 export function pickBrowserCredentials<T>(_ticketCredentials: unknown, templateCredentials: T[] | undefined): T[] {
 	return Array.isArray(templateCredentials) ? templateCredentials : [];
+}
+
+/** Names of the "Login credentials" row of a browser card (UI-71): used in the URL as {username} / {password}. */
+export const BROWSER_LOGIN_CREDENTIAL_KEYS = ['username', 'password'] as const;
+
+/**
+ * UI-71: login credentials a ticket adds to its browser card (ticket value `loginCredentials`). Only entries whose value
+ * is exactly one credential reference `{{credential:Title/item}}` are used (a ticket never holds a secret value); they
+ * replace a template credential of the same name (case ignored) and are otherwise added.
+ */
+export function withTicketLoginCredentials<T extends IBrowserCredentialLike>(credentials: readonly T[], ticketLogin: unknown): Array<T | { id: string; key: string; value: string }> {
+	const out: Array<T | { id: string; key: string; value: string }> = [...credentials];
+	if (!Array.isArray(ticketLogin)) {
+		return out;
+	}
+	for (const entry of ticketLogin) {
+		if (!entry || typeof entry !== 'object') {
+			continue;
+		}
+		const key = typeof (entry as IBrowserCredentialLike).key === 'string' ? String((entry as IBrowserCredentialLike).key).trim() : '';
+		const value = typeof (entry as IBrowserCredentialLike).value === 'string' ? String((entry as IBrowserCredentialLike).value).trim() : '';
+		if (!key || !parseSingleCredentialRef(value)) {
+			continue;
+		}
+		const idx = out.findIndex(c => typeof c.key === 'string' && c.key.trim().toLowerCase() === key.toLowerCase());
+		const item = { id: `login_${key}`, key, value };
+		if (idx >= 0) {
+			out[idx] = item;
+		} else {
+			out.push(item);
+		}
+	}
+	return out;
 }

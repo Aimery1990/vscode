@@ -31,7 +31,7 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CredentialFieldPicker } from './credentialFieldPicker.js';
-import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
+import { CredentialRunResolver, ICredentialVaultService, parseSingleCredentialRef, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -39,7 +39,7 @@ import { isWindows } from '../../../../base/common/platform.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
-import { maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
+import { BROWSER_LOGIN_CREDENTIAL_KEYS, maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
 import { IAgentsManagerService, IAgentCredentialService, IAgentItem, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
@@ -518,11 +518,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		return { creds: await resolveCredentialRefsInPairs(pairs, resolver), resolver };
 	}
 
-	private _attachCredentialPicker(input: HTMLInputElement, fieldLabel: string, secret: boolean, extraHidden?: HTMLElement[], container?: HTMLElement): void {
+	private _attachCredentialPicker(input: HTMLInputElement, fieldLabel: string, secret: boolean, extraHidden?: HTMLElement[], container?: HTMLElement): CredentialFieldPicker {
 		const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel, secret, extraHidden, container });
 		// inline after the input in a row: the input keeps the free width, the picker takes what its buttons need
 		picker.element.style.width = 'auto';
 		picker.element.style.flex = '0 1 auto';
+		return picker;
 	}
 
 	private _syncDraft(immediate: boolean = false): void {
@@ -3900,7 +3901,35 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						field.credentials = [];
 					}
 
+					// UI-71: always-visible "Login credentials" row (Username / Password from Settings -> Credentials)
+					const loginBox = append(credsBox, $('div.browser-login-credentials', { style: 'display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border-radius: 5px; border: 1px solid rgba(167, 139, 250, 0.25);' }));
+					append(loginBox, $('div', { style: 'font-size: 11px; font-weight: 600; color: #a78bfa;' }, '\u{1F512} Login credentials (use {username} / {password} in the URL)'));
 					const credsListContainer = append(credsBox, $('.creds-list', { style: 'display: flex; flex-direction: column; gap: 6px;' }));
+					for (const loginKey of BROWSER_LOGIN_CREDENTIAL_KEYS) {
+						const loginRow = append(loginBox, $('div.browser-login-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;', 'data-login-key': loginKey }));
+						append(loginRow, $('span', { style: 'font-size: 11px; min-width: 72px; opacity: 0.85;' }, loginKey === 'username' ? 'Username' : 'Password'));
+						const existing = () => field.credentials?.find(c => (c.key || '').trim().toLowerCase() === loginKey);
+						const loginInput = append(loginRow, $('input.monaco-inputbox', { type: 'text', readonly: 'true', placeholder: 'not set', 'aria-label': `Login ${loginKey}`, style: 'width: 90px; padding: 2px 6px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: transparent; color: inherit; opacity: 0.7;' })) as HTMLInputElement;
+						const ex = existing();
+						loginInput.value = ex && parseSingleCredentialRef(ex.value) ? ex.value : '';
+						const loginPicker = this._instantiationService.createInstance(CredentialFieldPicker, { input: loginInput, container: loginRow, fieldLabel: `Login ${loginKey}`, secret: false, pickLabel: '\u{1F512} Choose credential' });
+						loginPicker.element.style.width = 'auto';
+						loginInput.addEventListener('change', () => {
+							field.credentials ??= [];
+							const value = loginInput.value.trim();
+							const cur = existing();
+							if (value && cur) {
+								cur.value = value;
+							} else if (value) {
+								field.credentials.push({ id: `cred_${Date.now()}_${loginKey}`, key: loginKey, value });
+							} else if (cur && parseSingleCredentialRef(cur.value)) {
+								field.credentials.splice(field.credentials.indexOf(cur), 1);
+							}
+							this._syncDraft();
+							renderCredRows();
+							this._persistCurrentModule().catch(() => { });
+						});
+					}
 
 					const renderCredRows = () => {
 						clearNode(credsListContainer);
