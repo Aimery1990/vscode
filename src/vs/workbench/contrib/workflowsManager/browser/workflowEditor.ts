@@ -1266,6 +1266,8 @@ export class WorkflowEditor extends EditorPane {
 
 	private _saveFlowchartTimer: ReturnType<typeof setTimeout> | null = null;
 	private _saveFlowchartPendingSkipHistory: boolean = true;
+	/** CI-103: whether the toolbar was last drawn for a running call of this Sub-Workflow (its Stop button). */
+	private _ownSubRunToolbarActive = false;
 	/** True while this (Sub-Workflow) canvas saves its own definition: the change event it fires needs no redraw. */
 	private _isSavingSubWorkflowCanvas = false;
 	private _nodeComponentRenderRaf: number | null = null;
@@ -1533,6 +1535,12 @@ export class WorkflowEditor extends EditorPane {
 			const own = this._subWorkflowTicket;
 			if (own && run.subWorkflowId && (run.subWorkflowId === own.id || run.subWorkflowId === own.legacyId)) {
 				this._scheduleCanvasRefresh();
+				// CI-103: the toolbar shows Stop while the call runs, and drops it when the call ends
+				const active = run.status === 'running' || run.status === 'waiting_human' || run.status === 'paused';
+				if (this._toolbarEl && active !== this._ownSubRunToolbarActive) {
+					this._ownSubRunToolbarActive = active;
+					this._renderToolbar(this._toolbarEl);
+				}
 			}
 		}));
 		this._contentDisposables.add(this._workflowExecutionService.onDidChangeRunState(run => {
@@ -4730,7 +4738,10 @@ export class WorkflowEditor extends EditorPane {
 			execTitle.textContent = localize('execution', 'Workflow Execution');
 		}
 
-		const activeRun = this._workflowUri ? this._workflowExecutionService.getActiveRun(this._workflowUri) : undefined;
+		// CI-103: on a Sub-Workflow's own canvas a running call of it gets the same Pause / Stop controls as a workflow run
+		const ownSubRun = this._getOwnSubWorkflowRun();
+		const ownSubRunActive = !!ownSubRun && (ownSubRun.status === 'running' || ownSubRun.status === 'waiting_human' || ownSubRun.status === 'paused');
+		const activeRun = ownSubRunActive ? ownSubRun : (this._workflowUri ? this._workflowExecutionService.getActiveRun(this._workflowUri) : undefined);
 		const isRunning = activeRun && (activeRun.status === 'running' || activeRun.status === 'waiting_human' || activeRun.status === 'paused');
 
 		const execGrid = append(execSec, $(`.workflow-shape-grid${this._isToolbarCompact ? '.compact-1col' : ''}`));
@@ -4865,7 +4876,8 @@ export class WorkflowEditor extends EditorPane {
 			// 4. Stop Button
 			const stopBtn = append(execGrid, $(`.workflow-toolbar-item.exec-btn${this._isToolbarCompact ? '.compact-item' : ''}`));
 			toolbarTooltipItems.push(stopBtn);
-			stopBtn.title = 'Stop Workflow';
+			stopBtn.title = activeRun.isSubWorkflowRun ? 'Stop this Sub-Workflow run (the calling node fails)' : 'Stop Workflow';
+			stopBtn.setAttribute('data-role', 'workflow-stop-btn');
 			append(stopBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.debugStop)));
 			if (!this._isToolbarCompact) {
 				append(stopBtn, $('.item-label')).textContent = 'Stop';

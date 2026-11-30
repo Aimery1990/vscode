@@ -73,6 +73,7 @@ import {
 	isWorkflowRecord,
 	hasWorkflowProperty
 } from '../common/workflowExecutionModel.js';
+import { isActiveRunStatus, markStaleRunInterrupted, settleUnfinishedNodes, stoppedByParentMessage, subWorkflowStoppedByUserMessage } from '../common/workflowRunStop.js';
 import { detectBackEdges, isBackEdge, mustDrainBeforeStart, reachableFrom } from '../common/workflowScheduling.js';
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
@@ -1073,6 +1074,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		@ITicketRunActivityService runActivityService: ITicketRunActivityService
 	) {
 		this._cleanupStaleKernelDirsOnStartup().catch(() => { });
+		// CI-103: runs saved as running by an earlier session (closed / crashed app) are marked Interrupted
+		this._markInterruptedRunsOnStartup().catch(err => this.logService.warn('[WorkflowExecution] Could not mark interrupted runs:', err));
 		// UI-51: every workflow run (workflow tickets, Sub-Workflow runs, runs from the editor) is recorded in the run history
 		// (missing when the service is built by hand without it, e.g. an older test setup)
 		if (runActivityService) {
@@ -1279,7 +1282,11 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			if (childRun.status === 'failed' || childRun.status === 'stopped') {
 				const failedNode = Object.values(childRun.nodeStates || {}).find(ns => ns.status === 'failed');
 				const failedNodeInfo = failedNode ? ` at node '${failedNode.nodeLabel}'` : '';
-				throw new Error(chain.abort.error || `Sub-Workflow '${subDef.name}' ${childRun.status === 'stopped' ? 'was stopped' : 'failed'}${failedNodeInfo}: ${childRun.error || 'Unknown error'}`);
+				if (childRun.status === 'stopped' && !chain.abort.error) {
+					// CI-103: a stopped Sub-Workflow run fails its caller with a clear message
+					throw new Error(childRun.stopReason === 'parent' ? `Sub-workflow '${subDef.name}' was stopped: ${stoppedByParentMessage(childRun.stoppedByRunId || '')}` : subWorkflowStoppedByUserMessage(subDef.name));
+				}
+				throw new Error(chain.abort.error || `Sub-Workflow '${subDef.name}' failed${failedNodeInfo}: ${childRun.error || 'Unknown error'}`);
 			}
 			return {
 				success: true,
@@ -2362,6 +2369,65 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		await this._ensureSubWorkflowTicketSnapshot(def);
 	}
 
+	/**
+	 * CI-103: at start-up no run of this session exists yet, so every run saved as running / paused / waiting in the
+	 * run history (`<global folder>/workflow_history/*_runs.json`, and its workflow's own `.agents/workflow_runs.json`)
+	 * belongs to a session that ended: it is marked stopped with reason `interrupted` and saved back, so it is never
+	 * shown as running forever.
+	 */
+	private async _markInterruptedRunsOnStartup(): Promise<void> {
+		const historyDir = this._getAnyAgentGlobalFolders().workflowHistory;
+		if (!(await this.fileService.exists(historyDir))) {
+			return;
+		}
+		const stat = await this.fileService.resolve(historyDir);
+		const startedAt = Date.now();
+		const fixFile = async (fileUri: URI): Promise<string[]> => {
+			const content = (await this.fileService.readFile(fileUri)).value.toString();
+			if (!/"status"\s*:\s*"(running|paused|waiting_human)"/.test(content)) {
+				return [];
+			}
+			const runs: unknown = JSON.parse(content);
+			if (!Array.isArray(runs)) {
+				return [];
+			}
+			const changed: string[] = [];
+			for (const r of runs as IWorkflowExecutionRun[]) {
+				// a run this session already started (or loaded) is the live copy: leave the file to its own saves
+				if (r && r.runId && !this._runs.has(r.runId) && (r.startedAt || 0) < startedAt && isActiveRunStatus(r.status) && markStaleRunInterrupted(r, Date.now())) {
+					changed.push(r.workflowUri);
+				}
+			}
+			if (changed.length > 0) {
+				await this.fileService.writeFile(fileUri, VSBuffer.fromString(JSON.stringify(runs)));
+				this.logService.info(`[WorkflowExecution] Marked ${changed.length} run(s) as Interrupted in ${fileUri.toString()}`);
+			}
+			return changed;
+		};
+		const workflowUris = new Set<string>();
+		for (const child of stat.children || []) {
+			if (!child.isDirectory && child.name.endsWith('_runs.json')) {
+				try {
+					for (const uri of await fixFile(child.resource)) {
+						if (uri) {
+							workflowUris.add(uri);
+						}
+					}
+				} catch (err) {
+					this.logService.warn(`[WorkflowExecution] Could not check ${child.resource.toString()} for interrupted runs:`, err);
+				}
+			}
+		}
+		for (const uri of workflowUris) {
+			try {
+				const primary = this._getWorkflowRunsFileUri(uri);
+				if (await this.fileService.exists(primary)) {
+					await fixFile(primary);
+				}
+			} catch { }
+		}
+	}
+
 	private async _cleanupStaleKernelDirsOnStartup(): Promise<void> {
 		try {
 			const tmpRoot = (typeof process !== 'undefined' && process.env && (process.env.TMPDIR || process.env.TEMP))
@@ -2492,47 +2558,10 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					}
 					const existing = this._runs.get(r.runId);
 					if (!existing || existing.status !== 'running') {
-						if (!existing && (r.status === 'running' || r.status === 'waiting_human' || r.status === 'paused')) {
-							const lastLog = Array.isArray(r.logs) && r.logs.length > 0 ? r.logs[r.logs.length - 1] : undefined;
-							if (lastLog?.message && lastLog.message.includes('executed successfully to completion')) {
-								r.status = 'completed';
-							} else {
-								r.status = 'stopped';
-							}
-							r.completedAt = r.completedAt || r.updatedAt || Date.now();
-							r.currentNodeId = undefined;
+						// CI-103: a run saved as running that no process executes any more (this window does not have it) is
+						// marked Interrupted; unfinished nodes / steps of a loaded run never stay "running"
+						if ((!existing || !isActiveRunStatus(r.status)) && markStaleRunInterrupted(r, Date.now())) {
 							needsPersistCleanup = true;
-						}
-						if (r.status !== 'running' && r.status !== 'waiting_human' && r.status !== 'paused') {
-							if (r.currentNodeId !== undefined) {
-								r.currentNodeId = undefined;
-								needsPersistCleanup = true;
-							}
-							const targetNodeStatus = r.status === 'completed' ? 'success' : 'stopped';
-							if (r.nodeStates && typeof r.nodeStates === 'object') {
-								for (const ns of Object.values(r.nodeStates)) {
-									if (ns && (ns.status === 'running' || ns.status === 'waiting_human')) {
-										ns.status = targetNodeStatus;
-										ns.completedAt = ns.completedAt || r.completedAt || r.updatedAt || Date.now();
-										if (ns.startedAt && !ns.durationMs) {
-											ns.durationMs = Math.max(0, ns.completedAt - ns.startedAt);
-										}
-										needsPersistCleanup = true;
-									}
-								}
-							}
-							if (Array.isArray(r.executionPath)) {
-								for (const ps of r.executionPath) {
-									if (ps && ps.status === 'running') {
-										ps.status = targetNodeStatus;
-										ps.completedAt = ps.completedAt || r.completedAt || r.updatedAt || Date.now();
-										if (ps.startedAt && !ps.durationMs) {
-											ps.durationMs = Math.max(0, ps.completedAt - ps.startedAt);
-										}
-										needsPersistCleanup = true;
-									}
-								}
-							}
 						}
 						this._runs.set(r.runId, r);
 					}
@@ -3567,36 +3596,31 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	}
 
 	async stopWorkflow(runId: string): Promise<void> {
+		await this._stopRun(runId);
+	}
+
+	/**
+	 * Stops a run (CI-103): its loop ends, its Python kernel and in-flight operations are cancelled, its unfinished nodes
+	 * are settled and it ends `stopped`. Every Sub-Workflow run it started is stopped first, recursively ("Stopped by
+	 * parent run <id>"); their tickets started by RUN_TICKETS see the cancellation and stop too.
+	 */
+	private async _stopRun(runId: string, byParentRunId?: string): Promise<void> {
 		const run = this._runs.get(runId);
 		if (!run) {
 			return;
 		}
+		if (byParentRunId && !isActiveRunStatus(run.status)) {
+			return;
+		}
 		this._cancelledRuns.add(runId);
+		const reason = byParentRunId ? stoppedByParentMessage(byParentRunId) : 'Stopped by user';
 
 		// Transition any running/waiting node states cleanly so canvas nodes stop pulsing immediately
 		const now = Date.now();
-		if (run.nodeStates) {
-			for (const ns of Object.values(run.nodeStates)) {
-				if (ns && (ns.status === 'running' || ns.status === 'waiting_human')) {
-					ns.status = 'pending';
-					ns.completedAt = now;
-					ns.durationMs = now - (ns.startedAt || now);
-					ns.waitingHumanPrompt = undefined;
-				}
-			}
-		}
-		if (Array.isArray(run.executionPath)) {
-			for (const ps of run.executionPath) {
-				if (ps && ps.status === 'running') {
-					ps.status = 'failed';
-					ps.error = 'Stopped by user';
-					ps.completedAt = now;
-					ps.durationMs = now - (ps.startedAt || now);
-				}
-			}
-		}
-
 		run.status = 'stopped';
+		run.stopReason = byParentRunId ? 'parent' : 'user';
+		run.stoppedByRunId = byParentRunId;
+		settleUnfinishedNodes(run, reason, now);
 		run.currentNodeId = undefined;
 		run.updatedAt = now;
 		run.completedAt = now;
@@ -3614,11 +3638,18 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			stepWaiter();
 		}
 
-		this._emitLog(run, 'warn', 'Stop requested — cancelling active tasks and cleaning up background processes...');
+		this._emitLog(run, 'warn', byParentRunId
+			? `${reason}: the run that called this Sub-Workflow was stopped — cancelling active tasks...`
+			: 'Stop requested — cancelling active tasks and cleaning up background processes...');
 		this._notifyRunChanged(run);
 
+		// The Sub-Workflow runs this run started (still running) stop with it, depth first
+		const children = [...this._runs.values()].filter(r => r.parentRunId === runId && r.runId !== runId && isActiveRunStatus(r.status));
+		await Promise.all(children.map(child => this._stopRun(child.runId, runId).catch(err => this.logService.warn(`[WorkflowExecution] Could not stop Sub-Workflow run ${child.runId}:`, err))));
+
 		const [terminatedCount] = await Promise.all([
-			this.ticketRuntimeService.cancelAllActiveOperations('Workflow stopped by user').catch(() => 0),
+			// in-flight HTTP / model / Python / shell operations of tickets (one cancellation covers the whole tree)
+			byParentRunId ? Promise.resolve(0) : this.ticketRuntimeService.cancelAllActiveOperations('Workflow stopped by user').catch(() => 0),
 			this._shutdownPythonKernel(runId).catch(() => { })
 		]);
 
@@ -3629,7 +3660,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._emitLog(
 			run,
 			'warn',
-			`Workflow execution stopped cleanly${terminatedCount > 0 ? ` (${terminatedCount} active background task(s) terminated)` : ''}.`
+			byParentRunId
+				? `${reason}.`
+				: `Workflow execution stopped cleanly${terminatedCount > 0 ? ` (${terminatedCount} active background task(s) terminated)` : ''}.`
 		);
 		this._notifyRunChanged(run);
 		await this.persistRunsForWorkflow(run.workflowUri);
@@ -4835,6 +4868,20 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							this._emitLog(run, 'info', `[Step #${i + 1}] Invoking Sub-Workflow '${subDef.name}' (${subDef.nodes.length} nodes) with inputs: ${JSON.stringify(resolvedInputs)}`, { nodeId: node.id });
 							const childRun = await this._executeSubWorkflow(run, subDef, resolvedInputs, { id: node.id, label: node.label });
 
+							if (this._cancelledRuns.has(run.runId)) {
+								throw new Error('Workflow execution was stopped');
+							}
+							if (childRun.status === 'stopped') {
+								// CI-103: the user stopped the Sub-Workflow run: this calling node fails (never a silent success; a
+								// Sub-Workflow failure is never ignored by "Ignore error")
+								const stopMsg = childRun.stopReason === 'interrupted' ? `Sub-workflow '${subDef.name}' was interrupted` : subWorkflowStoppedByUserMessage(subDef.name);
+								stepComp.lastExecutionStatus = 'failed';
+								stepComp.lastExecutionDurationMs = Date.now() - stepStartMs;
+								stepComp.lastExecutedAt = new Date().toISOString();
+								stepComp.lastExecutionLog = `>>> ${stopMsg}\nInputs: ${JSON.stringify(resolvedInputs, null, 2)}`;
+								this._onDidUpdateNodeComponents.fire({ workflowUri: this._canvasUriOf(run), nodeId: node.id, node });
+								throw new Error(stopMsg);
+							}
 							if (childRun.status === 'failed') {
 								const failedNode = Object.values(childRun.nodeStates || {}).find(ns => ns.status === 'failed');
 								const failedNodeInfo = failedNode ? ` at node '${failedNode.nodeLabel}'` : '';

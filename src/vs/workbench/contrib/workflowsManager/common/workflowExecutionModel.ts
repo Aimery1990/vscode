@@ -13,6 +13,9 @@ export type WorkflowRunStatus =
 	| 'failed'
 	| 'stopped';
 
+/** CI-103: why a run was stopped. */
+export type WorkflowRunStopReason = 'user' | 'parent' | 'interrupted';
+
 export type WorkflowNodeStatus =
 	| 'pending'
 	| 'running'
@@ -239,6 +242,13 @@ export interface IWorkflowExecutionRun {
 	callerNodeLabel?: string;
 	logs: IWorkflowLogEntry[];
 	error?: string;
+	/**
+	 * CI-103: why a `stopped` run stopped: `user` (its own Stop), `parent` (the run that called it was stopped, see
+	 * `stoppedByRunId`) or `interrupted` (AnyAgent was closed or restarted while it ran).
+	 */
+	stopReason?: WorkflowRunStopReason;
+	/** CI-103: the parent run whose Stop stopped this Sub-Workflow run. */
+	stoppedByRunId?: string;
 	/**
 	 * CI-80: the run history record of this run when its caller keeps the record itself (a workflow ticket run as a
 	 * ticket: the ticket run reports the end, with the status after the run); the engine's recorder then only reports
