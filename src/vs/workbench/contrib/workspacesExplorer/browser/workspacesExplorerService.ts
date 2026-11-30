@@ -9,6 +9,7 @@ import { ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from 
 import { canonicalTreeKey, flattenTicketSubtree, ITicketSearchEntry, ITicketSearchIndex } from '../common/ticketSearch.js';
 import { INDEPENDENT_FROM_PARENT_FIELD_KEY, readIndependentFromParent } from '../common/ticketFollowChildren.js';
 import { hasTopLevelTicketField, readFileRange, readTicketMdForFields, TICKET_MD_MAX_BYTES, TICKET_MD_TREE_FIELDS } from '../common/ticketMdRead.js';
+import { ITicketRecency, readTicketRecency } from '../common/ticketRecency.js';
 import { describeTicketCheckRun, detectTicketFailure, hasCheckComponent, ITicketCheckRun, ITicketFailure, ITicketLastRunRecord, IWorkflowRunHead, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -68,6 +69,8 @@ interface ISubtreeLevelEntry {
 	readonly ownChecks?: boolean;
 	/** UI-62: a plain folder (no ticket.md); its tickets are indexed for the search only. */
 	readonly folder?: true;
+	/** UI-67: Created At / By and Last Updated At / By of its ticket.md (from the same head read). */
+	readonly recency?: ITicketRecency;
 }
 
 export class WorkspacesExplorerService extends Disposable implements IWorkspacesExplorerService {
@@ -92,6 +95,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		headTruncated?: boolean;
 		/** CI-64: Independent from Parent (found in the head, or in the full read when the head was truncated). */
 		independent?: boolean;
+		/** UI-67: the Profile Data times and actors. */
+		recency?: ITicketRecency;
 		timestamp: number;
 	}>();
 	/** UI-13: label definitions per workspace root. */
@@ -1008,7 +1013,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	private async _readChildEntityMetadataFast(
 		childUri: URI,
 		fallbackName: string
-	): Promise<{ type: ResourceType; status?: string; labels?: string[]; ticketId?: string; title?: string; headTruncated?: boolean; independent?: boolean }> {
+	): Promise<{ type: ResourceType; status?: string; labels?: string[]; ticketId?: string; title?: string; headTruncated?: boolean; independent?: boolean; recency?: ITicketRecency }> {
 		const cacheKey = this.normalizeUriString(childUri);
 		const snap = this.getMetadataSnapshot(childUri);
 		const cached = this._childEntityMetaCache.get(cacheKey);
@@ -1022,7 +1027,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				ticketId: resolvedId,
 				title: resolvedTitle,
 				headTruncated: cached.headTruncated,
-				independent: cached.independent
+				independent: cached.independent,
+				recency: cached.recency
 			};
 		}
 
@@ -1037,6 +1043,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		let foundTicketFile = false;
 		let headTruncated = false;
 		let independent = false;
+		let recency: ITicketRecency | undefined;
 
 		for (const uri of ticketUris) {
 			try {
@@ -1048,6 +1055,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				// only a file beyond the full-read cap leaves the CI-64 flag undecided
 				headTruncated = read.truncated && !read.headAndTail && !hasTopLevelTicketField(text, INDEPENDENT_FROM_PARENT_FIELD_KEY);
 				independent = readIndependentFromParent(text);
+				recency = readTicketRecency(text);
 
 				const typeMatch = text.match(/-\s+\*\*Ticket\s+Type\*\*:\s*([^\r\n]+)/i) || text.match(/-\s+\*\*Entity\s+Type\*\*:\s*([^\r\n]+)/i);
 				if (typeMatch && typeMatch[1]) {
@@ -1171,6 +1179,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			title: resolvedTitle || undefined,
 			headTruncated,
 			independent,
+			recency,
 			timestamp: Date.now()
 		};
 		this._childEntityMetaCache.set(cacheKey, entry);
@@ -1410,7 +1419,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					}
 					const ticketId = meta.ticketId || d.name;
 					const label = meta.title && meta.title !== ticketId ? `${ticketId} ${meta.title}` : ticketId;
-					return { uri: d.resource, status: meta.status, label, ticketId, title: meta.title, type: String(meta.type), ...await this._readTicketFailureSignals(d.resource, meta) };
+					return { uri: d.resource, status: meta.status, label, ticketId, title: meta.title, type: String(meta.type), recency: meta.recency, ...await this._readTicketFailureSignals(d.resource, meta) };
 				}));
 				for (const entry of levelEntries) {
 					if (entry) {
@@ -1619,6 +1628,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 						title: e.title,
 						type: e.type,
 						status: e.status,
+						...(e.recency ? { recency: e.recency } : {}),
+						...(e.lastRun ? { lastRun: e.lastRun } : {}),
 						...(below.folders.length ? { folders: below.folders } : {})
 					};
 				});

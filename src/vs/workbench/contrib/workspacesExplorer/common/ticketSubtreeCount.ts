@@ -5,6 +5,8 @@
 import { URI } from '../../../../base/common/uri.js';
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { IStatusFilter, isHiddenByStatusFilter } from './ticketVisibility.js';
+import { ITicketRecency } from './ticketRecency.js';
+import { ITicketLastRunRecord } from './ticketFailure.js';
 
 /**
  * Descendant-ticket counts shown as a small pill after a ticket's title in the Workspaces tree (UI-17).
@@ -39,6 +41,10 @@ export interface ITicketSubtreeNode {
 	readonly status?: string;
 	/** UI-62: the plain folders (no ticket.md) directly below the ticket, with the tickets inside them. */
 	readonly folders?: readonly ITicketSubtreeFolder[];
+	/** UI-67: Created At / By and Last Updated At / By (Profile Data of its ticket.md). */
+	readonly recency?: ITicketRecency;
+	/** UI-67: its `.agents/last_run.json` (undefined: it never ran). */
+	readonly lastRun?: ITicketLastRunRecord;
 }
 
 /**

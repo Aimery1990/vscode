@@ -20,6 +20,7 @@ import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
+import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../common/views.js';
@@ -30,6 +31,8 @@ import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entity
 import { appendTicketIdChip, appendTicketRunningChip, appendTicketStatusChip, appendTicketTypeIcon, buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
 import { readTicketStatus } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { CanonicalStatusCategory, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { canonicalTreeKey } from '../../workspacesExplorer/common/ticketSearch.js';
+import { buildRecentTickets, describeRecentTime, describeRecentTimeTooltip, groupRecentTickets, IRecentTicket, IRecentTicketsResult, isLastRunFileRecord, RECENT_TICKETS_MAX_AGE_DAYS, RECENT_TICKETS_PAGE, recentTicketRunRecord } from '../common/recentTickets.js';
 import { ILiveTicketRun, ITicketRunActivityService, liveRunChipInput } from '../common/ticketRunActivity.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, formatAbsoluteRunTime, formatRelativeRunTime, formatRunDuration, groupRunHistory, IRunHistoryTicketGroup, IRunHistoryWorkspaceGroup, isRunInProgress, isRunInterrupted, ITicketRunRecord, RUN_DETAIL_TRUNCATION_TEXT, RUN_HISTORY_RETENTION_TEXT, RunHistoryFilter, runRecordDurationMs, TicketRunOutcome } from '../common/ticketRunHistory.js';
 import { RUN_TICKET_COMMAND_ID, RUN_TICKET_WITH_CHILDREN_COMMAND_ID } from './runTicketCommands.js';
@@ -94,6 +97,11 @@ const STYLE = `
 .anyag-rec-run { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 2px 4px; border-radius: 3px; cursor: pointer; color: var(--vscode-descriptionForeground); font-size: 10.5px; }
 .anyag-rec-run:hover { background: var(--vscode-list-hoverBackground); color: var(--vscode-foreground); }
 .anyag-rec-run.child { margin-left: 14px; }
+.anyag-rec-chev-space { display: inline-block; width: 14px; flex-shrink: 0; }
+.anyag-rec-actor::before { content: '·'; margin-right: 6px; opacity: 0.6; }
+.anyag-rec-lastrun { display: flex; flex-basis: 100%; align-items: center; flex-wrap: wrap; column-gap: 6px; min-width: 0; }
+.anyag-rec-changed { white-space: nowrap; }
+.anyag-rec-more { align-self: flex-start; }
 .anyag-rec-empty, .anyag-rec-help { color: var(--vscode-descriptionForeground); line-height: 1.5; font-size: 10.5px; }
 .anyag-rec-empty { padding: 4px 2px; }
 .anyag-rec-help { margin-top: auto; padding-top: 6px; border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.2)); }
@@ -116,11 +124,18 @@ const OUTCOME_ICONS: { readonly [o in TicketRunOutcome | 'interrupted']: ThemeIc
 	interrupted: Codicon.warning
 };
 
-const FILTERS: readonly { readonly id: RunHistoryFilter; readonly label: string; readonly tooltip: string }[] = [
+/** UI-67: the run filters, and "Recent" (recently created or updated tickets, not runs). */
+type RecordsTab = RunHistoryFilter | 'recent';
+
+const FILTERS: readonly { readonly id: RecordsTab; readonly label: string; readonly tooltip: string }[] = [
 	{ id: 'all', label: 'All', tooltip: 'Show running and recent runs' },
 	{ id: 'running', label: 'Running', tooltip: 'Show only the runs in progress' },
-	{ id: 'failed', label: 'Failed', tooltip: 'Show only tickets whose latest run failed' }
+	{ id: 'failed', label: 'Failed', tooltip: 'Show only tickets whose latest run failed' },
+	{ id: 'recent', label: 'Recent', tooltip: 'Recently created or updated tickets' }
 ];
+
+/** The Workspaces tree's "Show Removed Tickets" switch (profile storage). */
+const SHOW_REMOVED_STORAGE_KEY = 'anyagent.workspacesExplorer.showRemovedItems';
 
 interface ITicketStatusInfo {
 	readonly status?: string;
@@ -129,7 +144,13 @@ interface ITicketStatusInfo {
 
 export class RunRecordsView extends ViewPane {
 	private _root: HTMLElement | undefined;
-	private _filter: RunHistoryFilter = 'all';
+	private _filter: RecordsTab = 'all';
+	/** UI-67: the Recent tab's tickets (undefined until first filled), its size and fill time. */
+	private _recent: IRecentTicketsResult | undefined;
+	private _recentLimit = RECENT_TICKETS_PAGE;
+	private _recentSeq = 0;
+	private _recentStale = true;
+	private _recentFillMs: number | undefined;
 	private _records: readonly ITicketRunRecord[] = [];
 	private _loaded = false;
 	private _loadSeq = 0;
@@ -160,7 +181,8 @@ export class RunRecordsView extends ViewPane {
 		@IFileService private readonly _fileService: IFileService,
 		@IEditorService private readonly _editorService: IEditorService,
 		@ICommandService private readonly _commandService: ICommandService,
-		@IDialogService private readonly _dialogService: IDialogService
+		@IDialogService private readonly _dialogService: IDialogService,
+		@IStorageService private readonly _storageService: IStorageService
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this._register(this._activity.onDidChangeHistory(() => this._load()));
@@ -170,7 +192,18 @@ export class RunRecordsView extends ViewPane {
 			}
 			this._scheduleRender();
 		}));
-		this._register(this._explorer.onDidChangeWorkspaces(() => { this._statusByTicket.clear(); this._load(); }));
+		this._register(this._explorer.onDidChangeWorkspaces(() => {
+			this._statusByTicket.clear();
+			// UI-67: ticket.md / last_run.json changes (watcher) refresh the Recent tab from the re-assembled summaries
+			this._recentStale = true;
+			this._load();
+		}));
+		this._register(this._storageService.onDidChangeValue(StorageScope.PROFILE, SHOW_REMOVED_STORAGE_KEY, this._store)(() => {
+			this._recentStale = true;
+			if (this._filter === 'recent') {
+				void this._loadRecent();
+			}
+		}));
 		this._register(this.onDidChangeBodyVisibility(visible => { if (visible) { this._load(); } }));
 		this._register({ dispose: () => { if (this._renderTimer) { clearTimeout(this._renderTimer); } } });
 	}
@@ -223,6 +256,42 @@ export class RunRecordsView extends ViewPane {
 		this._records = records;
 		this._loaded = true;
 		this._render();
+		if (this._filter === 'recent' && this._recentStale && this.isBodyVisible()) {
+			void this._loadRecent();
+		}
+	}
+
+	/**
+	 * UI-67: fills the Recent tab from the ticket search index (the Workspaces tree's cached sub-tree summaries: only
+	 * the levels the watcher invalidated are read again). Only while the tab is shown.
+	 */
+	private async _loadRecent(): Promise<void> {
+		const seq = ++this._recentSeq;
+		this._recentStale = false;
+		const t0 = Date.now();
+		let entries;
+		try {
+			entries = (await this._explorer.getTicketSearchIndex()).entries;
+		} catch {
+			entries = [];
+		}
+		const includeRemoved = this._storageService.getBoolean(SHOW_REMOVED_STORAGE_KEY, StorageScope.PROFILE, false);
+		const recent = buildRecentTickets(entries, { now: Date.now(), includeRemoved, limit: this._recentLimit });
+		await Promise.all([...new Set(recent.tickets.map(t => t.entry.workspaceResource.toString()))].filter(w => !this._visualsByWorkspace.has(w)).map(async w => {
+			try {
+				this._visualsByWorkspace.set(w, buildCustomModulesVisualMap(await this._customModules.getCustomModules(URI.parse(w))));
+			} catch {
+				this._visualsByWorkspace.set(w, buildCustomModulesVisualMap([]));
+			}
+		}));
+		if (seq !== this._recentSeq) {
+			return;
+		}
+		this._recent = recent;
+		if (this._recentFillMs === undefined) {
+			this._recentFillMs = Date.now() - t0;
+		}
+		this._render();
 	}
 
 	private async _loadStatus(ticketPath: string): Promise<void> {
@@ -265,14 +334,20 @@ export class RunRecordsView extends ViewPane {
 		const now = Date.now();
 		const all = this._allRecords();
 		const isLive = (r: ITicketRunRecord) => this._activity.isLive(r.id);
-		const sections = groupRunHistory(all, { filter: this._filter, isLive, now });
+		const sections = groupRunHistory(all, { filter: this._filter === 'recent' ? 'all' : this._filter, isLive, now });
 
 		// toolbar: filter (text labels) and Clear history
 		const toolbar = append(root, $('div.anyag-rec-toolbar'));
 		const filters = append(toolbar, $('div.anyag-rec-filters', { role: 'group', 'aria-label': 'Filter runs' }));
 		for (const f of FILTERS) {
 			const b = append(filters, $<HTMLButtonElement>('button.anyag-rec-filter', { type: 'button', title: f.tooltip, 'aria-pressed': String(this._filter === f.id), 'data-filter': f.id }, f.label));
-			b.onclick = () => { this._filter = f.id; this._render(); };
+			b.onclick = () => {
+				this._filter = f.id;
+				this._render();
+				if (f.id === 'recent' && (this._recentStale || !this._recent)) {
+					void this._loadRecent();
+				}
+			};
 		}
 		append(toolbar, $('span.anyag-rec-grow'));
 		const finished = all.filter(r => !isRunInProgress(r) || isRunInterrupted(r, isLive, now)).length;
@@ -280,9 +355,13 @@ export class RunRecordsView extends ViewPane {
 		append(clear, $('span' + ThemeIcon.asCSSSelector(Codicon.clearAll), { 'aria-hidden': 'true' }));
 		append(clear, $('span', undefined, 'Clear history'));
 		clear.disabled = finished === 0;
+		// UI-67: the Recent tab lists tickets, not runs
+		clear.style.display = this._filter === 'recent' ? 'none' : '';
 		clear.onclick = () => { void this._clearHistory(finished); };
 
-		if (!this._loaded) {
+		if (this._filter === 'recent') {
+			this._renderRecent(root, all, now, isLive);
+		} else if (!this._loaded) {
 			append(root, $('div.anyag-rec-empty', undefined, 'Loading runs…'));
 		} else if (all.length === 0) {
 			append(root, $('div.anyag-rec-empty.anyag-rec-empty-state', undefined, 'No runs recorded yet. Every ticket and workflow run appears here, from the Run button, the tree menu, a workflow, the AI or the command line.'));
@@ -294,7 +373,9 @@ export class RunRecordsView extends ViewPane {
 				this._renderSection(root, 'recent', 'Recent runs', sections.recent, sections.childrenOf, now, isLive, this._filter === 'failed' ? 'No ticket\'s latest run failed.' : 'No finished runs yet.');
 			}
 		}
-		append(root, $('div.anyag-rec-help', undefined, `${RUN_HISTORY_RETENTION_TEXT} ${RUN_DETAIL_TRUNCATION_TEXT} Click a ticket to open it, or a run #n to see what happened in that run.`));
+		append(root, $('div.anyag-rec-help', undefined, this._filter === 'recent'
+			? `Tickets created or updated in the last ${RECENT_TICKETS_MAX_AGE_DAYS} days (Created At / Last Updated At of the ticket), newest first. The run part shows the ticket's last run. Click a ticket to open it.`
+			: `${RUN_HISTORY_RETENTION_TEXT} ${RUN_DETAIL_TRUNCATION_TEXT} Click a ticket to open it, or a run #n to see what happened in that run.`));
 		root.scrollTop = scrollTop;
 
 		if (sections.running.length > 0) {
@@ -302,6 +383,119 @@ export class RunRecordsView extends ViewPane {
 		} else {
 			this._stopTick();
 		}
+	}
+
+	/**
+	 * UI-67: the Recent tab: tickets created or updated in the last 30 days, newest first, grouped by workspace like the
+	 * run sections. A row looks like a run row (type icon, title, status chip, ID chip); its second line says when it
+	 * was created / updated and by whom, then its last run (as the run rows show it) when it ran.
+	 */
+	private _renderRecent(root: HTMLElement, all: readonly ITicketRunRecord[], now: number, isLive: (r: ITicketRunRecord) => boolean): void {
+		const recent = this._recent;
+		const section = append(root, $('div.anyag-rec-section.anyag-rec-recent-tickets', { 'data-section': 'recent-tickets', ...(this._recentFillMs !== undefined ? { 'data-fill-ms': String(this._recentFillMs) } : {}) }));
+		const head = append(section, $('div.anyag-rec-section-title', { role: 'heading', 'aria-level': '3' }));
+		append(head, $('span', undefined, 'Recently created or updated'));
+		if (!recent) {
+			append(section, $('div.anyag-rec-empty', undefined, 'Loading tickets…'));
+			return;
+		}
+		const count = recent.tickets.length;
+		append(head, $('span.anyag-rec-count', { title: `${count} ticket${count === 1 ? '' : 's'}` }, String(count)));
+		if (count === 0) {
+			append(section, $('div.anyag-rec-empty.anyag-rec-empty-state', undefined, `No ticket was created or updated in the last ${RECENT_TICKETS_MAX_AGE_DAYS} days.`));
+			return;
+		}
+		// the latest history record of each ticket (the same run facts as the run rows)
+		const latestRun = new Map<string, ITicketRunRecord>();
+		for (const r of all) {
+			if (r.parentRunId) {
+				continue;
+			}
+			const k = canonicalTreeKey(r.ticketPath);
+			const prev = latestRun.get(k);
+			if (!prev || (Date.parse(r.startedAt) || 0) > (Date.parse(prev.startedAt) || 0)) {
+				latestRun.set(k, r);
+			}
+		}
+		for (const g of groupRecentTickets(recent.tickets)) {
+			const wsKey = `recent-tickets:${g.workspaceKey}`;
+			const collapsed = this._collapsedWorkspaces.has(wsKey);
+			const card = append(section, $('div.anyag-rec-ws', { 'data-workspace': g.name }));
+			const header = append(card, $('div.anyag-rec-ws-header', { role: 'button', tabindex: '0', 'aria-expanded': String(!collapsed), title: `${g.name} - ${URI.parse(g.workspace).fsPath}` }));
+			append(header, $('span' + ThemeIcon.asCSSSelector(collapsed ? Codicon.chevronRight : Codicon.chevronDown), { style: 'opacity: 0.6; font-size: 11px;', 'aria-hidden': 'true' }));
+			append(header, $('span' + ThemeIcon.asCSSSelector(Codicon.rootFolder), { style: 'color: #38bdf8; flex-shrink: 0;', 'aria-hidden': 'true' }));
+			append(header, $('span.anyag-rec-ws-name', undefined, g.name));
+			append(header, $('span.anyag-rec-count', undefined, String(g.tickets.length)));
+			const toggle = () => {
+				if (!this._collapsedWorkspaces.delete(wsKey)) {
+					this._collapsedWorkspaces.add(wsKey);
+				}
+				this._render();
+			};
+			header.onclick = toggle;
+			header.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+			if (collapsed) {
+				continue;
+			}
+			const body = append(card, $('div.anyag-rec-ws-body'));
+			for (const t of g.tickets) {
+				this._renderRecentTicket(body, t, latestRun.get(t.entry.key), now, isLive, this._visualsByWorkspace.get(g.workspace));
+			}
+		}
+		if (recent.more > 0) {
+			const more = append(section, $<HTMLButtonElement>('button.anyag-rec-clear.anyag-rec-more', { type: 'button', title: `Show ${Math.min(recent.more, RECENT_TICKETS_PAGE)} more of the ${recent.more} older tickets of the last ${RECENT_TICKETS_MAX_AGE_DAYS} days` }));
+			append(more, $('span' + ThemeIcon.asCSSSelector(Codicon.unfold), { 'aria-hidden': 'true' }));
+			append(more, $('span', undefined, `Show more (${recent.more})`));
+			more.onclick = () => {
+				this._recentLimit += RECENT_TICKETS_PAGE;
+				void this._loadRecent();
+			};
+		}
+	}
+
+	private _renderRecentTicket(body: HTMLElement, t: IRecentTicket, historyRecord: ITicketRunRecord | undefined, now: number, isLive: (r: ITicketRunRecord) => boolean, visuals: CustomModulesVisualMap | undefined): void {
+		const e = t.entry;
+		const ticketPath = e.resource.toString();
+		const row = append(body, $('div.anyag-rec-ticket', { role: 'treeitem', tabindex: '0', 'data-ticket-id': e.ticketId, 'data-recent-kind': t.kind, 'data-at': String(t.at), title: `Open ${e.ticketId}${e.title ? ` ${e.title}` : ''}` }));
+		const line = append(row, $('div.anyag-rec-line'));
+		append(line, $('span.anyag-rec-chev-space', { 'aria-hidden': 'true' }));
+		const visual = resolveTicketTypeVisual(e.type, visuals);
+		appendTicketTypeIcon(line, visual).title = visual.badgeText;
+		append(line, $('span.anyag-rec-title', undefined, e.title || e.ticketId));
+		const live = this._activity.getLiveRun(ticketPath);
+		if (live) {
+			appendTicketRunningChip(line, liveRunChipInput(live));
+		} else if (e.status) {
+			appendTicketStatusChip(line, e.status, e.category ?? 'Todo');
+		}
+		appendTicketIdChip(line, visual, e.ticketId);
+
+		const sub = append(row, $('div.anyag-rec-sub'));
+		append(sub, $('span.anyag-rec-changed', { title: describeRecentTimeTooltip(t), 'data-kind': t.kind }, describeRecentTime(t, now)));
+		if (t.actor) {
+			append(sub, $('span.anyag-rec-actor', { title: `${t.kind === 'created' ? 'Created' : 'Last updated'} by ${t.actor}` }, t.actor));
+		}
+		const run = recentTicketRunRecord(e, historyRecord);
+		if (run) {
+			const part = append(sub, $('span.anyag-rec-lastrun', { title: 'Last run' }));
+			this._appendRunFacts(part, run, now, isLive, live, true);
+		}
+
+		const open = () => this._openTicket(ticketPath, e.ticketId, e.type, run?.kind);
+		row.onclick = () => { void open(); };
+		row.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); void open(); } };
+		row.oncontextmenu = ev => {
+			ev.preventDefault();
+			ev.stopPropagation();
+			const uri = e.resource;
+			this.contextMenuService.showContextMenu({
+				getAnchor: () => ({ x: ev.clientX, y: ev.clientY }),
+				getActions: () => [
+					new Action('records.runTicket', 'Run Ticket', ThemeIcon.asClassName(Codicon.play), true, () => this._commandService.executeCommand(RUN_TICKET_COMMAND_ID, uri, e.ticketId)),
+					new Action('records.runTicketWithChildren', 'Run Ticket and Its Children', ThemeIcon.asClassName(Codicon.runAll), true, () => this._commandService.executeCommand(RUN_TICKET_WITH_CHILDREN_COMMAND_ID, uri, e.ticketId))
+				]
+			});
+		};
 	}
 
 	private _startTick(): void {
@@ -397,9 +591,9 @@ export class RunRecordsView extends ViewPane {
 		const sub = append(row, $('div.anyag-rec-sub'));
 		this._appendRunFacts(sub, latest, now, isLive, live, true);
 
-		row.onclick = () => { void this._openTicket(latest); };
+		row.onclick = () => { void this._openTicket(latest.ticketPath, latest.ticketId, latest.type, latest.kind); };
 		row.onkeydown = e => {
-			if (e.key === 'Enter') { e.preventDefault(); void this._openTicket(latest); }
+			if (e.key === 'Enter') { e.preventDefault(); void this._openTicket(latest.ticketPath, latest.ticketId, latest.type, latest.kind); }
 			if (e.key === 'ArrowRight' && !expanded) { e.preventDefault(); this._expandedTickets.add(key); this._render(); }
 			if (e.key === 'ArrowLeft' && expanded) { e.preventDefault(); this._expandedTickets.delete(key); this._render(); }
 		};
@@ -463,8 +657,8 @@ export class RunRecordsView extends ViewPane {
 		if (by) {
 			append(container, $('span.anyag-rec-by', { title: `Started by ${by}` }, by));
 		}
-		append(container, $('span.anyag-rec-when', { title: `Started ${formatAbsoluteRunTime(r.startedAt)}${r.endedAt ? `, ended ${formatAbsoluteRunTime(r.endedAt)}` : ''}` }, formatRelativeRunTime(r.startedAt, now)));
-		const duration = formatRunDuration(runRecordDurationMs(r, now));
+		append(container, $('span.anyag-rec-when', { title: isLastRunFileRecord(r) ? `Ended ${formatAbsoluteRunTime(r.startedAt)}` : `Started ${formatAbsoluteRunTime(r.startedAt)}${r.endedAt ? `, ended ${formatAbsoluteRunTime(r.endedAt)}` : ''}` }, formatRelativeRunTime(r.startedAt, now)));
+		const duration = isLastRunFileRecord(r) ? '' : formatRunDuration(runRecordDurationMs(r, now));
 		if (duration && !interrupted) {
 			const el = append(container, $('span.anyag-rec-duration', { title: isRunInProgress(r) ? 'Running for' : 'Duration' }, duration));
 			if (isRunInProgress(r)) {
@@ -473,12 +667,12 @@ export class RunRecordsView extends ViewPane {
 		}
 	}
 
-	private async _openTicket(r: ITicketRunRecord): Promise<void> {
-		const uri = URI.parse(r.ticketPath);
-		const name = uri.path.split('/').filter(Boolean).pop() || r.ticketId;
-		if ((r.type || '').toLowerCase() === 'workflow' || r.kind === 'workflow' && !isSubWorkflowTicketType(r.type)) {
+	private async _openTicket(ticketPath: string, ticketId: string, type: string | undefined, kind: ITicketRunRecord['kind'] | undefined): Promise<void> {
+		const uri = URI.parse(ticketPath);
+		const name = uri.path.split('/').filter(Boolean).pop() || ticketId;
+		if ((type || '').toLowerCase() === 'workflow' || kind === 'workflow' && !isSubWorkflowTicketType(type)) {
 			await this._editorService.openEditor(new WorkflowEditorInput(uri, name), { pinned: true });
-		} else if (isSubWorkflowTicketType(r.type)) {
+		} else if (isSubWorkflowTicketType(type)) {
 			await openSubWorkflowTicketCanvas(this._editorService, uri, name);
 		} else {
 			await this._editorService.openEditor(new EntityDetailEditorInput(uri, name), { pinned: true });

@@ -5,6 +5,8 @@
 import { URI } from '../../../../base/common/uri.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from './ticketSubtreeCount.js';
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
+import { ITicketRecency } from './ticketRecency.js';
+import { ITicketLastRunRecord } from './ticketFailure.js';
 
 /**
  * Deep ticket search of the Workspaces tree (UI-21).
@@ -47,6 +49,10 @@ export interface ITicketSearchEntry {
 	readonly workspaceResource: URI;
 	/** Ancestor tickets and (UI-62) plain folders, top-down, without the workspace and without the ticket itself. */
 	readonly ancestors: readonly ITicketSearchAncestor[];
+	/** UI-67: Created At / By and Last Updated At / By (Profile Data of its ticket.md). */
+	readonly recency?: ITicketRecency;
+	/** UI-67: its last run (`.agents/last_run.json`); undefined when it never ran. */
+	readonly lastRun?: ITicketLastRunRecord;
 }
 
 export interface ITicketSearchIndex {
@@ -110,7 +116,9 @@ export function flattenTicketSubtree(summary: ITicketSubtreeSummary, workspace: 
 				workspaceKey: workspace.key,
 				workspaceName: workspace.name,
 				workspaceResource: workspace.resource,
-				ancestors
+				ancestors,
+				...(node.recency ? { recency: node.recency } : {}),
+				...(node.lastRun ? { lastRun: node.lastRun } : {})
 			});
 			if (node.children.length > 0 || node.folders?.length) {
 				const path = [...ancestors, { key, label: title ? `${ticketId} ${title}` : ticketId }];
