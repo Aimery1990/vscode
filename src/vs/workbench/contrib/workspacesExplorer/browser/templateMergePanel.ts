@@ -4,30 +4,57 @@
 
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { ICustomField, IStatusDefinition } from '../../entityPersistence/common/entityPersistence.js';
 import { versionLabel } from '../../customModules/common/templateSnapshot.js';
-import { ITemplateMergeRow, removedComponentRows, templateStatuses } from '../../customModules/common/templateMergeRows.js';
-import { MergePanel, MergePanelResult, WorkspaceUpdateScope } from './templatePickerUpgrade.js';
+import { DeletedItemChoice, isDeletedItemRow, ITemplateMergeRow, mergeRowCounts } from '../../customModules/common/templateMergeRows.js';
+import { AlignedChange, alignedMergeRows, IAlignedCell, IAlignedMergeRow } from '../../customModules/common/templateMergeAlignment.js';
+import { MergePanel, MergePanelResult } from './templatePickerUpgrade.js';
 
 /*
- * CI-84 / UI-57: the compare / merge panel of the new-ticket type picker (see templatePickerUpgrade.ts). It is part of
- * the page (not a modal dialog) so it sits above the new-ticket dialog.
- * - Two columns, "This workspace (v1)" and "Global (v2)", each with its components and its statuses; the differences
- *   carry the CI-83 badges (New / Modified / Deleted).
- * - "Changes (N)": every difference is a row with a checkbox, all checked.
- * - "Apply Selected (n)" applies the checked rows (disabled when none is checked); "Merge All" applies everything.
- *   With one change (or none to choose) there is a single "Merge" / "Update" button.
- * - A checked removed component asks Keep / Remove (data is never deleted); otherwise the choice applies directly to
- *   the scope picked on the panel (this workspace, or all workspaces with a copy).
+ * CI-84 / UI-57 / UI-61: the compare panel of the new-ticket type picker (see templatePickerUpgrade.ts), also used for
+ * the CI-93 push of a locally changed workspace copy. It is part of the page (not a modal dialog) so it sits above the
+ * new-ticket dialog.
+ * - A read-only, aligned comparison (like Beyond Compare): "This workspace (v1)" left, "Global (v3)" right, one line
+ *   per component / status / changed setting (templateMergeAlignment.ts). An item on one side only has a hatched
+ *   placeholder on the other. Changed lines are tinted (green new, red deleted, amber modified / renamed) and carry the
+ *   badges (New / Modified / Renamed / Deleted) and what changed. Header: "3 new · 4 changed · 1 deleted".
+ * - The only choice: each component / status the new version deleted has "Hide" (default) / "Keep visible" in the
+ *   middle gutter. Nothing is removed; existing tickets keep their data.
+ * - Buttons: "Not Now", "Don't Remind Me for v3", "Update to v3" (this workspace's template becomes v3 plus the deleted
+ *   items as chosen; the old copy is kept in Version History, "Use This Version" there rolls back).
  */
 
 const BTN = 'padding: 5px 12px; font-size: 12px; border-radius: 5px; cursor: pointer;';
 const PRIMARY = `${BTN} background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #ffffff); border: 1px solid transparent;`;
 const SECONDARY = `${BTN} background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.2));`;
-const BADGE_COLORS: Record<string, string> = { New: '#34d399', Modified: '#fbbf24', Deleted: '#f87171' };
-const BOX = 'flex: 1; min-width: 0; border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.12)); border-radius: 8px; padding: 8px 10px;';
+/** UI-61: the diff colors of the theme (git decorations), readable in dark and light themes. */
+const BADGE_COLORS: Record<Badge, string> = {
+	New: 'var(--vscode-gitDecoration-addedResourceForeground, #81b88b)',
+	Modified: 'var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d)',
+	Renamed: 'var(--vscode-gitDecoration-renamedResourceForeground, #73c991)',
+	Deleted: 'var(--vscode-gitDecoration-deletedResourceForeground, #c74e39)'
+};
+/** UI-61: the row tint per kind (like Beyond Compare): green new, red deleted, amber modified. */
+const TINT: Record<AlignedChange, string> = {
+	same: 'transparent',
+	added: `color-mix(in srgb, ${BADGE_COLORS.New} 14%, transparent)`,
+	removed: `color-mix(in srgb, ${BADGE_COLORS.Deleted} 14%, transparent)`,
+	modified: `color-mix(in srgb, ${BADGE_COLORS.Modified} 14%, transparent)`
+};
+/** A placeholder cell: the item is not on that side. */
+const HATCH = 'repeating-linear-gradient(135deg, transparent 0 6px, rgba(128,128,128,0.16) 6px 7px)';
+const GRID = 'display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 150px) minmax(0, 1fr); align-items: stretch; min-height: 26px;';
+const CELL = 'display: flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 8px; overflow: hidden;';
+const GUTTER = 'display: flex; align-items: center; justify-content: center; padding: 2px 4px; min-width: 0; border-left: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.25)); border-right: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.25));';
+const ELLIPSIS = 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;';
+const BORDER = 'var(--vscode-widget-border, rgba(128,128,128,0.35))';
 
-type Badge = 'New' | 'Modified' | 'Deleted';
+/** The toggle of a deleted item: label and tooltip per choice. */
+const CHOICE_TEXT: Record<DeletedItemChoice, [string, string]> = {
+	hide: ['Hide', 'Keep it in this workspace\'s template, hidden / disabled: existing tickets keep its data, new tickets do not show it'],
+	keep: ['Keep visible', 'Keep it in this workspace\'s template as it is']
+};
+
+type Badge = 'New' | 'Modified' | 'Renamed' | 'Deleted';
 
 /** The CI-83 badge style. */
 function badge(text: Badge): HTMLElement {
@@ -38,8 +65,8 @@ function badge(text: Badge): HTMLElement {
 	}, text);
 }
 
-function rowBadge(row: ITemplateMergeRow): Badge {
-	return row.change === 'added' ? 'New' : row.change === 'removed' ? 'Deleted' : 'Modified';
+function lineBadges(line: IAlignedMergeRow): Badge[] {
+	return line.change === 'added' ? ['New'] : line.change === 'removed' ? ['Deleted'] : line.change === 'modified' ? [...(line.badges ?? ['Modified'])] : [];
 }
 
 function textButton(cls: string, label: string, style: string, run: () => void): HTMLButtonElement {
@@ -48,15 +75,9 @@ function textButton(cls: string, label: string, style: string, run: () => void):
 	return b;
 }
 
-function setDisabled(b: HTMLButtonElement, disabled: boolean): void {
-	b.disabled = disabled;
-	b.style.opacity = disabled ? '0.45' : '1';
-	b.style.cursor = disabled ? 'not-allowed' : 'pointer';
-}
-
 /**
- * The compare / merge panel (DOM, above the new-ticket dialog). `themeSource`: an element inside the workbench whose
- * theme colours (CSS variables) the panel takes.
+ * The compare panel (DOM, above the new-ticket dialog). `themeSource`: an element inside the workbench whose theme
+ * colours (CSS variables) the panel takes.
  */
 export function showTemplateMergePanel(input: Parameters<MergePanel>[0], themeSource?: HTMLElement): Promise<MergePanelResult> {
 	return new Promise<MergePanelResult>(resolve => openPanel(input, themeSource, resolve));
@@ -70,7 +91,7 @@ function openPanel(input: Parameters<MergePanel>[0], themeSource: HTMLElement | 
 	// above the new-ticket dialog (on the body): take the theme colours (CSS variables) of the workbench
 	if (themeSource) {
 		const css = mainWindow.getComputedStyle(themeSource);
-		for (const name of ['--vscode-foreground', '--vscode-descriptionForeground', '--vscode-editorWidget-background', '--vscode-widget-border', '--vscode-button-background', '--vscode-button-foreground', '--vscode-font-family']) {
+		for (const name of ['--vscode-foreground', '--vscode-descriptionForeground', '--vscode-editorWidget-background', '--vscode-widget-border', '--vscode-button-background', '--vscode-button-foreground', '--vscode-font-family', '--vscode-gitDecoration-addedResourceForeground', '--vscode-gitDecoration-modifiedResourceForeground', '--vscode-gitDecoration-renamedResourceForeground', '--vscode-gitDecoration-deletedResourceForeground']) {
 			const value = css.getPropertyValue(name);
 			if (value) {
 				overlay.style.setProperty(name, value);
@@ -80,150 +101,119 @@ function openPanel(input: Parameters<MergePanel>[0], themeSource: HTMLElement | 
 	}
 	const box = append(overlay, $('.template-merge-panel', {
 		role: 'dialog',
-		style: 'width: min(900px, 94vw); max-height: 88vh; overflow: auto; background: var(--vscode-editorWidget-background, #1e1e1e); color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.15)); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; font-size: 12.5px;'
+		style: 'width: min(940px, 94vw); max-height: 88vh; overflow: auto; background: var(--vscode-editorWidget-background, #1e1e1e); color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.15)); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; font-size: 12.5px; box-sizing: border-box;'
 	}));
 	const done = (r: MergePanelResult) => { overlay.remove(); resolve(r); };
 	overlay.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); done({ kind: 'cancel' }); } });
 	const gv = versionLabel(input.globalVersion);
 	const wv = versionLabel(input.workspaceVersion);
 	const rows = input.rows;
-	const checked = new Set(rows.map(r => r.key));
-	let scope: WorkspaceUpdateScope = 'thisWorkspace';
+	const choices = new Map<string, DeletedItemChoice>(rows.filter(isDeletedItemRow).map(r => [r.key, 'hide']));
+	const lines = alignedMergeRows(input.workspaceTemplate, input.globalTemplate, rows);
+	/** Re-syncs every toggle and row with `choices`. */
+	const refreshers: (() => void)[] = [];
+	const refresh = () => refreshers.forEach(f => f());
+	/** Each cell's name text (italic and dimmed while a deleted item is to be hidden). */
+	const cellText = new Map<HTMLElement, HTMLElement>();
 
-	// ---------- the two columns ----------
-	const componentBadge = (side: 'workspace' | 'global', f: ICustomField): Badge | undefined => {
-		const row = rows.find(r => r.kind === 'component' && r.step && (side === 'global' ? r.step.newField?.id === f.id : r.step.oldField?.id === f.id));
-		if (!row) {
-			return undefined;
+	const placeholder = (side: 'left' | 'right') => $(`div.template-merge-cell.${side}.template-merge-placeholder`, { 'aria-hidden': 'true', style: `${CELL} background: ${HATCH};` });
+	const cell = (side: 'left' | 'right', line: IAlignedMergeRow, c: IAlignedCell | undefined): HTMLElement => {
+		if (!c) {
+			return placeholder(side);
 		}
-		if (row.change === 'added') {
-			return side === 'global' ? 'New' : undefined;
+		const showBadge = line.change !== 'same' && (side === 'right' ? line.change !== 'removed' : line.change === 'removed');
+		const hint = side === 'right' && line.detail ? line.detail : undefined;
+		const attrs: Record<string, string> = { title: [line.caption, c.text, hint].filter(Boolean).join(' — ') };
+		if (c.id) {
+			attrs[line.section === 'statuses' ? 'data-status-id' : 'data-field-id'] = c.id;
 		}
-		if (row.change === 'removed') {
-			return side === 'workspace' ? 'Deleted' : undefined;
-		}
-		return 'Modified';
+		const text = $('span.template-merge-cell-text', { style: `${ELLIPSIS} flex: 0 1 auto;` },
+			...(line.caption ? [$('span', { style: 'opacity: 0.7;' }, `${line.caption}: `)] : []), c.text);
+		const el = $(`div.template-merge-cell.${side}`, { ...attrs, style: CELL },
+			...(c.color ? [$('span', { style: `width: 8px; height: 8px; border-radius: 50%; background: ${c.color}; flex-shrink: 0;` })] : []),
+			text,
+			...(hint ? [$('span.template-merge-cell-hint', { style: `${ELLIPSIS} flex: 1 1 0; opacity: 0.7; font-size: 11px;` }, hint)] : [$('span', { style: 'flex: 1 1 0;' })]),
+			...(showBadge ? lineBadges(line).map(badge) : []));
+		cellText.set(el, text);
+		return el;
 	};
-	const statusBadge = (side: 'workspace' | 'global', s: IStatusDefinition): Badge | undefined => {
-		const row = rows.find(r => r.kind === 'status' && (r.target || '').toLowerCase() === (s.id || '').toLowerCase());
-		if (!row) {
-			return undefined;
-		}
-		if (row.change === 'added') {
-			return side === 'global' ? 'New' : undefined;
-		}
-		if (row.change === 'removed') {
-			return side === 'workspace' ? 'Deleted' : undefined;
-		}
-		return 'Modified';
-	};
-	const item = (cls: string, attr: Record<string, string>, text: string, b: Badge | undefined, dot?: string) =>
-		$(`div.${cls}`, { ...attr, style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 0;' },
-			$('span', { style: `display: inline-flex; align-items: center; gap: 6px; min-width: 0;${b === 'Deleted' ? ' opacity: 0.6; text-decoration: line-through;' : ''}` },
-				...(dot ? [$('span', { style: `width: 8px; height: 8px; border-radius: 50%; background: ${dot}; flex-shrink: 0;` })] : []),
-				$('span', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' }, text)),
-			...(b ? [badge(b)] : []));
-	const column = (cls: string, title: string, side: 'workspace' | 'global') => {
-		const fields = side === 'workspace' ? input.workspaceFields : input.globalFields;
-		const statuses = templateStatuses(side === 'workspace' ? input.workspaceTemplate : input.globalTemplate);
-		return $(`div.${cls}`, { style: BOX },
-			$('div', { style: 'font-weight: 600; margin-bottom: 6px;' }, title),
-			$('div', { style: 'font-size: 11px; opacity: 0.7; margin: 4px 0 2px;' }, 'Components'),
-			...fields.map(f => item('template-merge-field', { 'data-field-id': f.id }, `${f.label || f.id}${f.type ? ` (${f.type})` : ''}`, componentBadge(side, f))),
-			$('div', { style: 'font-size: 11px; opacity: 0.7; margin: 8px 0 2px;' }, 'Statuses'),
-			...statuses.map(s => item('template-merge-status', { 'data-status-id': s.id }, s.label === s.category ? s.label : `${s.label} · ${s.category}`, statusBadge(side, s), s.color)));
+	const deletedToggle = (row: ITemplateMergeRow, r: HTMLElement, left: HTMLElement): HTMLElement => {
+		const group = $('div.template-merge-choice', { role: 'radiogroup', 'aria-label': `What to do with ${row.label}`, 'data-row-key': row.key, style: `display: inline-flex; max-width: 100%; min-width: 0; border: 1px solid ${BORDER}; border-radius: 5px; overflow: hidden;` });
+		const buttons = (['hide', 'keep'] as const).map(o => {
+			const [label, tip] = CHOICE_TEXT[o];
+			const b = append(group, $<HTMLButtonElement>('button.template-merge-choice-btn', { type: 'button', role: 'radio', 'data-choice': o, title: tip, style: `${ELLIPSIS} padding: 1px 7px; font-size: 10.5px; border: none; cursor: pointer; flex: 1 1 auto;` }, label));
+			b.onclick = e => { e.preventDefault(); choices.set(row.key, o); refresh(); };
+			return b;
+		});
+		refreshers.push(() => {
+			const c = choices.get(row.key);
+			r.setAttribute('data-choice', c ?? '');
+			for (const b of buttons) {
+				const on = b.getAttribute('data-choice') === c;
+				b.setAttribute('aria-checked', on ? 'true' : 'false');
+				b.style.background = on ? 'var(--vscode-button-background, #0e639c)' : 'transparent';
+				b.style.color = on ? 'var(--vscode-button-foreground, #ffffff)' : 'var(--vscode-foreground)';
+				b.style.fontWeight = on ? '600' : '400';
+			}
+			const text = cellText.get(left);
+			if (text) {
+				text.style.fontStyle = c === 'hide' ? 'italic' : 'normal';
+				text.style.opacity = c === 'hide' ? '0.65' : '1';
+			}
+		});
+		return group;
 	};
 
-	const renderCompare = () => {
+	const table = (): HTMLElement => {
+		const t = $('div.template-merge-table', { role: 'table', style: `display: flex; flex-direction: column; min-width: 0; border: 1px solid ${BORDER}; border-radius: 8px; overflow: hidden;` });
+		append(t, $('div.template-merge-arow.template-merge-head', { role: 'row', style: `${GRID} font-weight: 600; border-bottom: 1px solid ${BORDER};` },
+			$('div.template-merge-cell.left', { style: CELL }, $('span', { style: ELLIPSIS }, `This workspace (${wv})`)),
+			$('div.template-merge-gutter', { style: GUTTER }),
+			$('div.template-merge-cell.right', { style: CELL }, $('span', { style: ELLIPSIS }, `Global (${gv})`))));
+		let section: string | undefined;
+		for (const line of lines) {
+			if (line.section !== section) {
+				section = line.section;
+				append(t, $('div.template-merge-section', { 'data-section': section, style: 'padding: 4px 8px 2px; font-size: 11px; opacity: 0.7; border-top: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.2));' },
+					section === 'components' ? 'Components' : section === 'statuses' ? 'Statuses' : 'Settings'));
+			}
+			const attrs: Record<string, string> = { role: 'row', 'data-change': line.change, 'data-section': line.section };
+			if (line.row) {
+				attrs['data-row-key'] = line.row.key;
+			}
+			const r = append(t, $('div.template-merge-arow', { ...attrs, style: `${GRID} background: ${TINT[line.change]};` }));
+			const left = append(r, cell('left', line, line.left));
+			const gutter = append(r, $('div.template-merge-gutter', { style: GUTTER }));
+			append(r, cell('right', line, line.right));
+			if (line.row && isDeletedItemRow(line.row)) {
+				append(gutter, deletedToggle(line.row, r, left));
+			}
+		}
+		return t;
+	};
+
+	const render = () => {
 		clearNode(box);
+		refreshers.length = 0;
 		append(box, $('div.template-merge-title', { style: 'font-size: 14px; font-weight: 600;' }, input.workspaceLabel
 			? `${input.workspaceLabel}: "${input.name}" ${wv} → ${gv}`
 			: `New template version available: "${input.name}" ${wv} → ${gv}`));
-		append(box, $('div', { style: 'opacity: 0.75;' }, 'Pick what this workspace\'s template takes from the new version. Unchecked changes keep the workspace\'s version. Existing tickets are not changed; data is never deleted.'));
-		append(box, $('div', { style: 'display: flex; gap: 10px;' },
-			column('template-merge-left', `This workspace (${wv})`, 'workspace'),
-			column('template-merge-right', `Global (${gv})`, 'global')));
-
-		const list = append(box, $('div.template-merge-rows', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
-		append(list, $('div.template-merge-rows-title', { style: 'font-weight: 600;' }, `Changes (${rows.length})`));
+		append(box, $('div', { style: 'opacity: 0.75;' }, `"Update to ${gv}" makes this workspace's template the new version. Items the new version deleted are kept: hidden (existing tickets keep their data, new tickets do not show them) or visible, as you choose. Existing tickets are not changed; data is never deleted.`));
+		const n = mergeRowCounts(rows);
+		append(box, $('div.template-merge-count', { style: 'font-weight: 600;' }, rows.length ? `${n.added} new · ${n.modified} changed · ${n.removed} deleted` : 'No differences'));
 		if (rows.length === 0) {
-			append(list, $('div', { style: 'opacity: 0.75;' }, 'No difference to choose: "Update" records the new version as the base of this workspace\'s template.'));
+			append(box, $('div', { style: 'opacity: 0.75;' }, `No difference: "Update to ${gv}" records the new version as the base of this workspace's template.`));
 		}
-		for (const row of rows) {
-			const label = append(list, $('label.template-merge-row', { 'data-row-key': row.key, style: 'display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 3px 4px; border-radius: 4px;' }));
-			const cb = append(label, $<HTMLInputElement>('input.template-merge-row-check', { type: 'checkbox' }));
-			cb.checked = checked.has(row.key);
-			cb.onchange = () => {
-				if (cb.checked) {
-					checked.add(row.key);
-				} else {
-					checked.delete(row.key);
-				}
-				updateButtons();
-			};
-			append(label, badge(rowBadge(row)));
-			append(label, $('span', { style: 'min-width: 0;' },
-				$('span.template-merge-row-label', undefined, row.label),
-				...(row.detail ? [$('span', { style: 'opacity: 0.65; margin-left: 6px;' }, `(${row.detail})`)] : [])));
-		}
+		append(box, table());
+		refresh();
+		append(box, $('div.template-merge-rollback-note', { style: 'opacity: 0.75; font-size: 11.5px;' }, 'The current version is kept in Version History: open it and choose "Use This Version" to go back.'));
 
-		// scope (CI-93: a merge for one named workspace is for that workspace only)
-		const scopeRow = append(input.workspaceLabel ? $('div') : box, $('div.template-merge-scope', { style: 'display: flex; gap: 14px; align-items: center; flex-wrap: wrap;' }));
-		append(scopeRow, $('span', { style: 'opacity: 0.75;' }, 'Update:'));
-		for (const [value, text] of [['thisWorkspace', 'This workspace'], ['allWorkspaces', 'All workspaces with a copy of this template']] as const) {
-			const l = append(scopeRow, $('label', { style: 'display: inline-flex; align-items: center; gap: 5px; cursor: pointer;' }));
-			const r = append(l, $<HTMLInputElement>(`input.template-merge-scope-${value === 'thisWorkspace' ? 'this' : 'all'}`, { type: 'radio', name: 'template-merge-scope' }));
-			r.checked = scope === value;
-			r.onchange = () => { if (r.checked) { scope = value; } };
-			append(l, $('span', undefined, text));
-		}
-
-		// buttons
 		const footer = append(box, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end;' }));
 		append(footer, textButton('template-merge-notnow-btn', 'Not Now', SECONDARY, () => done({ kind: 'notNow' })));
 		append(footer, textButton('template-merge-skip-btn', `Don't Remind Me for ${gv}`, SECONDARY, () => done({ kind: 'skipVersion' })));
-		let main: HTMLButtonElement;
-		let applySelected: HTMLButtonElement | undefined;
-		if (rows.length <= 1) {
-			main = append(footer, textButton('template-merge-single-btn', rows.length ? 'Merge' : 'Update', PRIMARY, () => apply(new Set(checked))));
-		} else {
-			applySelected = append(footer, textButton('template-merge-selected-btn', '', SECONDARY, () => apply(new Set(checked))));
-			main = append(footer, textButton('template-merge-all-btn', 'Merge All', PRIMARY, () => apply(new Set(rows.map(r => r.key)))));
-		}
-		const updateButtons = () => {
-			if (applySelected) {
-				applySelected.textContent = `Apply Selected (${checked.size})`;
-				setDisabled(applySelected, checked.size === 0);
-			} else if (rows.length === 1) {
-				setDisabled(main, checked.size === 0);
-			}
-		};
-		updateButtons();
+		const main = append(footer, textButton('template-merge-btn', `Update to ${gv}`, PRIMARY, () => done({ kind: 'merge', deleted: new Map(choices), scope: 'thisWorkspace' })));
 		main.focus();
 	};
 
-	// a checked removed component: Keep or Remove, one at a time (only when there is one)
-	const apply = (selected: Set<string>) => {
-		const deleted = removedComponentRows(rows).filter(r => selected.has(r.key));
-		const remove = new Set<string>();
-		const ask = (i: number) => {
-			if (i >= deleted.length) {
-				done({ kind: 'merge', selected, removeComponents: remove, scope });
-				return;
-			}
-			const row = deleted[i];
-			const name = row.step?.label ?? row.label;
-			clearNode(box);
-			append(box, $('div.template-merge-question', { style: 'font-size: 14px; font-weight: 600;' }, `${gv} no longer has "${name}". Keep it in this workspace's template?`));
-			append(box, $('div', { style: 'opacity: 0.75;' }, `Keep: new tickets keep the component. Remove: new tickets won't have it. Existing tickets keep their data either way. (${i + 1} of ${deleted.length})`));
-			append(box, $('div', { style: 'display: flex; gap: 8px; justify-content: flex-end;' },
-				textButton('template-merge-back-btn', 'Back', SECONDARY, renderCompare),
-				textButton('template-merge-remove-btn', 'Remove', SECONDARY, () => { remove.add(row.key); ask(i + 1); }),
-				textButton('template-merge-keep-btn', 'Keep', PRIMARY, () => ask(i + 1))
-			));
-		};
-		ask(0);
-	};
-
-	renderCompare();
+	render();
 }

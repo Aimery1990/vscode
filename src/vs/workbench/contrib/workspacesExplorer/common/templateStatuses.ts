@@ -43,7 +43,7 @@ export interface ITicketStatusInfo extends IStatusLifecycleLike {
 	getCategory(status?: string): CanonicalStatusCategory;
 	/** The color of a status: the template's, else its category's. */
 	getColor(status?: string): string;
-	/** Whether the status is one of the options (case-insensitive). */
+	/** Whether the status is one of the template's statuses, hidden ones included (case-insensitive). */
 	hasStatus(status: string): boolean;
 }
 
@@ -54,14 +54,17 @@ function colorOf(option: IStatusOption | undefined, category: CanonicalStatusCat
 /** Builds a ticket's status lifecycle from its template's statuses (none: the system default). */
 export function buildTicketStatusInfo(templateStatuses: readonly ITemplateStatusLike[] | undefined): ITicketStatusInfo {
 	const effective = resolveEffectiveStatusOptions(templateStatuses);
-	const options = effective.options;
+	// UI-61: a hidden status keeps its category / color for the tickets in it, but is not offered
+	const hiddenNames = new Set((templateStatuses ?? []).filter(s => s.hidden).map(s => (s.label || s.id || '').trim().toLowerCase()));
+	const allOptions = effective.options;
+	const options = hiddenNames.size ? allOptions.filter(o => !hiddenNames.has(o.status.trim().toLowerCase())) : allOptions;
 	const statuses = options.map(o => o.status);
 	const getCategory = (status?: string): CanonicalStatusCategory => {
 		const name = (status ?? '').trim();
 		if (!name) {
 			return 'Todo';
 		}
-		return findStatusOption(options, name)?.category ?? effective.categoryOfUnknown(name);
+		return findStatusOption(allOptions, name)?.category ?? effective.categoryOfUnknown(name);
 	};
 	return {
 		source: effective.source,
@@ -73,9 +76,9 @@ export function buildTicketStatusInfo(templateStatuses: readonly ITemplateStatus
 		getCategory,
 		getColor: (status?: string) => {
 			const category = getCategory(status);
-			return colorOf(status ? findStatusOption(options, status) : undefined, category);
+			return colorOf(status ? findStatusOption(allOptions, status) : undefined, category);
 		},
-		hasStatus: (status: string) => !!findStatusOption(options, status)
+		hasStatus: (status: string) => !!findStatusOption(allOptions, status)
 	};
 }
 

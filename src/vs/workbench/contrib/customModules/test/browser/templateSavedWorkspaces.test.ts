@@ -77,7 +77,7 @@ suite('after "Save Module Schema": the workspaces with a copy (CI-93)', () => {
 		const shown: IMergePanelInput[] = [];
 		const mergePanel: MergePanel = async input => {
 			shown.push(input);
-			return { kind: 'merge', selected: new Set(input.rows.map(r => r.key)), removeComponents: new Set(), scope: 'thisWorkspace' };
+			return { kind: 'merge', deleted: new Map(), scope: 'thisWorkspace' };
 		};
 		const r = await updateChosenCopies({ fileService, notificationService: notification, globalTemplateDir: globalDir }, g2, copies, mergePanel);
 		assert.deepStrictEqual(r, { updated: ['Alpha', 'Echo'], merged: ['Beta / B-0001'], notMerged: [] });

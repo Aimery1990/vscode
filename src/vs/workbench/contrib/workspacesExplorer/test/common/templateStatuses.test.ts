@@ -161,4 +161,14 @@ suite('Template statuses (CI-95)', () => {
 		assert.deepStrictEqual(board.groups.find(g => g.kind === 'In Progress')!.columns.map(c => `${c.status}:${c.cards.length}`), ['In Progress:0', 'In Review:1']);
 		assert.strictEqual(board.hiddenRemovedCount, 1);
 	});
+
+	test('UI-61: a hidden status is not offered, but tickets in it keep its category and color', () => {
+		const info = buildTicketStatusInfo([
+			{ id: 'todo', label: 'Todo', category: 'Todo', color: '#818cf8' },
+			{ id: 'review', label: 'Review', category: 'In Progress', color: '#fbbf24', hidden: true },
+			{ id: 'done', label: 'Done', category: 'Done', color: '#34d399' }
+		]);
+		assert.deepStrictEqual(info.statuses, ['Todo', 'Done']);
+		assert.deepStrictEqual([info.getCategory('Review'), info.getColor('Review'), info.hasStatus('review')], ['In Progress', '#fbbf24', true]);
+	});
 });

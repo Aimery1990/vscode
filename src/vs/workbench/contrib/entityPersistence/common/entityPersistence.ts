@@ -1100,6 +1100,11 @@ export interface IStatusDefinition {
 	color: string;
 	category: 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Archived' | 'Removed';
 	description?: string;
+	/**
+	 * UI-61: a status the new template version removed and this workspace chose to Hide: tickets already in it keep it
+	 * (its category and color still apply), but it is not offered as a status any more.
+	 */
+	hidden?: boolean;
 }
 
 /**

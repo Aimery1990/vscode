@@ -10,13 +10,13 @@ import { templateFromChoices } from './templateVersions.js';
 
 /*
  * UI-57: the rows of the merge panel ("New template version available"): every difference between this workspace's
- * template and the new global version is one row the person can check or uncheck:
+ * template and the new global version is one row (UI-61: shown aligned and read-only):
  * - components added, removed or changed (with what changed);
  * - the status lifecycle, one row per status added, removed or changed (label, color, category);
  * - the after-run status defaults;
  * - other template settings (name, icon, color, type prompt, type definition, category, enabled).
- * Applying takes only the checked rows; everything else stays as the workspace has it. A removed component that is
- * checked asks Keep / Remove (data is never deleted: existing tickets are not changed).
+ * UI-61: the panel is a read-only comparison; "Update to vN" takes the new version as a whole, keeping the items it
+ * deleted (hidden or visible, see DeletedItemChoice). Existing tickets are not changed and data is never deleted.
  */
 
 export type MergeRowKind = 'component' | 'status' | 'setting';
@@ -135,81 +135,83 @@ export function templateMergeRows(from: ICustomModule, to: ICustomModule): ITemp
 	return rows;
 }
 
-/** The rows that are removed components (checked ones ask Keep / Remove). */
-export function removedComponentRows(rows: readonly ITemplateMergeRow[]): ITemplateMergeRow[] {
-	return rows.filter(r => r.kind === 'component' && r.change === 'removed');
+/**
+ * UI-61: the workspace user's only choice in the merge panel, for each item (component or status) the new version
+ * deleted: `hide` (the default: it stays in the workspace's template but hidden / disabled, so existing tickets keep
+ * their data while new tickets do not show it) or `keep` (it stays visible, as it is). Nothing is ever removed.
+ */
+export type DeletedItemChoice = 'hide' | 'keep';
+
+/** The rows that offer Hide / Keep visible: components and statuses the new version deleted. */
+export function isDeletedItemRow(row: ITemplateMergeRow): boolean {
+	return row.change === 'removed' && (row.kind === 'component' || row.kind === 'status');
+}
+
+/** The counts of the panel header ("3 new · 4 changed · 1 deleted"). */
+export function mergeRowCounts(rows: readonly ITemplateMergeRow[]): { added: number; modified: number; removed: number } {
+	return {
+		added: rows.filter(r => r.change === 'added').length,
+		modified: rows.filter(r => r.change === 'modified').length,
+		removed: rows.filter(r => r.change === 'removed').length
+	};
 }
 
 /**
- * The workspace template after applying the checked rows (`selected`, by row key) of the new global version (`to`) to
- * this workspace's template (`from`). A checked removed component is removed only when it is in `removeComponents`
- * (the person chose Remove); otherwise it is kept. Unchecked rows keep the workspace's value. The result records the
- * global version and content it is based on (`basedOnGlobalVersion` / `basedOnGlobalHash`, so the hint does not come
- * back for the same content) and the row keys not taken (`skippedGlobalChanges`).
+ * UI-61 "Update to vN": this workspace's template becomes exactly the new global version (`to`), plus the components
+ * and statuses the new version deleted, each kept where it was: hidden (`disabled` component / `hidden` status, the
+ * default) or visible (`deleted` choice `keep`). Every other difference takes the new version. The result records the
+ * global version and content it is based on (`basedOnGlobalVersion` / `basedOnGlobalHash`): no hint afterwards.
  */
-export function applyMergeRows(from: ICustomModule, to: ICustomModule, rows: readonly ITemplateMergeRow[], selected: ReadonlySet<string>, removeComponents: ReadonlySet<string> = new Set()): ICustomModule {
+export function applyTemplateUpdate(from: ICustomModule, to: ICustomModule, rows: readonly ITemplateMergeRow[], deleted: ReadonlyMap<string, DeletedItemChoice> = new Map()): ICustomModule {
+	const choiceOf = (r: ITemplateMergeRow): DeletedItemChoice => deleted.get(r.key) ?? 'hide';
 	const decisions = new Map<string, TemplateStepDecision>();
+	const hideComponents = new Set<string>();
 	for (const r of rows) {
 		if (r.kind !== 'component' || !r.step) {
 			continue;
 		}
-		if (!selected.has(r.key)) {
+		if (r.change === 'removed') {
+			// kept in the template ('skip' keeps the workspace's component in place); hidden unless "Keep visible"
 			decisions.set(r.step.key, 'skip');
-		} else if (r.change === 'removed') {
-			decisions.set(r.step.key, removeComponents.has(r.key) ? 'hide' : 'skip');
+			if (choiceOf(r) === 'hide' && r.step.oldField) {
+				hideComponents.add(r.step.oldField.id);
+			}
 		} else {
 			decisions.set(r.step.key, 'apply');
 		}
 	}
 	const result = templateFromChoices(to, normalizeTemplateFields(from), decisions);
-	const out = result as unknown as Record<string, unknown>;
-	const src = from as unknown as Record<string, unknown>;
-	// settings: the unchecked ones keep the workspace's value
-	for (const r of rows) {
-		if (r.kind === 'setting' && r.target && !selected.has(r.key)) {
-			if (src[r.target] === undefined) {
-				delete out[r.target];
-			} else {
-				out[r.target] = JSON.parse(JSON.stringify(src[r.target]));
-			}
-		}
+	if (hideComponents.size && result.fields) {
+		result.fields = result.fields.map(f => hideComponents.has(f.id) ? { ...f, disabled: true } : f);
 	}
-	// statuses: the workspace's lifecycle with the checked status rows applied
+	// statuses: the new version's, plus each deleted one after the status it followed in the workspace's lifecycle
 	const statusRows = rows.filter(r => r.kind === 'status');
 	if (statusRows.length) {
-		const oldList = templateStatuses(from), newList = templateStatuses(to);
-		const list: IStatusDefinition[] = JSON.parse(JSON.stringify(oldList));
-		for (const r of statusRows) {
-			if (!selected.has(r.key)) {
+		const oldList = templateStatuses(from);
+		const list: IStatusDefinition[] = JSON.parse(JSON.stringify(templateStatuses(to)));
+		for (const r of statusRows.filter(isDeletedItemRow)) {
+			const at = oldList.findIndex(s => (s.id || '').toLowerCase() === (r.target || '').toLowerCase());
+			if (at < 0) {
 				continue;
 			}
-			const idx = list.findIndex(s => (s.id || '').toLowerCase() === (r.target || '').toLowerCase());
-			const next = newList.find(s => (s.id || '').toLowerCase() === (r.target || '').toLowerCase());
-			if (r.change === 'removed' && idx >= 0) {
-				list.splice(idx, 1);
-			} else if (r.change === 'modified' && idx >= 0 && next) {
-				list[idx] = JSON.parse(JSON.stringify(next));
-			} else if (r.change === 'added' && next) {
-				// after the status that comes before it in the new version, when the workspace has it
-				const at = newList.indexOf(next);
-				let insertAt = list.length;
-				for (let i = at - 1; i >= 0; i--) {
-					const prevIdx = list.findIndex(s => sameStatus(s, newList[i]));
-					if (prevIdx >= 0) {
-						insertAt = prevIdx + 1;
-						break;
-					}
+			let insertAt = 0;
+			for (let i = at - 1; i >= 0; i--) {
+				const prevIdx = list.findIndex(s => sameStatus(s, oldList[i]));
+				if (prevIdx >= 0) {
+					insertAt = prevIdx + 1;
+					break;
 				}
-				list.splice(insertAt, 0, JSON.parse(JSON.stringify(next)));
 			}
+			const kept: IStatusDefinition = JSON.parse(JSON.stringify(oldList[at]));
+			if (choiceOf(r) === 'hide') {
+				kept.hidden = true;
+			} else {
+				delete kept.hidden;
+			}
+			list.splice(insertAt, 0, kept);
 		}
 		result.statuses = list;
 	}
-	const skipped = rows.filter(r => !selected.has(r.key) || (r.change === 'removed' && r.kind === 'component' && !removeComponents.has(r.key))).map(r => r.key);
-	if (skipped.length) {
-		result.skippedGlobalChanges = skipped;
-	} else {
-		delete result.skippedGlobalChanges;
-	}
+	delete result.skippedGlobalChanges;
 	return result;
 }

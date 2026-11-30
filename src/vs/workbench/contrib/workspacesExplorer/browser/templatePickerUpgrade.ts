@@ -8,15 +8,16 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { ICustomField, ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import { findTemplateLocations, normalizeTemplateFields, templateVersionOf, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { applyNewTicketsChoice, INewTicketsChoiceResult, pickerHint, skipGlobalVersion, templateContentHash, writeWorkspaceTemplateCopy } from '../../customModules/common/templateVersions.js';
-import { applyMergeRows, ITemplateMergeRow, templateMergeRows } from '../../customModules/common/templateMergeRows.js';
+import { applyTemplateUpdate, DeletedItemChoice, ITemplateMergeRow, templateMergeRows } from '../../customModules/common/templateMergeRows.js';
 
 /*
  * CI-84 (main entry point): in the "+" new-ticket type picker, a type whose global template is newer than this
  * workspace's copy shows a small hint ("New template version available (v4)"). Clicking that type opens the compare /
- * merge panel (templateMergePanel.ts) BEFORE the ticket is created. UI-57: every difference (component, status,
- * after-run default, other setting) is a checkable row, all checked by default; "Apply Selected (n)" takes the checked
- * rows, "Merge All" takes everything; a checked removed component asks Keep / Remove (data is never deleted); "Not
- * Now" creates the ticket with the workspace template as it is; "Don't Remind Me for v4" skips that version (CI-90:
+ * merge panel (templateMergePanel.ts) BEFORE the ticket is created. UI-61: the panel is a read-only, aligned comparison
+ * of this workspace's template and the new version; the only choice is, for each component / status the new version
+ * deleted, Hide (default) / Keep visible. "Update to vN" makes the workspace template the new version plus those
+ * deleted items (nothing is removed; the old copy goes to Version History first, "Use This Version" rolls back);
+ * "Not Now" creates the ticket with the workspace template as it is; "Don't Remind Me for v4" skips that version (CI-90:
  * and content). The scope (this workspace / all workspaces with a copy) is chosen on the panel. The old copy is kept in
  * Version History first, the result is saved (based on the global version and content, the left-out rows recorded)
  * and the ticket creation goes on with it.
@@ -26,8 +27,8 @@ import { applyMergeRows, ITemplateMergeRow, templateMergeRows } from '../../cust
 export type WorkspaceUpdateScope = 'thisWorkspace' | 'allWorkspaces';
 
 export type MergePanelResult =
-	/** UI-57: the checked rows (by key); `removeComponents`: checked removed components the person chose to remove. */
-	| { readonly kind: 'merge'; readonly selected: ReadonlySet<string>; readonly removeComponents: ReadonlySet<string>; readonly scope: WorkspaceUpdateScope }
+	/** UI-61 "Update to vN": Hide / Keep visible for each deleted item (by row key; left out: Hide). */
+	| { readonly kind: 'merge'; readonly deleted: ReadonlyMap<string, DeletedItemChoice>; readonly scope: WorkspaceUpdateScope }
 	| { readonly kind: 'notNow' }
 	| { readonly kind: 'skipVersion' }
 	| { readonly kind: 'cancel' };
@@ -41,7 +42,7 @@ export interface IMergePanelInput {
 	readonly globalTemplate: ICustomModule;
 	readonly workspaceFields: readonly ICustomField[];
 	readonly globalFields: readonly ICustomField[];
-	/** UI-57: every difference, one checkable row each. */
+	/** UI-57 / UI-61: every difference, one row each (shown aligned, read-only). */
 	readonly rows: readonly ITemplateMergeRow[];
 	/** CI-93: the workspace the merge is for (shown in the title); its scope is that workspace only. */
 	readonly workspaceLabel?: string;
@@ -86,7 +87,7 @@ export async function runWorkspaceCopyMerge(deps: IPickerUpgradeDeps, copy: { re
 			await skipGlobalVersion(deps.fileService, copy.uri, templateVersionOf(global), templateContentHash(global));
 			return { outcome: 'skipped' };
 	}
-	const merged = applyMergeRows(copy.module, global, rows, result.selected, result.removeComponents);
+	const merged = applyTemplateUpdate(copy.module, global, rows, result.deleted);
 	await writeWorkspaceTemplateCopy(deps.fileService, copy.root, copy.uri, merged);
 	return { outcome: 'merged', written: { written: [copy.uri], kept: [] }, template: merged };
 }
@@ -113,7 +114,7 @@ export async function runPickerTemplateUpgrade(deps: IPickerUpgradeDeps, workspa
 			await skipGlobalVersion(deps.fileService, copy.uri, hint.globalVersion, hint.globalHash);
 			return { outcome: 'skipped' };
 	}
-	const merged = applyMergeRows(copy.module, global, rows, result.selected, result.removeComponents);
+	const merged = applyTemplateUpdate(copy.module, global, rows, result.deleted);
 	const written = await applyNewTicketsChoice(deps.fileService, result.scope, merged, deps.globalTemplateDir, copy.root, deps.allRoots);
 	deps.notificationService.info(`"${global.name || global.id}" ${versionLabel(templateVersionOf(merged))} is now the template of ${written.written.length === 1 ? 'this workspace' : `${written.written.length} workspaces`}. The previous version is kept in Version History; existing tickets were not changed.`);
 	return { outcome: 'merged', written, template: merged };

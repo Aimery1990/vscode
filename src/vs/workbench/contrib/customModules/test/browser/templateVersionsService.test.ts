@@ -248,17 +248,17 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		await writeTemplateSnapshot(fileService, ticket, createTemplateSnapshot(tpl(F1, { version: 3 }), 'created'));
 		const snapBefore = await text(URI.joinPath(ticket, '.agents', 'template_snapshot.json'));
 		const shown: string[] = [];
-		// the panel as the person uses it: Merge All, keep the deleted "Amount", Update This Workspace
+		// the panel as the person uses it: Update to v4 with the default (the deleted "Amount" kept, hidden)
 		const panel: MergePanel = async input => {
 			shown.push(`${input.name} v${input.workspaceVersion} -> v${input.globalVersion}: ${input.rows.map(r => r.key).join(', ')}`);
-			return { kind: 'merge', selected: new Set(input.rows.map(r => r.key)), removeComponents: new Set(), scope: 'thisWorkspace' };
+			return { kind: 'merge', deleted: new Map(), scope: 'thisWorkspace' };
 		};
 		const deps = { fileService, notificationService: notification, globalTemplateDir: URI.file('/home/u/.anyagent/entity_type'), allRoots: [ws, ws2] };
 		const result = await runPickerTemplateUpgrade(deps, ws, 'ci84-case', panel);
 		assert.deepStrictEqual(shown, ['CI84 Case v3 -> v4: component:modified:notes, component:added:owner, component:deleted:amount']);
 		assert.strictEqual(result.outcome, 'merged');
 		const merged = await read(copy);
-		assert.deepStrictEqual(merged.fields?.map(f => f.label), ['Title', 'Remarks', 'Amount', 'Owner']);
+		assert.deepStrictEqual(merged.fields?.map(f => `${f.label}${f.disabled ? ' (hidden)' : ''}`), ['Title', 'Remarks', 'Amount (hidden)', 'Owner']);
 		assert.deepStrictEqual([merged.version, merged.basedOnGlobalVersion], [4, 4]);
 		assert.deepStrictEqual((await listTemplateHistory(fileService, ws, 'ci84-case')).map(h => h.version), [3], 'the old copy is backed up first');
 		assert.strictEqual(await text(URI.joinPath(ticket, '.agents', 'template_snapshot.json')), snapBefore, 'existing tickets are not changed');
@@ -284,7 +284,7 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		assert.strictEqual((await read(copy2)).skippedGlobalVersion, 4);
 		assert.strictEqual((await runPickerTemplateUpgrade(deps, ws2, 'ci84-case', async () => { throw new Error('must not show'); })).outcome, 'none');
 		// Update All Workspaces from ws: both copies v4, both backed up
-		const r = await runPickerTemplateUpgrade(deps, ws, 'ci84-case', async input => ({ kind: 'merge', selected: new Set(input.rows.map(r => r.key)), removeComponents: new Set(input.rows.filter(r => r.change === 'removed').map(r => r.key)), scope: 'allWorkspaces' }));
+		const r = await runPickerTemplateUpgrade(deps, ws, 'ci84-case', async input => ({ kind: 'merge', deleted: new Map(), scope: 'allWorkspaces' }));
 		assert.deepStrictEqual(r.written?.written.map(u => u.path).sort(), ['/ws/.agents/entity_type/ci84-case.yaml', '/ws2/.agents/entity_type/ci84-case.yaml']);
 		assert.deepStrictEqual([(await read(copy)).version, (await read(copy2)).version, (await read(copy2)).skippedGlobalVersion], [4, 4, undefined]);
 		assert.deepStrictEqual((await listTemplateHistory(fileService, ws, 'ci84-case')).map(h => h.version), [3]);

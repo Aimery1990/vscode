@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICustomField, ICustomModule, IStatusDefinition, LEGACY_DEFAULT_STATUS_DEFINITIONS } from '../../../entityPersistence/common/entityPersistence.js';
-import { applyMergeRows, statusMergeRows, templateMergeRows } from '../../common/templateMergeRows.js';
+import { applyTemplateUpdate, DeletedItemChoice, isDeletedItemRow, mergeRowCounts, statusMergeRows, templateMergeRows } from '../../common/templateMergeRows.js';
 import { templateContentHash } from '../../common/templateSnapshot.js';
 import { pickerHint } from '../../common/templateVersions.js';
 
@@ -33,7 +33,7 @@ suite('merge panel rows (UI-57)', () => {
 		const global = tpl(F1, { version: 2, statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
 		const rows = templateMergeRows(copy, global);
 		assert.deepStrictEqual(rows.map(r => [r.key, r.change, r.label]), [['status:archived', 'added', '+ Status: Archived (category Removed)']]);
-		const merged = applyMergeRows(copy, global, rows, new Set(rows.map(r => r.key)));
+		const merged = applyTemplateUpdate(copy, global, rows);
 		assert.deepStrictEqual(merged.statuses?.map(s => s.label), ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed', 'Archived']);
 		assert.strictEqual(merged.skippedGlobalChanges, undefined);
 		assert.strictEqual(pickerHint(global, merged), undefined, 'merged: no hint');
@@ -74,31 +74,42 @@ suite('merge panel rows (UI-57)', () => {
 		assert.strictEqual(rows.find(r => r.key === 'setting:statusOnSuccessfulRun')?.label, 'After a successful run, set status to: Done → Archived');
 	});
 
-	test('partial apply: only the checked rows; based on the global version and content; the rest recorded as skipped', () => {
-		const copy = tpl(F1, { version: 3, prompt: 'old prompt', basedOnGlobalVersion: 3, statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS] });
-		const global = tpl(F2, { version: 4, prompt: 'new prompt', icon: 'rocket', statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
+	test('UI-61: only deleted components / statuses have a choice (Hide / Keep visible); header counts', () => {
+		const copy = tpl(F1, { version: 3, prompt: 'old prompt', statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS, { id: 'review', label: 'Review', color: '#f97316', category: 'In Progress' }] });
+		const global = tpl(F2, { version: 4, prompt: 'new prompt', statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
 		const rows = templateMergeRows(copy, global);
-		const selected = new Set(['component:modified:notes', 'status:archived', 'setting:icon', 'component:deleted:amount']);
-		const merged = applyMergeRows(copy, global, rows, selected, new Set(['component:deleted:amount']));
-		// Remarks taken, Owner left out, Amount removed (checked + Remove)
-		assert.deepStrictEqual(merged.fields?.map(f => f.label), ['Title', 'Remarks']);
-		assert.deepStrictEqual([merged.prompt, merged.icon], ['old prompt', 'rocket']);
-		assert.ok(merged.statuses?.some(s => s.id === 'archived'));
-		assert.deepStrictEqual(merged.skippedGlobalChanges, ['component:added:owner', 'setting:prompt']);
-		assert.deepStrictEqual([merged.version, merged.basedOnGlobalVersion, merged.basedOnGlobalHash], [4, 4, templateContentHash(global)]);
-		assert.strictEqual(pickerHint(global, merged), undefined, 'the hint does not come back for the same content');
-		// a checked removed component the person keeps stays, and is recorded as not taken
-		const kept = applyMergeRows(copy, global, rows, new Set(rows.map(r => r.key)));
-		assert.ok(kept.fields?.some(f => f.id === 'amount'));
-		assert.deepStrictEqual(kept.skippedGlobalChanges, ['component:deleted:amount']);
+		assert.deepStrictEqual(rows.filter(isDeletedItemRow).map(r => r.key), ['component:deleted:amount', 'status:review']);
+		assert.deepStrictEqual(mergeRowCounts(rows), { added: 2, modified: 2, removed: 2 });
 	});
 
-	test('partial status apply keeps the workspace lifecycle for unchecked rows', () => {
+	test('UI-61 Update to vN: the new version as a whole; deleted items kept hidden (default); no hint afterwards', () => {
+		const copy = tpl(F1, { version: 3, prompt: 'old prompt', basedOnGlobalVersion: 3, skippedGlobalChanges: ['setting:prompt'], statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS] });
+		const global = tpl(F2, { version: 4, prompt: 'new prompt', icon: 'rocket', statuses: [...LEGACY_DEFAULT_STATUS_DEFINITIONS, ARCHIVED] });
+		const rows = templateMergeRows(copy, global);
+		const merged = applyTemplateUpdate(copy, global, rows);
+		assert.deepStrictEqual(merged.fields?.map(f => `${f.label}${f.disabled ? ' (hidden)' : ''}`), ['Title', 'Remarks', 'Amount (hidden)', 'Owner']);
+		assert.strictEqual(merged.fields?.find(f => f.id === 'notes')?.defaultContent, 'x', 'modified: the new version');
+		assert.deepStrictEqual([merged.prompt, merged.icon], ['new prompt', 'rocket']);
+		assert.ok(merged.statuses?.some(s => s.id === 'archived'));
+		assert.strictEqual(merged.skippedGlobalChanges, undefined, 'no partial merge');
+		assert.deepStrictEqual([merged.version, merged.basedOnGlobalVersion, merged.basedOnGlobalHash], [4, 4, templateContentHash(global)]);
+		assert.strictEqual(pickerHint(global, merged), undefined, 'the hint does not come back for the same content');
+	});
+
+	test('UI-61 Update to vN: Keep visible keeps a deleted component / status as it is', () => {
+		const copy = tpl(F1, { version: 3 });
+		const global = tpl(F2, { version: 4 });
+		const rows = templateMergeRows(copy, global);
+		const merged = applyTemplateUpdate(copy, global, rows, new Map<string, DeletedItemChoice>([['component:deleted:amount', 'keep']]));
+		assert.deepStrictEqual(merged.fields?.map(f => `${f.label}${f.disabled ? ' (hidden)' : ''}`), ['Title', 'Remarks', 'Amount', 'Owner']);
+	});
+
+	test('UI-61 statuses: the new lifecycle, each deleted status kept after the one it followed (hidden or visible)', () => {
 		const from = tpl(F1, { statuses: [{ id: 'todo', label: 'Todo', color: '#818cf8', category: 'Todo' }, { id: 'review', label: 'Review', color: '#fbbf24', category: 'In Progress' }, { id: 'done', label: 'Done', color: '#34d399', category: 'Done' }] });
-		const to = tpl(F1, { version: 2, statuses: [{ id: 'todo', label: 'Todo', color: '#818cf8', category: 'Todo' }, { id: 'done', label: 'Done', color: '#34d399', category: 'Done' }, ARCHIVED] });
+		const to = tpl(F1, { version: 2, statuses: [{ id: 'todo', label: 'Backlog', color: '#818cf8', category: 'Todo' }, { id: 'done', label: 'Done', color: '#22c55e', category: 'Done' }, ARCHIVED] });
 		const rows = templateMergeRows(from, to);
-		const merged = applyMergeRows(from, to, rows, new Set(['status:archived']));
-		assert.deepStrictEqual(merged.statuses?.map(s => s.id), ['todo', 'review', 'done', 'archived']);
-		assert.deepStrictEqual(merged.skippedGlobalChanges, ['status:review']);
+		const run = (choices: [string, DeletedItemChoice][]) => applyTemplateUpdate(from, to, rows, new Map(choices)).statuses?.map(s => `${s.label}${s.hidden ? '(hidden)' : ''}:${s.color}`);
+		assert.deepStrictEqual(run([]), ['Backlog:#818cf8', 'Review(hidden):#fbbf24', 'Done:#22c55e', 'Archived:#94a3b8']);
+		assert.deepStrictEqual(run([['status:review', 'keep']]), ['Backlog:#818cf8', 'Review:#fbbf24', 'Done:#22c55e', 'Archived:#94a3b8']);
 	});
 });

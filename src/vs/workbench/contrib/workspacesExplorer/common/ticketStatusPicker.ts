@@ -22,6 +22,8 @@ export interface ITemplateStatusLike {
 	readonly label?: string;
 	readonly category?: string;
 	readonly color?: string;
+	/** UI-61: kept for the tickets already in it, not offered (see IStatusDefinition.hidden). */
+	readonly hidden?: boolean;
 }
 
 /** A status lifecycle: a ticket's (`ITicketStatusInfo`, CI-95) or the union of the templates'. */
