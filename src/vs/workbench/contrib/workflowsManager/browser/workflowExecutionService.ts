@@ -73,6 +73,7 @@ import {
 	isWorkflowRecord,
 	hasWorkflowProperty
 } from '../common/workflowExecutionModel.js';
+import { detectBackEdges, isBackEdge, mustDrainBeforeStart, reachableFrom } from '../common/workflowScheduling.js';
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { applyStatusAfterWorkflowRun } from './runCompletionStatus.js';
@@ -3831,56 +3832,12 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					}
 				} else {
 					// True DAG Parallel & Multi-Branch Convergence (Fork & Join) Engine
-					const getReachableFrom = (startId: string): Set<string> => {
-						const reachable = new Set<string>([startId]);
-						const queue = [startId];
-						while (queue.length > 0) {
-							const curr = queue.shift()!;
-							for (const l of data.links) {
-								if (l.from === curr && !reachable.has(l.to)) {
-									reachable.add(l.to);
-									queue.push(l.to);
-								}
-							}
-						}
-						return reachable;
-					};
+					const getReachableFrom = (startId: string): Set<string> => reachableFrom(data.links, startId);
 					const reachableFromEntry = getReachableFrom(entryNode.id);
 
 					// 1. Detect Back-Edges (cycles / loops) using standard DFS recursion stack
-					const backEdges = new Set<string>();
-					const dfsVisiting = new Set<string>();
-					const dfsVisited = new Set<string>();
-
-					const detectBackEdges = (u: string) => {
-						dfsVisiting.add(u);
-						for (const l of data.links) {
-							if (l.from === u) {
-								const v = l.to;
-								if (dfsVisiting.has(v)) {
-									// v is an active ancestor on the recursion stack -> Back-Edge!
-									backEdges.add(l.id || `${u}->${v}`);
-									backEdges.add(`${u}->${v}`);
-								} else if (!dfsVisited.has(v)) {
-									detectBackEdges(v);
-								}
-							}
-						}
-						dfsVisiting.delete(u);
-						dfsVisited.add(u);
-					};
-					detectBackEdges(entryNode.id);
-
-					for (const n of data.nodes) {
-						if (!dfsVisited.has(n.id) && reachableFromEntry.has(n.id)) {
-							detectBackEdges(n.id);
-						}
-					}
-
-					const isBackEdgeLink = (l: { id?: string; from: string; to: string }): boolean => {
-						const key = l.id || `${l.from}->${l.to}`;
-						return backEdges.has(key) || backEdges.has(`${l.from}->${l.to}`);
-					};
+					const backEdges = detectBackEdges(data.nodes.map(n => n.id), data.links, entryNode.id);
+					const isBackEdgeLink = (l: { id?: string; from: string; to: string }): boolean => isBackEdge(backEdges, l);
 
 					interface IEdgeStateInfo {
 						status: 'activated' | 'skipped';
@@ -4176,6 +4133,20 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						}
 					};
 
+					/**
+					 * A queued loop-back target or next-generation node starts a new loop iteration: it waits while a running node
+					 * can still reach it (a node of the same loop, or one feeding it). Running nodes of unrelated parallel branches
+					 * never block it (CI-102).
+					 */
+					const mustDrainBefore = (id: string): boolean => mustDrainBeforeStart(id, {
+						links: data.links,
+						backEdges,
+						generation: nodeGenerations.get(id) || 1,
+						currentDrainedGeneration,
+						runningNodeIds: runningTasks.keys(),
+						reachable: getReachableFrom
+					});
+
 					while ((readyQueue.length > 0 || runningTasks.size > 0) && !this._cancelledRuns.has(run.runId)) {
 						stepCount++;
 						if (stepCount > maxSteps) {
@@ -4216,20 +4187,17 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							if (currentGenIndex !== -1) {
 								nextId = readyQueue.splice(currentGenIndex, 1)[0];
 							} else {
-								// Only next-generation / loop-back nodes remain in readyQueue
-								nextId = readyQueue[0];
-								const targetNodeGen = nodeGenerations.get(nextId) || 1;
-								const isLoopBackTarget = data.links.some(l => isBackEdgeLink(l) && l.to === nextId);
-
-								// Iteration Draining Barrier:
-								// If this node represents a transition to a new loop iteration / generation,
-								// we MUST ensure all in-flight asynchronous tasks from previous generation(s) are completely drained
-								// before allowing the new iteration to begin!
-								if ((isLoopBackTarget || targetNodeGen > currentDrainedGeneration) && runningTasks.size > 0) {
-									await Promise.race(runningTasks.values());
-									continue;
+								// Only next-generation / loop-back nodes remain in readyQueue.
+								// Iteration Draining Barrier (CI-102): a new loop iteration / generation must wait until the in-flight
+								// nodes of the previous one are drained, but ONLY those that can still reach it (the loop's own nodes and
+								// whatever feeds it). An unrelated parallel branch (e.g. a slow HTTP / ticket node that only joins later)
+								// must not hold the loop back: before, the loop waited for EVERY running node and looked stuck.
+								const drainIndex = readyQueue.findIndex(id => !mustDrainBefore(id));
+								if (drainIndex === -1) {
+									// Every queued node waits for a running node that feeds it: let one finish first
+									break;
 								}
-								readyQueue.shift();
+								nextId = readyQueue.splice(drainIndex, 1)[0];
 							}
 
 							if (runningTasks.has(nextId)) {
@@ -4620,7 +4588,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				options: ['Approve', 'Reject', 'Proceed']
 			};
 			this._notifyRunChanged(run);
-			this._emitLog(run, 'warn', `[Human-in-the-Loop] Waiting for human interaction on node '${node.label}'`);
+			this._emitLog(run, 'warn', `[Human-in-the-Loop] Waiting for human interaction on node '${node.label}'`, { nodeId: node.id });
 			this.notificationService.info(`Workflow requires human interaction: ${node.label}`);
 
 			const userInput = await new Promise<unknown>(resolve => {
@@ -4642,7 +4610,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		// 3. Sub-workflow encapsulation check (Nested Workflow Execution)
 		const subWorkflowImport = node.imports?.find(i => i.type === 'workflow');
 		if (subWorkflowImport) {
-			this._emitLog(run, 'info', `[Sub-Workflow] Invoking nested workflow: '${subWorkflowImport.name}'`);
+			this._emitLog(run, 'info', `[Sub-Workflow] Invoking nested workflow: '${subWorkflowImport.name}'`, { nodeId: node.id });
 			const childWorkflowUri = subWorkflowImport.uri || subWorkflowImport.name;
 			const childRun = await this.executeWorkflow(childWorkflowUri, {
 				mode: 'standard',
@@ -4655,11 +4623,11 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 		// 4. Custom Execution Pipeline (Explicit user-ordered steps)
 		if (node.pipeline && node.pipeline.length > 0) {
-			this._emitLog(run, 'info', `[Pipeline] Node '${node.label}' executing explicit pipeline (${node.pipeline.length} step(s))...`);
+			this._emitLog(run, 'info', `[Pipeline] Node '${node.label}' executing explicit pipeline (${node.pipeline.length} step(s))...`, { nodeId: node.id });
 
 			const runTicket = async (ticketName: string, ticketType?: string, ticketUri?: string, parameters?: string) => {
 				const ticketStart = Date.now();
-				this._emitLog(run, 'info', `Running Ticket: [${ticketType || 'task'}] '${ticketName}'${parameters ? ` (PARAM: ${parameters})` : ''}`);
+				this._emitLog(run, 'info', `Running Ticket: [${ticketType || 'task'}] '${ticketName}'${parameters ? ` (PARAM: ${parameters})` : ''}`, { nodeId: node.id });
 
 				// Parse parameters string if provided (e.g. key1=val1, key2=val2 or JSON or variable references)
 				const inputParams: Record<string, unknown> = {};
@@ -4801,14 +4769,14 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				// link right after the node can branch on them: @review == 'Approve'
 				const publishedGates = publishTicketDecisionsToWorkflow(run.contextVariables, ticketRecord.ticketId, execResult.stepResults);
 				if (publishedGates.length) {
-					this._emitLog(run, 'info', `Ticket '${ticketName}' decision(s) available to the workflow: ${publishedGates.map(g => `${g} = '${String(run.contextVariables[g])}'`).join(', ')}`);
+					this._emitLog(run, 'info', `Ticket '${ticketName}' decision(s) available to the workflow: ${publishedGates.map(g => `${g} = '${String(run.contextVariables[g])}'`).join(', ')}`, { nodeId: node.id });
 				}
 
 				for (const stepRes of execResult.stepResults) {
-					this._emitLog(run, stepRes.status === 'failed' ? 'warn' : 'info', `  - [${stepRes.fieldType.toUpperCase()}] ${stepRes.fieldLabel}: ${stepRes.status} (${stepRes.durationMs}ms)`);
+					this._emitLog(run, stepRes.status === 'failed' ? 'warn' : 'info', `  - [${stepRes.fieldType.toUpperCase()}] ${stepRes.fieldLabel}: ${stepRes.status} (${stepRes.durationMs}ms)`, { nodeId: node.id });
 				}
 
-				this._emitLog(run, execResult.success ? 'info' : 'error', `Ticket '${ticketName}' finished with status: ${execResult.status} in ${ticketRecord.durationMs}ms`);
+				this._emitLog(run, execResult.success ? 'info' : 'error', `Ticket '${ticketName}' finished with status: ${execResult.status} in ${ticketRecord.durationMs}ms`, { nodeId: node.id });
 				this._notifyRunChanged(run);
 				if (!execResult.success || ticketRecord.status === 'failed') {
 					throw new Error(execResult.error || `Ticket '${ticketName}' execution failed`);
@@ -4908,7 +4876,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						}
 						if (isDirectComponentStep) {
 							const wsUri = URI.parse(run.workflowUri);
-							this._emitLog(run, 'info', `[Step #${i + 1}] Component [${stepComp.type.toUpperCase()}] '${stepComp.label || step.label || stepComp.type}'`);
+							this._emitLog(run, 'info', `[Step #${i + 1}] Component [${stepComp.type.toUpperCase()}] '${stepComp.label || step.label || stepComp.type}'`, { nodeId: node.id });
 							// CI-89: a Voice Note set to play during the run, inside a Sub-Workflow ticket: its recordings are files, read
 							// only now and only for this step (dropped again afterwards, so the run never keeps the audio)
 							const voiceFolder = stepComp.type === 'voice_note' && stepComp.voiceRunInFlow && run.subWorkflowId
@@ -4968,7 +4936,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							this._emitLog(
 								run,
 								compRes.status === 'failed' ? 'error' : 'info',
-								`[Step #${i + 1}] [${stepComp.type.toUpperCase()}] '${stepComp.label}' -> ${compRes.status} (${compRes.durationMs}ms)`
+								`[Step #${i + 1}] [${stepComp.type.toUpperCase()}] '${stepComp.label}' -> ${compRes.status} (${compRes.durationMs}ms)`,
+								{ nodeId: node.id }
 							);
 							if (!run.fullSpeed) {
 								await this._persistAndNotifyNodeComponents(run, node);
@@ -4978,13 +4947,13 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 								throw new Error(compRes.error || `Component '${stepComp.label || stepComp.type}' execution failed`);
 							}
 						} else if (isRunTicketStep && step.ticketName) {
-							this._emitLog(run, 'info', `[Step #${i + 1}] Run Ticket: '${step.ticketName}'${step.parameters ? ` (PARAM: ${step.parameters})` : ''}`);
+							this._emitLog(run, 'info', `[Step #${i + 1}] Run Ticket: '${step.ticketName}'${step.parameters ? ` (PARAM: ${step.parameters})` : ''}`, { nodeId: node.id });
 							const ticketRecord = await runTicket(step.ticketName, step.ticketType, step.ticketUri, step.parameters);
 							// Note: runTicket has already pushed ticketRecord into pathStep.operations during execution!
 							if (step.targetVariable) {
 								const varKey = step.targetVariable.trim().replace(/^@/, '');
 								run.contextVariables[varKey] = ticketRecord.output;
-								this._emitLog(run, 'info', `[Step #${i + 1}] Output stored in variable: ${varKey}`);
+								this._emitLog(run, 'info', `[Step #${i + 1}] Output stored in variable: ${varKey}`, { nodeId: node.id });
 							}
 						} else if (this._pythonKernels.has(run.runId) && (isCallFnStep || step.type === 'set_variable')) {
 							let pyCode = (step.expression || '').trim();
@@ -5096,7 +5065,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							run.contextVariables[varKey] = val;
 							delete run.contextVariables[`@${varKey}`];
 							const valPreview = this._fastPreviewString(val, 180);
-							this._emitLog(run, 'info', `[Step #${i + 1}] Variable assigned: @${varKey} = ${valPreview}`);
+							this._emitLog(run, 'info', `[Step #${i + 1}] Variable assigned: @${varKey} = ${valPreview}`, { nodeId: node.id });
 							pathStep?.operations.push({
 								type: 'set_variable',
 								label: `Set Variable: @${varKey} = ${valPreview}`,
@@ -5219,13 +5188,13 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		) || [];
 
 		if (ticketImports.length > 0) {
-			this._emitLog(run, 'info', `Node '${node.label}' contains ${ticketImports.length} imported ticket(s). Processing execution pipeline...`);
+			this._emitLog(run, 'info', `Node '${node.label}' contains ${ticketImports.length} imported ticket(s). Processing execution pipeline...`, { nodeId: node.id });
 
 			const executedTicketNames = new Set<string>();
 
 			const runTicket = async (item: { type: string; name: string; uri?: string }) => {
 				const ticketStart = Date.now();
-				this._emitLog(run, 'info', `Running Ticket: [${item.type}] '${item.name}'`);
+				this._emitLog(run, 'info', `Running Ticket: [${item.type}] '${item.name}'`, { nodeId: node.id });
 
 				// Simulated async ticket execution with snapshot integration
 				if (!run.fullSpeed) {
@@ -5246,7 +5215,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				if (ticketRecord.ticketId) {
 					run.contextVariables[ticketRecord.ticketId] = ticketRecord.output;
 				}
-				this._emitLog(run, 'info', `Ticket '${item.name}' completed in ${ticketRecord.durationMs}ms`);
+				this._emitLog(run, 'info', `Ticket '${item.name}' completed in ${ticketRecord.durationMs}ms`, { nodeId: node.id });
 				this._notifyRunChanged(run);
 				return ticketRecord;
 			};
@@ -6164,7 +6133,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		const conditionalLinks = outgoingLinks.filter(l => (l.label || '').trim().length > 0);
 
 		if (conditionalLinks.length > 0) {
-			this._emitLog(run, 'info', `Evaluating condition(s) on ${outgoingLinks.length} outgoing branch(es) from '${currentNode.label}'`);
+			this._emitLog(run, 'info', `Evaluating condition(s) on ${outgoingLinks.length} outgoing branch(es) from '${currentNode.label}'`, { nodeId: currentNode.id });
 			const matchedNodes: IFlowchartNode[] = [];
 			let firstConditionError: string | undefined = undefined;
 			if (!run.linkStates) { run.linkStates = {}; }
@@ -6224,7 +6193,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					if (link.id) { run.linkStates[`${link.from}->${link.to}`] = run.linkStates[linkKey]; }
 
 					if (target) {
-						this._emitLog(run, 'info', `Condition MATCHED: '${link.label}' -> navigating to '${target.label}' (${explanation})`);
+						this._emitLog(run, 'info', `Condition MATCHED: '${link.label}' -> navigating to '${target.label}' (${explanation})`, { nodeId: currentNode.id });
 						matchedNodes.push(target);
 						if (pathStep && !pathStep.transition) {
 							pathStep.transition = {
@@ -6249,7 +6218,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						explanation: explanation
 					};
 					if (link.id) { run.linkStates[`${link.from}->${link.to}`] = run.linkStates[linkKey]; }
-					this._emitLog(run, 'info', `Condition REJECTED: '${link.label}' (${explanation})`);
+					this._emitLog(run, 'info', `Condition REJECTED: '${link.label}' (${explanation})`, { nodeId: currentNode.id });
 				}
 			}
 
@@ -6263,7 +6232,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				const fallbackNodes = unlabelled
 					.map(l => data.nodes.find(n => n.id === l.to))
 					.filter((n): n is IFlowchartNode => !!n);
-				this._emitLog(run, 'info', `Fallback branch(es) taken -> navigating to ${fallbackNodes.map(n => `'${n.label}'`).join(', ')}`);
+				this._emitLog(run, 'info', `Fallback branch(es) taken -> navigating to ${fallbackNodes.map(n => `'${n.label}'`).join(', ')}`, { nodeId: currentNode.id });
 				if (fallbackNodes.length > 0 && pathStep && !pathStep.transition) {
 					pathStep.transition = {
 						fromNodeId: currentNode.id,
@@ -6310,7 +6279,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				}
 			}
 
-			this._emitLog(run, 'error', `Execution BLOCKED: ${blockMsg}`);
+			this._emitLog(run, 'error', `Execution BLOCKED: ${blockMsg}`, { nodeId: currentNode.id });
 			this._notifyRunChanged(run);
 			return [];
 		}
@@ -6409,7 +6378,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			}
 		} catch (err) {
 			if (run) {
-				this._emitLog(run, 'error', `[Condition Syntax Error] Failed to evaluate condition '${raw}': ${err.message}`);
+				this._emitLog(run, 'error', `[Condition Syntax Error] Failed to evaluate condition '${raw}': ${err.message}`, { nodeId: nodeState?.nodeId });
 			}
 			throw err;
 		}
