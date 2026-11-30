@@ -31,10 +31,19 @@ export interface IRunStatusSettingsControlOptions {
 	 */
 	readonly inherit?: { readonly source: 'template' | 'workflow' | 'structure'; readonly success: unknown; readonly failure: unknown };
 	readonly onChange: (key: RunStatusSettingKey, value: string) => void;
+	/**
+	 * UI-56: a narrow host (the collapsed template designer toolbox): short labels "On success" / "On failure" (the
+	 * full label is the tooltip), smaller full-width selects that never overflow.
+	 */
+	readonly compact?: boolean;
 }
 
 const SELECT_STYLE = 'width: 100%; box-sizing: border-box; padding: 3px 6px; font-size: 12px; border-radius: 4px; cursor: pointer; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border, transparent); font-family: inherit;';
 const LABEL_STYLE = 'font-size: 11px; color: var(--vscode-descriptionForeground);';
+const COMPACT_SELECT_STYLE = 'width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 2px 1px; font-size: 10px; border-radius: 4px; cursor: pointer; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border, transparent); font-family: inherit; text-overflow: ellipsis;';
+const COMPACT_LABEL_STYLE = 'font-size: 9.5px; line-height: 1.2; color: var(--vscode-descriptionForeground); overflow-wrap: normal; word-break: keep-all; text-align: center;';
+/** UI-56: the short labels of the compact form. */
+export const COMPACT_RUN_STATUS_LABELS: { readonly [kind in RunStatusSettingKind]: string } = { success: 'On success', failure: 'On failure' };
 
 function buildSelect(kind: RunStatusSettingKind, opts: IRunStatusSettingsControlOptions): HTMLElement {
 	const key: RunStatusSettingKey = kind === 'success' ? RUN_STATUS_SETTING_KEY : FAILED_RUN_STATUS_SETTING_KEY;
@@ -44,7 +53,7 @@ function buildSelect(kind: RunStatusSettingKind, opts: IRunStatusSettingsControl
 	const tooltip = kind === 'success'
 		? 'Status this ticket moves to when a whole run ends successfully (Done by default). A status set by a step of the run (e.g. an Approve button) wins.'
 		: 'Status this ticket moves to when a run is unsuccessful: the run fails, or a select field declared with run outcomes gets an unsuccessful option (Blocked by default). A run stopped by the user leaves the status unchanged.';
-	const select = $<HTMLSelectElement>('select.run-status-setting-select', { style: SELECT_STYLE, title: `${tooltip}\nCurrent: ${describe()}`, 'aria-label': label, 'data-run-status-setting': key });
+	const select = $<HTMLSelectElement>('select.run-status-setting-select', { style: opts.compact ? COMPACT_SELECT_STYLE : SELECT_STYLE, title: `${tooltip}\nCurrent: ${describe()}`, 'aria-label': label, 'data-run-status-setting': key });
 	const inherit = opts.inherit;
 	const inheritOwn = inherit && (stored === undefined || stored === '');
 	const current = inheritOwn ? RUN_STATUS_INHERIT : runStatusSelectValue(stored, opts.lifecycle, opts.templateStatuses, kind);
@@ -65,8 +74,14 @@ function buildSelect(kind: RunStatusSettingKind, opts: IRunStatusSettingsControl
 	select.onclick = e => e.stopPropagation();
 	select.onmousedown = e => e.stopPropagation();
 	select.onkeydown = e => e.stopPropagation();
-	return $('label.run-status-setting', { style: 'display: flex; flex-direction: column; gap: 3px;' },
-		$('span', { style: LABEL_STYLE }, label),
+	if (opts.compact) {
+		return $('label.run-status-setting.compact', { style: 'display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 100%;' },
+			$('span.run-status-setting-label', { style: COMPACT_LABEL_STYLE, title: label }, COMPACT_RUN_STATUS_LABELS[kind]),
+			select
+		);
+	}
+	return $('label.run-status-setting', { style: 'display: flex; flex-direction: column; gap: 3px; min-width: 0;' },
+		$('span.run-status-setting-label', { style: LABEL_STYLE }, label),
 		select
 	);
 }
@@ -76,7 +91,7 @@ let openPopoverClose: (() => void) | undefined;
 
 /** Both settings, stacked. */
 export function buildRunStatusSettingsControl(opts: IRunStatusSettingsControlOptions): HTMLElement {
-	return $('div.run-status-settings', { style: 'display: flex; flex-direction: column; gap: 8px;' },
+	return $('div.run-status-settings', { style: `display: flex; flex-direction: column; gap: ${opts.compact ? '6px' : '8px'}; min-width: 0;` },
 		buildSelect('success', opts),
 		buildSelect('failure', opts)
 	);

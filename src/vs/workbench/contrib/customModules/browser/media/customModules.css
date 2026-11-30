@@ -1100,3 +1100,34 @@
 	min-width: 0;
 	max-width: 100%;
 }
+
+/* UI-56: the Status Lifecycle section of the designer toolbox reads well at any width. */
+/* The collapsed toolbox renders its own compact form; these rules keep the normal form tidy when its host is narrow. */
+.status-lifecycle-section {
+	container-type: inline-size;
+}
+
+.status-lifecycle-section .status-lifecycle-configure-label.short {
+	display: none;
+}
+
+@container (max-width: 180px) {
+	.status-lifecycle-section .status-lifecycle-description,
+	.status-lifecycle-section .status-lifecycle-count {
+		display: none;
+	}
+
+	.status-lifecycle-section .status-lifecycle-configure-label.full,
+	.status-lifecycle-section:not(.compact) .status-lifecycle-configure-icon {
+		display: none;
+	}
+
+	.status-lifecycle-section .status-lifecycle-configure-label.short {
+		display: inline;
+	}
+
+	.status-lifecycle-section:not(.compact) .status-lifecycle-configure-btn {
+		padding-left: 4px !important;
+		padding-right: 4px !important;
+	}
+}

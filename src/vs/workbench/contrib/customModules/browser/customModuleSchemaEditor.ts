@@ -16495,45 +16495,77 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		}
 
 		// 3. Status Lifecycle Definitions Section in Left Library
+		// UI-56: the collapsed toolbox (56px) shows a compact form: short heading with the description as its tooltip,
+		// the statuses as colored dots (tooltips), an "Edit" text button and the after-run selects with short labels.
+		// Nothing may overflow horizontally or cut a word, whatever the width.
+		const compactStatus = this._isToolboxCompact;
+		const STATUS_SECTION_DESCRIPTION = 'Define workflow stages for this ticket type. Action buttons can transition tickets between these statuses.';
 		const statusSection = append(leftLibrary, $('.status-lifecycle-section', {
-			style: 'display: flex; flex-direction: column; gap: 8px; margin-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 10px;'
+			style: `display: flex; flex-direction: column; gap: ${compactStatus ? '6px' : '8px'}; margin-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 10px; min-width: 0; max-width: 100%; box-sizing: border-box;${compactStatus ? ' align-items: stretch;' : ''}`
 		}));
-		const statusHeader = append(statusSection, $('div', {
-			style: 'display: flex; justify-content: space-between; align-items: center;'
+		statusSection.classList.toggle('compact', compactStatus);
+		const statusHeader = append(statusSection, $('div.status-lifecycle-header', {
+			style: `display: flex; justify-content: ${compactStatus ? 'center' : 'space-between'}; align-items: center; gap: 6px; min-width: 0;`
 		}));
-		append(statusHeader, $('div', {
-			style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #a78bfa; display: flex; align-items: center; gap: 6px;'
-		}, 'Status Lifecycle'));
-		const statusCountBadge = append(statusHeader, $('span', {
-			style: 'font-size: 10px; opacity: 0.75; background: rgba(167, 139, 250, 0.15); color: #a78bfa; padding: 1px 6px; border-radius: 4px; font-weight: 600;'
+		const statusHeading = append(statusHeader, $('div.status-lifecycle-heading', {
+			style: `font-size: ${compactStatus ? '9px' : '10.5px'}; font-weight: 700; text-transform: uppercase; color: #a78bfa; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;${compactStatus ? ' letter-spacing: 0.2px;' : ''}`
+		}, compactStatus ? 'Status' : 'Status Lifecycle'));
+		const statusCountBadge = compactStatus ? undefined : append(statusHeader, $('span.status-lifecycle-count', {
+			style: 'font-size: 10px; opacity: 0.75; background: rgba(167, 139, 250, 0.15); color: #a78bfa; padding: 1px 6px; border-radius: 4px; font-weight: 600; flex-shrink: 0; white-space: nowrap;'
 		}, `${currentStatuses.length} stages`));
 
-		append(statusSection, $('div', {
-			style: 'font-size: 10.5px; opacity: 0.65; line-height: 1.4;'
-		}, 'Define workflow stages for this ticket type. Action buttons can transition tickets between these statuses.'));
+		if (!compactStatus) {
+			append(statusSection, $('div.status-lifecycle-description', {
+				style: 'font-size: 10.5px; opacity: 0.65; line-height: 1.4; overflow-wrap: break-word;'
+			}, STATUS_SECTION_DESCRIPTION));
+		}
 
-		// Status Pills Preview Container
-		const statusPillsBox = append(statusSection, $('div', {
-			style: 'display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 0;'
+		// Status Pills Preview Container (compact: colored dots)
+		const statusPillsBox = append(statusSection, $('div.status-lifecycle-pills', {
+			style: `display: flex; flex-wrap: wrap; gap: ${compactStatus ? '5px' : '4px'}; padding: 2px 0; min-width: 0;${compactStatus ? ' justify-content: center;' : ''}`
 		}));
 		const renderStatusPills = () => {
 			clearNode(statusPillsBox);
-			statusCountBadge.textContent = `${currentStatuses.length} stages`;
+			const stagesText = `${currentStatuses.length} stage${currentStatuses.length === 1 ? '' : 's'}`;
+			if (statusCountBadge) {
+				statusCountBadge.textContent = `${currentStatuses.length} stages`;
+			}
+			statusHeading.title = `Status Lifecycle (${stagesText})\n${STATUS_SECTION_DESCRIPTION}`;
 			currentStatuses.forEach(st => {
-				const pill = append(statusPillsBox, $('div', {
-					style: `font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); color: ${st.color || '#cccccc'}; display: inline-flex; align-items: center; gap: 5px;`
+				const tip = `${st.label} (${st.category || 'Todo'})`;
+				if (compactStatus) {
+					append(statusPillsBox, $('span.status-lifecycle-dot', {
+						title: tip, 'aria-label': tip, role: 'img',
+						style: `width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; background: ${st.color || '#cccccc'}; box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.35);`
+					}));
+					return;
+				}
+				const pill = append(statusPillsBox, $('div.status-lifecycle-pill', {
+					title: tip,
+					style: `font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); color: ${st.color || '#cccccc'}; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; box-sizing: border-box;`
 				}));
-				append(pill, $('span', { style: `width: 6px; height: 6px; border-radius: 50%; background: ${st.color || '#cccccc'};` }));
-				append(pill, $('span', {}, st.label));
+				append(pill, $('span', { style: `width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: ${st.color || '#cccccc'};` }));
+				append(pill, $('span', { style: 'min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' }, st.label));
 			});
 		};
 		renderStatusPills();
 
-		const configStatusBtn = append(statusSection, $('button.monaco-button', {
-			style: 'padding: 6px 12px; font-size: 11px; border-radius: 6px; cursor: pointer; background: rgba(167, 139, 250, 0.15); border: 1px solid rgba(167, 139, 250, 0.35); color: #c4b5fd; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px; transition: all 0.15s ease;'
+		const configStatusBtn = append(statusSection, $('button.monaco-button.status-lifecycle-configure-btn', {
+			type: 'button',
+			title: 'Configure Status Lifecycle',
+			'aria-label': 'Configure Status Lifecycle',
+			style: compactStatus
+				? 'padding: 3px 2px; font-size: 10px; border-radius: 5px; cursor: pointer; background: rgba(167, 139, 250, 0.15); border: 1px solid rgba(167, 139, 250, 0.35); color: #a78bfa; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 0; width: 100%; box-sizing: border-box; white-space: nowrap; overflow: hidden; transition: all 0.15s ease;'
+				: 'padding: 6px 12px; font-size: 11px; border-radius: 6px; cursor: pointer; background: rgba(167, 139, 250, 0.15); border: 1px solid rgba(167, 139, 250, 0.35); color: #c4b5fd; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; max-width: 100%; box-sizing: border-box; white-space: nowrap; overflow: hidden; transition: all 0.15s ease;'
 		}));
-		append(configStatusBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.settingsGear)));
-		append(configStatusBtn, $('span', {}, 'Configure Status Lifecycle'));
+		append(configStatusBtn, $('span.status-lifecycle-configure-icon' + ThemeIcon.asCSSSelector(Codicon.settingsGear), { style: 'flex-shrink: 0;' }));
+		if (compactStatus) {
+			append(configStatusBtn, $('span.status-lifecycle-configure-label', { style: 'min-width: 0; overflow: hidden; text-overflow: ellipsis;' }, 'Edit'));
+		} else {
+			// a narrow host (container query in customModules.css) shows the short label instead
+			append(configStatusBtn, $('span.status-lifecycle-configure-label.full', { style: 'min-width: 0; overflow: hidden; text-overflow: ellipsis;' }, 'Configure Status Lifecycle'));
+			append(configStatusBtn, $('span.status-lifecycle-configure-label.short', { style: 'min-width: 0; overflow: hidden; text-overflow: ellipsis;' }, 'Configure'));
+		}
 
 		const openStatusLifecycleModal = () => {
 			const overlay = append(this._container!, $('.status-lifecycle-modal-overlay'));
@@ -16787,7 +16819,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 		// Status after a run (CI-58): "On successful run" (Done by default) / "On unsuccessful run" (Blocked by default)
 		const runStatusBox = append(statusSection, $('div.template-run-status-settings', {
-			style: 'display: flex; flex-direction: column; gap: 6px; margin-top: 4px;',
+			style: 'display: flex; flex-direction: column; gap: 6px; margin-top: 4px; min-width: 0;',
 			title: 'Status a ticket of this type moves to after a whole-ticket run'
 		}));
 		const renderRunStatusSettings = async () => {
@@ -16803,6 +16835,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				templateStatuses: currentStatuses,
 				success: activeMod.statusOnSuccessfulRun,
 				failure: activeMod.statusOnFailedRun,
+				compact: compactStatus,
 				onChange: async (key, value) => {
 					activeMod[key] = value;
 					activeMod.updatedAt = Date.now();
