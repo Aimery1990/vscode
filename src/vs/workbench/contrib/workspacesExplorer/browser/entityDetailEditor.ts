@@ -31,10 +31,11 @@ import { SUB_WORKFLOW_DEFINITION_REL_PATH, describeSubWorkflowSource, getSubWork
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
-import { isWindows } from '../../../../base/common/platform.js';
+import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
-import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { resolveTicketPageLink } from '../common/ticketPageLinks.js';
+import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, OUTPUT_DOWNLOAD_TOOLTIP, outputDownloadFileName } from '../common/outputDownload.js';
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
 import { IAgentsManagerService, IAgentItem, IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
@@ -4592,6 +4593,21 @@ export class EntityDetailEditor extends EditorPane {
 					);
 					setTimeout(() => { if (copyAllOutputBtn.isConnected) { reset(copyAllOutputBtn, ...prevContent); } }, 1500);
 					this._notificationService.info('All output items copied as JSON.');
+				}
+				return;
+			}
+
+			// UI-02: Output: Download the Output's values as a JSON file
+			const downloadOutputBtn = target.closest('.output-download-json-btn') as HTMLElement | null;
+			if (downloadOutputBtn) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (downloadOutputBtn.getAttribute('data-disabled') === 'true') {
+					return;
+				}
+				const card = downloadOutputBtn.closest('.output-primitive-card, .result-primitive-card') as HTMLElement | null;
+				if (card) {
+					await this._downloadOutputAsJson(card);
 				}
 				return;
 			}
@@ -21111,6 +21127,74 @@ ${rawErr}
 		this._notificationService.info(`CSV exported for '${fieldKey}'.`);
 	}
 
+	/**
+	 * UI-02: saves the Output card's actual values as `<TICKET-ID>_output.json` (save dialog, Downloads by default).
+	 * Keys are the entries' names as the Output shows them; values come from the ticket's GET_OUTPUTS dictionary
+	 * (types kept), falling back to the text the card shows (what Copy All copies); no value -> null.
+	 */
+	private async _downloadOutputAsJson(card: HTMLElement): Promise<void> {
+		const specItems = partsOf(card).outputSpecItems ?? [];
+		const entries: IOutputDownloadEntry[] = specItems.length > 0
+			? specItems.map(it => {
+				let aliases: string[] = [];
+				try {
+					const parsed: unknown = JSON.parse(it.getAttribute('data-spec-aliases') || '[]');
+					aliases = Array.isArray(parsed) ? parsed.filter((a): a is string => typeof a === 'string') : [];
+				} catch { /* no aliases */ }
+				const ta = partsOf(it).outputItemRawContent as HTMLTextAreaElement | null;
+				return { key: it.getAttribute('data-spec-label') || it.getAttribute('data-spec-key') || '', aliases, shownText: ta?.value || '' };
+			}).filter(en => !!en.key)
+			: [{ key: card.getAttribute('data-field-label') || card.getAttribute('data-field-key') || 'Output', aliases: [card.getAttribute('data-field-key') || ''], shownText: (partsOf(card).resultRawContent as HTMLTextAreaElement | null)?.value || '' }];
+		if (!hasOutputDownloadData(entries)) {
+			this._notificationService.info(OUTPUT_DOWNLOAD_EMPTY_TOOLTIP + '.');
+			return;
+		}
+		const ticketId = this._lastParsedData?.ticketId || this._entityName || 'ticket';
+
+		// The same dictionary GET_OUTPUTS returns for this ticket (read from the saved ticket, types kept)
+		let resolved: Record<string, unknown> | null = null;
+		try {
+			const runtime = this._instantiationService.invokeFunction(accessor => {
+				try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+			});
+			const wsRootUri = this._entityUri ? await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri) : undefined;
+			const wsFolder = this._entityUri ? this._workspaceContextService.getWorkspaceFolder(this._entityUri) : undefined;
+			const wsUri = wsRootUri || wsFolder?.uri || (this._entityUri ? URI.joinPath(this._entityUri, '..') : undefined);
+			if (runtime && wsUri && !this._isPreviewMode) {
+				resolved = await runtime.getOutputs(wsUri, {
+					ticketId,
+					ticketName: this._entityName || ticketId,
+					entityUri: this._entityUri?.toString(),
+					path: (this._ticketFileUri || this._entityUri)?.toString()
+				});
+			}
+		} catch {
+			resolved = null; // the shown values are used
+		}
+		const json = buildOutputDownloadJson(entries, resolved);
+
+		const fileName = outputDownloadFileName(ticketId);
+		const saveUri = await this._fileDialogService.showSaveDialog({
+			defaultUri: URI.joinPath(this._environmentService.userHome, 'Downloads', fileName),
+			title: OUTPUT_DOWNLOAD_TOOLTIP,
+			filters: [{ name: 'JSON', extensions: ['json'] }]
+		});
+		if (!saveUri) {
+			return;
+		}
+		try {
+			await this._fileService.writeFile(saveUri, VSBuffer.fromString(json + '\n'));
+		} catch (err) {
+			this._notificationService.error(`Could not save the output: ${err instanceof Error ? err.message : String(err)}`);
+			return;
+		}
+		const where = saveUri.scheme === 'file' ? saveUri.fsPath : saveUri.toString();
+		this._notificationService.prompt(Severity.Info, `Saved to ${where}`, saveUri.scheme === 'file' ? [{
+			label: isMacintosh ? 'Reveal in Finder' : (isWindows ? 'Reveal in File Explorer' : 'Open Containing Folder'),
+			run: () => { void this._commandService.executeCommand('revealFileInOS', saveUri); }
+		}] : []);
+	}
+
 	private async _dispatchPromptToAgent(card: HTMLElement, fieldKey: string): Promise<void> {
 		const textarea = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
 		const { combinedRawPrompt, interpolatedPrompt } = this._resolveCombinedPromptFromCard(card);
@@ -24264,6 +24348,8 @@ ${interpolatedPrompt}`;
 					}
 
 					const itemNodes: HTMLElement[] = [];
+					/** UI-02: the Output shows at least one value (else Download is disabled). */
+					let outputHasData = enabledSpecs.length === 0 && !!singleResultText.trim();
 
 					if (enabledSpecs.length > 0) {
 						let savedMapNeedsSync = false;
@@ -24450,7 +24536,12 @@ ${interpolatedPrompt}`;
 								itemViewport = this._renderOutputViewportByFormat(itemText, itemFormat, specStateKey);
 							}
 
-							itemNodes.push(part('outputSpecItems', withParts(() => $('div.output-spec-item', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey), style: 'display: flex; flex-direction: column; gap: 4px;' },
+							if (itemText && itemText.trim()) {
+								outputHasData = true;
+							}
+							// UI-02: the entry's other names (for finding its value in the GET_OUTPUTS dictionary)
+							const specAliases = [spec.fieldKey, spec.varName, matchingField?.label, matchingField?.outputVariableName].filter((a): a is string => !!a && a !== spec.label);
+							itemNodes.push(part('outputSpecItems', withParts(() => $('div.output-spec-item', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey), 'data-spec-label': textOf(spec.label || spec.fieldKey), 'data-spec-aliases': textOf(JSON.stringify(specAliases)), style: 'display: flex; flex-direction: column; gap: 4px;' },
 								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;' },
 									$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
 										$('span', { style: 'font-weight: 600; font-size: 12px; color: #a5b4fc;' }, textOf(spec.label))
@@ -24527,6 +24618,16 @@ ${interpolatedPrompt}`;
 								),
 								$<HTMLButtonElement>('button.output-copy-all-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy all output data as JSON', style: 'background: transparent; border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; color: inherit;' },
 									'Copy All'
+								),
+								$<HTMLButtonElement>('button.output-download-json-btn', {
+									type: 'button', 'data-field-key': textOf(rawKey),
+									title: outputHasData ? OUTPUT_DOWNLOAD_TOOLTIP : OUTPUT_DOWNLOAD_EMPTY_TOOLTIP,
+									'aria-label': OUTPUT_DOWNLOAD_TOOLTIP,
+									'aria-disabled': outputHasData ? 'false' : 'true',
+									'data-disabled': outputHasData ? 'false' : 'true',
+									style: `background: transparent; border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; padding: 2px 6px; font-size: 11px; color: inherit; display: inline-flex; align-items: center; ${outputHasData ? 'cursor: pointer;' : 'cursor: not-allowed; opacity: 0.45;'}`
+								},
+									part('codicon', $('span.codicon.codicon-desktop-download', { style: 'font-size: 12px;' }))
 								)
 							)
 						))),
