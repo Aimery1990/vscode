@@ -180,9 +180,9 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 		return context;
 	}
 
-	/** Names and value kinds; `namesOnly` keys are compared by name only. */
-	function shape(vars: Record<string, unknown>, namesOnly: ReadonlySet<string> = new Set()): string[] {
-		return Object.keys(vars).sort().map(k => namesOnly.has(k) ? k : `${k}: ${kindOf(vars[k])}`);
+	/** Names and value kinds. */
+	function shape(vars: Record<string, unknown>): string[] {
+		return Object.keys(vars).sort().map(k => `${k}: ${kindOf(vars[k])}`);
 	}
 
 	/** Types a workflow node runs through executeNodeComponent (a Sub-Workflow node runs through the workflow engine). */
@@ -193,10 +193,7 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 			const field = componentOf(spec);
 			const inTicket = await ticketVariables(field);
 			const inNode = await nodeVariables(field);
-			// An input keeps the kind it was given in (a ticket fills it from its stored text, a node parses the default
-			// literal): its value is not a component output, so inputs are compared by name
-			const namesOnly = new Set(spec.type === 'parameters' ? (field.parameters ?? []).map(p => (p.name || p.id || '').trim()) : []);
-			assert.deepStrictEqual(shape(inNode, namesOnly), shape(inTicket, namesOnly));
+			assert.deepStrictEqual(shape(inNode), shape(inTicket));
 		});
 	}
 
@@ -319,5 +316,32 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 		const n = await nodeVariables(f);
 		assert.strictEqual(t['ask'], '{"answer": 42}');
 		assert.deepStrictEqual(n['ask'], { answer: 42 });
+	});
+
+	test('inputs (CI-91): a default value is read the same way in a ticket (first run, nothing saved yet) and in a node', async () => {
+		const f = field('parameters', {
+			id: 'inputs', label: 'Inputs', parameters: [
+				{ id: 'p1', name: 'count', defaultValue: '2' },
+				{ id: 'p2', name: 'flag', defaultValue: 'true' },
+				{ id: 'p3', name: 'ids', defaultValue: '[1, 2]' },
+				{ id: 'p4', name: 'quoted', defaultValue: '\'2\'' },
+				{ id: 'p5', name: 'env', defaultValue: 'testing' }
+			]
+		});
+		const t = await ticketVariables(f);
+		const n = await nodeVariables(f);
+		for (const v of [t, n]) {
+			assert.deepStrictEqual([v['count'], v['flag'], v['ids'], v['quoted'], v['env']], [2, true, [1, 2], '2', 'testing']);
+			assert.deepStrictEqual(v['Inputs'], { count: 2, flag: true, ids: [1, 2], quoted: '2', env: 'testing' });
+		}
+	});
+
+	test('inputs: a value saved on the ticket is still read as before (literals parsed)', async () => {
+		const f = field('parameters', { id: 'inputs', label: 'Inputs', parameters: [{ id: 'p1', name: 'count', defaultValue: '2' }] });
+		module.fields = [{ id: 'title', label: 'Title', type: 'text' } as ICustomField, JSON.parse(JSON.stringify(f))];
+		await fileService.writeFile(URI.joinPath(TICKET, '.agents', 'ticket.md'), VSBuffer.fromString('# T-1\n\n## Overview\n\n- **Ticket ID**: T-1\n- **Ticket Type**: parity\n- **Status**: Todo\n- **Priority**: Medium\n\n### Self Defined Data (If any)\n- **Self Defined Data Value**:\n  - **Inputs**: {"count":"7"}\n'));
+		const res = await runtime.runTicket({ workspaceUri: ROOT, ticketIdOrPath: TICKET.fsPath, runBy: 'User' });
+		assert.ok(res.success, res.error);
+		assert.strictEqual(res.contextVariables['count'], 7);
 	});
 });

@@ -243,7 +243,7 @@ export const COMPONENT_SPECS = {
 			{ name: 'parameters', kind: 'objectArray', role: 'structured', required: true, description: 'Inputs: [{name*, label?, defaultValue?, options?, description?}]. Each name becomes a variable {name}.' }
 		],
 		outputs: [
-			{ name: '{name}', type: 'string', when: 'both', description: 'one variable per input (also under its label)', example: '"testing"' },
+			{ name: '{name}', type: 'any', when: 'both', description: 'one variable per input (also under its label); the value is read the same way in tickets and workflow nodes: 2 -> number, true / false -> boolean, None -> null, [..] / {..} -> list / dict, anything else (or text in quotes, e.g. \'2\') -> text', example: '"testing"' },
 			{ name: '{Label}', type: 'object', when: 'both', description: '{name: value} of the resolved inputs of this component', example: '{"start": "0", "env": "testing"}' },
 			{ name: 'Inputs', type: 'object', when: 'both', description: 'all resolved inputs of the run so far (merged)' },
 			{ name: 'Parameters', type: 'object', when: 'both', description: 'same as Inputs (older name)' }

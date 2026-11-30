@@ -1692,8 +1692,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						const pMap: Record<string, unknown> = {};
 						f.parameters.forEach(p => {
 							if (p.name) {
-								const dVal = p.defaultValue;
-								const hasVal = dVal !== undefined && dVal !== '' && dVal !== null;
+								// CI-91: a default value is read like in a workflow node (and like a value saved on the ticket):
+								// literals become numbers / booleans / None / lists / dicts, quoted text stays text
+								const hasVal = p.defaultValue !== undefined && p.defaultValue !== '' && p.defaultValue !== null;
+								const dVal = hasVal ? this._parseInputStringLiteral(p.defaultValue) : p.defaultValue;
 								pMap[p.name] = hasVal ? dVal : null;
 								if (hasVal && contextVariables[p.name] === undefined) {
 									contextVariables[p.name] = dVal;
