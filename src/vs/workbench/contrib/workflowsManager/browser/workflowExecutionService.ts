@@ -73,6 +73,7 @@ import {
 	isWorkflowRecord,
 	hasWorkflowProperty
 } from '../common/workflowExecutionModel.js';
+import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { isActiveRunStatus, markStaleRunInterrupted, settleUnfinishedNodes, stoppedByParentMessage, subWorkflowStoppedByUserMessage } from '../common/workflowRunStop.js';
 import { detectBackEdges, isBackEdge, mustDrainBeforeStart, reachableFrom } from '../common/workflowScheduling.js';
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
@@ -2370,61 +2371,71 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	}
 
 	/**
-	 * CI-103: at start-up no run of this session exists yet, so every run saved as running / paused / waiting in the
-	 * run history (`<global folder>/workflow_history/*_runs.json`, and its workflow's own `.agents/workflow_runs.json`)
-	 * belongs to a session that ended: it is marked stopped with reason `interrupted` and saved back, so it is never
-	 * shown as running forever.
+	 * CI-103: at start-up no run of this session exists yet, so every run or Sub-Workflow run saved as running / paused /
+	 * waiting in a runs file — the run history (`<global folder>/workflow_history/*_runs.json`) and each workflow's own
+	 * `.agents/workflow_runs.json` it names — belongs to a session that ended: it is marked stopped with reason
+	 * `interrupted` and saved back, so it is never shown as running forever.
+	 * The files are AnyAgent data, so the pass waits until writes are allowed (the signed-in account is confirmed);
+	 * before, its writes were refused ("Not signed in yet") and the stale run stayed "running" (CI-103 follow-up).
 	 */
 	private async _markInterruptedRunsOnStartup(): Promise<void> {
+		const sessionStartedAt = Date.now();
+		await whenAnyAgentWriteAllowed();
 		const historyDir = this._getAnyAgentGlobalFolders().workflowHistory;
 		if (!(await this.fileService.exists(historyDir))) {
 			return;
 		}
 		const stat = await this.fileService.resolve(historyDir);
-		const startedAt = Date.now();
-		const fixFile = async (fileUri: URI): Promise<string[]> => {
+		const workflowUris = new Set<string>();
+		const fixFile = async (fileUri: URI): Promise<void> => {
 			const content = (await this.fileService.readFile(fileUri)).value.toString();
+			for (const m of content.matchAll(/"workflowUri"\s*:\s*"([^"]+)"/g)) {
+				workflowUris.add(m[1]);
+			}
 			if (!/"status"\s*:\s*"(running|paused|waiting_human)"/.test(content)) {
-				return [];
+				return;
 			}
 			const runs: unknown = JSON.parse(content);
 			if (!Array.isArray(runs)) {
-				return [];
+				return;
 			}
-			const changed: string[] = [];
+			let changed = 0;
 			for (const r of runs as IWorkflowExecutionRun[]) {
-				// a run this session already started (or loaded) is the live copy: leave the file to its own saves
-				if (r && r.runId && !this._runs.has(r.runId) && (r.startedAt || 0) < startedAt && isActiveRunStatus(r.status) && markStaleRunInterrupted(r, Date.now())) {
-					changed.push(r.workflowUri);
+				// only a run of THIS session that is still executing is live: leave it to its own saves. A copy already
+				// loaded into memory (and settled there) does not protect the stale entry in the file.
+				const live = r?.runId ? this._runs.get(r.runId) : undefined;
+				if (r && r.runId && !(live && isActiveRunStatus(live.status)) && (r.startedAt || 0) < sessionStartedAt && isActiveRunStatus(r.status) && markStaleRunInterrupted(r, Date.now())) {
+					changed++;
 				}
 			}
-			if (changed.length > 0) {
+			if (changed > 0) {
 				await this.fileService.writeFile(fileUri, VSBuffer.fromString(JSON.stringify(runs)));
-				this.logService.info(`[WorkflowExecution] Marked ${changed.length} run(s) as Interrupted in ${fileUri.toString()}`);
+				this.logService.info(`[WorkflowExecution] Marked ${changed} run(s) as Interrupted in ${fileUri.toString()}`);
 			}
-			return changed;
 		};
-		const workflowUris = new Set<string>();
+		const check = async (fileUri: URI) => {
+			try {
+				await fixFile(fileUri);
+			} catch (err) {
+				this.logService.warn(`[WorkflowExecution] Could not check ${fileUri.toString()} for interrupted runs:`, err);
+			}
+		};
 		for (const child of stat.children || []) {
 			if (!child.isDirectory && child.name.endsWith('_runs.json')) {
-				try {
-					for (const uri of await fixFile(child.resource)) {
-						if (uri) {
-							workflowUris.add(uri);
-						}
-					}
-				} catch (err) {
-					this.logService.warn(`[WorkflowExecution] Could not check ${child.resource.toString()} for interrupted runs:`, err);
-				}
+				await check(child.resource);
 			}
 		}
+		const primaries = new Set<string>();
 		for (const uri of workflowUris) {
 			try {
-				const primary = this._getWorkflowRunsFileUri(uri);
-				if (await this.fileService.exists(primary)) {
-					await fixFile(primary);
-				}
+				primaries.add(this._getWorkflowRunsFileUri(uri).toString());
 			} catch { }
+		}
+		for (const p of primaries) {
+			const primary = URI.parse(p);
+			if (await this.fileService.exists(primary)) {
+				await check(primary);
+			}
 		}
 	}
 

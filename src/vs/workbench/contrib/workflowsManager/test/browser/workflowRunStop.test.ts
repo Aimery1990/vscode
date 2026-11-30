@@ -72,6 +72,24 @@ suite('Workflow run stop / interrupted runs (CI-103)', () => {
 		assert.ok(isActiveRunStatus('running') && !isActiveRunStatus('stopped'));
 	});
 
+	test('a stuck Sub-Workflow run shaped like FINDJ-3436\'s (running, parent stopped, several nodes running) is interrupted', () => {
+		const sub = run('subrun_1796023343241_jeswy', 'running', {
+			workflowName: 'Job Group Key to JD View List', fullSpeed: false, trigger: 'manual', currentNodeId: 'search',
+			isSubWorkflowRun: true, subWorkflowNamespace: 'job_group_list', subWorkflowId: 'FINDJ-3816', parentRunId: 'run_1796023340129_pps0f',
+			parentWorkflowUri: 'file:///ws/wf', callerNodeId: 'call', callerNodeLabel: 'Job Group Key to JD View List',
+			contextVariables: { current_job_key: 'Python Automation Engineer', start_offset_max: 5, __callerInputKeys__: ['current_job_key', 'start_offset_max'] },
+			nodeStates: {
+				sync: { nodeId: 'sync', nodeLabel: 'Sync Resume Jobs Status', status: 'running', startedAt: 2000, executedTickets: [] },
+				existing: { nodeId: 'existing', nodeLabel: 'Get Existing Jobs', status: 'running', startedAt: 2000, executedTickets: [] },
+				search: { nodeId: 'search', nodeLabel: 'Search Jobs', status: 'running', startedAt: 3000, executedTickets: [] },
+				urls: { nodeId: 'urls', nodeLabel: 'Get Job URLs by Resume Raw Position List', status: 'pending', executedTickets: [] }
+			}
+		});
+		assert.strictEqual(markStaleRunInterrupted(sub, 9000), true);
+		assert.deepStrictEqual([sub.status, sub.stopReason, sub.currentNodeId, sub.isSubWorkflowRun, sub.parentRunId], ['stopped', 'interrupted', undefined, true, 'run_1796023340129_pps0f']);
+		assert.deepStrictEqual(Object.values(sub.nodeStates).map(n => n.status), ['pending', 'pending', 'pending', 'pending']);
+	});
+
 	test('settling a stopped run never leaves a node or step running', () => {
 		const r = run('r4', 'stopped');
 		assert.strictEqual(settleUnfinishedNodes(r, 'Stopped by parent run p1', 7000), true);
