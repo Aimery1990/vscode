@@ -117,6 +117,8 @@ import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeyb
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { parseMediaSubtitlesState, pickMediaSubtitlesState, resolveMediaSubtitlesConfig, IMediaSubtitleFieldProps } from '../../voiceModels/common/subtitleConfig.js';
 import { MediaSubtitlesPanel } from './mediaSubtitles/mediaSubtitlesPanel.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
+import { ATTACHMENT_DOWNLOAD_LABEL, ATTACHMENT_DOWNLOAD_TOOLTIP, ATTACHMENT_OPEN_TOOLTIP, attachmentOpenKind, isPlainAttachmentName } from '../common/ticketAttachmentOpen.js';
 import { IMediaSubtitleStore, readMediaSubtitleDocument, writeMediaSubtitleDocument } from '../../voiceModels/browser/mediaSubtitleJob.js';
 
 const ttPolicy = createTrustedTypesPolicy('entityDetailEditor', { createHTML: (value: string) => value })
@@ -1014,7 +1016,7 @@ type IEditorUiMessage =
 	| { type: 'addWorkLog'; log: string }
 	| { type: 'openTicket'; ticketId: string }
 	| { type: 'uploadAttachment'; name: string; data: number[] }
-	| { type: 'downloadAttachment' | 'deleteAttachment'; name: string };
+	| { type: 'openAttachment' | 'downloadAttachment' | 'deleteAttachment'; name: string };
 
 interface IParsedTicketData {
 	title: string;
@@ -4948,14 +4950,24 @@ export class EntityDetailEditor extends EditorPane {
 				}
 			}
 
-			// 7. Download attachment
-			const downloadAttachCard = target.closest('.attachment-card-download') as HTMLElement | null;
-			if (downloadAttachCard) {
-				const fileName = downloadAttachCard.getAttribute('data-file-name');
+			// 7. Attachment file (CI-97): its Download button saves a copy, a click anywhere else on the file opens it
+			const downloadAttachBtn = target.closest('.attachment-download-btn') as HTMLElement | null;
+			if (downloadAttachBtn) {
+				const fileName = downloadAttachBtn.getAttribute('data-file-name');
 				if (fileName) {
 					e.preventDefault();
 					e.stopPropagation();
 					await this._handleMessage({ type: 'downloadAttachment', name: fileName });
+					return;
+				}
+			}
+			const openAttachCard = target.closest('.attachment-card-open') as HTMLElement | null;
+			if (openAttachCard) {
+				const fileName = openAttachCard.getAttribute('data-file-name');
+				if (fileName) {
+					e.preventDefault();
+					e.stopPropagation();
+					await this._handleMessage({ type: 'openAttachment', name: fileName });
 					return;
 				}
 			}
@@ -5305,6 +5317,16 @@ export class EntityDetailEditor extends EditorPane {
 		});
 
 		this._container.addEventListener('keydown', async (e: KeyboardEvent) => {
+			// CI-97: Enter / Space on a focused attachment file opens it (its Download button handles its own keys)
+			const focusedAttachment = (e.key === 'Enter' || e.key === ' ') ? (e.target as HTMLElement | null) : null;
+			if (focusedAttachment?.classList.contains('attachment-card-open')) {
+				const fileName = focusedAttachment.getAttribute('data-file-name');
+				if (fileName) {
+					e.preventDefault();
+					await this._handleMessage({ type: 'openAttachment', name: fileName });
+					return;
+				}
+			}
 			if (isCommentKeybinding(e)) {
 				const pyTextarea = (e.target as HTMLElement)?.closest('.python-code-textarea') as HTMLTextAreaElement | null;
 				if (pyTextarea) {
@@ -9381,8 +9403,15 @@ export class EntityDetailEditor extends EditorPane {
 				}
 				break;
 			}
+			case 'openAttachment': {
+				await this._openAttachment(e.name);
+				break;
+			}
 			case 'downloadAttachment': {
 				try {
+					if (!isPlainAttachmentName(e.name)) {
+						break;
+					}
 					const fileUri = URI.joinPath(this._entityUri, 'attachments', e.name);
 					if (await this._fileService.exists(fileUri)) {
 						const content = await this._fileService.readFile(fileUri);
@@ -9413,6 +9442,31 @@ export class EntityDetailEditor extends EditorPane {
 				}
 				break;
 			}
+		}
+	}
+
+	/**
+	 * CI-97: opens a file of the ticket's `attachments/` folder: images and text-like files in an editor tab (the
+	 * workbench's image preview / text editor, like the ticket page's file links), anything else with the system's
+	 * default app.
+	 */
+	private async _openAttachment(name: string): Promise<void> {
+		if (!this._entityUri || !isPlainAttachmentName(name)) {
+			return;
+		}
+		const fileUri = URI.joinPath(this._entityUri, 'attachments', name);
+		try {
+			if (!(await this._fileService.exists(fileUri))) {
+				this._notificationService.warn(localize('attachmentMissing', "Attachment '{0}' is not in this ticket's attachments folder.", name));
+				return;
+			}
+			if (attachmentOpenKind(name) === 'editor') {
+				await this._editorService.openEditor({ resource: fileUri, options: { pinned: true } });
+			} else {
+				await this._instantiationService.invokeFunction(accessor => accessor.get(IOpenerService).open(fileUri, { openExternal: true }));
+			}
+		} catch (err) {
+			this._notificationService.error(localize('openAttachmentFailed', "Failed to open attachment '{0}': {1}", name, String(err)));
 		}
 	}
 
@@ -22268,14 +22322,18 @@ ${interpolatedPrompt}`;
 										$.SVG('path', { d: 'M14 4.5V14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2h5.5L14 4.5zm-3 0A1.5 1.5 0 0 1 9.5 3V1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4.5h-2z' })
 									));
 
-							fileItemsContent.append(part('attachmentCards', $('div.attachment-card-download', { 'data-file-name': textOf(f.name), style: 'display: flex; align-items: center; gap: 8px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); padding: 6px 12px; border-radius: 6px; cursor: pointer; transition: all 0.15s ease;', title: 'Download attachment' },
+							// CI-97: click the file to open it; its Download button saves a copy
+							fileItemsContent.append(part('attachmentCards', $('div.attachment-card-open', { 'data-file-name': textOf(f.name), role: 'button', tabindex: '0', style: 'display: flex; align-items: center; gap: 8px; background: rgba(127,127,127,0.08); border: 1px solid rgba(127,127,127,0.25); padding: 6px 6px 6px 12px; border-radius: 6px; cursor: pointer; transition: all 0.15s ease;', title: `${ATTACHMENT_OPEN_TOOLTIP}: ${textOf(f.name)}` },
 								iconSvg,
-								$('span', { style: 'font-size: 0.9em; font-weight: 500; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' },
+								$('span', { style: 'font-size: 0.9em; font-weight: 500; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' },
 									textOf(f.name)
 								),
 								...(f.size ? [
 									$('span', { style: 'font-size: 0.75em; opacity: 0.5;' }, '(', (f.size / 1024).toFixed(0), ' KB)')
-								] : [])
+								] : []),
+								$('button.attachment-download-btn', { type: 'button', 'data-file-name': textOf(f.name), title: ATTACHMENT_DOWNLOAD_TOOLTIP, 'aria-label': `${ATTACHMENT_DOWNLOAD_LABEL} ${textOf(f.name)}`, style: 'margin-left: 4px; font-size: 0.78em; padding: 2px 8px; border-radius: 4px; cursor: pointer; border: 1px solid var(--vscode-button-border, rgba(127,127,127,0.35)); background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);' },
+									ATTACHMENT_DOWNLOAD_LABEL
+								)
 							)));
 						}
 					}
