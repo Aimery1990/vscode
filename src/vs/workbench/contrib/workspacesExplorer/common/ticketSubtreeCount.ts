@@ -37,11 +37,26 @@ export interface ITicketSubtreeNode {
 	readonly title?: string;
 	readonly type?: string;
 	readonly status?: string;
+	/** UI-62: the plain folders (no ticket.md) directly below the ticket, with the tickets inside them. */
+	readonly folders?: readonly ITicketSubtreeFolder[];
+}
+
+/**
+ * UI-62: a plain folder (no ticket.md) in a ticket tree, e.g. the `job_search/<role>` folders workflows create, with the
+ * tickets and folders inside it. Only the ticket search walks into it; counts, filters and failures do not (as before).
+ */
+export interface ITicketSubtreeFolder {
+	readonly resource: URI;
+	readonly name: string;
+	readonly children: readonly ITicketSubtreeNode[];
+	readonly folders?: readonly ITicketSubtreeFolder[];
 }
 
 export interface ITicketSubtreeSummary {
 	/** The direct child tickets of the summarized folder. */
 	readonly children: readonly ITicketSubtreeNode[];
+	/** UI-62: the plain folders directly below the summarized folder. */
+	readonly folders?: readonly ITicketSubtreeFolder[];
 	/** True when the scan stopped at the depth or size cap; the counts are then lower bounds. */
 	readonly truncated: boolean;
 }

@@ -6,7 +6,7 @@ import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { buildPrunedTicketTree, canonicalTreeKey, describeSearchResult, describeTicketLocation, findExactIdMatch, flattenTicketSubtree, ITicketSearchEntry, matchTicketText, searchTickets, splitHighlight, TicketMatchRank } from '../../common/ticketSearch.js';
-import { ITicketSubtreeNode, ITicketSubtreeSummary } from '../../common/ticketSubtreeCount.js';
+import { ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../common/ticketSubtreeCount.js';
 
 const WS_ROOT = URI.file('/repo/any_agent');
 
@@ -48,6 +48,36 @@ function byId(entries: readonly ITicketSearchEntry[], id: string): ITicketSearch
 
 suite('ticketSearch', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('UI-62 flatten: tickets inside plain folders (any depth, spaces in names), the folders on the path', () => {
+		const f = (path: string, children: ITicketSubtreeNode[], folders?: ITicketSubtreeFolder[]): ITicketSubtreeFolder => ({ resource: URI.joinPath(WS_ROOT, path), name: path.split('/').pop()!, children, ...(folders ? { folders } : {}) });
+		// FINDJ-3436 > job_search > Software Automation Engineer > FINDJ-3750; FINDJ-2517 > 4484978990 > FINDJ-2841;
+		// a workspace-level folder; a removed ticket's folder; a folder without tickets is not in the summary
+		const parent: ITicketSubtreeNode = {
+			...t('f3436', 'FINDJ-3436', 'Search jobs'),
+			folders: [f('f3436/job_search', [], [f('f3436/job_search/Software Automation Engineer', [t('f3436/job_search/Software Automation Engineer/f3750', 'FINDJ-3750', 'Automation role', [t('f3436/job_search/Software Automation Engineer/f3750/f3751', 'FINDJ-3751', 'Apply')])])])]
+		};
+		const other: ITicketSubtreeNode = { ...t('f2517', 'FINDJ-2517', 'Download', [], true), folders: [f('f2517/4484978990', [t('f2517/4484978990/f2841', 'FINDJ-2841', 'Job 4484978990')])] };
+		const summary: ITicketSubtreeSummary = { truncated: false, children: [parent, other], folders: [f('inbox', [t('inbox/f9', 'FINDJ-0009', 'Loose ticket')])] };
+		const index = flattenTicketSubtree(summary, { key: canonicalTreeKey(WS_ROOT), name: 'Find Jobs', resource: WS_ROOT });
+		assert.deepStrictEqual(index.map(e => e.ticketId), ['FINDJ-3436', 'FINDJ-3750', 'FINDJ-3751', 'FINDJ-2517', 'FINDJ-2841', 'FINDJ-0009']);
+		const deep = byId(index, 'FINDJ-3750');
+		assert.deepStrictEqual(deep.ancestors.map(a => [a.label, !!a.folder]), [['FINDJ-3436 Search jobs', false], ['job_search', true], ['Software Automation Engineer', true]]);
+		assert.deepStrictEqual(deep.ancestors.map(a => a.key), ['f3436', 'f3436/job_search', 'f3436/job_search/Software Automation Engineer'].map(p => canonicalTreeKey(URI.joinPath(WS_ROOT, p))));
+		assert.strictEqual(describeTicketLocation(deep), 'Find Jobs \u203a FINDJ-3436 Search jobs \u203a job_search \u203a Software Automation Engineer');
+		assert.deepStrictEqual(byId(index, 'FINDJ-3751').ancestors.map(a => a.label).slice(-1), ['FINDJ-3750 Automation role']);
+		assert.deepStrictEqual([byId(index, 'FINDJ-2841').removedInPath, byId(index, 'FINDJ-2841').removed], [true, false], 'removed handling unchanged: below a removed ticket');
+		assert.deepStrictEqual(byId(index, 'FINDJ-0009').ancestors.map(a => a.label), ['inbox']);
+		// searching by ID and by title finds them; the pruned tree expands and shows the folders on the path
+		const result = searchTickets(index, 'FINDJ-3750', { includeRemoved: false });
+		assert.deepStrictEqual(result.matches.map(m => m.entry.ticketId), ['FINDJ-3750']);
+		assert.deepStrictEqual(searchTickets(index, 'automation role', { includeRemoved: false }).matches.map(m => m.entry.ticketId), ['FINDJ-3750']);
+		const tree = buildPrunedTicketTree(result.matches);
+		for (const a of deep.ancestors) {
+			assert.ok(tree.expanded.has(a.key) && tree.visible.has(a.key), a.label);
+		}
+		assert.strictEqual(findExactIdMatch(index, 'findj-2841', true)?.ticketId, 'FINDJ-2841');
+	});
 
 	test('flatten: every level, parent chain, removed propagates down', () => {
 		const index = sampleIndex();

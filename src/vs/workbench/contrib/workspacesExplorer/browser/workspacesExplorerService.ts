@@ -5,10 +5,10 @@
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, IWorkspaceLabelsUpdate } from '../common/workspacesExplorer.js';
-import { ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
+import { ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
 import { canonicalTreeKey, flattenTicketSubtree, ITicketSearchEntry, ITicketSearchIndex } from '../common/ticketSearch.js';
 import { INDEPENDENT_FROM_PARENT_FIELD_KEY, readIndependentFromParent } from '../common/ticketFollowChildren.js';
-import { hasTopLevelTicketField, readTicketMdForFields, TICKET_MD_MAX_BYTES, TICKET_MD_TREE_FIELDS } from '../common/ticketMdRead.js';
+import { hasTopLevelTicketField, readFileRange, readTicketMdForFields, TICKET_MD_MAX_BYTES, TICKET_MD_TREE_FIELDS } from '../common/ticketMdRead.js';
 import { describeTicketCheckRun, detectTicketFailure, hasCheckComponent, ITicketCheckRun, ITicketFailure, ITicketLastRunRecord, IWorkflowRunHead, parseTicketLastRunRecord, parseWorkflowRunsHead, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -66,6 +66,8 @@ interface ISubtreeLevelEntry {
 	readonly independent?: boolean;
 	/** UI-23 / CI-72: a Freestyle ticket whose own structure has a Check card (template tickets: see the template). */
 	readonly ownChecks?: boolean;
+	/** UI-62: a plain folder (no ticket.md); its tickets are indexed for the search only. */
+	readonly folder?: true;
 }
 
 export class WorkspacesExplorerService extends Disposable implements IWorkspacesExplorerService {
@@ -121,7 +123,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	/** Running level / summary computations; one hit by an invalidation is returned but not cached. */
 	private readonly _subtreeComputations = new Set<{ readonly key: string; readonly isSummary: boolean; dirty: boolean }>();
 	private static readonly SUBTREE_MAX_DEPTH = 12;
-	private static readonly SUBTREE_MAX_NODES = 5000;
+	/** UI-62: plain folders count too (Find-Jobs: ~1200 tickets + ~200 folders). */
+	private static readonly SUBTREE_MAX_NODES = 10000;
 	private static readonly SUBTREE_CACHE_TTL = 300000;
 
 	/**
@@ -1043,7 +1046,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				const text = read.text;
 				foundTicketFile = true;
 				// only a file beyond the full-read cap leaves the CI-64 flag undecided
-				headTruncated = read.truncated && !hasTopLevelTicketField(text, INDEPENDENT_FROM_PARENT_FIELD_KEY);
+				headTruncated = read.truncated && !read.headAndTail && !hasTopLevelTicketField(text, INDEPENDENT_FROM_PARENT_FIELD_KEY);
 				independent = readIndependentFromParent(text);
 
 				const typeMatch = text.match(/-\s+\*\*Ticket\s+Type\*\*:\s*([^\r\n]+)/i) || text.match(/-\s+\*\*Entity\s+Type\*\*:\s*([^\r\n]+)/i);
@@ -1092,7 +1095,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			const readmeUris = [URI.joinPath(configDir, 'README.md'), URI.joinPath(childUri, 'README.md')];
 			for (const uri of readmeUris) {
 				try {
-					const content = await this.fileService.readFile(uri, { length: 8192 });
+					const content = await readFileRange(this.fileService, uri, { length: 8192 });
 					const text = content.value.toString();
 					const idMatch = text.match(/-\s+\*\*(?:Ticket|Entity)\s+ID\*\*:\s*([^\r\n]+)/i);
 					if (idMatch && idMatch[1]) {
@@ -1301,7 +1304,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		if (meta.headTruncated) {
 			for (const uri of [URI.joinPath(configDir, 'ticket.md'), URI.joinPath(ticketUri, 'ticket.md')]) {
 				try {
-					const fullText = (await this.fileService.readFile(uri, { length: TICKET_MD_MAX_BYTES })).value.toString();
+					const fullText = (await readFileRange(this.fileService, uri, { length: TICKET_MD_MAX_BYTES })).value.toString();
 					independent = readIndependentFromParent(fullText);
 					// remember the full read in the metadata cache (dropped with it when ticket.md changes)
 					const cachedMeta = this._childEntityMetaCache.get(this.normalizeUriString(ticketUri));
@@ -1318,14 +1321,14 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		let lastRun: ITicketLastRunRecord | undefined;
 		try {
 			// The outcome of the last ticket run (CI-58: a run no longer writes its result into the Status)
-			lastRun = parseTicketLastRunRecord((await this.fileService.readFile(URI.joinPath(configDir, TICKET_LAST_RUN_FILE_NAME), { length: 16384 })).value.toString());
+			lastRun = parseTicketLastRunRecord((await readFileRange(this.fileService, URI.joinPath(configDir, TICKET_LAST_RUN_FILE_NAME), { length: 16384 })).value.toString());
 		} catch {
 			// never ran (or ran before UI-20: a legacy Status `Failed` alone explains the failure)
 		}
 		let workflowRun: IWorkflowRunHead | undefined;
 		if (String(meta.type).toLowerCase() === 'workflow') {
 			try {
-				workflowRun = parseWorkflowRunsHead((await this.fileService.readFile(URI.joinPath(configDir, 'workflow_runs.json'), { length: 4096 })).value.toString());
+				workflowRun = parseWorkflowRunsHead((await readFileRange(this.fileService, URI.joinPath(configDir, 'workflow_runs.json'), { length: 4096 })).value.toString());
 			} catch {
 				// never ran
 			}
@@ -1342,7 +1345,40 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		return { lastRun, workflowRun, independent, ownChecks };
 	}
 
-	/** The direct child ticket folders of `folderUri` (cached; reuses the cached 8KB ticket.md metadata reads). */
+	/**
+	 * UI-62: how many sub-tree levels one summary loads at once. A wide tree (Find-Jobs: ~1400 ticket and plain folders)
+	 * loaded all at once floods the file service (each level then takes ~20 s); each summary has its own slots, so a big
+	 * workspace never holds up the others.
+	 */
+	private static readonly SUBTREE_LEVEL_CONCURRENCY = 16;
+
+	/** A limiter: `run`s go through at most `slots` at a time, in order. */
+	private static _limiter(slots: number): <T>(run: () => Promise<T>) => Promise<T> {
+		let inUse = 0;
+		const queue: (() => void)[] = [];
+		return async <T>(run: () => Promise<T>): Promise<T> => {
+			if (inUse >= slots) {
+				await new Promise<void>(resolve => queue.push(resolve));
+			} else {
+				inUse++;
+			}
+			try {
+				return await run();
+			} finally {
+				const next = queue.shift();
+				if (next) {
+					next(); // the slot passes on
+				} else {
+					inUse--;
+				}
+			}
+		};
+	}
+
+	/**
+	 * The direct child ticket folders of `folderUri`, and (UI-62) its plain sub-folders as `folder` entries (cached;
+	 * reuses the cached 8KB ticket.md metadata reads).
+	 */
 	private _loadSubtreeLevel(folderUri: URI): Promise<readonly ISubtreeLevelEntry[]> {
 		const key = this.normalizeUriString(folderUri);
 		const inFlight = this._subtreeLevelInFlight.get(key);
@@ -1365,8 +1401,12 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				const slice = dirs.slice(i, i + BATCH_SIZE);
 				const levelEntries = await Promise.all(slice.map(async (d): Promise<ISubtreeLevelEntry | undefined> => {
 					const meta = await this._readChildEntityMetadataFast(d.resource, d.name);
-					if (meta.type === 'folder' || meta.type === 'file') {
+					if (meta.type === 'file') {
 						return undefined;
+					}
+					if (meta.type === 'folder') {
+						// UI-62: workflows file tickets under plain folders (job_search/<role>/...): kept for the search
+						return { uri: d.resource, label: d.name, ticketId: '', type: 'folder', folder: true };
 					}
 					const ticketId = meta.ticketId || d.name;
 					const label = meta.title && meta.title !== ticketId ? `${ticketId} ${meta.title}` : ticketId;
@@ -1499,41 +1539,53 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			let nodeCount = 0;
 			let truncated = false;
 			const visited = new Set<string>();
+			const withLevelSlot = WorkspacesExplorerService._limiter(WorkspacesExplorerService.SUBTREE_LEVEL_CONCURRENCY);
 			const levelOf = (uri: URI) => {
 				const level = this._subtreeLevelCache.get(this.normalizeUriString(uri));
-				return level && (Date.now() - level.timestamp) < WorkspacesExplorerService.SUBTREE_CACHE_TTL ? level.entries : this._loadSubtreeLevel(uri);
+				return level && (Date.now() - level.timestamp) < WorkspacesExplorerService.SUBTREE_CACHE_TTL ? level.entries : withLevelSlot(() => this._loadSubtreeLevel(uri));
 			};
-			const build = async (uri: URI, depth: number): Promise<ITicketSubtreeNode[]> => {
+			/** The tickets below `uri` and (UI-62) its plain folders with the tickets inside them. */
+			const build = async (uri: URI, depth: number): Promise<{ nodes: ITicketSubtreeNode[]; folders: ITicketSubtreeFolder[] }> => {
+				const none = { nodes: [], folders: [] };
 				const k = this.normalizeUriString(uri);
 				if (visited.has(k)) {
-					return [];
+					return none;
 				}
 				visited.add(k);
 				if (depth > 0 && nodeCount >= maxNodes) {
 					truncated = true;
-					return [];
+					return none;
 				}
 				const level = await levelOf(uri);
 				if (level.length === 0) {
-					return [];
+					return none;
 				}
 				if (depth >= maxDepth) {
 					truncated = true;
-					return [];
+					return none;
 				}
 				// the direct children of the requested folder are always complete; deeper levels share the size budget
-				let entries = level;
+				let entries = level.filter(e => !e.folder);
+				let folderEntries = level.filter(e => e.folder);
 				if (depth > 0) {
 					const room = Math.max(0, maxNodes - nodeCount);
 					if (entries.length > room) {
 						entries = entries.slice(0, room);
 						truncated = true;
 					}
+					const folderRoom = Math.max(0, room - entries.length);
+					if (folderEntries.length > folderRoom) {
+						folderEntries = folderEntries.slice(0, folderRoom);
+						truncated = true;
+					}
 				}
-				nodeCount += entries.length;
-				const childLists = await Promise.all(entries.map(e => build(e.uri, depth + 1)));
+				nodeCount += entries.length + folderEntries.length;
+				const [childLists, folderLists] = await Promise.all([
+					Promise.all(entries.map(e => build(e.uri, depth + 1))),
+					Promise.all(folderEntries.map(e => build(e.uri, depth + 1)))
+				]);
 				const infos = await Promise.all(entries.map(e => statusOf(e.type, e.uri)));
-				return entries.map((e, i): ITicketSubtreeNode => {
+				const nodes = entries.map((e, i): ITicketSubtreeNode => {
 					const removed = this._isRemovedStatus(e.status, infos[i]);
 					const failure = detectTicketFailure({ status: e.status, removed, lastRun: e.lastRun, workflowRun: e.workflowRun });
 					const failureKey = this.normalizeUriString(e.uri);
@@ -1554,10 +1606,11 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					} else {
 						this._ticketCheckRuns.delete(failureKey);
 					}
+					const below = childLists[i];
 					return {
 						category: e.status ? infos[i].getCategory(e.status) : undefined,
 						removed,
-						children: childLists[i],
+						children: below.nodes,
 						label: e.label,
 						failure,
 						checkRun,
@@ -1565,11 +1618,21 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 						ticketId: e.ticketId,
 						title: e.title,
 						type: e.type,
-						status: e.status
+						status: e.status,
+						...(below.folders.length ? { folders: below.folders } : {})
 					};
 				});
+				// UI-62: a folder without any ticket below it is left out
+				const folders = folderEntries.flatMap((e, i): ITicketSubtreeFolder[] => {
+					const below = folderLists[i];
+					return below.nodes.length || below.folders.length
+						? [{ resource: e.uri, name: e.label, children: below.nodes, ...(below.folders.length ? { folders: below.folders } : {}) }]
+						: [];
+				});
+				return { nodes, folders };
 			};
-			const summary: ITicketSubtreeSummary = { children: await build(base, 0), truncated };
+			const top = await build(base, 0);
+			const summary: ITicketSubtreeSummary = { children: top.nodes, ...(top.folders.length ? { folders: top.folders } : {}), truncated };
 			if (!computation.dirty) {
 				this._subtreeSummaryCache.set(key, { summary, timestamp: Date.now(), stale: false });
 			}

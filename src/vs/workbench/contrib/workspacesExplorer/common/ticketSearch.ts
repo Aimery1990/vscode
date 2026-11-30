@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
-import { ITicketSubtreeNode, ITicketSubtreeSummary } from './ticketSubtreeCount.js';
+import { ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from './ticketSubtreeCount.js';
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 
 /**
@@ -21,9 +21,11 @@ export const TICKET_SEARCH_MAX_RESULTS = 200;
 export const TICKET_SEARCH_DEBOUNCE_MS = 250;
 
 export interface ITicketSearchAncestor {
-	/** Canonical tree key of the ancestor ticket (same key as its tree row). */
+	/** Canonical tree key of the ancestor ticket or folder (same key as its tree row). */
 	readonly key: string;
 	readonly label: string;
+	/** UI-62: a plain folder (no ticket.md) on the path, e.g. `job_search`. */
+	readonly folder?: true;
 }
 
 export interface ITicketSearchEntry {
@@ -43,7 +45,7 @@ export interface ITicketSearchEntry {
 	readonly workspaceKey: string;
 	readonly workspaceName: string;
 	readonly workspaceResource: URI;
-	/** Ancestor tickets, top-down, without the workspace and without the ticket itself. */
+	/** Ancestor tickets and (UI-62) plain folders, top-down, without the workspace and without the ticket itself. */
 	readonly ancestors: readonly ITicketSearchAncestor[];
 }
 
@@ -72,9 +74,20 @@ export interface ITicketSearchWorkspace {
 	readonly resource: URI;
 }
 
-/** One row per ticket of `summary` (all levels, depth-first). Nodes without a resource are skipped with their sub-tree. */
+/**
+ * One row per ticket of `summary` (all levels, depth-first). UI-62: the tickets inside plain folders (no ticket.md) are
+ * included at any depth, the folders being part of their path (ancestors); a folder's tickets come after the tickets
+ * of its level. Nodes without a resource are skipped with their sub-tree.
+ */
 export function flattenTicketSubtree(summary: ITicketSubtreeSummary, workspace: ITicketSearchWorkspace): ITicketSearchEntry[] {
 	const out: ITicketSearchEntry[] = [];
+	const walkFolders = (folders: readonly ITicketSubtreeFolder[] | undefined, ancestors: readonly ITicketSearchAncestor[], removedAbove: boolean) => {
+		for (const folder of folders ?? []) {
+			const path = [...ancestors, { key: canonicalTreeKey(folder.resource), label: folder.name, folder: true as const }];
+			walk(folder.children, path, removedAbove);
+			walkFolders(folder.folders, path, removedAbove);
+		}
+	};
 	const walk = (nodes: readonly ITicketSubtreeNode[], ancestors: readonly ITicketSearchAncestor[], removedAbove: boolean) => {
 		for (const node of nodes) {
 			if (!node.resource) {
@@ -99,12 +112,15 @@ export function flattenTicketSubtree(summary: ITicketSubtreeSummary, workspace: 
 				workspaceResource: workspace.resource,
 				ancestors
 			});
-			if (node.children.length > 0) {
-				walk(node.children, [...ancestors, { key, label: title ? `${ticketId} ${title}` : ticketId }], removedInPath);
+			if (node.children.length > 0 || node.folders?.length) {
+				const path = [...ancestors, { key, label: title ? `${ticketId} ${title}` : ticketId }];
+				walk(node.children, path, removedInPath);
+				walkFolders(node.folders, path, removedInPath);
 			}
 		}
 	};
 	walk(summary.children, [], false);
+	walkFolders(summary.folders, [], false);
 	return out;
 }
 

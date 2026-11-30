@@ -12,7 +12,7 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { readIndependentFromParent } from '../../common/ticketFollowChildren.js';
-import { hasTopLevelTicketField, readTicketMdForFields, TICKET_MD_HEAD_BYTES, TICKET_MD_TREE_FIELDS, trimToCompleteLines } from '../../common/ticketMdRead.js';
+import { hasTopLevelTicketField, readTicketMdForFields, TICKET_MD_HEAD_BYTES, TICKET_MD_MAX_BYTES, TICKET_MD_TAIL_BYTES, TICKET_MD_TREE_FIELDS, trimToCompleteLines } from '../../common/ticketMdRead.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../../common/workspaceLifecycle.js';
 
 /** A ticket.md shaped like ANYAG-0202: stored card results push Status / Labels / the Link section past 8 KB. */
@@ -109,6 +109,39 @@ suite('ticketMdRead (UI-43)', () => {
 		await fileService.writeFile(uri, VSBuffer.fromString(md));
 		const read = await readTicketMdForFields(fileService, uri, TICKET_MD_TREE_FIELDS);
 		assert.strictEqual(read.truncated, false);
+		assert.strictEqual(readTicketStatus(read.text), 'Done');
+	});
+
+	test('UI-62: a big file (a stored job page) is read as head + its trailing section, not whole', async () => {
+		// ~2 MB of stored results: before UI-62 the 1 MB read never reached the Status line
+		const md = longTicketMd(6500);
+		assert.ok(md.length > TICKET_MD_MAX_BYTES * 1.5, `fixture is ${md.length} bytes`);
+		await fileService.writeFile(uri, VSBuffer.fromString(md));
+		const reads: (number | undefined)[] = [];
+		const readFileStream = fileService.readFileStream.bind(fileService);
+		fileService.readFileStream = (resource, options, token) => { reads.push(options?.length ?? -1); return readFileStream(resource, options, token); };
+		const read = await readTicketMdForFields(fileService, uri, TICKET_MD_TREE_FIELDS);
+		assert.deepStrictEqual(reads, [TICKET_MD_HEAD_BYTES, -1], 'the head, then the tail (no whole-file read)');
+		assert.deepStrictEqual([read.truncated, read.headAndTail], [true, true]);
+		assert.ok(read.text.length < TICKET_MD_HEAD_BYTES + TICKET_MD_TAIL_BYTES);
+		assert.strictEqual(readTicketStatus(read.text), 'Done');
+		assert.deepStrictEqual(readTicketLabels(read.text), ['backend', 'urgent']);
+		assert.strictEqual(readIndependentFromParent(read.text), true);
+		assert.strictEqual(readTopLevelMetadata(read.text, 'Ticket Type'), 'freestyle');
+		// a line that is absent (no Labels) does not force a whole-file read: the trailing section is complete
+		const noLabels = md.replace('- **Labels**: backend, urgent\n', '');
+		await fileService.writeFile(uri, VSBuffer.fromString(noLabels));
+		reads.length = 0;
+		const read2 = await readTicketMdForFields(fileService, uri, TICKET_MD_TREE_FIELDS);
+		assert.deepStrictEqual([reads.length, read2.headAndTail, readTicketStatus(read2.text), readTicketLabels(read2.text)], [2, true, 'Done', []]);
+	});
+
+	test('UI-62: a tail without the trailing section falls back to the whole file', async () => {
+		// the Status line is far from the end (a long Link section): the tail alone does not hold it
+		const md = longTicketMd(200) + `\n### Notes\n${'- note line\n'.repeat(3000)}`;
+		await fileService.writeFile(uri, VSBuffer.fromString(md));
+		const read = await readTicketMdForFields(fileService, uri, TICKET_MD_TREE_FIELDS);
+		assert.deepStrictEqual([read.truncated, read.headAndTail], [false, undefined]);
 		assert.strictEqual(readTicketStatus(read.text), 'Done');
 	});
 
