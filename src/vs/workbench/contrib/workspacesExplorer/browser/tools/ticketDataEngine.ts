@@ -26,6 +26,7 @@ import { ITicketChangeRecord, parseTicketChangeRecords, ticketChangeRecordMatche
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { coerceTicketLabelsInput, hasTicketLabel, isDefinedLabel, ITicketLabelDefinition } from '../../common/ticketLabels.js';
 import { readTicketLabels, readTopLevelMetadata, setTicketLabelsLine } from '../../common/workspaceLifecycle.js';
+import { IParsedTicketMd, parseTicketMdForTools } from '../../common/ticketMdToolParse.js';
 import { isIndependentValue, setIndependentFromParentLine } from '../../common/ticketFollowChildren.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode, getRetiredGlobalWorkspaceMessage } from '../../../customModules/common/anyagentGlobalPaths.js';
@@ -37,19 +38,6 @@ import { invalidateTicketDependencyIndex } from '../../../workflowsManager/brows
 type IJsonObject = { [key: string]: unknown };
 
 /** Parsed `ticket.md` sections. */
-interface IParsedTicketMd {
-	profileData: Record<string, string>;
-	selfDefinedData: Record<string, string>;
-	attachments: string[];
-	status?: string;
-	priority?: string;
-	labels: string[];
-	currentAiAgent?: string;
-	parentPath?: string;
-	linkTo?: string;
-	linkedBy?: string;
-}
-
 /** `item.name || item.key || item.title` of a tool-provided JSON object. */
 /** CI-64: an Independent from Parent input (boolean, or a Yes / No / On / Off / true / false string). */
 function coerceIndependentInput(value: unknown): boolean {
@@ -1793,53 +1781,7 @@ export class TicketDataEngine {
 	}
 
 	private _parseTicketMd(content: string): IParsedTicketMd {
-		const result: IParsedTicketMd = {
-			profileData: {},
-			selfDefinedData: {},
-			attachments: [],
-			labels: readTicketLabels(content)
-		};
-		const lines = content.split(/\r?\n/);
-		let currentSection = 'overview';
-
-		for (const line of lines) {
-			if (line.startsWith('### Profile Data')) { currentSection = 'profile'; continue; }
-			if (line.startsWith('### Self Defined Data')) { currentSection = 'self_defined'; continue; }
-			if (line.startsWith('### Link')) { currentSection = 'link'; continue; }
-			if (line.startsWith('### Attachments Links')) { currentSection = 'attachments'; continue; }
-			if (line.startsWith('## ') || (line.startsWith('### ') && !line.includes('Profile') && !line.includes('Self') && !line.includes('Link') && !line.includes('Attachments'))) {
-				currentSection = 'overview';
-			}
-
-			const match = line.match(/^\s*-\s*\*\*([^*]+)\*\*:\s*(.*)$/);
-			if (match) {
-				const k = match[1].trim();
-				const v = match[2].trim();
-				if (k === 'Labels' && !/^\s/.test(line)) {
-					continue;
-				}
-				if (currentSection === 'profile') {
-					result.profileData[k] = v;
-				} else if (currentSection === 'self_defined') {
-					result.selfDefinedData[k] = v;
-				} else if (k === 'Status') {
-					result.status = v;
-				} else if (k === 'Priority') {
-					result.priority = v;
-				} else if (k === 'Current AI Agent') {
-					result.currentAiAgent = v;
-				} else if (k === 'Parent Path') {
-					result.parentPath = v;
-				} else if (k === 'Link To') {
-					result.linkTo = v;
-				} else if (k === 'Linked By') {
-					result.linkedBy = v;
-				}
-			} else if (currentSection === 'attachments' && line.trim().startsWith('- [')) {
-				result.attachments.push(line.trim().slice(2));
-			}
-		}
-		return result;
+		return parseTicketMdForTools(content);
 	}
 
 	private _parseReadmeMd(content: string): { title?: string; description?: string } {
