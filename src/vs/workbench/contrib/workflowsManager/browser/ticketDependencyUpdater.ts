@@ -103,7 +103,8 @@ function ticketSignature(text: string): string {
 /** Category of a status by its name when the workspace lifecycle does not know it. */
 function guessCategory(status: string | undefined): CanonicalStatusCategory {
 	const s = (status || '').toLowerCase();
-	if (/remove|cancel|archive|discard/.test(s)) { return 'Removed'; }
+	if (/archive/.test(s)) { return 'Archived'; }
+	if (/remove|cancel|discard/.test(s)) { return 'Removed'; }
 	if (/block|fail/.test(s)) { return 'Blocked'; }
 	if (/done|complete|closed|resolved|finish/.test(s)) { return 'Done'; }
 	if (/progress|review|verif|doing|testing/.test(s)) { return 'In Progress'; }
@@ -438,7 +439,7 @@ export class TicketDependencyUpdater {
 				const status = readTicketStatus(childText);
 				const category = categoryOf(status, settings.lifecycle);
 				let failing = false;
-				if (category !== 'Removed') {
+				if (category !== 'Removed' && category !== 'Archived') {
 					const lastRun = parseTicketLastRunRecord(await this._readAgentsFile(child.folder, TICKET_LAST_RUN_FILE_NAME, 16384));
 					const workflowRun = parseWorkflowRunsHead(await this._readAgentsFile(child.folder, 'workflow_runs.json', 4096));
 					failing = !!detectTicketFailure({ status, removed: false, lastRun, workflowRun });

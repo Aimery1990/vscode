@@ -547,7 +547,7 @@ export function runSummaryTone(s: IRunWithChildrenSummary, categoryOf: (status: 
 	if (s.waiting.length > 0 || s.cancelled.length > 0 || rootCategory === 'Blocked') {
 		return 'warning';
 	}
-	return !s.rootStatus || rootCategory === 'Done' ? 'success' : 'neutral';
+	return !s.rootStatus || rootCategory === 'Done' || rootCategory === 'Archived' ? 'success' : 'neutral';
 }
 
 /** "Running 3 of 7: ANYAG-0123…" */

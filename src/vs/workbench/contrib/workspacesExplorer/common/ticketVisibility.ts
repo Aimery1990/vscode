@@ -20,8 +20,8 @@ import { STATUS_CATEGORIES } from './workspaceLifecycle.js';
 export const HIDDEN_STATUS_CATEGORIES_STORAGE_KEY = 'anyagent.workspacesExplorer.hiddenStatusCategories';
 export const LEGACY_HIDE_FINISHED_TICKETS_STORAGE_KEY = 'anyagent.workspacesExplorer.hideFinishedTickets';
 
-/** The "Hide Done & Removed" preset. */
-export const FINISHED_CATEGORIES: readonly CanonicalStatusCategory[] = ['Done', 'Removed'];
+/** The "Hide Done, Archived & Removed" preset (CI-88: Archived is hidden together with Done). */
+export const FINISHED_CATEGORIES: readonly CanonicalStatusCategory[] = ['Done', 'Archived', 'Removed'];
 
 /** Parses the stored JSON array; unknown / malformed entries are dropped. Undefined or invalid input → nothing hidden. */
 export function parseHiddenCategories(raw: string | undefined): Set<CanonicalStatusCategory> {

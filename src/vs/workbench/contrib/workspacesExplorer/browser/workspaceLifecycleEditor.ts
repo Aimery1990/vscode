@@ -63,6 +63,7 @@ export const STATUS_LIFECYCLE_PRESETS: { readonly [name: string]: StatusCategory
 		'In Progress': ['In Progress'],
 		'Done': ['Done'],
 		'Blocked': ['Blocked'],
+		'Archived': [],
 		'Removed': ['Removed']
 	},
 	'Agile / Scrum': {
@@ -70,6 +71,7 @@ export const STATUS_LIFECYCLE_PRESETS: { readonly [name: string]: StatusCategory
 		'In Progress': ['Developing', 'Testing', 'Reviewing', 'Deploying'],
 		'Done': ['Done', 'Released'],
 		'Blocked': ['Blocked', 'On Hold'],
+		'Archived': [],
 		'Removed': ['Canceled']
 	},
 	'Kanban': {
@@ -77,7 +79,8 @@ export const STATUS_LIFECYCLE_PRESETS: { readonly [name: string]: StatusCategory
 		'In Progress': ['Doing'],
 		'Done': ['Done'],
 		'Blocked': ['Blocked'],
-		'Removed': ['Archived']
+		'Archived': ['Archived'],
+		'Removed': ['Removed']
 	}
 };
 

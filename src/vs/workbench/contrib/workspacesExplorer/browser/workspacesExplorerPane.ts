@@ -1111,7 +1111,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		} catch {
 			reason = undefined;
 		}
-		const matches = !!reason && (reason.status === 'Waiting' || (reason.status === 'Completed' && category === 'Done') || (reason.status === 'Failed' && category === 'Blocked'));
+		const matches = !!reason && (reason.status === 'Waiting' || (reason.status === 'Completed' && (category === 'Done' || category === 'Archived')) || (reason.status === 'Failed' && category === 'Blocked'));
 		chip.title = matches ? `Status: ${status} (${category})\n${reason!.reason}` : `Status: ${status} (${category})`;
 	}
 
@@ -1527,7 +1527,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					addItem('Show All', undefined, undefined, 'Show tickets of every status', () => {
 						this._setHiddenStatusCategories(new Set(), anchor);
 					});
-					addItem('Hide Done & Removed', undefined, undefined, 'Show only Todo, In Progress and Blocked tickets', () => {
+					addItem('Hide Done, Archived & Removed', undefined, undefined, 'Show only Todo, In Progress and Blocked tickets', () => {
 						this._setHiddenStatusCategories(new Set(FINISHED_CATEGORIES), anchor);
 					});
 				};
@@ -3222,7 +3222,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		})) as HTMLTextAreaElement;
 		descInput.placeholder = 'Brief purpose or detailed description of this workspace...';
 
-		// Ticket Statuses Lifecycle Matrix (5 Canonical Categories)
+		// Ticket Statuses Lifecycle Matrix (6 Canonical Categories, CI-88)
 		const statusCard = append(modalBody, $('.form-group', {
 			style: 'background: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px;'
 		}));
@@ -3234,7 +3234,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}));
 
 		const headerLeft = append(statusHeader, $('div', { style: 'display: flex; align-items: center; gap: 6px;' }));
-		append(headerLeft, $('label', { style: 'font-size: 11.5px; opacity: 0.85; font-weight: 500; cursor: pointer; color: inherit;' }, 'Ticket Statuses Lifecycle (5 Categories):'));
+		append(headerLeft, $('label', { style: 'font-size: 11.5px; opacity: 0.85; font-weight: 500; cursor: pointer; color: inherit;' }, 'Ticket Statuses Lifecycle (6 Categories):'));
 		const summarySpan = append(headerLeft, $('span', { style: 'font-size: 10px; opacity: 0.45;' }, '(Todo, In Progress, Done, Blocked, Removed)'));
 
 		const toggleBtn = append(statusHeader, $('span', {

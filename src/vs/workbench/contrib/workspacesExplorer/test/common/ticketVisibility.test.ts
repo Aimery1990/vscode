@@ -53,7 +53,7 @@ suite('ticketVisibility', () => {
 	});
 
 	test('migration from the legacy boolean', () => {
-		assert.deepStrictEqual([...resolveHiddenCategories(undefined, true)], ['Done', 'Removed']);
+		assert.deepStrictEqual([...resolveHiddenCategories(undefined, true)], ['Done', 'Archived', 'Removed']);
 		assert.strictEqual(resolveHiddenCategories(undefined, false).size, 0);
 		assert.strictEqual(resolveHiddenCategories(undefined, undefined).size, 0);
 		// the new key wins over the legacy one

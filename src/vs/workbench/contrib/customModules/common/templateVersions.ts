@@ -82,7 +82,7 @@ export function ticketVersionHint(liveVersion: number | undefined, ticketVersion
 const SEALED_STATUS_NAMES = new Set(['done', 'removed', 'archived', 'closed', 'completed', 'cancelled', 'canceled']);
 
 /**
- * CI-84: a ticket is sealed when its status is terminal: a status of the template whose category is Done or Removed,
+ * CI-84: a ticket is sealed when its status is terminal: a status of the template whose category is Done, Archived (CI-88) or Removed,
  * or (statuses not defined) Done / Removed / Archived / Closed / Completed / Cancelled.
  */
 export function isSealedTicketStatus(status: string | undefined, statuses: readonly IStatusDefinition[] | undefined): boolean {
@@ -93,7 +93,7 @@ export function isSealedTicketStatus(status: string | undefined, statuses: reado
 	const def = (statuses && statuses.length ? statuses : DEFAULT_STATUS_DEFINITIONS)
 		.find(d => (d.label || '').trim().toLowerCase() === s || (d.id || '').trim().toLowerCase() === s);
 	if (def) {
-		return def.category === 'Done' || def.category === 'Removed';
+		return def.category === 'Done' || def.category === 'Archived' || def.category === 'Removed';
 	}
 	return SEALED_STATUS_NAMES.has(s);
 }

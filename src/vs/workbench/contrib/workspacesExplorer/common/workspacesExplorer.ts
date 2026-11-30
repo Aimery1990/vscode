@@ -107,7 +107,11 @@ export interface ICreateResourceOptions {
 	subWorkflowSourceKnown?: boolean;
 }
 
-export type CanonicalStatusCategory = 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Removed';
+/**
+ * The canonical status categories. CI-88: 'Archived' is terminal like Done (finished work kept for the record): it counts
+ * as done for a parent, seals the ticket (no template hints) and, unlike Removed, stays visible in the tree.
+ */
+export type CanonicalStatusCategory = 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Archived' | 'Removed';
 
 export interface IWorkspaceStatusesInfo {
 	statuses: string[];

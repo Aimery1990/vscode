@@ -65,7 +65,7 @@ function sameText(a: string, b: string): boolean {
 
 /** The lifecycle statuses grouped by category (lifecycle order, duplicates dropped case-insensitively). */
 export function groupLifecycleStatuses(lifecycle: IWorkspaceLifecycleLike): { [cat in CanonicalStatusCategory]: string[] } {
-	const map: { [cat in CanonicalStatusCategory]: string[] } = { 'Todo': [], 'In Progress': [], 'Done': [], 'Blocked': [], 'Removed': [] };
+	const map: { [cat in CanonicalStatusCategory]: string[] } = { 'Todo': [], 'In Progress': [], 'Done': [], 'Blocked': [], 'Archived': [], 'Removed': [] };
 	const seen: string[] = [];
 	for (const raw of lifecycle.statuses) {
 		const status = raw.trim();
@@ -129,6 +129,10 @@ export function buildTicketBoard<T extends IBoardItemLike>(items: readonly T[], 
 			continue;
 		}
 		const statuses = byCategory[cat];
+		// CI-88: Archived is optional; a lifecycle without an Archived status gets no empty Archived group
+		if (cat === 'Archived' && statuses.length === 0) {
+			continue;
+		}
 		const canCreate = boardCategoryOffersCreate(cat);
 		const allColumns: IBoardStatusColumn<T>[] = statuses.map(status => ({ status, cards: buckets.get(status.toLowerCase()) ?? [], droppable: true, canCreate }));
 		const columns = options.showEmptyStatuses === false ? allColumns.filter(c => c.cards.length > 0) : allColumns;
@@ -237,7 +241,7 @@ export function collectBoardLabels(cards: readonly IBoardFilterableCard[], defin
 	return result;
 }
 
-/** Done / total of a ticket's direct children (removed children are not counted). */
+/** Done / total of a ticket's direct children (removed children are not counted; Archived counts as done, CI-88). */
 export function countSubtasks(children: readonly { readonly category?: CanonicalStatusCategory; readonly removed: boolean }[]): { readonly done: number; readonly total: number } {
 	let done = 0;
 	let total = 0;
@@ -246,7 +250,7 @@ export function countSubtasks(children: readonly { readonly category?: Canonical
 			continue;
 		}
 		total++;
-		if (child.category === 'Done') {
+		if (child.category === 'Done' || child.category === 'Archived') {
 			done++;
 		}
 	}

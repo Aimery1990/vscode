@@ -87,6 +87,13 @@ suite('ticketBoardModel', () => {
 		assert.deepStrictEqual(['Todo', 'In Progress', 'Done', 'Blocked', 'Removed', OTHER_BOARD_GROUP].map(k => boardCategoryOffersCreate(k as Parameters<typeof boardCategoryOffersCreate>[0])), [true, false, false, false, false, false]);
 	});
 
+	test('CI-88: an Archived status gets its own group (visible, after Blocked); none without one', () => {
+		const withArchived = lifecycle({ 'Todo': 'Todo', 'Done': 'Done', 'Blocked': 'Blocked', 'Archived': 'Archived', 'Removed': 'Removed' });
+		const board = buildTicketBoard([{ id: 'a', status: 'Archived' }, { id: 'b', status: 'Todo' }], withArchived, { showRemoved: false });
+		assert.deepStrictEqual(board.groups.map(g => g.kind), ['Todo', 'In Progress', 'Done', 'Blocked', 'Archived']);
+		assert.deepStrictEqual(board.groups[4].columns[0].cards.map(i => i.id), ['a']);
+	});
+
 	test('no Other group when every status is known', () => {
 		const board = buildTicketBoard([{ id: 'a', status: 'Done' }], ws, { showRemoved: false });
 		assert.deepStrictEqual(board.groups.map(g => g.kind), ['Todo', 'In Progress', 'Done', 'Blocked']);
@@ -94,7 +101,7 @@ suite('ticketBoardModel', () => {
 
 	test('lifecycle grouping drops duplicate statuses', () => {
 		const map = groupLifecycleStatuses({ statuses: ['Todo', 'todo', ' Doing ', 'Done'], getCategory: s => s?.trim() === 'Doing' ? 'In Progress' : s === 'Done' ? 'Done' : 'Todo' });
-		assert.deepStrictEqual(map, { 'Todo': ['Todo'], 'In Progress': ['Doing'], 'Done': ['Done'], 'Blocked': [], 'Removed': [] });
+		assert.deepStrictEqual(map, { 'Todo': ['Todo'], 'In Progress': ['Doing'], 'Done': ['Done'], 'Blocked': [], 'Archived': [], 'Removed': [] });
 	});
 
 	test('remembered Board mode keys', () => {

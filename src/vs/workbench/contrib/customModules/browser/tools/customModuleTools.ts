@@ -9,6 +9,7 @@ import { localize } from '../../../../../nls.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { ICustomModulesService } from '../../common/customModules.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
+import { STATUS_CATEGORIES } from '../../../workspacesExplorer/common/workspaceLifecycle.js';
 import { CustomFieldType, ICustomField, ICustomModule, IActionButton, IStatusDefinition, DEFAULT_STATUS_DEFINITIONS, normalizeFieldType } from '../../../entityPersistence/common/entityPersistence.js';
 import { resolveDefaultModel } from '../../../agentsManager/common/agentsManager.js';
 import { getTemplateNameClashError } from '../../common/templateNameClash.js';
@@ -433,7 +434,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					},
 					statuses: {
 						type: 'array',
-						description: 'Custom operational lifecycle statuses for tickets of this module type. If omitted, defaults to the 5 canonical stages (Todo, In Progress, Done, Blocked, Removed).',
+						description: 'Custom operational lifecycle statuses for tickets of this module type. If omitted, defaults to the 5 default stages (Todo, In Progress, Done, Blocked, Removed). Categories: Todo, In Progress, Done, Blocked, Archived (finished and kept for the record: counts as done, stays visible), Removed (cancelled: hidden).',
 						items: {
 							type: 'object',
 							properties: {
@@ -442,7 +443,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								color: { type: 'string', description: 'Hex color code for status stage badge' },
 								category: {
 									type: 'string',
-									enum: ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed'],
+									enum: [...STATUS_CATEGORIES],
 									description: 'Canonical lifecycle bucket to map this custom status into'
 								},
 								description: { type: 'string', description: 'Optional description of what this stage represents' }
@@ -703,7 +704,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			let cleanedStatuses: IStatusDefinition[] | undefined;
 			if (Array.isArray(params.statuses) && params.statuses.length > 0) {
 				cleanedStatuses = params.statuses.map((st: IStatusDefinition, sIdx: number) => {
-					const cat = ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed'].includes(st.category) ? st.category : 'Todo';
+					const cat = (STATUS_CATEGORIES as readonly string[]).includes(st.category) ? st.category : 'Todo';
 					return {
 						id: (st.id || `status_${sIdx + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_'),
 						label: (st.label || st.id || `Status ${sIdx + 1}`).trim(),

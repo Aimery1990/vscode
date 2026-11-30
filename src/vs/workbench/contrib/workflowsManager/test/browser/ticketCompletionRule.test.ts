@@ -20,7 +20,7 @@ import { runTicketWithChildren } from '../../browser/runTicketWithChildren.js';
 import { getTicketDependencyUpdater } from '../../browser/ticketDependencyUpdater.js';
 import { ITicketRunOptions, ITicketRunResult, ITicketWorkflowRuntimeService } from '../../browser/ticketWorkflowRuntime.js';
 
-const MAPPING: { [status: string]: CanonicalStatusCategory } = { 'Todo': 'Todo', 'In Progress': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Removed': 'Removed' };
+const MAPPING: { [status: string]: CanonicalStatusCategory } = { 'Todo': 'Todo', 'In Progress': 'In Progress', 'Done': 'Done', 'Blocked': 'Blocked', 'Archived': 'Archived', 'Removed': 'Removed' };
 
 /** A ticket.md; `type` "checked" has a Check card, "plain" has only a text card (UI-52: it runs too). */
 function ticketMd(id: string, status: string, type: 'checked' | 'plain', extra = ''): string {
@@ -122,6 +122,24 @@ suite('CI-75 / UI-52 completion rule — updater, "After a run" precedence, Run 
 		// re-run passes → Done
 		await ownRun(updater, 'P-1', { status: 'Completed' });
 		assert.strictEqual(await status('P-1'), 'Done');
+	});
+
+	test('CI-88: an Archived child counts like Done for its parent (even with an old failed run), never as failed or blocking', async () => {
+		await family();
+		await lastRun('P-1/C-2', { status: 'Failed', at: at(), failedStep: 'Result Is Pass' });
+		await write('P-1/C-2', ticketMd('C-2', 'Archived', 'checked'));
+		const updater = getTicketDependencyUpdater(deps);
+		updater.invalidate();
+		await updater.prime([root]);
+		await ownRun(updater, 'P-1', { status: 'Completed' });
+		assert.strictEqual(await status('P-1'), 'Done');
+		const state = await updater.describeCompletion(folder('P-1'));
+		assert.strictEqual(state?.result.result, 'done');
+		// an Archived ticket itself is never changed automatically
+		await write('P-1', ticketMd('P-1', 'Archived', 'checked', '- **Follow Children**: On\n'));
+		await lastRun('P-1/C-1', { status: 'Failed', at: at(), failedStep: 'Result Is Pass' });
+		await changeChild(updater, 'P-1/C-1', ticketMd('C-1', 'Blocked', 'checked'));
+		assert.strictEqual(await status('P-1'), 'Archived');
 	});
 
 	test('waiting: the own run passed but a child is in progress → no change, and dependents see no success', async () => {

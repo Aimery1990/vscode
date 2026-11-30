@@ -12,7 +12,7 @@ import { parseTicketLabels, serializeTicketLabels, TICKET_LABELS_FIELD_KEY } fro
  * twice: as top-level lines in "Profile Data" and as `  - **Key**: value` entries of "Self Defined Data Value".
  */
 
-export const STATUS_CATEGORIES: readonly CanonicalStatusCategory[] = ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed'];
+export const STATUS_CATEGORIES: readonly CanonicalStatusCategory[] = ['Todo', 'In Progress', 'Done', 'Blocked', 'Archived', 'Removed'];
 
 /** Colors of the canonical status categories (lifecycle matrix, Workspaces tree status chips). */
 export const STATUS_CATEGORY_COLORS: { [cat in CanonicalStatusCategory]: { text: string; bg: string; border: string } } = {
@@ -20,8 +20,33 @@ export const STATUS_CATEGORY_COLORS: { [cat in CanonicalStatusCategory]: { text:
 	'In Progress': { text: '#38bdf8', bg: 'rgba(56, 189, 248, 0.16)', border: 'rgba(56, 189, 248, 0.3)' },
 	'Done': { text: '#34d399', bg: 'rgba(52, 211, 153, 0.16)', border: 'rgba(52, 211, 153, 0.3)' },
 	'Blocked': { text: '#f87171', bg: 'rgba(248, 113, 113, 0.16)', border: 'rgba(248, 113, 113, 0.3)' },
+	'Archived': { text: '#93c5fd', bg: 'rgba(147, 197, 253, 0.16)', border: 'rgba(147, 197, 253, 0.3)' },
 	'Removed': { text: '#94a3b8', bg: 'rgba(148, 163, 184, 0.16)', border: 'rgba(148, 163, 184, 0.3)' }
 };
+
+/**
+ * The category of a status the workspace lifecycle does not map, guessed from its name. CI-88: a name with "archive"
+ * is Archived (it used to be Removed).
+ */
+export function inferStatusCategory(name: string): CanonicalStatusCategory {
+	const lower = name.toLowerCase();
+	if (lower.includes('progress') || lower.includes('dev') || lower.includes('doing') || lower.includes('test') || lower.includes('review') || lower.includes('deploy') || lower.includes('working') || lower.includes('wip')) {
+		return 'In Progress';
+	}
+	if (lower.includes('done') || lower.includes('finish') || lower.includes('complete') || lower.includes('release') || lower.includes('close') || lower.includes('merged')) {
+		return 'Done';
+	}
+	if (lower.includes('block') || lower.includes('fail') || lower.includes('hold') || lower.includes('pause') || lower.includes('wait') || lower.includes('reject') || lower.includes('issue')) {
+		return 'Blocked';
+	}
+	if (lower.includes('archive')) {
+		return 'Archived';
+	}
+	if (lower.includes('remove') || lower.includes('cancel') || lower.includes('discard') || lower.includes('delete') || lower.includes('trash')) {
+		return 'Removed';
+	}
+	return 'Todo';
+}
 
 export const TICKET_STATUSES_KEY = 'Ticket Statuses';
 export const STATUS_MAPPING_KEY = 'Status Mapping';
@@ -38,11 +63,11 @@ export interface IWorkspaceLifecycleConfig {
 }
 
 export function createEmptyCategoryMap(): StatusCategoryMap {
-	return { 'Todo': [], 'In Progress': [], 'Done': [], 'Blocked': [], 'Removed': [] };
+	return { 'Todo': [], 'In Progress': [], 'Done': [], 'Blocked': [], 'Archived': [], 'Removed': [] };
 }
 
 export function createDefaultCategoryMap(): StatusCategoryMap {
-	return { 'Todo': ['Todo'], 'In Progress': ['In Progress'], 'Done': ['Done'], 'Blocked': ['Blocked'], 'Removed': ['Removed'] };
+	return { 'Todo': ['Todo'], 'In Progress': ['In Progress'], 'Done': ['Done'], 'Blocked': ['Blocked'], 'Archived': [], 'Removed': ['Removed'] };
 }
 
 export function cloneCategoryMap(map: StatusCategoryMap): StatusCategoryMap {

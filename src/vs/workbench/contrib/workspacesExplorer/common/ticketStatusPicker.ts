@@ -11,7 +11,7 @@ import { STATUS_CATEGORIES, STATUS_CATEGORY_COLORS } from './workspaceLifecycle.
  *
  * - The effective lifecycle of a ticket is its template's `statuses` when the template defines any, else the
  *   workspace lifecycle (the same rule as the AI edit button's options).
- * - Status options are grouped by the 5 canonical categories (in canonical order, empty groups dropped).
+ * - Status options are grouped by the canonical categories (in canonical order, empty groups dropped; CI-88 added Archived).
  * - Priorities are the app's 5 levels (`Very High` .. `Very Low`).
  */
 

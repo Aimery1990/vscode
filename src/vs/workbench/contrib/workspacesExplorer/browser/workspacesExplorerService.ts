@@ -13,7 +13,7 @@ import { describeTicketCheckRun, detectTicketFailure, hasCheckComponent, ITicket
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ITicketLabelDefinition, parseLabelDefinitions, renameTicketLabels, serializeLabelDefinitions, TICKET_LABELS_METADATA_KEY } from '../common/ticketLabels.js';
-import { migrateStatus, readTicketLabels, readTicketStatus, REMOVED_STATUS_KEY, setTicketLabelsLine, setTicketStatusLine, STATUS_MAPPING_KEY, TICKET_STATUSES_KEY, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
+import { inferStatusCategory, migrateStatus, readTicketLabels, readTicketStatus, REMOVED_STATUS_KEY, setTicketLabelsLine, setTicketStatusLine, STATUS_MAPPING_KEY, TICKET_STATUSES_KEY, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspacesService, isRecentFolder, isRecentWorkspace } from '../../../../platform/workspaces/common/workspaces.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -1268,7 +1268,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		}
 	}
 
-	/** Whether a ticket with `status` is hidden from the tree unless "show removed items" is on. */
+	/** Whether a ticket with `status` is hidden from the tree unless "show removed items" is on (CI-88: Archived is not). */
 	private _isRemovedStatus(status: string | undefined, wsStatuses: IWorkspaceStatusesInfo): boolean {
 		if (!status) {
 			return false;
@@ -1278,8 +1278,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			lower === wsStatuses.removedStatus.toLowerCase() ||
 			lower === 'removed' ||
 			lower === 'canceled' ||
-			lower === 'cancelled' ||
-			lower === 'archived';
+			lower === 'cancelled';
 	}
 
 	/**
@@ -1596,35 +1595,18 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			return cached.info;
 		}
 
-		const inferCategory = (name: string): CanonicalStatusCategory => {
-			const lower = name.toLowerCase();
-			if (lower.includes('progress') || lower.includes('dev') || lower.includes('doing') || lower.includes('test') || lower.includes('review') || lower.includes('deploy') || lower.includes('working') || lower.includes('wip')) {
-				return 'In Progress';
-			}
-			if (lower.includes('done') || lower.includes('finish') || lower.includes('complete') || lower.includes('release') || lower.includes('close') || lower.includes('merged')) {
-				return 'Done';
-			}
-			if (lower.includes('block') || lower.includes('fail') || lower.includes('hold') || lower.includes('pause') || lower.includes('wait') || lower.includes('reject') || lower.includes('issue')) {
-				return 'Blocked';
-			}
-			if (lower.includes('remove') || lower.includes('cancel') || lower.includes('archive') || lower.includes('discard') || lower.includes('delete') || lower.includes('trash')) {
-				return 'Removed';
-			}
-			return 'Todo';
-		};
-
 		const buildInfo = (statuses: string[], mapping: { [key: string]: CanonicalStatusCategory }, removedStatus?: string, labels: readonly ITicketLabelDefinition[] = []): IWorkspaceStatusesInfo => {
 			const safeStatuses = statuses.length > 0 ? statuses : ['Todo', 'In Progress', 'Done', 'Blocked', 'Removed'];
 			const safeMapping: { [key: string]: CanonicalStatusCategory } = { ...mapping };
 			for (const st of safeStatuses) {
 				if (!safeMapping[st]) {
-					safeMapping[st] = inferCategory(st);
+					safeMapping[st] = inferStatusCategory(st);
 				}
 			}
 
 			let rem = removedStatus;
 			if (!rem || !safeStatuses.some(s => s.toLowerCase() === rem!.toLowerCase())) {
-				rem = safeStatuses.find(s => safeMapping[s] === 'Removed') || safeStatuses.find(s => /remove|cancel|archive|discard/i.test(s)) || safeStatuses[safeStatuses.length - 1];
+				rem = safeStatuses.find(s => safeMapping[s] === 'Removed') || safeStatuses.find(s => /remove|cancel|discard/i.test(s)) || safeStatuses[safeStatuses.length - 1];
 			}
 
 			const initial = safeStatuses.find(s => safeMapping[s] === 'Todo') || safeStatuses[0] || 'Todo';
@@ -1640,7 +1622,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					if (safeMapping[statusName]) { return safeMapping[statusName]; }
 					const matchedKey = Object.keys(safeMapping).find(k => k.toLowerCase() === statusName.toLowerCase());
 					if (matchedKey) { return safeMapping[matchedKey]; }
-					return inferCategory(statusName);
+					return inferStatusCategory(statusName);
 				}
 			};
 		};

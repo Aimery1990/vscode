@@ -37,7 +37,7 @@ function isRemovedStatus(status: string | undefined, lifecycle: IWorkspaceStatus
 	} catch {
 		// fall back to the name
 	}
-	return /remove|cancel|archive|discard/i.test(status);
+	return /remove|cancel|discard/i.test(status);
 }
 
 /** A metadata value without quotes; `None` and empty are no value. */

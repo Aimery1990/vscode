@@ -66,6 +66,7 @@ import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, rende
 import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { STATUS_CATEGORIES } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { changeTicketsToVersion, showTicketsUsingTemplate } from './templateTicketsUpdate.js';
 import { showTemplateVersionHistory } from './templateVersionHistory.js';
 import { hasUnsavedChanges, templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
@@ -16686,7 +16687,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const catSel = append(row, $('select.monaco-select', {
 						style: 'padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: #1a1a1a; color: inherit; cursor: pointer;'
 					})) as HTMLSelectElement;
-					['Todo', 'In Progress', 'Done', 'Blocked', 'Removed'].forEach(cat => {
+					STATUS_CATEGORIES.forEach(cat => {
 						const opt = append(catSel, $('option', { value: cat }, cat)) as HTMLOptionElement;
 						if (st.category === cat) {
 							opt.selected = true;

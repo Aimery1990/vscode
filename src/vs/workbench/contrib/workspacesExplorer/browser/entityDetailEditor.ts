@@ -42,11 +42,11 @@ import { IAgentsManagerService, IAgentItem, IAgentCredential, IAgentCredentialSe
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { IWorkspacesExplorerService, IWorkspaceStatusesInfo } from '../common/workspacesExplorer.js';
+import { CanonicalStatusCategory, IWorkspacesExplorerService, IWorkspaceStatusesInfo } from '../common/workspacesExplorer.js';
 import { getLabelColor, hasTicketLabel, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
 import { ensureThemedControlRules, openWorkspaceLifecycleDialog, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLifecycleEditor.js';
 import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOn, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
-import { readTopLevelMetadata } from '../common/workspaceLifecycle.js';
+import { readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { getTicketDependencyUpdater, invalidateTicketDependencyIndex, ITicketCompletionState } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { AFTER_A_RUN_RULE_NOTE, CompletionPanelSection, describeCompletionPanel } from '../common/ticketCompletionRule.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
@@ -1092,7 +1092,8 @@ export class EntityDetailEditor extends EditorPane {
 			if (lower.includes('progress') || lower.includes('dev') || lower.includes('doing') || lower.includes('test') || lower.includes('review') || lower.includes('deploy')) { return 'In Progress'; }
 			if (lower.includes('done') || lower.includes('finish') || lower.includes('complete') || lower.includes('release')) { return 'Done'; }
 			if (lower.includes('block') || lower.includes('fail') || lower.includes('hold')) { return 'Blocked'; }
-			if (lower.includes('remove') || lower.includes('cancel') || lower.includes('archive')) { return 'Removed'; }
+			if (lower.includes('archive')) { return 'Archived'; }
+			if (lower.includes('remove') || lower.includes('cancel')) { return 'Removed'; }
 			return 'Todo';
 		}
 	};
@@ -2772,7 +2773,7 @@ export class EntityDetailEditor extends EditorPane {
 
 		if (Array.isArray(mod.statuses) && mod.statuses.length > 0) {
 			const stNames = mod.statuses.map(s => s.label || s.id);
-			const mapping: { [status: string]: 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Removed' } = {};
+			const mapping: { [status: string]: CanonicalStatusCategory } = {};
 			for (const s of mod.statuses) {
 				const stLabel = s.label || s.id;
 				mapping[stLabel] = s.category || 'Todo';
@@ -21834,6 +21835,10 @@ ${interpolatedPrompt}`;
 			statusColor = '#f87171';
 			statusBg = 'rgba(248, 113, 113, 0.16)';
 			statusBorder = 'rgba(248, 113, 113, 0.35)';
+		} else if (statusCategory === 'Archived') {
+			statusColor = STATUS_CATEGORY_COLORS['Archived'].text;
+			statusBg = STATUS_CATEGORY_COLORS['Archived'].bg;
+			statusBorder = 'rgba(147, 197, 253, 0.35)';
 		} else if (statusCategory === 'Removed') {
 			statusColor = '#94a3b8';
 			statusBg = 'rgba(148, 163, 184, 0.16)';
@@ -25153,7 +25158,8 @@ ${interpolatedPrompt}`;
 										{ id: 'In Progress', label: 'In Progress', color: '#fbbf24', bg: 'rgba(251, 191, 36, 0.15)', desc: 'Active development' },
 										{ id: 'Done', label: 'Done', color: '#34d399', bg: 'rgba(52, 211, 153, 0.15)', desc: 'Completed & delivered' },
 										{ id: 'Blocked', label: 'Blocked', color: '#f43f5e', bg: 'rgba(244, 63, 94, 0.15)', desc: 'Waiting / on hold' },
-										{ id: 'Removed', label: 'Removed', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.15)', desc: 'Archived / purged' }
+										{ id: 'Archived', label: 'Archived', color: '#93c5fd', bg: 'rgba(147, 197, 253, 0.15)', desc: 'Finished, kept for the record' },
+										{ id: 'Removed', label: 'Removed', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.15)', desc: 'Cancelled / purged' }
 									];
 
 									const categoryGroupMap: { [cat: string]: string[] } = {
@@ -25161,6 +25167,7 @@ ${interpolatedPrompt}`;
 										'In Progress': [],
 										'Done': [],
 										'Blocked': [],
+										'Archived': [],
 										'Removed': []
 									};
 									for (const [st, cat] of Object.entries(mappingObj)) {

@@ -1090,7 +1090,7 @@ export interface IStatusDefinition {
 	id: string;
 	label: string;
 	color: string;
-	category: 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Removed';
+	category: 'Todo' | 'In Progress' | 'Done' | 'Blocked' | 'Archived' | 'Removed';
 	description?: string;
 }
 

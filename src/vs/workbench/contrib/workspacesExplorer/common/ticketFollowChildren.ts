@@ -83,10 +83,16 @@ export interface IChildOutcomeInput {
 	readonly independent?: boolean;
 }
 
-/** A child's outcome for its parent; 'ignored' for a Removed child or one independent from its parent (CI-64). */
+/**
+ * A child's outcome for its parent; 'ignored' for a Removed child or one independent from its parent (CI-64).
+ * CI-88: an Archived child is finished work and counts like Done (success), even with an old failed run.
+ */
 export function childOutcome(input: IChildOutcomeInput): FollowedOutcome | 'ignored' {
 	if (input.statusCategory === 'Removed' || input.independent) {
 		return 'ignored';
+	}
+	if (input.statusCategory === 'Archived') {
+		return 'success';
 	}
 	if (input.failing || input.statusCategory === 'Blocked') {
 		return 'failed';
@@ -150,9 +156,9 @@ export function evaluateFollowedTickets(children: readonly IFollowedState[], dep
 	return { result: 'success', summary: `All ${total} passed (children ${list(childIds)}; Depends On ${list(depIds)})` };
 }
 
-/** Whether a ticket may change automatically at all: not a workspace root ticket, not Removed. */
+/** Whether a ticket may change automatically at all: not a workspace root ticket, not Removed, not Archived (CI-88). */
 export function canFollow(ticketType: string | undefined, statusCategory: CanonicalStatusCategory | undefined): boolean {
-	return !NEVER_FOLLOWING_TICKET_TYPES.includes((ticketType || '').trim().toLowerCase()) && statusCategory !== 'Removed';
+	return !NEVER_FOLLOWING_TICKET_TYPES.includes((ticketType || '').trim().toLowerCase()) && statusCategory !== 'Removed' && statusCategory !== 'Archived';
 }
 
 /**
