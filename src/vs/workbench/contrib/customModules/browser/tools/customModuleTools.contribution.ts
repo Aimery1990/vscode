@@ -10,6 +10,8 @@ import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/w
 import { DeleteCustomModuleTool, GenerateCustomModuleTool, ListCustomModulesTool, ToggleCustomModuleStatusTool } from './customModuleTools.js';
 import { IWorkflowExecutionService } from '../../../workflowsManager/common/workflowExecutionService.js';
 import { prepareTemplateSubWorkflowCards } from '../subWorkflowTemplateCard.js';
+import { ICredentialVaultService } from '../../common/credentialVault.js';
+import { ListCredentialsTool } from './credentialTools.js';
 
 export class CustomModuleToolsContribution extends Disposable implements IWorkbenchContribution {
 
@@ -20,6 +22,7 @@ export class CustomModuleToolsContribution extends Disposable implements IWorkbe
 		@ICustomModulesService customModulesService: ICustomModulesService,
 		@IWorkspacesExplorerService workspacesExplorerService: IWorkspacesExplorerService,
 		@IWorkflowExecutionService workflowExecutionService: IWorkflowExecutionService,
+		@ICredentialVaultService credentialVaultService: ICredentialVaultService,
 	) {
 		super();
 
@@ -33,6 +36,9 @@ export class CustomModuleToolsContribution extends Disposable implements IWorkbe
 		this._register(toolsService.registerTool(genTool.getToolData(), genTool));
 		this._register(toolsService.registerTool(toggleTool.getToolData(), toggleTool));
 		this._register(toolsService.registerTool(deleteTool.getToolData(), deleteTool));
+		// CI-34: credential titles / item names only (AI tools can reference credentials but never read values)
+		const credentialsTool = new ListCredentialsTool(credentialVaultService);
+		this._register(toolsService.registerTool(credentialsTool.getToolData(), credentialsTool));
 	}
 }
 

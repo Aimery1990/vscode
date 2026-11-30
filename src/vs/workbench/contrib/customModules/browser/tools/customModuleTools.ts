@@ -16,6 +16,7 @@ import { getTemplateNameClashError } from '../../common/templateNameClash.js';
 import { keepExistingComponentNames } from '../../common/componentNames.js';
 import { CARD_OUTPUT_RULES, IAiBasePrimitive, IComponentConfigProp, buildAiBasePrimitives, describeAiConfigProps, getAiConfigProps, getAiTemplateComponentTypes, getSecretPropNames } from '../../common/componentRegistry.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../common/componentConfigSchema.js';
+import { CREDENTIAL_MASK, isPlaintextSecretValue } from '../../common/credentialVault.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
 export const GenerateCustomModuleToolId = 'anyagent_generate_custom_module';
@@ -83,6 +84,26 @@ function aiFieldTypes(): string[] {
 function describeBasePrimitives(): string {
 	const types = aiFieldTypes();
 	return `${types.length} base primitives: ${types.join(', ')}`;
+}
+
+/**
+ * CI-34: the fields as AI tools may see them: a plain-text secret (older templates) is replaced with •••• so an AI
+ * tool never reads a secret value; credential references and {variables} are kept (they are not values).
+ */
+export function hideSecretValuesForAi(fields: readonly ICustomField[]): ICustomField[] {
+	const secretNames = getSecretPropNames();
+	return fields.map(field => {
+		const copy: ICustomField = { ...field };
+		for (const name of secretNames) {
+			if (isPlaintextSecretValue(Reflect.get(copy, name))) {
+				Reflect.set(copy, name, CREDENTIAL_MASK);
+			}
+		}
+		if (Array.isArray(copy.credentials)) {
+			copy.credentials = copy.credentials.map(c => isPlaintextSecretValue(c.value) ? { ...c, value: CREDENTIAL_MASK } : c);
+		}
+		return copy;
+	});
 }
 
 /** Secret settings that must be variable references, generated from the registry. */
@@ -172,7 +193,7 @@ export class ListCustomModulesTool implements IToolImpl {
 				type_definition: m.description || '',
 				type_prompt: m.prompt || '',
 				field_count: m.fields?.length || 0,
-				fields: m.fields || []
+				fields: hideSecretValuesForAi(m.fields || [])
 			}));
 
 			const reusableClassesSummary = compositeComponents.map(c => ({
@@ -409,7 +430,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								},
 								config: {
 									type: 'object',
-									description: `Component settings, by type (all optional; omitted settings use the defaults): ${describeAiConfigProps()}. Every type also accepts outputVariableName, disabled and required; runnable cards (git, shell, python, http_request, prompt, tts, browser, table, ssh, create_tickets, run_tickets, sub_workflow, check ...) also accept ignoreError (true: a REPORTED error result of the card - non-zero exit code, HTTP 4xx / 5xx, a failed Check - does not stop the run or count against the ticket; the card shows 'Failed (ignored)' and its output variable holds the error output; crashes, exceptions, programs that cannot start, invalid settings and timeouts still fail the run). To test an expected failure, set ignoreError: true on that card and add a 'check' card after it (checkValue: '{its_variable}', checkCriteria: {conditions: [{op: 'contains', value: '<expected error text>', ignoreCase: true}]}). How later cards use a card's output: ${CARD_OUTPUT_RULES} Secrets (${describeSecretProps()}) MUST be a variable reference like {API_TOKEN}, never the plain value. Browser credentials are [{key, value}] pairs referenced in defaultUrl as {key}. Inputs use 'parameters', Output uses 'outputSpecs', table columns use 'tableColumns'.`,
+									description: `Component settings, by type (all optional; omitted settings use the defaults): ${describeAiConfigProps()}. Every type also accepts outputVariableName, disabled and required; runnable cards (git, shell, python, http_request, prompt, tts, browser, table, ssh, create_tickets, run_tickets, sub_workflow, check ...) also accept ignoreError (true: a REPORTED error result of the card - non-zero exit code, HTTP 4xx / 5xx, a failed Check - does not stop the run or count against the ticket; the card shows 'Failed (ignored)' and its output variable holds the error output; crashes, exceptions, programs that cannot start, invalid settings and timeouts still fail the run). To test an expected failure, set ignoreError: true on that card and add a 'check' card after it (checkValue: '{its_variable}', checkCriteria: {conditions: [{op: 'contains', value: '<expected error text>', ignoreCase: true}]}). How later cards use a card's output: ${CARD_OUTPUT_RULES} Secrets (${describeSecretProps()}) MUST be a credential reference like {{credential:Title/item}} (list the titles / items with anyagent_list_credentials; you can never read the values) or a variable reference like {API_TOKEN}, never the plain value. Browser credentials are [{key, value}] pairs referenced in defaultUrl as {key}. Inputs use 'parameters', Output uses 'outputSpecs', table columns use 'tableColumns'.`,
 									additionalProperties: true
 								},
 								outputSpecs: {

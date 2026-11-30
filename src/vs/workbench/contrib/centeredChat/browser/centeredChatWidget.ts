@@ -3215,6 +3215,7 @@ AVAILABLE ANYAGENT TOOLS:
 - anyagent_generate_custom_module: Synthesize and register a new Custom Module (entity type schema) or update an existing module with Type Definition, Type Prompt, and fields composed from Base Primitives and Reusable Classes.
 - anyagent_toggle_custom_module_status: Disable (deactivate) or re-enable an existing custom module so it hides or shows in ticket type options.
 - anyagent_delete_custom_module: Permanently delete an existing custom module's YAML schema file.
+- anyagent_list_credentials: List the user's credentials (Settings → Credentials) by Title and item name only, with the {{credential:Title/item}} reference to put into secret component settings. You can never read credential values.
 
 CRITICAL PARAMETER DISCIPLINE:
 When the user context contains a structured tag like [Workspace: <WSP> | Ticket: <TICKET_ID> | Target: <FIELD>] or [Ticket: <TICKET_ID> | Target: <FIELD>]:
@@ -3825,7 +3826,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			'anyagent_list_custom_modules',
 			'anyagent_generate_custom_module',
 			'anyagent_toggle_custom_module_status',
-			'anyagent_delete_custom_module'
+			'anyagent_delete_custom_module',
+			'anyagent_list_credentials'
 		];
 		const tools: IAnthropicTool[] = [];
 		for (const id of toolIds) {
@@ -3854,7 +3856,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			'anyagent_list_custom_modules',
 			'anyagent_generate_custom_module',
 			'anyagent_toggle_custom_module_status',
-			'anyagent_delete_custom_module'
+			'anyagent_delete_custom_module',
+			'anyagent_list_credentials'
 		];
 		const tools: IOpenAITool[] = [];
 		for (const id of toolIds) {
@@ -3886,7 +3889,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			'anyagent_list_custom_modules',
 			'anyagent_generate_custom_module',
 			'anyagent_toggle_custom_module_status',
-			'anyagent_delete_custom_module'
+			'anyagent_delete_custom_module',
+			'anyagent_list_credentials'
 		];
 		const declarations: IFunctionDeclaration[] = [];
 		for (const id of toolIds) {
