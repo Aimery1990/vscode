@@ -515,7 +515,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 	private _attachCredentialPicker(input: HTMLInputElement, fieldLabel: string, secret: boolean, extraHidden?: HTMLElement[]): void {
 		const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel, secret, extraHidden });
-		picker.element.style.flex = '1 1 auto';
+		// inline after the input in a row: the input keeps the free width, the picker takes what its buttons need
+		picker.element.style.width = 'auto';
+		picker.element.style.flex = '0 1 auto';
 	}
 
 	private _syncDraft(immediate: boolean = false): void {
