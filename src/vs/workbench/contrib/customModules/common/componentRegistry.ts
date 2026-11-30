@@ -79,8 +79,11 @@ export interface IComponentOutputVar {
 	readonly name: string;
 	/** Type and shape of the value. */
 	readonly type: string;
-	/** Which run publishes it: a ticket run, a workflow node run, or both. */
-	readonly when: 'both' | 'ticket' | 'node';
+	/**
+	 * Which run publishes it. Always `both` (CI-48): a component publishes the same variables (names and types) in a
+	 * ticket run and in a workflow node run; componentOutputParity.test.ts checks it on the real runtime.
+	 */
+	readonly when: 'both';
 	readonly description: string;
 	readonly example?: string;
 	/**
@@ -425,7 +428,7 @@ export const COMPONENT_SPECS = {
 		ai: 'exposed',
 		purpose: 'Plays a local audio / video file; optional timed subtitles and dictation practice.',
 		description: 'Local HTML5 Audio & Video player supporting MP3, MP4, WAV, M4A, AAC, OGG, FLAC, WebM, MOV, etc. with drag-and-drop file import and 0.25x-2.0x playback speed control. Optional subtitles + dictation (mediaSubtitlesEnabled: true): extracts timed subtitles with a voice model (mediaSubtitleProvider openai|aliyun|gemini|custom or empty for the active voice model, mediaSubtitleModel e.g. whisper-1 / qwen3-asr-flash-us / gemini-2.5-flash, mediaSubtitleLanguage hint), limits mediaMaxUploadMb (default 200) and mediaMaxDurationMin (0 = none), mediaSubtitleDisplayMode single|scroll|dictation (dictation = Dictation practice), mediaDictationUnit segment|seconds with mediaDictationSeconds (>= 1), mediaDictationAutoPause = "Dictation mode" (default true: stop after each sentence / unit so the user can type what they hear; false: playback keeps going). A ticket run uses saved subtitles of the same file or extracts them during the run (a failed extraction fails the step).',
-		runtime: 'Resolves the media file path and detects audio vs. video. With subtitles enabled (tickets only): uses the saved subtitles of the same file, otherwise extracts them now; a failed or refused extraction fails the step. Publishes the file path, or the timed subtitle text when subtitles exist.',
+		runtime: 'Resolves the media file path and detects audio vs. video. With subtitles enabled: uses the saved subtitles of the same file, otherwise extracts them now (saved in the ticket, or for a workflow node in the workflow folder); a failed or refused extraction fails the step. Publishes the file path, or in a ticket run the timed subtitle text when subtitles exist (a workflow node keeps the file path as its output).',
 		props: [
 			{ name: 'mediaFilePath', kind: 'string', required: true, ticketValue: true, description: 'Local media file path.' },
 			{ name: 'mediaPlaybackRate', kind: 'number', default: 1, description: 'Playback speed (0.25 - 2).' },
@@ -446,10 +449,10 @@ export const COMPONENT_SPECS = {
 			{ name: 'mediaMimeType', kind: 'string', role: 'state', description: 'Detected MIME type.' }
 		],
 		outputs: [
-			{ name: '{var}', type: 'string', when: 'both', description: 'media file path; with subtitles extracted (ticket run): the timed subtitle text, one "[start - end] text" line per segment', example: '"[0:01.2 - 0:03.4] Hello there"' },
+			{ name: '{var}', type: 'string', when: 'both', description: 'media file path; in a ticket run with subtitles extracted: the timed subtitle text, one "[start - end] text" line per segment (a workflow node keeps the path)', example: '"[0:01.2 - 0:03.4] Hello there"' },
 			{ name: '{Label}', type: 'string', when: 'both', description: 'same value in Python, by the card title' },
-			{ name: '{Label Subtitles}', type: 'string', when: 'ticket', description: 'timed subtitle text, when subtitles are enabled and extracted', internal: true },
-			{ name: '{Label Path}', type: 'string', when: 'ticket', description: 'media file path, when subtitles are enabled and extracted', internal: true }
+			{ name: '{Label Subtitles}', type: 'string', when: 'both', description: 'timed subtitle text, when subtitles are enabled and extracted', internal: true },
+			{ name: '{Label Path}', type: 'string', when: 'both', description: 'media file path, when subtitles are enabled and extracted', internal: true }
 		],
 		example: {
 			id: 'media_player_1',
@@ -461,7 +464,7 @@ export const COMPONENT_SPECS = {
 			mediaSubtitleDisplayMode: 'dictation',
 			mediaDictationAutoPause: true
 		},
-		notes: ['In a workflow node (no ticket) subtitles are not extracted.', 'Subtitles are saved as attachments/subtitles_<field>.json in the ticket.'],
+		notes: ['Subtitles are saved as attachments/subtitles_<field>.json in the ticket (in a workflow node: in the workflow folder).'],
 		help: {
 			badge: 'Local Media Playback',
 			summary: 'Plays local MP3 audio, MP4 video, and other browser-compatible audio/video formats (WAV, M4A, AAC, OGG, FLAC, WebM, MOV, M4V, etc.) directly inside the Workflow or Ticket using native HTML5 Audio / Video capabilities.',
@@ -478,7 +481,7 @@ export const COMPONENT_SPECS = {
 			headline: 'How RUN_TICKETS Executes MP3 / MP4 Player Primitive',
 			steps: [
 				{ step: '1. File Path Resolution', detail: 'Resolves the imported local media file path and auto-detects Audio vs. Video format.' },
-				{ step: '2. Subtitles (when enabled)', detail: 'Uses the saved subtitles when they were extracted from this same file (name / path and size); otherwise extracts them now with the component settings (same limits and progress as the card) and saves them in the ticket. A failed or refused extraction (e.g. over the size limit) fails this step with the reason. In a workflow node (no ticket) subtitles are not extracted.' },
+				{ step: '2. Subtitles (when enabled)', detail: 'Uses the saved subtitles when they were extracted from this same file (name / path and size); otherwise extracts them now with the component settings (same limits and progress as the card) and saves them in the ticket (in a workflow node: in the workflow folder). A failed or refused extraction (e.g. over the size limit) fails this step with the reason.' },
 				{ step: '3. Context Export', detail: 'Exposes the local media file path, or the timed subtitles, to downstream steps in contextVariables.' }
 			],
 			variableResolution: '{output_var} in the ticket or workflow, TICKET_CONTEXT["<Title>"] or output_var in Python: the media file path, or with subtitles enabled and extracted the timed subtitle text ("[0:01.2 - 0:03.4] line" per line).',
@@ -568,7 +571,7 @@ export const COMPONENT_SPECS = {
 			{ name: '{Label}', type: 'string', when: 'both', description: 'same text in Python, by the card title' },
 			{ name: '{var}_url', type: 'string', when: 'both', description: 'URL with credential values shown as ***', example: '"https://site/api?key=***"', internal: true },
 			{ name: '{var}_resolved_url', type: 'string', when: 'both', description: 'same masked URL (older name)', internal: true },
-			{ name: '{Label}_url', type: 'string', when: 'node', description: 'masked URL under the raw label (node runs only)', internal: true }
+			{ name: '{Label}_url', type: 'string', when: 'both', description: 'masked URL under the raw label (also {Label}_resolved_url)', internal: true }
 		],
 		example: {
 			id: 'web_browser',
@@ -786,8 +789,8 @@ export const COMPONENT_SPECS = {
 			{ name: 'checkLastResult', kind: 'object', role: 'state', ticketValue: true, description: 'Result of the last run: passed, actual value, expected condition, error.' }
 		],
 		outputs: [
-			{ name: '{var}', type: 'boolean', when: 'ticket', description: 'true / false (true when the Check passed)', example: 'true' },
-			{ name: '{Label}', type: 'boolean', when: 'ticket', description: 'same value in Python, by the card title' }
+			{ name: '{var}', type: 'boolean', when: 'both', description: 'true / false (true when the Check passed)', example: 'true' },
+			{ name: '{Label}', type: 'boolean', when: 'both', description: 'same value in Python, by the card title' }
 		],
 		example: {
 			id: 'check_nope_error',
@@ -846,10 +849,10 @@ export const COMPONENT_SPECS = {
 		outputs: [
 			{ name: '{var}', type: 'any', when: 'both', description: 'OUTPUT (or set_output / RESULT): dict, list, number, boolean or text; None (null) when the script does not set it (printed text is console output, not the output)', example: '{"status": "success"}' },
 			{ name: '{Label}', type: 'any', when: 'both', description: 'same value in Python, by the card title' },
-			{ name: '{var}_output', type: 'any', when: 'ticket', description: 'return value', internal: true },
-			{ name: '{var}_result', type: 'any', when: 'ticket', description: 'raw result captured from the script', internal: true },
-			{ name: '{var}_logs', type: 'string', when: 'ticket', description: 'console output (stdout / stderr)', internal: true },
-			{ name: '{var}_code', type: 'string', when: 'ticket', description: 'the script that ran', internal: true }
+			{ name: '{var}_output', type: 'any', when: 'both', description: 'return value', internal: true },
+			{ name: '{var}_result', type: 'any', when: 'both', description: 'raw result captured from the script', internal: true },
+			{ name: '{var}_logs', type: 'string', when: 'both', description: 'console output (stdout / stderr)', internal: true },
+			{ name: '{var}_code', type: 'string', when: 'both', description: 'the script that ran', internal: true }
 		],
 		example: {
 			id: 'python_1',
@@ -1016,12 +1019,12 @@ export const COMPONENT_SPECS = {
 			{ name: '{var.json}', type: 'string', when: 'both', description: 'rows as JSON text', internal: true },
 			{ name: '{var.output}', type: 'string | object[]', when: 'both', description: 'SQL output text, else the rows', internal: true },
 			{ name: '{var.sqlOutput}', type: 'string', when: 'both', description: 'SQL output text', internal: true },
-			{ name: '{var.table}', type: 'string', when: 'ticket', description: 'rows as a Markdown table', internal: true },
-			{ name: '{var.columns}', type: 'object[]', when: 'ticket', description: 'column definitions', internal: true },
-			{ name: '{var.dbPath}', type: 'string', when: 'ticket', description: 'bound SQLite file', internal: true },
-			{ name: '{var.tableName}', type: 'string', when: 'ticket', description: 'bound SQLite table', internal: true },
+			{ name: '{var.table}', type: 'string', when: 'both', description: 'rows as a Markdown table', internal: true },
+			{ name: '{var.columns}', type: 'object[]', when: 'both', description: 'column definitions', internal: true },
+			{ name: '{var.dbPath}', type: 'string', when: 'both', description: 'bound SQLite file', internal: true },
+			{ name: '{var.tableName}', type: 'string', when: 'both', description: 'bound SQLite table', internal: true },
 			{ name: '{var}_rows / _output / _payload', type: 'object[] / string / object', when: 'both', description: 'rows / SQL output text / payload under the cleaned label', internal: true },
-			{ name: '{var}_columns / _db_path / _table_name', type: 'object[] / string / string', when: 'ticket', description: 'columns / SQLite file / table under the cleaned label', internal: true }
+			{ name: '{var}_columns / _db_path / _table_name', type: 'object[] / string / string', when: 'both', description: 'columns / SQLite file / table under the cleaned label', internal: true }
 		],
 		example: {
 			id: 'job_listings_table',
@@ -1081,8 +1084,8 @@ export const COMPONENT_SPECS = {
 			{ name: 'result dictionary', type: 'object', when: 'both', description: '{label: value}; returned by RUN_TICKETS(...).output and GET_OUTPUTS(ticket); on the final workflow node it becomes WORKFLOW_OUTPUTS', example: '{"success": true, "summary": "..."}' },
 			{ name: '{label}', type: 'any', when: 'both', description: 'each item, also under its varName' },
 			{ name: '{Label}', type: 'object', when: 'both', description: 'the result dictionary under the component label' },
-			{ name: 'output', type: 'object', when: 'ticket', description: 'the result dictionary (ticket runs)' },
-			{ name: 'OUTPUT', type: 'object', when: 'node', description: 'the result dictionary (node runs)' }
+			{ name: 'output', type: 'object', when: 'both', description: 'the result dictionary' },
+			{ name: 'OUTPUT', type: 'object', when: 'both', description: 'the result dictionary (same as output)' }
 		],
 		example: {
 			id: 'pipeline_output',
@@ -1821,7 +1824,7 @@ export const COMPONENT_SPECS = {
 		outputs: [
 			{ name: '{var}', type: 'object', when: 'both', description: '{"command": ["last N lines", ...]} per command', example: '{"df -h": ["Filesystem Size Used"]}' },
 			{ name: '{Label}', type: 'object', when: 'both', description: 'same object in Python, by the card title' },
-			{ name: '{var}_output', type: 'object', when: 'ticket', description: 'same object', internal: true }
+			{ name: '{var}_output', type: 'object', when: 'both', description: 'same object', internal: true }
 		],
 		example: {
 			id: 'ssh_1',
@@ -2030,10 +2033,9 @@ export interface IComponentCatalogEntry {
 	notes?: string[];
 }
 
-/** One line for an output variable: `{var} (string, ticket run only): description, e.g. "x"`. */
+/** One line for an output variable: `{var} (string): description, e.g. "x"` (the same in tickets and workflow nodes, CI-48). */
 export function describeOutput(out: IComponentOutputVar): string {
-	const when = out.when === 'both' ? '' : `, ${out.when} run only`;
-	return `${documentedOutputName(out.name)} (${out.type}${when}): ${out.description}${out.example ? `, e.g. ${out.example}` : ''}`;
+	return `${documentedOutputName(out.name)} (${out.type}): ${out.description}${out.example ? `, e.g. ${out.example}` : ''}`;
 }
 
 /** How an output is written for users and the AI (CI-69): `{var}` (also the plain variable in Python), `{Label}` = TICKET_CONTEXT["<Title>"]. */

@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
-import { pickMediaSubtitlesState, resolveMediaSubtitlesConfig } from '../../voiceModels/common/subtitleConfig.js';
+import { mediaSubtitlesFileName, pickMediaSubtitlesState, resolveMediaSubtitlesConfig } from '../../voiceModels/common/subtitleConfig.js';
 import { ISubtitleDocument, matchSubtitleDocument, toTimedText } from '../../voiceModels/common/subtitles.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { extractMediaSubtitleDocument, readMediaSubtitleDocument, resolveMediaUri, writeMediaSubtitleDocument } from '../../voiceModels/browser/mediaSubtitleJob.js';
@@ -2040,6 +2040,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 								contextVariables[`${this._cleanKey(fieldLabel)}_url`] = shownUrl;
 								contextVariables[`${this._cleanKey(fieldLabel)}_resolved_url`] = shownUrl;
+								// CI-48: also under the raw label, like a workflow node
+								contextVariables[`${fieldLabel}_url`] = shownUrl;
+								contextVariables[`${fieldLabel}_resolved_url`] = shownUrl;
 							} else if (existingContent) {
 								stepOutput = existingContent;
 								customMetadata[fieldLabel] = JSON.stringify({
@@ -3284,6 +3287,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							customMetadata[fieldLabel] = typeof outputPayloadToPersist === 'object' ? JSON.stringify(outputPayloadToPersist) : String(outputPayloadToPersist);
 							contextVariables[fieldLabel] = stepOutput;
 							contextVariables['output'] = stepOutput;
+							// CI-48: also OUTPUT, the name a workflow node uses (both work in tickets and nodes)
+							contextVariables['OUTPUT'] = stepOutput;
 
 							stepDetails = {
 								outputSpecs: field.outputSpecs || [],
@@ -4063,6 +4068,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						runDir: pyRes.runDir,
 						durationMs: pyRes.durationMs
 					};
+					// CI-48: the same suffixed outputs as a ticket run (set before the exit check, like there)
+					const pyCleanLabel = this._cleanKey(fieldLabel);
+					contextVariables[`${pyCleanLabel}_result`] = pyRes.result;
+					contextVariables[`${pyCleanLabel}_output`] = pyRes.result !== undefined ? pyRes.result : null;
+					contextVariables[`${pyCleanLabel}_logs`] = pyRes.output;
+					contextVariables[`${pyCleanLabel}_code`] = rawCode;
 					if (pyRes.exitCode !== 0 || !pyRes.success) {
 						const errDetail = pyRes.error || (pyRes.output ? pyRes.output.trim() : `Python script exited with code ${pyRes.exitCode}`);
 						stepDetails.error = errDetail;
@@ -4145,6 +4156,25 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					contextVariables[`${this._cleanKey(fieldLabel)}_output`] = field.debugSqlOutput;
 					contextVariables[`${this._cleanKey(fieldLabel)}_rows`] = stepOutput;
 					contextVariables[`${this._cleanKey(fieldLabel)}_payload`] = nodeTablePayload;
+					// CI-48: the rest of what a ticket run publishes (the names above keep their node values)
+					const nodeTableColumns = nodeTablePayload.columns;
+					const nodeTableMarkdown = this._formatTablePayloadAsMarkdown(nodeTableColumns, nodeTablePayload.rows);
+					const nodeCleanLabel = this._cleanKey(fieldLabel);
+					for (const base of new Set([fieldLabel, nodeCleanLabel])) {
+						contextVariables[`${base}.table`] = nodeTableMarkdown;
+						contextVariables[`${base}.columns`] = nodeTableColumns;
+						contextVariables[`${base}.dbPath`] = dbPath;
+						contextVariables[`${base}.tableName`] = tblName;
+					}
+					if (nodeCleanLabel !== fieldLabel) {
+						contextVariables[`${nodeCleanLabel}.output`] = contextVariables[`${fieldLabel}.output`];
+						contextVariables[`${nodeCleanLabel}.sqlOutput`] = contextVariables[`${fieldLabel}.sqlOutput`];
+						contextVariables[`${nodeCleanLabel}.rows`] = contextVariables[`${fieldLabel}.rows`];
+						contextVariables[`${nodeCleanLabel}.json`] = contextVariables[`${fieldLabel}.json`];
+					}
+					contextVariables[`${nodeCleanLabel}_columns`] = nodeTableColumns;
+					contextVariables[`${nodeCleanLabel}_db_path`] = dbPath;
+					contextVariables[`${nodeCleanLabel}_table_name`] = tblName;
 					stepDetails = { dbPath, tableName: tblName, sqlQuery, rowCount: Array.isArray(stepOutput) ? stepOutput.length : 0 };
 					if (!sqlRes.success) {
 						field.lastExecutionStatus = 'failed';
@@ -4300,13 +4330,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					field.mediaKind = detected.kind;
 					field.mediaMimeType = detected.mimeType;
 					field.lastExecutionLog = `>>> MP3 / MP4 Player [${detected.kind.toUpperCase()}]: ${resolvedName || '(no file selected)'}\nPath: ${interpolatedPath || '(none)'}\nFormat: ${detected.ext.toUpperCase()} (${detected.mimeType})\nPlayback Speed: ${rate}x`;
-					if (field.mediaSubtitlesEnabled) {
-						// A workflow node has no ticket to keep subtitles in (CI-46): only a ticket run extracts / uses them
-						field.lastExecutionLog += '\nSubtitles: not available in a workflow node (they are extracted and saved per ticket); the output is the media path.';
-					}
-					field.lastExecutionOutput = stepOutput;
-					contextVariables[fieldLabel] = stepOutput;
-					contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 					stepDetails = {
 						filePath: interpolatedPath,
 						fileName: resolvedName,
@@ -4314,6 +4337,27 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						mimeType: detected.mimeType,
 						playbackRate: rate
 					};
+					if (field.mediaSubtitlesEnabled) {
+						// CI-48: subtitles like in a ticket run, kept in the workflow folder (attachments/subtitles_<label>.json)
+						// and reused while the file is unchanged; a failed extraction fails the step. The node's output stays
+						// the media path (as before); the subtitles are published as {Label Subtitles} / {Label Path}.
+						const subtitlesFolder = /\.(json|workflow)$/i.test(workUri.path) ? URI.joinPath(workUri, '..') : workUri;
+						const subs = await this._ensureMediaSubtitles(subtitlesFolder, fieldLabel, field, interpolatedPath, resolvedName, { subtitlesFile: mediaSubtitlesFileName(fieldLabel) }, () => this._cancelEpoch !== startEpoch, () => { });
+						stepDetails.logs = subs.log;
+						field.lastExecutionLog += `\n${subs.log}`;
+						if (subs.doc) {
+							const subtitlesText = toTimedText(subs.doc.segments);
+							stepDetails.subtitlesFile = subs.subtitlesFile;
+							stepDetails.subtitleLines = subs.doc.segments.length;
+							stepDetails.subtitlesExtracted = subs.extracted;
+							contextVariables[`${fieldLabel} Path`] = stepOutput;
+							contextVariables[`${fieldLabel} Subtitles`] = subtitlesText;
+							contextVariables[this._cleanKey(`${fieldLabel} Subtitles`)] = subtitlesText;
+						}
+					}
+					field.lastExecutionOutput = stepOutput;
+					contextVariables[fieldLabel] = stepOutput;
+					contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 					break;
 				}
 				case 'voice_note': {
@@ -4418,6 +4462,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					};
 					contextVariables[fieldLabel] = stepOutput;
 					contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
+					// CI-48: like a ticket run
+					contextVariables[`${this._cleanKey(fieldLabel)}_output`] = stepOutput;
 					break;
 				}
 				case 'button_group': {
@@ -4730,6 +4776,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					stepOutput = outMap;
 					contextVariables[fieldLabel] = outMap;
 					contextVariables['OUTPUT'] = outMap;
+					// CI-48: also output, the name a ticket run uses (both work in tickets and nodes)
+					contextVariables['output'] = outMap;
 					stepDetails = { outputs: outMap };
 					field.lastExecutionLog = traceLines.join('\n');
 					field.lastExecutionOutput = outMap;

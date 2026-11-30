@@ -4849,6 +4849,14 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							if (stepComp.label) {
 								run.contextVariables[stepComp.label] = childOutput;
 							}
+							// CI-48: the other names a ticket run publishes a Call Sub-Workflow card under (cleaned label and
+							// variable, component id); the names above keep their values
+							const cleanSubKey = (k: string) => k.replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase();
+							for (const name of [stepComp.label ? cleanSubKey(stepComp.label) : '', outVarName ? cleanSubKey(outVarName) : '', stepComp.id || '']) {
+								if (name && name !== outVarName && name !== stepComp.label) {
+									run.contextVariables[name] = childOutput;
+								}
+							}
 							const childOutPreview = childOutput === null ? 'None' : String(JSON.stringify(childOutput) ?? 'None').substring(0, 300);
 							stepComp.lastExecutionOutput = childOutput;
 							stepComp.lastExecutionStatus = 'success';
