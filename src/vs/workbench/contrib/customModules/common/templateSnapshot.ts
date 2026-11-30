@@ -701,7 +701,7 @@ export async function appendRemovedValues(fileService: IFileService, ticketFolde
 export const TEMPLATE_HISTORY_DIR_NAME = 'entity_type_history';
 
 /** Template keys that are bookkeeping, not content: they never change the content hash. */
-const TEMPLATE_META_KEYS = new Set(['updatedAt', 'storageScope', 'version', 'basedOnGlobalVersion', 'basedOnGlobalHash', 'localVariant', 'skippedGlobalVersion', 'skippedGlobalHash', 'versionHash']);
+const TEMPLATE_META_KEYS = new Set(['updatedAt', 'storageScope', 'version', 'basedOnGlobalVersion', 'basedOnGlobalHash', 'localVariant', 'skippedGlobalVersion', 'skippedGlobalHash', 'skippedGlobalChanges', 'versionHash']);
 
 /** CI-84: hash of everything a template defines (components canonicalised like the snapshot hash; bookkeeping keys left out). */
 export function templateContentHash(template: object): string {

@@ -62,8 +62,8 @@ export interface IGlobalNewerState {
  * CI-84 / CI-90: whether the global template has content the workspace copy was not taken from. Decided by content
  * hash, never by version numbers alone: `basedOnGlobalHash` (the global content the copy was taken from) when the copy
  * records it, else (legacy copies) the copy's own content: an equal copy means nothing new. When the numbers disagree
- * (the copy claims a global version at or above the current one, yet the content differs) the merge is still offered
- * and a warning is logged.
+ * (the copy claims a global version at or above the current one, yet the content differs) the merge is still offered;
+ * `inconsistentNumbers` tells the caller, which logs a warning ({@link inconsistentNumbersWarning}).
  */
 export function globalNewerState(global: ICustomModule | undefined, workspaceCopy: ICustomModule | undefined): IGlobalNewerState | undefined {
 	if (!global || !workspaceCopy) {
@@ -75,25 +75,12 @@ export function globalNewerState(global: ICustomModule | undefined, workspaceCop
 	const basedOnHash = typeof workspaceCopy.basedOnGlobalHash === 'string' && workspaceCopy.basedOnGlobalHash ? workspaceCopy.basedOnGlobalHash : undefined;
 	const newer = basedOnHash !== undefined ? basedOnHash !== globalHash : templateContentHash(workspaceCopy) !== globalHash;
 	const inconsistentNumbers = newer && basedOnGlobalVersionOf(workspaceCopy) >= globalVersion;
-	if (inconsistentNumbers) {
-		console.warn(`[templateVersions] "${global.id}": the workspace copy says it is based on global ${versionLabel(basedOnGlobalVersionOf(workspaceCopy))}, the global template is ${versionLabel(globalVersion)} with other content; offering the merge.`);
-	}
 	return { globalVersion, workspaceVersion, globalHash, newer, ...(inconsistentNumbers ? { inconsistentNumbers } : {}) };
 }
 
-const SETTING_LABELS: Record<string, string> = {
-	name: 'name', description: 'type definition', prompt: 'type prompt', statuses: 'statuses', icon: 'icon', color: 'color',
-	category: 'category', isDeprecated: 'enabled / disabled', statusOnSuccessfulRun: 'status after a successful run', statusOnFailedRun: 'status after a failed run'
-};
-
-/** CI-90: template settings other than components that differ (e.g. "statuses"): the merge takes them from the global version. */
-export function otherTemplateChanges(from: object, to: object): string[] {
-	const skip = new Set(['fields', 'updatedAt', 'storageScope', 'version', 'versionHash', 'basedOnGlobalVersion', 'basedOnGlobalHash', 'localVariant', 'skippedGlobalVersion', 'skippedGlobalHash']);
-	const a = from as Record<string, unknown>, b = to as Record<string, unknown>;
-	const empty = (v: unknown) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
-	return [...new Set([...Object.keys(a), ...Object.keys(b)])]
-		.filter(k => !skip.has(k) && !(empty(a[k]) && empty(b[k])) && JSON.stringify(a[k]) !== JSON.stringify(b[k]))
-		.map(k => SETTING_LABELS[k] ?? k);
+/** CI-90: the warning logged when a copy's numbers disagree with the content (the merge is offered anyway). */
+export function inconsistentNumbersWarning(templateId: string, state: IGlobalNewerState, basedOnGlobalVersion: number): string {
+	return `[templateVersions] "${templateId}": the workspace copy says it is based on global ${versionLabel(basedOnGlobalVersion)}, the global template is ${versionLabel(state.globalVersion)} with other content; offering the merge.`;
 }
 
 /** `Global template "Task" has a new version (v4). This workspace uses v3.` */
@@ -264,6 +251,7 @@ export function templateFromChoices(target: ICustomModule, baseFields: readonly 
 	delete result.localVariant;
 	delete result.skippedGlobalVersion;
 	delete result.skippedGlobalHash;
+	delete result.skippedGlobalChanges;
 	delete result.versionHash;
 	delete result.storageScope;
 	result.version = version;

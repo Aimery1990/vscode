@@ -27,7 +27,7 @@ import { CustomModulesService } from '../../browser/customModulesService.js';
 import { runGroupedTemplateUpdate, showTicketsUsingTemplate } from '../../browser/templateTicketsUpdate.js';
 import { MergePanel, runPickerTemplateUpgrade } from '../../../workspacesExplorer/browser/templatePickerUpgrade.js';
 import { createTemplateSnapshot, readTemplateSnapshot, writeTemplateSnapshot } from '../../common/templateSnapshot.js';
-import { groupByTemplateVersion, listTemplateHistory, mergeAllDecisions } from '../../common/templateVersions.js';
+import { groupByTemplateVersion, listTemplateHistory } from '../../common/templateVersions.js';
 import { parseTemplateYaml, stringifyYaml } from '../../common/templateYaml.js';
 
 const F1: ICustomField[] = [{ id: 'title', label: 'Title', type: 'text' }, { id: 'notes', label: 'Notes', type: 'textarea' }];
@@ -250,12 +250,12 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		const shown: string[] = [];
 		// the panel as the person uses it: Merge All, keep the deleted "Amount", Update This Workspace
 		const panel: MergePanel = async input => {
-			shown.push(`${input.name} v${input.workspaceVersion} -> v${input.globalVersion}: ${input.steps.map(s => s.key).join(', ')}`);
-			return { kind: 'merge', decisions: mergeAllDecisions(input.steps, () => 'keep'), scope: 'thisWorkspace' };
+			shown.push(`${input.name} v${input.workspaceVersion} -> v${input.globalVersion}: ${input.rows.map(r => r.key).join(', ')}`);
+			return { kind: 'merge', selected: new Set(input.rows.map(r => r.key)), removeComponents: new Set(), scope: 'thisWorkspace' };
 		};
 		const deps = { fileService, notificationService: notification, globalTemplateDir: URI.file('/home/u/.anyagent/entity_type'), allRoots: [ws, ws2] };
 		const result = await runPickerTemplateUpgrade(deps, ws, 'ci84-case', panel);
-		assert.deepStrictEqual(shown, ['CI84 Case v3 -> v4: modified:notes, added:owner, deleted:amount']);
+		assert.deepStrictEqual(shown, ['CI84 Case v3 -> v4: component:modified:notes, component:added:owner, component:deleted:amount']);
 		assert.strictEqual(result.outcome, 'merged');
 		const merged = await read(copy);
 		assert.deepStrictEqual(merged.fields?.map(f => f.label), ['Title', 'Remarks', 'Amount', 'Owner']);
@@ -284,7 +284,7 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		assert.strictEqual((await read(copy2)).skippedGlobalVersion, 4);
 		assert.strictEqual((await runPickerTemplateUpgrade(deps, ws2, 'ci84-case', async () => { throw new Error('must not show'); })).outcome, 'none');
 		// Update All Workspaces from ws: both copies v4, both backed up
-		const r = await runPickerTemplateUpgrade(deps, ws, 'ci84-case', async input => ({ kind: 'merge', decisions: mergeAllDecisions(input.steps, () => 'remove'), scope: 'allWorkspaces' }));
+		const r = await runPickerTemplateUpgrade(deps, ws, 'ci84-case', async input => ({ kind: 'merge', selected: new Set(input.rows.map(r => r.key)), removeComponents: new Set(input.rows.filter(r => r.change === 'removed').map(r => r.key)), scope: 'allWorkspaces' }));
 		assert.deepStrictEqual(r.written?.written.map(u => u.path).sort(), ['/ws/.agents/entity_type/ci84-case.yaml', '/ws2/.agents/entity_type/ci84-case.yaml']);
 		assert.deepStrictEqual([(await read(copy)).version, (await read(copy2)).version, (await read(copy2)).skippedGlobalVersion], [4, 4, undefined]);
 		assert.deepStrictEqual((await listTemplateHistory(fileService, ws, 'ci84-case')).map(h => h.version), [3]);

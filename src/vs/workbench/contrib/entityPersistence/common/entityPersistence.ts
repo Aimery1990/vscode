@@ -1141,6 +1141,8 @@ export interface ICustomModule {
 	skippedGlobalVersion?: number;
 	/** CI-90: the content hash of the global version "Don't Remind Me" was chosen for (the skip holds for that content only). */
 	skippedGlobalHash?: string;
+	/** UI-57 (workspace copies): the changes of the global version (merge row keys) left out when it was merged. */
+	skippedGlobalChanges?: string[];
 	fields?: ICustomField[];
 	statuses?: IStatusDefinition[];
 	/**

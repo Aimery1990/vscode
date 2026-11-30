@@ -57,7 +57,7 @@ import { ICustomModulesService } from '../../customModules/common/customModules.
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { stringifyYaml } from '../../customModules/browser/customModulesService.js';
 import { findTemplateLocations, templateVersionOf } from '../../customModules/common/templateSnapshot.js';
-import { pickerHint, pickerHintTooltip, templateContentHash } from '../../customModules/common/templateVersions.js';
+import { basedOnGlobalVersionOf, inconsistentNumbersWarning, pickerHint, pickerHintTooltip, templateContentHash } from '../../customModules/common/templateVersions.js';
 import { runPickerTemplateUpgrade } from './templatePickerUpgrade.js';
 import { showTemplateMergePanel } from './templateMergePanel.js';
 import { parseYaml } from '../../customModules/common/templateYaml.js';
@@ -6438,6 +6438,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 			const hint = pickerHint(loc.global?.module, loc.workspaceCopy?.module);
 			if (!hint || !btn.isConnected) {
 				return;
+			}
+			if (hint.inconsistentNumbers && loc.workspaceCopy) {
+				// CI-90: never hidden, but worth a trace (e.g. the global template's version was reset)
+				console.warn(inconsistentNumbersWarning(typeId, hint, basedOnGlobalVersionOf(loc.workspaceCopy.module)));
 			}
 			btn.style.position = 'relative';
 			const dot = append(btn, $('span.type-version-hint', {
