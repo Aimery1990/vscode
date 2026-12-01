@@ -4,6 +4,7 @@
 
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -19,6 +20,61 @@ const BTN_PRIMARY = 'background: #2563eb; color: #ffffff; border: 1px solid #256
 const BTN_DANGER = 'background: transparent; color: #f87171; border: 1px solid rgba(248, 113, 113, 0.45); padding: 5px 12px; border-radius: 5px; font-size: 12px; cursor: pointer;';
 const INPUT = 'padding: 6px 9px; font-size: 12px; background: #121212; border: 1px solid #333333; border-radius: 5px; color: #ffffff; outline: none; box-sizing: border-box;';
 const MASK = '••••••••';
+
+/**
+ * UI-74: the item rows of a card share one fixed column template (Name | Kind | Value | Show slot | Reference), so
+ * every column starts at the same x in every row, whether or not a row has a Show button. The edit rows do the same
+ * (Name | Kind | Secret slot | Value | Show slot | Remove slot). Narrow cards (container query) move the reference
+ * (view) or the value (edit) to its own line under the row.
+ */
+const CREDENTIALS_CSS = `
+.anyagent-credentials-tab .credential-entry-card { container-type: inline-size; container-name: credcard; }
+.anyagent-credentials-tab .credential-entry-editor { container-type: inline-size; container-name: credcard; }
+.anyagent-credentials-tab .credential-entry-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.anyagent-credentials-tab .credential-entry-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; color: #ffffff; }
+.anyagent-credentials-tab .credential-entry-title .codicon { font-size: 14px; flex: none; color: #a3a3a3; }
+.anyagent-credentials-tab .credential-entry-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anyagent-credentials-tab .credential-item-row {
+	display: grid; grid-template-columns: minmax(90px, 1fr) 96px minmax(120px, 1.4fr) 64px minmax(160px, 2fr);
+	grid-template-areas: "name kind value show ref"; column-gap: 12px; row-gap: 4px; align-items: center;
+	padding: 6px 0; border-top: 1px solid #262626; font-size: 12px; min-height: 24px;
+}
+.anyagent-credentials-tab .credential-item-name { grid-area: name; min-width: 0; color: #e5e5e5; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anyagent-credentials-tab .credential-item-kind { grid-area: kind; min-width: 0; justify-self: start; max-width: 100%; color: #a3a3a3; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anyagent-credentials-tab .credential-item-value { grid-area: value; min-width: 0; font-family: var(--vscode-editor-font-family, monospace); color: #d4d4d4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anyagent-credentials-tab .credential-item-show { grid-area: show; min-width: 0; display: flex; }
+.anyagent-credentials-tab .credential-item-show button { width: 100%; padding: 2px 0 !important; }
+.anyagent-credentials-tab .credential-item-ref-cell { grid-area: ref; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.anyagent-credentials-tab .credential-item-ref { min-width: 0; flex: 0 1 auto; font-size: 11px; color: #7dd3fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anyagent-credentials-tab .credential-ref-copy { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; background: transparent; border: 1px solid transparent; border-radius: 4px; color: #a3a3a3; cursor: pointer; }
+.anyagent-credentials-tab .credential-ref-copy:hover, .anyagent-credentials-tab .credential-ref-copy:focus-visible { background: #262626; border-color: #3a3a3a; color: #e5e5e5; outline: none; }
+.anyagent-credentials-tab .credential-ref-copy .codicon { font-size: 13px; }
+.anyagent-credentials-tab .credential-draft-head, .anyagent-credentials-tab .credential-draft-item {
+	display: grid; grid-template-columns: minmax(90px, 1fr) 120px 64px minmax(140px, 2fr) 72px 72px;
+	grid-template-areas: "name kind secret value show remove"; column-gap: 8px; row-gap: 6px; align-items: center;
+}
+.anyagent-credentials-tab .credential-draft-head { font-size: 10.5px; color: #777777; text-transform: uppercase; letter-spacing: 0.03em; }
+.anyagent-credentials-tab .credential-draft-item > *, .anyagent-credentials-tab .credential-draft-head > * { min-width: 0; }
+.anyagent-credentials-tab .credential-draft-item > button { width: 100%; padding: 4px 0 !important; }
+.anyagent-credentials-tab .cd-name { grid-area: name; }
+.anyagent-credentials-tab .cd-kind { grid-area: kind; width: 100%; }
+.anyagent-credentials-tab .cd-secret { grid-area: secret; }
+.anyagent-credentials-tab .cd-value { grid-area: value; }
+.anyagent-credentials-tab .cd-show { grid-area: show; }
+.anyagent-credentials-tab .cd-remove { grid-area: remove; }
+@container credcard (max-width: 600px) {
+	.anyagent-credentials-tab .credential-item-row {
+		grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1.4fr) 64px; column-gap: 8px;
+		grid-template-areas: "name kind value show" "ref ref ref ref";
+	}
+	.anyagent-credentials-tab .credential-draft-head, .anyagent-credentials-tab .credential-draft-item {
+		grid-template-columns: minmax(0, 1fr) 108px 60px 72px; column-gap: 6px;
+		grid-template-areas: "name kind secret remove" "value value value show";
+	}
+	.anyagent-credentials-tab .credential-draft-head { grid-template-areas: "name kind secret remove"; }
+	.anyagent-credentials-tab .credential-draft-head .cd-value, .anyagent-credentials-tab .credential-draft-head .cd-show { display: none; }
+}
+`;
 
 interface IDraftItem {
 	id?: string;
@@ -52,6 +108,7 @@ export class CredentialsSettingsTab extends Disposable {
 	constructor(
 		@ICredentialVaultService private readonly vault: ICredentialVaultService,
 		@IDialogService private readonly dialogService: IDialogService,
+		@IClipboardService private readonly clipboardService: IClipboardService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IFileService private readonly fileService: IFileService,
 		@IStorageService private readonly storageService: IStorageService,
@@ -74,6 +131,9 @@ export class CredentialsSettingsTab extends Disposable {
 		container.textContent = '';
 		const root = this.el('div', 'anyagent-credentials-tab', '');
 		container.appendChild(root);
+		const style = this.el('style', '', '');
+		style.textContent = CREDENTIALS_CSS;
+		root.appendChild(style);
 
 		const head = this.el('div', '', 'display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px;');
 		const headText = this.el('div', '', 'flex: 1; min-width: 0;');
@@ -110,11 +170,14 @@ export class CredentialsSettingsTab extends Disposable {
 	private renderEntry(entry: ICredentialEntry): HTMLElement {
 		const card = this.el('div', 'credential-entry-card', 'background: #1c1c1c; border: 1px solid #2a2a2a; border-radius: 8px; padding: 14px 16px; margin-bottom: 12px;');
 		card.setAttribute('data-title', entry.title);
-		const top = this.el('div', '', 'display: flex; align-items: center; gap: 10px; margin-bottom: 8px;');
-		const title = this.el('div', 'credential-entry-title', 'flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: #ffffff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;');
+		const top = this.el('div', 'credential-entry-head', '');
+		const title = this.el('div', 'credential-entry-title', '');
 		// UI-73: a lock codicon, no emoji
-		const lock = this.el('span', 'codicon codicon-lock', 'font-size: 13px; margin-right: 6px; vertical-align: -2px;');
-		title.append(lock, this.doc!.createTextNode(entry.title));
+		const lock = this.el('span', 'codicon codicon-lock', '');
+		const titleText = this.el('span', 'credential-entry-title-text', '');
+		titleText.textContent = entry.title;
+		titleText.title = entry.title;
+		title.append(lock, titleText);
 		top.appendChild(title);
 		const editBtn = this.button('Edit', BTN, () => this.startEdit(entry));
 		editBtn.setAttribute('aria-label', `Edit ${entry.title}`);
@@ -128,16 +191,19 @@ export class CredentialsSettingsTab extends Disposable {
 			card.appendChild(note);
 		}
 		for (const item of entry.items) {
-			const row = this.el('div', 'credential-item-row', 'display: grid; grid-template-columns: minmax(90px, 1fr) 80px minmax(120px, 1.6fr) auto minmax(0, 2fr); gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid #262626; font-size: 12px;');
+			// UI-74: one fixed column template for every row (see CREDENTIALS_CSS)
+			const row = this.el('div', 'credential-item-row', '');
 			row.setAttribute('data-item', item.name);
-			const name = this.el('span', '', 'color: #e5e5e5; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;');
+			const name = this.el('span', 'credential-item-name', '');
 			name.textContent = item.name;
-			const kind = this.el('span', '', 'color: #a3a3a3; font-size: 11px;');
+			name.title = item.name;
+			const kind = this.el('span', 'credential-item-kind', '');
 			kind.textContent = item.kind === 'custom' ? `Custom${item.secret ? ' (secret)' : ''}` : CREDENTIAL_KIND_LABELS[item.kind];
-			const value = this.el('span', 'credential-item-value', 'font-family: var(--vscode-editor-font-family, monospace); color: #d4d4d4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;');
+			const value = this.el('span', 'credential-item-value', '');
 			const shown = this.revealed.get(item.id);
 			value.textContent = item.secret ? (shown ?? MASK) : (item.value || '(empty)');
-			const toggleCell = this.el('span', '', '');
+			// the Show slot is reserved in every row, so values and references line up
+			const toggleCell = this.el('span', 'credential-item-show', '');
 			if (item.secret) {
 				const toggle = this.button(shown !== undefined ? 'Hide' : 'Show', BTN, async () => {
 					if (this.revealed.has(item.id)) {
@@ -147,14 +213,33 @@ export class CredentialsSettingsTab extends Disposable {
 					}
 					await this.rerender();
 				});
-				toggle.style.padding = '2px 10px';
 				toggle.setAttribute('aria-label', `${shown !== undefined ? 'Hide' : 'Show'} ${item.name}`);
 				toggleCell.appendChild(toggle);
 			}
-			const ref = this.el('code', 'credential-item-ref', 'font-size: 11px; color: #7dd3fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;');
-			ref.textContent = formatCredentialRef(entry.title, item.name);
-			ref.title = 'Reference stored in a component setting (no value)';
-			row.append(name, kind, value, toggleCell, ref);
+			const refText = formatCredentialRef(entry.title, item.name);
+			const refCell = this.el('span', 'credential-item-ref-cell', '');
+			const ref = this.el('code', 'credential-item-ref', '');
+			ref.textContent = refText;
+			ref.title = refText;
+			// copies the reference (what a component stores), never the value
+			const copy = this.el('button', 'credential-ref-copy', '');
+			copy.type = 'button';
+			copy.title = 'Copy reference';
+			copy.setAttribute('aria-label', `Copy reference ${refText}`);
+			copy.appendChild(this.el('span', 'codicon codicon-copy', ''));
+			copy.onclick = e => {
+				e.preventDefault();
+				e.stopPropagation();
+				this.clipboardService.writeText(refText).then(() => {
+					const icon = copy.firstElementChild;
+					if (icon) {
+						icon.className = 'codicon codicon-check';
+						setTimeout(() => { icon.className = 'codicon codicon-copy'; }, 1200);
+					}
+				}, err => this.notificationService.error(err instanceof Error ? err.message : String(err)));
+			};
+			refCell.append(ref, copy);
+			row.append(name, kind, value, toggleCell, refCell);
 			card.appendChild(row);
 		}
 		return card;
@@ -192,6 +277,14 @@ export class CredentialsSettingsTab extends Disposable {
 		}
 		card.appendChild(label('Items'));
 		const list = this.el('div', '', 'display: flex; flex-direction: column; gap: 6px;');
+		// UI-74: column headers on the same grid as the item rows
+		const colHead = this.el('div', 'credential-draft-head', '');
+		for (const [cls, text] of [['cd-name', 'Name'], ['cd-kind', 'Kind'], ['cd-secret', ''], ['cd-value', 'Value'], ['cd-show', ''], ['cd-remove', '']]) {
+			const h = this.el('span', cls, '');
+			h.textContent = text;
+			colHead.appendChild(h);
+		}
+		list.appendChild(colHead);
 		this.draftItems.forEach((item, idx) => list.appendChild(this.renderDraftItem(item, idx)));
 		card.appendChild(list);
 		const addItem = this.button('Add Item', BTN, async () => {
@@ -220,12 +313,14 @@ export class CredentialsSettingsTab extends Disposable {
 	}
 
 	private renderDraftItem(item: IDraftItem, idx: number): HTMLElement {
-		const row = this.el('div', 'credential-draft-item', 'display: grid; grid-template-columns: minmax(90px, 1fr) 120px auto minmax(140px, 2fr) auto auto; gap: 8px; align-items: center;');
+		const row = this.el('div', 'credential-draft-item', '');
 		const nameIn = this.input(item.name, 'name, e.g. token', 'Item name');
+		nameIn.classList.add('cd-name');
 		nameIn.oninput = () => { item.name = nameIn.value; };
 		const kindSel = this.doc!.createElement('select');
 		kindSel.setAttribute('aria-label', 'Item kind');
 		kindSel.style.cssText = INPUT;
+		kindSel.className = 'cd-kind';
 		for (const k of CREDENTIAL_KINDS) {
 			const opt = this.doc!.createElement('option');
 			opt.value = k;
@@ -238,7 +333,7 @@ export class CredentialsSettingsTab extends Disposable {
 			item.secret = isSecretKind(item.kind, item.kind === 'custom' ? item.secret : undefined);
 			await this.rerender();
 		};
-		const secretCell = this.el('label', '', 'display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #a3a3a3; white-space: nowrap;');
+		const secretCell = this.el('label', 'cd-secret', 'display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #a3a3a3; white-space: nowrap;');
 		if (item.kind === 'custom') {
 			const cb = this.doc!.createElement('input');
 			cb.type = 'checkbox';
@@ -250,6 +345,7 @@ export class CredentialsSettingsTab extends Disposable {
 			secretCell.append(cb, t);
 		}
 		const valueIn = this.input(item.value ?? '', item.hasStoredSecret ? `${MASK} (unchanged)` : (isSecretKind(item.kind, item.secret) ? 'secret value' : 'value'), 'Item value');
+		valueIn.classList.add('cd-value');
 		valueIn.type = isSecretKind(item.kind, item.secret) ? 'password' : 'text';
 		valueIn.autocomplete = 'off';
 		valueIn.oninput = () => { item.value = valueIn.value; };
@@ -258,13 +354,13 @@ export class CredentialsSettingsTab extends Disposable {
 			valueIn.type = hidden ? 'text' : 'password';
 			showBtn.textContent = hidden ? 'Hide' : 'Show';
 		});
-		showBtn.style.padding = '4px 10px';
+		showBtn.classList.add('cd-show');
 		showBtn.style.visibility = isSecretKind(item.kind, item.secret) ? 'visible' : 'hidden';
 		const removeBtn = this.button('Remove', BTN_DANGER, async () => {
 			this.draftItems.splice(idx, 1);
 			await this.rerender();
 		});
-		removeBtn.style.padding = '4px 10px';
+		removeBtn.classList.add('cd-remove');
 		removeBtn.setAttribute('aria-label', 'Remove Item');
 		row.append(nameIn, kindSel, secretCell, valueIn, showBtn, removeBtn);
 		return row;
