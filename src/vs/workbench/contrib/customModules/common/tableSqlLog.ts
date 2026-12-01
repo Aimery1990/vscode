@@ -508,3 +508,57 @@ export function buildTableSqlWorkLog(statements: readonly ISqlStatementRecord[] 
 		entry_kind: TABLE_SQL_ENTRY_KIND
 	};
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Page SQL is read-only
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Splits a SQL script into statements at `;` outside quotes and comments. */
+export function splitSqlStatements(sql: string): string[] {
+	const out: string[] = [];
+	let buf = '';
+	let i = 0;
+	while (i < sql.length) {
+		const ch = sql[i];
+		const next = sql[i + 1];
+		if (ch === '-' && next === '-') {
+			const nl = sql.indexOf('\n', i);
+			const end = nl < 0 ? sql.length : nl;
+			buf += sql.slice(i, end);
+			i = end;
+		} else if (ch === '/' && next === '*') {
+			const close = sql.indexOf('*/', i + 2);
+			const end = close < 0 ? sql.length : close + 2;
+			buf += sql.slice(i, end);
+			i = end;
+		} else if (ch === '\'' || ch === '"' || ch === '`') {
+			let j = i + 1;
+			while (j < sql.length) {
+				if (sql[j] === ch) {
+					if (sql[j + 1] === ch) { j += 2; continue; }
+					break;
+				}
+				j++;
+			}
+			buf += sql.slice(i, j + 1);
+			i = j + 1;
+		} else if (ch === ';') {
+			if (stripLeadingComments(buf)) { out.push(buf.trim()); }
+			buf = '';
+			i++;
+		} else {
+			buf += ch;
+			i++;
+		}
+	}
+	if (stripLeadingComments(buf)) { out.push(buf.trim()); }
+	return out;
+}
+
+/** The statements of `sql` that would change the database (anything but a read). */
+export function writingSqlStatements(sql: string): string[] {
+	return splitSqlStatements(sql).filter(s => classifySqlStatement(s) !== 'read');
+}
+
+/** CI-54: shown when Run SQL / Test on a page is asked to run a statement that changes the database. */
+export const PAGE_SQL_READ_ONLY_MESSAGE = 'Run SQL on this page only runs read-only statements (SELECT, PRAGMA reads). Rows can not be changed directly on the page: run the ticket or workflow to execute this statement (every statement is written to the work log). To change the columns, use "Apply columns to database" in Table Columns.';

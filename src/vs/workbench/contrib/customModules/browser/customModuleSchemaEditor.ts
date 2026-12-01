@@ -46,7 +46,7 @@ import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { showPrimitiveHelpModal } from './primitiveHelpGuide.js';
 import { ITicketWorkflowRuntimeService, findUnresolvedTemplateVariables } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
-import { describeTableHeaderPlan, planTableHeaderUpdate } from '../common/tableSqlLog.js';
+import { describeTableHeaderPlan, PAGE_SQL_READ_ONLY_MESSAGE, planTableHeaderUpdate, writingSqlStatements } from '../common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from './pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { IMediaSubtitleSettingsWidget, renderMediaSubtitleSettings } from './mediaSubtitleSettings.js';
@@ -12446,22 +12446,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'
 					}));
 
-					const saveToDbBtn = append(dbOpsButtons, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(20, 184, 166, 0.22); color: #2dd4bf; border: 1px solid rgba(20, 184, 166, 0.5); cursor: pointer; display: inline-flex; align-items: center; gap: 5px;',
-						title: 'Create table if needed and store (overwrite) current grid rows into SQLite'
-					}));
-					append(saveToDbBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.cloudUpload)));
-					append(saveToDbBtn, $('span', {}, 'Save to SQLite'));
-
-					const updateInDbBtn = append(dbOpsButtons, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45); cursor: pointer; display: inline-flex; align-items: center; gap: 5px;',
-						title: 'Update / Upsert current table schema and rows in SQLite'
-					}));
-					append(updateInDbBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.sync)));
-					append(updateInDbBtn, $('span', {}, 'Update in SQLite'));
-
 					const loadFromDbBtn = append(dbOpsButtons, $('button.monaco-button', {
 						type: 'button',
 						style: 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(168, 85, 247, 0.16); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.4); cursor: pointer; display: inline-flex; align-items: center; gap: 5px;',
@@ -12469,14 +12453,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}));
 					append(loadFromDbBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.cloudDownload)));
 					append(loadFromDbBtn, $('span', {}, 'Load from SQLite'));
-
-					const deleteDbDataBtn = append(dbOpsButtons, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); cursor: pointer; display: inline-flex; align-items: center; gap: 5px;',
-						title: 'Delete all rows of this table inside the SQLite database'
-					}));
-					append(deleteDbDataBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
-					append(deleteDbDataBtn, $('span', {}, 'Delete Data in SQLite'));
 
 					const dbOpStatusEl = append(dbOpsBar, $('span', {
 						style: 'font-size: 10.5px; color: #94a3b8; font-family: var(--vscode-editor-font-family, monospace);'
@@ -13494,23 +13470,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 
-					saveToDbBtn.onclick = () => runSqliteOp('save');
-					updateInDbBtn.onclick = () => runSqliteOp('update');
 					loadFromDbBtn.onclick = () => runSqliteOp('load', currentPage, pageSize);
-					deleteDbDataBtn.onclick = async () => {
-						const { resolvedTable: tblName } = resolveTargetTableName();
-						const confirmDel = await this.dialogService.confirm({
-							type: 'warning',
-							message: `Delete All Rows in SQLite Table '${tblName || 'table'}'?`,
-							detail: `This will permanently delete all rows from table '${tblName || 'table'}' in '${dbPathInp.value.trim()}'. This action cannot be undone.`,
-							primaryButton: 'Delete All Data in SQLite',
-							cancelButton: 'Cancel'
-						});
-						if (confirmDel.confirmed) {
-							await runSqliteOp('delete_data');
-						}
-					};
-
 					// =========================================================================
 					// SQL Statement & Table Query Execution Section
 					// =========================================================================
@@ -13533,7 +13493,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const runSqlBtn = append(sqlHeaderBtns, $('button.monaco-button', {
 						type: 'button',
 						style: 'padding: 4px 11px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(56, 189, 248, 0.22); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.5); cursor: pointer; display: inline-flex; align-items: center; gap: 5px;',
-						title: 'Execute SQL statement(s) against the table and SQLite database'
+						title: 'Run the SQL statement here, read-only (SELECT). Statements that change the database run only when a ticket or workflow runs, and are logged.'
 					})) as HTMLButtonElement;
 					append(runSqlBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.play), { style: 'font-size: 11px;' }));
 					const runSqlBtnLabel = append(runSqlBtn, $('span', {}, 'Run SQL'));
@@ -13562,7 +13522,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					const sqlTextarea = append(sqlEditorWrapper, $('textarea.monaco-inputbox', {
 						rows: 4,
-						placeholder: 'Write SQL statements to query or modify this table. Use {Field Label} to reference outputs from other primitives (e.g. {SQL Generation} or INSERT INTO table_name (job_title) VALUES (\'{JD_Data}\');)...',
+						placeholder: 'Write the SQL this component runs when the ticket or workflow runs (on this page Run SQL is read-only). Use {Field Label} to reference outputs from other primitives (e.g. {SQL Generation} or INSERT INTO table_name (job_title) VALUES (\'{JD_Data}\');)...',
 						style: 'display: none; width: 100%; min-height: 84px; padding: 8px 10px; font-size: 11.5px; line-height: 1.6; font-family: var(--vscode-editor-font-family, monospace); border-radius: 5px; border: 1px solid rgba(56, 189, 248, 0.65); background: rgba(0, 0, 0, 0.45); color: #e2e8f0; box-sizing: border-box; resize: vertical; outline: none;'
 					})) as HTMLTextAreaElement;
 					sqlTextarea.value = field.tableSqlQuery || '';
@@ -14004,6 +13964,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							.replace(/\n?```\s*$/i, '')
 							.trim();
 						const dbPath = dbPathInp.value.trim();
+						// CI-54: rows can not be changed directly on the page; a writing statement runs only in a run (logged)
+						if (writingSqlStatements(cleanedInterpolatedSql || interpolatedSql).length > 0) {
+							sqlStatusBadge.style.display = 'inline-block';
+							sqlStatusBadge.textContent = 'Read-only on this page';
+							sqlStatusBadge.style.color = '#fbbf24';
+							setSqlOutputDisplayContent(PAGE_SQL_READ_ONLY_MESSAGE);
+							this.notificationService.warn(PAGE_SQL_READ_ONLY_MESSAGE);
+							return;
+						}
 
 						runSqlBtn.disabled = true;
 						runSqlBtnLabel.textContent = 'Running...';

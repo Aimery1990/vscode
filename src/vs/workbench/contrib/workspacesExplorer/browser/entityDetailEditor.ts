@@ -128,7 +128,7 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { ITicketWorkflowRuntimeService, IPrimitiveExecutionStepResult, IRuntimeCustomField, ISqliteSqlLogOptions } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
-import { describeTableHeaderPlan, planTableHeaderUpdate } from '../../customModules/common/tableSqlLog.js';
+import { describeTableHeaderPlan, PAGE_SQL_READ_ONLY_MESSAGE, planTableHeaderUpdate, writingSqlStatements } from '../../customModules/common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { parseMediaSubtitlesState, pickMediaSubtitlesState, resolveMediaSubtitlesConfig, IMediaSubtitleFieldProps } from '../../voiceModels/common/subtitleConfig.js';
@@ -15886,34 +15886,12 @@ ${rawErr}
 			dbOpsBtnGroup.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;';
 			dbOpsRow.appendChild(dbOpsBtnGroup);
 
-			const saveDbBtn = document.createElement('button');
-			saveDbBtn.type = 'button';
-			saveDbBtn.style.cssText = 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(20,184,166,0.22); color: #2dd4bf; border: 1px solid rgba(20,184,166,0.5); cursor: pointer;';
-			saveDbBtn.textContent = 'Save to SQLite';
-			saveDbBtn.title = 'Create table if needed and store current grid rows into SQLite';
-			dbOpsBtnGroup.appendChild(saveDbBtn);
-
-			const updateDbBtn = document.createElement('button');
-			updateDbBtn.type = 'button';
-			updateDbBtn.style.cssText = 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(56,189,248,0.18); color: #38bdf8; border: 1px solid rgba(56,189,248,0.45); cursor: pointer;';
-			updateDbBtn.textContent = 'Update in SQLite';
-			updateDbBtn.title = 'Alter/add new columns if needed and upsert/update current rows in SQLite';
-			dbOpsBtnGroup.appendChild(updateDbBtn);
-
 			const loadDbBtn = document.createElement('button');
 			loadDbBtn.type = 'button';
 			loadDbBtn.style.cssText = 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(168,85,247,0.16); color: #c084fc; border: 1px solid rgba(168,85,247,0.4); cursor: pointer;';
 			loadDbBtn.textContent = 'Load from SQLite';
 			loadDbBtn.title = 'Load table columns and rows from SQLite into this ticket';
 			dbOpsBtnGroup.appendChild(loadDbBtn);
-
-			const deleteDbBtn = document.createElement('button');
-			deleteDbBtn.type = 'button';
-			deleteDbBtn.dataset.destructive = 'true';
-			deleteDbBtn.style.cssText = 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(239,68,68,0.15); color: #f87171; border: 1px solid rgba(239,68,68,0.4); cursor: pointer;';
-			deleteDbBtn.textContent = 'Delete Data in SQLite';
-			deleteDbBtn.title = 'Delete all rows of this table inside the SQLite database';
-			dbOpsBtnGroup.appendChild(deleteDbBtn);
 
 			const dbStatusSpan = document.createElement('span');
 			dbStatusSpan.style.cssText = 'font-size: 10.5px; color: #94a3b8; font-family: var(--vscode-editor-font-family, monospace);';
@@ -16622,7 +16600,7 @@ ${rawErr}
 					rows,
 					limit: reqSize,
 					offset: (reqPage - 1) * reqSize,
-					sqlLog: sqlLogFor(action === 'save' ? 'Save to SQLite' : action === 'update' ? 'Update in SQLite' : action === 'delete_data' ? 'Delete Data in SQLite' : 'Query Data')
+					sqlLog: sqlLogFor(action === 'load' ? 'Query Data' : `SQLite ${action}`)
 				});
 				void this._refreshWorkLogSection(); // CI-54: show the SQL entry
 				if (reqSeq !== schemaLoadSeq) {
@@ -16925,24 +16903,7 @@ ${rawErr}
 				}
 			};
 
-			saveDbBtn.onclick = () => runSqliteAction('save');
-			updateDbBtn.onclick = () => runSqliteAction('update');
 			loadDbBtn.onclick = () => runSqliteAction('load', currentPage, pageSize);
-			deleteDbBtn.onclick = async () => {
-				const { resolvedTable: curTableName } = resolveTargetTableName();
-				const confirmDel = await this._dialogService.confirm({
-					type: 'warning',
-					message: `Delete All Rows in SQLite Table '${curTableName || 'table'}'?`,
-					detail: `This will permanently delete all rows from table '${curTableName || 'table'}' in '${pathInput.value.trim()}'. This action cannot be undone.`,
-					primaryButton: 'Delete All Data in SQLite',
-					cancelButton: 'Cancel',
-					cancelIsDefault: true
-				});
-				if (confirmDel.confirmed) {
-					await runSqliteAction('delete_data');
-				}
-			};
-
 			// SQL Statement & Table Query Execution Panel
 			const sqlTopRow = document.createElement('div');
 			sqlTopRow.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;';
@@ -16970,7 +16931,7 @@ ${rawErr}
 			runSqlBtn.type = 'button';
 			runSqlBtn.style.cssText = 'padding: 4px 11px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(56,189,248,0.22); color: #38bdf8; border: 1px solid rgba(56,189,248,0.5); cursor: pointer;';
 			runSqlBtn.textContent = 'Run SQL';
-			runSqlBtn.title = 'Execute SQL statement(s) against the table and SQLite database';
+			runSqlBtn.title = 'Run the SQL statement here, read-only (SELECT). Statements that change the database run only when the ticket or workflow runs, and are logged.';
 			sqlActionBtns.appendChild(runSqlBtn);
 
 			const clearSqlBtn = document.createElement('button');
@@ -17026,7 +16987,7 @@ ${rawErr}
 			const sqlTextarea = document.createElement('textarea');
 			sqlTextarea.rows = 4;
 			sqlTextarea.value = sqlQuery;
-			sqlTextarea.placeholder = 'Write SQL statements to query or modify this table. Use {Field Label} to reference outputs from other primitives (e.g. {SQL Generation} or INSERT INTO table_name (job_title) VALUES (\'{JD_Data}\');)...';
+			sqlTextarea.placeholder = 'Write the SQL this component runs when the ticket or workflow runs (on this page Run SQL is read-only). Use {Field Label} to reference outputs from other primitives (e.g. {SQL Generation} or INSERT INTO table_name (job_title) VALUES (\'{JD_Data}\');)...';
 			sqlTextarea.style.cssText = 'display: none; width: 100%; min-height: 84px; padding: 8px 10px; font-size: 11.5px; line-height: 1.6; font-family: var(--vscode-editor-font-family, monospace); border-radius: 5px; border: 1px solid rgba(56,189,248,0.65); background: rgba(0,0,0,0.45); color: #e2e8f0; box-sizing: border-box; resize: vertical; outline: none;';
 			sqlEditorWrapper.appendChild(sqlTextarea);
 
@@ -17358,6 +17319,15 @@ ${rawErr}
 					.replace(/\n?```\s*$/i, '')
 					.trim();
 				const curDbPath = pathInput.value.trim();
+				// CI-54: rows can not be changed directly on the page; a writing statement runs only in a run (logged)
+				if (writingSqlStatements(cleanedInterpolatedSql || interpolatedSql).length > 0) {
+					sqlStatusBadge.style.display = 'inline-block';
+					sqlStatusBadge.textContent = 'Read-only on this page';
+					sqlStatusBadge.style.color = '#fbbf24';
+					setSqlOutputDisplayContent(PAGE_SQL_READ_ONLY_MESSAGE);
+					this._notificationService.warn(PAGE_SQL_READ_ONLY_MESSAGE);
+					return;
+				}
 
 				runSqlBtn.disabled = true;
 				runSqlBtn.textContent = 'Running...';

@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CREDENTIAL_MASK } from '../../common/credentialVault.js';
-import { buildTableSqlWorkLog, classifySqlStatement, describeTableHeaderPlan, ISqlStatementRecord, ITableSqlLogContext, planTableHeaderUpdate, sqlStatementVerb, TABLE_SQL_ENTRY_KIND } from '../../common/tableSqlLog.js';
+import { buildTableSqlWorkLog, classifySqlStatement, describeTableHeaderPlan, ISqlStatementRecord, ITableSqlLogContext, planTableHeaderUpdate, splitSqlStatements, sqlStatementVerb, TABLE_SQL_ENTRY_KIND, writingSqlStatements } from '../../common/tableSqlLog.js';
 
 const AT = new Date(2026, 11, 1, 9, 5, 7);
 const ctx = (over: Partial<ITableSqlLogContext> = {}): ITableSqlLogContext => ({ actor: 'User', component: 'Items', action: 'Run SQL statement', dbPath: '/tmp/ci54/items.sqlite', table: 'items', at: AT, success: true, ...over });
@@ -179,5 +179,13 @@ suite('CI-54 Data Table SQL log', () => {
 	test('a multi-line statement is shown as a SQL block', () => {
 		const rec = buildTableSqlWorkLog([{ sql: 'INSERT INTO items (id, name)\nVALUES (5, \'e\')', rowCount: 1 }], ctx())!;
 		assert.ok(rec.update_details.includes('1. OK · 1 row(s) affected\n\n   ```sql\n   INSERT INTO items (id, name)\n   VALUES (5, \'e\')\n   ```'));
+	});
+
+	test('page SQL: statements are split outside quotes / comments and writes are found', () => {
+		assert.deepStrictEqual(splitSqlStatements('SELECT \';\' FROM t; -- a; b\nSELECT "x;y" FROM t /* ; */;'), ['SELECT \';\' FROM t', '-- a; b\nSELECT "x;y" FROM t /* ; */']);
+		assert.deepStrictEqual(writingSqlStatements('SELECT * FROM items; PRAGMA table_info(items)'), []);
+		assert.deepStrictEqual(writingSqlStatements('SELECT 1; UPDATE items SET name = \'a;b\''), ['UPDATE items SET name = \'a;b\'']);
+		assert.strictEqual(writingSqlStatements('DROP TABLE items').length, 1);
+		assert.strictEqual(writingSqlStatements('  -- only a comment ;  ').length, 0);
 	});
 });

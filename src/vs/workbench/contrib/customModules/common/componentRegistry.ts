@@ -1000,7 +1000,7 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
 		purpose: 'A typed table of rows, optionally stored in a SQLite database.',
-		description: 'Structured database table primitive with typed columns (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), a read-only data grid (rows change only through SQL: runs, AI via anyagent_operate_ticket_table, or the SQL statement on the card), and direct SQLite database storage/sync (tableDbPath / tableDbTableName). tableSqlQuery runs a query at run time. Every SQL statement that changes the database (INSERT / UPDATE / DELETE / DDL) is written to the work log of the ticket with who, when, the DB and table, and the row count; read-only SELECTs are not logged.',
+		description: 'Structured database table primitive with typed columns (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), a read-only data grid (rows change only through runs: the SQL statement when the ticket or workflow runs, or AI via anyagent_operate_ticket_table; Run SQL on the page is read-only), and direct SQLite database storage/sync (tableDbPath / tableDbTableName). tableSqlQuery runs a query at run time. Every SQL statement that changes the database (INSERT / UPDATE / DELETE / DDL) is written to the work log of the ticket with who, when, the DB and table, and the row count; read-only SELECTs are not logged.',
 		runtime: 'Resolves typed columns and rows (or loads them from the bound SQLite file), optionally runs tableSqlQuery, and exposes the rows to downstream steps (prompts get a Markdown table).',
 		props: [
 			{ name: 'tableColumns', kind: 'objectArray', role: 'structured', required: true, description: 'Columns [{name*, dataType = TEXT, primaryKey = false, nullable = true}].' },
@@ -1047,7 +1047,7 @@ export const COMPONENT_SPECS = {
 			designerConfig: [
 				{ name: 'Column Headers & Data Types', desc: 'Specify each column name, select its SQLite / SQL data type via dropdown, and optionally mark a Primary Key.' },
 				{ name: 'Data Grid (Paginated Query)', desc: 'Read-only view of the rows in the database (Query Data, page size, Copy MD / Copy JSON). Rows change only through SQL, which is logged.' },
-				{ name: 'SQLite Database Storage', desc: 'Create a new SQLite (.db) file or select an existing one to store, update (upsert), load, or delete the table data.' }
+				{ name: 'SQLite Database Storage', desc: 'Create a new SQLite (.db) file or select an existing one, pick the table, and load its rows. The page never writes rows: runs (SQL statement, AI tool) do, and every statement is logged.' }
 			],
 			headline: 'How RUN_TICKETS & AI Operate Data Table',
 			steps: [
@@ -1059,7 +1059,7 @@ export const COMPONENT_SPECS = {
 			downstreamPassing: 'The table is the card\'s output. ' + CARD_OUTPUT_RULES,
 			syntaxExamples: ['{job_listings_table}', 'TICKET_CONTEXT["Job Listings Table"]'],
 			tips: [
-				'Mark a unique identifier column (such as id or job_id) as Primary Key (PK) so "Update in SQLite" performs clean upserts.',
+				'Mark a unique identifier column (such as id or job_id) as Primary Key (PK) so updates by runs and the AI tool are clean upserts.',
 				'"Apply columns to database" (Table Columns) runs the exact CREATE / ALTER TABLE statements; drops, renames and type changes ask first, and every statement is logged in the work log.'
 			]
 		},
