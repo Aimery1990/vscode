@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { restoreCardRunMarks, savedCardRun } from '../../common/cardRunMarks.js';
+import { restoreCardRunMarks, savedCardRun, sshRunStatus } from '../../common/cardRunMarks.js';
 
 suite('CI-66 card run marks are rebuilt from what is saved', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -52,5 +52,13 @@ suite('CI-66 card run marks are rebuilt from what is saved', () => {
 		marks = restoreCardRunMarks(cards, { at: runEnd, steps: [step, ignored] });
 		assert.strictEqual(marks[0].saved?.ok, false);
 		assert.strictEqual(marks[0].step, undefined);
+	});
+
+	test('SSH status badge text from the latest run', () => {
+		assert.deepStrictEqual(sshRunStatus({ exitCode: 0, durationMs: 40 }), { text: 'Exit code: 0 (40ms)', ok: true });
+		assert.deepStrictEqual(sshRunStatus({ exitCode: 2, durationMs: 40 }), { text: 'Exit code: 2 (40ms)', ok: false });
+		assert.deepStrictEqual(sshRunStatus({ error: 'Permission denied', durationMs: 40 }), { text: 'Failed (40ms)', ok: false });
+		assert.deepStrictEqual(sshRunStatus({ durationMs: 40 }), { text: '40ms', ok: true });
+		assert.strictEqual(sshRunStatus({}), undefined);
 	});
 });

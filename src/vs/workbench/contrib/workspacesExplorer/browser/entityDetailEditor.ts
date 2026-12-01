@@ -108,7 +108,7 @@ import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSna
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
 import { OwnFileWrites } from './ownFileWrites.js';
-import { restoreCardRunMarks } from '../common/cardRunMarks.js';
+import { restoreCardRunMarks, sshRunStatus } from '../common/cardRunMarks.js';
 import { parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { ICustomValuesMerge, mergeCustomValuesForSave, parseTicketMdValues } from '../common/ticketCustomValues.js';
 import { IPythonRunInfo, PYTHON_RUN_TONE_COLOR, applyPythonExitBadge, pythonRunForSave, pythonRunStatus, readPythonRunInfo } from './pythonRunState.js';
@@ -18306,6 +18306,9 @@ ${rawErr}
 				? Number(parsed.durationMs ?? parsed.lastExecutionDurationMs)
 				: undefined;
 			let hasCompletedCmdRun = Boolean(lastExecuted) || Boolean(sshLastOutput) || sshLastRawEntries.length > 0;
+			// CI-109: the outcome of the latest run (shown in the status badge; also after a reopen and after a ticket run)
+			let lastExitCode: number | undefined = parsed.exitCode !== undefined && parsed.exitCode !== null && String(parsed.exitCode) !== '' && Number.isFinite(Number(parsed.exitCode)) ? Number(parsed.exitCode) : undefined;
+			let lastError: string | undefined = typeof parsed.sshLastError === 'string' && parsed.sshLastError ? parsed.sshLastError : undefined;
 
 			const headerBadgeEl = partsOf(card).sshHeaderTargetBadge as HTMLElement | null;
 
@@ -18351,7 +18354,9 @@ ${rawErr}
 					sshLastOutput: computedLastN,
 					sshQuickCommands: quickCommands,
 					sshLastExecuted: lastExecuted,
-					durationMs: lastDurationMs
+					durationMs: lastDurationMs,
+					exitCode: lastExitCode,
+					sshLastError: lastError
 				};
 				const str = JSON.stringify(payload);
 				card.setAttribute('data-ssh-json', str);
@@ -18899,6 +18904,7 @@ ${rawErr}
 			sshOutputHeaderLeft.appendChild(sshJsonFormatBadge);
 
 			const sshOutStatusBadge = document.createElement('span');
+			sshOutStatusBadge.className = 'ssh-run-status-badge';
 			sshOutStatusBadge.style.cssText = 'font-size: 10.5px; padding: 1px 7px; border-radius: 4px; background: rgba(255,255,255,0.06); opacity: 0.9; display: none;';
 			sshOutputHeaderLeft.appendChild(sshOutStatusBadge);
 
@@ -18965,10 +18971,12 @@ ${rawErr}
 						: (sshLastRawOutput !== undefined && sshLastRawOutput.length > 0 ? extractSshOutputLastNLines(sshLastRawOutput, sshOutputLines) : ''));
 				sshLastOutput = initialSliced;
 				setSshOutputDisplayContent(initialSliced, initialSliced === '');
-				if (lastDurationMs !== undefined && !isNaN(lastDurationMs)) {
+				const runState = sshRunStatus({ exitCode: lastExitCode, error: lastError, durationMs: lastDurationMs });
+				if (runState) {
 					sshOutStatusBadge.style.display = 'inline-block';
-					sshOutStatusBadge.textContent = `${lastDurationMs}ms`;
-					sshOutStatusBadge.style.color = '#10b981';
+					sshOutStatusBadge.textContent = runState.text;
+					sshOutStatusBadge.style.color = runState.ok ? '#10b981' : '#f87171';
+					sshOutStatusBadge.title = lastError ?? '';
 				}
 			} else {
 				setSshOutputDisplayContent(undefined, false);
@@ -18984,8 +18992,9 @@ ${rawErr}
 					sshLastOutput = extractSshOutputLastNLines(sshLastRawOutput, sshOutputLines);
 				}
 				setSshOutputDisplayContent(sshLastOutput, sshLastOutput === '');
-				if (sshOutStatusBadge.style.display !== 'none' && lastDurationMs !== undefined && !isNaN(lastDurationMs)) {
-					sshOutStatusBadge.textContent = `${lastDurationMs}ms`;
+				const runState = sshRunStatus({ exitCode: lastExitCode, error: lastError, durationMs: lastDurationMs });
+				if (sshOutStatusBadge.style.display !== 'none' && runState) {
+					sshOutStatusBadge.textContent = runState.text;
 				}
 			};
 
@@ -19229,8 +19238,10 @@ ${rawErr}
 					termViewport.textContent = sshOutput || termInitialPlaceholder;
 					termViewport.scrollTop = termViewport.scrollHeight;
 
-					lastExecuted = new Date().toLocaleTimeString();
+					lastExecuted = new Date().toISOString();
 					lastDurationMs = batchRes.durationMs;
+					lastExitCode = batchRes.exitCode;
+					lastError = !batchRes.success || batchRes.connectionFailed ? (batchRes.error || `SSH Connection Failed (${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)})`) : undefined;
 					hasCompletedCmdRun = true;
 					sshLastRawEntries = batchRes.rawEntries;
 					sshLastRawOutput = batchRes.rawEntries.length > 0 ? batchRes.rawEntries[batchRes.rawEntries.length - 1].rawOutput : '';
@@ -19240,18 +19251,21 @@ ${rawErr}
 					sshOutStatusBadge.style.display = 'inline-block';
 					if (!batchRes.success || batchRes.connectionFailed) {
 						const connErrMsg = batchRes.error || `SSH Connection Failed (${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)})`;
-						sshOutStatusBadge.textContent = `SSH Connection Failed (${batchRes.durationMs}ms)`;
+						sshOutStatusBadge.textContent = sshRunStatus({ error: connErrMsg, durationMs: batchRes.durationMs })?.text ?? 'Failed';
 						sshOutStatusBadge.style.color = '#f87171';
 						connStatusPill.textContent = `Connection Failed · ${interpolatedHost}:${interpolatedPort}`;
 						connStatusPill.style.color = '#f87171';
 						this._notificationService.error(connErrMsg);
 					} else {
-						sshOutStatusBadge.textContent = `${batchRes.durationMs}ms`;
-						sshOutStatusBadge.style.color = '#10b981';
+						const runState = sshRunStatus({ exitCode: lastExitCode, durationMs: lastDurationMs });
+						sshOutStatusBadge.textContent = runState?.text ?? `${batchRes.durationMs}ms`;
+						sshOutStatusBadge.style.color = runState && !runState.ok ? '#f87171' : '#10b981';
 						connStatusPill.textContent = `Connected · ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)}`;
 						connStatusPill.style.color = '#34d399';
 					}
+					sshOutStatusBadge.title = lastError ?? '';
 					persistState(true);
+					this._markCardOwnRun(card, !lastError && lastExitCode === 0, lastDurationMs, lastError ?? (lastExitCode !== 0 ? `Exit code ${lastExitCode}` : undefined));
 				} catch (err) {
 					const errMsg = (err as Error | undefined)?.message || String(err);
 					hasCompletedCmdRun = true;
@@ -19259,8 +19273,13 @@ ${rawErr}
 					sshLastRawOutput = `[SSH Exception] ${errMsg}`;
 					sshLastOutput = JSON.stringify({ error: [errMsg] }, null, 2);
 					setSshOutputDisplayContent(sshLastOutput, false);
+					lastExecuted = new Date().toISOString();
+					lastError = errMsg;
+					lastExitCode = undefined;
+					this._markCardOwnRun(card, false, undefined, errMsg);
 					sshOutStatusBadge.style.display = 'inline-block';
-					sshOutStatusBadge.textContent = 'Exception';
+					sshOutStatusBadge.textContent = sshRunStatus({ error: errMsg })?.text ?? 'Failed';
+					sshOutStatusBadge.title = errMsg;
 					sshOutStatusBadge.style.color = '#f87171';
 					connStatusPill.textContent = 'Connection Failed';
 					connStatusPill.style.color = '#f87171';
@@ -24674,7 +24693,11 @@ ${interpolatedPrompt}`;
 						sshOutputLines,
 						sshLastOutput: resolvedLastNOutput,
 						sshQuickCommands,
-						sshLastExecuted: lastExecuted
+						sshLastExecuted: lastExecuted,
+						// CI-109: the latest run's outcome (status badge and run mark after a ticket run / reopen)
+						durationMs: sshVal?.durationMs,
+						exitCode: sshVal?.exitCode,
+						sshLastError: sshVal?.sshLastError
 					});
 					const connTargetLabel = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort) : 'Not Connected';
 

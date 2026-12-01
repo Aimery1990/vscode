@@ -2725,7 +2725,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									failedCommand: batchRes.failedCommand,
 									error: batchRes.error
 								};
-								throw new Error(batchRes.error || `SSH Connection Failed (${batchRes.user}@${batchRes.host}:${batchRes.port})`);
+								const sshErr = batchRes.error || `SSH Connection Failed (${batchRes.user}@${batchRes.host}:${batchRes.port})`;
+								// CI-109: the card shows that its latest run failed (its earlier output is kept), also after a reopen
+								customMetadata[fieldLabel] = JSON.stringify({
+									...(normalizeSshTicketValue(rawSshMeta) ?? {}),
+									exitCode: batchRes.exitCode,
+									durationMs: batchRes.durationMs,
+									sshLastExecuted: new Date().toISOString(),
+									sshLastError: sshErr
+								});
+								throw new Error(sshErr);
 							}
 
 							stepOutput = batchRes.jsonOutput;

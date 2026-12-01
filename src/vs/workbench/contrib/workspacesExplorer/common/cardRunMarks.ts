@@ -156,3 +156,18 @@ export function restoreCardRunMarks<T extends IRunStepLike>(cards: readonly ICar
 	return out;
 }
 
+/**
+ * CI-109: the status badge of an SSH card from its latest run (saved `exitCode`, `sshLastError`, `durationMs`), the
+ * same live, after a ticket run and after a reopen: "Exit code: 0 (N ms)" (green), "Exit code: 2 (N ms)" or
+ * "Failed (N ms)" when the run could not connect / threw (red). An older value without an exit code keeps "N ms".
+ */
+export function sshRunStatus(run: { readonly exitCode?: number; readonly error?: string; readonly durationMs?: number }): { readonly text: string; readonly ok: boolean } | undefined {
+	const ms = run.durationMs !== undefined && Number.isFinite(run.durationMs) ? ` (${run.durationMs}ms)` : '';
+	if (run.error) {
+		return { text: `Failed${ms}`, ok: false };
+	}
+	if (run.exitCode === undefined) {
+		return run.durationMs !== undefined && Number.isFinite(run.durationMs) ? { text: `${run.durationMs}ms`, ok: true } : undefined;
+	}
+	return { text: `Exit code: ${run.exitCode}${ms}`, ok: run.exitCode === 0 };
+}
