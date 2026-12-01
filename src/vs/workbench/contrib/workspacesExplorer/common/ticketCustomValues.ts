@@ -17,6 +17,13 @@
  * sides keeps the file's (the run's) value, and so does a plain text value changed on both sides.
  */
 
+export interface IMergeOptions {
+	/** Who wins a value (or JSON property) both sides changed differently: the file (default, a page save) or `ours` (a run's write-back). */
+	readonly preferOnClash?: 'theirs' | 'ours';
+	/** A value the file no longer has stays removed even when `ours` changed it (default: `ours` is kept). */
+	readonly keepFileDeletions?: boolean;
+}
+
 /** Values of the ticket.md lines, as the ticket page reads them. */
 export interface ITicketMdValues {
 	/** `- **Key**: value` lines outside "Self Defined Data". */
@@ -110,7 +117,7 @@ function asObject(text: string | undefined): JsonObject | undefined {
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** Property by property merge of three JSON objects; undefined when a property changed on both sides differently. */
-function mergeObjects(base: JsonObject, ours: JsonObject, theirs: JsonObject): { value: JsonObject; clash: boolean } {
+function mergeObjects(base: JsonObject, ours: JsonObject, theirs: JsonObject, preferOurs = false): { value: JsonObject; clash: boolean } {
 	const out: JsonObject = {};
 	let clash = false;
 	const keys = [...new Set([...Object.keys(theirs), ...Object.keys(ours), ...Object.keys(base)])];
@@ -122,7 +129,7 @@ function mergeObjects(base: JsonObject, ours: JsonObject, theirs: JsonObject): {
 		} else if (same(o, b) || same(o, t)) {
 			v = t;
 		} else {
-			v = t;
+			v = preferOurs ? o : t;
 			clash = true;
 		}
 		if (v !== undefined) {
@@ -137,7 +144,8 @@ function mergeObjects(base: JsonObject, ours: JsonObject, theirs: JsonObject): {
  * everywhere else. See the file comment for values both sides changed. Without a `base` (nothing loaded) the
  * page's values are written as they are.
  */
-export function mergeCustomValuesForSave(base: Readonly<Record<string, string>> | undefined, ours: Readonly<Record<string, string>>, theirs: Readonly<Record<string, string>>): ICustomValuesMerge {
+export function mergeCustomValuesForSave(base: Readonly<Record<string, string>> | undefined, ours: Readonly<Record<string, string>>, theirs: Readonly<Record<string, string>>, options: IMergeOptions = {}): ICustomValuesMerge {
+	const preferOurs = options.preferOnClash === 'ours';
 	if (!base) {
 		return { values: { ...ours }, external: [], reapplied: [], conflicts: [] };
 	}
@@ -158,17 +166,23 @@ export function mergeCustomValuesForSave(base: Readonly<Record<string, string>> 
 				external.push(k);
 			}
 		} else if (t === undefined) {
-			// the file no longer has it (e.g. rewritten without it): the page's edit is kept
-			v = o;
-			reapplied.push(k);
+			if (options.keepFileDeletions) {
+				// CI-110: removed from the file meanwhile (e.g. its component was deleted): it stays removed
+				v = undefined;
+				conflicts.push(k);
+			} else {
+				// the file no longer has it (e.g. rewritten without it): the page's edit is kept
+				v = o;
+				reapplied.push(k);
+			}
 		} else {
 			const bo = asObject(b) ?? {}, oo = asObject(o), to = asObject(t);
 			if (oo && to) {
-				const m = mergeObjects(bo, oo, to);
+				const m = mergeObjects(bo, oo, to, preferOurs);
 				v = JSON.stringify(m.value);
 				(m.clash ? conflicts : reapplied).push(k);
 			} else {
-				v = t;
+				v = preferOurs ? o : t;
 				conflicts.push(k);
 			}
 		}
@@ -177,4 +191,39 @@ export function mergeCustomValuesForSave(base: Readonly<Record<string, string>> 
 		}
 	}
 	return { values, external, reapplied, conflicts };
+}
+
+/**
+ * CI-110: the values a ticket run writes back when it ends. The run read the values when it started and used to write
+ * ALL of them back, so a page edit saved during the run was overwritten. Now:
+ * - `fileAtStart`: the file's values when the run started (parsed like the page does, see {@link parseTicketMdValues});
+ * - `runAtStart` / `runNow`: the run's own values at its start and at its end (so "what the run changed" is decided
+ *   with one parser, never by a difference in how two readers parse the same line);
+ * - `fileNow`: the file's values now (page edits saved meanwhile).
+ * Only what the run changed is written over the file; everything else follows the file. A value both changed:
+ * component JSON is merged property by property, the run's value wins a clash (logged by the caller). Values the run
+ * left out on purpose (removed / legacy components, filtered from the run) stay removed, and a value removed from the
+ * file during the run (its component was deleted) is not brought back.
+ */
+export function mergeRunWriteBack(fileAtStart: Readonly<Record<string, string>>, runAtStart: Readonly<Record<string, unknown>>, runNow: Readonly<Record<string, unknown>>, fileNow: Readonly<Record<string, string>>): ICustomValuesMerge {
+	const text = (v: unknown): string | undefined => v === undefined || v === null ? undefined : typeof v === 'string' ? v : JSON.stringify(v);
+	const ours: Record<string, string> = {};
+	for (const k of Object.keys(fileAtStart)) {
+		const start = text(runAtStart[k]);
+		const now = text(runNow[k]);
+		if (start === undefined && now === undefined) {
+			continue; // not part of the run (removed / legacy component): stays removed, as before
+		}
+		const v = now !== start ? now : fileAtStart[k];
+		if (v !== undefined) {
+			ours[k] = v;
+		}
+	}
+	for (const k of Object.keys(runNow)) {
+		const now = text(runNow[k]);
+		if (fileAtStart[k] === undefined && now !== undefined) {
+			ours[k] = now; // added by the run (e.g. Output) or a value the file did not have yet
+		}
+	}
+	return mergeCustomValuesForSave(fileAtStart, ours, fileNow, { preferOnClash: 'ours', keepFileDeletions: true });
 }

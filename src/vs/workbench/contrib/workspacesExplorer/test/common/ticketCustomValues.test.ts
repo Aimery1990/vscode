@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { mergeCustomValuesForSave, parseTicketMdValues } from '../../common/ticketCustomValues.js';
+import { mergeCustomValuesForSave, mergeRunWriteBack, parseTicketMdValues } from '../../common/ticketCustomValues.js';
 
 suite('CI-109 ticket page save: merge with the file, never drop a run\'s result', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -71,5 +71,44 @@ suite('CI-109 ticket page save: merge with the file, never drop a run\'s result'
 		const d = mergeCustomValuesForSave({ 'A': '1' }, { 'A': '2' }, {});
 		assert.deepStrictEqual(d.values, { 'A': '2' });
 		assert.deepStrictEqual(d.reapplied, ['A']);
+	});
+
+	suite('CI-110 a run\'s write-back keeps page edits made during the run', () => {
+		const fileAtStart = { 'Notes': 'n0', 'Py Step': py({ code: 'c', exitCode: 1, output: 'old' }), 'Old Card': 'archived' };
+		// the run never had 'Old Card' (removed component, filtered out of the run)
+		const runAtStart = { 'Notes': 'n0', 'Py Step': py({ code: 'c', exitCode: 1, output: 'old' }) };
+		const runNow = { 'Notes': 'n0', 'Py Step': py({ code: 'c', exitCode: 0, output: 'new' }), 'Output': 'ok' };
+
+		test('the cause: a page edit saved during the run survives the write-back; the run\'s results are written', () => {
+			const fileNow = { ...fileAtStart, 'Notes': 'edited during the run' };
+			const m = mergeRunWriteBack(fileAtStart, runAtStart, runNow, fileNow);
+			assert.deepStrictEqual(m.values, { 'Notes': 'edited during the run', 'Py Step': runNow['Py Step'], 'Output': 'ok' });
+			// before CI-110 the run wrote runNow as it was: Notes went back to 'n0'
+		});
+
+		test('same component changed on both sides: properties merged; a clash keeps the run\'s value', () => {
+			const fileNow = { ...fileAtStart, 'Py Step': py({ code: 'c2', exitCode: 1, output: 'cleared by page' }) };
+			const m = mergeRunWriteBack(fileAtStart, runAtStart, runNow, fileNow);
+			assert.deepStrictEqual(JSON.parse(m.values['Py Step']), { code: 'c2', exitCode: 0, output: 'new' });
+			assert.deepStrictEqual(m.conflicts, ['Py Step']);
+			const t = mergeRunWriteBack({ 'T': 'a' }, { 'T': 'a' }, { 'T': 'run' }, { 'T': 'page' });
+			assert.strictEqual(t.values['T'], 'run');
+		});
+
+		test('deleted components stay deleted: a value filtered out of the run, and a value removed during the run', () => {
+			// unchanged file: 'Old Card' is dropped as before (the run never had it)
+			assert.strictEqual(mergeRunWriteBack(fileAtStart, runAtStart, runNow, fileAtStart).values['Old Card'], undefined);
+			// the page deleted the Py Step component during the run: its value is not brought back
+			const fileNow: Record<string, string> = { 'Notes': 'n0', 'Old Card': 'archived' };
+			const m = mergeRunWriteBack(fileAtStart, runAtStart, runNow, fileNow);
+			assert.strictEqual(m.values['Py Step'], undefined);
+			assert.strictEqual(m.values['Old Card'], undefined);
+			assert.strictEqual(m.values['Notes'], 'n0');
+		});
+
+		test('nothing edited during the run: exactly the run\'s values (incl. non-text values as JSON)', () => {
+			const m = mergeRunWriteBack(fileAtStart, runAtStart, { ...runNow, 'Obj': { a: 1 } }, fileAtStart);
+			assert.deepStrictEqual(m.values, { 'Notes': 'n0', 'Py Step': runNow['Py Step'], 'Output': 'ok', 'Obj': '{"a":1}' });
+		});
 	});
 });

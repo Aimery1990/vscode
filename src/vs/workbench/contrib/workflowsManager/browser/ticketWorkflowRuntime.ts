@@ -41,6 +41,7 @@ import { decideTicketRunStatus } from './runCompletionStatus.js';
 import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
 import { writeStatusProvenance } from '../../workspacesExplorer/common/ticketStatusProvenance.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
+import { mergeRunWriteBack, parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
 import { ITicketRunOrigin, ticketLastRunRecordFromSteps, TicketRunBy, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
@@ -261,6 +262,12 @@ export interface ITicketRunOptions {
 	runBatchRootId?: string;
 }
 
+
+/** CI-110: the values a ticket run started from (see `mergeRunWriteBack`). */
+interface IRunWriteBackBase {
+	readonly fileAtStart: Record<string, string>;
+	readonly runAtStart: Record<string, string>;
+}
 
 export interface IPrimitiveExecutionStepResult {
 	fieldId: string;
@@ -1667,6 +1674,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const schema = ticketResult.schema;
 			// CI-83: values of components removed from the ticket's structure (archived by an update) are never injected
 			const customMetadata = filterRunValues({ ...ticketResult.customMetadata }, schema?.fields ?? [], ticketResult.removedValues ?? []);
+			// CI-110: what the file and the run held at the start: the write-back at the end writes only what the run changed
+			const writeBack: IRunWriteBackBase | undefined = await this._readRunWriteBackBase(ticketUri, customMetadata);
 			const inputOverrides = options.inputParams || {};
 
 			// Pre-populate context variables with initial ticket metadata
@@ -3708,7 +3717,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			this.logService.info(`[TicketWorkflowRuntime] Status after run of '${ticketResult.ticketId}': ${statusToWrite ? `'${statusToWrite}'` : 'not changed'} (${explicitStatus ? 'set by a step of the run' : statusDecision.reason})`);
 			// CI-106: the run's output is stored in an `Output` value only when the template has an Output component
 			const templateHasOutput = !!schema?.fields?.some(f => f.type === 'output' && /^output$/i.test((f.label || f.id || '').trim()));
-			await this._persistExecutionState(ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite, templateHasOutput);
+			await this._persistExecutionState(ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite, templateHasOutput, writeBack);
 			if (hasFailedSteps && !explicitStatus && statusDecision.action === 'set') {
 				// CI-86: the "on unsuccessful run" status was set by the system (an automatic Blocked can be cleared later)
 				await writeStatusProvenance(this.fileService, ticketFolder, statusDecision.status, `${runActor.name || 'Ticket Run'} (unsuccessful run)`);
@@ -6920,18 +6929,60 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	 * Saves a ticket run's values and work log entry. `newStatus` is the status after the run (CI-58: a Button Group
 	 * target status or the "on successful / failed run" setting); undefined leaves the ticket's status unchanged.
 	 */
-	private async _persistExecutionState(ticketUri: URI, ticket: ITicketGetResult, customMetadata: Record<string, string>, finalOutput: unknown, executionStatus: string = 'Completed', actor: ITicketChangeActor = { kind: 'Workflow' }, newStatus?: string, templateHasOutput = false): Promise<void> {
+	/** CI-110: the ticket file whose values a run reads and writes back (`.agents/ticket.md`, else the given .md). */
+	private _valuesTicketMdUri(ticketUri: URI): URI {
+		return ticketUri.path.endsWith('.md') ? ticketUri : URI.joinPath(ticketUri, '.agents', 'ticket.md');
+	}
+
+	/** CI-110: the file's values (parsed like the ticket page) and the run's own values when the run starts. */
+	private async _readRunWriteBackBase(ticketUri: URI, runValues: Record<string, string>): Promise<IRunWriteBackBase | undefined> {
+		try {
+			const uri = this._valuesTicketMdUri(ticketUri);
+			if (!await this.fileService.exists(uri)) {
+				return undefined;
+			}
+			return { fileAtStart: parseTicketMdValues(await readTicketFileResolved(this.fileService, uri)).custom, runAtStart: { ...runValues } };
+		} catch (err) {
+			this.logService.warn('[TicketWorkflowRuntime] could not read the ticket values at the run start (the run writes all its values back)', err);
+			return undefined;
+		}
+	}
+
+	/**
+	 * CI-110: the values the run writes back: only what it changed goes over the file as it is NOW (page edits saved
+	 * during the run are kept; see mergeRunWriteBack). Without a start snapshot: the run's values as they are.
+	 */
+	private async _mergeRunWriteBack(ticketUri: URI, ticket: ITicketGetResult, runValues: Record<string, string>, base: IRunWriteBackBase | undefined): Promise<Record<string, string>> {
+		if (!base) {
+			return runValues;
+		}
+		try {
+			const fileNow = parseTicketMdValues(await readTicketFileResolved(this.fileService, this._valuesTicketMdUri(ticketUri))).custom;
+			const merge = mergeRunWriteBack(base.fileAtStart, base.runAtStart, runValues, fileNow);
+			if (merge.external.length || merge.reapplied.length || merge.conflicts.length) {
+				this.logService.info(`[TicketWorkflowRuntime] Write-back of '${ticket.ticketId}' merged with edits made during the run: kept ${JSON.stringify(merge.external)}, merged ${JSON.stringify(merge.reapplied)}, run's value won / stayed removed ${JSON.stringify(merge.conflicts)}`);
+			}
+			return merge.values;
+		} catch (err) {
+			this.logService.warn('[TicketWorkflowRuntime] could not merge the write-back with the ticket file (the run writes all its values back)', err);
+			return runValues;
+		}
+	}
+
+	private async _persistExecutionState(ticketUri: URI, ticket: ITicketGetResult, runValues: Record<string, string>, finalOutput: unknown, executionStatus: string = 'Completed', actor: ITicketChangeActor = { kind: 'Workflow' }, newStatus?: string, templateHasOutput = false, writeBack?: IRunWriteBackBase): Promise<void> {
 		const ticketStatus = newStatus;
 		try {
 			// An Output component of the template that did not store its value (e.g. skipped) gets the run's output.
 			// CI-106: never without one: the run's output falls back to the last card's value (e.g. a textarea), which
 			// then appeared as a new `Output` value holding that card's text
-			if (templateHasOutput && finalOutput !== undefined && customMetadata['Output'] === undefined && customMetadata['output'] === undefined) {
+			if (templateHasOutput && finalOutput !== undefined && runValues['Output'] === undefined && runValues['output'] === undefined) {
 				const outPayload = (isWorkflowRecord(finalOutput) && !Array.isArray(finalOutput))
 					? { ...finalOutput, lastUpdated: new Date().toISOString() }
 					: finalOutput;
-				customMetadata['Output'] = typeof outPayload === 'object' ? JSON.stringify(outPayload) : String(outPayload);
+				runValues['Output'] = typeof outPayload === 'object' ? JSON.stringify(outPayload) : String(outPayload);
 			}
+			// CI-110: merged with the file now (page edits made during the run are kept)
+			const customMetadata = await this._mergeRunWriteBack(ticketUri, ticket, runValues, writeBack);
 
 			// 1. Update in-memory snapshot
 			const snapshot = this.entityPersistenceService.getSnapshot(ticketUri) || {
