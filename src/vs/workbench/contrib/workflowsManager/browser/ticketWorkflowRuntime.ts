@@ -13,7 +13,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService, createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { IEntityPersistenceService, IBaseEntitySnapshot, CustomFieldType, ICustomField, ICustomModule, IOutputSpec, ITableColumnDefinition, ISshRawCommandEntry, generateSmartPythonVarName, detectMediaFileInfo, normalizeSshQuickCommands, normalizeSshCommandsList, cleanInterpolatedSshCommand, buildSshCommandsJsonObject, formatSshCommandsJsonOutput, normalizeNumberFieldValue, normalizeHttpTicketValue, normalizeSshTicketValue, HTTP_REQUEST_CONFIG_KEYS, isHttpTicketValue, isSshTicketValue, httpTicketValueOutputText, sshTicketValueOutputText, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
+import { IEntityPersistenceService, IBaseEntitySnapshot, CustomFieldType, ICustomField, ICustomModule, IOutputSpec, ITableColumnDefinition, TableColumnDataType, ISshRawCommandEntry, generateSmartPythonVarName, detectMediaFileInfo, normalizeSshQuickCommands, normalizeSshCommandsList, cleanInterpolatedSshCommand, buildSshCommandsJsonObject, formatSshCommandsJsonOutput, normalizeNumberFieldValue, normalizeHttpTicketValue, normalizeSshTicketValue, HTTP_REQUEST_CONFIG_KEYS, isHttpTicketValue, isSshTicketValue, httpTicketValueOutputText, sshTicketValueOutputText, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
 import { browserSecretVariableNames, effectiveBrowserVariables, maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, mergeBrowserRequestHeaders, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
@@ -63,6 +63,7 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
+import { buildTableSqlWorkLog, effectiveTableColumns, ISqlStatementRecord, ISqlTableColumn, planTableHeaderUpdate, TableSqlActor } from '../../customModules/common/tableSqlLog.js';
 import { buildCheckTicketValue, effectiveCheckConfig, normalizeCheckTicketValue, pickCheckConfig, runCheckCard } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
@@ -427,6 +428,31 @@ export interface ISqliteTableOperationOptions {
 	sqlQuery?: string;
 	limit?: number;
 	offset?: number;
+	/**
+	 * CI-54, `update_header`: the exact statements to run (in one transaction), from `planTableHeaderUpdate`. Absent:
+	 * the runtime inspects the table and plans them itself.
+	 */
+	ddlStatements?: string[];
+	/** CI-54, `update_header` without `ddlStatements`: `after` column name -> its name in the database. */
+	columnRenames?: ReadonlyMap<string, string>;
+	/** CI-54: write the statements this operation runs into the work log of this ticket (read-only ones are not logged). */
+	sqlLog?: ISqliteSqlLogOptions;
+}
+
+/** CI-54: where and as whom the SQL statements of one Data Table operation are logged. */
+export interface ISqliteSqlLogOptions {
+	/** The ticket folder whose work log gets the entry (nothing is logged when it is not a ticket). */
+	ticketUri: string | URI;
+	actor: TableSqlActor;
+	actorName?: string;
+	/** The Data Table component (its label). */
+	component?: string;
+	/** What ran the statements, e.g. "Apply columns to database". */
+	action: string;
+	/** The columns before a header update (when the caller inspected them already). */
+	beforeColumns?: readonly ISqlTableColumn[];
+	/** Secret values to mask (CI-34). */
+	secrets?: readonly string[];
 }
 
 export interface ISqliteTableOperationResult {
@@ -448,6 +474,10 @@ export interface ISqliteTableOperationResult {
 	affectedRows?: number;
 	message?: string;
 	error?: string;
+	/** CI-54: every statement run against the database, in order (read-only internal lookups are not included). */
+	statements?: ISqlStatementRecord[];
+	/** CI-54: the statements ran in one transaction that was rolled back. */
+	rolledBack?: boolean;
 }
 
 export interface ISshCommandOptions {
@@ -3023,7 +3053,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 												tableName: resolvedTableName,
 												action: 'update_header',
 												columns: tableColumns,
-												rows: []
+												rows: [],
+												sqlLog: { ticketUri, actor: 'Workflow', component: fieldLabel, action: 'Workflow run (create empty table if missing)' }
 											});
 											if (createRes.success) {
 												sqliteSyncResult = createRes;
@@ -3068,7 +3099,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 											tableName: resolvedTableName,
 											action: 'update_header',
 											columns: tableColumns,
-											rows: []
+											rows: [],
+											sqlLog: { ticketUri, actor: 'Workflow', component: fieldLabel, action: 'Workflow run (create empty table if missing)' }
 										});
 										if (createRes.success) {
 											sqliteSyncResult = createRes;
@@ -3099,7 +3131,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									action: 'query',
 									columns: tableColumns,
 									rows: tableRows,
-									sqlQuery: cleanedInterpolatedSql || interpolatedSql
+									sqlQuery: cleanedInterpolatedSql || interpolatedSql,
+									sqlLog: { ticketUri, actor: 'Workflow', component: fieldLabel, action: 'Workflow run (SQL statement)' }
 								});
 								const elapsedSec = ((Date.now() - sqlStartMs) / 1000).toFixed(1);
 								if (sqlRes.success) {
@@ -4135,7 +4168,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						action: sqlQuery ? 'query' : 'load',
 						columns: field.tableColumns || [],
 						rows: field.tableRows || [],
-						sqlQuery: sqlQuery || undefined
+						sqlQuery: sqlQuery || undefined,
+						sqlLog: { ticketUri: workUri, actor: 'Workflow', component: fieldLabel, action: 'Workflow node run (SQL statement)' }
 					});
 					stepOutput = sqlRes.isSelectQuery && Array.isArray(sqlRes.queryRows) ? sqlRes.queryRows : (sqlRes.rows || []);
 					if (sqlRes.isSelectQuery && Array.isArray(sqlRes.queryRows)) {
@@ -8720,6 +8754,70 @@ atexit.register(_anyagent_capture_exit_output)
 	}
 
 	async executeSqliteTableOperation(options: ISqliteTableOperationOptions): Promise<ISqliteTableOperationResult> {
+		let runOptions = options;
+		let beforeColumns: readonly ISqlTableColumn[] | undefined = options.sqlLog?.beforeColumns;
+		if (options.action === 'update_header' && !options.ddlStatements) {
+			// CI-54: plan the exact DDL from the table as it is now
+			const inspect = await this._runSqliteTableOperation({ ...options, action: 'inspect_schema', sqlLog: undefined });
+			if (!inspect.success) {
+				return { ...inspect, action: 'update_header' };
+			}
+			beforeColumns = inspect.tableExists && Array.isArray(inspect.columns) ? inspect.columns : [];
+			let after: ITableColumnDefinition[] = Array.isArray(options.columns) ? options.columns : [];
+			if (!effectiveTableColumns(after).length && !inspect.tableExists) {
+				// as before CI-54: no columns -> from the first row, else id / name
+				const firstRow = Array.isArray(options.rows) ? options.rows.find(r => r && typeof r === 'object') : undefined;
+				after = firstRow && Object.keys(firstRow).length
+					? Object.keys(firstRow).map((k, i) => ({ id: `col_${i + 1}`, name: k, label: k, dataType: 'TEXT' as TableColumnDataType, primaryKey: false, nullable: true }))
+					: [{ id: 'col_1', name: 'id', label: 'id', dataType: 'INTEGER', primaryKey: true, nullable: false }, { id: 'col_2', name: 'name', label: 'name', dataType: 'TEXT', primaryKey: false, nullable: true }];
+			}
+			const plan = planTableHeaderUpdate(inspect.tableExists ? (inspect.tableName || options.tableName) : options.tableName, beforeColumns, after, options.columnRenames);
+			if (plan.error) {
+				return { success: false, dbPath: inspect.dbPath, tableName: options.tableName, action: 'update_header', error: plan.error };
+			}
+			runOptions = { ...options, ddlStatements: plan.statements };
+		}
+		const at = new Date();
+		const result = await this._runSqliteTableOperation(runOptions);
+		if (options.sqlLog) {
+			await this._logTableSqlStatements(options.sqlLog, result, at, options.action === 'update_header' ? { before: beforeColumns ?? [], after: result.columns ?? [] } : undefined);
+		}
+		return result;
+	}
+
+	/** CI-54: one work-log entry with the statements of one Data Table operation (nothing for read-only ones). */
+	private async _logTableSqlStatements(log: ISqliteSqlLogOptions, result: ISqliteTableOperationResult, at: Date, columns?: { before: readonly ISqlTableColumn[]; after: readonly ISqlTableColumn[] }): Promise<void> {
+		try {
+			const record = buildTableSqlWorkLog(result.statements, {
+				actor: log.actor,
+				actorName: log.actorName,
+				component: log.component,
+				action: log.action,
+				dbPath: result.dbPath,
+				table: result.tableName,
+				at,
+				success: result.success,
+				error: result.error,
+				rolledBack: result.rolledBack,
+				beforeColumns: columns?.before,
+				afterColumns: columns ? (result.success ? columns.after : columns.before) : undefined,
+				secrets: log.secrets
+			});
+			if (!record) {
+				return;
+			}
+			const ticket = this._toUri(log.ticketUri);
+			const isTicket = ticket.path.endsWith('/.agents') || await this.fileService.exists(URI.joinPath(ticket, '.agents', 'ticket.md'));
+			if (!isTicket) {
+				return;
+			}
+			await new TicketWorklogStorage(this.fileService).saveWorklog(ticket, record, { customDate: at });
+		} catch (err) {
+			console.error('[CI-54] Could not write the SQL statements into the work log:', err);
+		}
+	}
+
+	private async _runSqliteTableOperation(options: ISqliteTableOperationOptions): Promise<ISqliteTableOperationResult> {
 		const rawDbPath = (options.dbPath || '').trim();
 		const rawTableName = (options.tableName || 'ticket_table').trim() || 'ticket_table';
 		const action = options.action || 'save';
@@ -8782,6 +8880,7 @@ atexit.register(_anyagent_capture_exit_output)
 			rows: Array.isArray(options.rows) ? options.rows : [],
 			whereClause: options.whereClause || '',
 			sqlQuery: options.sqlQuery || '',
+			ddlStatements: Array.isArray(options.ddlStatements) ? options.ddlStatements : [],
 			limit: typeof options.limit === 'number' && options.limit > 0 ? options.limit : 1000,
 			offset: typeof options.offset === 'number' && options.offset >= 0 ? options.offset : 0
 		};
@@ -8872,8 +8971,34 @@ atexit.register(_anyagent_capture_exit_output)
 			'        "rowCount": 0,',
 			'        "affectedRows": 0,',
 			'        "tables": [],',
+			'        "statements": [],',
 			'        "message": ""',
 			'    }',
+			'',
+			'    # CI-54: every statement run against the database is reported back (for the ticket work log)',
+			'    def run_sql(cur_, sql, params=None, many=False, param_names=None):',
+			'        entry = {"sql": sql}',
+			'        res["statements"].append(entry)',
+			'        if param_names:',
+			'            entry["paramNames"] = list(param_names)',
+			'        try:',
+			'            if many:',
+			'                plist = list(params or [])',
+			'                entry["paramRowCount"] = len(plist)',
+			'                entry["paramRows"] = [list(p) for p in plist[:3]]',
+			'                cur_.executemany(sql, plist)',
+			'            elif params is not None:',
+			'                entry["params"] = list(params)',
+			'                cur_.execute(sql, params)',
+			'            else:',
+			'                cur_.execute(sql)',
+			'            rc = cur_.rowcount',
+			'            if rc is not None and rc >= 0:',
+			'                entry["rowCount"] = rc',
+			'        except Exception as ex:',
+			'            entry["error"] = str(ex)',
+			'            raise',
+			'        return entry',
 			'',
 			'    try:',
 			'        if db_path != ":memory:":',
@@ -8971,14 +9096,14 @@ atexit.register(_anyagent_capture_exit_output)
 			'        def ensure_table_and_columns(tbl, col_defs, sample_rows):',
 			'            effective_cols = normalize_col_defs(col_defs, sample_rows)',
 			'            pk_cols = [c["name"] for c in effective_cols if c.get("primaryKey")]',
-			'            create_sql = build_create_table_sql(tbl, effective_cols, True)',
-			'            cur.execute(create_sql)',
+			'            if tbl.lower() not in {t.lower() for t in list_user_tables()}:',
+			'                run_sql(cur, build_create_table_sql(tbl, effective_cols, True))',
 			'            existing_cols = inspect_table_columns(tbl)',
 			'            existing_names_lower = {ec["name"].lower(): ec for ec in existing_cols}',
 			'            for c in effective_cols:',
 			'                if c["name"].lower() not in existing_names_lower:',
 			'                    alter_sql = f"ALTER TABLE {quote_ident(tbl)} ADD COLUMN {quote_ident(c[\'name\'])} {c[\'dataType\']}"',
-			'                    cur.execute(alter_sql)',
+			'                    run_sql(cur, alter_sql)',
 			'            existing_cols = inspect_table_columns(tbl)',
 			'            existing_pks = [ec["name"].lower() for ec in existing_cols if ec.get("primaryKey")]',
 			'            if existing_pks:',
@@ -9021,72 +9146,59 @@ atexit.register(_anyagent_capture_exit_output)
 			'                res["success"] = True',
 			'                res["message"] = f"Table \'{table_name}\' does not exist yet in {os.path.basename(db_path)}."',
 			'        elif action == "update_header":',
-			'            effective_cols = normalize_col_defs(columns, rows)',
+			'            # CI-54: the exact DDL statements are planned by the caller (planTableHeaderUpdate) and run in one transaction',
+			'            ddl = [str(x) for x in (req.get("ddlStatements") or []) if str(x).strip()]',
+			'            before_tbls = list_user_tables()',
+			'            before_lower = {t.lower(): t for t in before_tbls}',
+			'            existed = table_name.lower() in before_lower',
+			'            old_names = [c["name"] for c in inspect_table_columns(before_lower[table_name.lower()])] if existed else []',
+			'            if ddl:',
+			'                conn.isolation_level = None',
+			'                cur.execute("BEGIN")',
+			'                try:',
+			'                    for st in ddl:',
+			'                        run_sql(cur, st)',
+			'                    cur.execute("COMMIT")',
+			'                except Exception:',
+			'                    try:',
+			'                        cur.execute("ROLLBACK")',
+			'                        res["rolledBack"] = True',
+			'                    except Exception:',
+			'                        pass',
+			'                    raise',
 			'            tbls = list_user_tables()',
 			'            lower_map = {t.lower(): t for t in tbls}',
-			'            exists_already = (table_name in tbls) or (table_name.lower() in lower_map)',
-			'            if not exists_already:',
-			'                create_sql = build_create_table_sql(table_name, effective_cols, False)',
-			'                cur.execute(create_sql)',
-			'                conn.commit()',
-			'                updated_cols = inspect_table_columns(table_name)',
-			'                res["success"] = True',
-			'                res["tableExists"] = False',
-			'                res["addedColumns"] = [c["name"] for c in updated_cols]',
-			'                res["removedColumns"] = []',
-			'                res["columns"] = updated_cols',
-			'                res["rows"] = []',
-			'                res["rowCount"] = 0',
-			'                res["tables"] = list_user_tables()',
-			'                res["message"] = f"Created table \'{table_name}\' in {os.path.basename(db_path)} with {len(updated_cols)} column(s): {\', \'.join(c[\'name\'] for c in updated_cols)}."',
-			'            else:',
-			'                actual_tbl = table_name if table_name in tbls else lower_map[table_name.lower()]',
-			'                table_name = actual_tbl',
+			'            res["tables"] = tbls',
+			'            if table_name.lower() in lower_map:',
+			'                actual_tbl = lower_map[table_name.lower()]',
 			'                res["tableName"] = actual_tbl',
-			'                old_cols = inspect_table_columns(actual_tbl)',
-			'                old_map = {c["name"].lower(): c for c in old_cols}',
-			'                new_map = {c["name"].lower(): c for c in effective_cols}',
-			'                added_cols = [c["name"] for c in effective_cols if c["name"].lower() not in old_map]',
-			'                removed_cols = [c["name"] for c in old_cols if c["name"].lower() not in new_map]',
-			'                cur.execute(f"SELECT * FROM {quote_ident(actual_tbl)}")',
-			'                existing_db_rows = [dict(r) for r in cur.fetchall()]',
-			'                cur.execute(f"DROP TABLE {quote_ident(actual_tbl)}")',
-			'                create_sql = build_create_table_sql(actual_tbl, effective_cols, False)',
-			'                cur.execute(create_sql)',
-			'                if existing_db_rows:',
-			'                    col_names_mig = [c["name"] for c in effective_cols]',
-			'                    col_types_mig = {c["name"]: c["dataType"] for c in effective_cols}',
-			'                    pk_cols_mig = [c["name"] for c in effective_cols if c.get("primaryKey")]',
-			'                    q_cols_mig = ", ".join(quote_ident(cn) for cn in col_names_mig)',
-			'                    ph_mig = ", ".join("?" for _ in col_names_mig)',
-			'                    verb_mig = "INSERT OR REPLACE" if pk_cols_mig else "INSERT"',
-			'                    ins_mig = f"{verb_mig} INTO {quote_ident(actual_tbl)} ({q_cols_mig}) VALUES ({ph_mig})"',
-			'                    mig_vals = []',
-			'                    for orow in existing_db_rows:',
-			'                        orow_lower = {str(k).lower(): v for k, v in orow.items()}',
-			'                        mig_vals.append(tuple(coerce_cell_value(orow_lower.get(cn.lower()), col_types_mig.get(cn, "TEXT")) for cn in col_names_mig))',
-			'                    cur.executemany(ins_mig, mig_vals)',
-			'                conn.commit()',
 			'                updated_cols = inspect_table_columns(actual_tbl)',
+			'                new_lower = {c["name"].lower() for c in updated_cols}',
+			'                old_lower = {n.lower() for n in old_names}',
 			'                cur.execute(f"SELECT COUNT(*) FROM {quote_ident(actual_tbl)}")',
 			'                total_cnt = cur.fetchone()[0]',
 			'                cur.execute(f"SELECT * FROM {quote_ident(actual_tbl)} LIMIT {max(1, limit_val)} OFFSET {max(0, offset_val)}")',
-			'                fetched_rows = [dict(r) for r in cur.fetchall()]',
-			'                res["success"] = True',
-			'                res["tableExists"] = True',
-			'                res["addedColumns"] = added_cols',
-			'                res["removedColumns"] = removed_cols',
+			'                res["rows"] = [dict(r) for r in cur.fetchall()]',
 			'                res["columns"] = updated_cols',
-			'                res["rows"] = fetched_rows',
 			'                res["rowCount"] = total_cnt',
-			'                res["tables"] = list_user_tables()',
-			'                diff_parts = []',
-			'                if added_cols:',
-			'                    diff_parts.append(f"added: {\', \'.join(added_cols)}")',
-			'                if removed_cols:',
-			'                    diff_parts.append(f"removed: {\', \'.join(removed_cols)}")',
-			'                diff_suffix = f" ({(\'; \').join(diff_parts)})" if diff_parts else " (columns updated)"',
-			'                res["message"] = f"Updated header for table \'{actual_tbl}\' in {os.path.basename(db_path)}{diff_suffix}."',
+			'                res["addedColumns"] = [c["name"] for c in updated_cols if c["name"].lower() not in old_lower]',
+			'                res["removedColumns"] = [n for n in old_names if n.lower() not in new_lower]',
+			'                res["tableExists"] = existed',
+			'                res["success"] = True',
+			'                if not ddl:',
+			'                    res["message"] = f"Table \'{actual_tbl}\' already has these columns; nothing to change."',
+			'                elif not existed:',
+			'                    res["message"] = f"Created table \'{actual_tbl}\' in {os.path.basename(db_path)} with {len(updated_cols)} column(s): {\', \'.join(c[\'name\'] for c in updated_cols)}."',
+			'                else:',
+			'                    res["message"] = f"Applied {len(ddl)} statement(s) to table \'{actual_tbl}\' in {os.path.basename(db_path)} ({len(updated_cols)} column(s), {total_cnt} row(s))."',
+			'            else:',
+			'                res["tableExists"] = False',
+			'                res["columns"] = []',
+			'                res["rows"] = []',
+			'                if ddl:',
+			'                    res["error"] = f"Table \'{table_name}\' does not exist after applying the statements."',
+			'                else:',
+			'                    res["error"] = f"Table \'{table_name}\' does not exist and there are no columns to create it with."',
 			'        elif action in ("load", "load_schema"):',
 			'            tbls = list_user_tables()',
 			'            res["tables"] = tbls',
@@ -9142,7 +9254,7 @@ atexit.register(_anyagent_capture_exit_output)
 			'                return',
 			'            replace_all = bool(req.get("replaceAll", False))',
 			'            if action == "save" and replace_all:',
-			'                cur.execute(f"DELETE FROM {quote_ident(table_name)}")',
+			'                run_sql(cur, f"DELETE FROM {quote_ident(table_name)}")',
 			'            affected = 0',
 			'            if rows and col_names:',
 			'                quoted_cols = ", ".join(quote_ident(cn) for cn in col_names)',
@@ -9163,7 +9275,7 @@ atexit.register(_anyagent_capture_exit_output)
 			'                        continue',
 			'                    batch_vals.append(row_tuple)',
 			'                if batch_vals:',
-			'                    cur.executemany(insert_sql, batch_vals)',
+			'                    run_sql(cur, insert_sql, batch_vals, many=True, param_names=col_names)',
 			'                    affected = len(batch_vals)',
 			'            conn.commit()',
 			'            cur.execute(f"SELECT * FROM {quote_ident(table_name)} LIMIT 1000")',
@@ -9182,9 +9294,9 @@ atexit.register(_anyagent_capture_exit_output)
 			'            tbls = list_user_tables()',
 			'            if table_name in tbls:',
 			'                if where_clause.strip():',
-			'                    cur.execute(f"DELETE FROM {quote_ident(table_name)} WHERE {where_clause}")',
+			'                    run_sql(cur, f"DELETE FROM {quote_ident(table_name)} WHERE {where_clause}")',
 			'                else:',
-			'                    cur.execute(f"DELETE FROM {quote_ident(table_name)}")',
+			'                    run_sql(cur, f"DELETE FROM {quote_ident(table_name)}")',
 			'                deleted_cnt = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0',
 			'                conn.commit()',
 			'                cur.execute(f"SELECT COUNT(*) FROM {quote_ident(table_name)}")',
@@ -9205,7 +9317,7 @@ atexit.register(_anyagent_capture_exit_output)
 			'                res["tables"] = tbls',
 			'                res["message"] = f"Table \'{table_name}\' did not exist in {os.path.basename(db_path)}; nothing to delete."',
 			'        elif action == "drop_table":',
-			'            cur.execute(f"DROP TABLE IF EXISTS {quote_ident(table_name)}")',
+			'            run_sql(cur, f"DROP TABLE IF EXISTS {quote_ident(table_name)}")',
 			'            conn.commit()',
 			'            res["success"] = True',
 			'            res["rows"] = []',
@@ -9259,10 +9371,12 @@ atexit.register(_anyagent_capture_exit_output)
 			'                last_stmt_was_pragma = False',
 			'                total_affected = 0',
 			'                for st in stmts:',
-			'                    cur.execute(st)',
+			'                    st_entry = run_sql(cur, st)',
 			'                    if cur.description:',
 			'                        last_desc = cur.description',
 			'                        last_fetched = [dict(r) for r in cur.fetchall()]',
+			'                        st_entry["resultRows"] = len(last_fetched)',
+			'                        st_entry.pop("rowCount", None)',
 			'                        st_clean = re.sub(r"^(?:--[^\\n]*\\n|/\\*[\\s\\S]*?\\*/|\\s)+", "", st, flags=re.MULTILINE).strip()',
 			'                        last_stmt_was_pragma = bool(re.match(r"^PRAGMA\\b", st_clean, re.IGNORECASE))',
 			'                    else:',

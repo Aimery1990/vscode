@@ -46,6 +46,7 @@ import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { showPrimitiveHelpModal } from './primitiveHelpGuide.js';
 import { ITicketWorkflowRuntimeService, findUnresolvedTemplateVariables } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { describeTableHeaderPlan, planTableHeaderUpdate } from '../common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from './pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { IMediaSubtitleSettingsWidget, renderMediaSubtitleSettings } from './mediaSubtitleSettings.js';
@@ -11567,7 +11568,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					// 1) Database Storage Binding (SQLite)
 					// 2) SQL Statement & Table Query Execution
 					// 3) Table Header Columns & SQLite Data Types
-					// 4) Table Data Grid (Manual Edit / Paste / Paginated Query)
+					// 4) Data Grid (read-only, paginated query; CI-54)
 					const dbSection = append(tableBox, $('div', {
 						style: 'display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 6px; background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(20, 184, 166, 0.3);'
 					}));
@@ -11620,7 +11621,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'padding: 4px 7px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;'
 					}));
 					append(updateHeaderBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.cloudUpload), { style: 'font-size: 12px;' }));
-					this._attachInstantTooltip(updateHeaderBtn, 'Update Header: Create table or update SQLite table header columns', '#fbbf24');
+					updateHeaderBtn.setAttribute('aria-label', 'Apply columns to database');
+					this._attachInstantTooltip(updateHeaderBtn, 'Apply columns to database: Run CREATE / ALTER TABLE so the SQLite table has these columns', '#fbbf24');
 
 					const copyColsBtn = append(colHeaderBtns, $('button.monaco-button', {
 						type: 'button',
@@ -11691,33 +11693,19 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					];
 
 					// =========================================================================
-					// Interactive Data Grid (Manual Input, Inline Edit, Paste & Paginated Query)
+					// Data Grid (CI-54: read-only; rows change only through SQL)
 					// =========================================================================
 					const gridToolbar = append(gridSection, $('div', {
 						style: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;'
 					}));
 					append(gridToolbar, $('span', {
-						style: 'font-size: 11px; font-weight: 600; color: #99f6e4; text-transform: uppercase; letter-spacing: 0.04em;'
-					}, 'Table Data Grid (Manual Edit / Paste / Paginated Query)'));
+						style: 'font-size: 11px; font-weight: 600; color: #99f6e4; text-transform: uppercase; letter-spacing: 0.04em;',
+						title: 'Read-only view of the rows. Rows change only through SQL (runs, AI, the SQL statement above).'
+					}, 'Data Grid (Paginated Query)'));
 
 					const gridActions = append(gridToolbar, $('div', {
 						style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'
 					}));
-
-					const addRowBtn = append(gridActions, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 3px 9px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(20, 184, 166, 0.16); color: #2dd4bf; border: 1px solid rgba(20, 184, 166, 0.4); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;'
-					}));
-					append(addRowBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.add), { style: 'font-size: 11px;' }));
-					append(addRowBtn, $('span', {}, 'Add Row'));
-
-					const pasteToggleBtn = append(gridActions, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 3px 9px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(56, 189, 248, 0.14); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;',
-						title: 'Paste tabular rows from Excel, Google Sheets, CSV, Markdown table, or JSON array'
-					}));
-					append(pasteToggleBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.clippy), { style: 'font-size: 11px;' }));
-					append(pasteToggleBtn, $('span', {}, 'Paste Data'));
 
 					const copyTableMdBtn = append(gridActions, $('button.monaco-button', {
 						type: 'button',
@@ -11726,14 +11714,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}));
 					append(copyTableMdBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 11px;' }));
 					append(copyTableMdBtn, $('span', {}, 'Copy MD'));
-
-					const clearRowsBtn = append(gridActions, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(239, 68, 68, 0.12); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;',
-						title: 'Clear all rows in current grid'
-					}));
-					append(clearRowsBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.clearAll), { style: 'font-size: 11px;' }));
-					append(clearRowsBtn, $('span', {}, 'Clear Rows'));
 
 					// Paginated Query Toolbar inside Grid Section
 					const paginationBar = append(gridSection, $('div', {
@@ -11776,149 +11756,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'padding: 2px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); color: inherit; border: 1px solid rgba(255, 255, 255, 0.15); cursor: pointer;'
 					}, 'Next >')) as HTMLButtonElement;
 
-					// Collapsible Paste Drawer
-					const pasteDrawer = append(gridSection, $('div', {
-						style: 'display: none; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 5px; background: rgba(15, 23, 42, 0.65); border: 1px dashed rgba(56, 189, 248, 0.4);'
-					}));
-					append(pasteDrawer, $('div', {
-						style: 'font-size: 10.5px; color: #7dd3fc;'
-					}, 'Paste Excel/Sheets (TSV), CSV, Markdown table, or JSON array below. First row can be headers matching column names:'));
-					const pasteTextarea = append(pasteDrawer, $('textarea.monaco-inputbox', {
-						rows: 4,
-						placeholder: 'id\tname\tstatus\n1\tAlice\tActive\n2\tBob\tPending',
-						style: 'width: 100%; padding: 6px 8px; font-size: 11.5px; font-family: var(--vscode-editor-font-family, monospace); border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(0, 0, 0, 0.35); color: inherit; box-sizing: border-box; resize: vertical;'
-					})) as HTMLTextAreaElement;
-					const pasteDrawerActions = append(pasteDrawer, $('div', {
-						style: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;'
-					}));
-					const hasHeaderCheckWrap = append(pasteDrawerActions, $('label', {
-						style: 'display: inline-flex; align-items: center; gap: 5px; font-size: 11px; cursor: pointer; opacity: 0.85;'
-					}));
-					const hasHeaderCheckbox = append(hasHeaderCheckWrap, $('input', { type: 'checkbox' })) as HTMLInputElement;
-					hasHeaderCheckbox.checked = true;
-					append(hasHeaderCheckWrap, $('span', {}, 'First line contains column headers'));
-
-					const pasteDrawerBtns = append(pasteDrawerActions, $('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
-					const applyAppendPasteBtn = append(pasteDrawerBtns, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 3px 10px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(20, 184, 166, 0.2); color: #2dd4bf; border: 1px solid rgba(20, 184, 166, 0.45); cursor: pointer;'
-					}, 'Append Pasted Rows'));
-					const applyReplacePasteBtn = append(pasteDrawerBtns, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 3px 10px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45); cursor: pointer;'
-					}, 'Replace All Rows'));
-					const closePasteBtn = append(pasteDrawerBtns, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: transparent; color: rgba(255,255,255,0.65); border: 1px solid rgba(255,255,255,0.15); cursor: pointer;'
-					}, 'Cancel'));
-
 					const gridTableWrap = append(gridSection, $('div', {
 						style: 'width: 100%; overflow-x: auto; max-height: 320px; overflow-y: auto; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(0, 0, 0, 0.25);'
 					}));
-
-					const parsePastedTabularText = (rawText: string, treatFirstRowAsHeader: boolean, replaceExisting: boolean) => {
-						const trimmed = rawText.trim();
-						if (!trimmed) { return; }
-						const cols = field.tableColumns || [];
-						const newRows: Record<string, unknown>[] = [];
-
-						// Case 1: JSON Array
-						if (trimmed.startsWith('[')) {
-							try {
-								const parsed = JSON.parse(trimmed);
-								if (Array.isArray(parsed)) {
-									for (const item of parsed) {
-										if (item && typeof item === 'object' && !Array.isArray(item)) {
-											for (const k of Object.keys(item)) {
-												if (!cols.some(c => c.name.toLowerCase() === k.toLowerCase())) {
-													cols.push({
-														id: `col_${Date.now()}_${cols.length + 1}`,
-														name: k,
-														label: k,
-														dataType: 'TEXT',
-														primaryKey: false,
-														nullable: true
-													});
-												}
-											}
-											newRows.push({ ...item });
-										}
-									}
-								}
-							} catch { }
-						}
-
-						if (newRows.length === 0) {
-							const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
-							if (lines.length === 0) { return; }
-
-							// Detect Markdown Table
-							const isMarkdown = lines[0].includes('|') && lines.length >= 2 && /^\|?[\s:-]+\|/.test(lines[1]);
-							let matrix: string[][] = [];
-							if (isMarkdown) {
-								const dataLines = lines.filter((_, idx) => idx !== 1);
-								matrix = dataLines.map(line => {
-									const clean = line.replace(/^\|/, '').replace(/\|$/, '');
-									return clean.split('|').map(c => c.trim());
-								});
-							} else {
-								const delimiter = lines[0].includes('\t') ? '\t' : ',';
-								matrix = lines.map(line => line.split(delimiter).map(c => c.trim().replace(/^"|"$/g, '')));
-							}
-
-							if (matrix.length > 0) {
-								let headerNames: string[] = [];
-								let startRowIdx = 0;
-								if (treatFirstRowAsHeader || isMarkdown) {
-									headerNames = matrix[0].map((h, i) => h || `col_${i + 1}`);
-									startRowIdx = 1;
-									for (const hName of headerNames) {
-										if (!cols.some(c => c.name.toLowerCase() === hName.toLowerCase())) {
-											cols.push({
-												id: `col_${Date.now()}_${cols.length + 1}`,
-												name: hName,
-												label: hName,
-												dataType: 'TEXT',
-												primaryKey: false,
-												nullable: true
-											});
-										}
-									}
-								} else {
-									headerNames = cols.map(c => c.name);
-								}
-
-								for (let rIdx = startRowIdx; rIdx < matrix.length; rIdx++) {
-									const cells = matrix[rIdx];
-									const rowObj: Record<string, unknown> = {};
-									for (let cIdx = 0; cIdx < headerNames.length; cIdx++) {
-										const targetHeader = headerNames[cIdx];
-										const matchedCol = cols.find(c => c.name.toLowerCase() === targetHeader.toLowerCase());
-										const colKey = matchedCol ? matchedCol.name : targetHeader;
-										if (colKey) {
-											rowObj[colKey] = cells[cIdx] !== undefined ? cells[cIdx] : '';
-										}
-									}
-									newRows.push(rowObj);
-								}
-							}
-						}
-
-						if (newRows.length > 0) {
-							field.tableColumns = cols;
-							if (replaceExisting) {
-								field.tableRows = newRows;
-							} else {
-								field.tableRows = [...(field.tableRows || []), ...newRows];
-							}
-							this._syncDraft();
-							renderColumnsBuilder();
-							renderGridTable();
-							updateStatsBadge();
-							updateSchemaDiffBanner();
-							this.notificationService.info(`Imported ${newRows.length} row(s) into table '${field.label || field.id}'.`);
-						}
-					};
 
 					const updatePaginationControls = () => {
 						const rows = field.tableRows || [];
@@ -11975,20 +11815,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								}, 'PK'));
 							}
 						});
-						append(trHead, $('th', {
-							style: 'padding: 6px 8px; width: 36px; text-align: center; font-size: 10px; opacity: 0.65;'
-						}, 'Del'));
 
 						const tbody = append(tbl, $('tbody'));
 						if (rows.length === 0) {
 							const trEmpty = append(tbody, $('tr'));
-							const tdEmpty = append(trEmpty, $('td', {
-								colSpan: cols.length + 2,
+							append(trEmpty, $('td', {
+								colSpan: cols.length + 1,
 								style: 'padding: 14px; text-align: center; font-size: 11px; opacity: 0.55; font-style: italic;'
-							}, 'No rows yet. Click "Query Data", "+ Add Row", or "Paste Data" above.'));
-							tdEmpty.ondblclick = () => {
-								addRowBtn.click();
-							};
+							}, 'No rows yet. Click "Query Data" to load rows from the database.'));
 						} else {
 							const isLocalMultiPage = rows.length > pageSize;
 							const visibleRows = isLocalMultiPage
@@ -11997,7 +11831,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const baseRowNumber = (currentPage - 1) * pageSize;
 
 							visibleRows.forEach((rowObj, vIdx) => {
-								const actualRowIdx = isLocalMultiPage ? (baseRowNumber + vIdx) : vIdx;
 								const displayRowNum = baseRowNumber + vIdx + 1;
 								const tr = append(tbody, $('tr', {
 									style: 'border-bottom: 1px solid rgba(255, 255, 255, 0.05);'
@@ -12007,56 +11840,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								}, String(displayRowNum)));
 
 								cols.forEach(c => {
-									const td = append(tr, $('td', {
-										style: 'padding: 2px 4px; border-right: 1px solid rgba(255,255,255,0.06); min-width: 90px;'
-									}));
-									const cellInp = append(td, $('input.monaco-inputbox', {
-										type: 'text',
-										placeholder: c.dataType,
-										style: 'width: 100%; padding: 4px 6px; font-size: 11.5px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: inherit; box-sizing: border-box;'
-									})) as HTMLInputElement;
+									// CI-54: read-only cell
 									const rawCellVal = rowObj[c.name];
-									cellInp.value = rawCellVal === undefined || rawCellVal === null ? '' : (typeof rawCellVal === 'object' ? JSON.stringify(rawCellVal) : String(rawCellVal));
-									cellInp.onfocus = () => {
-										cellInp.style.borderColor = 'rgba(20, 184, 166, 0.5)';
-										cellInp.style.background = 'rgba(0, 0, 0, 0.35)';
-									};
-									cellInp.onblur = () => {
-										cellInp.style.borderColor = 'transparent';
-										cellInp.style.background = 'transparent';
-									};
-									cellInp.oninput = () => {
-										rowObj[c.name] = cellInp.value;
-										this._syncDraft();
-									};
-									cellInp.onpaste = (ev) => {
-										const clipText = ev.clipboardData?.getData('text/plain') || '';
-										if (clipText.includes('\n') || clipText.includes('\t')) {
-											ev.preventDefault();
-											parsePastedTabularText(clipText, false, false);
-										}
-									};
+									const cellText = rawCellVal === undefined || rawCellVal === null ? '' : (typeof rawCellVal === 'object' ? JSON.stringify(rawCellVal) : String(rawCellVal));
+									append(tr, $('td.anyagent-table-grid-cell', {
+										style: 'padding: 4px 8px; border-right: 1px solid rgba(255,255,255,0.06); min-width: 90px; max-width: 320px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text;',
+										title: cellText
+									}, cellText));
 								});
-
-								const tdAct = append(tr, $('td', {
-									style: 'padding: 2px 4px; text-align: center;'
-								}));
-								const delRowB = append(tdAct, $('button', {
-									type: 'button',
-									style: 'cursor: pointer; font-size: 11.5px; color: #f87171; opacity: 0.75; background: transparent; border: none; padding: 2px 4px; display: inline-flex; align-items: center; justify-content: center;',
-									title: 'Delete Row'
-								})) as HTMLButtonElement;
-								append(delRowB, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
-								delRowB.onmousedown = (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); };
-								delRowB.onclick = (e: MouseEvent) => {
-									e.preventDefault();
-									e.stopPropagation();
-									field.tableRows!.splice(actualRowIdx, 1);
-									this._syncDraft();
-									renderGridTable();
-									updateStatsBadge();
-									this._persistCurrentModule().catch(() => { });
-								};
 							});
 						}
 					};
@@ -12068,6 +11859,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					let schemaLoadSeq = 0;
 					let lastConfirmedDbPath = (field.tableDbPath || '').trim();
 					let lastConfirmedTableExpr = (field.tableDbTableName || '').trim();
+					// CI-54: column id -> its name in the database before it was renamed (so "Apply" runs RENAME COLUMN)
+					const renameOrigins = new Map<string, string>();
+					const renameHints = (): Map<string, string> => {
+						const hints = new Map<string, string>();
+						(field.tableColumns || []).forEach(c => {
+							const from = c.id ? renameOrigins.get(c.id) : undefined;
+							if (from && from !== c.name) {
+								hints.set(c.name, from);
+							}
+						});
+						return hints;
+					};
 
 					const normalizeColDataType = (dt?: string): TableColumnDataType => {
 						const raw = (dt || 'TEXT').trim().toUpperCase();
@@ -12195,6 +11998,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							nameInp.oninput = () => {
 								const oldName = col.name;
 								const nextName = nameInp.value.trim() || `col_${cIdx + 1}`;
+								if (col.id && oldName && !renameOrigins.has(col.id) && lastKnownDbColumns?.some(d => d.name === oldName)) {
+									renameOrigins.set(col.id, oldName);
+								}
 								col.name = nextName;
 								col.label = nextName;
 								hasLocalColumnEdits = true;
@@ -12304,45 +12110,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						updateSchemaDiffBanner();
 					};
 
-					addRowBtn.onclick = () => {
-						if (!Array.isArray(field.tableRows)) {
-							field.tableRows = [];
-						}
-						const newRow: Record<string, unknown> = {};
-						(field.tableColumns || []).forEach(c => {
-							if (c.primaryKey && c.dataType === 'INTEGER') {
-								newRow[c.name] = field.tableRows!.length + 1;
-							} else {
-								newRow[c.name] = c.defaultValue ?? '';
-							}
-						});
-						field.tableRows.push(newRow);
-						this._syncDraft();
-						renderGridTable();
-						updateStatsBadge();
-					};
-
-					pasteToggleBtn.onclick = () => {
-						const isHidden = pasteDrawer.style.display === 'none';
-						pasteDrawer.style.display = isHidden ? 'flex' : 'none';
-						if (isHidden) {
-							setTimeout(() => pasteTextarea.focus(), 20);
-						}
-					};
-					closePasteBtn.onclick = () => {
-						pasteDrawer.style.display = 'none';
-					};
-					applyAppendPasteBtn.onclick = () => {
-						parsePastedTabularText(pasteTextarea.value, hasHeaderCheckbox.checked, false);
-						pasteTextarea.value = '';
-						pasteDrawer.style.display = 'none';
-					};
-					applyReplacePasteBtn.onclick = () => {
-						parsePastedTabularText(pasteTextarea.value, hasHeaderCheckbox.checked, true);
-						pasteTextarea.value = '';
-						pasteDrawer.style.display = 'none';
-					};
-
 					copyTableMdBtn.onclick = async () => {
 						const cols = field.tableColumns || [];
 						const rows = field.tableRows || [];
@@ -12352,13 +12119,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const body = rows.map(r => `| ${colNames.map(cn => String(r[cn] ?? '').replace(/\|/g, '\\|')).join(' | ')} |`);
 						await this._clipboardService.writeText([header, sep, ...body].join('\n'));
 						this.notificationService.info('Table Markdown copied to clipboard.');
-					};
-
-					clearRowsBtn.onclick = () => {
-						field.tableRows = [];
-						this._syncDraft();
-						renderGridTable();
-						updateStatsBadge();
 					};
 
 					renderColumnsBuilder();
@@ -12766,7 +12526,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						if (!lastKnownDbColumns) {
 							if (hasLocalColumnEdits) {
 								schemaDiffBanner.style.display = 'flex';
-								append(schemaDiffBanner, $('span', {}, `Unsaved local column edits for '${tblNameInp.value.trim() || field.tableDbTableName || ''}'. Click "Update Header" to write to SQLite.`));
+								append(schemaDiffBanner, $('span', {}, `Unsaved local column edits for '${tblNameInp.value.trim() || field.tableDbTableName || ''}'. Click "Apply columns to database" to write them to SQLite.`));
 							} else {
 								schemaDiffBanner.style.display = 'none';
 							}
@@ -12786,7 +12546,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						if (parts.length === 0 && !exactEqual) {
 							parts.push('Column order or attribute changed');
 						}
-						append(schemaDiffBanner, $('span', {}, `Unsaved column changes vs SQLite table '${tblNameInp.value.trim() || field.tableDbTableName || ''}': ${parts.join(' | ')}. Click "Update Header" to write to DB or "Query Table Columns" to reload from DB.`));
+						append(schemaDiffBanner, $('span', {}, `Unsaved column changes vs SQLite table '${tblNameInp.value.trim() || field.tableDbTableName || ''}': ${parts.join(' | ')}. Click "Apply columns to database" to write them to the DB, or "Query Table Columns" to reload from the DB.`));
 					};
 
 					const reconcileSchemaChanges = async (
@@ -13305,14 +13065,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								dbOpStatusEl.style.color = '#fbbf24';
 							}
 						} else {
-							// New table name -> reserve table name for SQL creation or "Update Header" without creating prematurely
+							// New table name -> reserve table name for SQL creation or "Apply columns to database" without creating prematurely
 							lastKnownTableExists = false;
 							lastKnownDbColumns = [];
 							updateSchemaDiffBanner();
 							await this._persistCurrentModule();
-							dbOpStatusEl.textContent = `Confirmed new table '${resolvedTable}' (not created in DB yet — create via SQL or click "Update Header" below).`;
+							dbOpStatusEl.textContent = `Confirmed new table '${resolvedTable}' (not created in DB yet — create via SQL or click "Apply columns to database" in Table Columns).`;
 							dbOpStatusEl.style.color = '#fbbf24';
-							this.notificationService.info(`Confirmed new table name '${resolvedTable}'. You can now create it via SQL or by clicking "Update Header" in the Table Header Columns section.`);
+							this.notificationService.info(`Confirmed new table name '${resolvedTable}'. You can now create it via SQL or by clicking "Apply columns to database" in the Table Columns section.`);
 						}
 					};
 
@@ -13524,43 +13284,32 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							return;
 						}
 
+						// CI-54: plan the exact DDL, confirm destructive statements, run them in one transaction
 						const uiCols = field.tableColumns || [];
-						if (inspectRes.tableExists && Array.isArray(inspectRes.columns)) {
-							const diff = computeColumnDiff(uiCols, inspectRes.columns);
-							const exactMatch = areSchemasEqual(uiCols, inspectRes.columns);
-							if (!diff.hasDiff && exactMatch) {
-								lastKnownTableExists = true;
-								lastKnownDbColumns = cloneColumnsList(inspectRes.columns);
-								hasLocalColumnEdits = false;
-								updateSchemaDiffBanner();
-								this.notificationService.info(`Table header for '${tblName}' is already in sync with the SQLite database (${uiCols.length} columns).`);
-								return;
-							}
-
-							const detailLines: string[] = [
-								`The columns defined in Table Header Columns differ from existing SQLite table '${tblName}':`,
-								''
-							];
-							if (diff.added.length > 0) {
-								detailLines.push(`• Columns to ADD (+): ${diff.added.join(', ')}`);
-							}
-							if (diff.removed.length > 0) {
-								detailLines.push(`• Columns to REMOVE (-): ${diff.removed.join(', ')}`);
-							}
-							if (diff.modified.length > 0) {
-								detailLines.push(`• Columns with Type / PK changes (~): ${diff.modified.join(', ')}`);
-							}
-							if (!diff.hasDiff && !exactMatch) {
-								detailLines.push(`• Column order or default/nullable attributes modified.`);
-							}
-							detailLines.push('', 'Existing rows for matching columns will be preserved. Apply these header changes to the SQLite table?');
-
+						const dbCols = inspectRes.tableExists && Array.isArray(inspectRes.columns) ? cloneColumnsList(inspectRes.columns) : [];
+						const targetTable = inspectRes.tableExists ? (inspectRes.tableName || tblName) : tblName;
+						const plan = planTableHeaderUpdate(targetTable, dbCols, uiCols, renameHints());
+						if (plan.error) {
+							this.notificationService.warn(plan.error);
+							return;
+						}
+						if (plan.statements.length === 0) {
+							lastKnownTableExists = Boolean(inspectRes.tableExists);
+							lastKnownDbColumns = cloneColumnsList(dbCols);
+							hasLocalColumnEdits = false;
+							renameOrigins.clear();
+							updateSchemaDiffBanner();
+							this.notificationService.info(`Table columns of '${targetTable}' already match the SQLite database (${uiCols.length} columns).`);
+							return;
+						}
+						if (plan.destructive) {
 							const confirmRes = await this.dialogService.confirm({
 								type: 'warning',
-								message: `Update Table Header for '${tblName}'?`,
-								detail: detailLines.join('\n'),
-								primaryButton: 'Update Table Header',
-								cancelButton: 'Cancel'
+								message: `Apply Column Changes to '${targetTable}'?`,
+								detail: describeTableHeaderPlan(targetTable, plan),
+								primaryButton: 'Apply to Database',
+								cancelButton: 'Cancel',
+								cancelIsDefault: true
 							});
 							if (!confirmRes.confirmed) {
 								return;
@@ -13571,10 +13320,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const updateRes = await runtime.executeSqliteTableOperation({
 							workspaceUri: wsUri,
 							dbPath,
-							tableName: tblName,
+							tableName: targetTable,
 							action: 'update_header',
 							columns: uiCols,
 							rows: field.tableRows || [],
+							ddlStatements: plan.statements,
 							limit: pageSize,
 							offset: (currentPage - 1) * pageSize
 						});
@@ -13583,6 +13333,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 
 						if (updateRes.success) {
+							renameOrigins.clear();
 							if (Array.isArray(updateRes.columns) && updateRes.columns.length > 0) {
 								const updatedCols = cloneColumnsList(updateRes.columns);
 								field.tableColumns = cloneColumnsList(updatedCols);

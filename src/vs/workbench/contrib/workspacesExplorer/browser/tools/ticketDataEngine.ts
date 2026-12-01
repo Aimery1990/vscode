@@ -2347,7 +2347,9 @@ export class TicketDataEngine {
 					action: sqliteAction,
 					columns,
 					rows: rowsForSqlite,
-					sqlQuery: options.sql_query
+					sqlQuery: options.sql_query,
+					// CI-54: the statements go into the ticket's work log
+					sqlLog: { ticketUri: paths.folderUri, actor: 'AI Agent', component: canonicalKey, action: `AI tool anyagent_operate_ticket_table (${op})` }
 				});
 				sqliteResult = sqRes;
 

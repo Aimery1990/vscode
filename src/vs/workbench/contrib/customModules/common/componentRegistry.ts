@@ -1000,7 +1000,7 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
 		purpose: 'A typed table of rows, optionally stored in a SQLite database.',
-		description: 'Structured database table primitive with typed columns (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), manual/clipboard data entry, AI data manipulation (anyagent_operate_ticket_table), and direct SQLite database storage/sync (tableDbPath / tableDbTableName). tableSqlQuery runs a query at run time.',
+		description: 'Structured database table primitive with typed columns (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), a read-only data grid (rows change only through SQL: runs, AI via anyagent_operate_ticket_table, or the SQL statement on the card), and direct SQLite database storage/sync (tableDbPath / tableDbTableName). tableSqlQuery runs a query at run time. Every SQL statement that changes the database (INSERT / UPDATE / DELETE / DDL) is written to the work log of the ticket with who, when, the DB and table, and the row count; read-only SELECTs are not logged.',
 		runtime: 'Resolves typed columns and rows (or loads them from the bound SQLite file), optionally runs tableSqlQuery, and exposes the rows to downstream steps (prompts get a Markdown table).',
 		props: [
 			{ name: 'tableColumns', kind: 'objectArray', role: 'structured', required: true, description: 'Columns [{name*, dataType = TEXT, primaryKey = false, nullable = true}].' },
@@ -1043,10 +1043,10 @@ export const COMPONENT_SPECS = {
 		notes: ['Rows at run time are edited with the anyagent_operate_ticket_table tool (13 operations).'],
 		help: {
 			badge: 'Database & Structured Data Grid',
-			summary: 'Defines a typed database table with customizable column headers, SQLite / SQL data types (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), manual and clipboard data entry, AI CRUD tool operations, and direct SQLite database persistence.',
+			summary: 'Defines a typed database table with customizable column headers, SQLite / SQL data types (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), a read-only data grid, AI CRUD tool operations, and direct SQLite database persistence. Every SQL statement that changes the database is logged in the work log of the ticket.',
 			designerConfig: [
 				{ name: 'Column Headers & Data Types', desc: 'Specify each column name, select its SQLite / SQL data type via dropdown, and optionally mark a Primary Key.' },
-				{ name: 'Interactive Data Grid & Paste', desc: 'Manually type rows or paste CSV, TSV (Excel/Sheets), Markdown tables, or JSON arrays directly into the grid.' },
+				{ name: 'Data Grid (Paginated Query)', desc: 'Read-only view of the rows in the database (Query Data, page size, Copy MD / Copy JSON). Rows change only through SQL, which is logged.' },
 				{ name: 'SQLite Database Storage', desc: 'Create a new SQLite (.db) file or select an existing one to store, update (upsert), load, or delete the table data.' }
 			],
 			headline: 'How RUN_TICKETS & AI Operate Data Table',
@@ -1060,7 +1060,7 @@ export const COMPONENT_SPECS = {
 			syntaxExamples: ['{job_listings_table}', 'TICKET_CONTEXT["Job Listings Table"]'],
 			tips: [
 				'Mark a unique identifier column (such as id or job_id) as Primary Key (PK) so "Update in SQLite" performs clean upserts.',
-				'Press Cmd+V / Ctrl+V directly inside the table or click "Paste Data" to bulk-import rows from spreadsheets or Markdown.'
+				'"Apply columns to database" (Table Columns) runs the exact CREATE / ALTER TABLE statements; drops, renames and type changes ask first, and every statement is logged in the work log.'
 			]
 		},
 		templatePalette: { defaultName: 'Data Table' },

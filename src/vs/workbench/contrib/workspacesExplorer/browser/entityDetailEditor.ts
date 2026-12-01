@@ -127,7 +127,8 @@ import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickin
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
-import { ITicketWorkflowRuntimeService, IPrimitiveExecutionStepResult, IRuntimeCustomField } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { ITicketWorkflowRuntimeService, IPrimitiveExecutionStepResult, IRuntimeCustomField, ISqliteSqlLogOptions } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { describeTableHeaderPlan, planTableHeaderUpdate } from '../../customModules/common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { parseMediaSubtitlesState, pickMediaSubtitlesState, resolveMediaSubtitlesConfig, IMediaSubtitleFieldProps } from '../../voiceModels/common/subtitleConfig.js';
@@ -195,6 +196,8 @@ interface IEditorParts {
 	ttsPlayBtn?: HTMLElement;
 
 	addLogBox?: HTMLElement;
+	/** CI-54: the Work Logs list (re-rendered alone after a Data Table card logged its SQL). */
+	workLogsContainer?: HTMLElement;
 	aiEditBtn?: HTMLButtonElement;
 	browserContentDisplay?: HTMLElement;
 	browserCredsMount?: HTMLElement;
@@ -14980,7 +14983,7 @@ ${rawErr}
 			// 1) Database Storage & SQLite Sync
 			// 2) SQL Statement & Table Query Execution
 			// 3) Table Columns & SQLite Data Types
-			// 4) Interactive Data Grid (Inline Edit / Paste / Paginated Query)
+			// 4) Data Grid (read-only, paginated query; CI-54: rows change only through SQL, which is logged)
 			const dbSection = document.createElement('div');
 			dbSection.style.cssText = 'display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 6px; background: rgba(15,23,42,0.55); border: 1px solid rgba(20,184,166,0.3);';
 			mountEl.appendChild(dbSection);
@@ -15091,7 +15094,8 @@ ${rawErr}
 			updateHeaderIcon.className = ThemeIcon.asCSSSelector(Codicon.cloudUpload).replace(/^\./, '').split('.').join(' ');
 			updateHeaderIcon.style.fontSize = '12px';
 			updateHeaderBtn.appendChild(updateHeaderIcon);
-			attachColBtnTooltip(updateHeaderBtn, 'Update Header: Create table or update SQLite table header columns', '#fbbf24');
+			updateHeaderBtn.setAttribute('aria-label', 'Apply columns to database');
+			attachColBtnTooltip(updateHeaderBtn, 'Apply columns to database: Run CREATE / ALTER TABLE so the SQLite table has these columns (logged in the work log)', '#fbbf24');
 			colHeaderBtns.appendChild(updateHeaderBtn);
 
 			const copyColsBtn = document.createElement('button');
@@ -15161,31 +15165,20 @@ ${rawErr}
 			colTitleBtn.onclick = () => applyColsExpandedState(!colsExpanded);
 			colCollapsedSummary.onclick = () => applyColsExpandedState(true);
 
-			// Interactive Data Grid Section
+			// Data Grid Section (CI-54: read-only)
 			const gridToolbar = document.createElement('div');
 			gridToolbar.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;';
 			gridSection.appendChild(gridToolbar);
 
 			const gridTitle = document.createElement('span');
 			gridTitle.style.cssText = 'font-size: 11px; font-weight: 700; color: #99f6e4; text-transform: uppercase; letter-spacing: 0.04em;';
-			gridTitle.textContent = 'Interactive Data Grid (Inline Edit / Paste / Paginated Query)';
+			gridTitle.textContent = 'Data Grid (Paginated Query)';
+			gridTitle.title = 'Read-only view of the rows in the database. Rows change only through SQL (runs, AI, the SQL statement above), and every statement is written to the work log.';
 			gridToolbar.appendChild(gridTitle);
 
 			const gridBtns = document.createElement('div');
 			gridBtns.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;';
 			gridToolbar.appendChild(gridBtns);
-
-			const addRowBtn = document.createElement('button');
-			addRowBtn.type = 'button';
-			addRowBtn.style.cssText = 'padding: 3px 9px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(20,184,166,0.18); color: #2dd4bf; border: 1px solid rgba(20,184,166,0.45); cursor: pointer;';
-			addRowBtn.textContent = '+ Add Row';
-			gridBtns.appendChild(addRowBtn);
-
-			const pasteToggleBtn = document.createElement('button');
-			pasteToggleBtn.type = 'button';
-			pasteToggleBtn.style.cssText = 'padding: 3px 9px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(56,189,248,0.15); color: #38bdf8; border: 1px solid rgba(56,189,248,0.38); cursor: pointer;';
-			pasteToggleBtn.textContent = 'Paste Data';
-			gridBtns.appendChild(pasteToggleBtn);
 
 			const copyMdBtn = document.createElement('button');
 			copyMdBtn.type = 'button';
@@ -15198,12 +15191,6 @@ ${rawErr}
 			copyJsonBtn.style.cssText = 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15); cursor: pointer;';
 			copyJsonBtn.textContent = 'Copy JSON';
 			gridBtns.appendChild(copyJsonBtn);
-
-			const clearRowsBtn = document.createElement('button');
-			clearRowsBtn.type = 'button';
-			clearRowsBtn.style.cssText = 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(239,68,68,0.12); color: #f87171; border: 1px solid rgba(239,68,68,0.35); cursor: pointer;';
-			clearRowsBtn.textContent = 'Clear Rows';
-			gridBtns.appendChild(clearRowsBtn);
 
 			// Paginated Query Toolbar inside Grid Section
 			const paginationBar = document.createElement('div');
@@ -15260,156 +15247,9 @@ ${rawErr}
 			nextPageBtn.textContent = 'Next >';
 			pageRightWrap.appendChild(nextPageBtn);
 
-			// Paste Drawer
-			const pasteDrawer = document.createElement('div');
-			pasteDrawer.style.cssText = 'display: none; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 5px; background: rgba(15,23,42,0.65); border: 1px dashed rgba(56,189,248,0.4);';
-			gridSection.appendChild(pasteDrawer);
-
-			const pasteHint = document.createElement('div');
-			pasteHint.style.cssText = 'font-size: 10.5px; color: #7dd3fc;';
-			pasteHint.textContent = 'Paste Excel/Google Sheets (TSV), CSV, Markdown table, or JSON array below:';
-			pasteDrawer.appendChild(pasteHint);
-
-			const pasteTextarea = document.createElement('textarea');
-			pasteTextarea.rows = 4;
-			pasteTextarea.placeholder = 'id\tname\tstatus\n1\tAlice\tActive\n2\tBob\tPending';
-			pasteTextarea.style.cssText = 'width: 100%; padding: 6px 8px; font-size: 11.5px; font-family: var(--vscode-editor-font-family, monospace); border-radius: 4px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.35); color: inherit; box-sizing: border-box; resize: vertical;';
-			pasteDrawer.appendChild(pasteTextarea);
-
-			const pasteFooter = document.createElement('div');
-			pasteFooter.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;';
-			pasteDrawer.appendChild(pasteFooter);
-
-			const headerCheckLabel = document.createElement('label');
-			headerCheckLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; font-size: 11px; cursor: pointer; opacity: 0.85;';
-			const headerCheckInput = document.createElement('input');
-			headerCheckInput.type = 'checkbox';
-			headerCheckInput.checked = true;
-			headerCheckLabel.appendChild(headerCheckInput);
-			const headerCheckSpan = document.createElement('span');
-			headerCheckSpan.textContent = 'First line contains column headers';
-			headerCheckLabel.appendChild(headerCheckSpan);
-			pasteFooter.appendChild(headerCheckLabel);
-
-			const pasteActionBtns = document.createElement('div');
-			pasteActionBtns.style.cssText = 'display: flex; align-items: center; gap: 6px;';
-			pasteFooter.appendChild(pasteActionBtns);
-
-			const appendPasteBtn = document.createElement('button');
-			appendPasteBtn.type = 'button';
-			appendPasteBtn.style.cssText = 'padding: 3px 10px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(20,184,166,0.2); color: #2dd4bf; border: 1px solid rgba(20,184,166,0.45); cursor: pointer;';
-			appendPasteBtn.textContent = 'Append Pasted Rows';
-			pasteActionBtns.appendChild(appendPasteBtn);
-
-			const replacePasteBtn = document.createElement('button');
-			replacePasteBtn.type = 'button';
-			replacePasteBtn.style.cssText = 'padding: 3px 10px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(56,189,248,0.2); color: #38bdf8; border: 1px solid rgba(56,189,248,0.45); cursor: pointer;';
-			replacePasteBtn.textContent = 'Replace All Rows';
-			pasteActionBtns.appendChild(replacePasteBtn);
-
-			const cancelPasteBtn = document.createElement('button');
-			cancelPasteBtn.type = 'button';
-			cancelPasteBtn.style.cssText = 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: transparent; color: rgba(255,255,255,0.65); border: 1px solid rgba(255,255,255,0.15); cursor: pointer;';
-			cancelPasteBtn.textContent = 'Cancel';
-			pasteActionBtns.appendChild(cancelPasteBtn);
-
 			const gridTableContainer = document.createElement('div');
 			gridTableContainer.style.cssText = 'width: 100%; overflow-x: auto; max-height: 360px; overflow-y: auto; border-radius: 5px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.26);';
 			gridSection.appendChild(gridTableContainer);
-
-			const parseAndImportText = (rawText: string, firstRowIsHeader: boolean, replaceExisting: boolean) => {
-				const trimmed = rawText.trim();
-				if (!trimmed) { return; }
-				const importedRows: Record<string, unknown>[] = [];
-
-				if (trimmed.startsWith('[')) {
-					try {
-						const arr = JSON.parse(trimmed);
-						if (Array.isArray(arr)) {
-							for (const item of arr) {
-								if (item && typeof item === 'object' && !Array.isArray(item)) {
-									for (const k of Object.keys(item)) {
-										if (!columns.some(c => c.name.toLowerCase() === k.toLowerCase())) {
-											columns.push({
-												id: `col_${Date.now()}_${columns.length + 1}`,
-												name: k,
-												label: k,
-												dataType: 'TEXT',
-												primaryKey: false,
-												nullable: true
-											});
-										}
-									}
-									importedRows.push({ ...item });
-								}
-							}
-						}
-					} catch { }
-				}
-
-				if (importedRows.length === 0) {
-					const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
-					if (lines.length === 0) { return; }
-
-					const isMarkdown = lines[0].includes('|') && lines.length >= 2 && /^\|?[\s:-]+\|/.test(lines[1]);
-					let matrix: string[][] = [];
-					if (isMarkdown) {
-						const dataLines = lines.filter((_, idx) => idx !== 1);
-						matrix = dataLines.map(line => {
-							const clean = line.replace(/^\|/, '').replace(/\|$/, '');
-							return clean.split('|').map(c => c.trim());
-						});
-					} else {
-						const delim = lines[0].includes('\t') ? '\t' : ',';
-						matrix = lines.map(line => line.split(delim).map(c => c.trim().replace(/^"|"$/g, '')));
-					}
-
-					if (matrix.length > 0) {
-						let headerNames: string[] = [];
-						let startIdx = 0;
-						if (firstRowIsHeader || isMarkdown) {
-							headerNames = matrix[0].map((h, i) => h || `col_${i + 1}`);
-							startIdx = 1;
-							for (const hName of headerNames) {
-								if (!columns.some(c => c.name.toLowerCase() === hName.toLowerCase())) {
-									columns.push({
-										id: `col_${Date.now()}_${columns.length + 1}`,
-										name: hName,
-										label: hName,
-										dataType: 'TEXT',
-										primaryKey: false,
-										nullable: true
-									});
-								}
-							}
-						} else {
-							headerNames = columns.map(c => c.name);
-						}
-
-						for (let r = startIdx; r < matrix.length; r++) {
-							const cells = matrix[r];
-							const rowObj: Record<string, unknown> = {};
-							for (let c = 0; c < headerNames.length; c++) {
-								const h = headerNames[c];
-								const matchCol = columns.find(col => col.name.toLowerCase() === h.toLowerCase());
-								const key = matchCol ? matchCol.name : h;
-								if (key) {
-									rowObj[key] = cells[c] !== undefined ? cells[c] : '';
-								}
-							}
-							importedRows.push(rowObj);
-						}
-					}
-				}
-
-				if (importedRows.length > 0) {
-					rows = replaceExisting ? importedRows : [...rows, ...importedRows];
-					renderCols();
-					renderGrid();
-					persistNow();
-					this._notificationService.info(`Imported ${importedRows.length} row(s) into '${fieldKey}'.`);
-				}
-			};
 
 			const updatePaginationControls = () => {
 				const effectiveTotal = totalDbRowCount !== undefined ? Math.max(totalDbRowCount, rows.length) : rows.length;
@@ -15475,20 +15315,15 @@ ${rawErr}
 					trHead.appendChild(th);
 				});
 
-				const thDel = document.createElement('th');
-				thDel.style.cssText = 'padding: 6px 8px; width: 38px; text-align: center; font-size: 10px; opacity: 0.65;';
-				thDel.textContent = 'Del';
-				trHead.appendChild(thDel);
-
 				const tbody = document.createElement('tbody');
 				tableEl.appendChild(tbody);
 
 				if (rows.length === 0) {
 					const trEmpty = document.createElement('tr');
 					const tdEmpty = document.createElement('td');
-					tdEmpty.colSpan = columns.length + 2;
+					tdEmpty.colSpan = columns.length + 1;
 					tdEmpty.style.cssText = 'padding: 14px; text-align: center; font-size: 11px; opacity: 0.55; font-style: italic;';
-					tdEmpty.textContent = 'No rows yet. Click "Query Data", "+ Add Row", or "Paste Data" above.';
+					tdEmpty.textContent = 'No rows yet. Click "Query Data" to load rows from the database.';
 					trEmpty.appendChild(tdEmpty);
 					tbody.appendChild(trEmpty);
 				} else {
@@ -15499,7 +15334,6 @@ ${rawErr}
 					const baseRowNumber = (currentPage - 1) * pageSize;
 
 					visibleRows.forEach((rowObj, vIdx) => {
-						const actualRowIdx = isLocalMultiPage ? (baseRowNumber + vIdx) : vIdx;
 						const displayRowNum = baseRowNumber + vIdx + 1;
 						const tr = document.createElement('tr');
 						tr.style.cssText = 'border-bottom: 1px solid rgba(255,255,255,0.05);';
@@ -15511,52 +15345,16 @@ ${rawErr}
 						tr.appendChild(tdNum);
 
 						columns.forEach(c => {
+							// CI-54: read-only cell (rows are changed only through logged SQL)
 							const td = document.createElement('td');
-							td.style.cssText = 'padding: 2px 4px; border-right: 1px solid rgba(255,255,255,0.06); min-width: 90px;';
-							const inp = document.createElement('input');
-							inp.type = 'text';
-							inp.placeholder = c.dataType || 'TEXT';
-							inp.style.cssText = 'width: 100%; padding: 4px 6px; font-size: 11.5px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: inherit; box-sizing: border-box;';
+							td.className = 'anyagent-table-grid-cell';
+							td.style.cssText = 'padding: 4px 8px; border-right: 1px solid rgba(255,255,255,0.06); min-width: 90px; max-width: 320px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text;';
 							const cellVal = rowObj ? rowObj[c.name] : '';
-							inp.value = cellVal === undefined || cellVal === null ? '' : (typeof cellVal === 'object' ? JSON.stringify(cellVal) : String(cellVal));
-							inp.onfocus = () => {
-								inp.style.borderColor = 'rgba(20,184,166,0.5)';
-								inp.style.background = 'rgba(0,0,0,0.35)';
-							};
-							inp.onblur = () => {
-								inp.style.borderColor = 'transparent';
-								inp.style.background = 'transparent';
-							};
-							inp.oninput = () => {
-								rowObj[c.name] = inp.value;
-								persistNow();
-							};
-							inp.onpaste = (ev) => {
-								const clip = ev.clipboardData?.getData('text/plain') || '';
-								if (clip.includes('\n') || clip.includes('\t')) {
-									ev.preventDefault();
-									parseAndImportText(clip, false, false);
-								}
-							};
-							td.appendChild(inp);
+							const cellText = cellVal === undefined || cellVal === null ? '' : (typeof cellVal === 'object' ? JSON.stringify(cellVal) : String(cellVal));
+							td.textContent = cellText;
+							td.title = cellText;
 							tr.appendChild(td);
 						});
-
-						const tdDel = document.createElement('td');
-						tdDel.style.cssText = 'padding: 2px 4px; text-align: center;';
-						const delBtn = document.createElement('button');
-						delBtn.type = 'button';
-						delBtn.style.cssText = 'background: transparent; border: none; color: #f87171; cursor: pointer; font-size: 12px; opacity: 0.8;';
-						delBtn.textContent = '\u2715';
-						delBtn.title = 'Delete Row';
-						delBtn.dataset.destructive = 'true';
-						delBtn.onclick = () => {
-							rows.splice(actualRowIdx, 1);
-							renderGrid();
-							persistNow();
-						};
-						tdDel.appendChild(delBtn);
-						tr.appendChild(tdDel);
 					});
 				}
 			};
@@ -15568,6 +15366,21 @@ ${rawErr}
 			let schemaLoadSeq = 0;
 			let lastConfirmedDbPath = (dbPath || '').trim();
 			let lastConfirmedTableExpr = (tableName || '').trim();
+			// CI-54: column id -> its name in the database before the user renamed it (so "Apply" runs RENAME COLUMN)
+			const renameOrigins = new Map<string, string>();
+			const renameHints = (): Map<string, string> => {
+				const hints = new Map<string, string>();
+				columns.forEach(c => {
+					const from = c.id ? renameOrigins.get(c.id) : undefined;
+					if (from && from !== c.name) {
+						hints.set(c.name, from);
+					}
+				});
+				return hints;
+			};
+			// CI-54: every SQL statement this card runs goes into the ticket's work log
+			const sqlLogFor = (action: string, beforeColumns?: ISqliteSqlLogOptions['beforeColumns']): ISqliteSqlLogOptions | undefined =>
+				this._entityUri && !this._isPreviewMode ? { ticketUri: this._entityUri, actor: 'User', component: fieldKey, action, beforeColumns } : undefined;
 
 			const normalizeColDataType = (dt?: string): string => {
 				const raw = (dt || 'TEXT').trim().toUpperCase();
@@ -15686,6 +15499,9 @@ ${rawErr}
 					nameInp.oninput = () => {
 						const prevName = col.name;
 						const nextName = nameInp.value.trim() || `col_${cIdx + 1}`;
+						if (col.id && prevName && !renameOrigins.has(col.id) && lastKnownDbColumns?.some(d => d.name === prevName)) {
+							renameOrigins.set(col.id, prevName);
+						}
 						col.name = nextName;
 						col.label = nextName;
 						hasLocalColumnEdits = true;
@@ -15794,41 +15610,6 @@ ${rawErr}
 				updateSchemaDiffBanner();
 			};
 
-			addRowBtn.onclick = () => {
-				const newRow: Record<string, unknown> = {};
-				columns.forEach(c => {
-					if (c.primaryKey && (c.dataType || '').toUpperCase() === 'INTEGER') {
-						newRow[c.name] = rows.length + 1;
-					} else {
-						newRow[c.name] = c.defaultValue ?? '';
-					}
-				});
-				rows.push(newRow);
-				renderGrid();
-				persistNow();
-			};
-
-			pasteToggleBtn.onclick = () => {
-				const isHidden = pasteDrawer.style.display === 'none';
-				pasteDrawer.style.display = isHidden ? 'flex' : 'none';
-				if (isHidden) {
-					setTimeout(() => pasteTextarea.focus(), 20);
-				}
-			};
-			cancelPasteBtn.onclick = () => {
-				pasteDrawer.style.display = 'none';
-			};
-			appendPasteBtn.onclick = () => {
-				parseAndImportText(pasteTextarea.value, headerCheckInput.checked, false);
-				pasteTextarea.value = '';
-				pasteDrawer.style.display = 'none';
-			};
-			replacePasteBtn.onclick = () => {
-				parseAndImportText(pasteTextarea.value, headerCheckInput.checked, true);
-				pasteTextarea.value = '';
-				pasteDrawer.style.display = 'none';
-			};
-
 			copyMdBtn.onclick = async () => {
 				const colNames = columns.map(c => c.name);
 				const header = `| ${colNames.join(' | ')} |`;
@@ -15841,12 +15622,6 @@ ${rawErr}
 			copyJsonBtn.onclick = async () => {
 				await this._clipboardService.writeText(JSON.stringify(rows, null, 2));
 				this._notificationService.info('Table JSON rows copied to clipboard.');
-			};
-
-			clearRowsBtn.onclick = () => {
-				rows = [];
-				renderGrid();
-				persistNow();
 			};
 
 			// SQLite Database Storage & Operations Panel
@@ -16192,7 +15967,7 @@ ${rawErr}
 					if (hasLocalColumnEdits) {
 						schemaDiffBanner.style.display = 'flex';
 						const msgSpan = document.createElement('span');
-						msgSpan.textContent = `Unsaved local column edits for '${tblInput.value.trim() || tableName}'. Click "Update Header" to write to SQLite.`;
+						msgSpan.textContent = `Unsaved local column edits for '${tblInput.value.trim() || tableName}'. Click "Apply columns to database" to write them to SQLite.`;
 						schemaDiffBanner.appendChild(msgSpan);
 					} else {
 						schemaDiffBanner.style.display = 'none';
@@ -16214,7 +15989,7 @@ ${rawErr}
 					parts.push('Column order or attribute changed');
 				}
 				const msgSpan = document.createElement('span');
-				msgSpan.textContent = `Unsaved column changes vs SQLite table '${tblInput.value.trim() || tableName}': ${parts.join(' | ')}. Click "Update Header" to write to DB or "Query Table Columns" to reload from DB.`;
+				msgSpan.textContent = `Unsaved column changes vs SQLite table '${tblInput.value.trim() || tableName}': ${parts.join(' | ')}. Click "Apply columns to database" to write them to the DB, or "Query Table Columns" to reload from the DB.`;
 				schemaDiffBanner.appendChild(msgSpan);
 			};
 
@@ -16696,8 +16471,11 @@ ${rawErr}
 						tableName: resolvedTable,
 						action: 'update_header',
 						columns: columns,
-						rows
+						rows,
+						columnRenames: renameHints(),
+						sqlLog: sqlLogFor('Confirm Table (create the INPUTS parameter table)')
 					});
+					void this._refreshWorkLogSection(); // CI-54: show the SQL entry
 					if (reqSeq !== schemaLoadSeq) {
 						return;
 					}
@@ -16727,9 +16505,9 @@ ${rawErr}
 					lastKnownDbColumns = [];
 					updateSchemaDiffBanner();
 					persistNow();
-					dbStatusSpan.textContent = `Confirmed new table '${resolvedTable}' (not created in DB yet — create via SQL or click "Update Header" below).`;
+					dbStatusSpan.textContent = `Confirmed new table '${resolvedTable}' (not created in DB yet — create via SQL or click "Apply columns to database" in Table Columns).`;
 					dbStatusSpan.style.color = '#fbbf24';
-					this._notificationService.info(`Confirmed new table name '${resolvedTable}'. You can now create it via SQL or by clicking "Update Header" in the Table Columns section.`);
+					this._notificationService.info(`Confirmed new table name '${resolvedTable}'. You can now create it via SQL or by clicking "Apply columns to database" in the Table Columns section.`);
 				}
 			};
 
@@ -16843,8 +16621,10 @@ ${rawErr}
 					columns: columns,
 					rows,
 					limit: reqSize,
-					offset: (reqPage - 1) * reqSize
+					offset: (reqPage - 1) * reqSize,
+					sqlLog: sqlLogFor(action === 'save' ? 'Save to SQLite' : action === 'update' ? 'Update in SQLite' : action === 'delete_data' ? 'Delete Data in SQLite' : 'Query Data')
 				});
+				void this._refreshWorkLogSection(); // CI-54: show the SQL entry
 				if (reqSeq !== schemaLoadSeq) {
 					return;
 				}
@@ -16940,42 +16720,31 @@ ${rawErr}
 					return;
 				}
 
-				if (inspectRes.tableExists && Array.isArray(inspectRes.columns)) {
-					const diff = computeColumnDiff(columns, inspectRes.columns);
-					const exactMatch = areSchemasEqual(columns, inspectRes.columns);
-					if (!diff.hasDiff && exactMatch) {
-						lastKnownTableExists = true;
-						lastKnownDbColumns = cloneColumnsList(inspectRes.columns);
-						hasLocalColumnEdits = false;
-						updateSchemaDiffBanner();
-						this._notificationService.info(`Table header for '${curTableName}' is already in sync with the SQLite database (${columns.length} columns).`);
-						return;
-					}
-
-					const detailLines: string[] = [
-						`The columns defined in Table Header Columns differ from existing SQLite table '${curTableName}':`,
-						''
-					];
-					if (diff.added.length > 0) {
-						detailLines.push(`• Columns to ADD (+): ${diff.added.join(', ')}`);
-					}
-					if (diff.removed.length > 0) {
-						detailLines.push(`• Columns to REMOVE (-): ${diff.removed.join(', ')}`);
-					}
-					if (diff.modified.length > 0) {
-						detailLines.push(`• Columns with Type / PK changes (~): ${diff.modified.join(', ')}`);
-					}
-					if (!diff.hasDiff && !exactMatch) {
-						detailLines.push(`• Column order or default/nullable attributes modified.`);
-					}
-					detailLines.push('', 'Existing rows for matching columns will be preserved. Apply these header changes to the SQLite table?');
-
+				// CI-54: plan the exact DDL, confirm destructive statements, run them in one transaction, log every statement
+				const dbCols = inspectRes.tableExists && Array.isArray(inspectRes.columns) ? cloneColumnsList(inspectRes.columns) : [];
+				const targetTable = inspectRes.tableExists ? (inspectRes.tableName || curTableName) : curTableName;
+				const plan = planTableHeaderUpdate(targetTable, dbCols, columns, renameHints());
+				if (plan.error) {
+					this._notificationService.warn(plan.error);
+					return;
+				}
+				if (plan.statements.length === 0) {
+					lastKnownTableExists = Boolean(inspectRes.tableExists);
+					lastKnownDbColumns = cloneColumnsList(dbCols);
+					hasLocalColumnEdits = false;
+					renameOrigins.clear();
+					updateSchemaDiffBanner();
+					this._notificationService.info(`Table columns of '${targetTable}' already match the SQLite database (${columns.length} columns).`);
+					return;
+				}
+				if (plan.destructive) {
 					const confirmRes = await this._dialogService.confirm({
 						type: 'warning',
-						message: `Update Table Header for '${curTableName}'?`,
-						detail: detailLines.join('\n'),
-						primaryButton: 'Update Table Header',
-						cancelButton: 'Cancel'
+						message: `Apply Column Changes to '${targetTable}'?`,
+						detail: describeTableHeaderPlan(targetTable, plan),
+						primaryButton: 'Apply to Database',
+						cancelButton: 'Cancel',
+						cancelIsDefault: true
 					});
 					if (!confirmRes.confirmed) {
 						return;
@@ -16987,18 +16756,28 @@ ${rawErr}
 					workspaceUri: wsRoot || this._entityUri,
 					ticketUri: this._entityUri,
 					dbPath: curDbPath,
-					tableName: curTableName,
+					tableName: targetTable,
 					action: 'update_header',
 					columns: columns,
 					rows,
+					ddlStatements: plan.statements,
 					limit: pageSize,
-					offset: (currentPage - 1) * pageSize
+					offset: (currentPage - 1) * pageSize,
+					sqlLog: sqlLogFor('Apply columns to database', dbCols)
 				});
+				void this._refreshWorkLogSection(); // CI-54: show the SQL entry
 				if (reqSeq !== schemaLoadSeq) {
 					return;
 				}
 
 				if (updateRes.success) {
+					renameOrigins.clear();
+					if (typeof updateRes.rowCount === 'number') {
+						totalDbRowCount = updateRes.rowCount;
+					}
+					if (Array.isArray(updateRes.rows)) {
+						rows = updateRes.rows;
+					}
 					if (Array.isArray(updateRes.columns) && updateRes.columns.length > 0) {
 						const updatedCols = cloneColumnsList(updateRes.columns);
 						columns = cloneColumnsList(updatedCols);
@@ -17608,8 +17387,10 @@ ${rawErr}
 						action: 'query',
 						columns: columns,
 						rows,
-						sqlQuery: cleanedInterpolatedSql || interpolatedSql
+						sqlQuery: cleanedInterpolatedSql || interpolatedSql,
+						sqlLog: sqlLogFor('Run SQL statement')
 					});
+					void this._refreshWorkLogSection(); // CI-54: show the SQL entry
 					if (reqSeq !== schemaLoadSeq) {
 						return;
 					}
@@ -21902,6 +21683,23 @@ ${interpolatedPrompt}`;
 	}
 
 
+	/** CI-54: re-renders only the Work Logs list (e.g. after a Data Table card logged its SQL), not the whole page. */
+	private async _refreshWorkLogSection(): Promise<void> {
+		const host = this._pageParts.workLogsContainer;
+		if (!this._workLogUri || !host || this._isPreviewMode) {
+			return;
+		}
+		try {
+			const entries = parseWorklogEntries(await this._safeReadFile(this._workLogUri));
+			clearNode(host);
+			host.appendChild(entries.length
+				? this._buildWorklogTimeline(entries)
+				: $('p', { style: 'opacity: 0.45; font-style: italic; font-size: 0.88em; margin: 8px 0;' }, 'No work logs recorded yet.'));
+		} catch (err) {
+			console.warn('[CI-54] Could not refresh the work log list:', err);
+		}
+	}
+
 	/** UI-41: shown-entry count of the Work Log card, kept per ticket across re-renders (auto-reload) of that ticket. */
 	private _worklogShownKey(): string {
 		return this._entityUri?.toString() ?? '';
@@ -25505,9 +25303,9 @@ ${interpolatedPrompt}`;
 								$<HTMLButtonElement>('button#submit-log-btn.btn-primary', undefined, 'Record Log')
 							)
 						)),
-						$('div#work-logs-container', { style: 'max-width: 100%; min-width: 0; width: 100%; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word;' },
+						part('workLogsContainer', $('div#work-logs-container', { style: 'max-width: 100%; min-width: 0; width: 100%; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word;' },
 							workLogContent
-						)
+						))
 					)))
 				),
 				$('div.sidebar', undefined,
