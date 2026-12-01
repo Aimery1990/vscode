@@ -107,6 +107,8 @@ import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlo
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
+import { OwnFileWrites } from './ownFileWrites.js';
+import { ICustomValuesMerge, mergeCustomValuesForSave, parseTicketMdValues } from '../common/ticketCustomValues.js';
 import { IPythonRunInfo, PYTHON_RUN_TONE_COLOR, applyPythonExitBadge, pythonRunForSave, pythonRunStatus, readPythonRunInfo } from './pythonRunState.js';
 import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionControls, buildTemplateVersionHint, TEMPLATE_VERSION_HINT_CSS } from './ticketTemplateNotice.js';
 import { dismissTemplateVersionHint, ticketMdUriOf } from './ticketTemplateUpdate.js';
@@ -1116,6 +1118,13 @@ export class EntityDetailEditor extends EditorPane {
 	private _suppressAutoReloadUntil: number = 0;
 	/** CI-68: pending reload of the page after a run of this ticket started elsewhere (tree, workflow, AI) ended. */
 	private _externalRunReloadTimer: ReturnType<typeof setTimeout> | undefined;
+	/** CI-109: the page's own file writes (a file change that is not one of them reloads the page). */
+	private readonly _ownWrites = new OwnFileWrites();
+	/** CI-109: elements that opened an inline editor (`data-inline-editing`); a reload waits while one is open. */
+	private readonly _inlineEditors = new Set<HTMLElement>();
+	private _ownFileServiceCache: IFileService | undefined;
+	/** CI-109: the component values as last loaded / saved (what the page's edits started from; see ticketCustomValues.ts). */
+	private _customBase: Record<string, string> | undefined;
 	private _loadSeq: number = 0;
 	/** Recorded attachment hashes of the shown ticket (tamper warnings on attachment cards). */
 	private _attachmentManifest: IAttachmentManifest | undefined;
@@ -1235,29 +1244,22 @@ export class EntityDetailEditor extends EditorPane {
 				this._reloadPreviewModuleFromDisk();
 				return;
 			}
-			if (this._activeSaveCount > 0 || Date.now() < this._suppressAutoReloadUntil) { return; }
-			const activeEl = mainWindow.document.activeElement as HTMLElement | null;
-			if (activeEl && this._container?.contains(activeEl) && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
-				return;
-			}
-			this._resolvePathsAndLoadData();
+			if (Date.now() < this._suppressAutoReloadUntil) { return; }
+			// CI-109: waits while a save runs or a value is being edited (never thrown away)
+			this._reloadAfterExternalRun(this._entityUri);
 		}));
 
-		// Auto-reload data when underlying files are modified on disk (by AI or other tools)
+		// Auto-reload data when underlying files are modified on disk (by AI, a run or other tools). CI-109: only the page's
+		// own writes are ignored (by the state they left, see ownFileWrites.ts), never a change made meanwhile by others.
 		this._register(this._fileService.onDidFilesChange(e => {
 			if (!this._entityUri || (!this.isVisible() && !this._isEmbeddedInWorkflow)) { return; }
-			if (this._activeSaveCount > 0 || Date.now() < this._suppressAutoReloadUntil) { return; }
 			const isTemplateChanged = e.rawUpdated.some(u => u.path.includes('/entity_type/') || u.path.includes('/entity_types/'));
 			if (this._isPreviewMode && isTemplateChanged && this._previewModule?.id) {
 				this._reloadPreviewModuleFromDisk();
 				return;
 			}
-			const activeEl = mainWindow.document.activeElement as HTMLElement | null;
-			if (activeEl && this._container?.contains(activeEl) && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
-				return;
-			}
 			if (isTemplateChanged) {
-				this._resolvePathsAndLoadData();
+				this._reloadAfterExternalRun(this._entityUri);
 				return;
 			}
 			if (!e.affects(this._entityUri)) {
@@ -1270,7 +1272,7 @@ export class EntityDetailEditor extends EditorPane {
 				'agent.md', 'workflow.md', 'case.md', 'issue.md', 'analysis.md',
 				'readme.md', 'instruction.md', 'worklog.md', 'work_log.md', FREESTYLE_SCHEMA_FILE_NAME
 			]);
-			const isRelevantEntityChange = allChangedUris.some(u => {
+			const relevant = allChangedUris.filter(u => {
 				if (!u.path.startsWith(entityPathPrefix)) { return false; }
 				const rel = u.path.substring(entityPathPrefix.length);
 				if (!rel || rel.includes('/')) {
@@ -1282,10 +1284,56 @@ export class EntityDetailEditor extends EditorPane {
 				}
 				return relevantMdNames.has(fileNameLower);
 			});
-			if (isRelevantEntityChange) {
-				this._resolvePathsAndLoadData();
+			if (relevant.length > 0) {
+				void this._reloadIfChangedByOthers(this._entityUri, relevant);
 			}
 		}));
+	}
+
+	/** CI-109: the file service of the page's own writes (recorded, so the file watcher can tell them from others'). */
+	private get _ownFileService(): IFileService {
+		this._ownFileServiceCache ??= this._ownWrites.wrap(this._fileService);
+		return this._ownFileServiceCache;
+	}
+
+	/**
+	 * CI-109: reloads the page when one of `changed` is not in a state the page's own writes left (a run, the AI, a
+	 * CLI or another window changed it). Waits for the page's writes in progress first.
+	 */
+	private async _reloadIfChangedByOthers(entityUri: URI, changed: readonly URI[]): Promise<void> {
+		await this._ownWrites.whenIdle();
+		try { await this._saveChain; } catch { }
+		await this._ownWrites.whenIdle();
+		for (const uri of changed) {
+			let etag: string | undefined;
+			try { etag = (await this._fileService.stat(uri)).etag; } catch { etag = undefined; }
+			if (!this._ownWrites.isOwn(uri, etag)) {
+				this._reloadAfterExternalRun(entityUri);
+				return;
+			}
+		}
+	}
+
+	/**
+	 * CI-109: someone is typing on the page, or an inline editor (a value being edited, not saved yet) is open: a
+	 * reload now would throw that text away, so it waits.
+	 */
+	private _isEditingOnPage(): boolean {
+		const container = this._container;
+		if (!container) {
+			return false;
+		}
+		const activeEl = mainWindow.document.activeElement as HTMLElement | null;
+		if (activeEl && container.contains(activeEl) && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
+			return true;
+		}
+		for (const el of [...this._inlineEditors]) {
+			if (el.isConnected && container.contains(el) && el.getAttribute('data-inline-editing') === 'true') {
+				return true;
+			}
+			this._inlineEditors.delete(el);
+		}
+		return false;
 	}
 
 	/**
@@ -1301,9 +1349,7 @@ export class EntityDetailEditor extends EditorPane {
 			if (!this._container || this._entityUri?.toString() !== entityUri.toString() || this._isTicketRunning) {
 				return;
 			}
-			const activeEl = mainWindow.document.activeElement as HTMLElement | null;
-			const typing = !!activeEl && this._container.contains(activeEl) && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT');
-			if (typing || this._activeSaveCount > 0) {
+			if (this._isEditingOnPage() || this._activeSaveCount > 0 || this._ownWrites.busy) {
 				this._reloadAfterExternalRun(entityUri, 1000);
 				return;
 			}
@@ -1526,6 +1572,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._previewModule = undefined;
 		this._previewWorkLog = '';
 		this._lastParsedData = undefined;
+		this._customBase = undefined;
 		this._lastCustomModule = undefined;
 		this._lastExecutionStepResults = undefined;
 		this._isTicketRunning = false;
@@ -1750,7 +1797,7 @@ export class EntityDetailEditor extends EditorPane {
 			await this._writeCustomValues(values);
 		}
 		this._suppressAutoReloadUntil = Date.now() + 1500;
-		await writeFreestyleSchema(this._fileService, ticketUri, edit.next);
+		await writeFreestyleSchema(this._ownFileService, ticketUri, edit.next);
 		await this._resolvePathsAndLoadData();
 		const frame = edit.revealFieldId ? this._freestyleComponentFrames.get(edit.revealFieldId.toLowerCase()) : undefined;
 		if (frame) {
@@ -1775,8 +1822,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._activeSaveCount++;
 		const write = async () => {
 			try {
-				const content = await this._safeReadFile(targetUri);
-				await writeTicketFile(this._fileService, targetUri, this._updateTicketMdContent(content, {}, values), 'User');
+				await this._writeMergedCustomValues(targetUri, values);
 			} finally {
 				this._activeSaveCount = Math.max(0, this._activeSaveCount - 1);
 			}
@@ -3098,6 +3144,8 @@ export class EntityDetailEditor extends EditorPane {
 			}
 
 			this._lastParsedData = parsed;
+			// CI-109: the values the page's edits start from (a save writes only what changed since)
+			this._customBase = { ...(parsed.customMetadata || {}) };
 			this._entityType = parsed.ticketType || 'task';
 
 			if (this._entityUri && this._workspacesExplorerService) {
@@ -6417,60 +6465,8 @@ export class EntityDetailEditor extends EditorPane {
 		readmeContent: string,
 		instructionContent: string
 	): IParsedTicketData {
-		const metadata: { [key: string]: string } = {};
-		const customMetadata: { [key: string]: string } = {};
-
-		// 1. Parse ticket.md
-		let inSelfDefined = false;
-		let currentCustomKey: string | null = null;
-		const ticketLines = ticketContent.split(/\r?\n/);
-		for (const line of ticketLines) {
-			if (line.startsWith('### Self Defined Data')) {
-				inSelfDefined = true;
-				currentCustomKey = null;
-				continue;
-			}
-			if (line.startsWith('### ') || (line.startsWith('## ') && !line.startsWith('## Overview'))) {
-				inSelfDefined = false;
-				currentCustomKey = null;
-			}
-			const match = line.match(/^\s*-\s*\*\*([^*]+)\*\*:\s*(.*)$/);
-			if (match) {
-				const key = match[1].trim();
-				const val = match[2].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-				if (inSelfDefined && line.startsWith('  -')) {
-					if (customMetadata[key] !== undefined && val.startsWith('{') && customMetadata[key].trim().startsWith('{')) {
-						// If duplicate entry exists in file, preserve whichever has non-empty output
-						try {
-							const prevObj = JSON.parse(customMetadata[key].trim());
-							const nextObj = JSON.parse(val);
-							const prevOut = String(prevObj.output ?? prevObj.result ?? '').trim();
-							const nextOut = String(nextObj.output ?? nextObj.result ?? '').trim();
-							if (prevOut && !nextOut) {
-								currentCustomKey = null;
-								continue;
-							}
-						} catch { }
-					}
-					customMetadata[key] = val;
-					currentCustomKey = key;
-				} else {
-					if (inSelfDefined && key !== 'Self Defined Data Structure' && key !== 'Self Defined Data Value') {
-						inSelfDefined = false;
-					}
-					metadata[key] = val;
-					currentCustomKey = null;
-				}
-			} else if (inSelfDefined && currentCustomKey && !line.startsWith('#') && !line.startsWith('---') && !line.match(/^\s*-\s*\*\*/)) {
-				if (line.trim() === '' && (customMetadata[currentCustomKey]?.trim().startsWith('{') || customMetadata[currentCustomKey]?.trim().startsWith('['))) {
-					continue;
-				}
-				customMetadata[currentCustomKey] = (customMetadata[currentCustomKey] || '') + '\n' + line;
-			}
-		}
-		for (const ck of Object.keys(customMetadata)) {
-			customMetadata[ck] = customMetadata[ck].trim();
-		}
+		// 1. Parse ticket.md (CI-109: shared with the merge of a page save)
+		const { metadata, custom: customMetadata } = parseTicketMdValues(ticketContent);
 
 		// 2. Parse README.md
 		let readmeTitle = '';
@@ -7693,7 +7689,6 @@ export class EntityDetailEditor extends EditorPane {
 				}
 				await this._renderPreviewModeData();
 			} else {
-				this._suppressAutoReloadUntil = Date.now() + 4000;
 				await this._handleMessage({
 					type: 'saveAllData',
 					title: finalTitle ?? this._lastParsedData?.title,
@@ -7864,6 +7859,7 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		viewEl.setAttribute('data-inline-editing', 'true');
+		this._inlineEditors.add(viewEl);
 
 		const originalContent = Array.from(viewEl.childNodes);
 		clearNode(viewEl);
@@ -8031,6 +8027,7 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		titleEl.setAttribute('data-inline-editing', 'true');
+		this._inlineEditors.add(titleEl);
 
 		const originalContent = Array.from(titleEl.childNodes);
 		const curTitle = this._lastParsedData?.title || titleEl.textContent?.trim() || '';
@@ -8119,6 +8116,7 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		descEl.setAttribute('data-inline-editing', 'true');
+		this._inlineEditors.add(descEl);
 
 		const originalContent = Array.from(descEl.childNodes);
 		const curDesc = this._lastParsedData?.description || '';
@@ -8201,6 +8199,7 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		promptEl.setAttribute('data-inline-editing', 'true');
+		this._inlineEditors.add(promptEl);
 
 		const originalContent = Array.from(promptEl.childNodes);
 		const curVal = promptKey === 'Ticket Prompt' ? (this._lastParsedData?.ticketPrompt || '') : (this._lastParsedData?.typePrompt || '');
@@ -8283,6 +8282,7 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		selectViewEl.setAttribute('data-inline-editing', 'true');
+		this._inlineEditors.add(selectViewEl);
 
 		const originalContent = Array.from(selectViewEl.childNodes);
 		const curVal = this._lastParsedData?.customMetadata?.[fieldKey] ?? '';
@@ -8370,6 +8370,7 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		subfieldValEl.setAttribute('data-inline-editing', 'true');
+		this._inlineEditors.add(subfieldValEl);
 
 		const originalContent = Array.from(subfieldValEl.childNodes);
 		let arr: IJsonObject[] = [];
@@ -9435,8 +9436,14 @@ export class EntityDetailEditor extends EditorPane {
 						if (e.title) { updates['Title'] = e.title; }
 						if (e.description) { updates['Description'] = e.description; }
 						if (e.metadata) { Object.assign(updates, e.metadata); }
-						const updated = this._updateTicketMdContent(content, updates, e.customMetadata);
+						// CI-109: component values merged with the file (a run's results written meanwhile are kept);
+						// an empty set means "no component value changed" (it used to clear them all)
+						const merged = e.customMetadata && Object.keys(e.customMetadata).length > 0 ? this._mergeCustomForWrite(content, e.customMetadata) : undefined;
+						const updated = this._updateTicketMdContent(content, updates, merged?.values);
 						await writeTicketFile(this._fileService, this._ticketFileUri, updated, 'User');
+						if (merged) {
+							this._afterCustomWrite(this._ticketFileUri, updated, merged);
+						}
 					}
 					if (this._instructionUri && e.metadata && (e.metadata['Ticket Prompt'] !== undefined || e.metadata['Ticket Type Prompt'] !== undefined || e.metadata['System Prompt'] !== undefined || e.metadata['Instruction Notes'] !== undefined)) {
 						const instContent = await this._safeReadFile(this._instructionUri);
@@ -9488,8 +9495,13 @@ export class EntityDetailEditor extends EditorPane {
 					}
 					if (this._ticketFileUri) {
 						const content = await this._safeReadFile(this._ticketFileUri);
-						const updated = this._updateTicketMdContent(content, e.metadata, e.customMetadata);
+						// CI-109: merged with the file; an empty set changes no component value (it used to clear them all)
+						const merged = e.customMetadata && Object.keys(e.customMetadata).length > 0 ? this._mergeCustomForWrite(content, e.customMetadata) : undefined;
+						const updated = this._updateTicketMdContent(content, e.metadata, merged?.values);
 						await writeTicketFile(this._fileService, this._ticketFileUri, updated, 'User');
+						if (merged) {
+							this._afterCustomWrite(this._ticketFileUri, updated, merged);
+						}
 					}
 					if (e.metadata && (e.metadata['Title'] || e.metadata['Description']) && this._readmeUri) {
 						const content = await this._safeReadFile(this._readmeUri);
@@ -10767,9 +10779,63 @@ ${rawErr}
 		await this._persistCustomFieldQuietly(fieldKey, JSON.stringify(promptData));
 	}
 
+	/**
+	 * CI-109: writes the page's component values merged with the file as it is now: only what the page changed since
+	 * it loaded / last saved is written; what a run (or anyone) wrote meanwhile is kept (see ticketCustomValues.ts).
+	 * Values taken from the file are shown by reloading the page; the user is told when both changed the same value.
+	 */
+	private async _writeMergedCustomValues(targetUri: URI, ours: Record<string, string>): Promise<void> {
+		const content = await this._safeReadFile(targetUri);
+		const merged = this._mergeCustomForWrite(content, ours);
+		const updated = this._updateTicketMdContent(content, {}, merged.values);
+		await writeTicketFile(this._ownFileService, targetUri, updated, 'User');
+		this._afterCustomWrite(targetUri, updated, merged);
+	}
+
+	/** CI-109: the page's values merged with the file's (`content`, resolved ticket.md) for a write. */
+	private _mergeCustomForWrite(content: string, ours: Record<string, string>): ICustomValuesMerge & { readonly snapshot: Record<string, string> } {
+		const snapshot = { ...ours };
+		return { ...mergeCustomValuesForSave(this._customBase, snapshot, parseTicketMdValues(content).custom), snapshot };
+	}
+
+	/**
+	 * CI-109: after the page wrote `updated` (merged by {@link _mergeCustomForWrite}): the new base, the values taken
+	 * from the file into the page's memory, a reload to show them and a note when both changed the same value.
+	 */
+	private _afterCustomWrite(targetUri: URI, updated: string, merge: ICustomValuesMerge & { readonly snapshot: Record<string, string> }): void {
+		if (this._ticketFileUri?.toString() !== targetUri.toString()) {
+			return;
+		}
+		const written = parseTicketMdValues(updated).custom;
+		this._customBase = { ...written };
+		const memory = this._lastParsedData?.customMetadata;
+		const taken = [...merge.external, ...merge.reapplied, ...merge.conflicts];
+		if (memory) {
+			for (const k of taken) {
+				// a value the page did not change again while this save ran follows the file
+				if (memory[k] === merge.snapshot[k]) {
+					if (written[k] === undefined) {
+						delete memory[k];
+					} else {
+						memory[k] = written[k];
+					}
+				}
+			}
+		}
+		if (taken.length > 0 && this._entityUri) {
+			const who = 'This ticket was updated by a run or another editor while you were editing';
+			const names = (keys: readonly string[]) => keys.map(k => `'${k}'`).join(', ');
+			if (merge.conflicts.length > 0) {
+				this._notificationService.warn(`${who}. Kept the run's result for ${names(merge.conflicts)}; your change to the same value was not applied.${merge.reapplied.length ? ` Your edit to ${names(merge.reapplied)} was reapplied.` : ''}`);
+			} else if (merge.reapplied.length > 0) {
+				this._notificationService.info(`${who}. Your edit to ${names(merge.reapplied)} was reapplied on top of it.`);
+			}
+			this._reloadAfterExternalRun(this._entityUri);
+		}
+	}
+
 	private async _persistCustomFieldQuietly(fieldKey: string, serializedValue: string): Promise<void> {
 		this._saveEpoch++;
-		this._suppressAutoReloadUntil = Date.now() + 5000;
 		const updatedCustom: Record<string, string> = {
 			...(this._lastParsedData?.customMetadata || {}),
 			[fieldKey]: serializedValue
@@ -10793,12 +10859,7 @@ ${rawErr}
 			this._activeSaveCount++;
 			const runSave = async () => {
 				try {
-					this._suppressAutoReloadUntil = Date.now() + 5000;
-					const latestCustom = this._lastParsedData?.customMetadata || updatedCustom;
-					const content = await this._safeReadFile(targetUri);
-					const updated = this._updateTicketMdContent(content, {}, latestCustom);
-					await writeTicketFile(this._fileService, targetUri, updated, 'User');
-					this._suppressAutoReloadUntil = Date.now() + 5000;
+					await this._writeMergedCustomValues(targetUri, this._lastParsedData?.customMetadata || updatedCustom);
 				} catch (err) {
 					console.error(`Failed to persist custom field '${fieldKey}':`, err);
 				} finally {
@@ -13845,23 +13906,8 @@ ${rawErr}
 			lastSynthesizedText: overrides?.lastSynthesizedText !== undefined ? overrides.lastSynthesizedText : (card.getAttribute('data-last-synthesized') || '')
 		};
 
-		const updatedCustom = {
-			...(this._lastParsedData?.customMetadata || {}),
-			[fieldKey]: JSON.stringify(ttsData)
-		};
-		if (this._lastParsedData) {
-			this._lastParsedData.customMetadata = updatedCustom;
-		}
-		if (this._ticketFileUri) {
-			try {
-				this._suppressAutoReloadUntil = Date.now() + 2500;
-				const content = await this._safeReadFile(this._ticketFileUri);
-				const updated = this._updateTicketMdContent(content, {}, updatedCustom);
-				await writeTicketFile(this._fileService, this._ticketFileUri, updated, 'User');
-			} catch (err) {
-				console.error('Failed to persist TTS metadata quietly:', err);
-			}
-		}
+		// CI-109: the shared quiet save (merged with the file, recorded as the page's own write)
+		await this._persistCustomFieldQuietly(fieldKey, JSON.stringify(ttsData));
 		return ttsData;
 	}
 
@@ -13893,23 +13939,8 @@ ${rawErr}
 			...(subtitlePanel ? subtitlePanel.getState() : {})
 		};
 
-		const updatedCustom = {
-			...(this._lastParsedData?.customMetadata || {}),
-			[fieldKey]: JSON.stringify(mediaData)
-		};
-		if (this._lastParsedData) {
-			this._lastParsedData.customMetadata = updatedCustom;
-		}
-		if (this._ticketFileUri) {
-			try {
-				this._suppressAutoReloadUntil = Date.now() + 2500;
-				const content = await this._safeReadFile(this._ticketFileUri);
-				const updated = this._updateTicketMdContent(content, {}, updatedCustom);
-				await writeTicketFile(this._fileService, this._ticketFileUri, updated, 'User');
-			} catch (err) {
-				console.error('Failed to persist Media Player metadata quietly:', err);
-			}
-		}
+		// CI-109: the shared quiet save (merged with the file, recorded as the page's own write)
+		await this._persistCustomFieldQuietly(fieldKey, JSON.stringify(mediaData));
 	}
 
 	private async _hydrateMediaPlayerPrimitiveCards(): Promise<void> {
@@ -14775,9 +14806,8 @@ ${rawErr}
 			const audioRelativePath = `attachments/${audioFileName}`;
 			const audioFileUri = URI.joinPath(this._entityUri, audioRelativePath);
 
-			this._suppressAutoReloadUntil = Date.now() + 2500;
 			const ttsBytes = res.audioBuffer;
-			await withTicketAttachmentChange(this._fileService, this._entityUri, 'User', () => this._fileService.writeFile(audioFileUri, VSBuffer.wrap(ttsBytes)));
+			await withTicketAttachmentChange(this._fileService, this._entityUri, 'User', () => this._ownFileService.writeFile(audioFileUri, VSBuffer.wrap(ttsBytes)));
 
 			const nowStr = `${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`;
 			card.setAttribute('data-audio-file', audioFileName);
@@ -14921,23 +14951,8 @@ ${rawErr}
 		if (aiBtn) {
 			aiBtn.setAttribute('data-ai-current-value', serialized);
 		}
-		const updatedCustom = {
-			...(this._lastParsedData?.customMetadata || {}),
-			[fieldKey]: serialized
-		};
-		if (this._lastParsedData) {
-			this._lastParsedData.customMetadata = updatedCustom;
-		}
-		if (this._ticketFileUri && !this._isPreviewMode) {
-			try {
-				this._suppressAutoReloadUntil = Date.now() + 2500;
-				const content = await this._safeReadFile(this._ticketFileUri);
-				const updated = this._updateTicketMdContent(content, {}, updatedCustom);
-				await writeTicketFile(this._fileService, this._ticketFileUri, updated, 'User');
-			} catch (err) {
-				console.error('Failed to persist table metadata quietly:', err);
-			}
-		}
+		// CI-109: the shared quiet save (merged with the file, recorded as the page's own write)
+		await this._persistCustomFieldQuietly(fieldKey, serialized);
 		const sqlOutStr = typeof payload.sqlOutput === 'string' ? payload.sqlOutput.trim() : '';
 		const effectiveTableOutput = (Array.isArray(payload.rows) && payload.rows.length > 0)
 			? JSON.stringify(payload.rows, null, 2)
