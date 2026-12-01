@@ -1,6 +1,8 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+// Portions Copyright (c) 2026 Urbay Inc. All rights reserved.
 
 import * as vscode from 'vscode';
 import { BinarySizeStatusBarEntry } from './binarySizeStatusBarEntry';

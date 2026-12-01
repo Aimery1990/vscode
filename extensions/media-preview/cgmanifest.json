@@ -1,0 +1,17 @@
+{
+	"registrations": [
+		{
+			"component": {
+				"type": "npm",
+				"npm": {
+					"name": "pdfjs-dist",
+					"version": "3.11.174"
+				}
+			},
+			"license": "Apache-2.0",
+			"repositoryUrl": "https://github.com/mozilla/pdf.js",
+			"version": "3.11.174"
+		}
+	],
+	"version": 1
+}
