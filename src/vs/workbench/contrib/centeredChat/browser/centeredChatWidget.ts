@@ -19,7 +19,7 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { IRequestService } from '../../../../platform/request/common/request.js';
 import { IRequestContext } from '../../../../base/parts/request/common/request.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { listenStream } from '../../../../base/common/stream.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
@@ -33,6 +33,8 @@ import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { URI } from '../../../../base/common/uri.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../workspacesExplorer/common/templateStatuses.js';
+import { relativePath } from '../../../../base/common/resources.js';
+import { addTicketPathToTag, buildTicketFocusPrompt, describeTicketContextMismatch, IChatTicketFocus, stripPrefilledContextTag } from '../common/chatTicketContext.js';
 
 interface IAttachment {
 	name: string;
@@ -304,6 +306,9 @@ export class CenteredChatWidget extends Disposable {
 
 	// Context Target Locator (Breadcrumb tag + Interactive Modifier above chat input)
 	private activeContextLocator: IContextLocator | null = null;
+	/** CI-53: the ticket this conversation is about; kept for follow-up messages (the context box is cleared after a send). */
+	private ticketFocus: IChatTicketFocus | undefined;
+	private ticketFocusEntityUri: string | undefined;
 	private contextLocatorContainer: HTMLElement | undefined;
 
 	// Active Streaming state
@@ -561,6 +566,57 @@ export class CenteredChatWidget extends Disposable {
 		this.activeBreadcrumbDropdown = menu;
 	}
 
+	/** CI-53: the conversation is about this ticket from now on (also for follow-up messages). */
+	private _setTicketFocus(locator: IContextLocator): void {
+		const ticketId = (locator.ticketId || '').trim();
+		if (!ticketId) {
+			return;
+		}
+		const same = this.ticketFocus && this.ticketFocus.ticketId === ticketId && (this.ticketFocus.workspaceId || '') === (locator.workspaceId || '');
+		const entityUri = locator.entityUri || (same ? this.ticketFocusEntityUri : undefined);
+		this.ticketFocus = {
+			workspaceId: locator.workspaceId,
+			ticketId,
+			ticketPath: same && (!locator.entityUri || locator.entityUri === this.ticketFocusEntityUri) ? this.ticketFocus?.ticketPath : undefined
+		};
+		this.ticketFocusEntityUri = entityUri;
+	}
+
+	private _clearTicketFocus(): void {
+		this.ticketFocus = undefined;
+		this.ticketFocusEntityUri = undefined;
+	}
+
+	/**
+	 * The exact workspace-relative folder path of the focused ticket (e.g. `/ANYAG-0001/ANYAG-0003`): from the page's
+	 * folder when the chat was opened from a ticket page, else resolved by its id. Best effort: without it the tag still
+	 * carries the exact ticket id.
+	 */
+	private async _ensureTicketFocusPath(): Promise<void> {
+		const focus = this.ticketFocus;
+		if (!focus || focus.ticketPath) {
+			return;
+		}
+		try {
+			const wsUri = await this.ticketDataEngine.findWorkspaceUri(focus.workspaceId, focus.ticketId);
+			if (!wsUri) {
+				return;
+			}
+			let folder: URI | undefined;
+			if (this.ticketFocusEntityUri) {
+				folder = this.ticketFocusEntityUri.includes('://') ? URI.parse(this.ticketFocusEntityUri) : URI.file(this.ticketFocusEntityUri);
+			} else {
+				folder = (await this.ticketDataEngine.resolveTicketPaths(wsUri, focus.ticketId))?.folderUri;
+			}
+			const rel = folder ? relativePath(wsUri, folder) : undefined;
+			if (rel !== undefined && this.ticketFocus === focus) {
+				this.ticketFocus = { ...focus, ticketPath: rel ? `/${rel}` : '/' };
+			}
+		} catch {
+			// no path: the exact ticket id is still in the context
+		}
+	}
+
 	public setContextLocator(locator: IContextLocator | null): void {
 		if (locator) {
 			this._sanitizeHierarchyNodes(locator.hierarchyTree);
@@ -575,6 +631,9 @@ export class CenteredChatWidget extends Disposable {
 			}
 		}
 		this.activeContextLocator = locator;
+		if (locator?.ticketId) {
+			this._setTicketFocus(locator);
+		}
 		if (!this.contextLocatorContainer) {
 			return;
 		}
@@ -729,6 +788,8 @@ export class CenteredChatWidget extends Disposable {
 		append(closeBtn, $('span.codicon.codicon-close'));
 		closeBtn.onclick = (e) => {
 			e.stopPropagation();
+			// Removing the context also ends the ticket focus of the conversation (CI-53)
+			this._clearTicketFocus();
 			this.setContextLocator(null);
 		};
 
@@ -2692,6 +2753,7 @@ export class CenteredChatWidget extends Disposable {
 		};
 		this.sessions.unshift(newSession);
 		this.currentSessionId = newSession.id;
+		this._clearTicketFocus();
 		this.saveSessions(this.sessions);
 		this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, newSession.id, StorageScope.PROFILE, StorageTarget.USER);
 		this.closeHistoryDropdown();
@@ -2703,6 +2765,7 @@ export class CenteredChatWidget extends Disposable {
 		const session = this.sessions.find(s => s.id === sessionId);
 		if (session) {
 			this.currentSessionId = session.id;
+			this._clearTicketFocus();
 			this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
 			this.closeHistoryDropdown();
 			this.renderSessionMessages(session);
@@ -3302,7 +3365,8 @@ Always explain the result clearly to the user once tool execution completes.`;
 		let prompt = CenteredChatWidget.ANYAGENT_SYSTEM_PROMPT;
 		try {
 			const workspaces = (await this.workspacesExplorerService.getWorkspaces()) || [];
-			const activeTicketId = this.activeContextLocator?.ticketId;
+			// CI-53: the conversation's ticket (the context box is already cleared when this prompt is built)
+			const activeTicketId = this.ticketFocus?.ticketId || this.activeContextLocator?.ticketId;
 			const wsBlocks: string[] = [];
 
 			for (const w of workspaces) {
@@ -3333,10 +3397,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
    - NEVER pass an arbitrary folder string like "/job 0001"!
    - If creating at the workspace root, pass "/".
 3. On-Demand Tree Exploration: If a branch is deep or collapsed, or if you need to find a ticket by keyword/content, invoke 'anyagent_query_workspace_tree' to search and retrieve the updated sub-tree before acting.
-4. Non-existent Entities: If the user refers to a workspace or parent ticket that genuinely does not exist in the list above, STOP and ask the user to clarify, rather than inventing fake folders or creating in the wrong place.`;
+4. Non-existent Entities: If the user refers to a workspace or parent ticket that genuinely does not exist in the list above, STOP and ask the user to clarify, rather than inventing fake folders or creating in the wrong place.
+5. Reading or changing an existing ticket: use the ticket's own ID (or its full path such as "/NEOWO-0001/NEOWO-0004") as 'ticket_id'. 'parent_path' is only for creating a ticket or for disambiguating, never a replacement for the ticket itself.`;
 			}
 		} catch (err) {
 			console.warn('Failed to retrieve dynamic workspaces for system prompt:', err);
+		}
+		const focusPrompt = buildTicketFocusPrompt(this.ticketFocus);
+		if (focusPrompt) {
+			prompt += `\n\n${focusPrompt}`;
 		}
 		return prompt;
 	}
@@ -3344,7 +3413,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private async sendMessage(): Promise<void> {
 		if (this.isStreaming || this.isTranscribing || this.isRecording) { return; }
 
-		const text = this.inputField?.value.trim() || '';
+		let text = this.inputField?.value.trim() || '';
+		// CI-53: the ticket page pre-fills the context tag into the input box. It is rebuilt below from the context box
+		// (with the value picked there); kept as-is, the message counted as a ready-made command and the picked value
+		// (e.g. Status -> In Progress) was dropped. Action prompts (trash / remove) stay ready-made commands.
+		const locatorField = this.activeContextLocator?.field || '';
+		const isActionLocator = locatorField.startsWith('/Action') || locatorField.startsWith('/Trash') || locatorField.startsWith('/Remove');
+		if (this.activeContextLocator && !isActionLocator) {
+			text = stripPrefilledContextTag(text, this.activeContextLocator.ticketId);
+		}
 		const hasModifiedLocator = !!(this.activeContextLocator && (
 			(this.activeContextLocator.interactiveModifiedValue !== undefined) ||
 			this.activeContextLocator.field ||
@@ -3592,6 +3669,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			promptContent.textContent = displayText;
 		}
 
+		// CI-53: the tag names the ticket's exact folder too, so a nested ticket is never confused with its parent
+		await this._ensureTicketFocusPath();
+		fullPrompt = addTicketPathToTag(fullPrompt, this.ticketFocus);
+
 		const llmPayloadPrompt = hiddenPreInjected
 			? `${fullPrompt}\n\n[Pre-Injected Template Instruction]:\n${hiddenPreInjected}`
 			: fullPrompt;
@@ -3810,6 +3891,54 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
 			}
 			this.inputField?.focus();
+		}
+	}
+
+	/**
+	 * Runs one AI tool call of the chat and shows it in the AI bubble. CI-53: a failed tool is shown as failed (it was
+	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
+	 * flagged both to the user and to the model.
+	 */
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void): Promise<string> {
+		const formattedArgs = JSON.stringify(args, null, 2);
+		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
+		const mismatch = describeTicketContextMismatch(toolId, args, this.ticketFocus);
+		if (mismatch) {
+			onToken(`>\n> **Different ticket:** ${mismatch}\n`);
+		}
+		try {
+			const result = await this.languageModelToolsService.invokeTool(
+				{ callId, toolId, parameters: args, context: undefined },
+				async (t) => Math.ceil(t.length / 4),
+				token
+			);
+			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
+			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
+			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
+			let prettyResult = resultContent;
+			try {
+				const parsed = JSON.parse(resultContent);
+				if (mismatch && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+					parsed.context_note = mismatch;
+					resultContent = JSON.stringify(parsed, null, 2);
+				}
+				prettyResult = JSON.stringify(parsed, null, 2);
+			} catch {
+				if (mismatch) {
+					resultContent = `${resultContent}\n[context_note] ${mismatch}`;
+					prettyResult = resultContent;
+				}
+			}
+			const status = error
+				? `> **Tool Failed:** ${error}`
+				: `> **Tool Completed Successfully**${toolMsg ? `: ${toolMsg}` : ''}`;
+			// the note again under the result, next to the confirmation the user reads
+			const note = mismatch ? `\n>\n> **Different ticket:** ${mismatch}` : '';
+			onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n${status}${note}\n\n`);
+			return resultContent;
+		} catch (err) {
+			onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
+			return `Tool execution error: ${err.message || String(err)}`;
 		}
 	}
 
@@ -4072,28 +4201,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					let parsedInput: Record<string, unknown> = {};
 					try { parsedInput = JSON.parse(tu.inputJson || '{}'); } catch { }
 
-					const formattedArgs = JSON.stringify(parsedInput, null, 2);
-					onToken(`\n\n> **AI Invoking Tool:** \`${tu.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
-					let resultContent = '';
-					try {
-						const result = await this.languageModelToolsService.invokeTool(
-							{ callId: tu.id, toolId: tu.name, parameters: parsedInput, context: undefined },
-							async (t) => Math.ceil(t.length / 4),
-							cancellationTokenSource.token
-						);
-						const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
-						resultContent = result.content?.map(c => c.value).join('\n') || toolMsg || (result.toolResultError ? `Error: ${result.toolResultError}` : 'Success');
-
-						let prettyResult = resultContent;
-						try {
-							const parsed = JSON.parse(resultContent);
-							prettyResult = JSON.stringify(parsed, null, 2);
-						} catch { }
-						onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> **Tool Completed Successfully**\n\n`);
-					} catch (err) {
-						resultContent = `Tool execution error: ${err.message || String(err)}`;
-						onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
-					}
+					const resultContent = await this._runChatToolCall(tu.id, tu.name, parsedInput, cancellationTokenSource.token, onToken);
 
 					toolResultBlocks.push({
 						type: 'tool_result',
@@ -4195,25 +4303,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 				const responseParts: object[] = [];
 				for (const fc of functionCalls) {
-					const formattedArgs = JSON.stringify(fc.args || {}, null, 2);
-					onToken(`\n\n> **AI Invoking Tool:** \`${fc.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
-					let resultContent: unknown = {};
-					try {
-						const result = await this.languageModelToolsService.invokeTool(
-							{ callId: `gemini_${Date.now()}`, toolId: fc.name, parameters: fc.args, context: undefined },
-							async (t) => Math.ceil(t.length / 4),
-							cancellationTokenSource.token
-						);
-						const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
-						const textVal = result.content?.map(c => c.value).join('\n') || toolMsg || (result.toolResultError ? `Error: ${result.toolResultError}` : 'Success');
-						try { resultContent = JSON.parse(textVal); } catch { resultContent = { response: textVal }; }
-
-						const prettyResult = JSON.stringify(resultContent, null, 2);
-						onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> **Tool Completed Successfully**\n\n`);
-					} catch (err) {
-						resultContent = { error: err.message || String(err) };
-						onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
-					}
+					const textVal = await this._runChatToolCall(`gemini_${Date.now()}`, fc.name, (fc.args || {}) as Record<string, unknown>, cancellationTokenSource.token, onToken);
+					let resultContent: unknown;
+					try { resultContent = JSON.parse(textVal); } catch { resultContent = { response: textVal }; }
 
 					responseParts.push({
 						functionResponse: {
@@ -4365,28 +4457,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 						let parsedArgs: Record<string, unknown> = {};
 						try { parsedArgs = JSON.parse(fc.arguments || '{}'); } catch { }
 
-						const formattedArgs = JSON.stringify(parsedArgs, null, 2);
-						onToken(`\n\n> **AI Invoking Tool:** \`${fc.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
-						let resultContent = '';
-						try {
-							const result = await this.languageModelToolsService.invokeTool(
-								{ callId: fc.call_id, toolId: fc.name, parameters: parsedArgs, context: undefined },
-								async (t) => Math.ceil(t.length / 4),
-								cancellationTokenSource.token
-							);
-							const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
-							resultContent = result.content?.map(c => c.value).join('\n') || toolMsg || (result.toolResultError ? `Error: ${result.toolResultError}` : 'Success');
-
-							let prettyResult = resultContent;
-							try {
-								const parsed = JSON.parse(resultContent);
-								prettyResult = JSON.stringify(parsed, null, 2);
-							} catch { }
-							onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> **Tool Completed Successfully**\n\n`);
-						} catch (err) {
-							resultContent = `Tool execution error: ${err.message || String(err)}`;
-							onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
-						}
+						const resultContent = await this._runChatToolCall(fc.call_id || `call_${Date.now()}`, fc.name, parsedArgs, cancellationTokenSource.token, onToken);
 
 						inputItems.push({
 							type: 'function_call_output',
@@ -4564,28 +4635,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					let parsedArgs: Record<string, unknown> = {};
 					try { parsedArgs = JSON.parse(tc.function.arguments || '{}'); } catch { }
 
-					const formattedArgs = JSON.stringify(parsedArgs, null, 2);
-					onToken(`\n\n> **AI Invoking Tool:** \`${tc.function.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
-					let resultContent = '';
-					try {
-						const result = await this.languageModelToolsService.invokeTool(
-							{ callId: tc.id, toolId: tc.function.name, parameters: parsedArgs, context: undefined },
-							async (t) => Math.ceil(t.length / 4),
-							cancellationTokenSource.token
-						);
-						const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
-						resultContent = result.content?.map(c => c.value).join('\n') || toolMsg || (result.toolResultError ? `Error: ${result.toolResultError}` : 'Success');
-
-						let prettyResult = resultContent;
-						try {
-							const parsed = JSON.parse(resultContent);
-							prettyResult = JSON.stringify(parsed, null, 2);
-						} catch { }
-						onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> **Tool Completed Successfully**\n\n`);
-					} catch (err) {
-						resultContent = `Tool execution error: ${err.message || String(err)}`;
-						onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
-					}
+					const resultContent = await this._runChatToolCall(tc.id, tc.function.name, parsedArgs, cancellationTokenSource.token, onToken);
 
 					messages.push({
 						role: 'tool',

@@ -4,7 +4,7 @@
 
 import { ICustomField, normalizeNumberFieldValue } from '../../../entityPersistence/common/entityPersistence.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { dirname } from '../../../../../base/common/resources.js';
+import { dirname, relativePath } from '../../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceChildItem, IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
@@ -25,7 +25,7 @@ import { readTicketFileResolved } from '../ticketFieldFiles.js';
 import { ITicketChangeRecord, parseTicketChangeRecords, ticketChangeRecordMatchesField } from '../../common/ticketChangeLog.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { coerceTicketLabelsInput, hasTicketLabel, isDefinedLabel, ITicketLabelDefinition } from '../../common/ticketLabels.js';
-import { readTicketLabels, readTopLevelMetadata, setTicketLabelsLine } from '../../common/workspaceLifecycle.js';
+import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setTicketLabelsLine, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
 import { IParsedTicketMd, parseTicketMdForTools } from '../../common/ticketMdToolParse.js';
 import { isIndependentValue, setIndependentFromParentLine } from '../../common/ticketFollowChildren.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
@@ -201,6 +201,50 @@ export interface ITicketResolvedPaths {
 	ticketId: string;
 	workspaceId: string;
 	ticketType: string;
+}
+
+/**
+ * CI-53: whether a ticket reference (an id or the last segment of a path) is an exact ticket ID such as `ANYAG-0003`
+ * or `FNDJ1-0001`. An exact ID is never swapped for another ticket by title / sequence guessing.
+ */
+export function isExactTicketIdRef(ref: string): boolean {
+	const segs = (ref || '').trim().split(/[/\\]/).filter(Boolean);
+	const last = segs.length > 0 ? segs[segs.length - 1] : '';
+	return /^[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*-\d{2,}$/.test(last);
+}
+
+/** The ticket ID a reference names (`/ANYAG-0001/ANYAG-0003` -> `ANYAG-0003`). */
+function ticketIdOfRef(ref: string): string {
+	const segs = (ref || '').trim().split(/[/\\]/).filter(Boolean);
+	return segs.length > 0 ? segs[segs.length - 1] : (ref || '').trim();
+}
+
+/** The update paths anyagent_update_ticket writes (besides `/Custom/...`). CI-53: any other path is an error, not a silent no-op. */
+const STANDARD_UPDATE_PATHS = [
+	'/Title', 'Title', '/README/Title',
+	'/Description', 'Description', '/README/Description',
+	'/Status', '/Attributes/Status', 'Status',
+	'/Priority', '/Attributes/Priority', 'Priority',
+	'/Current AI Agent', '/Attributes/Current AI Agent',
+	'/Instructions/Ticket Prompt', '/Ticket Prompt',
+	'/Instructions/Ticket Type Prompt', '/Ticket Type Prompt',
+	'/Instructions/Instruction Notes', '/Instruction Notes', '/Instructions'
+];
+
+/** The supported spelling of an update path (exact first, then case-insensitive), or undefined for an unknown path. */
+export function normalizeTicketUpdatePath(rawPath: string): string | undefined {
+	const path = rawPath.trim();
+	if (path.startsWith('/Custom/') || path.startsWith('Custom/')) {
+		return path;
+	}
+	if (/^\/?custom\//i.test(path)) {
+		return path.replace(/^\/?custom\//i, '/Custom/');
+	}
+	if (STANDARD_UPDATE_PATHS.includes(path)) {
+		return path;
+	}
+	const lower = path.toLowerCase();
+	return STANDARD_UPDATE_PATHS.find(p => p.toLowerCase() === lower);
 }
 
 export class TicketDataEngine {
@@ -496,8 +540,9 @@ export class TicketDataEngine {
 			} catch { }
 		}
 
-		// 9. Intelligent Sequence / Type / Fuzzy matching (e.g. "job 0001", "job 1", "0001", "job-0001", "#1", title match)
-		const fuzzyMatched = await this._resolveTicketFuzzyOrSequence(workspaceUri, ticketIdOrPath);
+		// 9. Intelligent Sequence / Type / Fuzzy matching (e.g. "job 0001", "job 1", "0001", "job-0001", "#1", title match).
+		// CI-53: an exact ticket ID (e.g. ANYAG-0003) only matches that ID, never another ticket by title.
+		const fuzzyMatched = await this._resolveTicketFuzzyOrSequence(workspaceUri, ticketIdOrPath, isExactTicketIdRef(ticketIdOrPath));
 		if (fuzzyMatched) {
 			return fuzzyMatched;
 		}
@@ -572,7 +617,7 @@ export class TicketDataEngine {
 		return results;
 	}
 
-	private async _resolveTicketFuzzyOrSequence(workspaceUri: URI, ticketIdOrPath: string): Promise<ITicketResolvedPaths | undefined> {
+	private async _resolveTicketFuzzyOrSequence(workspaceUri: URI, ticketIdOrPath: string, exactIdOnly = false): Promise<ITicketResolvedPaths | undefined> {
 		const cleanInput = ticketIdOrPath.trim().replace(/^[/\\]+/, '');
 		if (!cleanInput) { return undefined; }
 
@@ -616,6 +661,7 @@ export class TicketDataEngine {
 			return normTid === normInput;
 		});
 		if (idMatch) { return idMatch.paths; }
+		if (exactIdOnly) { return undefined; }
 
 		// Case 4: Title match (exact or substring)
 		const titleMatch = allTickets.find(t =>
@@ -953,7 +999,55 @@ export class TicketDataEngine {
 		}
 
 		// Field-specific query
-		return this._extractFieldByPath(fullData, fieldPath);
+		return this._extractExistingField(fullData, fieldPath);
+	}
+
+	/**
+	 * What anyagent_get_ticket_data returns (CI-53): the whole ticket, or for a field_path the value together with the
+	 * exact ticket it was read from ({ ticket_id, ticket_path, field_path, value }), so the reader always sees which
+	 * ticket answered. A field that does not exist is an error, not an empty result.
+	 */
+	public async getTicketDataForTool(workspaceId: string, ticketId: string, fieldPath?: string, parentPath?: string): Promise<IJsonObject> {
+		const fullData = await this._getFullTicketData(workspaceId, ticketId, parentPath);
+		const resolvedNote = this._resolvedTicketNote(ticketId, fullData.ticket_id, fullData.ticket_path);
+		if (!fieldPath || fieldPath === '/' || fieldPath === '') {
+			return resolvedNote ? { ...fullData, resolved_note: resolvedNote } : fullData;
+		}
+		return {
+			ticket_id: fullData.ticket_id,
+			ticket_path: fullData.ticket_path,
+			field_path: fieldPath,
+			value: this._extractExistingField(fullData, fieldPath),
+			...(resolvedNote ? { resolved_note: resolvedNote } : {})
+		};
+	}
+
+	/** A note when the ticket a reference resolved to is not the ticket ID the caller named (CI-53). */
+	private _resolvedTicketNote(requested: string, resolvedId: string, resolvedPath: string): string | undefined {
+		const want = ticketIdOfRef(requested);
+		if (!want || want.toLowerCase() === resolvedId.toLowerCase() || want.toLowerCase() === ticketIdOfRef(resolvedPath).toLowerCase()) {
+			return undefined;
+		}
+		if (['root', '/', '.'].includes(want.toLowerCase())) {
+			return undefined;
+		}
+		return `'${requested}' resolved to ticket ${resolvedId} (${resolvedPath}).`;
+	}
+
+	/** `_extractFieldByPath`, but a missing field is an error naming the ticket and the readable fields. */
+	private _extractExistingField(fullData: IJsonObject, fieldPath: string): unknown {
+		const value = this._extractFieldByPath(fullData, fieldPath);
+		if (value === undefined) {
+			const custom = Object.keys((fullData.self_defined_data as IJsonObject | undefined) || {});
+			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Parent Path, /Link To, /Linked By${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
+		}
+		return value;
+	}
+
+	/** Workspace-relative folder path of a ticket, e.g. `/ANYAG-0001/ANYAG-0003` (`/` for the workspace root). */
+	private _ticketPathOf(wsUri: URI, folderUri: URI): string {
+		const rel = relativePath(wsUri, folderUri);
+		return rel === undefined ? folderUri.fsPath : (rel ? `/${rel}` : '/');
 	}
 
 	private async _getFullTicketData(workspaceId: string, ticketId: string, parentPath?: string) {
@@ -1003,6 +1097,8 @@ export class TicketDataEngine {
 		const fullData = {
 			workspace_id: paths.workspaceId,
 			ticket_id: paths.ticketId,
+			// CI-53: the exact folder of this ticket (a nested ticket is never confused with its parent)
+			ticket_path: this._ticketPathOf(wsUri, paths.folderUri),
 			ticket_type: paths.ticketType,
 			title: parsedReadme.title || paths.ticketId,
 			description: parsedReadme.description || '',
@@ -1287,6 +1383,24 @@ export class TicketDataEngine {
 			throw new Error(`Ticket '${options.ticket_id}' not found.`);
 		}
 
+		// CI-53: every update path must be one this tool writes; an unknown path (e.g. '/Ticket/Status') used to be
+		// skipped silently while the call still reported success. Checked before anything is written.
+		const updates: Record<string, unknown> = {};
+		const unknownPaths: string[] = [];
+		for (const [rawPath, rawVal] of Object.entries(options.updates || {})) {
+			const special = ['/Labels', 'Labels', '/Attributes/Labels', '/Independent from Parent', 'Independent from Parent', '/Attributes/Independent from Parent'].find(k => k.toLowerCase() === rawPath.trim().toLowerCase());
+			const known = special ?? normalizeTicketUpdatePath(rawPath);
+			if (known === undefined) {
+				unknownPaths.push(rawPath);
+			} else {
+				updates[known] = rawVal;
+			}
+		}
+		if (unknownPaths.length > 0) {
+			throw new Error(`Nothing was changed on ticket ${paths.ticketId}: unknown field path(s) ${unknownPaths.map(u => `'${u}'`).join(', ')}. Use /Title, /Description, /Status, /Priority, /Current AI Agent, /Labels, /Instructions/Ticket Prompt, /Instructions/Ticket Type Prompt, /Instructions/Instruction Notes or /Custom/<field>.`);
+		}
+		const ticketPath = wsUri ? this._ticketPathOf(wsUri, paths.folderUri) : paths.folderUri.fsPath;
+
 		let ticketContent = await readTicketFileResolved(this.fileService, paths.ticketMdUri);
 		let readmeContent = await this._safeRead(paths.readmeMdUri);
 		let instructionContent = await this._safeRead(paths.instructionMdUri);
@@ -1295,7 +1409,7 @@ export class TicketDataEngine {
 		let readmeModified = false;
 		let instructionModified = false;
 		let schemaFields: ICustomField[] | undefined = undefined;
-		const updates: Record<string, unknown> = { ...(options.updates || {}) };
+		let statusChange: { from: string; to: string } | undefined;
 		let newLabels: string[] | undefined;
 		let statusWarning: string | undefined;
 		for (const labelsPath of ['/Labels', 'Labels', '/Attributes/Labels']) {
@@ -1359,7 +1473,10 @@ export class TicketDataEngine {
 					// CI-95: checked against the ticket's template statuses (spelling normalized; an unknown one is kept with a warning)
 					const checked = checkTicketStatus(await this.workspacesExplorerService.getStatusInfoForTicket(paths.folderUri, paths.ticketType), String(rawVal));
 					statusWarning = checked.warning;
-					ticketContent = ticketContent.replace(/^-\s*\*\*Status\*\*:\s*.*$/m, () => `- **Status**: ${checked.status}`);
+					statusChange = { from: readTicketStatus(ticketContent) || '', to: checked.status };
+					// CI-53: the ticket's own top-level Status line (an indented custom field named Status is never touched)
+					const withStatus = setTicketStatusLine(ticketContent, checked.status);
+					ticketContent = withStatus ?? `${ticketContent.replace(/\s*$/, '')}\n- **Status**: ${checked.status}\n`;
 					ticketModified = true;
 					// Synchronize through explorer service as well
 					await this.workspacesExplorerService.setEntityStatus(paths.folderUri, checked.status, 'AI Agent');
@@ -1530,14 +1647,27 @@ export class TicketDataEngine {
 			} catch { }
 		}
 
+		// CI-53: a status change must really be in the file; otherwise report the failure instead of success
+		if (statusChange) {
+			const written = readTicketStatus(await readTicketFileResolved(this.fileService, paths.ticketMdUri)) || '';
+			if (written !== statusChange.to) {
+				throw new Error(`The status of ticket ${paths.ticketId} (${ticketPath}) was not changed: ticket.md has '${written}' instead of '${statusChange.to}'.`);
+			}
+		}
+
 		// Append worklog
 		if (options.worklog_record) {
 			await this.appendWorklog(paths.worklogMdUri, options.worklog_record);
 		}
 
+		const resolvedNote = this._resolvedTicketNote(options.ticket_id, paths.ticketId, ticketPath);
 		return {
 			success: true,
-			ticket_id: options.ticket_id,
+			// CI-53: the ticket that was actually changed (id and exact folder), not just the id the caller passed
+			ticket_id: paths.ticketId,
+			ticket_path: ticketPath,
+			...(resolvedNote ? { requested_ticket_id: options.ticket_id, resolved_note: resolvedNote } : {}),
+			...(statusChange ? { status_change: statusChange } : {}),
 			modified_files: [
 				ticketModified ? 'ticket.md' : null,
 				readmeModified ? 'README.md' : null,
@@ -1964,10 +2094,31 @@ export class TicketDataEngine {
 	}
 
 	private _extractFieldByPath(data: unknown, path: string): unknown {
-		const prop = (obj: unknown, key: string): unknown => (obj as IJsonObject)[key];
+		// CI-53: field names match case-insensitively and with spaces as underscores ('/Attributes/Status' -> status,
+		// '/Current AI Agent' -> current_ai_agent); '/Attributes/Status' returned nothing before.
+		const norm = (k: string): string => k.trim().toLowerCase().replace(/[\s-]+/g, '_');
+		const prop = (obj: unknown, key: string): unknown => {
+			if (!obj || typeof obj !== 'object') { return undefined; }
+			const o = obj as IJsonObject;
+			if (o[key] !== undefined) { return o[key]; }
+			const want = norm(key);
+			const hit = Object.keys(o).find(k => norm(k) === want);
+			if (hit !== undefined) { return o[hit]; }
+			const links = o['links'];
+			if ((want === 'link_to' || want === 'linked_by') && links && typeof links === 'object') {
+				return (links as IJsonObject)[want];
+			}
+			return undefined;
+		};
 		let clean = path.startsWith('/') ? path.slice(1) : path;
 		let curr = data;
 
+		const lowerClean = clean.toLowerCase();
+		for (const section of ['Custom/', 'Attributes/', 'Profile/', 'Instructions/']) {
+			if (lowerClean.startsWith(section.toLowerCase())) {
+				clean = section + clean.slice(section.length);
+			}
+		}
 		if (clean.startsWith('Custom/')) {
 			clean = clean.slice('Custom/'.length);
 			if (curr && prop(curr, 'self_defined_data') !== undefined) {

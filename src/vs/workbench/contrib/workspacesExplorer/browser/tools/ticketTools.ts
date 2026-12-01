@@ -101,8 +101,9 @@ export class GetTicketDataTool implements IToolImpl {
 			if (!workspace_id || !ticket_id) {
 				return toolError('\'workspace_id\' and \'ticket_id\' are required.');
 			}
-			const data = await this.ticketEngine.getTicketData(workspace_id, ticket_id, field_path, parent_path);
-			return toolResult(data, `Retrieved data for ticket ${ticket_id}`);
+			// CI-53: the result names the exact ticket that answered (ticket_id + ticket_path), also for a field_path
+			const data = await this.ticketEngine.getTicketDataForTool(workspace_id, ticket_id, field_path, parent_path);
+			return toolResult(data, `Retrieved ${field_path ? `${field_path} of ` : 'data for '}ticket ${data.ticket_id} (${data.ticket_path})`);
 		} catch (err) {
 			return toolError(errorText(err));
 		}
@@ -411,9 +412,12 @@ export class UpdateTicketTool implements IToolImpl {
 		try {
 			const res = await this.ticketEngine.updateTicket(invocation.parameters as IUpdateTicketToolOptions);
 			const missing = res.missing_attachments;
+			// CI-53: the confirmation names the exact ticket that was changed and the status change
+			const where = `Ticket '${res.ticket_id}' (${res.ticket_path})`;
+			const status = res.status_change ? ` Status: ${res.status_change.from || '(none)'} -> ${res.status_change.to}.` : '';
 			return toolResult(res, missing && missing.length > 0
-				? `Ticket '${res.ticket_id}' updated, but attachment file(s) are missing: ${missing.join(', ')}.`
-				: `Ticket '${res.ticket_id}' updated successfully.`);
+				? `${where} updated, but attachment file(s) are missing: ${missing.join(', ')}.${status}`
+				: `${where} updated successfully.${status}`);
 		} catch (err) {
 			return toolError(errorText(err));
 		}

@@ -14,7 +14,7 @@ import { describeTicketCheckRun, detectTicketFailure, hasCheckComponent, ITicket
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ITicketLabelDefinition, parseLabelDefinitions, renameTicketLabels, serializeLabelDefinitions, TICKET_LABELS_METADATA_KEY } from '../common/ticketLabels.js';
-import { readTicketLabels, readTicketStatus, setTicketLabelsLine, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
+import { readTicketLabels, readTicketStatus, setTicketLabelsLine, setTicketStatusLine, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
 import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITemplateStatusSource, ITemplateStatusUnion, ITicketStatusInfo } from '../common/templateStatuses.js';
 import { templateSourceOf } from '../../customModules/common/templateVersions.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -1853,12 +1853,9 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			try {
 				const content = await this.fileService.readFile(targetUri);
 				const text = content.value.toString();
-				let updated = '';
-				if (/-\s+\*\*Status\*\*:/i.test(text)) {
-					updated = text.replace(/-\s+\*\*Status\*\*:\s*([^\r\n]*)/i, `- **Status**: ${newStatus}`);
-				} else {
-					updated = text + `\n- **Status**: ${newStatus}\n`;
-				}
+				// CI-53: the ticket's own top-level Status line; the first "- **Status**:" anywhere could be an indented
+				// custom field named Status (in Self Defined Data, which comes before the ticket's Status line)
+				const updated = setTicketStatusLine(text, newStatus) ?? (text + `\n- **Status**: ${newStatus}\n`);
 				await writeTicketFile(this.fileService, targetUri, updated, actor);
 				this._invalidateCacheForUri(entityUri);
 			} catch (err) {
