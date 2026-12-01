@@ -107,6 +107,7 @@ import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlo
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
+import { IPythonRunInfo, PYTHON_RUN_TONE_COLOR, applyPythonExitBadge, pythonRunForSave, pythonRunStatus, readPythonRunInfo } from './pythonRunState.js';
 import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionControls, buildTemplateVersionHint, TEMPLATE_VERSION_HINT_CSS } from './ticketTemplateNotice.js';
 import { dismissTemplateVersionHint, ticketMdUriOf } from './ticketTemplateUpdate.js';
 import { askNewTicketsChoice, runTicketVersionChange } from './ticketTemplateUpdateFlow.js';
@@ -280,6 +281,8 @@ interface IEditorParts {
 	pythonCtxChipsBar?: HTMLElement;
 	pythonCtxHiddenGroup?: HTMLElement;
 	pythonEnvBadge?: HTMLElement;
+	/** CI-68: the "Exit code: N" badge of a Python card's Console Logs header (updated in place by every run). */
+	pythonExitBadge?: HTMLElement;
 	pythonInsertCtxChips?: HTMLButtonElement[];
 	pythonInterpreterInput?: HTMLInputElement;
 	pythonLineNumbersGutter?: HTMLElement;
@@ -532,6 +535,8 @@ type ISelectOption = string | { value?: string; label?: string };
 /** Runtime state attached to a rendered primitive card (cards are re-created from templates on every render). */
 interface ICardRuntimeState {
 	lastPythonResult?: unknown;
+	/** CI-68: the latest run of a Python card (exit code badge, status pill, stored value); seeded from `data-python-run`. */
+	pythonRun?: IPythonRunInfo;
 	externalScripts?: string[];
 	loadTtsBytes?: (buffer: Uint8Array, mimeType: string, autoPlay: boolean) => Promise<void>;
 	resetTtsPlayer?: () => void;
@@ -1109,6 +1114,8 @@ export class EntityDetailEditor extends EditorPane {
 	private _workspaceLabels: readonly ITicketLabelDefinition[] = [];
 
 	private _suppressAutoReloadUntil: number = 0;
+	/** CI-68: pending reload of the page after a run of this ticket started elsewhere (tree, workflow, AI) ended. */
+	private _externalRunReloadTimer: ReturnType<typeof setTimeout> | undefined;
 	private _loadSeq: number = 0;
 	/** Recorded attachment hashes of the shown ticket (tamper warnings on attachment cards). */
 	private _attachmentManifest: IAttachmentManifest | undefined;
@@ -1209,6 +1216,11 @@ export class EntityDetailEditor extends EditorPane {
 			this._register(runActivity.onDidChangeRunState(e => {
 				if (this._entityUri && e.ticketUri === ticketRunKey(this._entityUri)) {
 					this._syncRunningStatusBadge();
+					// CI-68: a run started elsewhere (tree, workflow, AI) wrote the cards' results: show them. The file
+					// watcher alone can miss it (changes are ignored for a few seconds after this page's own saves).
+					if (e.state === 'ended' && !this._isTicketRunning) {
+						this._reloadAfterExternalRun(this._entityUri);
+					}
 				}
 			}));
 		}
@@ -1274,6 +1286,30 @@ export class EntityDetailEditor extends EditorPane {
 				this._resolvePathsAndLoadData();
 			}
 		}));
+	}
+
+	/**
+	 * CI-68: reloads the page after a run of this ticket that the page did not start has ended (its results are on
+	 * disk), once this page has no save in progress and nobody is typing in it (checked again every second).
+	 */
+	private _reloadAfterExternalRun(entityUri: URI, delayMs = 0): void {
+		if (this._externalRunReloadTimer) {
+			clearTimeout(this._externalRunReloadTimer);
+		}
+		this._externalRunReloadTimer = setTimeout(async () => {
+			this._externalRunReloadTimer = undefined;
+			if (!this._container || this._entityUri?.toString() !== entityUri.toString() || this._isTicketRunning) {
+				return;
+			}
+			const activeEl = mainWindow.document.activeElement as HTMLElement | null;
+			const typing = !!activeEl && this._container.contains(activeEl) && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT');
+			if (typing || this._activeSaveCount > 0) {
+				this._reloadAfterExternalRun(entityUri, 1000);
+				return;
+			}
+			try { await this._saveChain; } catch { }
+			await this._resolvePathsAndLoadData();
+		}, delayMs);
 	}
 
 	public async refresh(): Promise<void> {
@@ -1503,6 +1539,10 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	override dispose(): void {
+		if (this._externalRunReloadTimer) {
+			clearTimeout(this._externalRunReloadTimer);
+			this._externalRunReloadTimer = undefined;
+		}
 		this._disposeMediaCleanupFns();
 		this._closeComponentSettingsDialog();
 		this._attributePicker?.close(false);
@@ -6997,6 +7037,11 @@ export class EntityDetailEditor extends EditorPane {
 
 		// 1. Python Card Feedback
 		if (fieldType === 'python' || cardEl.classList.contains('python-primitive-card')) {
+			// CI-68: the exit code badge follows the step's run at once (the page re-renders from the stored value after the run)
+			const stepExit = stepRes.details?.exitCode;
+			if (stepRes.status !== 'skipped' && typeof stepExit === 'number') {
+				this._setPythonCardRun(cardEl, { exitCode: stepExit, durationMs: stepRes.durationMs, lastExecuted: new Date().toISOString() });
+			}
 			const statusTextEl = partsOf(cardEl).pythonStatusText;
 			if (statusTextEl) {
 				statusTextEl.textContent = stepRes.status === 'skipped' ? skippedBadgeText(stepSkipReason(stepRes)) : stepRes.status === 'success' ? `Done (${stepRes.durationMs}ms)` : 'Failed';
@@ -19936,6 +19981,26 @@ ${rawErr}
 		return scripts;
 	}
 
+	/** CI-68: the latest run of a rendered Python card (updated in place by every run; seeded by the render). */
+	private _pythonCardRun(card: HTMLElement): IPythonRunInfo {
+		const state = cardRuntimeState(card);
+		if (!state.pythonRun) {
+			state.pythonRun = readPythonRunInfo(card.getAttribute('data-python-run') || '');
+		}
+		return state.pythonRun;
+	}
+
+	/** CI-68: records the card's latest run and shows it in the exit code badge at once (no re-render needed). */
+	private _setPythonCardRun(card: HTMLElement, run: IPythonRunInfo): void {
+		const clean = readPythonRunInfo(run);
+		cardRuntimeState(card).pythonRun = clean;
+		card.setAttribute('data-python-run', JSON.stringify(clean));
+		const badge = partsOf(card).pythonExitBadge as HTMLElement | null;
+		if (badge) {
+			applyPythonExitBadge(badge, clean.exitCode);
+		}
+	}
+
 	private async _savePythonDataFromCard(card: HTMLElement, fieldKey: string, outputOverride?: string, exitCodeOverride?: number, durationMsOverride?: number, resultOverride?: unknown): Promise<Record<string, unknown>> {
 		const interpInput = partsOf(card).pythonInterpreterInput as HTMLInputElement | null;
 		const codeTextarea = partsOf(card).pythonCodeTextarea as HTMLTextAreaElement | null;
@@ -19956,6 +20021,10 @@ ${rawErr}
 		// CI-77: this ticket's own "Time limit" (absent when empty, so the template's / the default applies)
 		const timeLimitText = pythonTimeLimitRowValue(partsOf(card).pythonTimeLimitInput, partsOf(card).pythonTimeLimitNoLimit);
 		const timeLimitParsed = parsePythonTimeLimitSec(timeLimitText);
+		// CI-68: a run (exit code given) records a new latest run; Clear ('' output, no exit code) removes it; any other
+		// save (Save Code, code edits, lock, the flush before a ticket run) keeps the latest run as it is
+		const run = pythonRunForSave(this._pythonCardRun(card), { exitCode: exitCodeOverride, durationMs: durationMsOverride, output: outputOverride }, new Date());
+		this._setPythonCardRun(card, run);
 		const pythonData: Record<string, unknown> = {
 			pythonPath,
 			externalScripts,
@@ -19964,9 +20033,9 @@ ${rawErr}
 			locked,
 			output,
 			result,
-			exitCode: exitCodeOverride,
-			durationMs: durationMsOverride,
-			lastExecuted: outputOverride !== undefined && outputOverride === '' ? '' : new Date().toISOString()
+			exitCode: run.exitCode,
+			durationMs: run.durationMs,
+			lastExecuted: run.lastExecuted ?? ''
 		};
 
 		await this._savePythonPrimitiveData(fieldKey, pythonData);
@@ -22973,9 +23042,12 @@ ${interpolatedPrompt}`;
 						pythonCode = '# Write Python automation script\n# Context variables are available via TICKET_CONTEXT dictionary (e.g. TICKET_CONTEXT[\'Field Name\'])\n# Define the clean return value for Output Manifest & downstream primitives:\nOUTPUT = {"status": "ready"}\n';
 					}
 
-					const statusTag = lastExecutedText
-						? `Executed: ${lastExecutedText.substring(0, 16)} (${durationMs !== undefined ? `${durationMs}ms` : 'ok'})`
-						: 'Ready to execute';
+					// CI-68: one record of the card's latest run drives the exit code badge, the status pill and later saves
+					const pythonRun: IPythonRunInfo = readPythonRunInfo({ exitCode, durationMs, lastExecuted: lastExecutedText });
+					const pythonRunPill = pythonRunStatus(pythonRun);
+					const statusTag = pythonRunPill.text;
+					const pythonExitBadgeEl = $('span.python-exit-badge', { style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px;' });
+					applyPythonExitBadge(pythonExitBadgeEl, pythonRun.exitCode);
 
 					const baseChipHtml = part('pythonInsertCtxChips', $<HTMLButtonElement>('button.python-insert-ctx-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': 'TICKET_CONTEXT[\'\']', 'data-cursor-offset': '-2', style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(56, 189, 248, 0.1); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: 'Insert TICKET_CONTEXT[\'\'] into script' },
 						'+ TICKET_CONTEXT[\'\']'
@@ -23063,7 +23135,7 @@ ${interpolatedPrompt}`;
 					const pythonCodeDisplay = part('pythonCodeDisplay', $('div.python-code-display', { style: 'position: relative; width: 100%; min-height: 140px; pointer-events: none !important; user-select: none !important; -webkit-user-select: none !important; overflow: hidden; padding: 8px 10px 26px 10px; margin: 0; border: none; font-size: 12px; font-family: var(--monaco-monospace-font, \'SF Mono\', Menlo, Monaco, Consolas, \'Courier New\', monospace); font-weight: 400; font-style: normal; font-variant-ligatures: none; letter-spacing: 0px; word-spacing: 0px; line-height: 18px; tab-size: 4; white-space: pre-wrap; word-break: break-all; overflow-wrap: break-word; color: #d4d4d4; box-sizing: border-box; z-index: 1;' }));
 					renderHighlightedPythonToDOM(pythonCodeDisplay, pythonCode, { showLineNumbers: false, isLiveBackdrop: true, placeholder: 'Enter Python script to execute...' });
 
-					customFieldsContent.push(part(['sectionCards', 'pythonPrimitiveCard', 'pythonPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card python-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'python', 'data-external-scripts': textOf(JSON.stringify(externalScripts)), 'data-python-code': textOf(pythonCode), 'data-python-locked': (pythonLocked ? 'true' : 'false'), 'data-python-template-time-limit': textOf(pythonTemplateTimeLimit === undefined || pythonTemplateTimeLimit === null ? '' : String(pythonTemplateTimeLimit)) },
+					customFieldsContent.push(part(['sectionCards', 'pythonPrimitiveCard', 'pythonPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card python-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'python', 'data-external-scripts': textOf(JSON.stringify(externalScripts)), 'data-python-code': textOf(pythonCode), 'data-python-locked': (pythonLocked ? 'true' : 'false'), 'data-python-run': textOf(JSON.stringify(pythonRun)), 'data-python-template-time-limit': textOf(pythonTemplateTimeLimit === undefined || pythonTemplateTimeLimit === null ? '' : String(pythonTemplateTimeLimit)) },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
 								$('span', undefined, k),
@@ -23179,7 +23251,7 @@ ${interpolatedPrompt}`;
 										$('span', undefined, 'Save Code')
 									)
 								),
-								part('pythonStatusText', $('span.python-status-text', { style: 'font-size: 10px; padding: 2px 8px; border-radius: 4px; background: rgba(255,255,255,0.06); opacity: 0.7;' },
+								part('pythonStatusText', $('span.python-status-text', { style: `font-size: 10px; padding: 2px 8px; border-radius: 4px; background: rgba(255,255,255,0.06); opacity: 0.7;${PYTHON_RUN_TONE_COLOR[pythonRunPill.tone] ? ` color: ${PYTHON_RUN_TONE_COLOR[pythonRunPill.tone]};` : ''}` },
 									statusTag
 								))
 							),
@@ -23206,12 +23278,7 @@ ${interpolatedPrompt}`;
 								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 6px;' },
 									$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
 										$('span', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'Console Logs & Execution:'),
-										...(exitCode !== undefined ? [
-											$('span', { style: `font-size: 10px; padding: 1px 6px; border-radius: 3px; background: ${exitCode === 0 ? 'rgba(34,197,94,0.18)' : 'rgba(239,68,68,0.18)'}; color: ${exitCode === 0 ? '#4ade80' : '#f87171'};` },
-												'Exit code: ',
-												String(exitCode)
-											)
-										] : [])
+										part('pythonExitBadge', pythonExitBadgeEl)
 									),
 									$('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto;' },
 										$<HTMLButtonElement>('button.python-copy-output-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy complete Console Logs', style: 'display: inline-flex; align-items: center; gap: 4px; background: transparent; border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; opacity: 0.85; cursor: pointer; color: inherit;' },
