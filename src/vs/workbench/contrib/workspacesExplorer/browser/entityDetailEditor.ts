@@ -96,7 +96,7 @@ import { renderOutputVariableChip } from '../../customModules/browser/outputVari
 import { renderCheckConfigForm, renderCheckResultView, renderIgnoreErrorToggle, renderIgnoredFailureNote, renderNotIgnoredNote } from '../../customModules/browser/checkComponentView.js';
 import { buildCheckTicketValue, effectiveCheckConfig, evaluateCheck, ICheckComponentConfig, ICheckRunResult, isCheckTicketValue, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
 import { canIgnoreError, describeIgnoredFailure, FAILED_IGNORED_BADGE, isIgnoreErrorOn, setIgnoreError } from '../../customModules/common/ignoreError.js';
-import { countStepOutcomes, describeStepCounts, skippedBadgeText, stepSkipReason } from '../../workflowsManager/common/stepOutcome.js';
+import { countStepOutcomes, describeStepCounts, SKIP_REASON_DISABLED, skippedBadgeText, stepSkipReason } from '../../workflowsManager/common/stepOutcome.js';
 import { CredentialFieldPicker, createManageCredentialsLink } from '../../customModules/browser/credentialFieldPicker.js';
 import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
 import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
@@ -108,6 +108,8 @@ import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSna
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
 import { OwnFileWrites } from './ownFileWrites.js';
+import { restoreCardRunMarks } from '../common/cardRunMarks.js';
+import { parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { ICustomValuesMerge, mergeCustomValuesForSave, parseTicketMdValues } from '../common/ticketCustomValues.js';
 import { IPythonRunInfo, PYTHON_RUN_TONE_COLOR, applyPythonExitBadge, pythonRunForSave, pythonRunStatus, readPythonRunInfo } from './pythonRunState.js';
 import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionControls, buildTemplateVersionHint, TEMPLATE_VERSION_HINT_CSS } from './ticketTemplateNotice.js';
@@ -1165,6 +1167,12 @@ export class EntityDetailEditor extends EditorPane {
 	private readonly _parameterValues?: Record<string, unknown>;
 	private readonly _previewWorkspaceUri?: URI;
 	private _lastExecutionStepResults?: IPrimitiveExecutionStepResult[];
+	/** CI-66: `at` of the last_run.json written by the run whose steps are `_lastExecutionStepResults`. */
+	private _lastExecutionRunAt?: string;
+	/** CI-66: the run mark of every card (its latest run), rebuilt on each load from what is saved; see cardRunMarks.ts. */
+	private _stepMarks?: IPrimitiveExecutionStepResult[];
+	/** CI-66: the steps of a run history record, by the last run's `at` (reloads do not read the history again). */
+	private _historyStepsCache?: { readonly at: string; readonly steps: IPrimitiveExecutionStepResult[] | undefined };
 
 	/** Holds the scrolling page (`_container`) and, beside it, the docked component toolbox of a Freestyle ticket. */
 	private _rootEl: HTMLElement | undefined;
@@ -1288,6 +1296,110 @@ export class EntityDetailEditor extends EditorPane {
 				void this._reloadIfChangedByOthers(this._entityUri, relevant);
 			}
 		}));
+	}
+
+	/** CI-66: the ticket's last_run.json (the outcome of its most recent run), if any. */
+	private async _readLastRunRecord() {
+		if (!this._entityUri) {
+			return undefined;
+		}
+		try {
+			return parseTicketLastRunRecord((await this._fileService.readFile(URI.joinPath(this._entityUri, '.agents', TICKET_LAST_RUN_FILE_NAME))).value.toString());
+		} catch {
+			return undefined;
+		}
+	}
+
+	/**
+	 * CI-66: the run mark of every card: the steps of the ticket's last run (this page's own run, else that run's run
+	 * history record), or the card's own saved result when newer (see cardRunMarks.ts).
+	 */
+	private async _restoreStepMarks(values: Record<string, string>, customModule: ICustomModule | undefined): Promise<IPrimitiveExecutionStepResult[] | undefined> {
+		if (!this._entityUri || this._isPreviewMode) {
+			return this._lastExecutionStepResults;
+		}
+		const lastRun = await this._readLastRunRecord();
+		const runAt = lastRun ? Date.parse(lastRun.at) : NaN;
+		let steps: IPrimitiveExecutionStepResult[] | undefined;
+		if (this._lastExecutionStepResults && (!lastRun || this._lastExecutionRunAt === lastRun.at)) {
+			steps = this._lastExecutionStepResults;
+		} else if (lastRun && Number.isFinite(runAt)) {
+			steps = await this._historyStepsOfRun(lastRun.at, runAt, lastRun.status, lastRun.runBy);
+		}
+		const cards = (customModule?.fields ?? [])
+			.filter(f => f && f.id !== 'title' && f.id !== 'description' && (f.label || f.id))
+			.map(f => ({ id: f.id, label: f.label || f.id, type: f.type || '', value: values[f.label || f.id] ?? values[f.id] }));
+		return restoreCardRunMarks(cards, { at: Number.isFinite(runAt) ? runAt : undefined, steps }).map(m => m.step ?? {
+			fieldId: m.card.id || '',
+			fieldLabel: m.card.label,
+			fieldType: m.card.type,
+			status: m.saved?.ok ? 'success' : 'failed',
+			durationMs: m.saved?.durationMs ?? 0,
+			...(m.saved?.error ? { error: m.saved.error } : {})
+		});
+	}
+
+	/** CI-66: the steps of the run history record of the run whose last_run.json says `at` (none: no record of it). */
+	private async _historyStepsOfRun(at: string, atMs: number, status: string, runBy: string | undefined): Promise<IPrimitiveExecutionStepResult[] | undefined> {
+		if (this._historyStepsCache?.at === at) {
+			return this._historyStepsCache.steps;
+		}
+		const activity = this._runActivityService;
+		if (!activity || !this._entityUri) {
+			return undefined;
+		}
+		let steps: IPrimitiveExecutionStepResult[] | undefined;
+		try {
+			const key = ticketRunKey(this._entityUri);
+			let best: { id: string; diff: number } | undefined;
+			for (const r of await activity.getHistory()) {
+				// the record of THAT run: it started before last_run.json was written and ended after (the record is
+				// closed after the ticket's files); an earlier run of the ticket ended before this one started
+				const start = Date.parse(r.startedAt);
+				const end = r.endedAt ? Date.parse(r.endedAt) : NaN;
+				const diff = end - atMs;
+				const outcome = status === 'Completed' ? 'succeeded' : status === 'Failed' ? 'failed' : 'stopped';
+				if (r.kind === 'ticket' && r.outcome === outcome && (!runBy || !r.runBy || r.runBy === runBy) && start <= atMs + 1000 && diff >= -1000 && diff < 60_000 && ticketRunKey(r.ticketPath) === key && (!best || diff < best.diff)) {
+					best = { id: r.id, diff };
+				}
+			}
+			const details = best ? await activity.getRunDetails(best.id) : undefined;
+			steps = details?.steps?.map(s => ({
+				fieldId: '',
+				fieldLabel: s.label,
+				fieldType: s.type,
+				status: s.status === 'failed' ? 'failed' : s.status === 'skipped' ? 'skipped' : 'success',
+				...(s.status === 'ignored' ? { failureIgnored: true } : {}),
+				...(s.status === 'skipped' ? { skipReason: SKIP_REASON_DISABLED } : {}),
+				durationMs: s.durationMs ?? 0,
+				...(s.error ? { error: s.error } : {})
+			}));
+		} catch {
+			steps = undefined;
+		}
+		if (steps) {
+			// (not found yet: the record may still be being written; a later load looks again)
+			this._historyStepsCache = { at, steps };
+		}
+		return steps;
+	}
+
+	/**
+	 * CI-66: a card was run on its own (Run Script / Run): its run mark shows that run at once (and is what a reopen
+	 * restores from the card's saved result).
+	 */
+	private _markCardOwnRun(card: HTMLElement, ok: boolean, durationMs: number | undefined, error?: string): void {
+		const fieldId = card.getAttribute('data-field-id') || '';
+		const fieldLabel = card.getAttribute('data-field-label') || card.getAttribute('data-field-key') || '';
+		const fieldType = card.getAttribute('data-field-type') || '';
+		const step: IPrimitiveExecutionStepResult = { fieldId, fieldLabel, fieldType, status: ok ? 'success' : 'failed', durationMs: durationMs ?? 0, ...(error ? { error } : {}) };
+		const same = (r: IPrimitiveExecutionStepResult) => (!!fieldId && r.fieldId?.toLowerCase() === fieldId.toLowerCase()) || (r.fieldLabel || '').toLowerCase() === fieldLabel.toLowerCase();
+		this._stepMarks = [...(this._stepMarks ?? []).filter(r => !same(r)), step];
+		card.classList.remove('ticket-step-running', 'ticket-step-success', 'ticket-step-failed', 'ticket-step-ignored', 'ticket-step-skipped');
+		card.classList.add(ok ? 'ticket-step-success' : 'ticket-step-failed');
+		const d = durationMs !== undefined && durationMs > 0 ? ` (${durationMs}ms)` : '';
+		this._updateCardStatusBadge(card, ok ? 'success' : 'failed', ok ? `Done${d}` : `Failed${d}`, error);
+		partsOf(card).ignoredFailureNote?.remove();
 	}
 
 	/** CI-109: the file service of the page's own writes (recorded, so the file watcher can tell them from others'). */
@@ -1532,6 +1644,9 @@ export class EntityDetailEditor extends EditorPane {
 
 		if (this._entityUri?.toString() !== input.entityUri?.toString()) {
 			this._lastExecutionStepResults = undefined;
+			this._lastExecutionRunAt = undefined;
+			this._stepMarks = undefined;
+			this._historyStepsCache = undefined;
 			this._closeComponentSettingsDialog();
 			this._isComponentToolboxOpen = false;
 			if (this._componentToolboxEl) {
@@ -1575,6 +1690,9 @@ export class EntityDetailEditor extends EditorPane {
 		this._customBase = undefined;
 		this._lastCustomModule = undefined;
 		this._lastExecutionStepResults = undefined;
+		this._lastExecutionRunAt = undefined;
+		this._stepMarks = undefined;
+		this._historyStepsCache = undefined;
 		this._isTicketRunning = false;
 		this._closeComponentSettingsDialog();
 		this._isComponentToolboxOpen = false;
@@ -2352,7 +2470,7 @@ export class EntityDetailEditor extends EditorPane {
 		controls.appendChild(toggle);
 
 		const label = (field.label || field.id || '').toLowerCase();
-		const step = this._lastExecutionStepResults?.find(r => (r.fieldId && field.id && r.fieldId.toLowerCase() === field.id.toLowerCase()) || (r.fieldLabel || '').toLowerCase() === label);
+		const step = this._stepMarks?.find(r => (r.fieldId && field.id && r.fieldId.toLowerCase() === field.id.toLowerCase()) || (r.fieldLabel || '').toLowerCase() === label);
 		let note: HTMLElement | undefined;
 		if (step?.failureIgnored) {
 			note = renderIgnoredFailureNote(describeIgnoredFailure(getOutputVariableInfo(field, this._lastCustomModule?.fields)?.name, step.output));
@@ -3261,9 +3379,13 @@ export class EntityDetailEditor extends EditorPane {
 			} catch { }
 			parsed.breadcrumbSegments = breadcrumbSegments;
 
+			// CI-66: every card's run mark from what is saved (also after a reopen / restart)
+			const stepMarks = await this._restoreStepMarks(parsed.customMetadata || {}, customModule ?? undefined);
+
 			if (loadSeq !== this._loadSeq || startSaveEpoch !== this._saveEpoch || !this._container) {
 				return;
 			}
+			this._stepMarks = stepMarks;
 
 			// 3. Render directly into this._container as native high-performance DOM
 			const scrollKey = this._getScrollStateKey();
@@ -7256,6 +7378,7 @@ export class EntityDetailEditor extends EditorPane {
 			});
 
 			this._lastExecutionStepResults = result.stepResults;
+			this._lastExecutionRunAt = (await this._readLastRunRecord())?.at;
 
 			// Reload ticket data to synchronize in-memory and disk representation
 			await this._resolvePathsAndLoadData();
@@ -17817,6 +17940,7 @@ ${rawErr}
 						stored.httpLastExecutionTime = new Date().toLocaleString();
 						stored.httpLastDurationMs = res.durationMs;
 						persist();
+						this._markCardOwnRun(card, !res.error && res.status >= 200 && res.status < 400, res.durationMs, res.error || (res.status >= 400 ? `HTTP ${res.status}` : undefined));
 						editor.showResponse({ ...responseOf()!, error: res.error }, false, true);
 					} finally {
 						editor.setSending(false);
@@ -17952,6 +18076,7 @@ ${rawErr}
 					});
 					persist();
 					showResult();
+					this._markCardOwnRun(card, lastResult.ok, lastResult.durationMs, lastResult.ok ? undefined : (lastResult.error || `Exit code ${lastResult.exitCode}`));
 					if (!lastResult.ok) {
 						this._notificationService.warn(`Shell script '${fieldLabel}' failed: ${lastResult.error || `exit code ${lastResult.exitCode}`}`);
 					}
@@ -18036,6 +18161,7 @@ ${rawErr}
 				lastResult = evaluateCheck(config, value, new Date(), Date.now() - start);
 				persist();
 				showResult();
+				this._markCardOwnRun(card, lastResult.passed, lastResult.durationMs, lastResult.passed ? undefined : lastResult.error);
 				if (!lastResult.passed) {
 					this._notificationService.warn(`Check '${fieldLabel}' failed: ${lastResult.error}`);
 				}
@@ -18133,6 +18259,7 @@ ${rawErr}
 					});
 					persist();
 					showResult();
+					this._markCardOwnRun(card, lastResult.ok, lastResult.durationMs, lastResult.ok ? undefined : (lastResult.error || `Exit code ${lastResult.exitCode}`));
 					if (!lastResult.ok) {
 						this._notificationService.warn(`git ${lastResult.gitCommand} failed: ${lastResult.error || `exit code ${lastResult.exitCode}`}`);
 					}
@@ -20255,6 +20382,7 @@ ${rawErr}
 
 			// Update customMetadata
 			await this._savePythonDataFromCard(card, fieldKey, res.output, res.exitCode, res.durationMs, res.result);
+			this._markCardOwnRun(card, res.success && res.exitCode === 0, res.durationMs, res.success ? undefined : (res.error || `Exit code ${res.exitCode}`));
 
 			// Automatically sync return value / output to any downstream Output Manifest primitive cards
 			if (res.success && (res.result !== undefined || (res.output && res.output.trim()))) {
@@ -22412,7 +22540,7 @@ ${interpolatedPrompt}`;
 					} catch { }
 				}
 
-				const lastStepRes = this._lastExecutionStepResults?.find(r =>
+				const lastStepRes = this._stepMarks?.find(r =>
 					(r.fieldId && fieldItem.id && r.fieldId.toLowerCase() === fieldItem.id.toLowerCase()) ||
 					(r.fieldLabel && k && r.fieldLabel.toLowerCase() === k.toLowerCase()) ||
 					(r.fieldId && rawKey && r.fieldId.toLowerCase() === rawKey.toLowerCase())
@@ -22428,7 +22556,7 @@ ${interpolatedPrompt}`;
 						part('codicon', $('span', { class: `codicon codicon-${stepIgnored ? 'debug-continue' : stepSkipped ? 'circle-slash' : lastStepRes.status === 'success' ? 'check' : 'error'}`, style: 'font-size: 11px;' })),
 						' ',
 						$('span', undefined,
-							...(stepIgnored ? [`${FAILED_IGNORED_BADGE} (`, String(lastStepRes.durationMs), 'ms)'] : stepSkipped ? [skippedBadgeText(stepSkipReason(lastStepRes))] : lastStepRes.status === 'success' ? ['Done (', String(lastStepRes.durationMs), 'ms)'] : ['Failed (', String(lastStepRes.durationMs), 'ms)'])
+							...(stepIgnored ? [`${FAILED_IGNORED_BADGE} (`, String(lastStepRes.durationMs), 'ms)'] : stepSkipped ? [skippedBadgeText(stepSkipReason(lastStepRes))] : lastStepRes.status === 'success' ? (lastStepRes.durationMs > 0 ? ['Done (', String(lastStepRes.durationMs), 'ms)'] : ['Done']) : (lastStepRes.durationMs > 0 ? ['Failed (', String(lastStepRes.durationMs), 'ms)'] : ['Failed']))
 						),
 						' '
 					)
