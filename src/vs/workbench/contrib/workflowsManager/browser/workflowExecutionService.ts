@@ -4728,7 +4728,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					runByName: run.workflowName,
 					humanDecisionContext: { workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 					onStepStart: (info) => {
-						this._emitLog(run, 'info', `  \u25B6 [${ticketName}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
+						this._emitLog(run, 'info', `  > [${ticketName}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
 						this._notifyRunChanged(run);
 					},
 					onStepProgress: (stepRes, idx, total) => {
@@ -4742,7 +4742,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						this._emitLog(
 							run,
 							stepRes.status === 'failed' ? 'warn' : 'info',
-							`  ✔ [${ticketName}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
+							`  \u2713 [${ticketName}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
 							{ nodeId: node.id }
 						);
 						this._notifyRunChanged(run);
@@ -5498,7 +5498,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					runByName: run.workflowName,
 					humanDecisionContext: { workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 					onStepStart: (info) => {
-						this._emitLog(run, 'info', `  \u25B6 [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
+						this._emitLog(run, 'info', `  > [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
 						this._notifyRunChanged(run);
 					},
 					onStepProgress: (stepRes, idx, total) => {
@@ -5512,7 +5512,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						this._emitLog(
 							run,
 							stepRes.status === 'failed' ? 'warn' : 'info',
-							`  ✔ [${ticketIdOrPath}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
+							`  \u2713 [${ticketIdOrPath}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
 							{ nodeId: node.id }
 						);
 						this._notifyRunChanged(run);
@@ -8011,7 +8011,7 @@ finally:
 					runByName: run.workflowName,
 					humanDecisionContext: { workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 					onStepStart: (info) => {
-						this._emitLog(run, 'info', `  \u25B6 [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
+						this._emitLog(run, 'info', `  > [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
 						this._notifyRunChanged(run);
 					},
 					onStepProgress: (stepRes, idx, total) => {
@@ -8025,7 +8025,7 @@ finally:
 						this._emitLog(
 							run,
 							stepRes.status === 'failed' ? 'warn' : 'info',
-							`  ✔ [${ticketIdOrPath}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
+							`  \u2713 [${ticketIdOrPath}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
 							{ nodeId: node.id }
 						);
 						this._notifyRunChanged(run);

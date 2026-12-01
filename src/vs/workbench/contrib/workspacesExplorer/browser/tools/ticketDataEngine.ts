@@ -810,18 +810,8 @@ export class TicketDataEngine {
 	 * Compresses hierarchical information by 95% compared to raw JSON.
 	 */
 	public async buildCompactWorkspaceTree(workspaceUri: URI, activeTicketId?: string, maxDepth: number = 2): Promise<string> {
-		const typeEmoji = (type: string): string => {
-			const t = (type || '').toLowerCase();
-			if (t === 'job') { return '\uD83D\uDE80'; }
-			if (t === 'task') { return '\uD83D\uDCCB'; }
-			if (t === 'workflow') { return '\u26A1'; }
-			if (t === 'case') { return '\uD83D\uDCE6'; }
-			if (t === 'note') { return '\uD83D\uDCDD'; }
-			if (t === 'agent') { return '\uD83E\uDD16'; }
-			if (t === 'issue') { return '\uD83D\uDC1E'; }
-			if (t === 'analysis') { return '\uD83D\uDCCA'; }
-			return '\uD83D\uDCC4';
-		};
+		// UI-73: a short text tag instead of an emoji (this text is shown in the chat)
+		const typeEmoji = (type: string): string => `[${(type || 'ticket').toLowerCase()}]`;
 
 		const getDirectSubTickets = async (folderUri: URI): Promise<Array<{ paths: ITicketResolvedPaths; title: string; status: string }>> => {
 			const items: Array<{ paths: ITicketResolvedPaths; title: string; status: string }> = [];

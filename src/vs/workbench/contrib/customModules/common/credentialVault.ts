@@ -429,12 +429,12 @@ export async function resolveCredentialRefsInPairs(pairs: unknown, resolver: Cre
 }
 
 /**
- * CI-108: how an SSH target is shown: `(lock) Title > item @ host:port` when the user is a credential reference (the same
+ * CI-108 / UI-73: how an SSH target is shown: `Title > item @ host:port` when the user is a credential reference (the same
  * label as the picker; never the value), else `user@host:port`. `port` is optional.
  */
 export function sshTargetLabel(user: string | undefined, host: string, port?: number | string): string {
 	const u = (user || '').trim() || 'root';
 	const ref = parseSingleCredentialRef(u);
 	const where = port !== undefined && port !== '' ? `${host}:${port}` : host;
-	return ref ? `\u{1F512} ${credentialRefLabel(ref)} @ ${where}` : `${u}@${where}`;
+	return ref ? `${credentialRefLabel(ref)} @ ${where}` : `${u}@${where}`;
 }

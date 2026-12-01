@@ -1542,7 +1542,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							const title = conflict
 								? `Templates put '${option.status}' into different categories: ${describeStatusCategoryConflicts([conflict])[0]}. Filtering goes by name.`
 								: `${statusVisible ? 'Hide' : 'Show'} tickets in '${option.status}' (${category})`;
-							addItem(conflict ? `${option.status} ⚠` : option.status, statusVisible, STATUS_CATEGORY_COLORS[category].text, title, () => {
+							addItem(conflict ? `${option.status} (!)` : option.status, statusVisible, STATUS_CATEGORY_COLORS[category].text, title, () => {
 								this._setHiddenStatusCategories(toggleStatusFilterName(this._hiddenStatusCategories, option, options), anchor);
 							}, true);
 						}
@@ -3704,13 +3704,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 						gitStatusBadge.style.backgroundColor = 'rgba(52, 211, 153, 0.15)';
 						gitStatusBadge.style.color = '#34d399';
 						gitStatusBadge.style.border = '1px solid rgba(52, 211, 153, 0.35)';
-						gitStatusBadge.textContent = `✔️ Connected: Local Git valid (Active Branch: '${branchName}'${gitConfigRemote ? ` | Remote: ${gitConfigRemote}` : ''})`;
+						gitStatusBadge.textContent = `Connected: Local Git valid (Active Branch: '${branchName}'${gitConfigRemote ? ` | Remote: ${gitConfigRemote}` : ''})`;
 						lastGitDiagnosticText = `Git Verification Success:\n- Path: ${curr?.fsPath || 'Local'}\n- Active Branch: ${branchName}\n- Remote URL: ${remoteUrl || gitConfigRemote || 'None'}\n- Status: OK / Aligned`;
 					} else {
 						gitStatusBadge.style.backgroundColor = 'rgba(251, 146, 60, 0.15)';
 						gitStatusBadge.style.color = '#fb923c';
 						gitStatusBadge.style.border = '1px solid rgba(251, 146, 60, 0.35)';
-						gitStatusBadge.textContent = `⚠️ Warning: Local branch is '${branchName}', but target is '${targetBranch}'.`;
+						gitStatusBadge.textContent = `Warning: Local branch is '${branchName}', but target is '${targetBranch}'.`;
 						lastGitDiagnosticText = `Git Branch Alert:\n- Local Active Branch: ${branchName}\n- Desired Target Branch: ${targetBranch}\n- Status: Target branch differs from current active branch.`;
 						copyDiagnosticBtn.style.display = 'inline-flex';
 					}
@@ -3718,13 +3718,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 					gitStatusBadge.style.backgroundColor = 'rgba(56, 189, 248, 0.15)';
 					gitStatusBadge.style.color = '#38bdf8';
 					gitStatusBadge.style.border = '1px solid rgba(56, 189, 248, 0.35)';
-					gitStatusBadge.textContent = `✔️ Remote Git URL specified: ${remoteUrl} (Target Branch: '${desiredBranch}')`;
+					gitStatusBadge.textContent = `Remote Git URL specified: ${remoteUrl} (Target Branch: '${desiredBranch}')`;
 					lastGitDiagnosticText = `Remote Git Configured:\n- Remote URL: ${remoteUrl}\n- Target Branch: ${desiredBranch}\n- Status: Ready to track/clone`;
 				} else {
 					gitStatusBadge.style.backgroundColor = 'rgba(255, 255, 255, 0.05)';
 					gitStatusBadge.style.color = 'var(--vscode-foreground)';
 					gitStatusBadge.style.border = '1px solid rgba(255, 255, 255, 0.15)';
-					gitStatusBadge.textContent = `\u2139\ufe0f No local .git repository found at target path. Workspace will be initialized as standard directory.`;
+					gitStatusBadge.textContent = `No local .git repository found at target path. Workspace will be initialized as standard directory.`;
 					lastGitDiagnosticText = `No Git Repository:\n- Path: ${curr?.fsPath || 'Not selected'}\n- Note: Leave blank if Git tracking is not required for this workspace.`;
 					copyDiagnosticBtn.style.display = 'inline-flex';
 				}
@@ -3732,7 +3732,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				gitStatusBadge.style.backgroundColor = 'rgba(248, 113, 113, 0.15)';
 				gitStatusBadge.style.color = '#f87171';
 				gitStatusBadge.style.border = '1px solid rgba(248, 113, 113, 0.35)';
-				gitStatusBadge.textContent = `\u274C Git Check Error: ${(err as Error | undefined)?.message || err}`;
+				gitStatusBadge.textContent = `Git Check Error: ${(err as Error | undefined)?.message || err}`;
 				lastGitDiagnosticText = `Git Check Error:\n- Error Details: ${(err as Error | undefined)?.stack || (err as Error | undefined)?.message || err}`;
 				copyDiagnosticBtn.style.display = 'inline-flex';
 			} finally {
@@ -4069,7 +4069,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			let matchedTarget = false;
 			for (const ws of wsList) {
-				const opt = append(locationSelect, $('option', { value: ws.uri.toString(), 'data-name': ws.name }, `\uD83D\uDCC1 ${ws.name} (${ws.uri.fsPath})`)) as HTMLOptionElement;
+				const opt = append(locationSelect, $('option', { value: ws.uri.toString(), 'data-name': ws.name }, `${ws.name} (${ws.uri.fsPath})`)) as HTMLOptionElement;
 				if (ws.uri.toString() === targetUri.toString() || ws.uri.fsPath === targetUri.fsPath) {
 					opt.selected = true;
 					matchedTarget = true;
@@ -4077,7 +4077,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 
 			if (!matchedTarget && targetUri) {
-				const subOpt = $('option', { value: targetUri.toString(), 'data-name': targetName }, `\uD83D\uDCC2 ${targetName} (${targetUri.fsPath})`) as HTMLOptionElement;
+				const subOpt = $('option', { value: targetUri.toString(), 'data-name': targetName }, `${targetName} (${targetUri.fsPath})`) as HTMLOptionElement;
 				subOpt.selected = true;
 				locationSelect.insertBefore(subOpt, locationSelect.firstChild);
 			}
@@ -4480,13 +4480,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 						gitStatusBadge.style.backgroundColor = 'rgba(52, 211, 153, 0.15)';
 						gitStatusBadge.style.color = '#34d399';
 						gitStatusBadge.style.border = '1px solid rgba(52, 211, 153, 0.35)';
-						gitStatusBadge.textContent = `✔️ Connected: Local Git valid (Active Branch: '${branchName}'${gitConfigRemote ? ` | Remote: ${gitConfigRemote}` : ''})`;
+						gitStatusBadge.textContent = `Connected: Local Git valid (Active Branch: '${branchName}'${gitConfigRemote ? ` | Remote: ${gitConfigRemote}` : ''})`;
 						lastGitDiagnosticText = `Git Verification Success:\n- Path: ${targetUri.fsPath}\n- Active Branch: ${branchName}\n- Remote URL: ${remoteUrl || gitConfigRemote || 'None'}\n- Status: OK / Aligned`;
 					} else {
 						gitStatusBadge.style.backgroundColor = 'rgba(251, 146, 60, 0.15)';
 						gitStatusBadge.style.color = '#fb923c';
 						gitStatusBadge.style.border = '1px solid rgba(251, 146, 60, 0.35)';
-						gitStatusBadge.textContent = `⚠️ Warning: Local branch is '${branchName}', but target is '${targetBranch}'.`;
+						gitStatusBadge.textContent = `Warning: Local branch is '${branchName}', but target is '${targetBranch}'.`;
 						lastGitDiagnosticText = `Git Branch Alert:\n- Local Active Branch: ${branchName}\n- Desired Target Branch: ${targetBranch}\n- Status: Target branch differs from current active branch.`;
 						copyDiagnosticBtn.style.display = 'inline-flex';
 					}
@@ -4494,13 +4494,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 					gitStatusBadge.style.backgroundColor = 'rgba(56, 189, 248, 0.15)';
 					gitStatusBadge.style.color = '#38bdf8';
 					gitStatusBadge.style.border = '1px solid rgba(56, 189, 248, 0.35)';
-					gitStatusBadge.textContent = `✔️ Remote Git URL specified: ${remoteUrl} (Target Branch: '${desiredBranch}')`;
+					gitStatusBadge.textContent = `Remote Git URL specified: ${remoteUrl} (Target Branch: '${desiredBranch}')`;
 					lastGitDiagnosticText = `Remote Git Configured:\n- Remote URL: ${remoteUrl}\n- Target Branch: ${desiredBranch}\n- Status: Ready to track/clone`;
 				} else {
 					gitStatusBadge.style.backgroundColor = 'rgba(255, 255, 255, 0.05)';
 					gitStatusBadge.style.color = 'var(--vscode-foreground)';
 					gitStatusBadge.style.border = '1px solid rgba(255, 255, 255, 0.15)';
-					gitStatusBadge.textContent = `\u2139\ufe0f No local .git repository found at this path. Entity will be created as standard workspace ticket folder.`;
+					gitStatusBadge.textContent = `No local .git repository found at this path. Entity will be created as standard workspace ticket folder.`;
 					lastGitDiagnosticText = `No Git Repository:\n- Path: ${targetUri.fsPath}\n- Note: Leave blank if Git tracking is not required for this folder.`;
 					copyDiagnosticBtn.style.display = 'inline-flex';
 				}
@@ -4508,7 +4508,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				gitStatusBadge.style.backgroundColor = 'rgba(248, 113, 113, 0.15)';
 				gitStatusBadge.style.color = '#f87171';
 				gitStatusBadge.style.border = '1px solid rgba(248, 113, 113, 0.35)';
-				gitStatusBadge.textContent = `\u274C Git Check Error: ${(err as Error | undefined)?.message || err}`;
+				gitStatusBadge.textContent = `Git Check Error: ${(err as Error | undefined)?.message || err}`;
 				lastGitDiagnosticText = `Git Check Error:\n- Error Details: ${(err as Error | undefined)?.stack || (err as Error | undefined)?.message || err}`;
 				copyDiagnosticBtn.style.display = 'inline-flex';
 			} finally {
@@ -5999,7 +5999,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			try {
 				const selectedOpt = agentSelect.options[agentSelect.selectedIndex];
 				const assignedAgentId = agentSelect.value || undefined;
-				const assignedAgentName = (assignedAgentId && selectedOpt) ? (selectedOpt.getAttribute('data-name') || selectedOpt.text.replace(/^\uD83E\uDD16\s*/, '').replace(/\s*\(.*\)$/, '')) : undefined;
+				const assignedAgentName = (assignedAgentId && selectedOpt) ? (selectedOpt.getAttribute('data-name') || selectedOpt.text.replace(/^\p{Extended_Pictographic}\s*/u, '').replace(/\s*\(.*\)$/, '')) : undefined;
 
 				const agentModelOpt: ICreateResourceOptions['agentModel'] = undefined;
 

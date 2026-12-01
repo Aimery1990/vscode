@@ -12,64 +12,82 @@ export const OPEN_CREDENTIALS_SETTINGS_COMMAND = 'anyagent.openCredentialsSettin
 /** Text of the warning under a secret setting that holds typed text. */
 export const PLAINTEXT_SECRET_WARNING = 'Stored as plain text — use a credential instead';
 
+/** UI-73: the one CSS class of every credential field (the input-style box). */
+export const CREDENTIAL_FIELD_CLASS = 'anyagent-credential-field';
+/** UI-73: the one height of every credential field. */
+export const CREDENTIAL_FIELD_HEIGHT = '28px';
+
 export interface ICredentialFieldPickerOptions {
-	/** The existing text input of the setting. The picker writes the reference into it and fires `input` + `change`. */
+	/**
+	 * The existing text input of the setting. It is moved into the credential field box (same place in the page); the
+	 * chosen reference is written into it and `input` + `change` are fired.
+	 */
 	readonly input: HTMLInputElement;
-	/** Element hidden while the value is a reference (default: the input). */
-	readonly inputHost?: HTMLElement;
-	/** More elements hidden while the value is a reference (e.g. a show / hide button of the input). */
-	readonly extraHidden?: readonly HTMLElement[];
-	/** Where the picker controls go (default: right after `inputHost`, as a sibling). */
-	readonly container?: HTMLElement;
 	/** A secret setting (password, token, API key): typed text shows the plain-text warning. */
 	readonly secret: boolean;
 	/** Name of the setting, used in tooltips / aria labels (e.g. "Bearer token"). */
 	readonly fieldLabel: string;
-	/** Text of the pick button while no credential is set (default "Use Credential"). */
-	readonly pickLabel?: string;
-	/**
-	 * CI-108: one compact inline control: a "(lock) Use credential" button next to the input, and once chosen the chip
-	 * "(lock) Title > item" (click: change) with a small x to clear. No per-field Manage Credentials button (the section
-	 * shows a single one).
-	 */
-	readonly compact?: boolean;
+	/** Typing a value (or a {variable}) is allowed besides choosing a credential (default true). */
+	readonly allowTyping?: boolean;
+	/** Small buttons shown inside the box before the picker button (e.g. show / hide of a password). */
+	readonly extraButtons?: readonly HTMLElement[];
 }
 
-const BTN = 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit); white-space: nowrap;';
-const SELECT = 'font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--vscode-dropdown-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-dropdown-background, transparent); color: var(--vscode-dropdown-foreground, inherit); max-width: 220px;';
+const SELECT = 'font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--vscode-dropdown-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-dropdown-background, transparent); color: var(--vscode-dropdown-foreground, inherit); max-width: 220px; min-width: 0;';
+const ICON_BTN = 'display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 22px; height: 22px; padding: 0; margin: 0; border: none; border-radius: 3px; background: transparent; color: inherit; opacity: 0.75; cursor: pointer;';
+const TEXT_BTN = 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit); white-space: nowrap;';
 
 /**
- * CI-34 credential picker for a component setting that takes a secret or a login: choose a credential Title, then an
- * item; the setting then holds only `{{credential:Title/item}}` and shows "(lock) Title > item" (never the value).
- * "Manage Credentials" opens Settings → Credentials; the lists refresh when credentials change, so an entry created
- * there can be picked right away. Typed text still works (older templates) but shows a subtle warning.
+ * UI-73: the small text link "Manage Credentials" (Settings → Credentials). One per section, at its top-right; never
+ * per field.
+ */
+export function createManageCredentialsLink(doc: Document, commandService: ICommandService): HTMLButtonElement {
+	const link = doc.createElement('button');
+	link.type = 'button';
+	link.className = 'credential-manage-link';
+	link.textContent = 'Manage Credentials';
+	link.title = 'Open Settings → Credentials to view, add or edit credentials';
+	link.style.cssText = 'margin-left: auto; padding: 0; border: none; background: transparent; color: var(--vscode-textLink-foreground, #3794ff); font-size: 11px; cursor: pointer; white-space: nowrap; flex: 0 0 auto;';
+	link.onclick = e => {
+		e.preventDefault();
+		e.stopPropagation();
+		commandService.executeCommand(OPEN_CREDENTIALS_SETTINGS_COMMAND).catch(() => { });
+	};
+	return link;
+}
+
+/**
+ * UI-73 credential field, the same control wherever a credential can be chosen (HTTP auth / headers / parameters,
+ * SSH user / password, Browser login, Shell environment, and the designer equivalents):
+ * - empty: an input-style box (typing allowed where plain text is) with a key icon button inside its right edge that
+ *   opens the Title → item selection;
+ * - chosen: the box shows the chip "[lock] Title > item" with a close icon to clear; clicking the chip changes it.
+ * The setting holds only `{{credential:Title/item}}` (never the value). The lists refresh when credentials change, so
+ * an entry created in Settings → Credentials can be picked right away. Typed text in a secret field shows a warning.
  */
 export class CredentialFieldPicker extends Disposable {
 
 	readonly element: HTMLElement;
+	readonly box: HTMLElement;
 	private readonly chip: HTMLElement;
 	private readonly chipText: HTMLElement;
 	private readonly pickRow: HTMLElement;
 	private readonly titleSelect: HTMLSelectElement;
 	private readonly itemSelect: HTMLSelectElement;
-	private readonly useBtn: HTMLButtonElement;
-	private readonly clearBtn: HTMLButtonElement;
+	private readonly pickBtn: HTMLButtonElement;
 	private readonly warning: HTMLElement;
 	private entries: readonly ICredentialEntry[] = [];
 	private picking = false;
-	private readonly compactClear: HTMLButtonElement;
 	/** The credential list was read at least once (before that, an unknown reference is not flagged). */
 	private loaded = false;
-	/** Inline `display` of the elements hidden while a reference is set (restored when it is cleared). */
-	private readonly shownDisplay = new Map<HTMLElement, string>();
 
 	constructor(
 		private readonly options: ICredentialFieldPickerOptions,
-		@ICredentialVaultService private readonly vault: ICredentialVaultService,
-		@ICommandService private readonly commandService: ICommandService
+		@ICredentialVaultService private readonly vault: ICredentialVaultService
 	) {
 		super();
-		const doc = options.input.ownerDocument;
+		const input = options.input;
+		const doc = input.ownerDocument;
 		const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, css: string, text?: string): HTMLElementTagNameMap[K] => {
 			const e = doc.createElement(tag);
 			if (cls) { e.className = cls; }
@@ -77,70 +95,67 @@ export class CredentialFieldPicker extends Disposable {
 			if (text !== undefined) { e.textContent = text; }
 			return e;
 		};
-		this.element = make('div', 'anyagent-credential-picker', 'display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0;');
+		const icon = (name: string, css = 'font-size: 13px;') => make('span', `codicon codicon-${name}`, css);
+
+		this.element = make('div', 'anyagent-credential-picker', 'display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; width: 100%;');
 		this.element.setAttribute('data-field', options.fieldLabel);
+		this.box = make('div', CREDENTIAL_FIELD_CLASS, `display: flex; align-items: center; gap: 2px; box-sizing: border-box; height: ${CREDENTIAL_FIELD_HEIGHT}; min-width: 0; width: 100%; padding: 0 3px 0 0; border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35)); border-radius: 4px; background: var(--vscode-input-background, rgba(0, 0, 0, 0.2)); color: var(--vscode-input-foreground, inherit); font-size: 12px; overflow: hidden;`);
 
-		const bar = make('div', 'credential-picker-bar', 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0;');
-		this.chip = make('span', 'credential-ref-chip', 'display: none; align-items: center; gap: 4px; font-size: 11px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--vscode-focusBorder, #3b82f6); background: var(--vscode-badge-background, rgba(59, 130, 246, 0.15)); color: var(--vscode-badge-foreground, inherit); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;');
-		this.chipText = make('span', 'credential-ref-chip-text', 'overflow: hidden; text-overflow: ellipsis;');
-		this.chip.appendChild(this.chipText);
-
-		this.useBtn = make('button', 'credential-use-btn', BTN, 'Use Credential');
-		this.useBtn.type = 'button';
-		this.useBtn.title = `Pick a credential (Title, then item) for ${options.fieldLabel}; only a reference is stored`;
-		this.useBtn.setAttribute('aria-label', `Use Credential for ${options.fieldLabel}`);
-		this.clearBtn = make('button', 'credential-clear-btn', BTN, 'Clear');
-		this.clearBtn.type = 'button';
-		this.clearBtn.title = 'Remove the credential reference (type a value or a {variable} instead)';
-		this.clearBtn.setAttribute('aria-label', `Clear credential for ${options.fieldLabel}`);
-		const manageBtn = make('button', 'credential-manage-btn', BTN, 'Manage Credentials');
-		manageBtn.type = 'button';
-		manageBtn.title = 'Open Settings → Credentials to view, add or edit credentials';
-		manageBtn.setAttribute('aria-label', 'Manage Credentials');
-		bar.append(this.chip, this.useBtn, this.clearBtn, manageBtn);
-		this.compactClear = make('button', 'credential-chip-clear', 'cursor: pointer; border: none; background: transparent; color: inherit; padding: 0 0 0 4px; font-size: 12px; line-height: 1; opacity: 0.75;', '\u00D7');
-		this.compactClear.type = 'button';
-		this.compactClear.title = 'Clear the credential';
-		this.compactClear.setAttribute('aria-label', `Clear credential for ${options.fieldLabel}`);
-		if (options.compact) {
-			manageBtn.style.display = 'none';
-			this.chip.appendChild(this.compactClear);
-			this.chip.style.cursor = 'pointer';
-			this.element.style.width = 'auto';
-			this.element.style.flex = '0 1 auto';
-			this.element.style.minWidth = '0';
+		// the input moves into the box, at its place in the page
+		input.replaceWith(this.element);
+		this.element.appendChild(this.box);
+		input.style.cssText = 'flex: 1 1 auto; min-width: 0; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 0 8px; border: none; outline: none; background: transparent; color: inherit; font-size: 12px; font-family: var(--vscode-editor-font-family, monospace); box-shadow: none;';
+		if (options.allowTyping === false) {
+			input.readOnly = true;
+			input.placeholder = 'Choose credential…';
+			input.style.cursor = 'pointer';
+			input.addEventListener('click', () => this.startPicking());
+		} else if (!input.placeholder) {
+			input.placeholder = 'Choose credential…';
 		}
+		this.box.appendChild(input);
 
-		this.pickRow = make('div', 'credential-pick-row', 'display: none; align-items: center; gap: 6px; flex-wrap: wrap;');
+		this.chip = make('span', 'credential-ref-chip', 'display: none; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: calc(100% - 30px); height: 20px; margin-left: 4px; padding: 0 2px 0 6px; border-radius: 3px; background: var(--vscode-badge-background, rgba(59, 130, 246, 0.18)); color: var(--vscode-badge-foreground, inherit); font-size: 11px; cursor: pointer; white-space: nowrap;');
+		this.chip.appendChild(icon('lock', 'font-size: 12px; flex: 0 0 auto;'));
+		this.chipText = make('span', 'credential-ref-chip-text', 'overflow: hidden; text-overflow: ellipsis; min-width: 0;');
+		this.chip.appendChild(this.chipText);
+		const chipClear = make('button', 'credential-chip-clear', `${ICON_BTN} width: 16px; height: 16px;`);
+		chipClear.type = 'button';
+		chipClear.title = 'Clear the credential';
+		chipClear.setAttribute('aria-label', `Clear credential for ${options.fieldLabel}`);
+		chipClear.appendChild(icon('close', 'font-size: 12px;'));
+		this.chip.appendChild(chipClear);
+		this.box.insertBefore(this.chip, input);
+
+		for (const extra of options.extraButtons ?? []) {
+			extra.style.position = 'static';
+			this.box.appendChild(extra);
+		}
+		this.pickBtn = make('button', 'credential-use-btn', ICON_BTN);
+		this.pickBtn.type = 'button';
+		this.pickBtn.title = `Choose a credential (Title, then item) for ${options.fieldLabel}; only a reference is stored`;
+		this.pickBtn.setAttribute('aria-label', `Choose credential for ${options.fieldLabel}`);
+		this.pickBtn.appendChild(icon('key'));
+		this.box.appendChild(this.pickBtn);
+
+		this.pickRow = make('div', 'credential-pick-row', 'display: none; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0;');
 		this.titleSelect = make('select', 'credential-title-select', SELECT);
 		this.titleSelect.setAttribute('aria-label', 'Credential title');
 		this.itemSelect = make('select', 'credential-item-select', SELECT);
 		this.itemSelect.setAttribute('aria-label', 'Credential item');
-		const cancelBtn = make('button', 'credential-cancel-btn', BTN, 'Cancel');
+		const cancelBtn = make('button', 'credential-cancel-btn', TEXT_BTN, 'Cancel');
 		cancelBtn.type = 'button';
 		this.pickRow.append(this.titleSelect, make('span', '', 'opacity: 0.6; font-size: 11px;', '\u203A'), this.itemSelect, cancelBtn);
 
-		this.warning = make('div', 'credential-plaintext-warning', 'display: none; font-size: 10.5px; color: var(--vscode-editorWarning-foreground, #d97706); opacity: 0.85;', `⚠ ${PLAINTEXT_SECRET_WARNING}`);
-		this.element.append(bar, this.pickRow, this.warning);
-
-		if (options.container) {
-			options.container.appendChild(this.element);
-		} else {
-			(options.inputHost ?? options.input).insertAdjacentElement('afterend', this.element);
-		}
+		this.warning = make('div', 'credential-plaintext-warning', 'display: none; align-items: center; gap: 4px; font-size: 10.5px; color: var(--vscode-editorWarning-foreground, #d97706);');
+		this.warning.append(icon('warning', 'font-size: 11px;'), make('span', '', '', PLAINTEXT_SECRET_WARNING));
+		this.element.append(this.pickRow, this.warning);
 
 		const stop = (e: Event) => { e.preventDefault(); e.stopPropagation(); };
-		this.useBtn.onclick = e => { stop(e); this.picking = true; this.refreshSelects(); this.update(); };
+		this.pickBtn.onclick = e => { stop(e); this.startPicking(); };
 		cancelBtn.onclick = e => { stop(e); this.picking = false; this.update(); };
-		this.clearBtn.onclick = e => { stop(e); this.setValue(''); this.options.input.focus(); };
-		this.compactClear.onclick = e => { stop(e); this.setValue(''); this.options.input.focus(); };
-		this.chip.onclick = e => {
-			if (this.options.compact) {
-				stop(e);
-				this.startPicking();
-			}
-		};
-		manageBtn.onclick = e => { stop(e); this.commandService.executeCommand(OPEN_CREDENTIALS_SETTINGS_COMMAND).catch(() => { }); };
+		chipClear.onclick = e => { stop(e); this.setValue(''); input.focus(); };
+		this.chip.onclick = e => { stop(e); this.startPicking(); };
 		for (const el of [this.titleSelect, this.itemSelect]) {
 			el.onmousedown = e => e.stopPropagation();
 			el.onclick = e => e.stopPropagation();
@@ -155,8 +170,8 @@ export class CredentialFieldPicker extends Disposable {
 			}
 		};
 		const onInput = () => this.update();
-		options.input.addEventListener('input', onInput);
-		this._register({ dispose: () => options.input.removeEventListener('input', onInput) });
+		input.addEventListener('input', onInput);
+		this._register({ dispose: () => input.removeEventListener('input', onInput) });
 		this._register(this.vault.onDidChange(() => {
 			if (!this.element.isConnected) {
 				this.dispose();
@@ -168,7 +183,7 @@ export class CredentialFieldPicker extends Disposable {
 		this.load().catch(() => { });
 	}
 
-	/** Opens the Title / item selection (as the "Use Credential" button does). */
+	/** Opens the Title / item selection (as the key button does). */
 	startPicking(): void {
 		this.picking = true;
 		this.refreshSelects();
@@ -197,7 +212,7 @@ export class CredentialFieldPicker extends Disposable {
 		this.titleSelect.textContent = '';
 		const ph = doc.createElement('option');
 		ph.value = '';
-		ph.textContent = this.entries.length ? 'Select credential…' : 'No credentials yet — Manage Credentials';
+		ph.textContent = this.entries.length ? 'Select credential…' : 'No credentials yet: use Manage Credentials';
 		this.titleSelect.appendChild(ph);
 		for (const e of this.entries) {
 			const o = doc.createElement('option');
@@ -227,37 +242,23 @@ export class CredentialFieldPicker extends Disposable {
 	}
 
 	private update(): void {
-		const value = this.options.input.value;
+		const input = this.options.input;
+		const value = input.value;
 		const ref = parseSingleCredentialRef(value);
-		const host = this.options.inputHost ?? this.options.input;
-		for (const el of [host, ...(this.options.extraHidden ?? [])]) {
-			if (!this.shownDisplay.has(el)) {
-				this.shownDisplay.set(el, el.style.display === 'none' ? '' : el.style.display);
-			}
-			el.style.display = ref ? 'none' : this.shownDisplay.get(el)!;
+		input.style.display = ref ? 'none' : '';
+		for (const extra of this.options.extraButtons ?? []) {
+			extra.style.display = ref ? 'none' : '';
 		}
 		this.chip.style.display = ref ? 'inline-flex' : 'none';
 		if (ref) {
 			const hit = findCredentialItem(this.entries, ref.title, ref.item);
-			const label = hit ? credentialRefLabel({ title: hit.entry.title, item: hit.item.name }) : credentialRefLabel(ref);
-			this.chipText.textContent = `\u{1F512} ${label}`;
-			this.chip.title = hit ? `Reference stored: ${ref.raw}` : `Credential '${ref.title}/${ref.item}' not found — open Settings → Credentials`;
-			this.chip.style.borderColor = hit || !this.loaded ? '' : 'var(--vscode-errorForeground, #f87171)';
+			this.chipText.textContent = hit ? credentialRefLabel({ title: hit.entry.title, item: hit.item.name }) : credentialRefLabel(ref);
+			this.chip.title = hit ? `Reference stored: ${ref.raw} (click to change)` : `Credential '${ref.title}/${ref.item}' not found — open Settings → Credentials`;
+			this.chip.style.outline = hit || !this.loaded ? '' : '1px solid var(--vscode-errorForeground, #f87171)';
 		}
-		if (this.options.compact) {
-			// one control: the button while no credential is chosen, the chip (click: change, ×: clear) once it is
-			this.useBtn.textContent = this.options.pickLabel ?? '\u{1F512} Use credential';
-			this.useBtn.style.display = this.picking || ref ? 'none' : '';
-			this.clearBtn.style.display = 'none';
-			if (ref) {
-				this.chip.title = `${this.chip.title} \u2014 click to change`;
-			}
-		} else {
-			this.useBtn.textContent = ref ? 'Change' : (this.options.pickLabel ?? 'Use Credential');
-			this.useBtn.style.display = this.picking ? 'none' : '';
-			this.clearBtn.style.display = ref && !this.picking ? '' : 'none';
-		}
+		// with a chip, a spacer keeps the key button at the right edge
+		this.box.style.justifyContent = ref ? 'space-between' : '';
 		this.pickRow.style.display = this.picking ? 'flex' : 'none';
-		this.warning.style.display = this.options.secret && !ref && isPlaintextSecretValue(value) ? '' : 'none';
+		this.warning.style.display = this.options.secret && !ref && isPlaintextSecretValue(value) ? 'flex' : 'none';
 	}
 }

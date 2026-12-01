@@ -27,8 +27,8 @@ export interface IHttpResponseView {
 export interface IHttpRequestEditorOptions {
 	/** Attaches the credential picker to a secret / login input (`container`: where it goes). */
 	readonly attachCredentialPicker?: (input: HTMLInputElement, container: HTMLElement, label: string, secret: boolean) => ICredentialPickerHandle | void;
-	/** "Manage Credentials" (Settings → Credentials). */
-	readonly manageCredentials?: () => void;
+	/** UI-73: the one "Manage Credentials" link of the section (shown at the right end of the tab row). */
+	readonly manageCredentialsLink?: () => HTMLElement;
 	/** "Send": runs the request with the current settings. */
 	readonly onSend?: () => void;
 	readonly readOnly?: boolean;
@@ -41,7 +41,7 @@ export interface IHttpRequestEditor {
 }
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
-const INPUT = 'box-sizing: border-box; padding: 4px 8px; font-size: 12px; font-family: inherit; border-radius: 4px; border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-input-background); color: var(--vscode-input-foreground);';
+const INPUT = 'box-sizing: border-box; height: 28px; padding: 4px 8px; font-size: 12px; font-family: inherit; border-radius: 4px; border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-input-background); color: var(--vscode-input-foreground);';
 const MONO = 'font-family: var(--vscode-editor-font-family, monospace);';
 const BTN = 'cursor: pointer; font-size: 11px; padding: 3px 10px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit); white-space: nowrap;';
 /** Header / parameter names whose value is a secret (plain text there shows the warning). */
@@ -96,7 +96,7 @@ export function renderHttpRequestEditor(parent: HTMLElement, initial: HttpReques
 		switch (t) {
 			case 'params': return `Params (${(config.httpParams ?? []).filter(p => p.enabled !== false && p.key).length})`;
 			case 'headers': return `Headers (${(config.httpHeaders ?? []).filter(h => h.enabled !== false && h.key).length})`;
-			case 'auth': return `\u{1F512} Auth: ${(config.httpAuthType || 'none').toUpperCase()}`;
+			case 'auth': return `Auth: ${(config.httpAuthType || 'none').toUpperCase()}`;
 			case 'body': return `Body: ${(config.httpBodyType || 'none').toUpperCase()}`;
 			case 'response': return lastResponse?.status ? `Response (${lastResponse.status})` : 'Response';
 		}
@@ -105,8 +105,12 @@ export function renderHttpRequestEditor(parent: HTMLElement, initial: HttpReques
 		clearNode(tabsRow);
 		for (const t of ['params', 'headers', 'auth', 'body', 'response'] as Tab[]) {
 			const on = t === active;
-			const b = append(tabsRow, $('button.http-tab-btn', { type: 'button', 'data-tab': t, style: `cursor: pointer; padding: 3px 10px; font-size: 11px; border-radius: 4px; border: 1px solid ${on ? 'rgba(6, 182, 212, 0.5)' : 'transparent'}; background: ${on ? 'rgba(6, 182, 212, 0.14)' : 'transparent'}; color: inherit; font-weight: ${on ? 700 : 500};` }, tabLabel(t))) as HTMLButtonElement;
+			const b = append(tabsRow, $('button.http-tab-btn', { type: 'button', 'data-tab': t, style: `display: inline-flex; align-items: center; gap: 4px; cursor: pointer; padding: 3px 10px; font-size: 11px; border-radius: 4px; border: 1px solid ${on ? 'rgba(6, 182, 212, 0.5)' : 'transparent'}; background: ${on ? 'rgba(6, 182, 212, 0.14)' : 'transparent'}; color: inherit; font-weight: ${on ? 700 : 500};` },
+				...(t === 'auth' ? [$('span.codicon.codicon-lock', { style: 'font-size: 11px;' })] : []), tabLabel(t))) as HTMLButtonElement;
 			b.onclick = e => { e.preventDefault(); e.stopPropagation(); active = t; renderTabs(); renderPanel(); };
+		}
+		if (options.manageCredentialsLink && !options.readOnly) {
+			tabsRow.appendChild(options.manageCredentialsLink());
 		}
 	}
 
@@ -124,7 +128,8 @@ export function renderHttpRequestEditor(parent: HTMLElement, initial: HttpReques
 			k.value = item.key || '';
 			k.oninput = () => { item.key = k.value; emit(); };
 			k.onchange = () => renderTabs();
-			const v = append(row, $('input', { type: 'text', spellcheck: 'false', placeholder: 'value, {variable} or a credential', 'aria-label': `${what} value`, style: `${INPUT} ${MONO} flex: 2 1 160px; min-width: 0; font-size: 11px;` })) as HTMLInputElement;
+			const vHost = append(row, $('div', { style: 'flex: 2 1 180px; min-width: 0; display: flex;' }));
+			const v = append(vHost, $('input', { type: 'text', spellcheck: 'false', placeholder: 'value, {variable} or a credential', 'aria-label': `${what} value`, style: `${INPUT} ${MONO} width: 100%; min-width: 0; font-size: 11px;` })) as HTMLInputElement;
 			v.value = item.value || '';
 			v.oninput = () => { item.value = v.value; emit(); };
 			options.attachCredentialPicker?.(v, row, `${what === 'header' ? 'Header' : 'Parameter'} ${item.key || idx + 1}`, SECRET_NAME.test(item.key || ''));
@@ -140,7 +145,8 @@ export function renderHttpRequestEditor(parent: HTMLElement, initial: HttpReques
 	const labeledSecret = (label: string, value: string | undefined, secret: boolean, set: (v: string) => void, placeholder: string) => {
 		const row = append(panel, $('div.http-auth-row', { style: 'display: flex; gap: 6px; align-items: center; flex-wrap: wrap;' }));
 		append(row, $('span', { style: 'font-size: 11px; opacity: 0.8; min-width: 80px;' }, label));
-		const input = append(row, $('input', { type: 'text', spellcheck: 'false', placeholder, 'aria-label': label, style: `${INPUT} ${MONO} flex: 1 1 160px; min-width: 0; font-size: 11px;` })) as HTMLInputElement;
+		const host = append(row, $('div', { style: 'flex: 1 1 200px; min-width: 0; display: flex;' }));
+		const input = append(host, $('input', { type: 'text', spellcheck: 'false', placeholder, 'aria-label': label, style: `${INPUT} ${MONO} width: 100%; min-width: 0; font-size: 11px;` })) as HTMLInputElement;
 		input.value = value || '';
 		input.oninput = () => { set(input.value); emit(); };
 		options.attachCredentialPicker?.(input, row, label, secret);
@@ -165,13 +171,9 @@ export function renderHttpRequestEditor(parent: HTMLElement, initial: HttpReques
 			type.value = config.httpAuthType || 'none';
 			type.disabled = !!options.readOnly;
 			type.onchange = () => { config.httpAuthType = type.value; emit(); renderTabs(); renderPanel(); };
-			if (options.manageCredentials) {
-				const manage = append(typeRow, $('button.http-manage-credentials-btn', { type: 'button', title: 'Open Settings → Credentials', style: BTN }, 'Manage Credentials')) as HTMLButtonElement;
-				manage.onclick = e => { e.preventDefault(); e.stopPropagation(); options.manageCredentials?.(); };
-			}
 			const at = config.httpAuthType || 'none';
 			if (at === 'none') {
-				append(panel, $('div.http-auth-hint', { style: 'font-size: 11px; opacity: 0.7;' }, '\u{1F512} Choose an auth type to use a credential from Settings → Credentials (token, API key, or username + password).'));
+				append(panel, $('div.http-auth-hint', { style: 'font-size: 11px; opacity: 0.7;' }, 'Choose an auth type to use a credential from Settings → Credentials (token, API key, or username + password).'));
 			} else if (at === 'bearer') {
 				labeledSecret('Bearer token', config.httpAuthToken, true, v => { config.httpAuthToken = v; }, 'token, {variable} or a credential');
 			} else if (at === 'api_key') {

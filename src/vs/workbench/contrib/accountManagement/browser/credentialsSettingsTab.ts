@@ -112,7 +112,9 @@ export class CredentialsSettingsTab extends Disposable {
 		card.setAttribute('data-title', entry.title);
 		const top = this.el('div', '', 'display: flex; align-items: center; gap: 10px; margin-bottom: 8px;');
 		const title = this.el('div', 'credential-entry-title', 'flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: #ffffff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;');
-		title.textContent = `\u{1F512} ${entry.title}`;
+		// UI-73: a lock codicon, no emoji
+		const lock = this.el('span', 'codicon codicon-lock', 'font-size: 13px; margin-right: 6px; vertical-align: -2px;');
+		title.append(lock, this.doc!.createTextNode(entry.title));
 		top.appendChild(title);
 		const editBtn = this.button('Edit', BTN, () => this.startEdit(entry));
 		editBtn.setAttribute('aria-label', `Edit ${entry.title}`);

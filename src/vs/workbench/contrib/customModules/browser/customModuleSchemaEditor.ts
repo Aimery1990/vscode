@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { buildTicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
-import { $, addDisposableListener, append, clearNode, Dimension, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, getActiveDocument, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
@@ -30,7 +30,7 @@ import { IClipboardService } from '../../../../platform/clipboard/common/clipboa
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { CredentialFieldPicker, OPEN_CREDENTIALS_SETTINGS_COMMAND } from './credentialFieldPicker.js';
+import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
 import { CredentialRunResolver, ICredentialVaultService, parseSingleCredentialRef, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
@@ -518,12 +518,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		return { creds: await resolveCredentialRefsInPairs(pairs, resolver), resolver };
 	}
 
-	private _attachCredentialPicker(input: HTMLInputElement, fieldLabel: string, secret: boolean, extraHidden?: HTMLElement[], container?: HTMLElement): CredentialFieldPicker {
-		const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel, secret, extraHidden, container });
-		// inline after the input in a row: the input keeps the free width, the picker takes what its buttons need
-		picker.element.style.width = 'auto';
-		picker.element.style.flex = '0 1 auto';
-		return picker;
+	/** UI-73: the shared credential field around an input (the input moves into it, at its place). */
+	private _attachCredentialPicker(input: HTMLInputElement, fieldLabel: string, secret: boolean, extraButtons?: HTMLElement[], allowTyping = true): CredentialFieldPicker {
+		return this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel, secret, extraButtons, allowTyping });
+	}
+
+	/** UI-73: the one small "Manage Credentials" text link of a section (top-right). */
+	private _manageCredentialsLink(): HTMLButtonElement {
+		return createManageCredentialsLink(getActiveDocument(), this._commandService);
 	}
 
 	private _syncDraft(immediate: boolean = false): void {
@@ -3894,8 +3896,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}));
 
 					const credsTop = append(credsBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' }));
-					append(credsTop, $('div', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85; color: #a78bfa;' }, 'Credentials (name = value):'));
-					append(credsTop, $('span', { style: 'font-size: 10px; opacity: 0.55; flex: 1;' }, 'Use {name} in the URL (URL-encoded at run time); a credential not in the URL is sent as a request header named after it (e.g. Authorization). Values are hidden in logs and outputs; ticket users see names only.'));
+					append(credsTop, $('div', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85; color: #a78bfa;' }, 'Credentials (name = value)'));
+					append(credsTop, $('span.codicon.codicon-info', { style: 'font-size: 12px; opacity: 0.6; cursor: help; flex: 1;', title: 'Use {name} in the URL (URL-encoded at run time); a credential not in the URL is sent as a request header named after it (e.g. Authorization). Values are hidden in logs and outputs; ticket users see names only.' }));
+					credsTop.appendChild(this._manageCredentialsLink());
 
 					if (!field.credentials) {
 						field.credentials = [];
@@ -3903,17 +3906,19 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					// UI-71: always-visible "Login credentials" row (Username / Password from Settings -> Credentials)
 					const loginBox = append(credsBox, $('div.browser-login-credentials', { style: 'display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border-radius: 5px; border: 1px solid rgba(167, 139, 250, 0.25);' }));
-					append(loginBox, $('div', { style: 'font-size: 11px; font-weight: 600; color: #a78bfa;' }, '\u{1F512} Login credentials (use {username} / {password} in the URL)'));
+					const loginHead = append(loginBox, $('div', { style: 'display: flex; align-items: center; gap: 6px;' }));
+					append(loginHead, $('span', { style: 'font-size: 11px; font-weight: 600; color: #a78bfa;' }, 'Login credentials'));
+					append(loginHead, $('span.codicon.codicon-info', { style: 'font-size: 12px; opacity: 0.6; cursor: help;', title: 'Use {username} / {password} in the URL (e.g. https://{username}:{password}@host/...); a credential not in the URL is sent as a request header named after it.' }));
 					const credsListContainer = append(credsBox, $('.creds-list', { style: 'display: flex; flex-direction: column; gap: 6px;' }));
 					for (const loginKey of BROWSER_LOGIN_CREDENTIAL_KEYS) {
 						const loginRow = append(loginBox, $('div.browser-login-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;', 'data-login-key': loginKey }));
 						append(loginRow, $('span', { style: 'font-size: 11px; min-width: 72px; opacity: 0.85;' }, loginKey === 'username' ? 'Username' : 'Password'));
 						const existing = () => field.credentials?.find(c => (c.key || '').trim().toLowerCase() === loginKey);
-						const loginInput = append(loginRow, $('input.monaco-inputbox', { type: 'text', readonly: 'true', placeholder: 'not set', 'aria-label': `Login ${loginKey}`, style: 'width: 90px; padding: 2px 6px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: transparent; color: inherit; opacity: 0.7;' })) as HTMLInputElement;
+						const loginWrap = append(loginRow, $('div', { style: 'flex: 1 1 200px; min-width: 0; display: flex;' }));
+						const loginInput = append(loginWrap, $('input', { type: 'text', 'aria-label': `Login ${loginKey}` })) as HTMLInputElement;
 						const ex = existing();
 						loginInput.value = ex && parseSingleCredentialRef(ex.value) ? ex.value : '';
-						const loginPicker = this._instantiationService.createInstance(CredentialFieldPicker, { input: loginInput, container: loginRow, fieldLabel: `Login ${loginKey}`, secret: false, pickLabel: '\u{1F512} Choose credential' });
-						loginPicker.element.style.width = 'auto';
+						this._attachCredentialPicker(loginInput, `Login ${loginKey}`, false, undefined, false);
 						loginInput.addEventListener('change', () => {
 							field.credentials ??= [];
 							const value = loginInput.value.trim();
@@ -3985,6 +3990,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									eyeIcon.className = ThemeIcon.asClassName(show ? Codicon.eyeClosed : Codicon.eye);
 								};
 								this._attachCredentialPicker(valInp, `Credential value ${c.key || cIdx + 1}`, true, [eyeBtn]);
+								valInp.closest('.anyagent-credential-picker')?.setAttribute('style', 'display: flex; flex-direction: column; gap: 4px; min-width: 120px; flex: 1 1 160px;');
 
 								// Delete row button
 								const delBtn = append(row, $('button', {
@@ -4210,25 +4216,25 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const sshBox = append(fieldCard, $('.ssh-schema-config', {
 						style: 'display: flex; flex-direction: column; gap: 8px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(52, 211, 153, 0.3);'
 					}));
-					append(sshBox, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4;' }, 'Runs the commands on a remote Linux host over SSH, in order. Use a credential for the user and the password (never plain text); a ticket can change these settings on its card.'));
+					const sshHead = append(sshBox, $('div', { style: 'display: flex; align-items: flex-start; gap: 8px;' }));
+					append(sshHead, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4; flex: 1 1 auto; min-width: 0;' }, 'Runs the commands on a remote Linux host over SSH, in order. Use a credential for the user and the password (never plain text); a ticket can change these settings on its card.'));
+					sshHead.appendChild(this._manageCredentialsLink());
 					// CI-108: same layout as the ticket card: row 1 Host (wide) / Port (narrow) / Remote folder, row 2 Username /
 					// Password with a compact credential control each, one Manage Credentials button; rows wrap when narrow
-					const inputStyle = 'width: 100%; height: 26px; box-sizing: border-box; min-width: 0; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);';
+					const inputStyle = 'width: 100%; height: 28px; box-sizing: border-box; min-width: 0; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);';
 					const sshRowBox = (cls: string) => append(sshBox, $(`div.${cls}`, { style: 'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 10px;' }));
 					const row1 = sshRowBox('ssh-conn-row');
 					const row2 = sshRowBox('ssh-credential-rows');
 					const sshField = (row: HTMLElement, flex: string, labelText: string, value: string, placeholder: string, aria: string, set: (v: string) => void, credential?: { label: string; secret: boolean }): HTMLInputElement => {
 						const col = append(row, $(credential ? 'div.ssh-field.ssh-credential-row' : 'div.ssh-field', { style: `display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: ${flex};` }));
 						append(col, $('span', { style: 'font-size: 10px; font-weight: 600; opacity: 0.75; text-transform: uppercase; letter-spacing: 0.03em; line-height: 14px; height: 14px; white-space: nowrap;' }, labelText));
-						const control = append(col, $('div.ssh-field-control', { style: 'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; min-width: 0;' }));
-						const wrap = append(control, $('div', { style: 'flex: 1 1 auto; min-width: 0; display: flex;' }));
-						const input = append(wrap, $('input.monaco-inputbox', { type: 'text', spellcheck: 'false', placeholder, title: placeholder, 'aria-label': aria, style: inputStyle })) as HTMLInputElement;
+						const control = append(col, $('div.ssh-field-control', { style: 'display: flex; min-width: 0;' }));
+						const input = append(control, $('input.monaco-inputbox', { type: 'text', spellcheck: 'false', placeholder, title: placeholder, 'aria-label': aria, style: inputStyle })) as HTMLInputElement;
 						input.value = value;
 						input.oninput = () => { set(input.value); this._syncDraft(); };
 						input.onchange = () => { this._persistCurrentModule().catch(() => { }); };
 						if (credential) {
-							const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, inputHost: wrap, container: control, fieldLabel: credential.label, secret: credential.secret, compact: true });
-							picker.element.style.fontSize = '10.5px';
+							this._attachCredentialPicker(input, credential.label, credential.secret);
 						}
 						return input;
 					};
@@ -4237,9 +4243,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					sshField(row1, '2 1 150px', 'Remote folder', field.sshCwd || '', '~ or /var/www', 'SSH remote folder', v => { field.sshCwd = v; });
 					sshField(row2, '1 1 220px', 'Username', field.sshUser || '', 'root or {ssh_user}', 'SSH username', v => { field.sshUser = v; }, { label: 'SSH username', secret: false });
 					sshField(row2, '1 1 220px', 'Password', field.sshPassword || '', '{ssh_pass}', 'SSH password', v => { field.sshPassword = v; }, { label: 'SSH password', secret: true });
-					const manageRow = append(sshBox, $('div', { style: 'display: flex; justify-content: flex-end;' }));
-					const manageBtn = append(manageRow, $('button.ssh-manage-credentials-btn', { type: 'button', title: 'Open Settings \u2192 Credentials', style: 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(255, 255, 255, 0.06); color: inherit;' }, 'Manage Credentials')) as HTMLButtonElement;
-					manageBtn.onclick = e => { e.preventDefault(); e.stopPropagation(); this._commandService.executeCommand(OPEN_CREDENTIALS_SETTINGS_COMMAND).catch(() => { }); };
 					const sshRow = (labelText: string, value: string, placeholder: string, aria: string, set: (v: string) => void): HTMLInputElement => sshField(sshRowBox('ssh-extra-row'), '0 1 200px', labelText, value, placeholder, aria, set);
 					append(sshBox, $('div', { style: 'font-size: 11px; opacity: 0.8;' }, 'Commands (one per line, run in order; {variables} allowed)'));
 					const cmds = append(sshBox, $('textarea.monaco-inputbox.ssh-schema-commands', { rows: '3', spellcheck: 'false', 'aria-label': 'SSH commands', placeholder: 'uptime\ndf -h', style: 'width: 100%; box-sizing: border-box; resize: vertical; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);' })) as HTMLTextAreaElement;
@@ -4287,7 +4290,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								await this._persistCurrentModule();
 							}
 						}).catch(() => undefined);
-					}, { attachCredentialPicker: (input, container, label, secret) => this._attachCredentialPicker(input, label, secret, undefined, container) });
+					}, {
+						attachCredentialPicker: (input, _container, label, secret) => this._attachCredentialPicker(input, label, secret),
+						manageCredentialsLink: () => this._manageCredentialsLink()
+					});
 					void refreshShellBar();
 
 					const shellRunRow = append(shellSchemaBox, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
@@ -9726,7 +9732,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									statusBadge.style.border = '1px solid rgba(56, 189, 248, 0.3)';
 								}
 							} else {
-								statusBadge.textContent = `⚠ ${det.error || 'Virtual environment not found'}`;
+								statusBadge.textContent = `Warning: ${det.error || 'Virtual environment not found'}`;
 								statusBadge.style.color = '#f87171';
 								statusBadge.style.background = 'rgba(248, 113, 113, 0.12)';
 								statusBadge.style.border = '1px solid rgba(248, 113, 113, 0.3)';
@@ -9819,7 +9825,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 						venvCreateBtn.setAttribute('disabled', 'true');
 						venvCreateBtn.textContent = 'Creating venv...';
-						statusBadge.textContent = 'Initializing virtualenv via python3 -m venv... \u23F3';
+						statusBadge.textContent = 'Initializing virtualenv via python3 -m venv...';
 						try {
 							const targetName = interpInput.value.trim() || '.venv';
 							const res = await runtime.createVirtualEnv(wsUri, targetName);
@@ -10957,6 +10963,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								renderTabNav();
 							};
 						});
+						// UI-73: one Manage Credentials link for the HTTP section (top-right)
+						tabsRow.appendChild(this._manageCredentialsLink());
 					};
 
 					const updateTabVisibility = () => {
@@ -16022,7 +16030,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							if (field.wfTicketType && detected && field.wfTicketType.toLowerCase() === detected.toLowerCase()) {
 								append(typeBadge, $('span', {
 									style: 'font-size: 10.5px; color: #38bdf8; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); padding: 1px 7px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;'
-								}, `\u26A1 Auto-detected: ${detected}`));
+								}, `Auto-detected: ${detected}`));
 							} else if (field.wfTicketType && detected && field.wfTicketType.toLowerCase() !== detected.toLowerCase()) {
 								append(typeBadge, $('span', {
 									style: 'font-size: 10.5px; color: #e9d5ff; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35); padding: 1px 7px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;'
@@ -16030,7 +16038,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							} else if (detected) {
 								append(typeBadge, $('span', {
 									style: 'font-size: 10.5px; color: #38bdf8; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); padding: 1px 7px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;'
-								}, `\u26A1 Detected: ${detected}`));
+								}, `Detected: ${detected}`));
 							} else if (field.wfTicketType) {
 								append(typeBadge, $('span', {
 									style: 'font-size: 10.5px; color: #a78bfa; background: rgba(167, 139, 250, 0.12); border: 1px solid rgba(167, 139, 250, 0.3); padding: 1px 7px; border-radius: 4px;'

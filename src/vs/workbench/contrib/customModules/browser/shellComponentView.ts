@@ -28,10 +28,12 @@ export interface IShellConfigFormOptions {
 	readonly fallback?: IShellComponentConfig;
 	readonly readOnly?: boolean;
 	/**
-	 * CI-107: attaches the credential picker (Title, then item; "(lock) Title > item", Change / Clear / Manage Credentials)
-	 * to the value input of one environment variable. `container` receives the picker; `secret` = a secret-looking name.
+	 * CI-107 / UI-73: wraps the value input of one environment variable in the shared credential field (Title, then item;
+	 * the chip once chosen). `secret` = a secret-looking name.
 	 */
 	readonly attachCredentialPicker?: (input: HTMLInputElement, container: HTMLElement, label: string, secret: boolean) => ICredentialPickerHandle | void;
+	/** UI-73: the one "Manage Credentials" link of the section (top-right of the Environment label). */
+	readonly manageCredentialsLink?: () => HTMLElement;
 }
 
 /** What the form needs of an attached credential picker. */
@@ -110,11 +112,16 @@ export function renderShellConfigForm(parent: HTMLElement, initial: IShellCompon
 	};
 
 	// Environment
-	const envRow = append(root, $('div', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
-	append(envRow, $('label', { style: LABEL_STYLE, title: 'One KEY=VALUE per line; values may use {variables}' }, 'Environment (optional)'));
+	const envRow = append(root, $('div', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
+	const envHead = append(envRow, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
+	append(envHead, $('label', { style: LABEL_STYLE, title: 'One KEY=VALUE per line; values may use {variables} or credentials' }, 'Environment (optional)'));
+	const attach = options.readOnly ? undefined : options.attachCredentialPicker;
+	if (attach && options.manageCredentialsLink) {
+		envHead.appendChild(options.manageCredentialsLink());
+	}
 	const envInput = append(envRow, $('textarea.shell-env-input', { rows: '2', spellcheck: 'false', style: `${INPUT_STYLE} ${MONO} resize: vertical;` })) as HTMLTextAreaElement;
 	envInput.value = String(config.shellEnv ?? '');
-	envInput.placeholder = fallbackText('shellEnv') ? `${fallbackText('shellEnv')}\n(template)` : 'NODE_ENV=production\nAPI_TOKEN={{credential:Title/item}}   (use "+ Add credential variable" below; never plain-text secrets)';
+	envInput.placeholder = fallbackText('shellEnv') ? `${fallbackText('shellEnv')}\n(template)` : 'NODE_ENV=production\n(secrets: use "+ Add credential variable" below, never plain text)';
 	envInput.title = 'Extra environment variables, one KEY=VALUE per line. Secrets must reference a credential (+ Add credential variable) or a variable, e.g. API_TOKEN={API_TOKEN}.';
 	envInput.readOnly = !!options.readOnly;
 	const envError = append(envRow, $('div', { style: 'font-size: 11px; color: var(--vscode-errorForeground, #f87171); display: none;' }));
@@ -124,6 +131,12 @@ export function renderShellConfigForm(parent: HTMLElement, initial: IShellCompon
 		envError.style.display = errors.length ? 'block' : 'none';
 	};
 	checkEnv();
+	const writeLines = (lines: string[]) => {
+		envInput.value = lines.join('\n');
+		config.shellEnv = envInput.value;
+		checkEnv();
+		emit('shellEnv');
+	};
 	envInput.oninput = () => {
 		config.shellEnv = envInput.value;
 		checkEnv();
@@ -131,98 +144,101 @@ export function renderShellConfigForm(parent: HTMLElement, initial: IShellCompon
 		scheduleEnvRows();
 	};
 
-	// CI-107: one row per KEY=VALUE line with the credential picker for its value (edits write back into the lines)
-	const attach = options.attachCredentialPicker;
-	const envRows = append(envRow, $('div.shell-env-credentials', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
+	// UI-73: credential variables as rows (name + the shared credential field), written back into the lines above.
+	// A row shows every line whose value is a credential reference (or still empty: just added).
+	const envRows = append(envRow, $('div.shell-env-credentials', { style: 'display: flex; flex-direction: column; gap: 6px;' }));
+	const LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/;
 	let rowsTimer: ReturnType<typeof setTimeout> | undefined;
 	const scheduleEnvRows = () => {
 		if (rowsTimer) {
 			clearTimeout(rowsTimer);
 		}
-		rowsTimer = setTimeout(renderEnvRows, 350);
+		rowsTimer = setTimeout(() => renderEnvRows(), 350);
 	};
-	const setLineValue = (lineIdx: number, key: string, value: string) => {
-		const lines = envInput.value.split(/\r?\n/);
-		lines[lineIdx] = `${key}=${value}`;
-		envInput.value = lines.join('\n');
-		config.shellEnv = envInput.value;
-		checkEnv();
-		emit('shellEnv');
-	};
-	const pickers = new Map<string, ICredentialPickerHandle>();
+	const pickers = new Map<number, ICredentialPickerHandle>();
+	const nameInputs = new Map<number, HTMLInputElement>();
 	function renderEnvRows(): void {
 		clearNode(envRows);
 		pickers.clear();
-		if (!attach || options.readOnly) {
+		nameInputs.clear();
+		if (!attach) {
 			return;
 		}
 		envInput.value.split(/\r?\n/).forEach((raw, lineIdx) => {
-			const m = raw.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/);
-			if (!m) {
+			const m = raw.match(LINE);
+			const value = m ? m[2].trim() : '';
+			if (!m || (value && !/^\{\{\s*credential:/.test(value))) {
 				return;
 			}
-			const key = m[1];
-			const row = append(envRows, $('div.shell-env-credential-row', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
-			row.setAttribute('data-env', key);
-			append(row, $('span', { style: `${MONO} font-size: 11px; opacity: 0.85; min-width: 90px;` }, `${key} =`));
-			const valueInput = append(row, $('input', { type: 'text', spellcheck: 'false', style: `${INPUT_STYLE} ${MONO} flex: 1 1 160px; width: auto; padding: 3px 6px; font-size: 11px;`, 'aria-label': `Value of ${key}` })) as HTMLInputElement;
-			valueInput.value = m[2].trim();
-			valueInput.oninput = () => setLineValue(lineIdx, key, valueInput.value);
-			const handle = attach(valueInput, row, `Environment ${key}`, SECRET_LOOKING_ENV.test(key));
+			const row = append(envRows, $('div.shell-env-credential-row', { style: 'display: flex; align-items: center; gap: 6px; min-width: 0;' }));
+			row.setAttribute('data-env', m[1]);
+			const name = append(row, $('input.shell-credential-var-name', { type: 'text', spellcheck: 'false', 'aria-label': 'Variable name', placeholder: 'NAME', style: `${INPUT_STYLE} ${MONO} flex: 0 1 150px; width: 150px; height: 28px; font-size: 12px;` })) as HTMLInputElement;
+			name.value = m[1];
+			name.onchange = () => {
+				const key = name.value.trim();
+				if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+					name.value = m[1];
+					return;
+				}
+				const lines = envInput.value.split(/\r?\n/);
+				const cur = (lines[lineIdx] || '').match(LINE);
+				lines[lineIdx] = `${key}=${cur ? cur[2].trim() : ''}`;
+				writeLines(lines);
+				renderEnvRows();
+			};
+			append(row, $('span', { style: 'opacity: 0.6; font-size: 12px;' }, '='));
+			const valueHost = append(row, $('div', { style: 'flex: 1 1 200px; min-width: 0; display: flex;' }));
+			const valueInput = append(valueHost, $('input', { type: 'text', spellcheck: 'false', 'aria-label': `Value of ${m[1]}` })) as HTMLInputElement;
+			valueInput.value = value;
+			valueInput.oninput = () => {
+				const lines = envInput.value.split(/\r?\n/);
+				const cur = (lines[lineIdx] || '').match(LINE);
+				lines[lineIdx] = `${cur ? cur[1] : m[1]}=${valueInput.value}`;
+				writeLines(lines);
+			};
+			const handle = attach(valueInput, valueHost, `Environment ${m[1]}`, SECRET_LOOKING_ENV.test(m[1]));
 			if (handle) {
-				pickers.set(key, handle);
+				pickers.set(lineIdx, handle);
 			}
+			nameInputs.set(lineIdx, name);
+			const remove = append(row, $('button.shell-credential-var-remove', { type: 'button', title: `Remove ${m[1]}`, 'aria-label': `Remove ${m[1]}`, style: 'display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: none; background: transparent; color: inherit; opacity: 0.7; cursor: pointer;' },
+				$('span.codicon.codicon-close', { style: 'font-size: 13px;' }))) as HTMLButtonElement;
+			remove.onclick = e => {
+				e.preventDefault();
+				e.stopPropagation();
+				const lines = envInput.value.split(/\r?\n/);
+				lines.splice(lineIdx, 1);
+				writeLines(lines);
+				renderEnvRows();
+			};
 		});
 	}
 	renderEnvRows();
 
-	// CI-107 / UI-71: always-visible entry point: name the variable, then pick Title -> item
-	if (attach && !options.readOnly) {
-		const addRow = append(envRow, $('div.shell-env-add-credential', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
-		const addBtn = append(addRow, $('button.shell-add-credential-var-btn', {
+	// UI-73: "+ Add credential variable" adds a row (name + credential field) and opens the Title -> item selection
+	if (attach) {
+		const addBtn = append(envRow, $('button.shell-add-credential-var-btn', {
 			type: 'button',
 			title: 'Add an environment variable whose value comes from Settings \u2192 Credentials (only a reference is stored)',
-			style: 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit);'
-		}, '+ Add credential variable')) as HTMLButtonElement;
-		const nameBox = append(addRow, $('span', { style: 'display: none; align-items: center; gap: 6px;' }));
-		append(nameBox, $('span', { style: 'font-size: 11px; opacity: 0.8;' }, 'Variable name:'));
-		const nameInput = append(nameBox, $('input.shell-credential-var-name', { type: 'text', spellcheck: 'false', placeholder: 'API_TOKEN', 'aria-label': 'Credential variable name', style: `${INPUT_STYLE} ${MONO} width: 160px; padding: 2px 6px; font-size: 11px;` })) as HTMLInputElement;
-		const okBtn = append(nameBox, $('button.shell-credential-var-ok', { type: 'button', style: 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, transparent); background: var(--vscode-button-background); color: var(--vscode-button-foreground);' }, 'Next: choose credential')) as HTMLButtonElement;
-		const cancelBtn = append(nameBox, $('button', { type: 'button', style: 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: transparent; color: inherit;' }, 'Cancel')) as HTMLButtonElement;
-		const nameError = append(addRow, $('span', { style: 'font-size: 11px; color: var(--vscode-errorForeground, #f87171);' }));
-		const showNameBox = (show: boolean) => {
-			nameBox.style.display = show ? 'inline-flex' : 'none';
-			addBtn.style.display = show ? 'none' : '';
-			nameError.textContent = '';
-			if (show) {
-				nameInput.value = '';
-				nameInput.focus();
+			style: 'align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit);'
+		}, $('span.codicon.codicon-add', { style: 'font-size: 12px;' }), 'Add credential variable')) as HTMLButtonElement;
+		addBtn.onclick = e => {
+			e.preventDefault();
+			e.stopPropagation();
+			const lines = envInput.value.split(/\r?\n/).filter(l => l.trim());
+			const used = new Set(lines.map(l => (l.match(LINE) || [])[1]).filter(Boolean));
+			let name = 'API_TOKEN';
+			for (let n = 2; used.has(name); n++) {
+				name = `API_TOKEN_${n}`;
 			}
-		};
-		addBtn.onclick = e => { e.preventDefault(); e.stopPropagation(); showNameBox(true); };
-		cancelBtn.onclick = e => { e.preventDefault(); e.stopPropagation(); showNameBox(false); };
-		const submit = () => {
-			const name = nameInput.value.trim() || 'API_TOKEN';
-			if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-				nameError.textContent = `'${name}' is not a valid variable name (letters, digits, _).`;
-				return;
-			}
-			const lines = envInput.value.split(/\r?\n/).filter((l, i, all) => l.trim() || i < all.length - 1);
-			if (!lines.some(l => new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=`).test(l))) {
-				lines.push(`${name}=`);
-			}
-			envInput.value = lines.filter(l => l.trim()).join('\n');
-			config.shellEnv = envInput.value;
-			checkEnv();
-			emit('shellEnv');
-			showNameBox(false);
+			lines.push(`${name}=`);
+			writeLines(lines);
 			renderEnvRows();
-			pickers.get(name)?.startPicking();
-		};
-		okBtn.onclick = e => { e.preventDefault(); e.stopPropagation(); submit(); };
-		nameInput.onkeydown = e => {
-			if (e.key === 'Enter') { e.preventDefault(); submit(); }
-			if (e.key === 'Escape') { e.preventDefault(); showNameBox(false); }
+			const idx = lines.length - 1;
+			const nameInput = nameInputs.get(idx);
+			nameInput?.focus();
+			nameInput?.select();
+			pickers.get(idx)?.startPicking();
 		};
 	}
 }

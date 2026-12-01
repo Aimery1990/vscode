@@ -3837,7 +3837,7 @@ export class WorkflowEditor extends EditorPane {
 				pill.textContent = t.explanation || t.conditionLabel;
 				if (t.toNodeLabel) {
 					const destSpan = append(transRow, $('span.history-trans-dest'));
-					destSpan.textContent = `\u2500\u2500\u25B6 Navigate to '${t.toNodeLabel}'`;
+					destSpan.textContent = `\u2500\u2500> Navigate to '${t.toNodeLabel}'`;
 				}
 			} else {
 				pill.classList.add('unconditional');
@@ -4209,7 +4209,7 @@ export class WorkflowEditor extends EditorPane {
 					}
 				}
 				if (pStep.transition) {
-					lines.push(`  \u2500\u2500\u25B6 Transition: ${pStep.transition.explanation || pStep.transition.conditionLabel || 'Proceed'}`);
+					lines.push(`  \u2500\u2500> Transition: ${pStep.transition.explanation || pStep.transition.conditionLabel || 'Proceed'}`);
 				}
 			}
 			lines.push('');
@@ -7767,7 +7767,7 @@ export class WorkflowEditor extends EditorPane {
 			const arrowRow = append(arrowSec, $(`.workflow-format-row${this._isInspectorCompact ? '.compact-col' : '.grid-2x2'}`));
 			const arrowStyles: { style: IFlowchartLink['style']; label: string; shortLabel: string }[] = [
 				{ style: 'arrow-single', label: 'Single (→)', shortLabel: '→' },
-				{ style: 'arrow-double', label: 'Double (↔)', shortLabel: '↔' },
+				{ style: 'arrow-double', label: 'Double (<->)', shortLabel: '<->' },
 				{ style: 'arrow-none', label: 'None (—)', shortLabel: '—' },
 				{ style: 'dashed', label: 'Dashed (\u254C)', shortLabel: '\u254C' }
 			];
@@ -11853,7 +11853,7 @@ export class WorkflowEditor extends EditorPane {
 						const decisionCard = append(nodeEl, $('.node-human-approval-card.node-human-decision-card', { style: 'display: flex; flex-direction: column; gap: 4px; cursor: default;' }));
 						decisionCard.title = humanPrompt.prompt;
 						decisionCard.onmousedown = (e) => e.stopPropagation();
-						append(decisionCard, $('span', undefined, `\u23F8 ${humanPrompt.waitingText || 'Waiting for your decision'}`));
+						append(decisionCard, $('span', undefined, `${humanPrompt.waitingText || 'Waiting for your decision'}`));
 						const btnRow = append(decisionCard, $('div', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 4px;' }));
 						for (const option of humanPrompt.options) {
 							const optBtn = append(btnRow, $('button', { type: 'button', title: `Choose '${option}' and continue`, style: 'font-size: 10.5px; padding: 1px 8px; border-radius: 4px; border: 1px solid rgba(251, 191, 36, 0.6); background: rgba(251, 191, 36, 0.15); color: inherit; cursor: pointer;' }, option));
@@ -11877,7 +11877,7 @@ export class WorkflowEditor extends EditorPane {
 					} else {
 						// Human Approval Interactive Card
 						const humanCard = append(nodeEl, $('.node-human-approval-card'));
-						humanCard.textContent = '\u23F8 Waiting Approval [Approve]';
+						humanCard.textContent = 'Waiting Approval [Approve]';
 						humanCard.title = 'Click to approve and continue workflow execution';
 						humanCard.onmousedown = (e) => e.stopPropagation();
 						humanCard.onclick = (e) => {
@@ -11895,7 +11895,7 @@ export class WorkflowEditor extends EditorPane {
 				const orderNum = selectedActionOrderMap.get(node.id);
 				if (orderNum !== undefined && selectedActionOrderMap.size >= 1) {
 					const orderBadge = append(nodeEl, $('.node-selection-order-badge'));
-					orderBadge.textContent = selectedActionOrderMap.size > 1 ? `\u25B6 #${orderNum}` : '\u25B6 Selected';
+					orderBadge.textContent = selectedActionOrderMap.size > 1 ? `#${orderNum}` : 'Selected';
 					orderBadge.title = selectedActionOrderMap.size > 1
 						? `Selected to run #${orderNum} of ${selectedActionOrderMap.size} (Hold Cmd/Ctrl/Shift + Click to toggle nodes)`
 						: `Selected node: clicking Run executes this node (Hold Cmd/Ctrl/Shift + Click other nodes to run multiple non-contiguous nodes)`;
@@ -16880,8 +16880,8 @@ export class WorkflowEditor extends EditorPane {
 					runSelectedItem.style.color = '#38bdf8';
 					runSelectedItem.style.fontWeight = '600';
 					runSelectedItem.textContent = selectedActionNodes.length > 1
-						? `\u25B6 Run Selected Nodes Only (${selectedActionNodes.length})`
-						: `\u25B6 Run This Node Only`;
+						? `Run Selected Nodes Only (${selectedActionNodes.length})`
+						: 'Run This Node Only';
 					runSelectedItem.onclick = async () => {
 						this._closeContextMenu();
 						if (!this._workflowUri) { return; }
@@ -16904,7 +16904,7 @@ export class WorkflowEditor extends EditorPane {
 				}
 
 				const runFromHereItem = append(menu, $('.context-menu-item'));
-				runFromHereItem.textContent = '\u25B6 Run Workflow From This Node';
+				runFromHereItem.textContent = 'Run Workflow From This Node';
 				runFromHereItem.onclick = async () => {
 					this._closeContextMenu();
 					if (!this._workflowUri) { return; }
@@ -17808,7 +17808,7 @@ export class WorkflowEditor extends EditorPane {
 
 			const arrowStyles: { style: IFlowchartLink['style']; label: string }[] = [
 				{ style: 'arrow-single', label: 'Single Arrow (→)' },
-				{ style: 'arrow-double', label: 'Double Arrow (↔)' },
+				{ style: 'arrow-double', label: 'Double Arrow (<->)' },
 				{ style: 'arrow-none', label: 'No Arrow (—)' },
 				{ style: 'dashed', label: 'Dashed Line (\u254C)' }
 			];

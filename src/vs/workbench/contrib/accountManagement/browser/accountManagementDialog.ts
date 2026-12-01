@@ -597,7 +597,7 @@ export class AccountManagementDialog extends Disposable {
 		textCol.style.cssText = `flex: 1; min-width: 0;`;
 		const title = targetDocument.createElement('div');
 		title.style.cssText = `font-size: 13.5px; font-weight: 600; color: #ffffff; margin-bottom: 4px;`;
-		title.textContent = '\u2605 Default Model';
+		title.textContent = 'Default Model';
 		const desc = targetDocument.createElement('div');
 		desc.style.cssText = `font-size: 11.5px; color: #888888; line-height: 1.45;`;
 		desc.textContent = 'Pre-selected everywhere you can pick a model (Agent Central chat, new agents, new prompt fields), and used whenever no model was chosen. Voice models are configured separately.';
@@ -754,7 +754,7 @@ export class AccountManagementDialog extends Disposable {
 					return cell;
 				};
 				const approx = row.price && row.price.matchedId !== row.id.toLowerCase() ? '~' : '';
-				td(def ? `\u2605 ${row.id}` : row.id, 'left', `font-family: monospace; color: ${def ? '#ffffff' : row.chat ? '#cccccc' : '#666666'};`);
+				td(def ? `${row.id} (default)` : row.id, 'left', `font-family: monospace; color: ${def ? '#ffffff' : row.chat ? '#cccccc' : '#666666'};`);
 				const priceTitle = row.price ? `Estimated, from ${row.price.source} (${row.price.matchedId}). Not an official price.` : 'No public price estimate found.';
 				td(row.price ? approx + formatPerMillion(row.price.input) : '—', 'right', 'font-variant-numeric: tabular-nums;').title = priceTitle;
 				td(row.price ? approx + formatPerMillion(row.price.output) : '—', 'right', 'font-variant-numeric: tabular-nums;').title = priceTitle;
@@ -827,7 +827,7 @@ export class AccountManagementDialog extends Disposable {
 		`;
 		this.setElementHTML(voiceBanner, `
 			<div style="display:flex;align-items:center;gap:12px;">
-				<span style="font-size:20px;">\uD83C\uDF99️</span>
+				<span class="codicon codicon-mic" style="font-size:20px;"></span>
 				<div>
 					<div style="font-size:13px;font-weight:600;color:#ffffff;margin-bottom:2px;">Voice & Audio Speech-to-Text Models</div>
 					<div style="font-size:11.5px;color:#aaaaaa;">Looking to configure speech recognition models for Agent Central voice input? Manage audio transcription here.</div>
@@ -1588,7 +1588,7 @@ export class AccountManagementDialog extends Disposable {
 		header.style.marginBottom = '24px';
 		this.setElementHTML(header, `
 			<h3 style="margin:0 0 8px 0;font-size:18px;font-weight:600;color:#ffffff;display:flex;align-items:center;gap:8px;">
-				<span>\uD83C\uDF99️</span> Voice & Audio Input Models
+				<span class="codicon codicon-mic"></span> Voice & Audio Input Models
 			</h3>
 			<p style="margin:0;font-size:13px;color:#888888;line-height:1.5;">Configure Speech-to-Text (STT) models for Agent Central voice input. Spoken audio is recorded and transcribed into prompt text using your active default model.</p>
 		`);

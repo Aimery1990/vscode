@@ -153,7 +153,7 @@ suite('CI-108 SSH target label', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('a credential user shows its picker label, never the reference text; a plain user stays user@host', () => {
-		assert.strictEqual(sshTargetLabel(formatCredentialRef('Prod Box', 'user'), 'h.example', 22), '\u{1F512} Prod Box \u203A user @ h.example:22');
+		assert.strictEqual(sshTargetLabel(formatCredentialRef('Prod Box', 'user'), 'h.example', 22), 'Prod Box \u203A user @ h.example:22');
 		assert.strictEqual(sshTargetLabel('deploy', 'h.example', 2222), 'deploy@h.example:2222');
 		assert.strictEqual(sshTargetLabel('', 'h.example'), 'root@h.example');
 	});

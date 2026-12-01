@@ -573,7 +573,7 @@ export class WorkflowNotebookEditor extends EditorPane {
 				anyagent_workflow_uri: this._workflowUri?.toString() || ''
 			},
 			source: [
-				`# \uD83D\uDCD3 ${this._workflowName} (${this._workflowId})\n`,
+				`# ${this._workflowName} (${this._workflowId})\n`,
 				`Interactive AnyAgent Workflow Jupyter Notebook`
 			]
 		});

@@ -3308,7 +3308,7 @@ Always explain the result clearly to the user once tool execution completes.`;
 			for (const w of workspaces) {
 				const codeStr = w.code ? ` (Code: ${w.code})` : '';
 				const activeStr = w.isCurrent ? ' [CURRENT ACTIVE WORKSPACE]' : '';
-				let block = `\uD83D\uDCC1 Workspace "${w.name}"${codeStr}${activeStr}`;
+				let block = `Workspace "${w.name}"${codeStr}${activeStr}`;
 
 				try {
 					// Render ultra-compact ASCII skeleton tree
@@ -3365,7 +3365,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 		const apiKey = await this.agentCredentialService.getApiKey(cred.id);
 		if (!apiKey && cred.providerId !== 'ollama' && cred.providerId !== 'custom') {
-			this.notificationService.error(`No API Key configured for ${cred.providerId}. Please open Settings (\u2699️) to set API key.`);
+			this.notificationService.error(`No API Key configured for ${cred.providerId}. Please open Settings to set the API key.`);
 			return;
 		}
 
@@ -3602,7 +3602,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 		const summary = append(promptInspector, document.createElement('summary'));
 		summary.className = 'centered-chat-prompt-summary';
-		summary.textContent = '\uD83D\uDD0D View Injected System Prompt & Tools (Full Trace)';
+		summary.textContent = 'View Injected System Prompt & Tools (Full Trace)';
 
 		const promptBody = append(promptInspector, $('.centered-chat-prompt-body'));
 
@@ -3618,7 +3618,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		payloadPre.textContent = llmPayloadPrompt;
 
 		const copyFullPromptBtn = append(promptBody, $('button.centered-chat-copy-full-prompt-btn'));
-		copyFullPromptBtn.textContent = '\uD83D\uDCCB Copy Complete Prompt & System Context';
+		copyFullPromptBtn.textContent = 'Copy Complete Prompt & System Context';
 		copyFullPromptBtn.onclick = (e) => {
 			e.stopPropagation();
 			const fullTraceText = `=== SYSTEM PROMPT ===\n${dynamicSystemPrompt}\n\n=== USER PAYLOAD ===\n${llmPayloadPrompt}`;
@@ -4073,7 +4073,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					try { parsedInput = JSON.parse(tu.inputJson || '{}'); } catch { }
 
 					const formattedArgs = JSON.stringify(parsedInput, null, 2);
-					onToken(`\n\n> \u2699️ **AI Invoking Tool:** \`${tu.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
+					onToken(`\n\n> **AI Invoking Tool:** \`${tu.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 					let resultContent = '';
 					try {
 						const result = await this.languageModelToolsService.invokeTool(
@@ -4089,10 +4089,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 							const parsed = JSON.parse(resultContent);
 							prettyResult = JSON.stringify(parsed, null, 2);
 						} catch { }
-						onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> \u2705 **Tool Completed Successfully**\n\n`);
+						onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> **Tool Completed Successfully**\n\n`);
 					} catch (err) {
 						resultContent = `Tool execution error: ${err.message || String(err)}`;
-						onToken(`>\n> \u274C **Tool Error:** ${err.message || String(err)}\n\n`);
+						onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
 					}
 
 					toolResultBlocks.push({
@@ -4196,7 +4196,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				const responseParts: object[] = [];
 				for (const fc of functionCalls) {
 					const formattedArgs = JSON.stringify(fc.args || {}, null, 2);
-					onToken(`\n\n> \u2699️ **AI Invoking Tool:** \`${fc.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
+					onToken(`\n\n> **AI Invoking Tool:** \`${fc.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 					let resultContent: unknown = {};
 					try {
 						const result = await this.languageModelToolsService.invokeTool(
@@ -4209,10 +4209,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 						try { resultContent = JSON.parse(textVal); } catch { resultContent = { response: textVal }; }
 
 						const prettyResult = JSON.stringify(resultContent, null, 2);
-						onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> \u2705 **Tool Completed Successfully**\n\n`);
+						onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> **Tool Completed Successfully**\n\n`);
 					} catch (err) {
 						resultContent = { error: err.message || String(err) };
-						onToken(`>\n> \u274C **Tool Error:** ${err.message || String(err)}\n\n`);
+						onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
 					}
 
 					responseParts.push({
@@ -4366,7 +4366,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 						try { parsedArgs = JSON.parse(fc.arguments || '{}'); } catch { }
 
 						const formattedArgs = JSON.stringify(parsedArgs, null, 2);
-						onToken(`\n\n> \u2699️ **AI Invoking Tool:** \`${fc.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
+						onToken(`\n\n> **AI Invoking Tool:** \`${fc.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 						let resultContent = '';
 						try {
 							const result = await this.languageModelToolsService.invokeTool(
@@ -4382,10 +4382,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 								const parsed = JSON.parse(resultContent);
 								prettyResult = JSON.stringify(parsed, null, 2);
 							} catch { }
-							onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> \u2705 **Tool Completed Successfully**\n\n`);
+							onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> **Tool Completed Successfully**\n\n`);
 						} catch (err) {
 							resultContent = `Tool execution error: ${err.message || String(err)}`;
-							onToken(`>\n> \u274C **Tool Error:** ${err.message || String(err)}\n\n`);
+							onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
 						}
 
 						inputItems.push({
@@ -4565,7 +4565,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					try { parsedArgs = JSON.parse(tc.function.arguments || '{}'); } catch { }
 
 					const formattedArgs = JSON.stringify(parsedArgs, null, 2);
-					onToken(`\n\n> \u2699️ **AI Invoking Tool:** \`${tc.function.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
+					onToken(`\n\n> **AI Invoking Tool:** \`${tc.function.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 					let resultContent = '';
 					try {
 						const result = await this.languageModelToolsService.invokeTool(
@@ -4581,10 +4581,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 							const parsed = JSON.parse(resultContent);
 							prettyResult = JSON.stringify(parsed, null, 2);
 						} catch { }
-						onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> \u2705 **Tool Completed Successfully**\n\n`);
+						onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n> **Tool Completed Successfully**\n\n`);
 					} catch (err) {
 						resultContent = `Tool execution error: ${err.message || String(err)}`;
-						onToken(`>\n> \u274C **Tool Error:** ${err.message || String(err)}\n\n`);
+						onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
 					}
 
 					messages.push({

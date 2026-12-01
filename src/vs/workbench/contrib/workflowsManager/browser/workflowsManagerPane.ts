@@ -345,7 +345,7 @@ export class WorkflowsManagerPane extends ViewPane {
 			const actionsList: Action[] = [];
 
 			if (workflow.isMissing) {
-				actionsList.push(new Action('remove_missing_workflow', 'Remove Missing Workflow from List (\uD83D\uDDD1️)', ThemeIcon.asClassName(Codicon.trash), true, async () => {
+				actionsList.push(new Action('remove_missing_workflow', 'Remove Missing Workflow from List', ThemeIcon.asClassName(Codicon.trash), true, async () => {
 					const confirm = await this.dialogService.confirm({
 						type: 'warning',
 						message: `Remove missing workflow '${workflow.name}'?`,
@@ -444,7 +444,7 @@ export class WorkflowsManagerPane extends ViewPane {
 			desc.textContent = workflow.description;
 		} else if (workflow.isMissing) {
 			const desc = append(card, $('.card-description', { style: 'color: #f43f5e; font-weight: 500;' }));
-			desc.textContent = `⚠️ Files missing on disk. Click \uD83D\uDDD1️ to remove record.`;
+			desc.textContent = 'Files missing on disk. Use the trash icon to remove the record.';
 		}
 
 		// Footer Row

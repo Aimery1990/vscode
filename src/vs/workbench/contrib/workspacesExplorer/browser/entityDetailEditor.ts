@@ -97,7 +97,7 @@ import { renderCheckConfigForm, renderCheckResultView, renderIgnoreErrorToggle, 
 import { buildCheckTicketValue, effectiveCheckConfig, evaluateCheck, ICheckComponentConfig, ICheckRunResult, isCheckTicketValue, normalizeCheckTicketValue, pickCheckConfig } from '../../customModules/common/checkComponent.js';
 import { canIgnoreError, describeIgnoredFailure, FAILED_IGNORED_BADGE, isIgnoreErrorOn, setIgnoreError } from '../../customModules/common/ignoreError.js';
 import { countStepOutcomes, describeStepCounts, skippedBadgeText, stepSkipReason } from '../../workflowsManager/common/stepOutcome.js';
-import { CredentialFieldPicker, OPEN_CREDENTIALS_SETTINGS_COMMAND } from '../../customModules/browser/credentialFieldPicker.js';
+import { CredentialFieldPicker, createManageCredentialsLink } from '../../customModules/browser/credentialFieldPicker.js';
 import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
 import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import { getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
@@ -10070,14 +10070,16 @@ ${rawErr}
 	}
 
 	/**
-	 * UI-71: the always-visible "Login credentials" row of a browser card: Username / Password, each with the credential
-	 * picker ("(lock) Title > item") and Manage Credentials. Only references are stored on the ticket (`loginCredentials`).
+	 * UI-71 / UI-73: the always-visible "Login credentials" rows of a browser card: Username / Password, each the shared
+	 * credential field; one Manage Credentials link. Only references are stored on the ticket (`loginCredentials`).
 	 */
 	private _renderBrowserLoginRow(fieldKey: string, mount: HTMLElement): void {
 		const box = append(mount, $('div.browser-login-credentials', { style: 'border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25)); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px;' }));
 		const header = append(box, $('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }));
-		append(header, $('span', { style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;' }, '\u{1F512} Login credentials'));
-		append(header, $('span', { style: 'font-size: 10.5px; opacity: 0.65; flex: 1;' }, 'Use {username} / {password} in the URL (e.g. https://{username}:{password}@host/...); a credential not in the URL is sent as a request header named after it.'));
+		// UI-73: short heading, the help in a tooltip, one Manage Credentials link for the section
+		append(header, $('span', { style: 'font-size: 11px; font-weight: 600;' }, 'Login credentials'));
+		append(header, $('span.codicon.codicon-info', { style: 'font-size: 12px; opacity: 0.6; cursor: help;', title: 'Use {username} / {password} in the URL (e.g. https://{username}:{password}@host/...); a credential not in the URL is sent as a request header named after it.' }));
+		header.appendChild(createManageCredentialsLink(mount.ownerDocument, this._commandService));
 		const readLogin = (): Array<{ key: string; value: string }> => {
 			const raw: unknown = Reflect.get(this._readBrowserTicketValue(fieldKey) ?? {}, 'loginCredentials');
 			return Array.isArray(raw) ? raw.filter(e => e && typeof e.key === 'string' && typeof e.value === 'string') : [];
@@ -10085,10 +10087,10 @@ ${rawErr}
 		for (const key of BROWSER_LOGIN_CREDENTIAL_KEYS) {
 			const row = append(box, $('div.browser-login-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;', 'data-login-key': key }));
 			append(row, $('span', { style: 'font-size: 11px; min-width: 72px; opacity: 0.85;' }, key === 'username' ? 'Username' : 'Password'));
-			const input = append(row, $('input', { type: 'text', readonly: 'true', placeholder: 'not set', 'aria-label': `Login ${key}`, style: 'width: 90px; padding: 2px 6px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35)); background: transparent; color: inherit; opacity: 0.7;' })) as HTMLInputElement;
+			const host = append(row, $('div', { style: 'flex: 1 1 200px; min-width: 0; display: flex;' }));
+			const input = append(host, $('input', { type: 'text', 'aria-label': `Login ${key}` })) as HTMLInputElement;
 			input.value = readLogin().find(e => e.key === key)?.value ?? '';
-			const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, container: row, fieldLabel: `Login ${key}`, secret: false, pickLabel: '\u{1F512} Choose credential' });
-			picker.element.style.width = 'auto';
+			this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel: `Login ${key}`, secret: false, allowTyping: false });
 			input.addEventListener('change', () => {
 				const value = input.value.trim();
 				const login = readLogin().filter(e => e.key !== key);
@@ -12561,7 +12563,7 @@ ${rawErr}
 			const liveStatus = partsOf(liveCard).promptStatusText as HTMLElement | null;
 			const liveOutput = partsOf(liveCard).promptOutputDisplay as HTMLElement | null;
 			if (liveStatus) {
-				liveStatus.textContent = `Running with ${modelId}... \u23F3 (${elapsedSec}s)`;
+				liveStatus.textContent = `Running with ${modelId}... (${elapsedSec}s)`;
 				liveStatus.style.color = '#f472b6';
 			}
 			if (liveOutput && (liveOutput.textContent || '').startsWith('Processing prompt with')) {
@@ -12572,7 +12574,7 @@ ${rawErr}
 		const initialStatus = partsOf(card).promptStatusText as HTMLElement | null;
 		const initialOutput = partsOf(card).promptOutputDisplay as HTMLElement | null;
 		if (initialStatus) {
-			initialStatus.textContent = `Running with ${modelId}... \u23F3 (0s)`;
+			initialStatus.textContent = `Running with ${modelId}... (0s)`;
 			initialStatus.style.color = '#f472b6';
 		}
 		if (initialOutput) {
@@ -12714,7 +12716,7 @@ ${rawErr}
 				const liveStatus = partsOf(card).promptStatusText as HTMLElement | null;
 				const liveOutput = partsOf(card).promptOutputDisplay as HTMLElement | null;
 				if (liveStatus) {
-					liveStatus.textContent = `Running with ${inFlight.modelId}... \u23F3 (${elapsedSec}s)`;
+					liveStatus.textContent = `Running with ${inFlight.modelId}... (${elapsedSec}s)`;
 					liveStatus.style.color = '#f472b6';
 				}
 				if (liveOutput) {
@@ -17990,12 +17992,8 @@ ${rawErr}
 				saveTimer = setTimeout(persist, 350);
 			}, {
 				readOnly: this._isPreviewMode,
-				attachCredentialPicker: (input, container, label, secret) => {
-					const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, container, fieldLabel: label, secret });
-					picker.element.style.width = 'auto';
-					return picker;
-				},
-				manageCredentials: () => { this._commandService.executeCommand(OPEN_CREDENTIALS_SETTINGS_COMMAND).catch(() => undefined); },
+				attachCredentialPicker: (input, _container, label, secret) => this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel: label, secret }),
+				manageCredentialsLink: () => createManageCredentialsLink(mount.ownerDocument, this._commandService),
 				onSend: async () => {
 					const runtime = this._instantiationService.invokeFunction(accessor => {
 						try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
@@ -18096,11 +18094,8 @@ ${rawErr}
 			}, {
 				fallback: templateConfig,
 				// CI-107: environment values can reference a credential
-				attachCredentialPicker: (input, container, label, secret) => {
-					const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input, container, fieldLabel: label, secret });
-					picker.element.style.width = 'auto';
-					return picker;
-				}
+				attachCredentialPicker: (input, _container, label, secret) => this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel: label, secret }),
+				manageCredentialsLink: () => createManageCredentialsLink(mount.ownerDocument, this._commandService)
 			});
 			void refreshBar();
 
@@ -18531,6 +18526,7 @@ ${rawErr}
 			credRows.style.cssText = 'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 10px; width: 100%; box-sizing: border-box;';
 			connCard.appendChild(credRows);
 
+			const eyeButtons = new Map<HTMLInputElement, HTMLElement>();
 			const createLabeledInput = (labelText: string, placeholder: string, initialVal: string, type: 'text' | 'number' | 'password' = 'text', credentialRow = false, flex = '1 1 160px') => {
 				const col = document.createElement('div');
 				col.className = credentialRow ? 'ssh-field ssh-credential-row' : 'ssh-field';
@@ -18576,6 +18572,7 @@ ${rawErr}
 						eyeIcon.className = isPwd ? 'codicon codicon-eye-closed' : 'codicon codicon-eye';
 					};
 					inpWrap.appendChild(toggleEye);
+					eyeButtons.set(inp, toggleEye);
 				}
 
 				(credentialRow ? credRows : connGrid).appendChild(col);
@@ -18588,23 +18585,13 @@ ${rawErr}
 			const userInput = createLabeledInput('Username', 'root or {ssh_user}', sshUser, 'text', true, '1 1 240px');
 			const passInput = createLabeledInput('Password', '{ssh_pass}', sshPassword, 'password', true, '1 1 240px');
 			// CI-34 / CI-108: Username / Password can reference a credential (Settings → Credentials) instead of plain text
+			// UI-73: the shared credential field (the password's show / hide button moves into it)
 			for (const [inp, label, secret] of [[userInput, 'SSH username', false], [passInput, 'SSH password', true]] as const) {
-				const inpWrap = inp.parentElement;
-				const control = inpWrap?.parentElement ?? undefined;
-				const picker = this._instantiationService.createInstance(CredentialFieldPicker, { input: inp, inputHost: inpWrap ?? undefined, container: control, fieldLabel: label, secret, compact: true });
-				picker.element.style.fontSize = '10.5px';
+				const eye = eyeButtons.get(inp);
+				this._instantiationService.createInstance(CredentialFieldPicker, { input: inp, fieldLabel: label, secret, extraButtons: eye ? [eye] : undefined });
 			}
-			const manageRow = document.createElement('div');
-			manageRow.style.cssText = 'display: flex; justify-content: flex-end; width: 100%;';
-			const manageBtn = document.createElement('button');
-			manageBtn.type = 'button';
-			manageBtn.className = 'ssh-manage-credentials-btn';
-			manageBtn.textContent = 'Manage Credentials';
-			manageBtn.title = 'Open Settings \u2192 Credentials to view, add or edit credentials';
-			manageBtn.style.cssText = 'cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit);';
-			manageBtn.onclick = e => { e.preventDefault(); e.stopPropagation(); this._commandService.executeCommand(OPEN_CREDENTIALS_SETTINGS_COMMAND).catch(() => undefined); };
-			manageRow.appendChild(manageBtn);
-			connCard.appendChild(manageRow);
+			// UI-73: one Manage Credentials link for the section, at its top-right
+			connActionsWrap.appendChild(createManageCredentialsLink(connCard.ownerDocument, this._commandService));
 
 			const getPromptPrefixText = () => {
 				const h = (sshHost || 'remote').trim() || 'remote';
@@ -20266,7 +20253,7 @@ ${rawErr}
 			runBtn.style.opacity = '0.6';
 		}
 		if (statusText) {
-			statusText.textContent = 'Running script... \u23F3';
+			statusText.textContent = 'Running script...';
 			statusText.style.color = '#facc15';
 		}
 		if (outputDisplay) {
@@ -20489,7 +20476,7 @@ ${rawErr}
 			createBtn.textContent = 'Creating...';
 		}
 		if (statusEl) {
-			statusEl.textContent = `Creating virtualenv at '${venvName}'... \u23F3`;
+			statusEl.textContent = `Creating virtualenv at '${venvName}'...`;
 			statusEl.style.color = '#facc15';
 		}
 
@@ -20658,7 +20645,7 @@ ${rawErr}
 			testBtn.textContent = 'Testing...';
 		}
 		if (statusEl) {
-			statusEl.textContent = 'Testing interpreter... \u23F3';
+			statusEl.textContent = 'Testing interpreter...';
 			statusEl.style.color = '#facc15';
 		}
 
@@ -21630,7 +21617,7 @@ ${rawErr}
 		const outputDisplay = partsOf(card).promptOutputDisplay as HTMLElement | null;
 
 		if (statusText) {
-			statusText.textContent = `Dispatching to ${agentName}... \u23F3`;
+			statusText.textContent = `Dispatching to ${agentName}...`;
 			statusText.style.color = '#38bdf8';
 		}
 
@@ -22898,7 +22885,7 @@ ${interpolatedPrompt}`;
 						))),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'padding: 4px 0;' },
 							v ? $('span', { style: 'display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 4px; background: rgba(59,130,246,0.12); color: #60a5fa; border: 1px solid rgba(59,130,246,0.25); font-size: 0.9em; font-weight: 500;' },
-								'\uD83D\uDCC5 ',
+								$('span.codicon.codicon-calendar'),
 								String(v)
 							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No date set.')
 						))
@@ -22921,7 +22908,7 @@ ${interpolatedPrompt}`;
 						))),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'padding: 4px 0;' },
 							v ? $('span', { style: 'display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 4px; background: rgba(234,179,8,0.12); color: #facc15; border: 1px solid rgba(234,179,8,0.25); font-size: 0.9em; font-weight: 500;' },
-								'\uD83D\uDD52 ',
+								$('span.codicon.codicon-watch'),
 								String(v)
 							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No time set.')
 						))
@@ -22944,7 +22931,7 @@ ${interpolatedPrompt}`;
 						))),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'padding: 4px 0;' },
 							v ? $('span', { style: 'display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 4px; background: rgba(168,85,247,0.12); color: #c084fc; border: 1px solid rgba(168,85,247,0.25); font-size: 0.9em; font-weight: 500;' },
-								'\uD83D\uDCC5 \uD83D\uDD52 ',
+								$('span.codicon.codicon-calendar'), $('span.codicon.codicon-watch'),
 								String(v)
 							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No datetime set.')
 						))
@@ -25659,7 +25646,7 @@ ${interpolatedPrompt}`;
 											`\u2713 The statuses of this ticket's template (${Object.keys(mappingObj).length} statuses).`
 										)
 										: $('div', { style: 'font-size: 10.5px; color: var(--vscode-descriptionForeground); background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); padding: 5px 8px; border-radius: 5px; line-height: 1.3;' },
-											'\u2139\uFE0F The template defines no statuses: the system default lifecycle applies.'
+											'The template defines no statuses: the system default lifecycle applies.'
 										);
 
 									return [...rows, notice];

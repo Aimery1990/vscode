@@ -3134,7 +3134,7 @@ export class WorkflowPythonEditorBridge {
 
 			// Open in Tab Button
 			const openTabBtn = append(rightGroup, $('button.workflow-display-btn-open-tab'));
-			openTabBtn.textContent = '\u2197 Tab';
+			openTabBtn.textContent = 'Open Tab';
 			openTabBtn.title = 'Open ticket in Editor Tab';
 			openTabBtn.onclick = (e) => {
 				e.stopPropagation();
@@ -3232,7 +3232,7 @@ export class WorkflowPythonEditorBridge {
 
 				const leftGroup = append(stripHeader, $('.workflow-output-section-left'));
 				const chevron = append(leftGroup, $('span.workflow-output-chevron'));
-				chevron.textContent = '\u25B6';
+				chevron.textContent = '\u25B8';
 
 				const indexBadge = append(leftGroup, $('span.workflow-output-index-badge'));
 				indexBadge.textContent = `#${idx + 1}`;
@@ -3275,7 +3275,7 @@ export class WorkflowPythonEditorBridge {
 					isExpanded = expanded;
 					itemStates[idx] = expanded;
 					sectionEl.classList.toggle('expanded', isExpanded);
-					chevron.textContent = isExpanded ? '▼' : '\u25B6';
+					chevron.textContent = isExpanded ? '\u25BE' : '\u25B8';
 					stripBody.style.display = isExpanded ? 'block' : 'none';
 					if (scrollIntoView && isExpanded) {
 						setTimeout(() => {
@@ -3316,7 +3316,7 @@ export class WorkflowPythonEditorBridge {
 				const totalDesc = Array.isArray(card.value)
 					? `Showing 50 of ${card.totalCount || card.value.length} items (truncated for display performance)`
 					: `Showing preview (truncated for display performance; ${card.totalCount || card.formattedText.length} chars total)`;
-				infoBox.textContent = `⚠️ ${totalDesc}`;
+				infoBox.textContent = `Warning: ${totalDesc}`;
 
 				const actionsBox = append(truncBar, $('.truncation-actions'));
 
