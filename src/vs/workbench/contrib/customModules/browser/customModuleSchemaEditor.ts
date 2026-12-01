@@ -31,7 +31,7 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
-import { CredentialRunResolver, ICredentialVaultService, parseSingleCredentialRef, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
+import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -39,7 +39,8 @@ import { isWindows } from '../../../../base/common/platform.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
-import { BROWSER_LOGIN_CREDENTIAL_KEYS, maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
+import { BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
+import { renderVariableTable } from './variableTableView.js';
 import { IAgentsManagerService, IAgentCredentialService, IAgentItem, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
@@ -3717,7 +3718,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							renderUrlTokenized();
 						}
 						clearNode(urlChipBar);
-						const browserRefTokens = getReferenceTokensForField(field);
+						// UI-76: the card's variables first, then the other outputs
+						const varNames = browserVariableNames(field.credentials);
+						const browserRefTokens = [...varNames.map(name => ({ label: name, type: 'variable' })), ...getReferenceTokensForField(field).filter(rt => !varNames.some(n => n.toLowerCase() === rt.label.toLowerCase()))];
 						if (browserRefTokens.length === 0) {
 							urlChipBar.style.display = 'none';
 							return;
@@ -3890,150 +3893,32 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 
-					// Credentials Section
+					// UI-76: Variables: the shared name = value table (same as the Shell environment and the ticket card). {name} in
+					// the URL is replaced by the value; values are plain text, a {variable} or a credential (key icon).
 					const credsBox = append(browserBox, $('.browser-creds-container', {
 						style: 'display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.06);'
 					}));
-
-					const credsTop = append(credsBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' }));
-					append(credsTop, $('div', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85; color: #a78bfa;' }, 'Credentials (name = value)'));
-					append(credsTop, $('span.codicon.codicon-info', { style: 'font-size: 12px; opacity: 0.6; cursor: help; flex: 1;', title: 'Use {name} in the URL (URL-encoded at run time); a credential not in the URL is sent as a request header named after it (e.g. Authorization). Values are hidden in logs and outputs; ticket users see names only.' }));
-					credsTop.appendChild(this._manageCredentialsLink());
-
 					if (!field.credentials) {
 						field.credentials = [];
 					}
-
-					// UI-71: always-visible "Login credentials" row (Username / Password from Settings -> Credentials)
-					const loginBox = append(credsBox, $('div.browser-login-credentials', { style: 'display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border-radius: 5px; border: 1px solid rgba(167, 139, 250, 0.25);' }));
-					const loginHead = append(loginBox, $('div', { style: 'display: flex; align-items: center; gap: 6px;' }));
-					append(loginHead, $('span', { style: 'font-size: 11px; font-weight: 600; color: #a78bfa;' }, 'Login credentials'));
-					append(loginHead, $('span.codicon.codicon-info', { style: 'font-size: 12px; opacity: 0.6; cursor: help;', title: 'Use {username} / {password} in the URL (e.g. https://{username}:{password}@host/...); a credential not in the URL is sent as a request header named after it.' }));
-					const credsListContainer = append(credsBox, $('.creds-list', { style: 'display: flex; flex-direction: column; gap: 6px;' }));
-					for (const loginKey of BROWSER_LOGIN_CREDENTIAL_KEYS) {
-						const loginRow = append(loginBox, $('div.browser-login-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;', 'data-login-key': loginKey }));
-						append(loginRow, $('span', { style: 'font-size: 11px; min-width: 72px; opacity: 0.85;' }, loginKey === 'username' ? 'Username' : 'Password'));
-						const existing = () => field.credentials?.find(c => (c.key || '').trim().toLowerCase() === loginKey);
-						const loginWrap = append(loginRow, $('div', { style: 'flex: 1 1 200px; min-width: 0; display: flex;' }));
-						const loginInput = append(loginWrap, $('input', { type: 'text', 'aria-label': `Login ${loginKey}` })) as HTMLInputElement;
-						const ex = existing();
-						loginInput.value = ex && parseSingleCredentialRef(ex.value) ? ex.value : '';
-						this._attachCredentialPicker(loginInput, `Login ${loginKey}`, false, undefined, false);
-						loginInput.addEventListener('change', () => {
-							field.credentials ??= [];
-							const value = loginInput.value.trim();
-							const cur = existing();
-							if (value && cur) {
-								cur.value = value;
-							} else if (value) {
-								field.credentials.push({ id: `cred_${Date.now()}_${loginKey}`, key: loginKey, value });
-							} else if (cur && parseSingleCredentialRef(cur.value)) {
-								field.credentials.splice(field.credentials.indexOf(cur), 1);
-							}
+					renderVariableTable(credsBox, {
+						classPrefix: 'browser-var',
+						sectionClass: 'browser-variables',
+						heading: 'Variables',
+						headingTooltip: BROWSER_VARIABLES_TOOLTIP,
+						fieldLabelPrefix: 'Variable',
+						rows: browserVariableRows(field.credentials),
+						onChange: rows => {
+							field.credentials = browserVariablesFromRows(rows, field.credentials);
 							this._syncDraft();
-							renderCredRows();
+							renderBrowserUrlChips();
 							this._persistCurrentModule().catch(() => { });
-						});
-					}
-
-					const renderCredRows = () => {
-						clearNode(credsListContainer);
-						if (!field.credentials || field.credentials.length === 0) {
-							append(credsListContainer, $('div', {
-								style: 'font-size: 11px; opacity: 0.5; font-style: italic; padding: 4px 0;'
-							}, 'No credentials. Add one and reference it in the URL as {name}.'));
-						} else {
-							field.credentials.forEach((c, cIdx) => {
-								const row = append(credsListContainer, $('.cred-row', {
-									style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 5px; padding: 6px 8px;'
-								}));
-
-								append(row, $('span', {
-									style: 'font-size: 10px; font-weight: 700; color: #a78bfa; padding: 2px 6px; background: rgba(167, 139, 250, 0.12); border-radius: 3px; min-width: 24px; text-align: center;'
-								}, `#${cIdx + 1}`));
-
-								// Name input (referenced in the URL as {name})
-								const keyInp = append(row, $('input.monaco-inputbox', {
-									placeholder: 'name, e.g. user',
-									'aria-label': 'Credential name',
-									style: 'width: 140px; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.25); color: inherit;'
-								})) as HTMLInputElement;
-								keyInp.value = c.key;
-								keyInp.oninput = () => { c.key = keyInp.value; this._syncDraft(); };
-								keyInp.onchange = () => { this._persistCurrentModule().catch(() => { }); };
-
-								append(row, $('span', { style: 'opacity: 0.5; font-size: 12px;' }, '='));
-
-								// Value input (hidden by default)
-								const valInp = append(row, $('input.monaco-inputbox', {
-									placeholder: 'value or {VARIABLE}',
-									'aria-label': 'Credential value',
-									type: 'password',
-									style: 'flex: 1; min-width: 120px; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.25); color: inherit;'
-								})) as HTMLInputElement;
-								valInp.value = c.value;
-								valInp.oninput = () => { c.value = valInp.value; this._syncDraft(); };
-								valInp.onchange = () => { this._persistCurrentModule().catch(() => { }); };
-
-								const eyeBtn = append(row, $('button', {
-									type: 'button',
-									title: 'Show / hide value',
-									'aria-label': 'Show / hide value',
-									style: 'cursor: pointer; opacity: 0.65; color: inherit; background: transparent; border: none; padding: 3px 5px; display: inline-flex; align-items: center; justify-content: center;'
-								})) as HTMLButtonElement;
-								const eyeIcon = append(eyeBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.eye)));
-								eyeBtn.onclick = (e: MouseEvent) => {
-									e.preventDefault();
-									e.stopPropagation();
-									const show = valInp.type === 'password';
-									valInp.type = show ? 'text' : 'password';
-									eyeIcon.className = ThemeIcon.asClassName(show ? Codicon.eyeClosed : Codicon.eye);
-								};
-								this._attachCredentialPicker(valInp, `Credential value ${c.key || cIdx + 1}`, true, [eyeBtn]);
-								valInp.closest('.anyagent-credential-picker')?.setAttribute('style', 'display: flex; flex-direction: column; gap: 4px; min-width: 120px; flex: 1 1 160px;');
-
-								// Delete row button
-								const delBtn = append(row, $('button', {
-									type: 'button',
-									title: 'Remove credential',
-									style: 'cursor: pointer; opacity: 0.72; font-size: 11.5px; color: #ef4444; background: transparent; border: none; padding: 3px 5px; display: inline-flex; align-items: center; justify-content: center;'
-								})) as HTMLButtonElement;
-								append(delBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
-								delBtn.onmousedown = (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); };
-								delBtn.onclick = (e: MouseEvent) => {
-									e.preventDefault();
-									e.stopPropagation();
-									field.credentials!.splice(cIdx, 1);
-									this._syncDraft();
-									renderCredRows();
-									this._persistCurrentModule().catch(() => { });
-								};
-							});
-						}
-					};
-
-					renderCredRows();
-
-					// Add credential button (icon)
-					const addRowBtn = append(credsTop, $('button', {
-						type: 'button',
-						title: 'Add credential',
-						'aria-label': 'Add credential',
-						style: 'cursor: pointer; padding: 2px 5px; border-radius: 4px; background: rgba(167, 139, 250, 0.12); border: 1px solid rgba(167, 139, 250, 0.3); color: #a78bfa; display: inline-flex; align-items: center;'
-					})) as HTMLButtonElement;
-					append(addRowBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.add)));
-					addRowBtn.onclick = (e: MouseEvent) => {
-						e.preventDefault();
-						e.stopPropagation();
-						if (!field.credentials) { field.credentials = []; }
-						field.credentials.push({
-							id: `cred_${Date.now()}_${field.credentials.length + 1}`,
-							key: '',
-							value: ''
-						});
-						this._syncDraft();
-						renderCredRows();
-					};
+						},
+						problems: browserVariableRowProblems,
+						isSecretName: looksLikeSecretVariableName,
+						attachCredentialPicker: (input, _container, label, secret) => this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel: label, secret, plainTextNotice: 'hint' }),
+						manageCredentialsLink: () => this._manageCredentialsLink()
+					});
 
 					// Extracted Web Content Area (AI-Ready Preview)
 					const contentArea = append(browserBox, $('.browser-content-container', {
@@ -17138,7 +17023,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		// This uses the integrated browser's session partition ('persist:vscode-browser'),
 		// so logged-in cookies and JavaScript dynamic single-page applications (SPA) are executed seamlessly!
 		try {
-			const hasCredentialHeaders = Object.keys(credentialHeaders).length > 0;
+			// UI-76: a URL carrying a secret skips the extractor (its browser session has a disk cache) and is not cached
+			const hasCredentialHeaders = Object.keys(credentialHeaders).length > 0 || shownUrl !== targetUrl;
 			const extractorService = hasCredentialHeaders ? undefined : this._instantiationService.invokeFunction(accessor => accessor.get(IWebContentExtractorService));
 			if (extractorService) {
 				const uri = URI.parse(targetUrl);
@@ -17194,6 +17080,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					...credentialHeaders
 				},
 				timeout: 20000,
+				disableCache: shownUrl !== targetUrl || Object.keys(credentialHeaders).length > 0,
 				callSite: 'customModuleSchemaEditor'
 			};
 			const context = await reqService.request(requestOptions, CancellationToken.None);
@@ -17611,7 +17498,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			this.notificationService.error(err instanceof Error ? err.message : String(err));
 			return;
 		}
-		const resolved = resolveBrowserCredentialUrl(url, vaultCreds.creds, t => this._interpolateSchemaReferences(t, field, allFields, runtimeCtx));
+		const resolved = resolveBrowserCredentialUrl(url, vaultCreds.creds, t => this._interpolateSchemaReferences(t, field, allFields, runtimeCtx), browserSecretVariableNames(field.credentials));
 		let finalUrl = resolved.url;
 		let shownUrl = resolved.maskedUrl;
 		if (!/^https?:\/\//i.test(finalUrl)) {
@@ -17681,8 +17568,7 @@ ${rawErr}
    Click the "Open in Tab" or "+ New Tab" button directly above this card to open a browser tab beside and log in.
 
 3. Credentials:
-   Add a token or key under "Credentials" above. Reference it in the URL as {name}, or leave it out of the URL to send it
-   as a request header named after it (e.g. Authorization, Cookie or X-Api-Key; headers are safer than the URL).`;
+   Add a token or key in the Variables table above and write it in the URL as {name}.`;
 
 				contentEl.textContent = formattedNotice;
 				field.defaultContent = formattedNotice;

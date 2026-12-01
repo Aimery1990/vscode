@@ -2,13 +2,14 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, append, clearNode, DisposableResizeObserver, getWindow } from '../../../../base/browser/dom.js';
+import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { IVariablePickerHandle, renderVariableTable } from './variableTableView.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import {
 	IShellComponentConfig, SHELL_DEFAULT_TIMEOUT_SEC, SHELL_MAX_TIMEOUT_SEC, SHELL_TYPES, ShellConfigKey, computeShellConfirmationHash,
-	defaultShellType, formatShellEnvRows, getShellConfirmationKey, IShellEnvRow, isShellConfigConfirmed, looksLikeSecretEnvName, parseShellEnvRows, shellEnvRowProblems,
+	defaultShellType, formatShellEnvRows, getShellConfirmationKey, isShellConfigConfirmed, looksLikeSecretEnvName, parseShellEnvRows, shellEnvRowProblems,
 	shellMainOutput, shellTypeOf
 } from '../common/shellComponent.js';
 
@@ -38,20 +39,8 @@ export interface IShellConfigFormOptions {
 	readonly manageCredentialsLink?: () => HTMLElement;
 }
 
-/** What the form needs of an attached credential picker. */
-export interface ICredentialPickerHandle {
-	/** Opens the Title / item selection right away. */
-	startPicking(): void;
-	/** UI-75: the name of the variable changed to / from a secret-looking one. */
-	setSecret?(secret: boolean): void;
-	/** The picker element (its `data-field` follows the variable name). */
-	readonly element?: HTMLElement;
-}
-
-/** UI-75: below this width (px) the environment rows stack: name on top, value below (UI-70 narrow layout). */
-const ENV_STACK_WIDTH = 420;
-const ENV_ICON_BTN = 'display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; margin: 0; border: none; border-radius: 3px; background: transparent; color: inherit; opacity: 0.7; cursor: pointer;';
-const ENV_LINK = 'display: inline-flex; align-items: center; gap: 4px; padding: 0; margin: 0; border: none; background: transparent; font-size: 11px; font-family: inherit; cursor: pointer; white-space: nowrap; flex: 0 0 auto;';
+/** What the form needs of an attached credential picker (UI-76: shared with the Browser variable table). */
+export type ICredentialPickerHandle = IVariablePickerHandle;
 
 /** Renders the settings form; `onChange` receives the full config and the edited setting after every edit. */
 export function renderShellConfigForm(parent: HTMLElement, initial: IShellComponentConfig, onChange: (config: IShellComponentConfig, changed: ShellConfigKey) => void, options: IShellConfigFormOptions = {}): void {
@@ -125,185 +114,35 @@ export function renderShellConfigForm(parent: HTMLElement, initial: IShellCompon
 }
 
 /**
- * UI-75: the environment variable table of the Shell settings (template designer and ticket card alike).
- * - one row per variable: name input, "=", the value field (the shared credential field: a typed plain value, or the
- *   key icon -> Title -> item, shown as the chip) and a remove button; all rows share one grid, so the name and value
- *   columns line up; below {@link ENV_STACK_WIDTH} px the rows stack (name on top, value below);
- * - a secret-looking name holding plain text shows only a hint icon inside the value field; nothing is blocked;
- * - "+ Add variable" adds an empty row; "Manage Credentials" sits right next to it; "Edit as text" switches to the
- *   raw KEY=VALUE lines and back;
- * - a ticket whose own environment is empty shows the template rows; editing one makes the rows the ticket's own.
+ * UI-75: the environment variable table of the Shell settings (template designer and ticket card alike), the shared
+ * {@link renderVariableTable} (UI-76: the Browser variables use the same table). A ticket whose own environment is
+ * empty shows the template rows; editing one makes the rows the ticket's own.
  */
 function renderShellEnvTable(root: HTMLElement, config: IShellComponentConfig, emit: () => void, fallbackEnv: string, options: IShellConfigFormOptions): void {
-	const readOnly = !!options.readOnly;
-	const attach = readOnly ? undefined : options.attachCredentialPicker;
-	const section = append(root, $('div.shell-env-section', { style: 'display: flex; flex-direction: column; gap: 6px;' }));
-	append(section, $('label', { style: LABEL_STYLE, title: 'Environment variables of the script. A value is plain text, a {variable}, or a credential (key icon in the value field).' }, 'Environment (optional)'));
 	const ownText = String(config.shellEnv ?? '');
-	let inherited = !ownText.trim() && !!fallbackEnv.trim();
-	let rows: IShellEnvRow[] = parseShellEnvRows(inherited ? fallbackEnv : ownText);
-	let textMode = false;
-	const note = append(section, $('div.shell-env-template-note', { style: 'display: none; font-size: 11px; opacity: 0.65;' }, 'From the template. Editing a row makes these this ticket\'s own.'));
-	const table = append(section, $('div.shell-env-table', { style: 'display: flex; flex-direction: column; gap: 6px; min-width: 0;' }));
-	const textArea = append(section, $('textarea.shell-env-input', { rows: '3', spellcheck: 'false', style: `${INPUT_STYLE} ${MONO} resize: vertical; display: none;` })) as HTMLTextAreaElement;
-	textArea.placeholder = 'NAME=value, one per line';
-	textArea.title = 'One NAME=value per line; a credential value is written as NAME={{credential:Title/item}}';
-	textArea.readOnly = readOnly;
-
-	const write = () => {
-		config.shellEnv = formatShellEnvRows(rows, inherited ? '' : String(config.shellEnv ?? ''));
-		inherited = false;
-		note.style.display = 'none';
-		emit();
-	};
-
-	let stacked = false;
-	const rowEls: { row: HTMLElement; name: HTMLInputElement; eq: HTMLElement; value: HTMLElement; remove?: HTMLElement; problem: HTMLElement }[] = [];
-	const layoutRow = (r: typeof rowEls[number]) => {
-		r.row.style.gridTemplateColumns = stacked ? 'minmax(0, 1fr) 22px' : 'minmax(96px, 32%) 10px minmax(0, 1fr) 22px';
-		r.name.style.gridColumn = '1';
-		r.name.style.gridRow = '1';
-		r.eq.style.display = stacked ? 'none' : '';
-		r.value.style.gridColumn = stacked ? '1' : '3';
-		r.value.style.gridRow = stacked ? '2' : '1';
-		if (r.remove) {
-			r.remove.style.gridColumn = stacked ? '2' : '4';
-			r.remove.style.gridRow = '1';
-		}
-		r.problem.style.gridColumn = '1 / -1';
-	};
-	const showProblems = () => {
-		const problems = shellEnvRowProblems(rows);
-		rowEls.forEach((r, idx) => {
-			const text = problems.get(idx);
-			r.problem.textContent = text ?? '';
-			r.problem.style.display = text ? 'block' : 'none';
-			r.name.style.borderColor = text ? 'var(--vscode-inputValidation-errorBorder, #f87171)' : '';
-		});
-	};
-
-	const renderRows = () => {
-		clearNode(table);
-		rowEls.length = 0;
-		rows.forEach((rowData, idx) => {
-			const row = append(table, $('div.shell-env-row', { style: 'display: grid; align-items: center; gap: 4px 6px; min-width: 0;' }));
-			row.setAttribute('data-env', rowData.name);
-			const name = append(row, $('input.shell-env-name', { type: 'text', spellcheck: 'false', placeholder: 'NAME', 'aria-label': 'Variable name', style: `${INPUT_STYLE} ${MONO} height: 28px; min-width: 0;` })) as HTMLInputElement;
-			name.value = rowData.name;
-			name.readOnly = readOnly;
-			const eq = append(row, $('span.shell-env-eq', { style: 'opacity: 0.6; font-size: 12px; text-align: center;' }, '='));
-			const valueHost = append(row, $('div.shell-env-value', { style: 'display: flex; min-width: 0;' }));
-			const valueInput = append(valueHost, $('input', { type: 'text', spellcheck: 'false', 'aria-label': `Value of ${rowData.name || 'the variable'}`, style: `${INPUT_STYLE} ${MONO} height: 28px;` })) as HTMLInputElement;
-			valueInput.value = rowData.value;
-			valueInput.placeholder = attach ? 'value or choose a credential' : 'value';
-			valueInput.readOnly = readOnly;
-			const handle = attach ? attach(valueInput, valueHost, `Environment ${rowData.name}`, looksLikeSecretEnvName(rowData.name)) || undefined : undefined;
-			let remove: HTMLElement | undefined;
-			if (!readOnly) {
-				remove = append(row, $('button.shell-env-remove', { type: 'button', title: 'Remove this variable', 'aria-label': `Remove ${rowData.name || 'variable'}`, style: ENV_ICON_BTN },
-					$('span.codicon.codicon-close', { style: 'font-size: 13px;' })));
-				remove.onclick = e => {
-					e.preventDefault();
-					e.stopPropagation();
-					rows = rows.filter((_, i) => i !== idx);
-					write();
-					renderRows();
-				};
-			}
-			const problem = append(row, $('div.shell-env-row-problem', { style: 'display: none; font-size: 11px; color: var(--vscode-errorForeground, #f87171);' }));
-			name.oninput = () => {
-				rows[idx] = { ...rows[idx], name: name.value };
-				const key = name.value.trim();
-				row.setAttribute('data-env', key);
-				handle?.element?.setAttribute('data-field', `Environment ${key}`);
-				handle?.setSecret?.(looksLikeSecretEnvName(key));
-				valueInput.setAttribute('aria-label', `Value of ${key || 'the variable'}`);
-				write();
-				showProblems();
-			};
-			valueInput.addEventListener('input', () => {
-				rows[idx] = { ...rows[idx], value: valueInput.value };
-				write();
-				showProblems();
-			});
-			const r = { row, name, eq, value: valueHost, remove, problem };
-			rowEls.push(r);
-			layoutRow(r);
-		});
-		showProblems();
-	};
-
-	// actions under the table: "+ Add variable", "Manage Credentials" right next to it, "Edit as text" at the end
-	if (!readOnly) {
-		const actions = append(section, $('div.shell-env-actions', { style: 'display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 22px;' }));
-		const addBtn = append(actions, $('button.shell-env-add-btn', {
-			type: 'button',
-			title: 'Add an environment variable (a plain value, a {variable} or a credential)',
-			style: 'display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 11px; font-family: inherit; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit); white-space: nowrap; flex: 0 0 auto;'
-		}, $('span.codicon.codicon-add', { style: 'font-size: 12px;' }), 'Add variable')) as HTMLButtonElement;
-		addBtn.onclick = e => {
-			e.preventDefault();
-			e.stopPropagation();
-			if (textMode) {
-				return;
-			}
-			rows = [...rows, { name: '', value: '' }];
-			renderRows();
-			rowEls[rowEls.length - 1]?.name.focus();
-		};
-		if (attach && options.manageCredentialsLink) {
-			const link = options.manageCredentialsLink();
-			link.style.marginLeft = '0';
-			actions.appendChild(link);
-		}
-		const toggle = append(actions, $('button.shell-env-text-toggle', { type: 'button', title: 'Edit the variables as NAME=value lines', style: `${ENV_LINK} margin-left: auto; opacity: 0.75; color: inherit;` }, 'Edit as text')) as HTMLButtonElement;
-		toggle.onclick = e => {
-			e.preventDefault();
-			e.stopPropagation();
-			textMode = !textMode;
-			if (textMode) {
-				textArea.value = inherited ? fallbackEnv : String(config.shellEnv ?? '');
-			} else {
-				rows = parseShellEnvRows(textArea.value);
-				if (!inherited || textArea.value !== fallbackEnv) {
-					write();
-				}
-				renderRows();
-			}
-			toggle.textContent = textMode ? 'Edit as table' : 'Edit as text';
-			toggle.title = textMode ? 'Back to the variable table' : 'Edit the variables as NAME=value lines';
-			table.style.display = textMode ? 'none' : 'flex';
-			textArea.style.display = textMode ? 'block' : 'none';
-			addBtn.disabled = textMode;
-			addBtn.style.opacity = textMode ? '0.5' : '';
-			note.style.display = inherited && !textMode ? 'block' : 'none';
-		};
-		textArea.oninput = () => {
-			config.shellEnv = textArea.value;
-			inherited = false;
+	const inherited = !ownText.trim() && !!fallbackEnv.trim();
+	renderVariableTable(root, {
+		classPrefix: 'shell-env',
+		heading: 'Environment (optional)',
+		headingTooltip: 'Environment variables of the script. A value is plain text, a {variable}, or a credential (key icon in the value field).',
+		fieldLabelPrefix: 'Environment',
+		rows: parseShellEnvRows(inherited ? fallbackEnv : ownText),
+		inherited,
+		readOnly: options.readOnly,
+		onChange: rows => {
+			config.shellEnv = formatShellEnvRows(rows, inherited ? '' : String(config.shellEnv ?? ''));
 			emit();
-		};
-	} else if (!rows.length) {
-		append(table, $('div', { style: 'font-size: 11px; opacity: 0.6;' }, 'None'));
-	}
-	note.style.display = inherited ? 'block' : 'none';
-	renderRows();
-
-	// UI-70 narrow layout: rows stack (name on top, value below) when the table is narrow
-	const observer = new DisposableResizeObserver('shellEnvTable', entries => {
-		if (!table.isConnected) {
-			observer.dispose();
-			return;
-		}
-		const width = entries[0]?.contentRect.width ?? table.clientWidth;
-		const next = width > 0 && width < ENV_STACK_WIDTH;
-		if (next !== stacked) {
-			stacked = next;
-			table.classList.toggle('stacked', stacked);
-			rowEls.forEach(layoutRow);
-		}
-	}, getWindow(root));
-	observer.observe(table);
+		},
+		onTextChange: text => {
+			config.shellEnv = text;
+			emit();
+		},
+		toText: rows => formatShellEnvRows(rows, String(config.shellEnv ?? '')),
+		problems: shellEnvRowProblems,
+		isSecretName: looksLikeSecretEnvName,
+		attachCredentialPicker: options.attachCredentialPicker,
+		manageCredentialsLink: options.manageCredentialsLink
+	});
 }
 
 // ---------------------------------------------------------------------------------------------

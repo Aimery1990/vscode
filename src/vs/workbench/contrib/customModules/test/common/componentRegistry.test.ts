@@ -177,7 +177,9 @@ suite('validateComponentConfig', () => {
 		assert.deepStrictEqual(codes('http_request', { httpHeaders: 'Accept' }), ['type:httpHeaders']);
 		assert.deepStrictEqual(codes('ssh', { sshPassword: 'hunter2' }), ['plaintextSecret:sshPassword']);
 		assert.deepStrictEqual(codes('browser', { credentials: [{ key: 'k', value: '{SITE_KEY}' }] }), []);
-		assert.deepStrictEqual(codes('browser', { credentials: [{ key: 'k', value: 'plain' }] }), ['plaintextSecret:credentials']);
+		// UI-76: plain values are normal; only a secret-looking name with a plain value is refused for the AI
+		assert.deepStrictEqual(codes('browser', { credentials: [{ key: 'region', value: 'us' }] }), []);
+		assert.deepStrictEqual(codes('browser', { credentials: [{ key: 'api_key', value: 'plain' }] }), ['plaintextSecret:credentials']);
 		assert.deepStrictEqual(codes('python', { pythonEnvMode: 'conda' }), ['enum:pythonEnvMode']);
 	});
 

@@ -16,7 +16,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IEntityPersistenceService, IBaseEntitySnapshot, CustomFieldType, ICustomField, ICustomModule, IOutputSpec, ITableColumnDefinition, ISshRawCommandEntry, generateSmartPythonVarName, detectMediaFileInfo, normalizeSshQuickCommands, normalizeSshCommandsList, cleanInterpolatedSshCommand, buildSshCommandsJsonObject, formatSshCommandsJsonOutput, normalizeNumberFieldValue, normalizeHttpTicketValue, normalizeSshTicketValue, HTTP_REQUEST_CONFIG_KEYS, isHttpTicketValue, isSshTicketValue, httpTicketValueOutputText, sshTicketValueOutputText, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
-import { maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, mergeBrowserRequestHeaders, pickBrowserCredentials, resolveBrowserCredentialUrl, withTicketLoginCredentials } from '../../customModules/common/browserCredentials.js';
+import { browserSecretVariableNames, effectiveBrowserVariables, maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, mergeBrowserRequestHeaders, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
@@ -1954,6 +1954,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							let ticketCreds: unknown = undefined;
 							// UI-71: login credentials the ticket added (credential references only)
 							let ticketLogin: unknown = undefined;
+							// UI-76: the ticket's own variable table (replaces the template's when present)
+							let ticketVariables: unknown = undefined;
 
 							if (inputOverrides[fieldLabel]) {
 								targetUrl = String(inputOverrides[fieldLabel]).trim();
@@ -1968,6 +1970,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 											if (parsed.content) { existingContent = String(parsed.content); }
 											if (Array.isArray(parsed.credentials)) { ticketCreds = parsed.credentials; }
 											if (Array.isArray(parsed.loginCredentials)) { ticketLogin = parsed.loginCredentials; }
+											if (Array.isArray(parsed.variables)) { ticketVariables = parsed.variables; }
 										} catch {
 											targetUrl = trimmed;
 										}
@@ -1979,6 +1982,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									if (metaVal.content) { existingContent = String(metaVal.content); }
 									if (Array.isArray(metaVal.credentials)) { ticketCreds = metaVal.credentials; }
 									if (Array.isArray(metaVal.loginCredentials)) { ticketLogin = metaVal.loginCredentials; }
+									if (Array.isArray(metaVal.variables)) { ticketVariables = metaVal.variables; }
 								}
 							}
 
@@ -1990,8 +1994,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							// Only the masked URL is logged, shown or stored.
 							// CI-34: credential references in the values are resolved here (missing one: the step fails) and masked
 							const browserCredentials = this._createCredentialResolver();
-							const browserCreds = await resolveCredentialRefsInPairs(withTicketLoginCredentials(pickBrowserCredentials(ticketCreds, field.credentials), ticketLogin), browserCredentials);
-							const resolvedBrowserUrl = resolveBrowserCredentialUrl(targetUrl, browserCreds, t => this._interpolateVariables(t, contextVariables));
+							const rawBrowserVars = effectiveBrowserVariables(field.credentials, { loginCredentials: ticketLogin, variables: ticketVariables }).variables;
+							const browserCreds = await resolveCredentialRefsInPairs(rawBrowserVars, browserCredentials);
+							// UI-76: only secret values (credentials, {variables}, secret-looking names) are masked as ••••
+							const resolvedBrowserUrl = resolveBrowserCredentialUrl(targetUrl, browserCreds, t => this._interpolateVariables(t, contextVariables), browserSecretVariableNames(rawBrowserVars));
 							const interpolatedUrl = resolvedBrowserUrl.url;
 							const shownUrl = resolvedBrowserUrl.maskedUrl;
 							const maskBrowserSecrets = (text: string) => maskSecrets(text, resolvedBrowserUrl.secrets);
@@ -2057,6 +2063,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									content: stepOutput,
 									...(Array.isArray(ticketCreds) ? { credentials: ticketCreds } : {}),
 									...(Array.isArray(ticketLogin) ? { loginCredentials: ticketLogin } : {}),
+									...(Array.isArray(ticketVariables) ? { variables: ticketVariables } : {}),
 									lastFetched: new Date().toISOString()
 								});
 								customMetadata[`${fieldLabel}_url`] = shownUrl;
@@ -2075,6 +2082,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									content: stepOutput,
 									...(Array.isArray(ticketCreds) ? { credentials: ticketCreds } : {}),
 									...(Array.isArray(ticketLogin) ? { loginCredentials: ticketLogin } : {}),
+									...(Array.isArray(ticketVariables) ? { variables: ticketVariables } : {}),
 									lastFetched: new Date().toISOString()
 								});
 								customMetadata[`${fieldLabel}_resolved_url`] = targetUrl;
@@ -4227,7 +4235,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					// CI-34: credential references in the values are resolved here (missing one: the step fails) and masked
 					const browserCredentials = this._createCredentialResolver();
 					const browserCredList = await resolveCredentialRefsInPairs(field.credentials, browserCredentials);
-					const resolvedBrowserUrl = resolveBrowserCredentialUrl((field.defaultUrl || '').trim(), browserCredList, t => this._interpolateVariables(t, contextVariables));
+					const resolvedBrowserUrl = resolveBrowserCredentialUrl((field.defaultUrl || '').trim(), browserCredList, t => this._interpolateVariables(t, contextVariables), browserSecretVariableNames(field.credentials));
 					const interpolatedUrl = resolvedBrowserUrl.url.trim();
 					const shownUrl = resolvedBrowserUrl.maskedUrl.trim();
 					if (interpolatedUrl) {
@@ -5831,7 +5839,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		});
 
 		try {
-			const hasCredentialHeaders = !!credentialHeaders && Object.keys(credentialHeaders).length > 0;
+			// UI-76: a URL that carries a secret ({api_key} replaced) is never fetched through the extractor (its browser
+			// session keeps a disk cache) and never cached: the main-process request with the cache disabled
+			const hasCredentialHeaders = (!!credentialHeaders && Object.keys(credentialHeaders).length > 0) || maskText(targetUrl) !== targetUrl;
 			// 1. Try IWebContentExtractorService first (it takes no request headers: skipped when credentials need them)
 			try {
 				const extractorService = hasCredentialHeaders ? undefined : this.instantiationService.invokeFunction(accessor => {
@@ -5922,7 +5932,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const onAbort = () => cts.cancel();
 		controller.signal.addEventListener('abort', onAbort, { once: true });
 		try {
-			const context = await reqService.request({ type: 'GET', url: targetUrl, headers, timeout: 20000, callSite: 'ticketWorkflowRuntime.browser' }, cts.token);
+			const context = await reqService.request({ type: 'GET', url: targetUrl, headers, timeout: 20000, disableCache: true, callSite: 'ticketWorkflowRuntime.browser' }, cts.token);
 			const body = await asText(context);
 			return { statusCode: context.res.statusCode ?? 200, body: body || '' };
 		} finally {

@@ -101,7 +101,8 @@ import { CredentialFieldPicker, createManageCredentialsLink } from '../../custom
 import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
 import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import { getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
-import { BROWSER_LOGIN_CREDENTIAL_KEYS, MASKED_SECRET, maskBrowserCredentials, maskSecrets, pickBrowserCredentials, resolveBrowserCredentialUrl, withTicketLoginCredentials } from '../../customModules/common/browserCredentials.js';
+import { BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
+import { renderVariableTable } from '../../customModules/browser/variableTableView.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
@@ -198,6 +199,7 @@ interface IEditorParts {
 	browserContentDisplay?: HTMLElement;
 	browserCredsMount?: HTMLElement;
 	browserCtxHiddenGroup?: HTMLElement;
+	browserVarChips?: HTMLElement;
 	browserFetchStatus?: HTMLElement;
 	browserPrimitiveCard?: HTMLElement;
 	browserPrimitiveCards?: HTMLElement[];
@@ -9687,7 +9689,8 @@ export class EntityDetailEditor extends EditorPane {
 		// This uses the integrated browser's session partition ('persist:vscode-browser'),
 		// so logged-in cookies and JavaScript dynamic single-page applications (SPA) are executed seamlessly!
 		try {
-			const hasCredentialHeaders = Object.keys(credentialHeaders).length > 0;
+			// UI-76: a URL carrying a secret skips the extractor (its browser session has a disk cache) and is not cached
+			const hasCredentialHeaders = Object.keys(credentialHeaders).length > 0 || shownUrl !== targetUrl;
 			const extractorService = hasCredentialHeaders ? undefined : this._instantiationService.invokeFunction(accessor => accessor.get(IWebContentExtractorService));
 			if (extractorService) {
 				const uri = URI.parse(targetUrl);
@@ -9743,6 +9746,7 @@ export class EntityDetailEditor extends EditorPane {
 					...credentialHeaders
 				},
 				timeout: 20000,
+				disableCache: shownUrl !== targetUrl || Object.keys(credentialHeaders).length > 0,
 				callSite: 'browserPrimitive'
 			};
 			const context = await reqService.request(requestOptions, CancellationToken.None);
@@ -9927,7 +9931,7 @@ export class EntityDetailEditor extends EditorPane {
 			this._notificationService.error(err instanceof Error ? err.message : String(err));
 			return;
 		}
-		const resolved = resolveBrowserCredentialUrl(url, vaultCreds.creds, t => this._interpolateParameters(t));
+		const resolved = resolveBrowserCredentialUrl(url, vaultCreds.creds, t => this._interpolateParameters(t), browserSecretVariableNames(this._getBrowserCredentials(fieldKey)));
 		let finalUrl = resolved.url;
 		let shownUrl = resolved.maskedUrl;
 		if (!/^https?:\/\//i.test(finalUrl)) {
@@ -10005,8 +10009,7 @@ ${rawErr}
    Click the "Open in Tab" or "+ New Tab" button directly above this card to open a browser tab beside and log in.
 
 3. Credentials:
-   Credentials are set in the template. The template author can add a token or key there: referenced in the URL as
-   {name}, or sent as a request header named after it (e.g. Authorization or Cookie).`;
+   Add a token or key in the Variables table of this card (or of the template) and write it in the URL as {name}.`;
 
 				if (contentEl) {
 					contentEl.textContent = formattedNotice;
@@ -10060,49 +10063,46 @@ ${rawErr}
 	}
 
 	/**
-	 * Credentials a fetch of this card uses: always the template's. A credential list stored on the ticket (older
-	 * tickets carry stale copies) is ignored and left untouched.
+	 * UI-76: the variables a fetch of this card uses: the ticket's own table when it has one, otherwise the template's
+	 * plus the UI-71 login credentials of the ticket. A stale `credentials` copy on the ticket is ignored.
 	 */
 	private _getBrowserCredentials(fieldKey: string): ICredentialPair[] {
-		const ticketValue = this._readBrowserTicketValue(fieldKey);
-		// UI-71: plus the login credentials (credential references) the ticket added
-		return withTicketLoginCredentials(pickBrowserCredentials(ticketValue?.credentials, this._findTemplateBrowserField(fieldKey)?.credentials), Reflect.get(ticketValue ?? {}, 'loginCredentials')) as ICredentialPair[];
+		return effectiveBrowserVariables(this._findTemplateBrowserField(fieldKey)?.credentials, this._readBrowserTicketValue(fieldKey)).variables as ICredentialPair[];
 	}
 
 	/**
-	 * UI-71 / UI-73: the always-visible "Login credentials" rows of a browser card: Username / Password, each the shared
-	 * credential field; one Manage Credentials link. Only references are stored on the ticket (`loginCredentials`).
+	 * UI-76: the Variables table of a browser card (the shared table of the Shell environment): name = value rows, a value
+	 * typed or a credential chosen with the key icon; "+ Add variable" with Manage Credentials next to it. A ticket
+	 * without its own rows shows the template's (and its UI-71 login credentials); an edit stores the rows on the ticket
+	 * (`variables`). The URL chips offer the names.
 	 */
-	private _renderBrowserLoginRow(fieldKey: string, mount: HTMLElement): void {
-		const box = append(mount, $('div.browser-login-credentials', { style: 'border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25)); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px;' }));
-		const header = append(box, $('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }));
-		// UI-73: short heading, the help in a tooltip, one Manage Credentials link for the section
-		append(header, $('span', { style: 'font-size: 11px; font-weight: 600;' }, 'Login credentials'));
-		append(header, $('span.codicon.codicon-info', { style: 'font-size: 12px; opacity: 0.6; cursor: help;', title: 'Use {username} / {password} in the URL (e.g. https://{username}:{password}@host/...); a credential not in the URL is sent as a request header named after it.' }));
-		header.appendChild(createManageCredentialsLink(mount.ownerDocument, this._commandService));
-		const readLogin = (): Array<{ key: string; value: string }> => {
-			const raw: unknown = Reflect.get(this._readBrowserTicketValue(fieldKey) ?? {}, 'loginCredentials');
-			return Array.isArray(raw) ? raw.filter(e => e && typeof e.key === 'string' && typeof e.value === 'string') : [];
-		};
-		for (const key of BROWSER_LOGIN_CREDENTIAL_KEYS) {
-			const row = append(box, $('div.browser-login-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;', 'data-login-key': key }));
-			append(row, $('span', { style: 'font-size: 11px; min-width: 72px; opacity: 0.85;' }, key === 'username' ? 'Username' : 'Password'));
-			const host = append(row, $('div', { style: 'flex: 1 1 200px; min-width: 0; display: flex;' }));
-			const input = append(host, $('input', { type: 'text', 'aria-label': `Login ${key}` })) as HTMLInputElement;
-			input.value = readLogin().find(e => e.key === key)?.value ?? '';
-			this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel: `Login ${key}`, secret: false, allowTyping: false });
-			input.addEventListener('change', () => {
-				const value = input.value.trim();
-				const login = readLogin().filter(e => e.key !== key);
-				if (value) {
-					login.push({ key, value });
-				}
-				const current = { ...(this._readBrowserTicketValue(fieldKey) ?? {}), loginCredentials: login };
+	private _renderBrowserVariableTable(fieldKey: string, mount: HTMLElement, onNames: (names: string[]) => void): void {
+		const effective = effectiveBrowserVariables(this._findTemplateBrowserField(fieldKey)?.credentials, this._readBrowserTicketValue(fieldKey));
+		let stored: IBrowserCredentialLike[] = effective.variables;
+		renderVariableTable(mount, {
+			classPrefix: 'browser-var',
+			sectionClass: 'browser-variables',
+			heading: 'Variables',
+			headingTooltip: BROWSER_VARIABLES_TOOLTIP,
+			fieldLabelPrefix: 'Variable',
+			rows: browserVariableRows(stored),
+			inherited: !effective.own && stored.length > 0,
+			readOnly: this._isPreviewMode,
+			onChange: rows => {
+				const variables = browserVariablesFromRows(rows, stored);
+				stored = variables;
+				onNames(browserVariableNames(variables));
+				const current = { ...(this._readBrowserTicketValue(fieldKey) ?? {}), variables };
 				if (!this._isPreviewMode) {
 					void this._persistCustomFieldQuietly(fieldKey, JSON.stringify(current));
 				}
-			});
-		}
+			},
+			problems: browserVariableRowProblems,
+			isSecretName: looksLikeSecretVariableName,
+			attachCredentialPicker: (input, _container, label, secret) => this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel: label, secret, plainTextNotice: 'hint' }),
+			manageCredentialsLink: () => createManageCredentialsLink(mount.ownerDocument, this._commandService)
+		});
+		onNames(browserVariableNames(stored));
 	}
 
 	/**
@@ -10114,10 +10114,7 @@ ${rawErr}
 		return { creds: await resolveCredentialRefsInPairs(this._getBrowserCredentials(fieldKey), resolver), resolver };
 	}
 
-	/**
-	 * Shows the credential names of every browser card, read-only and with values always masked. Credentials are set
-	 * by the template author in the template designer; ticket users cannot see or change them.
-	 */
+	/** UI-76: renders the Variables table of every browser card, and its names as "+ {name}" URL chips. */
 	private _renderBrowserCredentialNames(): void {
 		const cards = (this._pageParts.browserPrimitiveCards ?? []) as HTMLElement[];
 		for (const card of cards) {
@@ -10128,25 +10125,16 @@ ${rawErr}
 			}
 			clearNode(mount);
 			mount.style.display = '';
-			this._renderBrowserLoginRow(fieldKey, mount);
-			const names = maskBrowserCredentials(this._findTemplateBrowserField(fieldKey)?.credentials ?? []).map(c => c.key);
-			if (names.length === 0) {
-				continue;
-			}
-			const note = localize('browserCreds.fromTemplate', "Credentials are set in the template");
-			const box = append(mount, $('div', {
-				title: note,
-				style: 'background: rgba(0,0,0,0.18); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px;'
-			}));
-			const header = append(box, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
-			append(header, $('span', { style: 'font-size: 10.5px; font-weight: 700; color: #a78bfa; text-transform: uppercase; letter-spacing: 0.05em;' }, localize('browserCreds.title', "Credentials")));
-			append(header, $('span', { style: 'font-size: 10px; opacity: 0.55; flex: 1;' }, note));
-			const list = append(box, $('div', { style: 'display: flex; flex-wrap: wrap; gap: 6px;' }));
-			for (const name of names) {
-				append(list, $('span', {
-					style: 'font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.1); font-family: var(--vscode-editor-font-family, monospace);'
-				}, `${name} = ${MASKED_SECRET}`));
-			}
+			const chips = partsOf(card).browserVarChips as HTMLElement | null;
+			this._renderBrowserVariableTable(fieldKey, mount, names => {
+				if (!chips) {
+					return;
+				}
+				clearNode(chips);
+				for (const name of names) {
+					append(chips, $<HTMLButtonElement>('button.browser-insert-ctx-chip.browser-var-chip', { type: 'button', 'data-field-key': fieldKey, 'data-insert': `{${name}}`, style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(167, 139, 250, 0.35); background: rgba(167, 139, 250, 0.1); color: #a78bfa; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: `Insert the variable {${name}} into the URL` }, `+ {${name}}`));
+				}
+			});
 		}
 	}
 
@@ -10162,12 +10150,14 @@ ${rawErr}
 				}
 			} catch { }
 		}
-		// UI-71: the login credential references the ticket added are kept
+		// UI-71 / UI-76: the login credential references and the variable table of the ticket are kept
 		const login: unknown = Reflect.get(this._readBrowserTicketValue(fieldKey) ?? {}, 'loginCredentials');
+		const variables: unknown = Reflect.get(this._readBrowserTicketValue(fieldKey) ?? {}, 'variables');
 		const bData = {
 			url,
 			credentials: creds,
 			...(Array.isArray(login) ? { loginCredentials: login } : {}),
+			...(Array.isArray(variables) ? { variables } : {}),
 			content,
 			lastFetched
 		};
@@ -23572,6 +23562,8 @@ ${interpolatedPrompt}`;
 							...(browserChipsNodes.length ? [
 								withParts(() => $('div.browser-ctx-chips-bar', { style: 'display: flex; flex-wrap: wrap; gap: 5px; align-items: center;' },
 									$('span', { style: 'font-size: 10.5px; opacity: 0.65;' }, 'Insert Output:'),
+									// UI-76: the card's variables first (filled by the Variables table)
+									part('browserVarChips', $('span.browser-var-chips', { style: 'display: contents;' })),
 									...browserChipsNodes
 
 								))
