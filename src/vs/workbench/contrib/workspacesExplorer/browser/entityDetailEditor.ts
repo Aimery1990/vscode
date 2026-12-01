@@ -18093,8 +18093,8 @@ ${rawErr}
 				saveTimer = setTimeout(() => { void edits.then(persist); }, 350);
 			}, {
 				fallback: templateConfig,
-				// CI-107: environment values can reference a credential
-				attachCredentialPicker: (input, _container, label, secret) => this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel: label, secret }),
+				// CI-107 / UI-75: environment values are plain text or a credential; a secret-looking name only gets the hint icon
+				attachCredentialPicker: (input, _container, label, secret) => this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel: label, secret, plainTextNotice: 'hint' }),
 				manageCredentialsLink: () => createManageCredentialsLink(mount.ownerDocument, this._commandService)
 			});
 			void refreshBar();

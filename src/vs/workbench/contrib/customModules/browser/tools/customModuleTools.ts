@@ -18,6 +18,7 @@ import { CARD_OUTPUT_RULES, IAiBasePrimitive, IComponentConfigProp, buildAiBaseP
 import { sortByComponentLabel } from '../../common/componentSort.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../common/componentConfigSchema.js';
 import { CREDENTIAL_MASK, isPlaintextSecretValue } from '../../common/credentialVault.js';
+import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../../common/shellComponent.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
 export const GenerateCustomModuleToolId = 'anyagent_generate_custom_module';
@@ -110,6 +111,10 @@ export function hideSecretValuesForAi(fields: readonly ICustomField[]): ICustomF
 		}
 		if (Array.isArray(copy.httpParams)) {
 			copy.httpParams = copy.httpParams.map(h => secretName.test(h.key || '') && isPlaintextSecretValue(h.value) ? { ...h, value: CREDENTIAL_MASK } : h);
+		}
+		// UI-75: a Shell environment value may be plain text; a secret-looking one is not shown to the AI
+		if (typeof copy.shellEnv === 'string' && copy.shellEnv) {
+			copy.shellEnv = formatShellEnvRows(parseShellEnvRows(copy.shellEnv).map(r => shouldHintCredential(r) ? { ...r, value: CREDENTIAL_MASK } : r), copy.shellEnv);
 		}
 		return copy;
 	});

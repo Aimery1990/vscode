@@ -10,7 +10,7 @@ import { validateComponentConfig } from '../../common/componentConfigSchema.js';
 import { getComponentSpec } from '../../common/componentRegistry.js';
 import {
 	IShellComponentConfig, SHELL_OUTPUT_FIELDS, SHELL_STORED_OUTPUT_MAX_BYTES, buildShellPlan, buildShellTicketValue, computeShellConfirmationHash,
-	effectiveShellConfig, getShellConfirmationKey, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, parseShellEnv,
+	effectiveShellConfig, getShellConfirmationKey, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, parseShellEnv, parseShellEnvRows, formatShellEnvRows, shellEnvRowProblems, shouldHintCredential, looksLikeSecretEnvName,
 	publishShellOutputs, runShellPlan, shellMainOutput, shellTicketValueOutputText, substituteShellVariables, toStoredShellResult
 } from '../../common/shellComponent.js';
 
@@ -95,14 +95,82 @@ suite('shell component (CI-55)', () => {
 			assert.match(planError({ shellScript: '  ' }), /Script is empty/);
 		});
 
-		test('environment lines: forbidden names, plain-text secrets, reserved prefix', () => {
+		test('environment lines: forbidden names, reserved prefix; plain values are allowed (UI-75)', () => {
 			assert.deepStrictEqual(parseShellEnv('A=1\nB = 2').entries, [{ key: 'A', value: '1' }, { key: 'B', value: '2' }]);
 			for (const line of ['BASH_ENV=/tmp/x', 'LD_PRELOAD=/x.so', 'DYLD_INSERT_LIBRARIES=/x', 'ANYAGENT_VAR_name=x', 'IFS=x', '1A=x', 'NOVALUE']) {
 				assert.strictEqual(parseShellEnv(line).errors.length, 1, line);
 			}
-			assert.match(parseShellEnv('API_TOKEN=abc123').errors[0], /looks like a secret/);
+			// UI-75: a secret-looking name may hold plain text (the editor only hints at a credential)
+			assert.deepStrictEqual(parseShellEnv('API_TOKEN=abc123').errors, []);
 			assert.deepStrictEqual(parseShellEnv('API_TOKEN={API_TOKEN}').errors, []);
-			assert.match(planError({ shellScript: 'x', shellEnv: 'PASSWORD=hunter2' }), /Environment: .*secret/);
+			assert.deepStrictEqual(plan({ shellScript: 'x', shellEnv: 'NODE_ENV=production\nPASSWORD=hunter2' }).env, { NODE_ENV: 'production', PASSWORD: 'hunter2' });
+		});
+
+		suite('environment table rows (UI-75)', () => {
+			const REF = '{{credential:Deploy Key/token}}';
+			test('plain values', () => {
+				const rows = parseShellEnvRows('NODE_ENV=production\nPORT=8080');
+				assert.deepStrictEqual(rows, [{ name: 'NODE_ENV', value: 'production' }, { name: 'PORT', value: '8080' }]);
+				assert.strictEqual(formatShellEnvRows(rows), 'NODE_ENV=production\nPORT=8080');
+			});
+			test('credential values', () => {
+				const rows = parseShellEnvRows(`API_TOKEN=${REF}`);
+				assert.deepStrictEqual(rows, [{ name: 'API_TOKEN', value: REF }]);
+				assert.strictEqual(formatShellEnvRows(rows), `API_TOKEN=${REF}`);
+				assert.strictEqual(shouldHintCredential(rows[0]), false);
+			});
+			test('mixed plain, credential and {variable} values round-trip unchanged', () => {
+				const text = `NODE_ENV=production\nAPI_TOKEN=${REF}\nTARGET={target_dir}\nQUOTED="a b"\nEMPTY=`;
+				const rows = parseShellEnvRows(text);
+				assert.deepStrictEqual(rows.map(r => r.name), ['NODE_ENV', 'API_TOKEN', 'TARGET', 'QUOTED', 'EMPTY']);
+				assert.strictEqual(formatShellEnvRows(rows), text);
+				assert.deepStrictEqual(parseShellEnv(formatShellEnvRows(rows)).errors, []);
+			});
+			test('empty text, blank lines, comments and unnamed rows', () => {
+				assert.deepStrictEqual(parseShellEnvRows(''), []);
+				assert.deepStrictEqual(parseShellEnvRows(undefined), []);
+				assert.deepStrictEqual(parseShellEnvRows('\n  \n# note\nA=1\n\n'), [{ name: 'A', value: '1' }]);
+				assert.strictEqual(formatShellEnvRows([]), '');
+				// a row just added (no name yet) is not written
+				assert.strictEqual(formatShellEnvRows([{ name: 'A', value: '1' }, { name: '', value: '' }, { name: '  ', value: 'x' }]), 'A=1');
+				// comments of the previous text are kept
+				assert.strictEqual(formatShellEnvRows([{ name: 'B', value: '2' }], '# note\nA=1'), '# note\nB=2');
+				// a line without "=" stays visible as a row (an invalid name)
+				assert.deepStrictEqual(parseShellEnvRows('NOVALUE'), [{ name: 'NOVALUE', value: '' }]);
+			});
+			test('duplicates are kept as rows and flagged; the last one wins at run time', () => {
+				const rows = parseShellEnvRows('A=1\nA=2');
+				assert.deepStrictEqual(rows, [{ name: 'A', value: '1' }, { name: 'A', value: '2' }]);
+				assert.strictEqual(formatShellEnvRows(rows), 'A=1\nA=2');
+				const problems = shellEnvRowProblems(rows);
+				assert.deepStrictEqual([...problems.keys()], [1]);
+				assert.match(problems.get(1)!, /set twice/);
+				assert.deepStrictEqual(plan({ shellScript: 'x', shellEnv: 'A=1\nA=2' }).env, { A: '2' });
+			});
+			test('spaces around names and values, export prefix', () => {
+				const rows = parseShellEnvRows('  export  NODE_ENV = production  \n B=  two words ');
+				assert.deepStrictEqual(rows, [{ name: 'NODE_ENV', value: 'production' }, { name: 'B', value: 'two words' }]);
+				assert.strictEqual(formatShellEnvRows([{ name: ' C ', value: ' x y ' }]), 'C=x y');
+			});
+			test('row problems: invalid, reserved, value without a name', () => {
+				const problems = shellEnvRowProblems([{ name: '1A', value: 'x' }, { name: 'LD_PRELOAD', value: '/x' }, { name: '', value: 'v' }, { name: '', value: '' }, { name: 'OK', value: '' }]);
+				assert.deepStrictEqual([...problems.keys()], [0, 1, 2]);
+				assert.match(problems.get(0)!, /not a valid name/);
+				assert.match(problems.get(1)!, /cannot be set/);
+				assert.match(problems.get(2)!, /Enter a name/);
+			});
+			test('credential hint: secret-looking name with a plain value only', () => {
+				for (const name of ['API_TOKEN', 'DB_PASSWORD', 'CLIENT_SECRET', 'API_KEY', 'KEY', 'SSH_KEY', 'GITHUB_TOKEN']) {
+					assert.strictEqual(looksLikeSecretEnvName(name), true, name);
+					assert.strictEqual(shouldHintCredential({ name, value: 'plain-value' }), true, name);
+					assert.strictEqual(shouldHintCredential({ name, value: '' }), false, name);
+					assert.strictEqual(shouldHintCredential({ name, value: `{${name}}` }), false, name);
+					assert.strictEqual(shouldHintCredential({ name, value: REF }), false, name);
+				}
+				for (const name of ['NODE_ENV', 'PORT', 'MONKEY', 'KEYBOARD_LAYOUT', 'PATH']) {
+					assert.strictEqual(shouldHintCredential({ name, value: 'production' }), false, name);
+				}
+			});
 		});
 	});
 
@@ -112,7 +180,9 @@ suite('shell component (CI-55)', () => {
 			assert.ok(validateComponentConfig('shell', {}).some(e => e.prop === 'shellScript' && e.code === 'required'));
 			assert.ok(validateComponentConfig('shell', { shellScript: 'ls', shellType: 'fish' }).some(e => e.prop === 'shellType'));
 			assert.ok(validateComponentConfig('shell', { shellScript: 'ls', shellTimeoutSec: 0 }).some(e => e.prop === 'shellTimeoutSec' && e.code === 'invalidValue'));
-			assert.ok(validateComponentConfig('shell', { shellScript: 'ls', shellEnv: 'SECRET_KEY=abc' }).some(e => e.prop === 'shellEnv' && e.code === 'invalidValue'));
+			// UI-75: a plain value for a secret-looking name is valid; a reserved name is not
+			assert.ok(!validateComponentConfig('shell', { shellScript: 'ls', shellEnv: 'SECRET_KEY=abc' }).some(e => e.prop === 'shellEnv'));
+			assert.ok(validateComponentConfig('shell', { shellScript: 'ls', shellEnv: 'LD_PRELOAD=/x.so' }).some(e => e.prop === 'shellEnv' && e.code === 'invalidValue'));
 			// the confirmation marker and the last result are state: the AI cannot write them
 			const ai = validateComponentConfig('shell', { shellScript: 'ls', shellConfirmedHash: 'abc' }, { writableRoles: ['config'] });
 			assert.ok(ai.some(e => e.prop === 'shellConfirmedHash' && e.code === 'notWritable'));

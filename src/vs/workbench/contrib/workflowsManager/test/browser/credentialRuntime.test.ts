@@ -163,7 +163,7 @@ suite('CI-107 credentials in Shell environment values and HTTP headers / params'
 
 	test('Shell plan: env references are never interpolated; the plain-text secret rule accepts references', () => {
 		assert.deepStrictEqual(parseShellEnv(`API_TOKEN=${ENV_REF}`).errors, []);
-		assert.strictEqual(parseShellEnv('API_TOKEN=plain-secret').errors.length, 1, 'plain text for a secret-looking name is still refused');
+		assert.deepStrictEqual(parseShellEnv('API_TOKEN=plain-secret').errors, [], 'UI-75: plain text is allowed (the editor only hints at a credential)');
 		const built = buildShellPlan({ shellScript: 'echo', shellEnv: `API_TOKEN=Bearer ${ENV_REF}` }, { resolve: t => t.replace('{x}', 'X'), baseDir: '/tmp', credentialValues: new Map([['Deploy Key/token', '{x}-literal']]) });
 		assert.ok(built.ok && built.plan.env['API_TOKEN'] === 'Bearer {x}-literal', 'the value is not interpolated again');
 		const missing = buildShellPlan({ shellScript: 'echo', shellEnv: `API_TOKEN=${ENV_REF}` }, { resolve: t => t, baseDir: '/tmp' });

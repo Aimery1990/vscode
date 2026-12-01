@@ -114,10 +114,23 @@ export function effectiveShellConfig(template: IShellComponentConfig, ticketValu
 /** Variables that make a shell run other code or change how it parses (never settable from the config). */
 const FORBIDDEN_ENV_KEYS = new Set(['BASH_ENV', 'ENV', 'ZDOTDIR', 'SHELLOPTS', 'BASHOPTS', 'IFS', 'PS4', 'PROMPT_COMMAND', 'BASH_FUNC', 'NODE_OPTIONS', 'PYTHONSTARTUP']);
 const FORBIDDEN_ENV_PREFIXES = ['LD_', 'DYLD_', 'BASH_FUNC_', SHELL_VARIABLE_ENV_PREFIX];
-/** Names that look like secrets: their value must be a {variable} reference, never plain text. */
-const SECRET_ENV_KEY = /(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH)/i;
+/**
+ * UI-75: names that look like secrets. A plain value is allowed (environment variables are often not secrets); the
+ * editors only show a hint "Consider storing this in a credential".
+ */
+const SECRET_ENV_KEY = /(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH|(^|_)KEY($|_))/i;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const PURE_REFERENCE = /^@?\{\{?[^{}]+\}?\}$/;
+
+/** UI-75: true when an environment variable name looks like a secret (TOKEN, PASSWORD, SECRET, API_KEY, KEY ...). */
+export function looksLikeSecretEnvName(name: string): boolean {
+	return SECRET_ENV_KEY.test(name.trim());
+}
+
+/** True when `name` cannot be set from the config (it changes how the shell starts, or is reserved). */
+function isForbiddenEnvName(name: string): boolean {
+	const upper = name.toUpperCase();
+	return FORBIDDEN_ENV_KEYS.has(upper) || FORBIDDEN_ENV_PREFIXES.some(p => upper.startsWith(p));
+}
 
 export interface IShellEnvEntry {
 	readonly key: string;
@@ -144,18 +157,94 @@ export function parseShellEnv(text: string | undefined): { entries: IShellEnvEnt
 		if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith('\'') && value.endsWith('\'')))) {
 			value = value.slice(1, -1);
 		}
-		const upper = key.toUpperCase();
 		if (!ENV_KEY.test(key)) {
 			errors.push(`line ${idx + 1}: '${key}' is not a valid variable name`);
-		} else if (FORBIDDEN_ENV_KEYS.has(upper) || FORBIDDEN_ENV_PREFIXES.some(p => upper.startsWith(p))) {
+		} else if (isForbiddenEnvName(key)) {
 			errors.push(`line ${idx + 1}: ${key} cannot be set (it changes how the shell starts or is reserved)`);
-		} else if (SECRET_ENV_KEY.test(key) && value && !PURE_REFERENCE.test(value) && !containsCredentialRef(value)) {
-			errors.push(`line ${idx + 1}: ${key} looks like a secret; do not write it in plain text, reference a variable instead (e.g. ${key}={${key}})`);
 		} else {
 			entries.push({ key, value });
 		}
 	});
 	return { entries, errors };
+}
+
+/**
+ * UI-75: one row of the environment variable table of the editors. The stored setting stays `KEY=VALUE` lines
+ * (credential values as `KEY={{credential:Title/item}}`); the table is only another view of those lines.
+ */
+export interface IShellEnvRow {
+	/** Variable name as typed (may still be empty or invalid while editing). */
+	readonly name: string;
+	/** Value as written after `=` (plain text, a {variable} or a {{credential:Title/item}} reference). */
+	readonly value: string;
+}
+
+/**
+ * Splits the shellEnv text into table rows: one row per `KEY=VALUE` line (an `export ` prefix and the spaces around
+ * the name and the value are dropped; quotes are kept as written). Blank lines and `# comments` are not rows; a line
+ * without `=` becomes a row with that text as the name (shown as an invalid name, so nothing is lost silently).
+ */
+export function parseShellEnvRows(text: string | undefined): IShellEnvRow[] {
+	const rows: IShellEnvRow[] = [];
+	for (const raw of String(text ?? '').split(/\r?\n/)) {
+		const line = raw.trim();
+		if (!line || line.startsWith('#')) {
+			continue;
+		}
+		const eq = line.indexOf('=');
+		if (eq < 0) {
+			rows.push({ name: line.replace(/^export\s+/, ''), value: '' });
+			continue;
+		}
+		rows.push({ name: line.slice(0, eq).trim().replace(/^export\s+/, '').trim(), value: line.slice(eq + 1).trim() });
+	}
+	return rows;
+}
+
+/**
+ * Writes table rows back as shellEnv text, one `NAME=VALUE` line per row, in order. A row with no name (a row just
+ * added and not filled in yet) is left out. Comment lines of `previous` are kept at their top.
+ */
+export function formatShellEnvRows(rows: readonly IShellEnvRow[], previous?: string): string {
+	const comments = String(previous ?? '').split(/\r?\n/).filter(l => l.trim().startsWith('#'));
+	const lines = rows
+		.map(r => ({ name: r.name.trim(), value: r.value.trim() }))
+		.filter(r => r.name)
+		.map(r => `${r.name}=${r.value}`);
+	return [...comments, ...lines].join('\n');
+}
+
+/**
+ * Problems of the table rows, by row index: an invalid or reserved name, a value without a name, or a name used twice
+ * (the later row wins at run time). Empty rows have no problem.
+ */
+export function shellEnvRowProblems(rows: readonly IShellEnvRow[]): Map<number, string> {
+	const problems = new Map<number, string>();
+	const seen = new Map<string, number>();
+	rows.forEach((row, idx) => {
+		const name = row.name.trim();
+		if (!name) {
+			if (row.value.trim()) {
+				problems.set(idx, 'Enter a name');
+			}
+			return;
+		}
+		if (!ENV_KEY.test(name)) {
+			problems.set(idx, `'${name}' is not a valid name (letters, digits and _; not starting with a digit)`);
+		} else if (isForbiddenEnvName(name)) {
+			problems.set(idx, `${name} cannot be set (it changes how the shell starts or is reserved)`);
+		} else if (seen.has(name)) {
+			problems.set(idx, `${name} is set twice; the last one is used`);
+		}
+		seen.set(name, idx);
+	});
+	return problems;
+}
+
+/** UI-75: a secret-looking name with a plain value (no {variable} and no credential): the editors show a hint. */
+export function shouldHintCredential(row: IShellEnvRow): boolean {
+	const value = row.value.trim();
+	return looksLikeSecretEnvName(row.name) && value.length > 0 && !containsCredentialRef(value) && !/\{[^{}]+\}/.test(value);
 }
 
 // ---------------------------------------------------------------------------------------------

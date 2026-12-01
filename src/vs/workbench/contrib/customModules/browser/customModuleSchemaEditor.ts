@@ -4217,7 +4217,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: flex; flex-direction: column; gap: 8px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(52, 211, 153, 0.3);'
 					}));
 					const sshHead = append(sshBox, $('div', { style: 'display: flex; align-items: flex-start; gap: 8px;' }));
-					append(sshHead, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4; flex: 1 1 auto; min-width: 0;' }, 'Runs the commands on a remote Linux host over SSH, in order. Use a credential for the user and the password (never plain text); a ticket can change these settings on its card.'));
+					append(sshHead, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4; flex: 1 1 auto; min-width: 0;' }, 'Runs the commands on a remote Linux host over SSH, in order. The user and the password can come from a credential (key icon); a ticket can change these settings on its card.'));
 					sshHead.appendChild(this._manageCredentialsLink());
 					// CI-108: same layout as the ticket card: row 1 Host (wide) / Port (narrow) / Remote folder, row 2 Username /
 					// Password with a compact credential control each, one Manage Credentials button; rows wrap when narrow
@@ -4291,7 +4291,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							}
 						}).catch(() => undefined);
 					}, {
-						attachCredentialPicker: (input, _container, label, secret) => this._attachCredentialPicker(input, label, secret),
+						// UI-75: plain values are normal here; a secret-looking name only gets the hint icon
+						attachCredentialPicker: (input, _container, label, secret) => this._instantiationService.createInstance(CredentialFieldPicker, { input, fieldLabel: label, secret, plainTextNotice: 'hint' }),
 						manageCredentialsLink: () => this._manageCredentialsLink()
 					});
 					void refreshShellBar();
