@@ -4,7 +4,8 @@
 
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
-import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, IWorkspaceLabelsUpdate } from '../common/workspacesExplorer.js';
+import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, IWorkspaceLabelsUpdate, IExistingWorkspaceAddResult } from '../common/workspacesExplorer.js';
+import { decideExistingWorkspaceAdd, describeExistingWorkspaceAdd, IListedWorkspaceRef, IWorkspaceFolderFacts, parseWorkspaceFolderFacts, WORKSPACE_MARKER_FILES } from '../common/workspaceAddExisting.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
 import { canonicalTreeKey, flattenTicketSubtree, ITicketSearchEntry, ITicketSearchIndex } from '../common/ticketSearch.js';
 import { INDEPENDENT_FROM_PARENT_FIELD_KEY, readIndependentFromParent } from '../common/ticketFollowChildren.js';
@@ -24,7 +25,8 @@ import { FileOperation, IFileService } from '../../../../platform/files/common/f
 import { computeExternalWatchRoots, MANAGED_WORKSPACE_WATCH_EXCLUDES } from '../common/workspaceWatchRoots.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
-import { dirname } from '../../../../base/common/resources.js';
+import { basename, dirname } from '../../../../base/common/resources.js';
+import { isLinux } from '../../../../base/common/platform.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
 import { findTemplateForType, setTicketPriorityLine } from '../common/ticketStatusPicker.js';
 import { ITicketRestoreResult, resolveRestoreStatus } from '../common/ticketRestore.js';
@@ -729,6 +731,89 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		await this.saveWorkspace(uri);
 	}
 
+	/** UI-85: the workspace facts of `folder` from its ticket.md / README.md (read only). */
+	private async _readWorkspaceFolderFacts(folder: URI): Promise<IWorkspaceFolderFacts> {
+		for (const segments of WORKSPACE_MARKER_FILES) {
+			try {
+				const text = (await readFileRange(this.fileService, URI.joinPath(folder, ...segments), { length: 32768 })).value.toString();
+				const facts = parseWorkspaceFolderFacts(text);
+				if (facts.isWorkspace) {
+					return facts;
+				}
+			} catch {
+				// missing or unreadable: try the next marker file
+			}
+		}
+		return { isWorkspace: false };
+	}
+
+	/** UI-85: a workspace one level up (the parent) or, when exactly one, one level down from a folder that is none. */
+	private async _findNearbyWorkspace(folder: URI): Promise<IExistingWorkspaceAddResult['suggestion']> {
+		const parent = dirname(folder);
+		if (parent.path !== folder.path && (await this._readWorkspaceFolderFacts(parent)).isWorkspace) {
+			return { uri: parent, name: basename(parent), relation: 'parent' };
+		}
+		try {
+			const stat = await this.fileService.resolve(folder);
+			const dirs = (stat.children ?? []).filter(c => c.isDirectory && !c.name.startsWith('.')).slice(0, 50);
+			const found: URI[] = [];
+			for (const d of dirs) {
+				if ((await this._readWorkspaceFolderFacts(d.resource)).isWorkspace) {
+					found.push(d.resource);
+				}
+			}
+			if (found.length === 1) {
+				return { uri: found[0], name: basename(found[0]), relation: 'child' };
+			}
+		} catch {
+			// not a readable folder
+		}
+		return undefined;
+	}
+
+	async addExistingWorkspace(uri: URI): Promise<IExistingWorkspaceAddResult> {
+		await this.activeUserInitPromise;
+		const folderUri = uri.path.endsWith('.code-workspace') ? dirname(uri) : uri;
+		const folderName = basename(folderUri);
+		const facts = await this._readWorkspaceFolderFacts(folderUri);
+		const items = facts.isWorkspace ? (await this.getWorkspaces()).filter(w => !w.isMissing) : [];
+		const listed: (IListedWorkspaceRef & { readonly item: IWorkspaceItem })[] = [];
+		for (const item of items) {
+			const base = item.uri.path.endsWith('.code-workspace') ? dirname(item.uri) : item.uri;
+			const code = (await this._readWorkspaceFolderFacts(base)).code ?? item.code?.toUpperCase();
+			listed.push({ path: base.path, name: basename(base), code, item });
+		}
+		const removedPaths = this.getRemovedWorkspaceUris().map(u => URI.parse(u).path);
+		const decision = decideExistingWorkspaceAdd(folderUri.path, facts, listed, removedPaths, !isLinux);
+		let workspaceUri: URI | undefined;
+		let suggestion: IExistingWorkspaceAddResult['suggestion'];
+		switch (decision.kind) {
+			case 'add':
+				// registration only: the saved list and the removed list in profile storage, never a file in the folder
+				await this.saveWorkspace(folderUri);
+				workspaceUri = folderUri;
+				break;
+			case 'alreadyListed': {
+				const match = listed.find(l => l.path === decision.workspace.path);
+				if (match && !match.item.isSaved) {
+					await this.saveWorkspace(match.item.uri); // shown from the recent / open folders only: keep it listed
+				}
+				workspaceUri = match?.item.uri ?? folderUri;
+				break;
+			}
+			case 'insideListed':
+			case 'containsListed':
+			case 'codeClash':
+				workspaceUri = listed.find(l => l.path === decision.workspace.path)?.item.uri;
+				break;
+			case 'notWorkspace':
+				suggestion = await this._findNearbyWorkspace(folderUri);
+				break;
+		}
+		const message = describeExistingWorkspaceAdd(decision, folderName, suggestion);
+		return { decision, folderUri, workspaceUri, message, suggestion };
+	}
+
 	async removeWorkspace(uri: URI): Promise<void> {
 		await this.removeSavedWorkspace(uri);
 	}
@@ -789,7 +874,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		this._onDidChangeWorkspaces.fire();
 	}
 
-	async createWorkspace(options: ICreateResourceOptions): Promise<ICreateResourceResult> {
+	async createWorkspace(options: ICreateResourceOptions): Promise<ICreateWorkspaceResult> {
 		// UI-40: nothing is created before the signed-in account is confirmed
 		assertAnyAgentWriteAllowed();
 		// A workspace is only created where the user chose (CI-26): there is no default location
@@ -803,6 +888,16 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		const wsCode = options.code ? options.code.toUpperCase().replace(/[^A-Z0-9]/g, '') : this.generateWorkspaceCodeFromName(options.name);
 
 		const alreadyExists = await this.fileService.exists(targetBaseUri);
+
+		// UI-85: the folder already is a workspace: only register it (same path as "Add Existing Workspace..."), never
+		// rewrite its .agents files, attachments or git settings
+		if (alreadyExists && (await this._readWorkspaceFolderFacts(targetBaseUri)).isWorkspace) {
+			const existing = await this.addExistingWorkspace(targetBaseUri);
+			if (existing.decision.kind !== 'add' && existing.decision.kind !== 'alreadyListed') {
+				throw new Error(existing.message.message);
+			}
+			return { alreadyExists: true, registeredOnly: true, uri: existing.workspaceUri ?? targetBaseUri };
+		}
 
 		// If git repository is specified, ensure Git is cloned / initialized and ready BEFORE creating files
 		if (options.gitRepoUrl) {

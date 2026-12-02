@@ -14,7 +14,7 @@ import { IInstantiationService, ServicesAccessor } from '../../../../platform/in
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { KeyMod, KeyCode } from '../../../../base/common/keyCodes.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -39,6 +39,8 @@ import { REVEAL_ACTIVE_TICKET_COMMAND_ID, WORKSPACES_AUTO_REVEAL_SETTING } from 
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 
 import {
+	ADD_EXISTING_WORKSPACE_COMMAND_ID,
+	IExistingWorkspaceAddResult,
 	WORKSPACES_EXPLORER_VIEWLET_ID,
 	WORKSPACE_PANE_VIEW_ID,
 	IWorkspacesExplorerService
@@ -179,6 +181,75 @@ registerAction2(class NewWorkspaceAction extends Action2 {
 });
 
 // CI-51: one-time explicit migration of long inline ticket field values into `.agents/fields/<key>.txt`.
+// UI-85: register a workspace folder that already exists, without writing any file inside it
+registerAction2(class AddExistingWorkspaceAction extends Action2 {
+	constructor() {
+		super({
+			id: ADD_EXISTING_WORKSPACE_COMMAND_ID,
+			title: localize2('addExistingWorkspace', "Add Existing Workspace..."),
+			tooltip: localize('addExistingWorkspaceTooltip', "Add a workspace folder that already exists to the Managed Workspaces list (its files are not changed)"),
+			category: localize2('anyAgentCategory', "AnyAgent"),
+			f1: true,
+			menu: {
+				id: MenuId.ViewTitle,
+				when: ContextKeyExpr.equals('view', WORKSPACE_PANE_VIEW_ID),
+				group: '1_workspaces',
+				order: 1
+			}
+		});
+	}
+
+	/** `folder` (optional, for scripts and tests): the folder to add, as a URI or a file path; else a folder picker opens. */
+	async run(accessor: ServicesAccessor, folder?: URI | string): Promise<IExistingWorkspaceAddResult | undefined> {
+		const fileDialogService = accessor.get(IFileDialogService);
+		const workspacesExplorerService = accessor.get(IWorkspacesExplorerService);
+		const notificationService = accessor.get(INotificationService);
+		const viewsService = accessor.get(IViewsService);
+		const commandService = accessor.get(ICommandService);
+
+		let folderUri: URI | undefined = typeof folder === 'string' ? (folder.includes('://') ? URI.parse(folder) : URI.file(folder)) : URI.isUri(folder) ? folder : undefined;
+		if (!folderUri) {
+			const picked = await fileDialogService.showOpenDialog({
+				canSelectFolders: true,
+				canSelectFiles: false,
+				canSelectMany: false,
+				title: localize('addExistingWorkspaceDialog', "Add Existing Workspace"),
+				openLabel: localize('addExistingWorkspaceOpenLabel', "Add Workspace")
+			});
+			folderUri = picked?.[0];
+		}
+		if (!folderUri) {
+			return undefined;
+		}
+
+		let result: IExistingWorkspaceAddResult;
+		try {
+			result = await workspacesExplorerService.addExistingWorkspace(folderUri);
+		} catch (err) {
+			notificationService.error(localize('addExistingWorkspaceFailed', "Failed to add the workspace: {0}", (err as Error | undefined)?.message || String(err)));
+			return undefined;
+		}
+
+		const suggestion = result.suggestion;
+		notificationService.prompt(
+			result.message.severity === 'warning' ? Severity.Warning : Severity.Info,
+			result.message.message,
+			suggestion ? [{
+				label: localize('addExistingWorkspaceSuggestion', "Add '{0}'", suggestion.name),
+				run: () => commandService.executeCommand(ADD_EXISTING_WORKSPACE_COMMAND_ID, suggestion.uri)
+			}] : []
+		);
+
+		if (result.workspaceUri) {
+			const pane = await viewsService.openView(WORKSPACE_PANE_VIEW_ID, false);
+			if (pane instanceof MainWorkspaceViewPane) {
+				await pane.revealWorkspace(result.workspaceUri);
+			}
+		}
+		return result;
+	}
+});
+
 registerAction2(class ExternalizeLongTicketFieldsAction extends Action2 {
 	constructor() {
 		super({

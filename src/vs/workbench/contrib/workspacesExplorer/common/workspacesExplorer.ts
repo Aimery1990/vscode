@@ -11,10 +11,13 @@ import { URI } from '../../../../base/common/uri.js';
 import { ITicketLabelDefinition } from './ticketLabels.js';
 import { ITicketSubtreeSummary } from './ticketSubtreeCount.js';
 import { ITicketSearchIndex } from './ticketSearch.js';
+import { ExistingWorkspaceAddDecision, IExistingWorkspaceAddMessage } from './workspaceAddExisting.js';
 
 export const WORKSPACES_EXPLORER_VIEWLET_ID = 'workbench.view.workspacesExplorer';
 export const WORKSPACE_PANE_VIEW_ID = 'workbench.workspacesExplorer.mainPane';
 export const WORKSPACES_EXPLORER_VIEW_ID = WORKSPACE_PANE_VIEW_ID;
+/** UI-85: "Add Existing Workspace..." (optional argument: the folder URI, skips the folder picker). */
+export const ADD_EXISTING_WORKSPACE_COMMAND_ID = 'workbench.action.workspacesExplorer.addExistingWorkspace';
 
 export interface IWorkspaceItem {
 	id: string;
@@ -127,8 +130,22 @@ export interface ICreateResourceResult {
 	code?: string;
 }
 
+/** UI-85: the outcome of {@link IWorkspacesExplorerService.addExistingWorkspace}. */
+export interface IExistingWorkspaceAddResult {
+	readonly decision: ExistingWorkspaceAddDecision;
+	/** The picked folder. */
+	readonly folderUri: URI;
+	/** The workspace to reveal in the tree (the added one, or the listed one it matched); undefined when nothing applies. */
+	readonly workspaceUri?: URI;
+	readonly message: IExistingWorkspaceAddMessage;
+	/** A folder that is not a workspace: a workspace found one level up or down, offered instead. */
+	readonly suggestion?: { readonly uri: URI; readonly name: string; readonly relation: 'parent' | 'child' };
+}
+
 export interface ICreateWorkspaceResult {
 	alreadyExists?: boolean;
+	/** UI-85: the folder already was a workspace: it was only added to the list, none of its files was written. */
+	registeredOnly?: boolean;
 	uri: URI;
 	folderUri?: URI;
 	name?: string;
@@ -187,6 +204,12 @@ export interface IWorkspacesExplorerService {
 	refreshCaches(uri?: URI): void;
 	getWorkspaces(): Promise<IWorkspaceItem[]>;
 	addWorkspace(uri: URI, name?: string): Promise<void>;
+	/**
+	 * UI-85: registers the existing workspace folder `uri` (its ticket.md / README.md says Ticket Type workspace) in the
+	 * Managed Workspaces list (taking it off the removed list), without writing any file inside it. Refuses a folder that
+	 * is not a workspace, lies inside / around a listed workspace, or has the code of a listed workspace.
+	 */
+	addExistingWorkspace(uri: URI): Promise<IExistingWorkspaceAddResult>;
 	removeWorkspace(uri: URI): Promise<void>;
 	scanWorkspaceChildren(workspaceUri: URI, includeRemoved?: boolean): Promise<IWorkspaceChildItem[]>;
 	scanWorkspaceChildrenPaginated(workspaceUri: URI, includeRemoved?: boolean, limit?: number): Promise<IWorkspaceChildrenPage>;

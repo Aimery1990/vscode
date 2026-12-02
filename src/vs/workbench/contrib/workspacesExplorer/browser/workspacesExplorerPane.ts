@@ -36,7 +36,7 @@ import { isMacintosh } from '../../../../base/common/platform.js';
 import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, CanonicalStatusCategory } from '../common/workspacesExplorer.js';
+import { ADD_EXISTING_WORKSPACE_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, CanonicalStatusCategory } from '../common/workspacesExplorer.js';
 import { DEPENDENCY_OUTCOME_FILE_NAME, parseDerivedReason } from '../common/ticketDependencies.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentsManagerService, IAgentCredentialService, IAgentCredential, IAgentItem, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
@@ -580,7 +580,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const text = append(box, $('div', undefined, message));
 		text.style.maxWidth = '100%';
 		text.style.overflowWrap = 'anywhere';
-		const label = kind === 'error' ? localize('anyagent.workspaces.retry', "Retry") : localize('anyagent.workspaces.addWorkspace', "Create or Add Workspace...");
+		const label = kind === 'error' ? localize('anyagent.workspaces.retry', "Retry") : localize('anyagent.workspaces.createWorkspace', "Create Workspace...");
 		const button = append(box, $(kind === 'error' ? 'button.anyagent-workspaces-retry' : 'button.anyagent-workspaces-add'));
 		button.textContent = label;
 		button.title = kind === 'error' ? localize('anyagent.workspaces.retryTooltip', "Load the workspaces again") : label;
@@ -594,6 +594,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 				this.showCreateWorkspaceModal();
 			}
 		});
+		if (kind === 'empty') {
+			// UI-85: register a workspace folder that already exists (no files are written)
+			const addExisting = append(box, $('button.anyagent-workspaces-add-existing'));
+			addExisting.textContent = localize('anyagent.workspaces.addExistingWorkspace', "Add Existing Workspace...");
+			addExisting.title = localize('anyagent.workspaces.addExistingWorkspaceTooltip', "Add a workspace folder that already exists to the list (its files are not changed)");
+			addExisting.style.cssText = 'padding: 4px 12px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); font-size: 12px;';
+			addExisting.addEventListener('click', () => this.commandService.executeCommand(ADD_EXISTING_WORKSPACE_COMMAND_ID));
+		}
 	}
 
 	private updateSelectionVisuals(): void {
@@ -1291,6 +1299,27 @@ export class MainWorkspaceViewPane extends ViewPane {
 		await rendered;
 	}
 
+	/**
+	 * UI-85: shows the workspace card of `workspaceUri` (clears the search, selects the card, scrolls it into view).
+	 * Returns false when the workspace is not in the list.
+	 */
+	async revealWorkspace(workspaceUri: URI): Promise<boolean> {
+		const key = this.getCanonicalId(workspaceUri);
+		const ws = (await this.workspacesExplorerService.getWorkspaces()).find(w => this.getCanonicalId(w.uri) === key || this.getCanonicalId(w.id) === key);
+		if (!ws || this._store.isDisposed) {
+			return false;
+		}
+		this._clearFilter();
+		const wsKey = this.getCanonicalId(ws.id);
+		this.selectedWorkspaceId = wsKey;
+		this.selectedItemId = undefined;
+		this.selectedItemIds.clear();
+		await this.renderContent();
+		const card = this.treeBoxEl ? Array.from(this.treeBoxEl.children).find(el => el.getAttribute('data-ws-id') === wsKey) as HTMLElement | undefined : undefined;
+		card?.scrollIntoView({ block: 'nearest' });
+		return !!card;
+	}
+
 	// --- UI-36: follow the active editor (like the Explorer's `explorer.autoReveal`) ---
 
 	/** Bumped by every reveal; an older reveal still waiting on the workspace list gives up. */
@@ -1634,12 +1663,32 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}, err => this.notificationService.error(`Failed to read the template statuses: ${err}`));
 		};
 
-		const addWsIcon = append(headerIcons, $('span' + ThemeIcon.asCSSSelector(Codicon.add)));
+		const addWsIcon = append(headerIcons, $('span.anyagent-workspaces-create' + ThemeIcon.asCSSSelector(Codicon.add)));
 		addWsIcon.style.cursor = 'pointer';
 		addWsIcon.style.opacity = '0.85';
-		addWsIcon.title = 'Create or Add Workspace...';
+		addWsIcon.title = localize('anyagent.workspaces.createWorkspace', "Create Workspace...");
+		addWsIcon.setAttribute('role', 'button');
+		addWsIcon.setAttribute('aria-label', addWsIcon.title);
 		addWsIcon.onclick = () => {
 			this.showCreateWorkspaceModal();
+		};
+		// UI-85: the workspace list actions as text entries (adding an existing folder is not obvious from an icon)
+		const moreIcon = append(headerIcons, $('span.anyagent-workspaces-more' + ThemeIcon.asCSSSelector(Codicon.ellipsis)));
+		moreIcon.style.cursor = 'pointer';
+		moreIcon.style.opacity = '0.85';
+		moreIcon.title = localize('anyagent.workspaces.moreActions', "More Workspace Actions...");
+		moreIcon.setAttribute('role', 'button');
+		moreIcon.setAttribute('aria-label', moreIcon.title);
+		moreIcon.onclick = (e) => {
+			e.stopPropagation();
+			const r = moreIcon.getBoundingClientRect();
+			this.contextMenuService.showContextMenu({
+				getAnchor: () => ({ x: r.left, y: r.bottom }),
+				getActions: () => [
+					toAction({ id: 'anyagent.workspaces.create', label: localize('anyagent.workspaces.createWorkspace', "Create Workspace..."), run: () => this.showCreateWorkspaceModal() }),
+					toAction({ id: ADD_EXISTING_WORKSPACE_COMMAND_ID, label: localize('anyagent.workspaces.addExistingWorkspace', "Add Existing Workspace..."), run: () => this.commandService.executeCommand(ADD_EXISTING_WORKSPACE_COMMAND_ID) })
+				]
+			});
 		};
 
 		// --- 2. Filter input box ---
@@ -3838,6 +3887,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 				mainWindow.document.removeEventListener('click', wsLinkClickListener);
 				overlay.remove();
 
+				if (res.registeredOnly) {
+					// UI-85: an existing workspace is only added to the list; its files stay as they are
+					this.notificationService.info(`'${res.uri.fsPath}' already is a workspace. It was added to the list; its files were not changed.`);
+					await this.revealWorkspace(res.uri);
+					return;
+				}
 				if (res.alreadyExists) {
 					this.notificationService.warn(`Workspace already exists at '${res.uri.fsPath}'. Opening workspace...`);
 				} else {
