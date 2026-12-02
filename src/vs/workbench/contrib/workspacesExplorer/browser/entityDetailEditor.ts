@@ -19137,7 +19137,9 @@ ${rawErr}
 				col.className = credentialRow ? 'ssh-field ssh-credential-row' : 'ssh-field';
 				col.style.cssText = `display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: ${flex};`;
 				const lbl = document.createElement('label');
-				lbl.style.cssText = 'font-size: 10px; font-weight: 600; opacity: 0.75; text-transform: uppercase; letter-spacing: 0.03em; line-height: 14px; height: 14px; white-space: nowrap;';
+				// UI-84: sentence-case field labels of the shared style, as in the SSH settings panel and the AI Prompt card
+				lbl.className = 'acc-field-label';
+				lbl.style.cssText = 'line-height: 16px; white-space: nowrap;';
 				lbl.textContent = labelText;
 				col.appendChild(lbl);
 
@@ -19184,9 +19186,9 @@ ${rawErr}
 				return inp;
 			};
 
-			const hostInput = createLabeledInput('IP / Host', 'e.g. 192.168.1.100 or {server_ip}', sshHost, 'text', false, '3 1 240px');
+			const hostInput = createLabeledInput('Host / IP', 'e.g. 192.168.1.100 or {server_ip}', sshHost, 'text', false, '3 1 240px');
 			const portInput = createLabeledInput('Port', '22', String(sshPort), 'text', false, '0 0 76px');
-			const cwdInput = createLabeledInput('Remote Dir (CWD)', '~ or /var/www', sshCwd, 'text', false, '2 1 160px');
+			const cwdInput = createLabeledInput('Remote folder', '~ or /var/www', sshCwd, 'text', false, '2 1 160px');
 			const userInput = createLabeledInput('Username', 'root or {ssh_user}', sshUser, 'text', true, '1 1 240px');
 			const passInput = createLabeledInput('Password', '{ssh_pass}', sshPassword, 'password', true, '1 1 240px');
 			// CI-34 / CI-108: Username / Password can reference a credential (Settings → Credentials) instead of plain text
