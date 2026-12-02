@@ -1129,7 +1129,7 @@ function accHiddenAiEditBtn(aiField: string, aiType: string, label: string, curr
  * (icon, title, type pill, run badge, "..." menu) and the subline (a short target text, the "-> var" slot). Parts that
  * are not shown any more (e.g. "Edit with AI") stay in the card, hidden.
  */
-function accInputCardTop(type: string, title: string, rawKey: string, options: { stepBadges: readonly HTMLElement[]; target?: string; hidden?: readonly Node[] }): HTMLElement[] {
+function accInputCardTop(type: string, title: string, rawKey: string, options: { stepBadges: readonly HTMLElement[]; menu: boolean; target?: string; hidden?: readonly Node[] }): HTMLElement[] {
 	const header = part('sectionTitle', withParts(() => accCardHeader({
 		icon: getComponentSpec(type)?.icon ?? Codicon.symbolField,
 		title,
@@ -1137,7 +1137,8 @@ function accInputCardTop(type: string, title: string, rawKey: string, options: {
 		className: 'section-title',
 		actions: [
 			...options.stepBadges,
-			accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': rawKey }, 'acc-input-card-menu-btn'),
+			// UI-81: the "..." button only when the card has a settings target
+			...(options.menu ? [accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': rawKey }, 'acc-input-card-menu-btn')] : []),
 			...(options.hidden?.length ? [$(`span.${ACC_HIDDEN_CLASS}`, undefined, ...options.hidden)] : [])
 		]
 	})));
@@ -2580,22 +2581,8 @@ export class EntityDetailEditor extends EditorPane {
 	 * dialog of a Freestyle ticket, else the template designer on this component).
 	 */
 	private _showInputCardMenu(card: HTMLElement, anchor: HTMLElement): void {
-		const fieldId = card.getAttribute('data-field-id') || '';
-		const items: IAccMenuItem[] = [];
-		if (fieldId && this._isFreestyleStructureEditable()) {
-			items.push({ id: 'settings', label: 'Component settings...', icon: Codicon.settingsGear, run: () => { void this._openComponentSettings(fieldId); } });
-		} else if (!this._isPreviewMode && this._lastCustomModule?.id && this._entityUri) {
-			const mod = this._lastCustomModule;
-			const ticketUri = this._entityUri;
-			items.push({
-				id: 'settings', label: 'Component settings...', icon: Codicon.settingsGear, run: async () => {
-					const input = new CustomModuleSchemaEditorInput(mod.id, mod.name || mod.id, await this._findWorkspaceRootForTicket(ticketUri));
-					input.focusFieldId = fieldId || undefined;
-					await this._editorService.openEditor(input, { pinned: true });
-				}
-			});
-		}
-		accShowMenu(anchor, items);
+		const settingsItem = this._componentSettingsMenuItem(card.getAttribute('data-field-id') || '');
+		accShowMenu(anchor, settingsItem ? [settingsItem] : []);
 	}
 
 	/**
@@ -22915,6 +22902,8 @@ ${interpolatedPrompt}`;
 				// CI-78: a skipped (disabled) card did not run: neutral "Skipped (disabled)", never "Done"
 				const stepSkipped = lastStepRes?.status === 'skipped';
 				const stepCardClass = lastStepRes ? (stepIgnored ? ' ticket-step-ignored' : stepSkipped ? ' ticket-step-skipped' : lastStepRes.status === 'success' ? ' ticket-step-success' : ' ticket-step-failed') : '';
+				// UI-80 (group C): an input card shows its "..." menu only when it has a settings target (UI-81)
+				const hasSettingsMenu = !!this._componentSettingsMenuItem(fieldItem.id || '');
 				const stepBadge = (): HTMLElement[] => lastStepRes ? [part('ticketStepBadgeContainer', $('div.ticket-step-badge-container', { style: 'display: inline-flex; align-items: center; margin-left: auto; margin-right: 8px;' },
 					$('span', { class: `ticket-step-badge ${stepIgnored ? 'ignored' : lastStepRes.status}`, title: stepSkipped ? 'This card did not run' : lastStepRes.error ? textOf(stepIgnored ? `${FAILED_IGNORED_BADGE}: ${lastStepRes.error}` : lastStepRes.error) : undefined },
 						' ',
@@ -23075,7 +23064,7 @@ ${interpolatedPrompt}`;
 					const entryCount = parsedArray?.length ?? 0;
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'dynamic_list' },
 						...accInputCardTop('dynamic_list', k, rawKey, {
-							stepBadges: stepBadge(),
+							stepBadges: stepBadge(), menu: hasSettingsMenu,
 							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'dynamic_list', k, textOf(typeof v === 'string' ? v : JSON.stringify(v)))]
 						}),
 						...accSectionHeader('Entries', { aside: [formatCount(entryCount, 'entry', 'entries')] }),
@@ -23085,7 +23074,7 @@ ${interpolatedPrompt}`;
 					// UI-80: a switch and its On / Off text; a click toggles the value
 					const isChecked = String(v).trim().toLowerCase() === 'true';
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						...accInputCardTop('switch', k, rawKey, { stepBadges: stepBadge(), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'switch', k, isChecked ? 'true' : 'false')] }),
+						...accInputCardTop('switch', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'switch', k, isChecked ? 'true' : 'false')] }),
 						...accSectionHeader('Value'),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.custom-switch-view', { 'data-field-key': textOf(rawKey), 'data-current-val': (isChecked ? 'true' : 'false'), title: `Click to turn ${textOf(k)} ${isChecked ? 'off' : 'on'}` },
 							$('span.acc-switch-value', undefined,
@@ -23106,7 +23095,7 @@ ${interpolatedPrompt}`;
 					];
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
 						...accInputCardTop('select', k, rawKey, {
-							stepBadges: stepBadge(),
+							stepBadges: stepBadge(), menu: hasSettingsMenu,
 							target: formatCount(selectOptions.length, 'option'),
 							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'select', k, textOf(String(v || '')), { 'data-ai-options': textOf(JSON.stringify(fieldItem.options || [])) })]
 						}),
@@ -23130,7 +23119,7 @@ ${interpolatedPrompt}`;
 					});
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
 						...accInputCardTop('multiselect', k, rawKey, {
-							stepBadges: stepBadge(),
+							stepBadges: stepBadge(), menu: hasSettingsMenu,
 							target: formatCount(optionValues.length, 'option'),
 							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'multiselect', k, textOf(String(v || '')), { 'data-ai-options': textOf(JSON.stringify(fieldItem.options || [])) })]
 						}),
@@ -23147,7 +23136,7 @@ ${interpolatedPrompt}`;
 					const nativeVal = toNativeDateValue(kind, stored);
 					const picker = $<HTMLInputElement>('input.acc-input.acc-date-input.acc-value-input', { type: nativeDateInputType(kind), 'data-field-key': textOf(rawKey), 'data-value-kind': kind, value: nativeVal ?? '', 'aria-label': textOf(k), ...(kind !== 'date' && /:\d{2}:\d{2}$/.test(nativeVal || '') ? { step: '1' } : {}) });
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						...accInputCardTop(fType, k, rawKey, { stepBadges: stepBadge(), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, fType, k, textOf(stored))] }),
+						...accInputCardTop(fType, k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, fType, k, textOf(stored))] }),
 						...accSectionHeader('Value'),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.acc-date-field', { style: 'display: flex; flex-direction: column; gap: 4px; min-width: 0;' },
 							picker,
@@ -23177,7 +23166,7 @@ ${interpolatedPrompt}`;
 					accValueGroups.set(endPicker, rangeGroup);
 					const invalid = startNative === undefined || endNative === undefined;
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						...accInputCardTop(pillType, k, rawKey, { stepBadges: stepBadge(), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, rangeType, k, textOf(stored))] }),
+						...accInputCardTop(pillType, k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, rangeType, k, textOf(stored))] }),
 						...accSectionHeader(isRange ? 'Range' : 'Value'),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.acc-date-field', { style: 'display: flex; flex-direction: column; gap: 4px; min-width: 0;' },
 							isRange
@@ -23205,7 +23194,7 @@ ${interpolatedPrompt}`;
 					});
 
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card action-button-group-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						...accInputCardTop('button_group', k, rawKey, { stepBadges: stepBadge(), target: formatCount(buttonsList.length, 'action') }),
+						...accInputCardTop('button_group', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, target: formatCount(buttonsList.length, 'action') }),
 						...accSectionHeader('Actions'),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;' },
 							$('div.action-buttons-group-row', undefined, ...buttonsNodes),
@@ -23238,7 +23227,7 @@ ${interpolatedPrompt}`;
 					const numberTarget = [fieldItem.unit ? `Unit: ${fieldItem.unit}` : '', formatCount(prec, 'decimal')].filter(Boolean).join(' · ');
 					// UI-80: the number in a field-like box; a click edits it (checked by the number rules on save)
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card number-field-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						...accInputCardTop('number', k, rawKey, { stepBadges: stepBadge(), target: textOf(numberTarget), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'number', k, textOf(String(v ?? '')))] }),
+						...accInputCardTop('number', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, target: textOf(numberTarget), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'number', k, textOf(String(v ?? '')))] }),
 						...accSectionHeader('Value'),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.number-field-view.acc-value-box.acc-value-number', { 'data-field-key': textOf(rawKey), 'data-multiline': 'false', title: `Click to edit ${textOf(k)}` },
 							formattedVal ? formattedVal : $('span.acc-value-empty', undefined, 'No number set. Click to enter one.')
@@ -23301,7 +23290,7 @@ ${interpolatedPrompt}`;
 
 					customFieldsContent.push(part(['sectionCards', 'ticketParametersCard'], withParts(() => $('div', { class: `section-card custom-property-card ticket-parameters-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'parameters' },
 						...accInputCardTop('parameters', k, rawKey, {
-							stepBadges: stepBadge(),
+							stepBadges: stepBadge(), menu: hasSettingsMenu,
 							target: formatCount(paramDefs.length, 'variable'),
 							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'parameters', k, textOf(typeof v === 'string' ? v : JSON.stringify(paramValues)))]
 						}),
@@ -25148,7 +25137,7 @@ ${interpolatedPrompt}`;
 
 					// UI-80: the shared card: header ("..." menu), "Outputs" with Sync / copy all / download, the items
 					customFieldsContent.push(part(['sectionCards', 'outputPrimitiveCard', 'resultPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card output-primitive-card result-primitive-card custom-primitive-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'output' },
-						...accInputCardTop('output', k, rawKey, { stepBadges: stepBadge(), target: enabledSpecs.length ? formatCount(enabledSpecs.length, 'item') : '' }),
+						...accInputCardTop('output', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, target: enabledSpecs.length ? formatCount(enabledSpecs.length, 'item') : '' }),
 						...accSectionHeader('Outputs', {
 							aside: [
 								accButton('Sync all', 'secondary', { small: true, icon: Codicon.sync, className: 'output-sync-all-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Sync outputs from the ticket\'s components' } }),
@@ -25173,7 +25162,7 @@ ${interpolatedPrompt}`;
 					const displayExpr = String(displaySchemaField?.wfDisplayValue ?? '').trim();
 					const displayLast = v === undefined || v === null || v === '' ? '' : (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card display-primitive-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'display' },
-						...accInputCardTop('display', k, rawKey, { stepBadges: stepBadge(), target: 'Shown in Live Output while running' }),
+						...accInputCardTop('display', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, target: 'Shown in Live Output while running' }),
 						...accSectionHeader('Expression'),
 						$('div.acc-output.display-expression', { style: 'min-height: 0;' }, displayExpr ? textOf(displayExpr) : accOutputPlaceholder('No expression yet. Set it in the component settings.')),
 						...accSectionHeader('Last value'),
@@ -25253,7 +25242,7 @@ ${interpolatedPrompt}`;
 					const textCardType = fType && fType !== 'text' && fType !== 'textarea' ? fType : (isMultiline ? 'textarea' : 'text');
 					const canCopyText = isMultiline || isJson || fType === 'http_request' || (typeof v === 'string' && v.length > 40);
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': fType },
-						...accInputCardTop(textCardType, k, rawKey, { stepBadges: stepBadge(), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, isMultiline ? 'textarea' : 'text', k, textOf(String(v || '')))] }),
+						...accInputCardTop(textCardType, k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, isMultiline ? 'textarea' : 'text', k, textOf(String(v || '')))] }),
 						...accSectionHeader('Value', { aside: canCopyText ? [accIconButton(Codicon.copy, 'Copy full content', { 'data-field-key': textOf(rawKey) }, 'custom-field-copy-btn')] : [] }),
 						part(['customFieldView', 'customFieldViews', 'descContentBox', 'descContentBoxes'], $(`div.custom-field-view.acc-value-box${isMultiline || isJson ? '.acc-value-multiline' : ''}`, { 'data-field-key': textOf(rawKey), 'data-multiline': (isMultiline ? 'true' : 'false'), title: 'Click to edit' },
 							...displayContent
