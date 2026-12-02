@@ -3926,15 +3926,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const silentBtn = append(actionsRow, $('button.monaco-button.browser-silent-fetch-btn', {
 						style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); transition: all 0.15s ease;'
 					})) as HTMLButtonElement;
-					append(silentBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.cloudDownload)));
-					append(silentBtn, $('span', {}, 'Fetch (Silent)'));
+					// UI-80: the same labels as the Browser card (no icons)
+					append(silentBtn, $('span', {}, 'Fetch page'));
 					silentBtn.title = 'Test Fetch: Fetch webpage in background and extract text/HTML into preview below';
 
 					const openTabBtn = append(actionsRow, $('button.monaco-button.browser-open-tab-btn', {
 						style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(167, 139, 250, 0.15); color: #a78bfa; border: 1px solid rgba(167, 139, 250, 0.35); transition: all 0.15s ease;'
 					})) as HTMLButtonElement;
-					append(openTabBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.linkExternal)));
-					append(openTabBtn, $('span', {}, 'Open in Tab'));
+					append(openTabBtn, $('span', {}, 'Open in tab'));
 
 					// Auto Retry Configuration (default: 3 retries, 1s interval)
 					const retryCfgWrap = append(actionsRow, $('div', {
@@ -3985,8 +3984,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const newTabBtn = append(actionsRow, $('button.monaco-button.browser-new-tab-btn', {
 						style: 'display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(52, 211, 153, 0.15); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); transition: all 0.15s ease;'
 					})) as HTMLButtonElement;
-					append(newTabBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.add)));
-					append(newTabBtn, $('span', {}, 'New Tab'));
+					append(newTabBtn, $('span', {}, 'New tab'));
 					newTabBtn.title = 'Open a new independent browser tab to freely navigate, sign in, or test cookies';
 					newTabBtn.onclick = async () => {
 						this._syncDraft();
@@ -4100,7 +4098,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					const resetPlaceholder = () => {
 						clearNode(contentDisplay);
-						append(contentDisplay, $('span', { style: 'opacity: 0.4; font-style: italic;' }, 'No webpage content extracted yet. Enter a URL above and click "Fetch (Silent)" or "Open in Tab" to test webpage extraction during template design. (This is debug preview only, not saved to ticket instances)'));
+						append(contentDisplay, $('span', { style: 'opacity: 0.4; font-style: italic;' }, 'No webpage content extracted yet. Enter a URL above and click "Fetch page" or "Open in tab" to test webpage extraction during template design. (This is debug preview only, not saved to ticket instances)'));
 					};
 
 					if (field.defaultContent) {
@@ -17312,7 +17310,7 @@ ${rawErr}
    The destination endpoint (${shownUrl}) requires an active authenticated session or blocks unauthenticated automated background crawlers (CORS / Anti-Scraping / 307 Redirect to Login).
 
 2. Interactive Login:
-   Click the "Open in Tab" or "+ New Tab" button directly above this card to open a browser tab beside and log in.
+   Click the "Open in tab" or "New tab" button directly above this card to open a browser tab beside and log in.
 
 3. Credentials:
    Add a token or key in the Variables table above and write it in the URL as {name}.`;
@@ -17332,7 +17330,7 @@ Timestamp: ${timestamp}
 ${rawErr}
 
 --- [SUGGESTED ACTION] ---
-Check the network connection or click "Open in Tab" / "+ New Tab" to inspect the page interactively.`;
+Check the network connection or click "Open in tab" / "New tab" to inspect the page interactively.`;
 
 				contentEl.textContent = formattedErr;
 				field.defaultContent = formattedErr;

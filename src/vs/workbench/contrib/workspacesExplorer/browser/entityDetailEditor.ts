@@ -10783,7 +10783,7 @@ ${rawErr}
    The destination endpoint (${shownUrl}) requires an active authenticated session or blocks unauthenticated automated background crawlers (CORS / Anti-Scraping / 307 Redirect to Login).
 
 2. Interactive Login:
-   Click the "Open in Tab" or "+ New Tab" button directly above this card to open a browser tab beside and log in.
+   Click the "Open in tab" or "New tab" button directly above this card to open a browser tab beside and log in.
 
 3. Credentials:
    Add a token or key in the Variables table of this card (or of the template) and write it in the URL as {name}.`;
@@ -10807,7 +10807,7 @@ ${rawErr}
 
 --- [TROUBLESHOOTING GUIDANCE] ---
 1. Verify that the URL is correct, online, and publicly reachable.
-2. If the site blocks cross-origin requests, click "Open in Tab" or "+ New Tab" to inspect or view the site directly.`;
+2. If the site blocks cross-origin requests, click "Open in tab" or "New tab" to inspect or view the site directly.`;
 
 				if (contentEl) {
 					contentEl.textContent = formattedErr;
@@ -25387,7 +25387,7 @@ ${interpolatedPrompt}`;
 							let itemViewport: Node[];
 							if (!itemText) {
 								const notReadyHint = isBrowserField
-									? 'Web content not fetched yet. Click "Fetch (Silent)" in the Browser card above to extract content.'
+									? 'Web content not fetched yet. Click "Fetch page" in the Browser card above to extract content.'
 									: (isPromptField
 										? 'No AI output generated yet. Run Model or Agent in the Prompt card above or run workflow.'
 										: 'No output data recorded yet.');
