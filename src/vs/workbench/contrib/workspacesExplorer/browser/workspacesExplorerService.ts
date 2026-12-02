@@ -5,7 +5,7 @@
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, IWorkspaceLabelsUpdate, IExistingWorkspaceAddResult } from '../common/workspacesExplorer.js';
-import { decideExistingWorkspaceAdd, describeExistingWorkspaceAdd, IListedWorkspaceRef, IWorkspaceFolderFacts, parseWorkspaceFolderFacts, WORKSPACE_MARKER_FILES } from '../common/workspaceAddExisting.js';
+import { decideExistingWorkspaceAdd, describeExistingWorkspaceAdd, IListedWorkspaceRef, IWorkspaceFolderFacts, parseWorkspaceFolderFacts, readWorkspaceCode, WORKSPACE_MARKER_FILES } from '../common/workspaceAddExisting.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
 import { canonicalTreeKey, flattenTicketSubtree, ITicketSearchEntry, ITicketSearchIndex } from '../common/ticketSearch.js';
 import { INDEPENDENT_FROM_PARENT_FIELD_KEY, readIndependentFromParent } from '../common/ticketFollowChildren.js';
@@ -668,7 +668,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				}
 
 				try {
-					item.code = await this.resolveEntityCode(targetBase);
+					// UI-86: the code written in the workspace's own files, else the old resolution
+					item.code = await this.resolveWorkspaceCode(targetBase);
 				} catch {
 					// Inaccessible or unresolvable code
 				}
@@ -747,6 +748,29 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		return { isWorkspace: false };
 	}
 
+	/**
+	 * UI-86: the code written in `folder`'s own ticket.md / README.md (`.agents` first, see WORKSPACE_MARKER_FILES):
+	 * `Ticket Code`, else the `Workspace ID` prefix; undefined when none of the files has one. Read only.
+	 */
+	async readWorkspaceCodeFromFiles(folder: URI): Promise<string | undefined> {
+		for (const segments of WORKSPACE_MARKER_FILES) {
+			try {
+				const code = readWorkspaceCode((await readFileRange(this.fileService, URI.joinPath(folder, ...segments), { length: 32768 })).value.toString());
+				if (code) {
+					return code;
+				}
+			} catch {
+				// missing or unreadable: try the next file
+			}
+		}
+		return undefined;
+	}
+
+	/** UI-86: the code of the workspace folder `workspaceUri`: from its files, else {@link resolveEntityCode}. */
+	async resolveWorkspaceCode(workspaceUri: URI): Promise<string> {
+		return (await this.readWorkspaceCodeFromFiles(workspaceUri)) ?? this.resolveEntityCode(workspaceUri);
+	}
+
 	/** UI-85: a workspace one level up (the parent) or, when exactly one, one level down from a folder that is none. */
 	private async _findNearbyWorkspace(folder: URI): Promise<IExistingWorkspaceAddResult['suggestion']> {
 		const parent = dirname(folder);
@@ -780,7 +804,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		const listed: (IListedWorkspaceRef & { readonly item: IWorkspaceItem })[] = [];
 		for (const item of items) {
 			const base = item.uri.path.endsWith('.code-workspace') ? dirname(item.uri) : item.uri;
-			const code = (await this._readWorkspaceFolderFacts(base)).code ?? item.code?.toUpperCase();
+			const code = item.code?.toUpperCase(); // UI-86: already read from the workspace's files
 			listed.push({ path: base.path, name: basename(base), code, item });
 		}
 		const removedPaths = this.getRemovedWorkspaceUris().map(u => URI.parse(u).path);
@@ -2139,6 +2163,12 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		// Look up snapshot hierarchy or .agents/*.md on disk
 		let curr: URI | undefined = targetParentUri;
 		while (curr) {
+			// UI-86: the code written in this folder's own ticket.md / README.md wins over a (possibly missing or stale)
+			// stored snapshot, so new ticket IDs use the same code as the workspace card
+			const fileCode = await this.readWorkspaceCodeFromFiles(curr);
+			if (fileCode && fileCode !== 'NONE') {
+				return fileCode;
+			}
 			const snapshot = this.getMetadataSnapshot(curr);
 			if (snapshot && snapshot.entityCode) {
 				const snapCode = snapshot.entityCode.replace(/-0000$/i, '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');

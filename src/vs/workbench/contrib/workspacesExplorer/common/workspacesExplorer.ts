@@ -283,6 +283,10 @@ export interface IWorkspacesExplorerService {
 	createWorkspaceWithNameAndPath(name: string, parentLocationUri: URI, description?: string): Promise<ICreateWorkspaceResult>;
 	generateNextSequentialName(targetParentUri: URI, type: ResourceType, customCode?: string): Promise<{ name: string; code: string }>;
 	resolveEntityCode(targetParentUri: URI, customCode?: string): Promise<string>;
+	/** UI-86: the code of a workspace folder as written in its ticket.md / README.md (Ticket Code, else the Workspace ID prefix); undefined when none. */
+	readWorkspaceCodeFromFiles(folder: URI): Promise<string | undefined>;
+	/** UI-86: {@link readWorkspaceCodeFromFiles}, else {@link resolveEntityCode} (snapshot, other files, folder name). */
+	resolveWorkspaceCode(workspaceUri: URI): Promise<string>;
 	reorderWorkspaces(sourceId: string, targetId: string): Promise<void>;
 	findWorkspaceRootUri(targetUri: URI): Promise<URI>;
 	getMetadataSnapshot(uri: URI | string): IEntityMetadataSnapshot | undefined;

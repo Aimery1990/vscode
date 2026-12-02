@@ -2219,7 +2219,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 				}
 
 				const wsSnapshot = this.workspacesExplorerService.getMetadataSnapshot(ws.uri);
-				let wsPrefix = wsSnapshot?.entityCode || ws.code || '';
+				// UI-86: the code read from the workspace's own files (ws.code) comes first; the snapshot only as a fallback
+				let wsPrefix = ws.code || wsSnapshot?.entityCode || '';
 				if (!wsPrefix && wsSnapshot?.ticketId && wsSnapshot.ticketId.includes('-')) {
 					wsPrefix = wsSnapshot.ticketId.split('-')[0];
 				}

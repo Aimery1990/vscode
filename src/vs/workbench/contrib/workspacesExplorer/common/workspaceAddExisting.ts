@@ -19,7 +19,7 @@ export const WORKSPACE_MARKER_FILES: readonly (readonly string[])[] = [
 export interface IWorkspaceFolderFacts {
 	/** The folder's ticket.md / README.md says `Ticket Type: workspace`. */
 	readonly isWorkspace: boolean;
-	/** The workspace code (`Ticket Code`, else the prefix of `Workspace ID` / `Ticket ID`), upper case; undefined when none. */
+	/** The workspace code ({@link readWorkspaceCode}: `Ticket Code`, else the prefix of `Workspace ID`); undefined when none. */
 	readonly code?: string;
 	/** The `# Heading` or `Title` of the file, when present. */
 	readonly title?: string;
@@ -41,6 +41,19 @@ function cleanCode(raw: string | undefined): string | undefined {
 	return code || undefined;
 }
 
+/**
+ * UI-86: the workspace code written in a ticket.md / README.md: `Ticket Code`, else the prefix of `Workspace ID`
+ * (`ABC-0000` -> `ABC`); upper case, letters and digits only. Undefined when neither is there (or `None`).
+ * Tickets carry their workspace's code in the same lines, so this also reads the code from a ticket's file.
+ */
+export function readWorkspaceCode(text: string | undefined): string | undefined {
+	if (!text) {
+		return undefined;
+	}
+	return cleanCode(readField(text, /^[ \t]*-\s+\*\*Ticket\s+Code\*\*:[ \t]*([^\r\n]*)/im))
+		?? cleanCode(readField(text, /^[ \t]*-\s+\*\*Workspace\s+ID\*\*:[ \t]*([^\r\n]*)/im));
+}
+
 /** Reads the workspace facts from the text of a ticket.md / README.md. */
 export function parseWorkspaceFolderFacts(text: string | undefined): IWorkspaceFolderFacts {
 	if (!text) {
@@ -50,9 +63,7 @@ export function parseWorkspaceFolderFacts(text: string | undefined): IWorkspaceF
 	if (!type || type.toLowerCase() !== 'workspace') {
 		return NOT_A_WORKSPACE;
 	}
-	const code = cleanCode(readField(text, /^[ \t]*-\s+\*\*Ticket\s+Code\*\*:[ \t]*([^\r\n]*)/im))
-		?? cleanCode(readField(text, /^[ \t]*-\s+\*\*Workspace\s+ID\*\*:[ \t]*([^\r\n]*)/im))
-		?? cleanCode(readField(text, /^[ \t]*-\s+\*\*(?:Ticket|Entity)\s+ID\*\*:[ \t]*([^\r\n]*)/im));
+	const code = readWorkspaceCode(text);
 	const title = readField(text, /^[ \t]*-\s+\*\*Title\*\*:[ \t]*([^\r\n]*)/im) ?? text.match(/^#[ \t]+([^\r\n]+)/m)?.[1].trim();
 	return { isWorkspace: true, code, title: title || undefined };
 }

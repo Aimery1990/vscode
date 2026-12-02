@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { decideExistingWorkspaceAdd, describeExistingWorkspaceAdd, IListedWorkspaceRef, parseWorkspaceFolderFacts } from '../../common/workspaceAddExisting.js';
+import { decideExistingWorkspaceAdd, describeExistingWorkspaceAdd, IListedWorkspaceRef, parseWorkspaceFolderFacts, readWorkspaceCode } from '../../common/workspaceAddExisting.js';
 
 suite('workspaceAddExisting (UI-85)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -16,9 +16,9 @@ suite('workspaceAddExisting (UI-85)', () => {
 			assert.deepStrictEqual(parseWorkspaceFolderFacts(WS_TICKET), { isWorkspace: true, code: 'DEMOW', title: 'Demo Space' });
 		});
 
-		test('without Ticket Code the code is the Workspace ID prefix, then the Ticket ID prefix', () => {
+		test('without Ticket Code the code is the Workspace ID prefix; the Ticket ID is not used (UI-86)', () => {
 			assert.strictEqual(parseWorkspaceFolderFacts('- **Workspace ID**: abc-0000\n- **Ticket Type**: workspace\n').code, 'ABC');
-			assert.strictEqual(parseWorkspaceFolderFacts('- **Ticket ID**: XY1-0000\n- **Ticket Type**: `Workspace`\n').code, 'XY1');
+			assert.deepStrictEqual(parseWorkspaceFolderFacts('- **Ticket ID**: XY1-0000\n- **Ticket Type**: `Workspace`\n'), { isWorkspace: true, code: undefined, title: undefined });
 		});
 
 		test('a README with the legacy Entity Type and a Title line', () => {
@@ -31,6 +31,30 @@ suite('workspaceAddExisting (UI-85)', () => {
 			assert.strictEqual(parseWorkspaceFolderFacts('# Just a readme\n').isWorkspace, false);
 			assert.strictEqual(parseWorkspaceFolderFacts('- **Ticket Type**: None\n').isWorkspace, false);
 			assert.strictEqual(parseWorkspaceFolderFacts(undefined).isWorkspace, false);
+		});
+	});
+
+	suite('readWorkspaceCode (UI-86)', () => {
+		test('Ticket Code wins; it is not derived from the folder name', () => {
+			assert.strictEqual(readWorkspaceCode(WS_TICKET), 'DEMOW');
+			assert.strictEqual(readWorkspaceCode('# U85 Listed\n- **Workspace ID**: U85L-0000\n- **Ticket Type**: workspace\n### Profile Data\n- **Ticket Code**: U85L\n'), 'U85L');
+		});
+
+		test('Ticket Code missing or None: the Workspace ID prefix (like Find-Jobs / neoWorkspace)', () => {
+			assert.strictEqual(readWorkspaceCode('- **Workspace ID**: FINDJ-0000\n- **Ticket ID**: FINDJ-0000\n- **Ticket Type**: workspace\n'), 'FINDJ');
+			assert.strictEqual(readWorkspaceCode('- **Workspace ID**: NEOWO-0000\n- **Ticket ID**: neoWorkspace\n- **Ticket Code**: None\n'), 'NEOWO');
+			assert.strictEqual(readWorkspaceCode('- **Workspace ID**: `abc-0000`\n'), 'ABC');
+		});
+
+		test('a ticket file gives its workspace code (same lines)', () => {
+			assert.strictEqual(readWorkspaceCode('- **Workspace ID**: ANYAG-0000\n- **Ticket ID**: ANYAG-0001\n- **Ticket Type**: task\n- **Ticket Code**: ANYAG\n'), 'ANYAG');
+		});
+
+		test('no code lines, only None, or no text: undefined (the caller falls back)', () => {
+			assert.strictEqual(readWorkspaceCode('# Title\n- **Ticket ID**: ABC-0000\n'), undefined);
+			assert.strictEqual(readWorkspaceCode('- **Ticket Code**: None\n- **Workspace ID**: None\n'), undefined);
+			assert.strictEqual(readWorkspaceCode(''), undefined);
+			assert.strictEqual(readWorkspaceCode(undefined), undefined);
 		});
 	});
 
