@@ -283,3 +283,47 @@
 	opacity: 1 !important;
 	filter: none !important;
 }
+
+/* ---------------- Data Table card: flat sections (database, SQL, columns, grid) divided like the other cards ---------------- */
+.monaco-workbench .acc-adopt.acc-adopt-table .table-card-mount.table-card-mount {
+	gap: 14px !important;
+	padding: 0 !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt-table .table-card-mount > div[style] {
+	padding: 0 !important;
+	border: none !important;
+	border-radius: 0 !important;
+	background: transparent !important;
+	box-shadow: none !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt-table .table-card-mount > div[style] + div[style] {
+	/* full-bleed divider between the sections, as wide as the card (see .acc-divider) */
+	margin: 0 calc(-1 * var(--acc-card-pad-x, 16px)) !important;
+	padding: 14px var(--acc-card-pad-x, 16px) 0 !important;
+	border-top: 1px solid var(--acc-border) !important;
+}
+/* the section titles ("Database Storage Binding (SQLite)", "SQL Statement ...", "Table Columns", "Data Grid") */
+.monaco-workbench .acc-adopt.acc-adopt-table .table-card-mount > div[style] > div:first-child > :is(span, div)[style*='font-weight']:first-child,
+.monaco-workbench .acc-adopt.acc-adopt-table .table-card-mount > div[style] > div:first-child > div:first-child > :is(span, button)[style*='font-weight'] {
+	color: var(--acc-fg) !important;
+	font-size: 13px !important;
+	font-weight: 600 !important;
+	text-transform: none !important;
+	letter-spacing: normal !important;
+	opacity: 1 !important;
+}
+/* the column bar's collapse toggle reads as a section title, not a button */
+.monaco-workbench .acc-adopt.acc-adopt.acc-adopt-table .table-card-mount > div[style] > div:first-child > button:first-child {
+	padding: 0 !important;
+	border: none !important;
+	background: transparent !important;
+	color: var(--acc-fg) !important;
+	font-size: 13px !important;
+	font-weight: 600 !important;
+	text-transform: none !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt.acc-adopt-table .table-card-mount > div[style] > div:first-child > div:first-child > span[style*='font-size: 10px']:last-child:not(:first-child) {
+	color: var(--acc-muted) !important;
+	font-size: 11px !important;
+	font-weight: 400 !important;
+}
