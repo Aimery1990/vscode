@@ -15,7 +15,9 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
-import { IComponentDetail } from '../common/componentDetail.js';
+import { componentDetailToMarkdown, IComponentDetail } from '../common/componentDetail.js';
+import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ComponentDetailEditorInput } from './componentDetailEditorInput.js';
 
 /**
@@ -30,7 +32,12 @@ const STYLE = `
 .anyag-cdt-page { max-width: 880px; margin: 0 auto; padding: 20px 24px 40px; box-sizing: border-box; display: flex; flex-direction: column; gap: 22px; }
 .anyag-cdt-header { display: flex; align-items: flex-start; gap: 12px; }
 .anyag-cdt-header-icon { font-size: 28px !important; color: var(--vscode-symbolIcon-moduleForeground, var(--vscode-foreground)); flex-shrink: 0; margin-top: 2px; }
-.anyag-cdt-header-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.anyag-cdt-header-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.anyag-cdt-copy { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--vscode-icon-foreground, var(--vscode-foreground)); cursor: pointer; }
+.anyag-cdt-copy:hover { background: var(--vscode-toolbar-hoverBackground); }
+.anyag-cdt-copy:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.anyag-cdt-copy.copied { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green, var(--vscode-foreground))); }
+.anyag-cdt-copy .codicon { font-size: 16px; }
 .anyag-cdt-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
 .anyag-cdt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .anyag-cdt-chip { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35)); color: var(--vscode-descriptionForeground); }
@@ -82,8 +89,15 @@ function ensureStyle(): void {
 	}
 }
 
-/** Renders the detail page of a component into `parent` (exported for tests). */
-export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail): void {
+const COPY_TITLE = 'Copy all information';
+const COPIED_TITLE = 'Copied';
+const COPIED_MS = 1500;
+
+/**
+ * Renders the detail page of a component into `parent` (exported for tests). With `copy`, the header gets a
+ * "Copy all information" icon button (UI-78) that hands the page as Markdown to `copy`.
+ */
+export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, copy?: (markdown: string) => Promise<void>, disposables?: DisposableStore): void {
 	const page = append(parent, $('div.anyag-cdt-page', { 'data-type': d.type }));
 
 	// Header
@@ -103,6 +117,26 @@ export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail):
 	}
 	if (d.purpose && d.purpose !== d.summary) {
 		append(headerText, $('div.anyag-cdt-purpose')).textContent = d.purpose;
+	}
+	if (copy) {
+		const btn = append(header, $<HTMLButtonElement>('button.anyag-cdt-copy', { type: 'button', title: COPY_TITLE, 'aria-label': COPY_TITLE }));
+		const icon = append(btn, $(ThemeIcon.asCSSSelector(Codicon.copy)));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const setState = (copied: boolean) => {
+			icon.className = ThemeIcon.asClassName(copied ? Codicon.check : Codicon.copy);
+			btn.classList.toggle('copied', copied);
+			btn.title = copied ? COPIED_TITLE : COPY_TITLE;
+			btn.setAttribute('aria-label', copied ? COPIED_TITLE : COPY_TITLE);
+		};
+		disposables?.add({ dispose: () => { if (timer) { clearTimeout(timer); } } });
+		btn.onclick = async () => {
+			await copy(componentDetailToMarkdown(d));
+			setState(true);
+			if (timer) {
+				clearTimeout(timer);
+			}
+			timer = setTimeout(() => { timer = undefined; setState(false); }, COPIED_MS);
+		};
 	}
 
 	const section = (id: string, icon: ThemeIcon, title: string, count?: number): HTMLElement => {
@@ -236,12 +270,14 @@ export class ComponentDetailEditor extends EditorPane {
 	static readonly ID = 'workbench.editor.anyagentComponentDetail';
 
 	private _root: HTMLElement | undefined;
+	private readonly _renderDisposables = this._register(new DisposableStore());
 
 	constructor(
 		group: IEditorGroup,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IThemeService themeService: IThemeService,
-		@IStorageService storageService: IStorageService
+		@IStorageService storageService: IStorageService,
+		@IClipboardService private readonly _clipboardService: IClipboardService
 	) {
 		super(ComponentDetailEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -258,10 +294,12 @@ export class ComponentDetailEditor extends EditorPane {
 		}
 		clearNode(this._root);
 		this._root.scrollTop = 0;
-		renderComponentDetail(this._root, input.detail);
+		this._renderDisposables.clear();
+		renderComponentDetail(this._root, input.detail, text => this._clipboardService.writeText(text), this._renderDisposables);
 	}
 
 	override clearInput(): void {
+		this._renderDisposables.clear();
 		if (this._root) {
 			clearNode(this._root);
 		}

@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { getComponentDetail } from '../../common/componentDetail.js';
+import { componentDetailToMarkdown, getComponentDetail } from '../../common/componentDetail.js';
 import { documentedOutputs, getAllComponentSpecs } from '../../common/componentRegistry.js';
 
 suite('componentDetail (UI-77)', () => {
@@ -43,5 +43,48 @@ suite('componentDetail (UI-77)', () => {
 		assert.strictEqual(d.builtIn, false);
 		assert.ok(d.pipeline.steps.length > 0);
 		assert.deepStrictEqual(d.inputs, []);
+	});
+
+	test('UI-78: the Markdown copy holds every part of the page, in page order', () => {
+		for (const spec of getAllComponentSpecs()) {
+			const d = getComponentDetail(spec.type);
+			const md = componentDetailToMarkdown(d);
+			assert.ok(md.startsWith(`# ${d.name}\n`), `${spec.type}: title`);
+			for (const part of [d.category, d.group, 'Built-in', d.summary, `**Type**: \``, '**Category**:', '**Use in**:', '**Source**:', d.pipeline.headline, d.variableResolution]) {
+				assert.ok(md.includes(part), `${spec.type}: ${part}`);
+			}
+			for (const i of d.inputs) {
+				assert.ok(md.includes(i.name) && md.includes(i.description), `${spec.type}: input ${i.name}`);
+				if (i.defaultValue) {
+					assert.ok(md.includes(`default: ${i.defaultValue}`), `${spec.type}: default of ${i.name}`);
+				}
+				if (i.allowed?.length) {
+					assert.ok(md.includes(`Allowed values: ${i.allowed.join(', ')}`), `${spec.type}: allowed of ${i.name}`);
+				}
+			}
+			for (const o of d.outputs) {
+				assert.ok(md.includes(o.name) && md.includes(o.description), `${spec.type}: output ${o.name}`);
+			}
+			for (const st of d.pipeline.steps) {
+				assert.ok(md.includes(st.step) && md.includes(st.detail), `${spec.type}: step ${st.step}`);
+			}
+			for (const row of d.configuration) {
+				assert.ok(md.includes(`**${row.name}**: ${row.desc}`), `${spec.type}: config ${row.name}`);
+			}
+			for (const ex of d.syntaxExamples) {
+				assert.ok(md.includes(ex), `${spec.type}: syntax`);
+			}
+			for (const t of [...d.tips, ...d.notes]) {
+				assert.ok(md.includes(t), `${spec.type}: tip / note`);
+			}
+			const order = ['## Overview', '## Inputs', '## Outputs', '## How it runs', '## Variable reference syntax'].map(h => md.indexOf(h));
+			assert.ok(order.every((v, k) => v > 0 && (k === 0 || v > order[k - 1])), `${spec.type}: section order ${order}`);
+			assert.ok(!md.includes('[object'), `${spec.type}: no stringified objects`);
+		}
+	});
+
+	test('UI-78: inline code survives backticks', () => {
+		const d = { ...getComponentDetail('text'), syntaxExamples: ['a `b` c'] };
+		assert.ok(componentDetailToMarkdown(d).includes('- ``a `b` c``'));
 	});
 });

@@ -131,3 +131,128 @@ export function getComponentDetail(type: string, label?: string, componentRef?: 
 		notes: spec ? [...spec.notes] : []
 	};
 }
+
+/** Inline code span that survives backticks in the text. */
+function mdCode(text: string): string {
+	const ticks = (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0);
+	const fence = '`'.repeat(ticks + 1);
+	const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+	return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/**
+ * UI-78: the whole component detail page as readable Markdown (the "Copy all information" button), in the order of
+ * the page: title, chips, purpose, overview, facts, inputs, outputs, how it runs, designer configuration, reference
+ * syntax, tips and notes.
+ */
+export function componentDetailToMarkdown(d: IComponentDetail): string {
+	const out: string[] = [];
+	const blank = () => { if (out.length && out[out.length - 1] !== '') { out.push(''); } };
+	out.push(`# ${d.name}`);
+	blank();
+	const chips = [d.category, d.group, d.builtIn ? 'Built-in' : ''].filter(c => !!c);
+	if (chips.length) {
+		out.push(chips.join(' | '));
+		blank();
+	}
+	if (d.purpose && d.purpose !== d.summary) {
+		out.push(d.purpose);
+		blank();
+	}
+
+	out.push('## Overview');
+	blank();
+	out.push(d.summary);
+	if (d.description) {
+		blank();
+		out.push(d.description);
+	}
+	blank();
+	out.push(`- **Type**: ${mdCode(d.type)}`);
+	out.push(`- **Category**: ${d.group && d.category ? `${d.category} (${d.group})` : (d.category || d.group)}`);
+	out.push(`- **Use in**: ${d.usableIn.join(', ')}`);
+	out.push(`- **Source**: ${d.source}`);
+	blank();
+
+	out.push(`## Inputs (${d.inputs.length})`);
+	blank();
+	if (!d.inputs.length) {
+		out.push('No settings besides the title.');
+	}
+	for (const i of d.inputs) {
+		const extra = [i.required ? 'required' : '', i.defaultValue !== undefined && i.defaultValue !== '' ? `default: ${i.defaultValue}` : ''].filter(x => !!x);
+		out.push(`- ${mdCode(i.name)} (${i.kind}${extra.length ? `, ${extra.join(', ')}` : ''}): ${i.description}`);
+		if (i.allowed?.length) {
+			out.push(`  - Allowed values: ${i.allowed.join(', ')}`);
+		}
+	}
+	blank();
+
+	out.push(`## Outputs (published variables) (${d.outputs.length})`);
+	blank();
+	if (!d.outputs.length) {
+		out.push('Publishes no variable.');
+	}
+	for (const o of d.outputs) {
+		const head = o.type ? `${mdCode(o.name)} (${o.type})` : mdCode(o.name);
+		out.push(`- ${head}${o.description ? `: ${o.description}` : ''}`);
+		if (o.example) {
+			out.push(`  - Example: ${mdCode(o.example)}`);
+		}
+	}
+	blank();
+
+	out.push('## How it runs');
+	blank();
+	out.push(`**${d.pipeline.headline}**`);
+	blank();
+	for (const st of d.pipeline.steps) {
+		out.push(`- **${st.step}**: ${st.detail}`);
+	}
+	if (d.pipeline.downstreamPassing) {
+		blank();
+		out.push(`**Downstream workflow propagation**: ${d.pipeline.downstreamPassing}`);
+	}
+	blank();
+
+	if (d.configuration.length) {
+		out.push(`## Designer configuration (${d.configuration.length})`);
+		blank();
+		for (const row of d.configuration) {
+			out.push(`- **${row.name}**: ${row.desc}`);
+		}
+		blank();
+	}
+
+	out.push('## Variable reference syntax');
+	blank();
+	for (const ex of d.syntaxExamples) {
+		if (ex.includes('\n')) {
+			const fence = ex.includes('```') ? '~~~~' : '```';
+			out.push(fence, ex, fence);
+		} else {
+			out.push(`- ${mdCode(ex)}`);
+		}
+	}
+	if (d.variableResolution) {
+		blank();
+		out.push(d.variableResolution);
+	}
+	blank();
+
+	if (d.tips.length || d.notes.length) {
+		out.push('## Tips and notes');
+		blank();
+		for (const t of d.tips) {
+			out.push(`- Tip: ${t}`);
+		}
+		for (const n of d.notes) {
+			out.push(`- Note: ${n}`);
+		}
+		blank();
+	}
+	while (out.length && out[out.length - 1] === '') {
+		out.pop();
+	}
+	return out.join('\n') + '\n';
+}

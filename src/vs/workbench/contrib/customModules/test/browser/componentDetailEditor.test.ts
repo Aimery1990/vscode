@@ -7,7 +7,8 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { renderComponentDetail } from '../../browser/componentDetailEditor.js';
 import { ComponentDetailEditorInput } from '../../browser/componentDetailEditorInput.js';
-import { getComponentDetail } from '../../common/componentDetail.js';
+import { componentDetailToMarkdown, getComponentDetail } from '../../common/componentDetail.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 
 suite('componentDetailEditor (UI-77)', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -45,4 +46,29 @@ suite('componentDetailEditor (UI-77)', () => {
 		assert.strictEqual(a.getName(), 'AI Prompt (Model / Agent)');
 		assert.strictEqual(k1.getName(), 'A');
 	});
+
+	test('UI-78: the copy button copies the page as Markdown and shows Copied with a check icon', async () => {
+		const d = getComponentDetail('prompt');
+		const host = mainWindow.document.createElement('div');
+		const disposables = store.add(new DisposableStore());
+		const copied: string[] = [];
+		renderComponentDetail(host, d, async text => { copied.push(text); }, disposables);
+		const btn = host.querySelector<HTMLButtonElement>('.anyag-cdt-header .anyag-cdt-copy');
+		assert.ok(btn);
+		assert.strictEqual(btn.title, 'Copy all information');
+		assert.strictEqual(btn.getAttribute('aria-label'), 'Copy all information');
+		assert.ok(btn.querySelector('.codicon-copy'));
+		btn.click();
+		await new Promise(r => setTimeout(r, 0));
+		assert.deepStrictEqual(copied, [componentDetailToMarkdown(d)]);
+		assert.strictEqual(btn.title, 'Copied');
+		assert.ok(btn.querySelector('.codicon-check'));
+		assert.ok(renderWithoutCopyHasNoButton(), 'no button without a copy callback');
+	});
 });
+
+function renderWithoutCopyHasNoButton(): boolean {
+	const host = mainWindow.document.createElement('div');
+	renderComponentDetail(host, getComponentDetail('python'));
+	return !host.querySelector('.anyag-cdt-copy');
+}
