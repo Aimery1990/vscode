@@ -108,6 +108,9 @@
 	background: var(--vscode-button-background) !important;
 	color: var(--vscode-button-foreground) !important;
 }
+.monaco-workbench .acc-adopt.acc-adopt button:is(.acc-adopt-primary, .check-run-btn, .tts-send-btn):not(.acc-btn) :is(.codicon, span, svg) {
+	color: inherit !important;
+}
 .monaco-workbench .acc-adopt.acc-adopt button:is(.acc-adopt-primary, .check-run-btn, .tts-send-btn):not(.acc-btn):hover:not(:disabled) {
 	background: var(--vscode-button-hoverBackground) !important;
 }
