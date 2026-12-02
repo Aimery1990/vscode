@@ -2753,6 +2753,10 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		part('sectionTitle', chrome.header);
+		if (!this._componentSettingsMenuItem(fieldId)) {
+			// nothing to offer (e.g. preview): no "..." (like the other shared-style cards)
+			chrome.menuButton.classList.add(ACC_HIDDEN_CLASS);
+		}
 		// the shared card helpers look the "-> var" slot and the footer up under these roles (UI-79 named them)
 		part('promptVarSlot', chrome.varSlot);
 		part('promptCardFooter', chrome.footer);
