@@ -18,6 +18,20 @@ export const ACC_STYLED_SETTINGS_TYPES: ReadonlySet<string> = new Set([
 	'git',
 	'ssh',
 	'http_request',
+	// UI-80 group B (browser/componentCardAdopt.ts)
+	'browser',
+	'check',
+	'table',
+	'attachment',
+	'media_player',
+	'tts',
+	'voice_note',
+	'sub_workflow',
+	'run_tickets',
+	'create_tickets',
+	'get_ticket',
+	'get_tickets',
+	'get_outputs',
 	// UI-80 group C (inputComponentDisplay.ts)
 	...ACC_INPUT_COMPONENT_TYPES,
 ]);
@@ -34,6 +48,20 @@ const TYPE_LABELS: Record<string, string> = {
 	git: 'Git',
 	ssh: 'SSH',
 	http_request: 'HTTP request',
+	// UI-80 group B
+	browser: 'Browser',
+	check: 'Check',
+	table: 'Data table',
+	attachment: 'Attachment',
+	media_player: 'MP3 / MP4 player',
+	tts: 'Audio / TTS',
+	voice_note: 'Voice note',
+	sub_workflow: 'Call sub-workflow',
+	run_tickets: 'Run tickets',
+	create_tickets: 'Create tickets',
+	get_ticket: 'Get ticket',
+	get_tickets: 'Get tickets',
+	get_outputs: 'Get outputs',
 };
 
 /** Short name of a component type in sentence case ("HTTP request"); unknown types: the type id with spaces. */

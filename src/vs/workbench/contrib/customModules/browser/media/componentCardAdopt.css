@@ -1,0 +1,282 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * UI-80 (group B): adopted component cards and settings panels (see componentCardAdopt.ts). Their inner controls are
+ * still built with inline styles (fixed colors for a dark theme); inside `.acc-adopt` they are drawn like the shared
+ * controls of componentCard.css instead. Theme tokens only. `!important` is needed to win over the inline styles, and
+ * the doubled `.acc-adopt.acc-adopt` scope outranks the ticket page's light theme remapping (ticketPageLightTheme.ts);
+ * `display` is never changed here (the components show / hide their parts with it).
+ */
+
+/* ---------------- subline: moved badges read as plain text ---------------- */
+.monaco-workbench .acc-adopt.acc-adopt .acc-adopt-target [style] {
+	background: none !important;
+	border: 0 !important;
+	padding: 0 !important;
+	color: inherit !important;
+	font-size: inherit !important;
+	font-family: inherit !important;
+	font-weight: 400 !important;
+	text-transform: none !important;
+	letter-spacing: normal !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt .acc-adopt-target {
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px 12px;
+}
+
+/* ---------------- fields ---------------- */
+.monaco-workbench .acc-adopt.acc-adopt :is(input:not([type]), input[type='text'], input[type='number'], input[type='url'], input[type='search'], input[type='password'], textarea, select):not(.acc-input, .acc-select, .acc-textbox-area, [class*='search-input'], [class*='dropdown'] *, [class*='autocomplete'] *) {
+	box-sizing: border-box !important;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	color: var(--vscode-input-foreground, var(--acc-fg)) !important;
+	font-size: 12.5px !important;
+	outline: none;
+}
+.monaco-workbench .acc-adopt.acc-adopt :is(input, textarea, select):not(.acc-input, .acc-select, [class*='search-input']):focus {
+	border-color: var(--acc-focus) !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt :is(input:not([type]), input[type='text'], input[type='number'], input[type='url'], input[type='password'], select):not(.acc-input, .acc-select, [class*='search-input'], [class*='dropdown'] *, [class*='autocomplete'] *) {
+	min-height: 28px;
+	padding-left: 10px !important;
+	padding-right: 10px !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt input[type='number']:not(.acc-input) {
+	padding-left: 6px !important;
+	padding-right: 4px !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt textarea:not(.acc-textbox-area) {
+	padding: 8px 10px !important;
+	line-height: 1.55 !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt ::placeholder {
+	color: var(--vscode-input-placeholderForeground, var(--acc-muted)) !important;
+	font-style: italic;
+}
+.monaco-workbench .acc-adopt.acc-adopt input[type='checkbox'] {
+	accent-color: var(--vscode-button-background);
+}
+/* tokenized displays that stand in for an input (click to edit) */
+.monaco-workbench .acc-adopt.acc-adopt .prompt-tokenized-display:not(.acc-textbox-area) {
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	color: var(--vscode-input-foreground, var(--acc-fg)) !important;
+}
+
+/* ---------------- buttons ---------------- */
+.monaco-workbench .acc-adopt.acc-adopt button:not(.acc-btn, .acc-icon-btn, .acc-chip, .acc-toggle, .acc-link, .acc-menu-item, .acc-select, .acc-adopt-chip, .credential-manage-link, [class*='dropdown'] *, [class*='autocomplete'] *, [class*='model-list'] *, .anyagent-output-var-chip, .prompt-token-pill, [role='tab'], [role='switch'], [role='option'], [class*='insert-ctx-chip'], [class*='ctx-more-btn'], [class*='insert-chip'], [class*='ref-chip']) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	box-sizing: border-box;
+	min-height: 26px;
+	padding: 2px 12px !important;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--vscode-button-border, var(--acc-border)) !important;
+	background: var(--vscode-button-secondaryBackground, transparent) !important;
+	color: var(--vscode-button-secondaryForeground, var(--acc-fg)) !important;
+	font-family: var(--vscode-font-family) !important;
+	font-size: 12px !important;
+	font-weight: 500 !important;
+	opacity: 1;
+	box-shadow: none !important;
+	cursor: pointer;
+}
+.monaco-workbench .acc-adopt.acc-adopt button:not(.acc-btn, .acc-icon-btn, .acc-chip, .acc-toggle, .acc-link, .acc-menu-item, .acc-select, .acc-adopt-chip):hover:not(:disabled) {
+	background: var(--vscode-button-secondaryHoverBackground, var(--acc-hover)) !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt button:disabled {
+	opacity: 0.5 !important;
+	cursor: default !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt button svg {
+	fill: currentColor;
+}
+/* the card's main action */
+.monaco-workbench .acc-adopt.acc-adopt button:is(.acc-adopt-primary, .check-run-btn, .tts-send-btn):not(.acc-btn) {
+	min-width: 120px;
+	min-height: 28px;
+	border-color: transparent !important;
+	background: var(--vscode-button-background) !important;
+	color: var(--vscode-button-foreground) !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt button:is(.acc-adopt-primary, .check-run-btn, .tts-send-btn):not(.acc-btn):hover:not(:disabled) {
+	background: var(--vscode-button-hoverBackground) !important;
+}
+
+/* ---------------- "+ {Field}" insert chips ---------------- */
+.monaco-workbench .acc-adopt.acc-adopt :is([class*='insert-ctx-chip'], [class*='ctx-more-btn'], [class*='insert-chip'], [class*='ref-chip'], .acc-adopt-chip) {
+	display: inline-flex;
+	align-items: center;
+	box-sizing: border-box;
+	height: 22px;
+	min-height: 22px !important;
+	min-width: 0 !important;
+	padding: 0 10px !important;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid color-mix(in srgb, var(--acc-accent) 45%, transparent) !important;
+	background: color-mix(in srgb, var(--acc-accent) 14%, transparent) !important;
+	color: var(--acc-accent) !important;
+	font-family: var(--vscode-font-family) !important;
+	font-size: 11px !important;
+	font-weight: 500 !important;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.monaco-workbench .acc-adopt.acc-adopt :is([class*='insert-ctx-chip'], [class*='ctx-more-btn'], [class*='insert-chip'], [class*='ref-chip'], .acc-adopt-chip):hover {
+	background: color-mix(in srgb, var(--acc-accent) 24%, transparent) !important;
+}
+
+/* ---------------- labels and legacy headings ---------------- */
+.monaco-workbench .acc-adopt.acc-adopt label:not(.acc-field-label, .acc-toggle-row, :has(input[type='checkbox'], input[type='radio'])) {
+	color: var(--acc-muted) !important;
+	font-size: 11.5px !important;
+	font-weight: 500 !important;
+	opacity: 1 !important;
+	text-transform: none !important;
+	letter-spacing: normal !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt label:has(input[type='checkbox'], input[type='radio']) {
+	color: var(--acc-fg) !important;
+	opacity: 1 !important;
+}
+/* small upper-case headings of the legacy layout read as section titles */
+.monaco-workbench .acc-adopt.acc-adopt :is(span, div, label)[style*='text-transform: uppercase']:not(.acc-pill, .acc-card-type-pill, :has(> div)) {
+	text-transform: none !important;
+	letter-spacing: normal !important;
+	color: var(--acc-fg) !important;
+	font-size: 13px !important;
+	font-weight: 600 !important;
+	opacity: 1 !important;
+}
+
+/* fixed text colors of the legacy layout (picked for a dark theme): theme colors; status colors keep their meaning */
+.monaco-workbench .acc-adopt.acc-adopt :is(span, div, label, p, small, strong, b):is([style^='color: #'], [style*=' color: #'], [style*=';color: #'], [style^='color: rgb'], [style*=' color: rgb'], [style*=';color: rgb']):not(.acc-pill, .acc-chip, .acc-card-type-pill, .acc-btn) {
+	color: var(--acc-muted) !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt :is(span, div, label, strong, b):is([style^='color: #'], [style*=' color: #'], [style*=';color: #'], [style^='color: rgb'], [style*=' color: rgb'], [style*=';color: rgb']):is([style*='font-weight: 600'], [style*='font-weight: 700'], [style*='font-weight: bold']):not(.acc-pill, .acc-chip, .acc-card-type-pill, .acc-btn) {
+	color: var(--acc-fg) !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt [style][style][style]:is([style*=' color: #f87171'], [style^='color: #f87171'], [style*=' color: #ef4444'], [style^='color: #ef4444'], [style*=' color: #fca5a5'], [style^='color: #fca5a5'], [style*=' color: #dc2626'], [style^='color: #dc2626'], [style*=' color: #f43f5e'], [style^='color: #f43f5e'], [style*=' color: rgb(248, 113, 113)'], [style^='color: rgb(248, 113, 113)'], [style*=' color: rgb(239, 68, 68)'], [style^='color: rgb(239, 68, 68)'], [style*=' color: rgb(252, 165, 165)'], [style^='color: rgb(252, 165, 165)'], [style*=' color: rgb(220, 38, 38)'], [style^='color: rgb(220, 38, 38)']) {
+	color: var(--vscode-errorForeground) !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt [style][style][style]:is([style*=' color: #fbbf24'], [style^='color: #fbbf24'], [style*=' color: #f59e0b'], [style^='color: #f59e0b'], [style*=' color: #fcd34d'], [style^='color: #fcd34d'], [style*=' color: #eab308'], [style^='color: #eab308'], [style*=' color: #d97706'], [style^='color: #d97706'], [style*=' color: rgb(251, 191, 36)'], [style^='color: rgb(251, 191, 36)'], [style*=' color: rgb(245, 158, 11)'], [style^='color: rgb(245, 158, 11)'], [style*=' color: rgb(252, 211, 77)'], [style^='color: rgb(252, 211, 77)'], [style*=' color: rgb(234, 179, 8)'], [style^='color: rgb(234, 179, 8)']) {
+	color: var(--acc-warning) !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt [style][style][style]:is([style*=' color: #4ade80'], [style^='color: #4ade80'], [style*=' color: #34d399'], [style^='color: #34d399'], [style*=' color: #10b981'], [style^='color: #10b981'], [style*=' color: #22c55e'], [style^='color: #22c55e'], [style*=' color: #86efac'], [style^='color: #86efac'], [style*=' color: #6ee7b7'], [style^='color: #6ee7b7'], [style*=' color: rgb(74, 222, 128)'], [style^='color: rgb(74, 222, 128)'], [style*=' color: rgb(52, 211, 153)'], [style^='color: rgb(52, 211, 153)'], [style*=' color: rgb(16, 185, 129)'], [style^='color: rgb(16, 185, 129)'], [style*=' color: rgb(34, 197, 94)'], [style^='color: rgb(34, 197, 94)']) {
+	color: var(--acc-success) !important;
+}
+/* small tinted badges of the legacy layout read as neutral pills */
+.monaco-workbench .acc-adopt.acc-adopt span[style*='background: rgba(']:not(.acc-pill, .acc-chip, .acc-card-type-pill, [class*='dot'], [class*='indicator'] *, .acc-adopt-target *) {
+	background: color-mix(in srgb, var(--acc-fg) 9%, transparent) !important;
+	border-color: transparent !important;
+	border-radius: var(--acc-radius-sm) !important;
+}
+/* a checkbox with its label drawn as a tinted box */
+.monaco-workbench .acc-adopt.acc-adopt label:has(input[type='checkbox'])[style*='background'] {
+	background: transparent !important;
+	border-color: var(--acc-border) !important;
+}
+/* a type's introduction line in a settings panel: muted subtitle, no icon */
+.monaco-workbench .acc-adopt.acc-adopt .acc-adopt-intro.acc-adopt-intro.acc-adopt-intro {
+	font-size: 11px !important;
+	font-weight: 400 !important;
+	color: var(--acc-muted) !important;
+	opacity: 1 !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt .acc-adopt-intro > .codicon {
+	display: none !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt .acc-adopt-intro.acc-adopt-intro.acc-adopt-intro * {
+	color: inherit !important;
+	font-weight: inherit !important;
+}
+
+/* ---------------- boxes ---------------- */
+.monaco-workbench .acc-adopt.acc-adopt div:is([style*='border: 1px solid rgba'], [style*='border: 1px dashed rgba'], [style*='border:1px solid rgba']):not(.acc-panel, .acc-output, [class*='dropdown'], [class*='autocomplete'], [class*='menu']) {
+	border-color: var(--acc-border) !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt div[style*='background: rgba(']:not(.acc-panel, .acc-output, [class*='dropdown'], [class*='autocomplete'], [class*='menu'], [class*='indicator']) {
+	background: transparent !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt div:is([style*='background: rgba(0'], [style*='background: rgba(0,'], [style*='background: #1'], [style*='background: #0']):not(.acc-panel, [class*='dropdown'], [class*='autocomplete'], [class*='menu'], [class*='indicator']) {
+	background: var(--acc-field-bg) !important;
+}
+/* popups of the legacy pickers follow the theme */
+.monaco-workbench .acc-adopt.acc-adopt :is([class*='dropdown'], [class*='autocomplete-menu']):is([style*='background: #'], [style*='background: var']) {
+	background: var(--vscode-dropdown-background, var(--vscode-editorWidget-background)) !important;
+	color: var(--vscode-dropdown-foreground, var(--acc-fg)) !important;
+	border-color: var(--vscode-dropdown-border, var(--acc-border)) !important;
+}
+
+/* output / content boxes */
+.monaco-workbench .acc-adopt.acc-adopt .acc-output > span[style*='italic'] {
+	font-family: var(--vscode-font-family);
+	font-style: italic;
+	color: var(--acc-muted);
+	opacity: 1 !important;
+}
+
+/* settings rows of a card without its own ticket card (Run Tickets, Get Ticket, ...) */
+.monaco-workbench .acc-adopt.acc-adopt .acc-adopt-config-row {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 4px 12px;
+	min-width: 0;
+	font-size: 12px;
+}
+.monaco-workbench .acc-adopt.acc-adopt .acc-adopt-config-name {
+	flex: 0 0 110px;
+	color: var(--acc-muted);
+}
+.monaco-workbench .acc-adopt.acc-adopt .acc-adopt-config-value {
+	flex: 1 1 160px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-family: var(--monaco-monospace-font, monospace);
+}
+
+/* ---------------- attachment files ---------------- */
+.monaco-workbench .acc-adopt.acc-adopt .attachment-card-open {
+	background: var(--acc-field-bg) !important;
+	border: 1px solid var(--acc-field-border) !important;
+	border-radius: var(--acc-radius-sm) !important;
+	max-width: 100%;
+	min-width: 0;
+}
+.monaco-workbench .acc-adopt.acc-adopt .attachment-card-open:hover {
+	border-color: var(--acc-focus) !important;
+}
+.monaco-workbench .acc-adopt.acc-adopt .attachment-card-open svg {
+	fill: var(--acc-icon);
+	flex: none;
+}
+
+/* ---------------- settings panels ---------------- */
+.monaco-workbench .acc-adopt > .acc-panel.acc-adopt-panel.acc-adopt-panel {
+	gap: 10px;
+	padding: 12px !important;
+	border-radius: var(--acc-radius) !important;
+	background: var(--acc-bg) !important;
+	border: 1px solid var(--acc-border) !important;
+	box-shadow: none !important;
+}
+/* the settings card of an adopted type in the settings dialog: no own frame (the dialog has one) */
+.acc-settings-card.acc-adopt.acc-adopt-embedded {
+	gap: 12px !important;
+	padding: 0 !important;
+	border: none !important;
+	background: transparent !important;
+	box-shadow: none !important;
+	opacity: 1 !important;
+	filter: none !important;
+}

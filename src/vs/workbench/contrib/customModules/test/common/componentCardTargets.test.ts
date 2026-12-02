@@ -37,6 +37,12 @@ suite('componentCardTargets (UI-80)', () => {
 		}
 		assert.strictEqual(accSettingsTitle('prompt', componentTypeLabel('prompt')), 'AI prompt component settings');
 		assert.strictEqual(accSettingsTitle('http_request', componentTypeLabel('http_request')), 'HTTP request component settings');
-		assert.strictEqual(componentTypeLabel('voice_note'), 'voice note');
+		// UI-80 group B
+		for (const type of ['browser', 'check', 'table', 'attachment', 'media_player', 'tts', 'voice_note', 'sub_workflow', 'run_tickets', 'create_tickets', 'get_ticket', 'get_tickets', 'get_outputs']) {
+			assert.ok(ACC_STYLED_SETTINGS_TYPES.has(type), type);
+		}
+		assert.strictEqual(accSettingsTitle('table', componentTypeLabel('table')), 'Data table component settings');
+		assert.strictEqual(componentTypeLabel('voice_note'), 'Voice note');
+		assert.strictEqual(componentTypeLabel('some_new_type'), 'some new type');
 	});
 });

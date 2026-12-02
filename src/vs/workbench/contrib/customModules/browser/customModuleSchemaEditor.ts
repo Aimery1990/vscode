@@ -32,6 +32,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
 import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accToggle, accToggleRow } from './componentCardStyles.js';
+import { accAdoptMarkSettingsCard, accAdoptSettingsCard } from './componentCardAdopt.js';
 import { PROMPT_TEST_OUTPUT_PLACEHOLDER } from '../common/aiPromptDisplay.js';
 import { formatCount, isAccInputComponentType } from '../common/inputComponentDisplay.js';
 import { ACC_STYLED_SETTINGS_TYPES } from '../common/accStyledComponents.js';
@@ -2283,11 +2284,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}));
 				// UI-79: the AI Prompt settings use the shared settings style. In the settings dialog (embedded mode) the
 				// dialog frame has the title, "Enabled" and "Ignore errors": the designer card header is not shown.
-				// UI-80: every type of ACC_STYLED_SETTINGS_TYPES (AI Prompt, groups A and C) uses the same settings style
+				// UI-80: every type of ACC_STYLED_SETTINGS_TYPES (AI Prompt, groups A, B and C) uses the same settings style
 				const isAccSettingsCard = ACC_STYLED_SETTINGS_TYPES.has(field.type);
 				const accSettingsPrefix = field.type === 'prompt' ? 'prompt-settings' : 'acc-settings';
 				if (isAccSettingsCard) {
 					fieldCard.classList.add('acc-settings-card', field.type === 'prompt' ? 'prompt-settings-card' : (isAccInputComponentType(field.type) ? 'acc-input-settings' : `${field.type.replace(/_/g, '-')}-settings-card`));
+					// UI-80 (group B): Browser, Check, Data Table, ... keep their own controls, drawn in the same style (accAdoptSettingsCard)
+					if (accAdoptMarkSettingsCard(fieldCard, field.type) && isEmbeddedFieldMode) {
+						fieldCard.classList.add('acc-adopt-embedded');
+					}
 					if (isEmbeddedFieldMode) {
 						cardHeader.classList.add(ACC_HIDDEN_CLASS);
 						fieldCard.style.cssText = 'display: flex; flex-direction: column; gap: 12px; padding: 0; border: none; background: transparent; box-shadow: none; position: relative;';
@@ -16065,6 +16070,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					this._accWrapInputSettings(fieldCard, field);
 				}
 			});
+			// UI-80 (group B): the configuration boxes of the adopted settings cards become settings panels
+			for (const card of canvasFieldCards) {
+				accAdoptSettingsCard(card);
+			}
 
 			// Persistent Drop Zone at the bottom of the right canvas!
 			const bottomDropZone = append(rightCanvas, $('.canvas-drop-zone', {

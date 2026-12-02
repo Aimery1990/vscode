@@ -102,6 +102,7 @@ import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '.
 import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
 import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accDivider, accField, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShowMenu, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
+import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
 import { gitCardTarget, httpCardTarget, pythonCardTarget, shellCardTarget } from '../../customModules/common/componentCardTargets.js';
@@ -594,6 +595,29 @@ interface IVoiceInputState {
 }
 
 const voiceInputStates = new WeakMap<HTMLElement, IVoiceInputState>();
+
+/** UI-80: empty state of a Browser card's "Extracted content" (handlers test the first sentence). */
+const BROWSER_NO_CONTENT_PREFIX = 'No webpage content extracted yet.';
+const BROWSER_NO_CONTENT_TEXT = `${BROWSER_NO_CONTENT_PREFIX} Fetch the page or open it in a tab to extract its text.`;
+
+/** UI-80: the first child element of `parent` with class `className`. */
+function childWithClass(parent: Element, className: string): HTMLElement | undefined {
+	return Array.from(parent.children).find((el): el is HTMLElement => isHTMLElement(el) && el.classList.contains(className));
+}
+
+/** UI-80: readable label of a component setting on a card without its own ticket card (e.g. wfTicketTarget -> Target ticket). */
+function configPropLabel(name: string): string {
+	const known: Record<string, string> = {
+		wfTicketTarget: 'Target ticket', wfTicketType: 'Ticket type', wfTicketTitle: 'Ticket title', wfTicketParams: 'Inputs',
+		wfTicketStatus: 'Status', wfTicketField: 'Field', wfTicketPath: 'Folder', wfTicketId: 'Ticket', wfTicketVariable: 'Variable',
+		subWorkflowId: 'Sub-workflow', subWorkflowInputs: 'Inputs'
+	};
+	if (known[name]) {
+		return known[name];
+	}
+	const words = name.replace(/^wf/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ').trim().toLowerCase();
+	return words ? words[0].toUpperCase() + words.slice(1) : name;
+}
 
 function cardRuntimeState(card: HTMLElement): ICardRuntimeState {
 	let state = cardRuntimeStates.get(card);
@@ -2302,7 +2326,7 @@ export class EntityDetailEditor extends EditorPane {
 		// UI-80 (group C): the input, data-entry and display components use the same frame ("Ignore errors" only for
 		// components that can fail when run)
 		const isAccInputSettings = isAccInputComponentType(field.type);
-		// UI-80: every type of ACC_STYLED_SETTINGS_TYPES (AI Prompt, groups A and C)
+		// UI-80: every type of ACC_STYLED_SETTINGS_TYPES (AI Prompt, groups A, B and C)
 		if (ACC_STYLED_SETTINGS_TYPES.has(field.type)) {
 			const draftPromptField = findDraftField(input.draftModule);
 			const canIgnore = canIgnoreError(field.type);
@@ -2664,6 +2688,212 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		await this._saveCustomFieldDirectly(fieldKey, next);
+	}
+
+	/** UI-80 (group B): the cards of the adopted component types get the shared card chrome (see `_accAdoptCard`). */
+	private _accAdoptCards(content: readonly Node[]): void {
+		for (const node of content) {
+			if (isHTMLElement(node) && node.classList.contains('section-card') && !node.classList.contains(ACC_CARD_CLASS) && accAdoptTypeInfo(node.getAttribute('data-field-type') || '')) {
+				this._accAdoptCard(node);
+			}
+		}
+	}
+
+	/**
+	 * UI-80 (group B): one card of an adopted component type: header (icon, title, type pill, run mark, "..."), the
+	 * subline with what the card holds and the "-> var" pill, the body (its controls keep their classes and handlers,
+	 * see componentCardAdopt.css), the footer ("Ignore errors: On"). The old title row's badges that later code updates
+	 * move to the subline; its other parts (e.g. "Edit with AI") are kept hidden.
+	 */
+	private _accAdoptCard(card: HTMLElement): void {
+		const type = card.getAttribute('data-field-type') || '';
+		const title = card.getAttribute('data-field-label') || card.getAttribute('data-field-key') || '';
+		const fieldKey = card.getAttribute('data-field-key') || '';
+		const fieldId = card.getAttribute('data-field-id') || '';
+		const oldTitleRow = partsOf(card).sectionTitle as HTMLElement | undefined;
+		const tagged: HTMLElement[] = [];
+		const visit = (el: Element) => {
+			for (const child of Array.from(el.children)) {
+				if (isHTMLElement(child) && partRolesOf.has(child)) {
+					tagged.push(child);
+				} else {
+					visit(child);
+				}
+			}
+		};
+		if (oldTitleRow) {
+			visit(oldTitleRow);
+		}
+		const hasRole = (el: Element, ...roles: EditorPartRole[]) => (partRolesOf.get(el) ?? []).some(r => roles.includes(r));
+		const actions = tagged.filter(el => hasRole(el, 'ticketStepBadgeContainer'));
+		const targetEls = tagged.filter(el => hasRole(el, 'tableHeaderStatsBadge', 'mediaPlayerHeaderBadge', 'ttsHeaderModelBadge', 'ttsCachedBadge'));
+		const hidden = tagged.filter(el => !actions.includes(el) && !targetEls.includes(el) && !hasRole(el, 'codicon'));
+		const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === title);
+		const target: (Node | string)[] = [...targetEls];
+		const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+		if (type === 'browser') {
+			target.push('Web page');
+		} else if (type === 'check') {
+			target.push(schemaField?.checkMode === 'number' ? 'Number check' : 'Text check');
+		} else if (type === 'attachment') {
+			target.push(count((partsOf(card).attachmentCards ?? []).length, 'file'));
+		} else if (type === 'voice_note') {
+			target.push(count(Number(/\((\d+)\)/.exec(oldTitleRow?.textContent || '')?.[1] || 0), 'recording'));
+		} else if (!targetEls.length) {
+			const purpose = getComponentSpec(type)?.purpose;
+			if (purpose) {
+				target.push(purpose);
+			}
+		}
+		for (const el of actions) {
+			el.style.margin = '0';
+		}
+		const chrome = accAdoptCardChrome(card, { type, title, fieldKey, fieldId, oldTitleRow, target, actions, hidden });
+		if (!chrome) {
+			return;
+		}
+		part('sectionTitle', chrome.header);
+		// the shared card helpers look the "-> var" slot and the footer up under these roles (UI-79 named them)
+		part('promptVarSlot', chrome.varSlot);
+		part('promptCardFooter', chrome.footer);
+		if (type === 'browser') {
+			this._accAdoptBrowserBody(card);
+		} else if (type === 'tts') {
+			this._accAdoptTtsBody(card);
+		} else if (type === 'voice_note') {
+			card.style.cssText = '';
+		} else if (card.classList.contains('component-config-card')) {
+			this._accAdoptConfigBody(card);
+		}
+		refreshParts(card);
+	}
+
+	/** UI-80: Browser card body: "Page URL" (input, chips), Fetch page / Open in tab / New tab, Variables, "Extracted content". */
+	private _accAdoptBrowserBody(card: HTMLElement): void {
+		const parts = partsOf(card);
+		const urlInput = parts.browserUrlInput as HTMLInputElement | undefined;
+		const fetchBtn = parts.browserSilentFetchBtn as HTMLButtonElement | undefined;
+		const content = parts.browserContentDisplay as HTMLElement | undefined;
+		const status = parts.browserFetchStatus as HTMLElement | undefined;
+		const urlBlock = urlInput?.parentElement;
+		const buttonRow = fetchBtn?.parentElement;
+		const contentContainer = content?.parentElement;
+		if (!urlInput || !fetchBtn || !content || !status || !urlBlock || !buttonRow || !contentContainer) {
+			return;
+		}
+		const fieldKey = fetchBtn.getAttribute('data-field-key') || '';
+		const chipsBar = childWithClass(urlBlock, 'browser-ctx-chips-bar');
+		if (chipsBar) {
+			chipsBar.classList.add('acc-chip-row');
+			chipsBar.style.cssText = '';
+			chipsBar.firstElementChild?.classList.add(ACC_HIDDEN_CLASS);
+		}
+		urlInput.classList.add('acc-input', 'acc-input-mono');
+		urlInput.style.cssText = 'width: 100%;';
+		urlBlock.replaceWith(accSection('browser-url-section', ...accSectionHeader('Page URL'), urlInput, ...(chipsBar ? [chipsBar] : [])));
+		const relabel = (btn: Element | null, label: string) => {
+			if (!btn) {
+				return;
+			}
+			for (const child of Array.from(btn.children)) {
+				if (child.tagName.toLowerCase() === 'svg') {
+					child.remove();
+				} else if (child.tagName === 'SPAN') {
+					child.textContent = label;
+				}
+			}
+		};
+		fetchBtn.classList.add(ACC_ADOPT_PRIMARY_CLASS);
+		relabel(fetchBtn, 'Fetch page');
+		relabel(childWithClass(buttonRow, 'browser-open-tab-btn') ?? null, 'Open in tab');
+		relabel(childWithClass(buttonRow, 'browser-new-tab-btn') ?? null, 'New tab');
+		buttonRow.className = 'acc-row browser-card-actions';
+		buttonRow.style.cssText = '';
+		status.classList.add('acc-pill');
+		status.style.cssText = '';
+		content.classList.add('acc-output');
+		content.style.cssText = '';
+		if (!content.textContent?.trim() || content.textContent.includes(BROWSER_NO_CONTENT_PREFIX)) {
+			reset(content, accOutputPlaceholder(BROWSER_NO_CONTENT_TEXT));
+		}
+		contentContainer.replaceWith(accDivider(), accSection('browser-content-section',
+			...accSectionHeader('Extracted content', {
+				titleExtras: [status],
+				aside: [
+					accIconButton(Codicon.copy, 'Copy content', { 'data-field-key': fieldKey }, 'browser-copy-content-btn'),
+					accIconButton(Codicon.eraser, 'Clear content', { 'data-field-key': fieldKey }, 'browser-clear-content-btn')
+				]
+			}),
+			content
+		));
+		// the text nodes between the old blocks
+		for (const node of Array.from(card.childNodes)) {
+			if (node.nodeType === Node.TEXT_NODE && !node.textContent?.trim()) {
+				node.remove();
+			}
+		}
+	}
+
+	/** UI-80: Audio / TTS card body: two flat sections ("Speech synthesis", "Reading content") instead of two tinted boxes. */
+	private _accAdoptTtsBody(card: HTMLElement): void {
+		const view = childWithClass(card, 'custom-field-view');
+		const boxes = view ? Array.from(view.children).filter(isHTMLElement) : [];
+		if (!view || boxes.length !== 2) {
+			return;
+		}
+		view.style.cssText = 'display: flex; flex-direction: column; gap: 12px;';
+		boxes.forEach((box, i) => {
+			box.style.cssText = '';
+			box.classList.add('acc-section', i === 0 ? 'tts-speech-section' : 'tts-reading-section');
+			const headerRow = box.firstElementChild;
+			const labelGroup = headerRow?.firstElementChild;
+			const label = labelGroup?.firstElementChild?.tagName === 'LABEL' ? labelGroup.firstElementChild : undefined;
+			if (!isHTMLElement(headerRow) || !label) {
+				return;
+			}
+			headerRow.classList.add('acc-section-header');
+			label.nextElementSibling?.classList.add(ACC_HIDDEN_CLASS);
+			label.replaceWith($('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, i === 0 ? 'Speech synthesis' : 'Reading content')));
+		});
+		boxes[1].before(accDivider());
+	}
+
+	/**
+	 * UI-80: body of a component without its own ticket card (Run / Create Tickets, Get Ticket(s), Get Outputs, Call
+	 * Sub-Workflow): "Settings" (label / value rows) and "Last output". The purpose line is on the subline.
+	 */
+	private _accAdoptConfigBody(card: HTMLElement): void {
+		const body = childWithClass(card, 'component-config-body');
+		if (!body) {
+			return;
+		}
+		const rows = Array.from(body.children).filter((el): el is HTMLElement => isHTMLElement(el) && el.classList.contains('component-config-row'));
+		const pre = Array.from(body.children).find((el): el is HTMLElement => isHTMLElement(el) && el.tagName === 'PRE');
+		for (const row of rows) {
+			row.classList.add('acc-adopt-config-row');
+			row.style.cssText = '';
+			const name = row.firstElementChild;
+			if (isHTMLElement(name)) {
+				name.textContent = configPropLabel(name.textContent || '');
+				name.style.cssText = '';
+				name.classList.add('acc-adopt-config-name');
+			}
+			const value = row.lastElementChild;
+			if (isHTMLElement(value) && value !== name) {
+				value.style.cssText = '';
+				value.classList.add('acc-adopt-config-value');
+			}
+		}
+		const sections: HTMLElement[] = [accSection('component-config-settings',
+			...accSectionHeader('Settings'),
+			...(rows.length ? rows : [$('span.acc-note.acc-text-muted', undefined, 'Not configured yet. Open "..." > Component settings to set it up.')])
+		)];
+		if (pre) {
+			pre.classList.add('acc-output');
+			pre.style.cssText = 'margin: 0;';
+			sections.push(accDivider(), accSection('component-config-output', ...accSectionHeader('Last output'), pre));
+		}
+		body.replaceWith(...sections);
 	}
 
 	private _closeComponentSettingsDialog(): void {
@@ -4291,9 +4521,7 @@ export class EntityDetailEditor extends EditorPane {
 					const contentEl = partsOf(card).browserContentDisplay as HTMLElement | null;
 					if (contentEl) {
 						reset(contentEl,
-							$('span', { style: 'opacity: 0.4; font-style: italic;' },
-								'No webpage content extracted yet. Enter a URL above and click "Fetch (Silent)" or "Open in Tab" to extract page contents.'
-							)
+							accOutputPlaceholder(BROWSER_NO_CONTENT_TEXT)
 						);
 					}
 					const statusEl = partsOf(card).browserFetchStatus as HTMLElement | null;
@@ -25347,6 +25575,8 @@ ${interpolatedPrompt}`;
 
 		// CI-69: every card with an exported variable shows it next to its title, read-only (click copies {var}); the
 		// editable chip of the Freestyle structure toolbar replaces it while the component toolbox is open
+		// UI-80 (group B): these cards get the shared card chrome before the chips / "Ignore errors" parts are added
+		this._accAdoptCards(customFieldsContent);
 		this._addViewModeOutputVariableChips(customFieldsContent, componentCardStarts, customModule?.fields ?? []);
 		this._addTypeGuessedChips(customFieldsContent, typeGuessedCardStarts);
 
