@@ -424,4 +424,15 @@ export function browserVariableNames(raw: unknown): string[] {
 }
 
 /** UI-76: help of the Browser "Variables" heading (designer and ticket card). */
-export const BROWSER_VARIABLES_TOOLTIP = 'Write {name} in the URL: at run time it is replaced by the value (URL-encoded). A value is plain text, a {variable}, or a credential (key icon in the value field); credential and secret values are shown as •••• in the card, outputs and logs. A variable not written in the URL is not used.';
+export const BROWSER_VARIABLES_TOOLTIP = 'Credentials to log in to a site: write {name} in the URL and at run time it is replaced by the value (URL-encoded). A value is a stored credential (key icon in the value field), plain text or a {variable}; credential and secret values are shown as •••• in the card, outputs and logs. A row not written in the URL is not used.';
+
+/**
+ * UI-83: the Browser table is called "Credentials" in every visible text (it exists to log in to sites); the stored
+ * data (`credentials` of the template, `variables` of a ticket) and the class names keep their names.
+ */
+export const BROWSER_CREDENTIALS_TABLE_TEXT = {
+	heading: 'Credentials',
+	fieldLabelPrefix: 'Credential',
+	rowNoun: { one: 'credential', many: 'credentials' },
+	addTitle: 'Add a credential: a name to write as {name} in the URL, and its value (a stored credential, plain text or a {variable})'
+} as const;

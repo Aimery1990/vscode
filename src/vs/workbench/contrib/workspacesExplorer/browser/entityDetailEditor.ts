@@ -107,7 +107,7 @@ import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, P
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
 import { gitCardTarget, httpCardTarget, pythonCardTarget, shellCardTarget } from '../../customModules/common/componentCardTargets.js';
 import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from '../../customModules/common/accStyledComponents.js';
-import { BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
+import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { renderVariableTable } from '../../customModules/browser/variableTableView.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { isBuiltInTemplate } from '../../customModules/common/builtInTemplates.js';
@@ -10793,7 +10793,7 @@ ${rawErr}
    Click the "Open in tab" or "New tab" button directly above this card to open a browser tab beside and log in.
 
 3. Credentials:
-   Add a token or key in the Variables table of this card (or of the template) and write it in the URL as {name}.`;
+   Add a token or key in the Credentials table of this card (or of the template) and write it in the URL as {name}.`;
 
 				if (contentEl) {
 					contentEl.textContent = formattedNotice;
@@ -10866,9 +10866,8 @@ ${rawErr}
 		renderVariableTable(mount, {
 			classPrefix: 'browser-var',
 			sectionClass: 'browser-variables',
-			heading: 'Variables',
+			...BROWSER_CREDENTIALS_TABLE_TEXT,
 			headingTooltip: BROWSER_VARIABLES_TOOLTIP,
-			fieldLabelPrefix: 'Variable',
 			rows: browserVariableRows(stored),
 			inherited: !effective.own && stored.length > 0,
 			readOnly: this._isPreviewMode,
@@ -10916,7 +10915,7 @@ ${rawErr}
 				}
 				clearNode(chips);
 				for (const name of names) {
-					append(chips, $<HTMLButtonElement>('button.browser-insert-ctx-chip.browser-var-chip', { type: 'button', 'data-field-key': fieldKey, 'data-insert': `{${name}}`, style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(167, 139, 250, 0.35); background: rgba(167, 139, 250, 0.1); color: #a78bfa; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: `Insert the variable {${name}} into the URL` }, `+ {${name}}`));
+					append(chips, $<HTMLButtonElement>('button.browser-insert-ctx-chip.browser-var-chip', { type: 'button', 'data-field-key': fieldKey, 'data-insert': `{${name}}`, style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(167, 139, 250, 0.35); background: rgba(167, 139, 250, 0.1); color: #a78bfa; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: `Insert the credential {${name}} into the URL` }, `+ {${name}}`));
 				}
 			});
 		}

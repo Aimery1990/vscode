@@ -6,7 +6,7 @@ import { $, append, clearNode, DisposableResizeObserver, getWindow } from '../..
 import { formatShellEnvRows, IShellEnvRow, parseShellEnvRows } from '../common/shellComponent.js';
 
 /*
- * UI-75 / UI-76: the one "name = value" variable table of the component editors (Shell environment, Browser variables),
+ * UI-75 / UI-76: the one "name = value" variable table of the component editors (Shell environment, Browser credentials),
  * the same in the template designer and on the ticket card:
  * - one row per variable: name input, "=", the value field (the shared credential field in plain-text-allowed mode: a
  *   typed value, or the key icon -> Title -> item, shown as the chip) and a remove button; all rows share one grid so
@@ -67,6 +67,13 @@ export interface IVariableTableOptions {
 	readonly manageCredentialsLink?: () => HTMLElement;
 	/** Extra classes of the section element. */
 	readonly sectionClass?: string;
+	/**
+	 * UI-83: what one row is called in the visible text ("+ Add credential", "Remove this credential", "Credential
+	 * name"...). Default: variable / variables (the Shell environment). Class names and stored data do not change.
+	 */
+	readonly rowNoun?: { readonly one: string; readonly many: string };
+	/** UI-83: tooltip of the add button (default: "Add a <one> (a plain value, a {variable} or a credential)"). */
+	readonly addTitle?: string;
 }
 
 /** Renders the variable table into `parent`. */
@@ -74,6 +81,9 @@ export function renderVariableTable(parent: HTMLElement, options: IVariableTable
 	const p = options.classPrefix;
 	const readOnly = !!options.readOnly;
 	const attach = readOnly ? undefined : options.attachCredentialPicker;
+	const one = options.rowNoun?.one ?? 'variable';
+	const many = options.rowNoun?.many ?? 'variables';
+	const One = one.charAt(0).toUpperCase() + one.slice(1);
 	const section = append(parent, $(`div.${p}-section.anyagent-var-section${options.sectionClass ? `.${options.sectionClass}` : ''}`, { style: 'display: flex; flex-direction: column; gap: 6px; min-width: 0;' }));
 	const head = append(section, $('div', { style: 'display: flex; align-items: center; gap: 6px;' }));
 	append(head, $(`label.${p}-heading`, { style: LABEL_STYLE }, options.heading));
@@ -130,19 +140,19 @@ export function renderVariableTable(parent: HTMLElement, options: IVariableTable
 			const row = append(table, $(`div.${p}-row.anyagent-var-row`, { style: 'display: grid; align-items: center; gap: 4px 6px; min-width: 0;' }));
 			row.setAttribute('data-env', rowData.name);
 			row.setAttribute('data-var', rowData.name);
-			const name = append(row, $(`input.${p}-name.anyagent-var-name`, { type: 'text', spellcheck: 'false', placeholder: 'NAME', 'aria-label': 'Variable name', style: `${INPUT_STYLE} ${MONO} height: 28px; min-width: 0;` })) as HTMLInputElement;
+			const name = append(row, $(`input.${p}-name.anyagent-var-name`, { type: 'text', spellcheck: 'false', placeholder: 'NAME', 'aria-label': `${One} name`, style: `${INPUT_STYLE} ${MONO} height: 28px; min-width: 0;` })) as HTMLInputElement;
 			name.value = rowData.name;
 			name.readOnly = readOnly;
 			const eq = append(row, $(`span.${p}-eq`, { style: 'opacity: 0.6; font-size: 12px; text-align: center;' }, '='));
 			const valueHost = append(row, $(`div.${p}-value.anyagent-var-value`, { style: 'display: flex; min-width: 0;' }));
-			const valueInput = append(valueHost, $('input', { type: 'text', spellcheck: 'false', 'aria-label': `Value of ${rowData.name || 'the variable'}`, style: `${INPUT_STYLE} ${MONO} height: 28px;` })) as HTMLInputElement;
+			const valueInput = append(valueHost, $('input', { type: 'text', spellcheck: 'false', 'aria-label': `Value of ${rowData.name || `the ${one}`}`, style: `${INPUT_STYLE} ${MONO} height: 28px;` })) as HTMLInputElement;
 			valueInput.value = rowData.value;
 			valueInput.placeholder = attach ? 'value or choose a credential' : 'value';
 			valueInput.readOnly = readOnly;
 			const handle = attach ? attach(valueInput, valueHost, `${options.fieldLabelPrefix} ${rowData.name}`, options.isSecretName(rowData.name)) || undefined : undefined;
 			let remove: HTMLElement | undefined;
 			if (!readOnly) {
-				remove = append(row, $(`button.${p}-remove.anyagent-var-remove`, { type: 'button', title: 'Remove this variable', 'aria-label': `Remove ${rowData.name || 'variable'}`, style: ICON_BTN },
+				remove = append(row, $(`button.${p}-remove.anyagent-var-remove`, { type: 'button', title: `Remove this ${one}`, 'aria-label': `Remove ${rowData.name || one}`, style: ICON_BTN },
 					$('span.codicon.codicon-close', { style: 'font-size: 13px;' })));
 				remove.onclick = e => {
 					e.preventDefault();
@@ -160,7 +170,7 @@ export function renderVariableTable(parent: HTMLElement, options: IVariableTable
 				row.setAttribute('data-var', key);
 				handle?.element?.setAttribute('data-field', `${options.fieldLabelPrefix} ${key}`);
 				handle?.setSecret?.(options.isSecretName(key));
-				valueInput.setAttribute('aria-label', `Value of ${key || 'the variable'}`);
+				valueInput.setAttribute('aria-label', `Value of ${key || `the ${one}`}`);
 				changed();
 				showProblems();
 			};
@@ -181,9 +191,9 @@ export function renderVariableTable(parent: HTMLElement, options: IVariableTable
 		const actions = append(section, $(`div.${p}-actions.anyagent-var-actions`, { style: 'display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 22px;' }));
 		const addBtn = append(actions, $(`button.${p}-add-btn.anyagent-var-add-btn`, {
 			type: 'button',
-			title: 'Add a variable (a plain value, a {variable} or a credential)',
+			title: options.addTitle ?? `Add a ${one} (a plain value, a {variable} or a credential)`,
 			style: 'display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 11px; font-family: inherit; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.35)); background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.15)); color: var(--vscode-button-secondaryForeground, inherit); white-space: nowrap; flex: 0 0 auto;'
-		}, $('span.codicon.codicon-add', { style: 'font-size: 12px;' }), 'Add variable')) as HTMLButtonElement;
+		}, $('span.codicon.codicon-add', { style: 'font-size: 12px;' }), `Add ${one}`)) as HTMLButtonElement;
 		addBtn.onclick = e => {
 			e.preventDefault();
 			e.stopPropagation();
@@ -199,7 +209,7 @@ export function renderVariableTable(parent: HTMLElement, options: IVariableTable
 			link.style.marginLeft = '0';
 			actions.appendChild(link);
 		}
-		const toggle = append(actions, $(`button.${p}-text-toggle`, { type: 'button', title: 'Edit the variables as NAME=value lines', style: `${LINK} margin-left: auto; opacity: 0.75; color: inherit;` }, 'Edit as text')) as HTMLButtonElement;
+		const toggle = append(actions, $(`button.${p}-text-toggle`, { type: 'button', title: `Edit the ${many} as NAME=value lines`, style: `${LINK} margin-left: auto; opacity: 0.75; color: inherit;` }, 'Edit as text')) as HTMLButtonElement;
 		let textAtOpen = '';
 		toggle.onclick = e => {
 			e.preventDefault();
@@ -215,7 +225,7 @@ export function renderVariableTable(parent: HTMLElement, options: IVariableTable
 				renderRows();
 			}
 			toggle.textContent = textMode ? 'Edit as table' : 'Edit as text';
-			toggle.title = textMode ? 'Back to the variable table' : 'Edit the variables as NAME=value lines';
+			toggle.title = textMode ? `Back to the ${one} table` : `Edit the ${many} as NAME=value lines`;
 			table.style.display = textMode ? 'none' : 'flex';
 			textArea.style.display = textMode ? 'block' : 'none';
 			addBtn.disabled = textMode;

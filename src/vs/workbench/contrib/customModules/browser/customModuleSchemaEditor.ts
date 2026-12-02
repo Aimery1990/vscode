@@ -45,7 +45,7 @@ import { isWindows } from '../../../../base/common/platform.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
-import { BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
+import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
 import { renderVariableTable } from './variableTableView.js';
 import { IAgentsManagerService, IAgentCredentialService, IAgentItem, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
@@ -3857,9 +3857,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							renderUrlTokenized();
 						}
 						clearNode(urlChipBar);
-						// UI-76: the card's variables first, then the other outputs
+						// UI-76: the card's credentials first (UI-83: shown as credentials), then the other outputs
 						const varNames = browserVariableNames(field.credentials);
-						const browserRefTokens = [...varNames.map(name => ({ label: name, type: 'variable' })), ...getReferenceTokensForField(field).filter(rt => !varNames.some(n => n.toLowerCase() === rt.label.toLowerCase()))];
+						const browserRefTokens = [...varNames.map(name => ({ label: name, type: 'credential' })), ...getReferenceTokensForField(field).filter(rt => !varNames.some(n => n.toLowerCase() === rt.label.toLowerCase()))];
 						if (browserRefTokens.length === 0) {
 							urlChipBar.style.display = 'none';
 							return;
@@ -4030,7 +4030,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 
-					// UI-76: Variables: the shared name = value table (same as the Shell environment and the ticket card). {name} in
+					// UI-76 / UI-83: Credentials: the shared name = value table (same as the Shell environment and the ticket card). {name} in
 					// the URL is replaced by the value; values are plain text, a {variable} or a credential (key icon).
 					const credsBox = append(browserBox, $('.browser-creds-container', {
 						style: 'display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.06);'
@@ -4041,9 +4041,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					renderVariableTable(credsBox, {
 						classPrefix: 'browser-var',
 						sectionClass: 'browser-variables',
-						heading: 'Variables',
+						...BROWSER_CREDENTIALS_TABLE_TEXT,
 						headingTooltip: BROWSER_VARIABLES_TOOLTIP,
-						fieldLabelPrefix: 'Variable',
 						rows: browserVariableRows(field.credentials),
 						onChange: rows => {
 							field.credentials = browserVariablesFromRows(rows, field.credentials);
@@ -17335,7 +17334,7 @@ ${rawErr}
    Click the "Open in tab" or "New tab" button directly above this card to open a browser tab beside and log in.
 
 3. Credentials:
-   Add a token or key in the Variables table above and write it in the URL as {name}.`;
+   Add a token or key in the Credentials table above and write it in the URL as {name}.`;
 
 				contentEl.textContent = formattedNotice;
 				field.defaultContent = formattedNotice;
