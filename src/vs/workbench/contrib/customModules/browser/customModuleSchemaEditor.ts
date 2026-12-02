@@ -33,6 +33,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
 import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accToggle, accToggleRow } from './componentCardStyles.js';
 import { PROMPT_TEST_OUTPUT_PLACEHOLDER } from '../common/aiPromptDisplay.js';
+import { formatCount, isAccInputComponentType } from '../common/inputComponentDisplay.js';
 import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
@@ -385,6 +386,61 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	}
 
 	/** UI-77: a component's guide opens as its detail editor tab (one tab per component type / class). */
+	/**
+	 * UI-80 (group C): moves the configuration boxes of an input, data-entry or display component (after its "Field
+	 * label / Output variable" section) into titled `acc-panel` sections, like the AI Prompt settings. The boxes keep
+	 * their controls and behaviour; their own old titles (class `acc-legacy-title`) are hidden by the style layer.
+	 */
+	private _accWrapInputSettings(fieldCard: HTMLElement, field: ICustomField): void {
+		const sectionOf = (box: HTMLElement): { title: string; subtitle?: string; className: string } => {
+			const cls = box.classList;
+			if (cls.contains('number-config-box')) {
+				return { title: 'Number format', className: 'acc-settings-number' };
+			}
+			if (cls.contains('options-manager')) {
+				return { title: 'Options', subtitle: 'Type an option and press Enter to add it.', className: 'acc-settings-options' };
+			}
+			if (cls.contains('subfields-canvas')) {
+				return { title: 'Sub-fields', subtitle: 'The fields of each entry.', className: 'acc-settings-subfields' };
+			}
+			if (cls.contains('buttongroup-schema-canvas')) {
+				return { title: 'Buttons', subtitle: 'Each button can move the ticket to a status.', className: 'acc-settings-buttons' };
+			}
+			if (cls.contains('buttongroup-wait-row')) {
+				return { title: 'Waiting prompt', className: 'acc-settings-waiting' };
+			}
+			if (cls.contains('parameters-schema-config')) {
+				return { title: 'Variables', subtitle: `Use them as {{name}} in URLs and prompts (${formatCount(field.parameters?.length ?? 0, 'variable')}).`, className: 'acc-settings-variables' };
+			}
+			if (cls.contains('primitive-config-box') && field.type === 'output') {
+				return { title: 'Output items', subtitle: 'Custom output keys, or the outputs of the other components (Sync).', className: 'acc-settings-output-items' };
+			}
+			if (cls.contains('wf-builtin-config-box')) {
+				return { title: field.type === 'display' ? 'Value to show' : 'Settings', className: 'acc-settings-value' };
+			}
+			return { title: '', className: 'acc-settings-extra' };
+		};
+		for (const child of Array.from(fieldCard.children)) {
+			if (!isHTMLElement(child) || child.classList.contains('acc-panel') || child.classList.contains(ACC_HIDDEN_CLASS) || child.classList.contains('card-header') || child.style.display === 'none') {
+				continue;
+			}
+			const section = sectionOf(child);
+			// the number format preview ("Preview: 1,250.50 kg") goes to the section title row
+			const aside: HTMLElement[] = [];
+			const findAside = (el: Element): Element | undefined => el.classList.contains('acc-settings-aside') ? el : Array.from(el.children).map(findAside).find(Boolean);
+			const preview = findAside(child);
+			if (preview && isHTMLElement(preview)) {
+				preview.style.cssText = '';
+				preview.classList.add('acc-pill', 'acc-pill-mono');
+				aside.push(preview);
+			}
+			const panel = accPanel(section.className, ...(section.title ? accSectionHeader(section.title, { subtitle: section.subtitle, aside }) : []));
+			fieldCard.insertBefore(panel, child);
+			child.classList.add('acc-panel-content');
+			panel.appendChild(child);
+		}
+	}
+
 	private _openComponentDetail(type: string, label?: string, componentRef?: string): void {
 		const editorService = this._instantiationService.invokeFunction(accessor => accessor.get(IEditorService));
 		void openComponentDetail(editorService, type, label, componentRef);
@@ -2226,9 +2282,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}));
 				// UI-79: the AI Prompt settings use the shared settings style. In the settings dialog (embedded mode) the
 				// dialog frame has the title, "Enabled" and "Ignore errors": the designer card header is not shown.
-				const isAccSettingsCard = field.type === 'prompt';
+				// UI-80 (group C): the input, data-entry and display components use the same settings style
+				const isAccSettingsCard = field.type === 'prompt' || isAccInputComponentType(field.type);
+				const accSettingsPrefix = field.type === 'prompt' ? 'prompt-settings' : 'acc-settings';
 				if (isAccSettingsCard) {
-					fieldCard.classList.add('acc-settings-card', 'prompt-settings-card');
+					fieldCard.classList.add('acc-settings-card', field.type === 'prompt' ? 'prompt-settings-card' : 'acc-input-settings');
 					if (isEmbeddedFieldMode) {
 						cardHeader.classList.add(ACC_HIDDEN_CLASS);
 						fieldCard.style.cssText = 'display: flex; flex-direction: column; gap: 12px; padding: 0; border: none; background: transparent; box-shadow: none; position: relative;';
@@ -2698,10 +2756,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				// UI-79: AI Prompt settings: "Field label" and "Output variable" in one boxed section
 				let identityPanel: HTMLElement | undefined;
 				if (isAccSettingsCard) {
-					identityPanel = accPanel('prompt-settings-identity');
+					identityPanel = accPanel(`${accSettingsPrefix}-identity`);
 					fieldCard.insertBefore(identityPanel, labelRow);
 					labelRow.classList.add(ACC_HIDDEN_CLASS);
-					labelInput.classList.add('acc-input', 'prompt-settings-label');
+					labelInput.classList.add('acc-input', `${accSettingsPrefix}-label`);
 					labelInput.style.cssText = 'width: 100%;';
 					identityPanel.appendChild(accField('Field label', labelInput));
 				}
@@ -2916,10 +2974,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						if (isAccSettingsCard) {
 							// UI-79: "Output variable" field: name, "Auto", copy icon
 							outVarRow.classList.add(ACC_HIDDEN_CLASS);
-							outputVarInput.classList.add('acc-input', 'acc-input-mono', 'prompt-settings-output-var');
+							outputVarInput.classList.add('acc-input', 'acc-input-mono', `${accSettingsPrefix}-output-var`);
 							outputVarInput.style.cssText = 'flex: 1 1 160px;';
 							outputVarAutoBadge.classList.add('acc-btn', 'acc-btn-small', 'acc-auto-btn');
-							copyVarBtn.classList.add('acc-icon-btn', 'prompt-settings-copy-var');
+							copyVarBtn.classList.add('acc-icon-btn', `${accSettingsPrefix}-copy-var`);
 							copyVarBtn.setAttribute('aria-label', 'Copy variable name');
 							const copyText = copyVarBtn.lastElementChild;
 							if (copyText) {
@@ -2942,13 +3000,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const numTop = append(numConfigBox, $('div', {
 						style: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;'
 					}));
-					const numTitle = append(numTop, $('div', {
+					const numTitle = append(numTop, $('div.acc-legacy-title', {
 						style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #facc15; letter-spacing: 0.05em; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'
 					}));
 					append(numTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.symbolNumber)));
 					append(numTitle, $('span', {}, 'Numeric Settings (Unit & Precision):'));
 
-					const previewBadge = append(numTop, $('div.number-preview-badge', {
+					const previewBadge = append(numTop, $('div.number-preview-badge.acc-settings-aside', {
 						style: 'font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; background: rgba(234, 179, 8, 0.15); color: #facc15; border: 1px solid rgba(234, 179, 8, 0.3); font-variant-numeric: tabular-nums;'
 					}));
 
@@ -3019,7 +3077,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const optContainer = append(fieldCard, $('.options-manager', {
 						style: 'display: flex; flex-direction: column; gap: 6px; background: rgba(0, 0, 0, 0.2); padding: 10px; border-radius: 6px;'
 					}));
-					append(optContainer, $('div', { style: 'font-size: 10.5px; font-weight: 600; opacity: 0.7; text-transform: uppercase;' }, 'CHOICES / OPTIONS:'));
+					append(optContainer, $('div.acc-legacy-title', { style: 'font-size: 10.5px; font-weight: 600; opacity: 0.7; text-transform: uppercase;' }, 'CHOICES / OPTIONS:'));
 
 					if (!field.options) {
 						field.options = ['Option 1', 'Option 2'];
@@ -3088,7 +3146,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const subHeader = append(subCanvas, $('div', {
 							style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 2px;'
 						}));
-						append(subHeader, $('div', {
+						append(subHeader, $('div.acc-legacy-title', {
 							style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #06b6d4; letter-spacing: 0.05em;'
 						}, 'Composite Item Template (Sub-Fields):'));
 
@@ -3206,7 +3264,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 						// Add Sub-Field & Save as Class Action Row
 						const addSubRow = append(subCanvas, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.06);' }));
-						const addSubBtn = append(addSubRow, $('button.monaco-button', {
+						const addSubBtn = append(addSubRow, $('button.monaco-button.acc-settings-btn', {
 							style: 'padding: 4px 12px; font-size: 11px; border-radius: 4px; cursor: pointer; background: rgba(6, 182, 212, 0.12); border: 1px solid rgba(6, 182, 212, 0.3); color: #06b6d4; font-weight: 500;'
 						}));
 						addSubBtn.innerText = '+ Add Sub-Field';
@@ -3257,7 +3315,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const bgHeader = append(btnGroupCanvas, $('div', {
 							style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 2px;'
 						}));
-						const bgTitle = append(bgHeader, $('div', {
+						const bgTitle = append(bgHeader, $('div.acc-legacy-title', {
 							style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #38bdf8; letter-spacing: 0.05em; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'
 						}));
 						append(bgTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.run)));
@@ -3461,8 +3519,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					renderButtonItems();
 
 					// Waiting Prompt (CI-25): shown on the ticket card, the canvas node and the notification while a run waits
-					const waitRow = append(fieldCard, $('div', { style: 'display: flex; flex-direction: column; gap: 4px; margin-top: 8px;' }));
-					append(waitRow, $('label', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'Waiting Prompt'));
+					const waitRow = append(fieldCard, $('div.buttongroup-wait-row', { style: 'display: flex; flex-direction: column; gap: 4px; margin-top: 8px;' }));
+					append(waitRow, $('label.acc-legacy-title', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'Waiting Prompt'));
 					const waitInput = append(waitRow, $('input.monaco-inputbox', {
 						type: 'text',
 						title: 'Shown while a run waits for a click on one of these buttons. {variables} are resolved at run time.',
@@ -3474,7 +3532,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						field.waitingPrompt = waitInput.value;
 						this._syncDraft();
 					};
-					append(waitRow, $('span', { style: 'font-size: 10.5px; opacity: 0.6;' }, 'A run that reaches these buttons waits until someone clicks one. Supports {variables}, e.g. Approve the release of {version}?'));
+					append(waitRow, $('span.acc-settings-hint', { style: 'font-size: 10.5px; opacity: 0.6;' }, 'A run that reaches these buttons waits until someone clicks one. Supports {variables}, e.g. Approve the release of {version}?'));
 				}
 
 				// Browser Primitive Configuration Box
@@ -4287,7 +4345,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: flex; flex-direction: column; gap: 12px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(168, 85, 247, 0.25);'
 					}));
 
-					const paramNotice = append(paramSchemaBox, $('div', { style: 'font-size: 11px; opacity: 0.85; line-height: 1.4; color: #c084fc; display: flex; align-items: center; gap: 6px;' }));
+					const paramNotice = append(paramSchemaBox, $('div.acc-legacy-title', { style: 'font-size: 11px; opacity: 0.85; line-height: 1.4; color: #c084fc; display: flex; align-items: center; gap: 6px;' }));
 					append(paramNotice, $('span' + ThemeIcon.asCSSSelector(Codicon.symbolVariable)));
 					append(paramNotice, $('span', {}, 'Define runtime inputs for tickets. Reference these parameters in URLs and prompts using {{param_name}}.'));
 
@@ -4580,7 +4638,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					renderParamList();
 
 					// Add Parameter Button
-					const addParamBtn = append(paramSchemaBox, $('button', {
+					const addParamBtn = append(paramSchemaBox, $('button.acc-settings-btn', {
 						style: 'align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35); cursor: pointer; transition: all 0.15s ease;'
 					}));
 					append(addParamBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.plus)));
@@ -4605,7 +4663,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const paramExecHeader = append(paramExecCard, $('div', {
 						style: 'display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; gap: 8px; flex-wrap: wrap;'
 					}));
-					const paramExecTitle = append(paramExecHeader, $('div', {
+					const paramExecTitle = append(paramExecHeader, $('div.acc-settings-hint', {
 						style: 'display: flex; align-items: center; gap: 6px; font-weight: 600; color: #c084fc;'
 					}));
 					append(paramExecTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.terminal)));
@@ -4633,11 +4691,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 					updateParamExecStatus();
-					const paramExecCopyBtn = append(paramExecRight, $('button', {
+					const paramExecCopyBtn = append(paramExecRight, $('button.acc-settings-btn', {
 						type: 'button',
 						style: 'padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
 					}, 'Copy'));
-					const paramExecClearBtn = append(paramExecRight, $('button', {
+					const paramExecClearBtn = append(paramExecRight, $('button.acc-settings-btn', {
 						type: 'button',
 						style: 'padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
 					}, 'Clear'));
@@ -8941,13 +8999,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}));
 
 					const headerRow = append(outputBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' }));
-					const titleEl = append(headerRow, $('div', { style: 'font-size: 11.5px; font-weight: 600; color: #818cf8; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
+					const titleEl = append(headerRow, $('div.acc-legacy-title', { style: 'font-size: 11.5px; font-weight: 600; color: #818cf8; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
 					append(titleEl, $('span' + ThemeIcon.asCSSSelector(Codicon.output)));
 					append(titleEl, $('span', {}, 'Output Manifest & Export Selection'));
 
 					const headerBtns = append(headerRow, $('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
 
-					const addOutputBtn = append(headerBtns, $('button.add-custom-output-btn', {
+					const addOutputBtn = append(headerBtns, $('button.add-custom-output-btn.acc-settings-btn', {
 						type: 'button',
 						style: 'display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; font-size: 11px; font-weight: 600; border-radius: 6px; background: rgba(52, 211, 153, 0.14); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.4); cursor: pointer; transition: all 0.15s ease;',
 						title: 'Add a custom output index with auto-generated variable name and bound workflow/node variable'
@@ -8965,7 +9023,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					append(addOutputBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.add)));
 					append(addOutputBtn, $('span', {}, 'Add Output'));
 
-					const syncBtn = append(headerBtns, $('button.sync-primitives-btn', {
+					const syncBtn = append(headerBtns, $('button.sync-primitives-btn.acc-settings-btn', {
 						type: 'button',
 						style: 'display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; font-size: 11px; font-weight: 600; border-radius: 6px; background: rgba(129, 140, 248, 0.12); color: #a5b4fc; border: 1px solid rgba(129, 140, 248, 0.35); cursor: pointer; transition: all 0.15s ease;'
 					})) as HTMLButtonElement;
@@ -8984,7 +9042,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					append(syncBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.refresh)));
 					append(syncBtn, $('span', {}, 'Sync Primitives'));
 
-					append(outputBox, $('div', { style: 'font-size: 11px; color: rgba(255, 255, 255, 0.65); line-height: 1.4;' },
+					append(outputBox, $('div.acc-settings-hint', { style: 'font-size: 11px; color: rgba(255, 255, 255, 0.65); line-height: 1.4;' },
 						'Define custom output keys (bound to any workflow/node variable) or sync sibling primitives to expose structured JSON/dictionary results.'
 					));
 
@@ -9154,7 +9212,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										title: 'Auto-generated Python variable name (editable). Accessible both by Index Name and by this variable name.'
 									}));
 									append(varWrap, $('span', { style: 'font-size: 10px; font-weight: 700; color: #38bdf8; flex-shrink: 0;' }, '[V]'));
-									const varInput = append(varWrap, $('input', {
+									const varInput = append(varWrap, $('input.acc-settings-var', {
 										type: 'text',
 										placeholder: 'var_name',
 										value: spec.varName || generateSmartPythonVarName(spec.label || `output_${specIdx + 1}`),
@@ -9187,7 +9245,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										this._syncDraft();
 									};
 								} else {
-									labelSpan = append(leftPart, $('span', {
+									labelSpan = append(leftPart, $(`span.acc-settings-row-label${isEnabled ? '' : '.acc-settings-row-label-off'}`, {
 										style: `font-size: 12px; font-weight: ${isEnabled ? '600' : '500'}; color: ${isEnabled ? '#f8fafc' : '#94a3b8'}; cursor: pointer; user-select: none; transition: color 0.15s ease;`
 									}, spec.label || spec.fieldKey || `Output ${specIdx + 1}`));
 									const syncedVar = spec.varName || generateSmartPythonVarName(spec.label || spec.fieldKey);
@@ -9209,6 +9267,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										checkSvg.style.display = 'block';
 										if (labelSpan) {
 											labelSpan.style.color = '#f8fafc';
+											labelSpan.classList.toggle('acc-settings-row-label-off', false);
 											labelSpan.style.fontWeight = '600';
 										}
 									} else {
@@ -9219,6 +9278,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										checkSvg.style.display = 'none';
 										if (labelSpan) {
 											labelSpan.style.color = '#94a3b8';
+											labelSpan.classList.toggle('acc-settings-row-label-off', true);
 											labelSpan.style.fontWeight = '500';
 										}
 									}
@@ -9391,7 +9451,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const outExecHeader = append(outExecCard, $('div', {
 						style: 'display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; gap: 8px; flex-wrap: wrap;'
 					}));
-					const outExecTitle = append(outExecHeader, $('div', {
+					const outExecTitle = append(outExecHeader, $('div.acc-settings-hint', {
 						style: 'display: flex; align-items: center; gap: 6px; font-weight: 600; color: #818cf8;'
 					}));
 					append(outExecTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.terminal)));
@@ -9416,11 +9476,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 					updateOutExecStatus();
-					const outExecCopyBtn = append(outExecRight, $('button', {
+					const outExecCopyBtn = append(outExecRight, $('button.acc-settings-btn', {
 						type: 'button',
 						style: 'padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
 					}, 'Copy'));
-					const outExecClearBtn = append(outExecRight, $('button', {
+					const outExecClearBtn = append(outExecRight, $('button.acc-settings-btn', {
 						type: 'button',
 						style: 'padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
 					}, 'Clear'));
@@ -15974,6 +16034,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						this._syncDraft();
 						await this._persistCurrentModule();
 					};
+				}
+
+				// UI-80 (group C): the configuration boxes of an input / data-entry / display component become sections
+				if (isAccSettingsCard && field.type !== 'prompt') {
+					this._accWrapInputSettings(fieldCard, field);
 				}
 			});
 

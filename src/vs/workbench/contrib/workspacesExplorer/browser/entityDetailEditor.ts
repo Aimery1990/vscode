@@ -101,8 +101,9 @@ import { CredentialFieldPicker, createManageCredentialsLink } from '../../custom
 import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
 import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
-import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accDivider, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShowMenu, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
+import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accDivider, accField, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShowMenu, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
+import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
 import { BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { renderVariableTable } from '../../customModules/browser/variableTableView.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
@@ -272,6 +273,8 @@ interface IEditorParts {
 	promptTargetLine?: HTMLElement;
 	/** UI-79: where the "-> var" chip of the AI Prompt card goes (right of the target line). */
 	promptVarSlot?: HTMLElement;
+	/** UI-80: where the "-> var" chip of an input / data-entry / display card goes (right of its subline). */
+	accVarSlot?: HTMLElement;
 	/** UI-79: the (hidden) per-ticket provider / model selection of the AI Prompt card. */
 	promptTargetSelectorRow?: HTMLElement;
 	/** UI-79: the footer of the AI Prompt card ("Ignore errors: On"). */
@@ -985,6 +988,13 @@ const COMPONENT_STRUCTURE_CSS = `
 	width: min(680px, calc(100% - 32px));
 	height: calc(100% - 48px);
 }
+/* UI-80: a component with only a label and an output variable (Text, Switch, date / time pickers ...) */
+.entity-detail-root .component-settings-dialog-acc.component-settings-dialog-short {
+	height: min(360px, calc(100% - 48px));
+}
+.entity-detail-root .component-settings-dialog-acc.component-settings-dialog-medium {
+	height: min(560px, calc(100% - 48px));
+}
 .entity-detail-root .component-settings-header,
 .entity-detail-root .component-settings-footer {
 	display: flex;
@@ -1100,6 +1110,56 @@ interface IParsedTicketData {
 	instructionNotes: string;
 	/** `kind: 'workflow'`: the segment is a workflow (opens the workflow editor), known from where it comes from. */
 	breadcrumbSegments?: Array<{ label: string; uri?: string; kind?: 'workflow' }>;
+}
+
+/**
+ * UI-80 (group C): the inputs of one Checkboxes card / one date range (a change saves all of them as one value).
+ */
+const accValueGroups = new WeakMap<Element, readonly HTMLInputElement[]>();
+
+/** UI-80 (group C): the "Edit with AI" button of an input card: kept (hidden) for the AI edit flow and older callers. */
+function accHiddenAiEditBtn(aiField: string, aiType: string, label: string, currentValue: string, extra?: Record<string, string>): HTMLElement {
+	return part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': aiField, 'data-ai-field-type': aiType, 'data-ai-field-label': label, 'data-ai-current-value': currentValue, title: `Edit ${label} with AI`, ...extra },
+		$('span.codicon.codicon-sparkle', { 'aria-hidden': 'true' })
+	));
+}
+
+/**
+ * UI-80 (group C): the top of an input, data-entry or display component card in the shared card style: the header
+ * (icon, title, type pill, run badge, "..." menu) and the subline (a short target text, the "-> var" slot). Parts that
+ * are not shown any more (e.g. "Edit with AI") stay in the card, hidden.
+ */
+function accInputCardTop(type: string, title: string, rawKey: string, options: { stepBadges: readonly HTMLElement[]; target?: string; hidden?: readonly Node[] }): HTMLElement[] {
+	const header = part('sectionTitle', withParts(() => accCardHeader({
+		icon: getComponentSpec(type)?.icon ?? Codicon.symbolField,
+		title,
+		typeLabel: accInputTypeLabel(type),
+		className: 'section-title',
+		actions: [
+			...options.stepBadges,
+			accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': rawKey }, 'acc-input-card-menu-btn'),
+			...(options.hidden?.length ? [$(`span.${ACC_HIDDEN_CLASS}`, undefined, ...options.hidden)] : [])
+		]
+	})));
+	const subline = accCardSubline($('span.acc-card-target', undefined, options.target ?? ''));
+	part('accVarSlot', subline.varSlot);
+	return [header, subline.element];
+}
+
+/** UI-80 (group C): value / label of a Dropdown option (text, or { value, label }). */
+function selectOptionValue(opt: unknown): string {
+	if (opt && typeof opt === 'object') {
+		const o = opt as { value?: unknown; label?: unknown };
+		return String(o.value ?? o.label ?? '');
+	}
+	return String(opt ?? '');
+}
+function selectOptionLabel(opt: unknown): string {
+	if (opt && typeof opt === 'object') {
+		const o = opt as { value?: unknown; label?: unknown };
+		return String(o.label ?? o.value ?? '');
+	}
+	return String(opt ?? '');
 }
 
 /** CI-85: a row of the "Change Template Version" pick. */
@@ -2231,24 +2291,31 @@ export class EntityDetailEditor extends EditorPane {
 		// UI-79: the AI Prompt settings use the shared settings dialog frame: "Enabled" in the header, "Ignore errors" in
 		// the footer (both applied to the edited component on Save), "Cancel" / "Save changes"
 		let applyFrameToggles: ((target: ICustomField) => void) | undefined;
-		if (field.type === 'prompt') {
+		// UI-80 (group C): the input, data-entry and display components use the same frame ("Ignore errors" only for
+		// components that can fail when run)
+		const isAccInputSettings = isAccInputComponentType(field.type);
+		if (field.type === 'prompt' || isAccInputSettings) {
 			const draftPromptField = findDraftField(input.draftModule);
+			const canIgnore = canIgnoreError(field.type);
 			const enabledToggle = accToggle({ checked: !draftPromptField?.disabled, ariaLabel: 'Enabled', title: 'Enabled: the component runs. Off: it is skipped during execution.' });
 			const ignoreToggle = accToggle({ checked: isIgnoreErrorOn(draftPromptField ?? field), ariaLabel: 'Ignore errors', variant: 'warning', title: 'Ignore errors: a failure of this component does not stop the run (its output variable holds the error).' });
 			applyFrameToggles = target => {
 				target.disabled = !enabledToggle.isChecked();
-				setIgnoreError(target, ignoreToggle.isChecked());
+				if (canIgnore) {
+					setIgnoreError(target, ignoreToggle.isChecked());
+				}
 			};
 			cancelBtn = accButton('Cancel', 'secondary', { className: 'component-settings-cancel', attrs: { title: 'Discard the changes (Escape)' } });
 			saveBtn = accButton('Save changes', 'primary', { className: 'component-settings-save', attrs: { title: 'Save the component configuration to this ticket' } });
 			const frame = accDialogFrame({
-				icon: AI_PROMPT_ICON,
-				title: PROMPT_SETTINGS_TITLE,
-				ariaLabel: `${PROMPT_SETTINGS_TITLE}: ${label}`,
-				className: 'component-settings-dialog-acc',
+				icon: field.type === 'prompt' ? AI_PROMPT_ICON : (getComponentSpec(field.type)?.icon ?? Codicon.settingsGear),
+				title: field.type === 'prompt' ? PROMPT_SETTINGS_TITLE : accInputSettingsTitle(field.type),
+				ariaLabel: `${field.type === 'prompt' ? PROMPT_SETTINGS_TITLE : accInputSettingsTitle(field.type)}: ${label}`,
+				// UI-80: components with only a label / output variable (or one small section) get a shorter dialog
+				className: `component-settings-dialog-acc${!isAccInputSettings ? '' : ['text', 'textarea', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range'].includes(field.type) ? ' component-settings-dialog-short' : ['select', 'multiselect', 'number', 'display'].includes(field.type) ? ' component-settings-dialog-medium' : ''}`,
 				headerExtras: [accToggleRow('Enabled', enabledToggle, 'success', 'component-settings-enabled')],
 				body,
-				footerStart: [accToggleRow('Ignore errors', ignoreToggle, 'warning', 'component-settings-ignore-errors')],
+				footerStart: canIgnore ? [accToggleRow('Ignore errors', ignoreToggle, 'warning', 'component-settings-ignore-errors')] : [],
 				footerEnd: [cancelBtn, saveBtn],
 				onClose: () => close()
 			});
@@ -2508,6 +2575,61 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
+	/**
+	 * UI-80 (group C): the "..." menu of an input, data-entry or display card: "Component settings..." (the settings
+	 * dialog of a Freestyle ticket, else the template designer on this component).
+	 */
+	private _showInputCardMenu(card: HTMLElement, anchor: HTMLElement): void {
+		const fieldId = card.getAttribute('data-field-id') || '';
+		const items: IAccMenuItem[] = [];
+		if (fieldId && this._isFreestyleStructureEditable()) {
+			items.push({ id: 'settings', label: 'Component settings...', icon: Codicon.settingsGear, run: () => { void this._openComponentSettings(fieldId); } });
+		} else if (!this._isPreviewMode && this._lastCustomModule?.id && this._entityUri) {
+			const mod = this._lastCustomModule;
+			const ticketUri = this._entityUri;
+			items.push({
+				id: 'settings', label: 'Component settings...', icon: Codicon.settingsGear, run: async () => {
+					const input = new CustomModuleSchemaEditorInput(mod.id, mod.name || mod.id, await this._findWorkspaceRootForTicket(ticketUri));
+					input.focusFieldId = fieldId || undefined;
+					await this._editorService.openEditor(input, { pinned: true });
+				}
+			});
+		}
+		accShowMenu(anchor, items);
+	}
+
+	/**
+	 * UI-80 (group C): saves the value of a dropdown, a Checkboxes card or a date / time picker (single or range) of an
+	 * input card. Date / time values keep the stored format (see inputComponentDisplay.ts).
+	 */
+	private async _saveAccInputValue(el: HTMLInputElement | HTMLSelectElement): Promise<void> {
+		const fieldKey = el.getAttribute('data-field-key') || '';
+		const kind = el.getAttribute('data-value-kind') || '';
+		if (!fieldKey) {
+			return;
+		}
+		const previous = this._lastParsedData?.customMetadata?.[fieldKey];
+		const prevText = previous === undefined || previous === null ? '' : String(previous);
+		let next: string;
+		if (kind === 'multiselect') {
+			const group = accValueGroups.get(el) ?? [];
+			next = serializeMultiselectValue(group.filter(b => b.checked).map(b => b.getAttribute('data-option') || ''), previous);
+		} else if (kind === 'range') {
+			const dateKind = dateKindOf(`${el.getAttribute('data-date-kind') || 'date'}_range`) ?? 'date';
+			const [start, end] = accValueGroups.get(el) ?? [];
+			const [prevStart, prevEnd] = splitRangeValue(prevText);
+			next = joinRangeValue(fromNativeDateValue(dateKind, start?.value || '', prevStart), fromNativeDateValue(dateKind, end?.value || '', prevEnd || prevStart));
+		} else if (kind === 'date' || kind === 'time' || kind === 'datetime') {
+			next = fromNativeDateValue(kind, el.value, prevText);
+		} else {
+			next = el.value;
+		}
+		if (next === prevText) {
+			return;
+		}
+		await this._saveCustomFieldDirectly(fieldKey, next);
+	}
+
 	private _closeComponentSettingsDialog(): void {
 		const dialog = this._componentSettingsDialog;
 		if (!dialog) {
@@ -2540,7 +2662,7 @@ export class EntityDetailEditor extends EditorPane {
 			const controls = this._cardTitleControls(titleRow);
 			const chip = renderOutputVariableChip({ field, clipboardService: this._clipboardService, notificationService: this._notificationService, components: fields });
 			// UI-79: a card of the shared card style has its own slot for the chip (right of the target line)
-			const varSlot = card.classList.contains(ACC_CARD_CLASS) ? partsOf(card).promptVarSlot as HTMLElement | undefined : undefined;
+			const varSlot = card.classList.contains(ACC_CARD_CLASS) ? (partsOf(card).promptVarSlot ?? partsOf(card).accVarSlot) as HTMLElement | undefined : undefined;
 			if (chip) {
 				chip.classList.add('card-title-output-var-chip');
 				(varSlot ?? controls).appendChild(chip);
@@ -4401,6 +4523,18 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 
+			// UI-80 (group C): the "..." menu of an input / data-entry / display card
+			const inputCardMenuBtn = target.closest('.acc-input-card-menu-btn') as HTMLElement | null;
+			if (inputCardMenuBtn) {
+				e.preventDefault();
+				e.stopPropagation();
+				const card = inputCardMenuBtn.closest('.section-card') as HTMLElement | null;
+				if (card) {
+					this._showInputCardMenu(card, inputCardMenuBtn);
+				}
+				return;
+			}
+
 			// 0.45 Prompt Primitive: Copy Output
 			const copyPromptOutBtn = target.closest('.prompt-copy-output-btn') as HTMLElement | null;
 			if (copyPromptOutBtn) {
@@ -5022,11 +5156,10 @@ export class EntityDetailEditor extends EditorPane {
 				if (text) {
 					await this._clipboardService.writeText(text);
 					const prevContent = Array.from(copyOutputItemBtn.childNodes);
-					reset(copyOutputItemBtn,
-						part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })),
-						' ',
-						$('span', { style: 'color: #4ade80;' }, 'Copied!')
-					);
+					// UI-80: an icon-only copy button shows a check mark (no text)
+					reset(copyOutputItemBtn, ...(copyOutputItemBtn.classList.contains('acc-icon-btn')
+						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
+						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
 					setTimeout(() => { if (copyOutputItemBtn.isConnected) { reset(copyOutputItemBtn, ...prevContent); } }, 1500);
 					this._notificationService.info(`Output '${specKey}' copied to clipboard.`);
 				} else {
@@ -5097,11 +5230,10 @@ export class EntityDetailEditor extends EditorPane {
 					const jsonStr = JSON.stringify(allOutputs, null, 2);
 					await this._clipboardService.writeText(jsonStr);
 					const prevContent = Array.from(copyAllOutputBtn.childNodes);
-					reset(copyAllOutputBtn,
-						part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })),
-						' ',
-						$('span', { style: 'color: #4ade80;' }, 'Copied!')
-					);
+					// UI-80: an icon-only copy button shows a check mark (no text)
+					reset(copyAllOutputBtn, ...(copyAllOutputBtn.classList.contains('acc-icon-btn')
+						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
+						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
 					setTimeout(() => { if (copyAllOutputBtn.isConnected) { reset(copyAllOutputBtn, ...prevContent); } }, 1500);
 					this._notificationService.info('All output items copied as JSON.');
 				}
@@ -5148,10 +5280,10 @@ export class EntityDetailEditor extends EditorPane {
 				if (textToCopy) {
 					await this._clipboardService.writeText(textToCopy);
 					const originalContent = Array.from(copyCustomFieldBtn.childNodes);
-					reset(copyCustomFieldBtn,
-						part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 11px; color: #4ade80;' })),
-						$('span', { style: 'color: #4ade80;' }, 'Copied!')
-					);
+					// UI-80: an icon-only copy button shows a check mark (no text)
+					reset(copyCustomFieldBtn, ...(copyCustomFieldBtn.classList.contains('acc-icon-btn')
+						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
+						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 11px; color: #4ade80;' })), $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
 					setTimeout(() => {
 						if (copyCustomFieldBtn.isConnected) {
 							reset(copyCustomFieldBtn, ...originalContent);
@@ -5175,11 +5307,10 @@ export class EntityDetailEditor extends EditorPane {
 				if (text) {
 					await this._clipboardService.writeText(text);
 					const prevContent = Array.from(copyResultBtn.childNodes);
-					reset(copyResultBtn,
-						part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })),
-						' ',
-						$('span', { style: 'color: #4ade80;' }, 'Copied!')
-					);
+					// UI-80: an icon-only copy button shows a check mark (no text)
+					reset(copyResultBtn, ...(copyResultBtn.classList.contains('acc-icon-btn')
+						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
+						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
 					setTimeout(() => { if (copyResultBtn.isConnected) { reset(copyResultBtn, ...prevContent); } }, 1500);
 					this._notificationService.info('Result content copied to clipboard.');
 				} else {
@@ -5524,6 +5655,12 @@ export class EntityDetailEditor extends EditorPane {
 
 		this._container.addEventListener('change', async (e: Event) => {
 			const target = e.target as HTMLElement | null;
+			// UI-80 (group C): the dropdown, checkboxes and date / time pickers of the input cards save right away
+			const accValueInput = target?.closest('.acc-value-input') as HTMLInputElement | HTMLSelectElement | null;
+			if (accValueInput) {
+				await this._saveAccInputValue(accValueInput);
+				return;
+			}
 			const paramInput = target?.closest('.ticket-parameter-input') as HTMLInputElement | HTMLSelectElement | null;
 			if (paramInput) {
 				const fieldKey = paramInput.getAttribute('data-field-key') || '';
@@ -8309,6 +8446,47 @@ export class EntityDetailEditor extends EditorPane {
 				input.focus();
 				input.select();
 			}, 10);
+		}
+		if (viewEl.classList.contains('acc-value-box')) {
+			EntityDetailEditor._applyAccInlineEditorStyle(viewEl, isMultiline);
+		}
+	}
+
+	/**
+	 * UI-80 (group C): the in-place editor of a value box of the shared card style takes the shared field / button look
+	 * (its behaviour is unchanged).
+	 */
+	private static _applyAccInlineEditorStyle(viewEl: HTMLElement, isMultiline: boolean): void {
+		const wrapper = viewEl.lastElementChild;
+		if (!isHTMLElement(wrapper)) {
+			return;
+		}
+		wrapper.classList.add('acc-inline-editor');
+		wrapper.classList.toggle('acc-inline-editor-multiline', isMultiline);
+		wrapper.style.cssText = '';
+		const visit = (el: Element) => {
+			if (!isHTMLElement(el)) {
+				return;
+			}
+			if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+				el.classList.add('acc-input');
+				el.style.cssText = '';
+			} else if (el.tagName === 'BUTTON') {
+				const primary = el.classList.contains('btn-primary');
+				el.classList.add('acc-btn', primary ? 'acc-btn-primary' : 'acc-btn-secondary', 'acc-btn-small');
+				el.style.cssText = primary ? 'min-width: 0;' : '';
+			} else if (el.tagName === 'SPAN' && el.parentElement !== wrapper) {
+				el.classList.add('acc-inline-editor-hint');
+				el.style.cssText = '';
+			} else if (el.tagName === 'DIV') {
+				el.style.cssText = 'display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px;';
+			}
+			for (const child of Array.from(el.children)) {
+				visit(child);
+			}
+		};
+		for (const child of Array.from(wrapper.children)) {
+			visit(child);
 		}
 	}
 
@@ -22846,11 +23024,11 @@ ${interpolatedPrompt}`;
 						parsedArray = [];
 					}
 
-					// Dynamic List Container
+					// UI-80: the entries of the Container: "#n" + title, then "label  value" rows (a click edits a value)
 					const subCardsView: HTMLElement[] = [];
 
 					if (!parsedArray || parsedArray.length === 0) {
-						subCardsView.push($('div', { style: 'opacity: 0.45; font-style: italic; padding: 6px 0;' }, 'No entries in this list.'));
+						subCardsView.push(accOutputPlaceholder('No entries in this list.'));
 					} else {
 						parsedArray.forEach((item, idx: number) => {
 							const idxNum = item._index || (idx + 1);
@@ -22860,237 +23038,120 @@ ${interpolatedPrompt}`;
 							const itemEntries = Object.entries(item).filter(([subK]) => subK !== '_index' && subK !== '_title');
 
 							if (itemEntries.length === 0) {
-								itemSubFieldsView.push($('div', { style: 'opacity: 0.5; font-size: 0.85em;' }, 'No sub-fields recorded.'));
+								itemSubFieldsView.push($('span.acc-value-empty', undefined, 'No sub-fields recorded.'));
 							} else {
 								for (const [subK, subValRaw] of itemEntries) {
 									const subVal = String(subValRaw || '');
 									const isDateOrRange = subVal.includes('~') || /^\d{4}-\d{2}-\d{2}/.test(subVal);
 									const isLong = subVal.length > 80 || subVal.includes('\n');
-
 									itemSubFieldsView.push(
-										$('div.dynamic-subfield-row', { style: `margin-bottom: 6px; display: flex; flex-direction: ${isLong ? 'column' : 'row'}; gap: ${isLong ? '4px' : '8px'}; align-items: ${isLong ? 'flex-start' : 'center'}; justify-content: space-between;` },
-											$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
-												$('span', { style: 'font-size: 0.82em; font-weight: 600; opacity: 0.7; text-transform: uppercase; letter-spacing: 0.04em;' }, subK, ':'),
-												$('div.dynamic-subfield-val', { 'data-field-key': textOf(rawKey), 'data-item-idx': `${idx}`, 'data-sub-key': textOf(subK), 'data-multiline': 'false', style: 'cursor: text; display: inline-block;', title: `Click to edit ${textOf(subK)} manually` },
-													isDateOrRange ? $('span.range-badge', { style: 'font-size: 0.82em; font-weight: 600; padding: 2px 8px; border-radius: 4px; background: rgba(16,185,129,0.15); color: #10b981; border: 1px solid rgba(16,185,129,0.3); display: inline-flex; align-items: center; gap: 4px;' },
-														subVal
-													) : $('span', { style: 'font-size: 0.9em; font-weight: 500; color: var(--vscode-editor-foreground);' },
-														subVal || $('span', { style: 'opacity:0.4; font-style:italic;' }, 'None')
-													)
-												)
-											),
-											part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}/${idxNum}/${subK}`, 'data-ai-field-type': (isDateOrRange ? 'date_range' : (isLong ? 'textarea' : 'text')), 'data-ai-field-label': subK, 'data-ai-current-value': textOf(subVal), title: `Edit ${subK} with AI`, style: 'padding: 2px 5px; font-size: 0.75em;' },
-												$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-													$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-												)
-											))
-										),
-										...(isLong ? [
-											part(['descContentBox', 'descContentBoxes'], $('div.dynamic-subfield-val.desc-content-box', { 'data-field-key': textOf(rawKey), 'data-item-idx': `${idx}`, 'data-sub-key': textOf(subK), 'data-multiline': 'true', style: 'margin-top: 2px; margin-bottom: 8px; font-size: 0.88em; padding: 8px 12px; cursor: text;', title: `Click to edit ${textOf(subK)} manually` },
-												...this._renderMarkdown(subVal)
-											))
-										] : [])
+										$('div.dynamic-subfield-row', undefined,
+											$('span.acc-subfield-label', undefined, subK),
+											isLong
+												? part(['descContentBox', 'descContentBoxes'], $('div.dynamic-subfield-val.acc-subfield-multiline', { 'data-field-key': textOf(rawKey), 'data-item-idx': `${idx}`, 'data-sub-key': textOf(subK), 'data-multiline': 'true', title: `Click to edit ${textOf(subK)} manually` },
+													...this._renderMarkdown(subVal)
+												))
+												: $('div.dynamic-subfield-val', { 'data-field-key': textOf(rawKey), 'data-item-idx': `${idx}`, 'data-sub-key': textOf(subK), 'data-multiline': 'false', title: `Click to edit ${textOf(subK)} manually` },
+													subVal ? $(isDateOrRange ? 'span.range-badge' : 'span', undefined, subVal) : $('span.acc-value-empty', undefined, 'None')
+												),
+											$(`span.${ACC_HIDDEN_CLASS}`, undefined, accHiddenAiEditBtn(`/Custom/${rawKey}/${idxNum}/${subK}`, isDateOrRange ? 'date_range' : (isLong ? 'textarea' : 'text'), subK, textOf(subVal)))
+										)
 									);
 								}
 							}
 
-							subCardsView.push($('div.dynamic-sub-card', { style: 'background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px 14px; margin-bottom: 10px;' },
-								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.05); padding-bottom: 8px; margin-bottom: 10px;' },
-									$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-										$('span', { style: 'font-size: 0.75em; font-weight: 700; background: rgba(56,189,248,0.18); color: #38bdf8; padding: 2px 7px; border-radius: 4px; letter-spacing: 0.05em;' },
-											'#',
-											String(idxNum)
-										),
-										$('span', { style: 'font-size: 0.95em; font-weight: 600; color: var(--vscode-editor-foreground);' }, String(itemTitle))
-									),
-									part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}/${idxNum}`, 'data-ai-field-type': 'composite', 'data-ai-field-label': `${itemTitle}`, 'data-ai-current-value': textOf(itemTitle), title: `Edit ${itemTitle} with AI` },
-										$.SVG('svg', { width: '12', height: '12', viewBox: '0 0 16 16', fill: 'currentColor' },
-											$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-										)
-									))
+							subCardsView.push($('div.dynamic-sub-card.acc-entry', undefined,
+								$('div.acc-entry-header', undefined,
+									accPill(`#${idxNum}`, 'mono'),
+									$('span.acc-entry-title', undefined, String(itemTitle)),
+									$(`span.${ACC_HIDDEN_CLASS}`, undefined, accHiddenAiEditBtn(`/Custom/${rawKey}/${idxNum}`, 'composite', `${itemTitle}`, textOf(itemTitle)))
 								),
-								$('div.subcard-body', undefined, ...itemSubFieldsView)
+								$('div.subcard-body', { style: 'display: flex; flex-direction: column; gap: 6px;' }, ...itemSubFieldsView)
 							));
 						});
 					}
 
 					// Identified like the other component cards so a ticket run can mark it (running / Done / Failed, CI-44)
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'dynamic_list' },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(6,182,212,0.15); color: #06b6d4; font-weight: 700; text-transform: uppercase;' },
-									'Dynamic List'
-								)
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-								...stepBadge(),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'dynamic_list', 'data-ai-field-label': k, 'data-ai-current-value': textOf(typeof v === 'string' ? v : JSON.stringify(v)), title: `Edit ${k} with AI` },
-									$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-									)
-								))
-							)
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', undefined, ...subCardsView))
-
+					const entryCount = parsedArray?.length ?? 0;
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'dynamic_list' },
+						...accInputCardTop('dynamic_list', k, rawKey, {
+							stepBadges: stepBadge(),
+							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'dynamic_list', k, textOf(typeof v === 'string' ? v : JSON.stringify(v)))]
+						}),
+						...accSectionHeader('Entries', { aside: [formatCount(entryCount, 'entry', 'entries')] }),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;' }, ...subCardsView))
 					))));
 				} else if (decideSwitch(fType, !fieldItem.typeGuessed, k).yes) {
+					// UI-80: a switch and its On / Off text; a click toggles the value
 					const isChecked = String(v).trim().toLowerCase() === 'true';
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: `font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: ${isChecked ? 'rgba(16,185,129,0.15)' : 'rgba(148,163,184,0.15)'}; color: ${isChecked ? '#10b981' : '#94a3b8'}; font-weight: 700; text-transform: uppercase;` },
-									'Switch'
-								)
-							),
-							...stepBadge(),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'switch', 'data-ai-field-label': k, 'data-ai-current-value': (isChecked ? 'true' : 'false'), title: `Edit ${k} with AI` },
-								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-								)
-							))
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.custom-switch-view', { 'data-field-key': textOf(rawKey), 'data-current-val': (isChecked ? 'true' : 'false'), style: 'display: flex; align-items: center; gap: 10px; padding: 6px 0; cursor: pointer;', title: `Click to toggle ${textOf(k)}` },
-							$('div', { style: `width: 36px; height: 20px; border-radius: 10px; background: ${isChecked ? '#10b981' : 'rgba(255,255,255,0.14)'}; position: relative; border: 1px solid ${isChecked ? '#059669' : 'rgba(255,255,255,0.2)'};` },
-								$('div', { style: `width: 14px; height: 14px; border-radius: 50%; background: #fff; position: absolute; top: 2px; left: ${isChecked ? '18px' : '2px'}; box-shadow: 0 1px 3px rgba(0,0,0,0.4);` })
-							),
-							$('span', { style: `font-size: 0.9em; font-weight: 600; color: ${isChecked ? '#10b981' : '#94a3b8'};` },
-								' ',
-								isChecked ? 'ON (true)' : 'OFF (false)',
-								' '
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
+						...accInputCardTop('switch', k, rawKey, { stepBadges: stepBadge(), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'switch', k, isChecked ? 'true' : 'false')] }),
+						...accSectionHeader('Value'),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.custom-switch-view', { 'data-field-key': textOf(rawKey), 'data-current-val': (isChecked ? 'true' : 'false'), title: `Click to turn ${textOf(k)} ${isChecked ? 'off' : 'on'}` },
+							$('span.acc-switch-value', undefined,
+								$('span.acc-toggle', { role: 'switch', 'aria-checked': isChecked ? 'true' : 'false', 'aria-label': textOf(k) }, $('span.acc-toggle-thumb', { 'aria-hidden': 'true' })),
+								$('span.acc-switch-text', undefined, isChecked ? 'On' : 'Off')
 							)
 						))
 					))));
 				} else if (fType === 'select' || fType === 'single_select') {
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(59,130,246,0.15); color: #60a5fa; font-weight: 700; text-transform: uppercase;' },
-									'Select'
-								)
-							),
-							...stepBadge(),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'select', 'data-ai-field-label': k, 'data-ai-current-value': textOf(String(v || '')), 'data-ai-options': textOf(JSON.stringify(fieldItem.options || [])), title: `Edit ${k} with AI` },
-								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-								)
-							))
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.custom-select-view', { 'data-field-key': textOf(rawKey), 'data-select-options': textOf(JSON.stringify(fieldItem.options || [])), 'data-current-val': textOf(String(v || '')), style: 'padding: 4px 0; cursor: pointer;', title: `Click to change ${textOf(k)}` },
-							v ? $('span', { style: 'display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 4px; background: rgba(59,130,246,0.12); color: #93c5fd; border: 1px solid rgba(59,130,246,0.25); font-size: 0.9em; font-weight: 500;' },
-								$.SVG('svg', { width: '12', height: '12', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M3 9.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z' })
-								),
-								String(v)
-							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No option selected. Click to select.')
+					// UI-80: a dropdown drawn like the other fields; a change saves the value
+					const selectOptions = (fieldItem.options || []) as unknown[];
+					const curSelect = v === undefined || v === null || String(v) === 'None' ? '' : String(v);
+					const knownValues = selectOptions.map(selectOptionValue);
+					const optionNodes = [
+						$<HTMLOptionElement>('option', { value: '', selected: !curSelect ? true : undefined }, 'Select an option'),
+						...selectOptions.map(opt => $<HTMLOptionElement>('option', { value: textOf(selectOptionValue(opt)), selected: selectOptionValue(opt) === curSelect ? true : undefined }, textOf(selectOptionLabel(opt)))),
+						...(curSelect && !knownValues.includes(curSelect) ? [$<HTMLOptionElement>('option', { value: textOf(curSelect), selected: true }, `${textOf(curSelect)} (not an option)`)] : [])
+					];
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
+						...accInputCardTop('select', k, rawKey, {
+							stepBadges: stepBadge(),
+							target: formatCount(selectOptions.length, 'option'),
+							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'select', k, textOf(String(v || '')), { 'data-ai-options': textOf(JSON.stringify(fieldItem.options || [])) })]
+						}),
+						...accSectionHeader('Value'),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.acc-select-field', undefined,
+							accSelectWrap($<HTMLSelectElement>('select.acc-value-input', { 'data-field-key': textOf(rawKey), 'data-value-kind': 'select', 'aria-label': textOf(k), title: `Choose ${textOf(k)}` }, ...optionNodes))
 						))
 					))));
 				} else if (fType === 'multiselect' || fType === 'tags') {
-					let selectedArr: string[] = [];
-					if (Array.isArray(v)) {
-						selectedArr = v;
-					} else if (typeof v === 'string') {
-						const tr = v.trim();
-						if (tr.startsWith('[')) {
-							try { selectedArr = JSON.parse(tr); } catch { }
-						} else if (tr && tr !== 'None' && tr !== 'null' && tr !== 'undefined') {
-							selectedArr = tr.split(',').map(s => s.trim()).filter(Boolean);
-						}
-					}
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(99,102,241,0.15); color: #818cf8; font-weight: 700; text-transform: uppercase;' },
-									'Multiselect'
-								)
-							),
-							...stepBadge(),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'multiselect', 'data-ai-field-label': k, 'data-ai-current-value': textOf(String(v || '')), 'data-ai-options': textOf(JSON.stringify(fieldItem.options || [])), title: `Edit ${k} with AI` },
-								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-								)
-							))
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0;' },
-							...(selectedArr.length > 0 ? [
-								...selectedArr.map(item => $('span', { style: 'display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 12px; background: rgba(99,102,241,0.15); color: #818cf8; border: 1px solid rgba(99,102,241,0.3); font-size: 0.85em; font-weight: 500;' },
-									part('codicon', $('span.codicon.codicon-tag', { style: 'font-size: 11px; margin-right: 4px;' })),
-									textOf(String(item))
-								))
-							] : [$('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No options selected.')])
+					// UI-80: one checkbox per option; a change saves the checked options (in the value's own format)
+					const selectedArr = parseMultiselectValue(v);
+					const optionValues = ((fieldItem.options || []) as unknown[]).map(selectOptionValue).filter(Boolean);
+					const allValues = [...optionValues, ...selectedArr.filter(s => !optionValues.includes(s))];
+					const checkGroup: HTMLInputElement[] = [];
+					const checkRows = allValues.map(opt => {
+						const known = optionValues.includes(opt);
+						const box = $<HTMLInputElement>('input.acc-value-input', { type: 'checkbox', 'data-field-key': textOf(rawKey), 'data-value-kind': 'multiselect', 'data-option': textOf(opt), checked: selectedArr.includes(opt) ? true : undefined });
+						checkGroup.push(box);
+						accValueGroups.set(box, checkGroup);
+						return $(`label.acc-check-row${known ? '' : '.acc-check-extra'}`, { title: known ? undefined : 'Saved value that is not one of the options' }, box, $('span', undefined, textOf(opt)));
+					});
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
+						...accInputCardTop('multiselect', k, rawKey, {
+							stepBadges: stepBadge(),
+							target: formatCount(optionValues.length, 'option'),
+							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'multiselect', k, textOf(String(v || '')), { 'data-ai-options': textOf(JSON.stringify(fieldItem.options || [])) })]
+						}),
+						...accSectionHeader('Value', { aside: [`${selectedArr.length} selected`] }),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.acc-check-list', undefined,
+							...(checkRows.length ? checkRows : [accOutputPlaceholder('No options yet. Add them in the component settings.')])
 						))
 					))));
-				} else if (fType === 'date') {
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(59,130,246,0.15); color: #60a5fa; font-weight: 700; text-transform: uppercase;' },
-									'Date'
-								)
-							),
-							...stepBadge(),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'date', 'data-ai-field-label': k, 'data-ai-current-value': textOf(String(v || '')), title: `Edit ${k} with AI` },
-								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-								)
-							))
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'padding: 4px 0;' },
-							v ? $('span', { style: 'display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 4px; background: rgba(59,130,246,0.12); color: #60a5fa; border: 1px solid rgba(59,130,246,0.25); font-size: 0.9em; font-weight: 500;' },
-								$('span.codicon.codicon-calendar'),
-								String(v)
-							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No date set.')
-						))
-					))));
-				} else if (fType === 'time') {
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(234,179,8,0.15); color: #facc15; font-weight: 700; text-transform: uppercase;' },
-									'Time'
-								)
-							),
-							...stepBadge(),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'time', 'data-ai-field-label': k, 'data-ai-current-value': textOf(String(v || '')), title: `Edit ${k} with AI` },
-								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-								)
-							))
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'padding: 4px 0;' },
-							v ? $('span', { style: 'display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 4px; background: rgba(234,179,8,0.12); color: #facc15; border: 1px solid rgba(234,179,8,0.25); font-size: 0.9em; font-weight: 500;' },
-								$('span.codicon.codicon-watch'),
-								String(v)
-							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No time set.')
-						))
-					))));
-				} else if (fType === 'datetime') {
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(168,85,247,0.15); color: #c084fc; font-weight: 700; text-transform: uppercase;' },
-									'DateTime'
-								)
-							),
-							...stepBadge(),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'datetime', 'data-ai-field-label': k, 'data-ai-current-value': textOf(String(v || '')), title: `Edit ${k} with AI` },
-								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-								)
-							))
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'padding: 4px 0;' },
-							v ? $('span', { style: 'display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 4px; background: rgba(168,85,247,0.12); color: #c084fc; border: 1px solid rgba(168,85,247,0.25); font-size: 0.9em; font-weight: 500;' },
-								$('span.codicon.codicon-calendar'), $('span.codicon.codicon-watch'),
-								String(v)
-							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No datetime set.')
+				} else if (fType === 'date' || fType === 'time' || fType === 'datetime') {
+					// UI-80: a native date / time picker drawn like the other fields; a change saves the value. A stored
+					// text that is not a valid value stays shown under the picker (nothing is replaced until a new pick).
+					const kind = dateKindOf(fType)!;
+					const stored = v === undefined || v === null ? '' : String(v);
+					const nativeVal = toNativeDateValue(kind, stored);
+					const picker = $<HTMLInputElement>('input.acc-input.acc-date-input.acc-value-input', { type: nativeDateInputType(kind), 'data-field-key': textOf(rawKey), 'data-value-kind': kind, value: nativeVal ?? '', 'aria-label': textOf(k), ...(kind !== 'date' && /:\d{2}:\d{2}$/.test(nativeVal || '') ? { step: '1' } : {}) });
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
+						...accInputCardTop(fType, k, rawKey, { stepBadges: stepBadge(), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, fType, k, textOf(stored))] }),
+						...accSectionHeader('Value'),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.acc-date-field', { style: 'display: flex; flex-direction: column; gap: 4px; min-width: 0;' },
+							picker,
+							...(nativeVal === undefined ? [$('div.acc-value-note', undefined, `Saved value "${textOf(stored)}" is not a valid ${kind === 'datetime' ? 'date and time' : kind}. Pick a new one to replace it.`)] : [])
 						))
 					))));
 				} else if (
@@ -23100,25 +23161,29 @@ ${interpolatedPrompt}`;
 					((fType === 'text' || !fType) && typeof v === 'string' && !v.trim().startsWith('{') && !v.trim().startsWith('[') && v.length < 64 && /^\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}/.test(v.trim()) && (v.includes('~') || /^\d{4}-\d{2}-\d{2}$/.test(v.trim())))
 				) {
 					const rangeType = fType || 'date_range';
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(16,185,129,0.15); color: #10b981; font-weight: 700; text-transform: uppercase;' },
-									'Range'
-								)
-							),
-							...stepBadge(),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': rangeType, 'data-ai-field-label': k, 'data-ai-current-value': textOf(String(v || '')), title: `Edit ${k} with AI` },
-								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-								)
-							))
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'padding: 4px 0;' },
-							v ? $('span.range-badge', { style: 'font-size: 0.9em; font-weight: 600; padding: 3px 10px; border-radius: 4px; background: rgba(16,185,129,0.15); color: #10b981; border: 1px solid rgba(16,185,129,0.3); display: inline-flex; align-items: center; gap: 6px;' },
-								String(v)
-							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No range set.')
+					const stored = v === undefined || v === null ? '' : String(v);
+					// a guessed type (no template type information): the kind follows the value
+					const isRange = isDateRangeType(rangeType) || stored.includes('~');
+					const kind = dateKindOf(rangeType) ?? (/\d{4}-\d{2}-\d{2}/.test(stored) ? (/\d:\d{2}/.test(stored) ? 'datetime' : 'date') : 'time');
+					const pillType = isDateRangeType(rangeType) ? rangeType : (isRange ? `${kind}_range` : kind);
+					const [startStored, endStored] = isRange ? splitRangeValue(stored) : [stored, ''];
+					const startNative = toNativeDateValue(kind, startStored);
+					const endNative = toNativeDateValue(kind, endStored);
+					const mkPicker = (val: string | undefined, label: string) => $<HTMLInputElement>('input.acc-input.acc-date-input.acc-value-input', { type: nativeDateInputType(kind), 'data-field-key': textOf(rawKey), 'data-value-kind': isRange ? 'range' : kind, 'data-date-kind': kind, value: val ?? '', 'aria-label': `${textOf(k)} ${label}` });
+					const startPicker = mkPicker(startNative, 'start');
+					const endPicker = mkPicker(endNative, 'end');
+					const rangeGroup = [startPicker, endPicker];
+					accValueGroups.set(startPicker, rangeGroup);
+					accValueGroups.set(endPicker, rangeGroup);
+					const invalid = startNative === undefined || endNative === undefined;
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
+						...accInputCardTop(pillType, k, rawKey, { stepBadges: stepBadge(), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, rangeType, k, textOf(stored))] }),
+						...accSectionHeader(isRange ? 'Range' : 'Value'),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.acc-date-field', { style: 'display: flex; flex-direction: column; gap: 4px; min-width: 0;' },
+							isRange
+								? $('div.acc-range-row', undefined, accField('Start', startPicker), $('span.acc-range-sep', { 'aria-hidden': 'true' }, '~'), accField('End', endPicker))
+								: startPicker,
+							...(invalid ? [$('div.acc-value-note', undefined, `Saved value "${textOf(stored)}" is not a valid ${kind === 'datetime' ? 'date and time' : kind}${isRange ? ' range' : ''}. Pick new values to replace it.`)] : [])
 						))
 					))));
 				} else if (fType === 'button_group') {
@@ -23130,6 +23195,7 @@ ${interpolatedPrompt}`;
 						];
 
 					const lastDecision = parseButtonGroupValue(v);
+					// UI-80: the buttons as secondary buttons with their configured color as a dot; the last choice below
 					const buttonsNodes = buttonsList.map(btn => {
 						const btnColor = btn.color || '#3b82f6';
 						const targetStatus = btn.targetStatus || '';
@@ -23138,21 +23204,14 @@ ${interpolatedPrompt}`;
 						);
 					});
 
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card action-button-group-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(59,130,246,0.15); color: #60a5fa; font-weight: 700; text-transform: uppercase;' },
-									'Actions'
-								)
-							),
-							...stepBadge()
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'padding: 6px 0;' },
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card action-button-group-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
+						...accInputCardTop('button_group', k, rawKey, { stepBadges: stepBadge(), target: formatCount(buttonsList.length, 'action') }),
+						...accSectionHeader('Actions'),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;' },
 							$('div.action-buttons-group-row', undefined, ...buttonsNodes),
-							...(lastDecision ? [$('div.button-group-last-decision', { style: 'margin-top: 6px; font-size: 11.5px; opacity: 0.75;', title: 'Last choice (the component\'s value)' },
-								$('span.codicon.codicon-pass', { style: 'font-size: 11px; margin-right: 4px;' }),
-								`${lastDecision.label} · ${lastDecision.by || 'User'}${lastDecision.at && !isNaN(new Date(lastDecision.at).getTime()) ? ` · ${new Date(lastDecision.at).toLocaleString()}` : ''}`
+							...(lastDecision ? [$('div.button-group-last-decision.acc-note.acc-text-muted', { title: 'Last choice (the component\'s value)' },
+								$('span.codicon.codicon-pass', { style: 'font-size: 12px; margin-right: 6px; vertical-align: -2px;' }),
+								`Last choice: ${lastDecision.label} · ${lastDecision.by || 'User'}${lastDecision.at && !isNaN(new Date(lastDecision.at).getTime()) ? ` · ${new Date(lastDecision.at).toLocaleString()}` : ''}`
 							)] : [])
 						))
 					))));
@@ -23176,30 +23235,13 @@ ${interpolatedPrompt}`;
 							formattedVal = formattedNum;
 						}
 					}
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card number-field-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(234, 179, 8, 0.18); color: #facc15; font-weight: 700; text-transform: uppercase;' },
-									'Number'
-								),
-								...(fieldItem.unit ? [
-									$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); color: #94a3b8; font-weight: 600;' },
-										textOf(fieldItem.unit)
-									)
-								] : [])
-							),
-							...stepBadge(),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'number', 'data-ai-field-label': k, 'data-ai-current-value': textOf(String(v ?? '')), title: `Edit ${k} with AI` },
-								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-								)
-							))
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.number-field-view', { 'data-field-key': textOf(rawKey), 'data-multiline': 'false', style: 'padding: 4px 0; cursor: text;', title: `Click to edit ${textOf(k)} manually` },
-							formattedVal ? $('div', { style: 'display: inline-flex; align-items: baseline; gap: 6px; background: rgba(234, 179, 8, 0.08); border: 1px solid rgba(234, 179, 8, 0.25); border-radius: 6px; padding: 6px 14px;' },
-								$('span', { style: 'font-size: 1.25em; font-weight: 700; color: #facc15; font-variant-numeric: tabular-nums;' }, formattedVal)
-							) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No number set. Click to edit.')
+					const numberTarget = [fieldItem.unit ? `Unit: ${fieldItem.unit}` : '', formatCount(prec, 'decimal')].filter(Boolean).join(' · ');
+					// UI-80: the number in a field-like box; a click edits it (checked by the number rules on save)
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card number-field-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
+						...accInputCardTop('number', k, rawKey, { stepBadges: stepBadge(), target: textOf(numberTarget), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'number', k, textOf(String(v ?? '')))] }),
+						...accSectionHeader('Value'),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.number-field-view.acc-value-box.acc-value-number', { 'data-field-key': textOf(rawKey), 'data-multiline': 'false', title: `Click to edit ${textOf(k)}` },
+							formattedVal ? formattedVal : $('span.acc-value-empty', undefined, 'No number set. Click to enter one.')
 						))
 					))));
 				} else if (fType === 'parameters') {
@@ -23228,63 +23270,44 @@ ${interpolatedPrompt}`;
 						const hasOptions = Array.isArray(param.options) && param.options.length > 0;
 						const copyToken = `{{${param.name}}}`;
 
+						// UI-80: the value field in the shared field style
 						let control: HTMLElement;
 						if (hasOptions) {
 							const optionsNodes = param.options!.map(opt => {
 								const selected = String(opt) === String(currentVal);
 								return $<HTMLOptionElement>('option', { value: textOf(opt), selected: selected ? true : undefined }, textOf(opt));
 							});
-							control = part('ticketParameterInputs', $<HTMLSelectElement>('select.ticket-parameter-input.monaco-select-box', { 'data-field-key': textOf(rawKey), 'data-param-name': textOf(param.name), style: 'flex: 1; min-width: 140px; padding: 5px 8px; font-size: 12px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(0, 0, 0, 0.3); color: inherit;' },
+							control = part('ticketParameterInputs', $<HTMLSelectElement>('select.ticket-parameter-input.monaco-select-box.acc-select', { 'data-field-key': textOf(rawKey), 'data-param-name': textOf(param.name), 'aria-label': textOf(param.name), style: 'flex: 1; min-width: 140px;' },
 								...optionsNodes
 							));
 						} else {
-							control = part('ticketParameterInputs', $<HTMLInputElement>('input.ticket-parameter-input.monaco-inputbox', { type: 'text', 'data-field-key': textOf(rawKey), 'data-param-name': textOf(param.name), value: textOf(currentVal), placeholder: textOf(param.defaultValue || ''), style: 'flex: 1; min-width: 140px; padding: 5px 10px; font-size: 12px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(0, 0, 0, 0.3); color: inherit; font-family: var(--vscode-editor-font-family, monospace);' }));
+							control = part('ticketParameterInputs', $<HTMLInputElement>('input.ticket-parameter-input.monaco-inputbox.acc-input.acc-input-mono', { type: 'text', 'data-field-key': textOf(rawKey), 'data-param-name': textOf(param.name), 'aria-label': textOf(param.name), value: textOf(currentVal), placeholder: textOf(param.defaultValue || ''), style: 'flex: 1; min-width: 140px;' }));
 						}
 
 						// UI-70: name / chip above a full-width value when the page is narrow (see ticketPageNarrow.ts)
-						return $('div.ticket-parameter-row', { style: 'display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.025); border: 1px solid rgba(255, 255, 255, 0.06);' },
+						return $('div.ticket-parameter-row', { style: 'display: flex; align-items: center; justify-content: space-between; gap: 12px;' },
 							$('div.ticket-parameter-name', { style: 'display: flex; flex-direction: column; gap: 2px; min-width: 130px;' },
 								$('div.ticket-parameter-name-line', { style: 'display: flex; align-items: center; gap: 6px;' },
-									$('span.ticket-parameter-name-text', { title: textOf(param.name), style: 'font-size: 12px; font-weight: 600; font-family: var(--vscode-editor-font-family, monospace);' }, textOf(param.name)),
-									$<HTMLButtonElement>('button.ticket-param-copy-tag', { type: 'button', 'data-token': textOf(copyToken), title: `Click to copy '${copyToken}'`, style: 'border: 1px solid rgba(168, 85, 247, 0.35); background: rgba(168, 85, 247, 0.12); color: #c084fc; font-family: var(--vscode-editor-font-family, monospace); font-size: 10.5px; font-weight: 700; border-radius: 4px; padding: 1px 6px; cursor: pointer; transition: all 0.15s ease;' },
+									$('span.ticket-parameter-name-text', { title: textOf(param.name) }, textOf(param.name)),
+									$<HTMLButtonElement>('button.ticket-param-copy-tag', { type: 'button', 'data-token': textOf(copyToken), title: `Click to copy '${copyToken}'` },
 										textOf(copyToken)
 									)
 								),
-								...((param.description && param.description !== 'Zero-based pagination start index') ? [$('span', { style: 'font-size: 10px; opacity: 0.55;' }, textOf(param.description))] : [])
+								...((param.description && param.description !== 'Zero-based pagination start index') ? [$('span.acc-param-description', undefined, textOf(param.description))] : [])
 							),
-							$('div.ticket-parameter-control', { style: 'display: flex; align-items: center; gap: 8px; flex: 1; max-width: 380px;' }, control)
+							$('div.ticket-parameter-control', { style: 'display: flex; align-items: center; gap: 8px; flex: 1; max-width: 380px; min-width: 0;' }, control)
 						);
 					});
 
-					customFieldsContent.push(part(['sectionCards', 'ticketParametersCard'], withParts(() => $('div', { class: `section-card custom-property-card ticket-parameters-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'parameters' },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div.ticket-parameters-title-group', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(168, 85, 247, 0.18); color: #c084fc; font-weight: 700; text-transform: uppercase; white-space: nowrap;' },
-									'Inputs'
-								),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); color: #a1a1aa; font-weight: 600;' },
-									String(paramDefs.length),
-									' Vars'
-								)
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								...stepBadge(),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'parameters', 'data-ai-field-label': k, 'data-ai-current-value': textOf(typeof v === 'string' ? v : JSON.stringify(paramValues)), title: `Edit ${k} with AI` },
-									$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-									)
-								))
-							)
-						))),
-						$('div', { style: 'font-size: 11px; opacity: 0.65; margin-bottom: 8px;' },
-							'Runtime parameters can be referenced across URLs, prompts, and actions using ',
-							$('code', undefined, '{{variable_name}}'),
-							'.'
-						),
-						$('div.parameters-rows-container', { style: 'display: flex; flex-direction: column; gap: 6px;' },
-							...(rowsNodes.length ? rowsNodes : [$('span', { style: 'opacity: 0.4; font-style: italic;' }, 'No parameters defined in schema.')])
-
+					customFieldsContent.push(part(['sectionCards', 'ticketParametersCard'], withParts(() => $('div', { class: `section-card custom-property-card ticket-parameters-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'parameters' },
+						...accInputCardTop('parameters', k, rawKey, {
+							stepBadges: stepBadge(),
+							target: formatCount(paramDefs.length, 'variable'),
+							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'parameters', k, textOf(typeof v === 'string' ? v : JSON.stringify(paramValues)))]
+						}),
+						...accSectionHeader('Variables', { subtitle: 'Use them as {{variable_name}} in URLs, prompts and actions.' }),
+						$('div.parameters-rows-container', { style: 'display: flex; flex-direction: column; gap: 10px;' },
+							...(rowsNodes.length ? rowsNodes : [accOutputPlaceholder('No variables yet. Add them in the component settings.')])
 						)
 					))));
 				} else if (fType === 'python') {
@@ -25069,27 +25092,24 @@ ${interpolatedPrompt}`;
 							// UI-02: the entry's other names (for finding its value in the GET_OUTPUTS dictionary)
 							const specAliases = [spec.fieldKey, spec.varName, matchingField?.label, matchingField?.outputVariableName].filter((a): a is string => !!a && a !== spec.label);
 							itemNodes.push(part('outputSpecItems', withParts(() => $('div.output-spec-item', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey), 'data-spec-label': textOf(spec.label || spec.fieldKey), 'data-spec-aliases': textOf(JSON.stringify(specAliases)), style: 'display: flex; flex-direction: column; gap: 4px;' },
-								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;' },
-									$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-										$('span', { style: 'font-weight: 600; font-size: 12px; color: #a5b4fc;' }, textOf(spec.label))
-									),
-									$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-										$('span', { style: 'font-size: 10.5px; opacity: 0.65;' }, 'Format:'),
-										part('outputItemFormatSelector', $<HTMLSelectElement>('select.output-item-format-selector', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey), style: 'padding: 2px 6px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: inherit; cursor: pointer;' },
+								// UI-80: item title, its format and a copy icon
+								$('div.acc-section-header', undefined,
+									$('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, textOf(spec.label))),
+									$('span.acc-section-aside', undefined,
+										$('span', undefined, 'Format'),
+										part('outputItemFormatSelector', $<HTMLSelectElement>('select.output-item-format-selector.acc-select', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey), 'aria-label': `Format of ${textOf(spec.label)}`, style: 'width: auto;' },
 											$<HTMLOptionElement>('option', { value: 'text', selected: itemFormat === 'text' ? true : undefined }, 'Text'),
 											$<HTMLOptionElement>('option', { value: 'markdown', selected: itemFormat === 'markdown' ? true : undefined }, 'Markdown'),
 											$<HTMLOptionElement>('option', { value: 'table', selected: itemFormat === 'table' ? true : undefined }, 'Table'),
 											$<HTMLOptionElement>('option', { value: 'json', selected: itemFormat === 'json' ? true : undefined }, 'JSON')
 										)),
-										$<HTMLButtonElement>('button.output-item-copy-btn', { type: 'button', 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey), title: 'Copy output content', style: 'background: transparent; border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; color: inherit;' },
-											'Copy'
-										)
+										accIconButton(Codicon.copy, 'Copy output content', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey) }, 'output-item-copy-btn')
 									)
 								),
 								part('outputItemRawContent', $<HTMLTextAreaElement>('textarea.output-item-raw-content', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey), style: 'display: none;' },
 									textOf(itemText)
 								)),
-								part(['outputItemViewport', 'descContentBox', 'descContentBoxes'], $('div.output-item-viewport.desc-content-box', { 'data-spec-key': textOf(spec.fieldKey), 'data-state-key': textOf(specStateKey), style: 'padding: 8px 12px; max-height: 360px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.5; word-break: break-word;' },
+								part(['outputItemViewport', 'descContentBox', 'descContentBoxes'], $('div.output-item-viewport', { 'data-spec-key': textOf(spec.fieldKey), 'data-state-key': textOf(specStateKey), style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.5; word-break: break-word;' },
 									...itemViewport
 								))
 							))));
@@ -25102,67 +25122,63 @@ ${interpolatedPrompt}`;
 						const initialViewport = this._renderOutputViewportByFormat(singleResultText, singleResultFormat, singleStateKey);
 
 						itemNodes.push(
-							$('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;' },
-								$('div', { style: 'display: flex; align-items: center; gap: 4px; font-size: 11px;' },
-									$('span', { style: 'opacity: 0.65; font-weight: 500;' }, 'Format:'),
-									part('resultFormatSelector', $<HTMLSelectElement>('select.result-format-selector', { 'data-field-key': textOf(rawKey), style: 'padding: 2px 6px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: inherit; cursor: pointer;' },
+							// UI-80: "Result" with its format, copy icon and "Sync"
+							$('div.acc-section-header', undefined,
+								$('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Result')),
+								$('span.acc-section-aside', undefined,
+									$('span', undefined, 'Format'),
+									part('resultFormatSelector', $<HTMLSelectElement>('select.result-format-selector.acc-select', { 'data-field-key': textOf(rawKey), 'aria-label': 'Result format', style: 'width: auto;' },
 										$<HTMLOptionElement>('option', { value: 'text', selected: singleResultFormat === 'text' ? true : undefined }, 'Text'),
 										$<HTMLOptionElement>('option', { value: 'markdown', selected: singleResultFormat === 'markdown' ? true : undefined }, 'Markdown'),
 										$<HTMLOptionElement>('option', { value: 'table', selected: singleResultFormat === 'table' ? true : undefined }, 'Table'),
 										$<HTMLOptionElement>('option', { value: 'json', selected: singleResultFormat === 'json' ? true : undefined }, 'JSON')
-									))
-								),
-								$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-									$<HTMLButtonElement>('button.result-copy-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy Result Text to Clipboard', style: 'background: transparent; border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; color: inherit;' },
-										'Copy'
-									),
-									$<HTMLButtonElement>('button.result-sync-prompt-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Sync latest output from AI Prompt', style: 'background: rgba(129, 140, 248, 0.12); border: 1px solid rgba(129, 140, 248, 0.3); color: #818cf8; border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer;' },
-										'Sync'
-									)
+									)),
+									accIconButton(Codicon.copy, 'Copy result text', { 'data-field-key': textOf(rawKey) }, 'result-copy-btn'),
+									accButton('From AI Prompt', 'secondary', { small: true, icon: Codicon.sync, className: 'result-sync-prompt-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Sync the latest output from the AI Prompt' } })
 								)
 							),
 							part('resultRawContent', $<HTMLTextAreaElement>('textarea.result-raw-content', { 'data-field-key': textOf(rawKey), style: 'display: none;' },
 								textOf(singleResultText)
 							)),
-							part(['resultViewportContainer', 'descContentBox', 'descContentBoxes'], $('div.result-viewport-container.desc-content-box', { 'data-state-key': textOf(singleStateKey), style: 'padding: 8px 12px; max-height: 360px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.5; word-break: break-word;' },
+							part(['resultViewportContainer', 'descContentBox', 'descContentBoxes'], $('div.result-viewport-container', { 'data-state-key': textOf(singleStateKey), style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.5; word-break: break-word;' },
 								...initialViewport
 							))
 						);
 					}
 
-					customFieldsContent.push(part(['sectionCards', 'outputPrimitiveCard', 'resultPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card output-primitive-card result-primitive-card custom-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'output' },
-						part('sectionTitle', withParts(() => $('div.section-title', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;' },
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, textOf(k)),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(129, 140, 248, 0.18); color: #818cf8; font-weight: 700; text-transform: uppercase;' },
-									'OUTPUT'
-								)
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-								...stepBadge(),
-								$<HTMLButtonElement>('button.output-sync-all-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Sync outputs from ticket primitives', style: 'background: rgba(129, 140, 248, 0.12); border: 1px solid rgba(129, 140, 248, 0.3); color: #818cf8; border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer;' },
-									'Sync Outputs'
-								),
-								$<HTMLButtonElement>('button.output-copy-all-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy all output data as JSON', style: 'background: transparent; border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; color: inherit;' },
-									'Copy All'
-								),
-								$<HTMLButtonElement>('button.output-download-json-btn', {
-									type: 'button', 'data-field-key': textOf(rawKey),
-									title: outputHasData ? OUTPUT_DOWNLOAD_TOOLTIP : OUTPUT_DOWNLOAD_EMPTY_TOOLTIP,
+					// UI-80: the shared card: header ("..." menu), "Outputs" with Sync / copy all / download, the items
+					customFieldsContent.push(part(['sectionCards', 'outputPrimitiveCard', 'resultPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card output-primitive-card result-primitive-card custom-primitive-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'output' },
+						...accInputCardTop('output', k, rawKey, { stepBadges: stepBadge(), target: enabledSpecs.length ? formatCount(enabledSpecs.length, 'item') : '' }),
+						...accSectionHeader('Outputs', {
+							aside: [
+								accButton('Sync all', 'secondary', { small: true, icon: Codicon.sync, className: 'output-sync-all-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Sync outputs from the ticket\'s components' } }),
+								accIconButton(Codicon.copy, 'Copy all output data as JSON', { 'data-field-key': textOf(rawKey) }, 'output-copy-all-btn'),
+								accIconButton(Codicon.desktopDownload, outputHasData ? OUTPUT_DOWNLOAD_TOOLTIP : OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, {
+									'data-field-key': textOf(rawKey),
 									'aria-label': OUTPUT_DOWNLOAD_TOOLTIP,
 									'aria-disabled': outputHasData ? 'false' : 'true',
 									'data-disabled': outputHasData ? 'false' : 'true',
-									style: `background: transparent; border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; padding: 2px 6px; font-size: 11px; color: inherit; display: inline-flex; align-items: center; ${outputHasData ? 'cursor: pointer;' : 'cursor: not-allowed; opacity: 0.45;'}`
-								},
-									part('codicon', $('span.codicon.codicon-desktop-download', { style: 'font-size: 12px;' }))
-								)
-							)
-						))),
-						$('div.output-items-container', { style: 'display: flex; flex-direction: column; gap: 12px;' }, ...itemNodes)
+									style: outputHasData ? undefined : 'cursor: not-allowed; opacity: 0.45;'
+								}, 'output-download-json-btn')
+							]
+						}),
+						$('div.output-items-container', { style: 'display: flex; flex-direction: column; gap: 12px; min-width: 0;' }, ...itemNodes)
 
 					))));
 				} else if (fieldItem.wfStep) {
 					customFieldsContent.push(this._renderWorkflowStepCard(fieldItem.wfStep, k, rawKey, fieldItem.id || '', stepCardClass, stepBadge(), fieldItem.wfRuntime));
+				} else if (fType === 'display') {
+					// UI-80: Display: the expression it shows (set in the component settings) and the last value it showed
+					const displaySchemaField = customModule?.fields?.find(f => (fieldItem.id && f.id === fieldItem.id) || f.label === k);
+					const displayExpr = String(displaySchemaField?.wfDisplayValue ?? '').trim();
+					const displayLast = v === undefined || v === null || v === '' ? '' : (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card display-primitive-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'display' },
+						...accInputCardTop('display', k, rawKey, { stepBadges: stepBadge(), target: 'Shown in Live Output while running' }),
+						...accSectionHeader('Expression'),
+						$('div.acc-output.display-expression', { style: 'min-height: 0;' }, displayExpr ? textOf(displayExpr) : accOutputPlaceholder('No expression yet. Set it in the component settings.')),
+						...accSectionHeader('Last value'),
+						$('div.acc-output.display-last-output', undefined, displayLast ? textOf(displayLast.length > 4000 ? displayLast.slice(0, 4000) + '...' : displayLast) : accOutputPlaceholder('Nothing shown yet. Run the ticket to show the value.'))
+					))));
 				} else if (fType && fType !== 'text' && fType !== 'textarea' && getComponentSpec(fType)) {
 					// UI-71: a component without its own ticket card (Create / Run / Get Tickets, Get Outputs, Display,
 					// Sub-Workflow ...) shows its type, its settings and its last output, never the plain text box
@@ -25228,40 +25244,19 @@ ${interpolatedPrompt}`;
 					}
 
 					const displayContent = isJson
-						? [part('pres', $('pre', { style: 'margin: 0; padding: 2px 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: #a5f3fc; background: transparent; border: none; font-weight: 400;' },
+						? [part('pres', $('pre', { style: 'margin: 0; padding: 2px 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: inherit; background: transparent; border: none; font-weight: 400;' },
 							textOf(formattedJson)
 						))]
-						: (v ? this._renderMarkdown(String(v)) : [$('span', { style: 'opacity: 0.45; font-style: italic;' }, 'No content provided. Click to edit.')]);
+						: (v ? this._renderMarkdown(String(v)) : [$('span.acc-value-empty', undefined, 'Empty. Click to enter a value.')]);
 
-					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': fType },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								...(isMultiline ? [
-									$('span', { style: 'font-size: 0.72em; padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.08); color: #ccc; font-weight: 700; text-transform: uppercase;' },
-										'Textarea'
-									)
-								] : [])
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-								...stepBadge(),
-								' ',
-								...((isMultiline || isJson || fType === 'http_request' || (typeof v === 'string' && v.length > 40)) ? [
-									$<HTMLButtonElement>('button.btn-secondary.custom-field-copy-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy full content to clipboard', style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; color: inherit; display: inline-flex; align-items: center; gap: 4px;' },
-										part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 11px;' })),
-										$('span', undefined, 'Copy')
-									)
-								] : []),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': (isMultiline ? 'textarea' : 'text'), 'data-ai-field-label': k, 'data-ai-current-value': textOf(String(v || '')), title: `Edit ${k} with AI` },
-									$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-									)
-								))
-							)
-						))),
-						part(['customFieldView', 'customFieldViews', 'descContentBox', 'descContentBoxes'], $('div.custom-field-view.desc-content-box', { 'data-field-key': textOf(rawKey), 'data-multiline': (isMultiline ? 'true' : 'false'), style: 'cursor: text; max-height: 240px; overflow-y: auto; overflow-x: hidden; word-break: break-word;', title: 'Click to edit manually' },
+					// UI-80: the value in a field-like box (a click edits it in place); copy icon for longer values
+					const textCardType = fType && fType !== 'text' && fType !== 'textarea' ? fType : (isMultiline ? 'textarea' : 'text');
+					const canCopyText = isMultiline || isJson || fType === 'http_request' || (typeof v === 'string' && v.length > 40);
+					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': fType },
+						...accInputCardTop(textCardType, k, rawKey, { stepBadges: stepBadge(), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, isMultiline ? 'textarea' : 'text', k, textOf(String(v || '')))] }),
+						...accSectionHeader('Value', { aside: canCopyText ? [accIconButton(Codicon.copy, 'Copy full content', { 'data-field-key': textOf(rawKey) }, 'custom-field-copy-btn')] : [] }),
+						part(['customFieldView', 'customFieldViews', 'descContentBox', 'descContentBoxes'], $(`div.custom-field-view.acc-value-box${isMultiline || isJson ? '.acc-value-multiline' : ''}`, { 'data-field-key': textOf(rawKey), 'data-multiline': (isMultiline ? 'true' : 'false'), title: 'Click to edit' },
 							...displayContent
-
 						))
 					))));
 				}
