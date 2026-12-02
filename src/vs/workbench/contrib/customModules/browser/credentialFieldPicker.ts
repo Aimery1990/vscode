@@ -50,14 +50,14 @@ const ICON_BTN = 'display: inline-flex; align-items: center; justify-content: ce
 const OPTION = 'display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; min-height: 24px; padding: 3px 8px; margin: 0; border: none; border-radius: 3px; background: transparent; color: inherit; font-size: 12px; font-family: inherit; text-align: left; cursor: pointer; outline: none;';
 
 /**
- * UI-73: the small text link "Manage Credentials" (Settings → Credentials). One per section, at its top-right; never
+ * UI-73: the small text link "Manage credentials" (Settings → Credentials; UI-80: sentence case, like all component UI). One per section, at its top-right; never
  * per field.
  */
 export function createManageCredentialsLink(doc: Document, commandService: ICommandService): HTMLButtonElement {
 	const link = doc.createElement('button');
 	link.type = 'button';
 	link.className = 'credential-manage-link';
-	link.textContent = 'Manage Credentials';
+	link.textContent = 'Manage credentials';
 	link.title = 'Open Settings → Credentials to view, add or edit credentials';
 	link.style.cssText = 'margin-left: auto; padding: 0; border: none; background: transparent; color: var(--vscode-textLink-foreground, #3794ff); font-size: 11px; cursor: pointer; white-space: nowrap; flex: 0 0 auto;';
 	link.onclick = e => {

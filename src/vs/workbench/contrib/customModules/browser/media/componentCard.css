@@ -1206,3 +1206,134 @@ button.acc-select {
 .git-schema-config.acc-panel .git-config-form > div:first-child > label {
 	display: none !important;
 }
+/* a segmented control (e.g. All / Logs / Return value of the Python test preview); the active one has aria-pressed */
+.acc-segment {
+	display: inline-flex !important;
+	align-items: center;
+	padding: 1px !important;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--acc-border) !important;
+	background: transparent !important;
+}
+.acc-segment > button {
+	height: 22px;
+	padding: 0 8px !important;
+	border: none !important;
+	border-radius: 3px !important;
+	background: transparent !important;
+	color: var(--acc-muted) !important;
+	font-family: var(--vscode-font-family) !important;
+	font-size: 11px !important;
+	cursor: pointer;
+}
+.acc-segment > button[aria-pressed='true'] {
+	background: var(--vscode-button-secondaryBackground, var(--acc-hover)) !important;
+	color: var(--vscode-button-secondaryForeground, var(--acc-fg)) !important;
+}
+/* the output boxes of a settings panel's test preview */
+.acc-debug-box {
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	padding: 8px 10px !important;
+}
+.acc-debug-box > div:first-child,
+.acc-debug-box > div:first-child > div:first-child {
+	color: var(--acc-muted) !important;
+	text-transform: none !important;
+	letter-spacing: normal !important;
+	font-size: 11.5px !important;
+}
+.acc-debug-box pre {
+	color: var(--acc-fg) !important;
+}
+.python-settings-chips > button,
+.python-settings-chips > span > button {
+	display: inline-flex;
+	align-items: center;
+	box-sizing: border-box;
+	height: 22px;
+	padding: 0 10px !important;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid color-mix(in srgb, var(--acc-accent) 45%, transparent) !important;
+	background: color-mix(in srgb, var(--acc-accent) 14%, transparent) !important;
+	color: var(--acc-accent) !important;
+	font-family: var(--vscode-font-family) !important;
+	font-size: 11px !important;
+	font-weight: 500 !important;
+}
+/* SSH: host / port / remote folder (and the designer's commands and output lines) are fields of the shared style,
+ * with a visible border in light themes too (the credential fields have their own box) */
+.acc-card .ssh-field-control input:not(.anyagent-credential-field input),
+.ssh-schema-config .ssh-field-control input:not(.anyagent-credential-field input),
+.ssh-schema-config textarea {
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	color: var(--vscode-input-foreground, var(--acc-fg)) !important;
+	border-radius: var(--acc-radius-sm) !important;
+}
+.acc-card .ssh-field-control input:not(.anyagent-credential-field input):focus,
+.ssh-schema-config .ssh-field-control input:not(.anyagent-credential-field input):focus {
+	border-color: var(--acc-focus) !important;
+}
+/* Python settings: the interpreter and time limit inputs are fields of the shared style */
+.python-schema-config.acc-panel input[type='text']:not(.anyagent-credential-field input),
+.python-schema-config.acc-panel input.python-time-limit-input,
+.acc-card .python-time-limit-input {
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	color: var(--vscode-input-foreground, var(--acc-fg)) !important;
+	border-radius: var(--acc-radius-sm) !important;
+}
+
+/* UI-80: the Python settings code box in light themes: the editor colors (the highlighter writes a dark palette) */
+.monaco-workbench.vs .python-schema-config .python-code-wrapper, .monaco-workbench.vs .python-schema-config [style*="background: rgba(0, 0, 0, 0.28)"],
+.monaco-workbench.hc-light .python-schema-config .python-code-wrapper, .monaco-workbench.hc-light .python-schema-config [style*="background: rgba(0, 0, 0, 0.28)"] {
+	background: var(--vscode-editor-background) !important;
+	border-color: var(--acc-field-border) !important;
+}
+.monaco-workbench.vs .python-schema-config .python-line-numbers-gutter,
+.monaco-workbench.hc-light .python-schema-config .python-line-numbers-gutter {
+	color: var(--vscode-editorLineNumber-foreground) !important;
+	background: transparent !important;
+}
+.monaco-workbench.vs .python-schema-config .python-code-display,
+.monaco-workbench.hc-light .python-schema-config .python-code-display {
+	color: var(--vscode-editor-foreground) !important;
+}
+.monaco-workbench.vs .python-schema-config [style*="color: #6a9955"],
+.monaco-workbench.hc-light .python-schema-config [style*="color: #6a9955"] {
+	color: var(--vscode-descriptionForeground) !important;
+}
+.monaco-workbench.vs .python-schema-config [style*="color: #ce9178"],
+.monaco-workbench.hc-light .python-schema-config [style*="color: #ce9178"] {
+	color: var(--vscode-debugTokenExpression-string) !important;
+}
+.monaco-workbench.vs .python-schema-config [style*="color: #c586c0"],
+.monaco-workbench.hc-light .python-schema-config [style*="color: #c586c0"] {
+	color: var(--vscode-debugTokenExpression-name) !important;
+}
+.monaco-workbench.vs .python-schema-config [style*="color: #569cd6"],
+.monaco-workbench.hc-light .python-schema-config [style*="color: #569cd6"] {
+	color: var(--vscode-debugTokenExpression-boolean) !important;
+}
+.monaco-workbench.vs .python-schema-config [style*="color: #4ec9b0"],
+.monaco-workbench.hc-light .python-schema-config [style*="color: #4ec9b0"] {
+	color: var(--vscode-textLink-foreground) !important;
+}
+.monaco-workbench.vs .python-schema-config [style*="color: #dcdcaa"],
+.monaco-workbench.hc-light .python-schema-config [style*="color: #dcdcaa"] {
+	color: var(--vscode-symbolIcon-functionForeground) !important;
+}
+.monaco-workbench.vs .python-schema-config [style*="color: #b5cea8"],
+.monaco-workbench.hc-light .python-schema-config [style*="color: #b5cea8"] {
+	color: color-mix(in srgb, var(--vscode-debugTokenExpression-number) 80%, var(--vscode-editor-foreground)) !important;
+}
+.monaco-workbench.vs .python-schema-config [style*="color: #38bdf8"],
+.monaco-workbench.hc-light .python-schema-config [style*="color: #38bdf8"] {
+	color: var(--vscode-textLink-foreground) !important;
+}
+.monaco-workbench.vs .python-schema-config .python-code-display [style*="color: rgba(255, 255, 255, 0.3)"],
+.monaco-workbench.hc-light .python-schema-config .python-code-display [style*="color: rgba(255, 255, 255, 0.3)"] {
+	color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)) !important;
+}

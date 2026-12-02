@@ -33,9 +33,8 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
 import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accToggle, accToggleRow } from './componentCardStyles.js';
 import { PROMPT_TEST_OUTPUT_PLACEHOLDER } from '../common/aiPromptDisplay.js';
-import { formatCount } from '../common/inputComponentDisplay.js';
+import { formatCount, isAccInputComponentType } from '../common/inputComponentDisplay.js';
 import { ACC_STYLED_SETTINGS_TYPES } from '../common/accStyledComponents.js';
-import { isAccInputComponentType } from '../common/inputComponentDisplay.js';
 import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
@@ -4830,7 +4829,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const credentialText = append(credentialRow, $('span.acc-text-muted.acc-note.prompt-settings-credential', undefined, 'Credential: Automatic'));
 							append(credentialRow, $('span.acc-spacer'));
 							const manageCredsLink = createManageCredentialsLink(getWindow(credentialRow).document, this._commandService);
-							manageCredsLink.textContent = 'Manage credentials';
 							manageCredsLink.style.fontSize = '11.5px';
 							append(credentialRow, manageCredsLink);
 
@@ -10133,7 +10131,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					renderHighlightedCode();
 
 					// Context Variable Insert Bar under Source Code
-					const varBar = append(codeRow, $('div', {
+					const varBar = append(codeRow, $('div.acc-chip-row.python-settings-chips', {
 						style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px;'
 					}));
 
@@ -10312,7 +10310,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					// View mode toggle pills
 					let currentViewMode: 'all' | 'logs' | 'result' = 'all';
-					const viewModePillGroup = append(previewActions, $('div', {
+					const viewModePillGroup = append(previewActions, $('div.acc-segment', {
 						style: 'display: inline-flex; align-items: center; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.25); padding: 1px;'
 					}));
 					const btnViewAll = append(viewModePillGroup, $('button', {
@@ -10329,28 +10327,39 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						type: 'button',
 						style: 'padding: 2px 7px; font-size: 10px; border-radius: 3px; border: none; background: transparent; color: rgba(255, 255, 255, 0.6); cursor: pointer;',
 						title: 'Show only Return Value (OUTPUT)'
-					}, 'Return Value'));
+					}, 'Return value'));
+					btnViewAll.setAttribute('aria-pressed', 'true');
+					btnViewLogs.setAttribute('aria-pressed', 'false');
+					btnViewResult.setAttribute('aria-pressed', 'false');
 
 					const testRunBtn = append(previewActions, $('button', {
 						style: 'padding: 3px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.12); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;',
 						title: 'Run pipeline & script with current interpreter to test output'
 					}));
-					append(testRunBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.play)));
+					append(testRunBtn, $(`span.${ACC_HIDDEN_CLASS}` + ThemeIcon.asCSSSelector(Codicon.play)));
 					append(testRunBtn, $('span', {}, 'Test'));
+					// UI-80: the primary button of the shared settings style
+					testRunBtn.className = 'acc-btn acc-btn-primary acc-btn-small python-settings-test-btn';
+					testRunBtn.style.cssText = '';
 
 					const copyBtn = append(previewActions, $('button', {
 						style: 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.05); color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;',
 						title: 'Copy output to clipboard'
 					}));
 					append(copyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-					append(copyBtn, $('span', {}, 'Copy'));
+					// UI-80: copy / clear are icon buttons
+					copyBtn.className = 'acc-icon-btn python-settings-copy-output';
+					copyBtn.style.cssText = '';
+					copyBtn.setAttribute('aria-label', 'Copy output');
 
 					const clearBtn = append(previewActions, $('button', {
 						style: 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.05); color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;',
 						title: 'Clear output preview'
 					}));
-					append(clearBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.clearAll)));
-					append(clearBtn, $('span', {}, 'Clear'));
+					append(clearBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.eraser)));
+					clearBtn.className = 'acc-icon-btn python-settings-clear-output';
+					clearBtn.style.cssText = '';
+					clearBtn.setAttribute('aria-label', 'Clear output');
 
 					// Main preview container housing both Sections
 					const previewContainer = append(previewRow, $('div', {
@@ -10358,7 +10367,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}));
 
 					// 1. Pipeline & Console Logs Section
-					const logsCard = append(previewContainer, $('div.python-debug-logs-card', {
+					const logsCard = append(previewContainer, $('div.python-debug-logs-card.acc-debug-box', {
 						style: 'display: flex; flex-direction: column; gap: 4px; background: rgba(0, 0, 0, 0.3); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 5px; padding: 6px 8px;'
 					}));
 					const logsHeader = append(logsCard, $('div', {
@@ -10367,8 +10376,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const logsTitle = append(logsHeader, $('div', {
 						style: 'display: flex; align-items: center; gap: 6px; font-weight: 600; color: #94a3b8;'
 					}));
-					append(logsTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.terminal)));
-					append(logsTitle, $('span', {}, 'CONSOLE LOGS & EXECUTION TRACE'));
+					append(logsTitle, $(`span.${ACC_HIDDEN_CLASS}` + ThemeIcon.asCSSSelector(Codicon.terminal)));
+					append(logsTitle, $('span', {}, 'Console'));
 					const logsHeaderRight = append(logsHeader, $('div', {
 						style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;'
 					}));
@@ -10381,7 +10390,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.06); color: #cbd5e1; cursor: pointer;'
 					})) as HTMLButtonElement;
 					const copyLogsCardIcon = append(copyLogsCardBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 11px;' }));
-					const copyLogsCardLabel = append(copyLogsCardBtn, $('span', {}, 'Copy Logs'));
+					const copyLogsCardLabel = append(copyLogsCardBtn, $(`span.${ACC_HIDDEN_CLASS}`, {}, 'Copy Logs'));
+					copyLogsCardBtn.classList.add('acc-icon-btn', 'acc-icon-btn-small');
+					copyLogsCardBtn.setAttribute('aria-label', 'Copy console logs');
 					if ((field as IRuntimeCustomField).lastExecutionStatus === 'success') {
 						logsStatusBadge.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms (exit ${(field as IRuntimeCustomField).lastExecutionExitCode ?? 0})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 						logsStatusBadge.style.color = '#4ade80';
@@ -10423,7 +10434,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					};
 
 					// 2. Return Value (OUTPUT) Section
-					const resultCard = append(previewContainer, $('div.python-debug-result-card', {
+					const resultCard = append(previewContainer, $('div.python-debug-result-card.acc-debug-box', {
 						style: 'display: none; flex-direction: column; gap: 4px; background: rgba(56, 189, 248, 0.04); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 5px; padding: 6px 8px;'
 					}));
 					const resultHeader = append(resultCard, $('div', {
@@ -10432,8 +10443,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const resultTitle = append(resultHeader, $('div', {
 						style: 'display: flex; align-items: center; gap: 6px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px;'
 					}));
-					append(resultTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.output)));
-					append(resultTitle, $('span', {}, 'RETURN VALUE (OUTPUT)'));
+					append(resultTitle, $(`span.${ACC_HIDDEN_CLASS}` + ThemeIcon.asCSSSelector(Codicon.output)));
+					append(resultTitle, $('span', {}, 'Return value'));
 					const resultHeaderRight = append(resultHeader, $('div', {
 						style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;'
 					}));
@@ -10446,7 +10457,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10.5px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.14); color: #7dd3fc; cursor: pointer;'
 					})) as HTMLButtonElement;
 					const copyResultCardIcon = append(copyResultCardBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 11px;' }));
-					const copyResultCardLabel = append(copyResultCardBtn, $('span', {}, 'Copy Output'));
+					const copyResultCardLabel = append(copyResultCardBtn, $(`span.${ACC_HIDDEN_CLASS}`, {}, 'Copy Output'));
+					copyResultCardBtn.classList.add('acc-icon-btn', 'acc-icon-btn-small');
+					copyResultCardBtn.setAttribute('aria-label', 'Copy return value');
 					const resultDisplayBox = append(resultCard, $('pre.python-debug-result-display', {
 						'data-selectable-box': 'true',
 						style: 'margin: 0; padding: 4px 6px; font-size: 11px; line-height: 1.45; font-family: var(--vscode-editor-font-family, monospace); color: #e0f2fe; min-height: 40px; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; cursor: text;'
@@ -10492,6 +10505,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						btnViewLogs.style.color = mode === 'logs' ? activeColor : inactiveColor;
 						btnViewResult.style.background = mode === 'result' ? activeBg : inactiveBg;
 						btnViewResult.style.color = mode === 'result' ? activeColor : inactiveColor;
+						// UI-80: the shared style marks the active segment (theme colors)
+						btnViewAll.setAttribute('aria-pressed', String(mode === 'all'));
+						btnViewLogs.setAttribute('aria-pressed', String(mode === 'logs'));
+						btnViewResult.setAttribute('aria-pressed', String(mode === 'result'));
 
 						const hasResult = field.pythonResult !== undefined;
 						if (mode === 'all') {
@@ -10746,6 +10763,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const methodSelect = append(topRow, $('select.monaco-select-box', {
 						style: `padding: 5px 8px; font-size: 11.5px; font-weight: 700; border-radius: 4px; border: 1px solid rgba(6, 182, 212, 0.5); background: rgba(0, 0, 0, 0.3); color: ${getMethodColor(field.httpMethod)}; cursor: pointer; outline: none; font-family: var(--vscode-editor-font-family, monospace); min-width: 90px;`
 					})) as HTMLSelectElement;
+					// UI-80: as wide as its text (monaco-select-box is full width by default)
+					methodSelect.style.width = 'auto';
+					methodSelect.style.flex = '0 0 auto';
+					methodSelect.style.minWidth = '96px';
 
 					const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 					methods.forEach(m => {
