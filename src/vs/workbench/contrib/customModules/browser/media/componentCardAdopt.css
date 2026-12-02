@@ -10,6 +10,12 @@
  * `display` is never changed here (the components show / hide their parts with it).
  */
 
+/*
+ * UI-82: the "-> var" pill (outputVariableChip.ts: a span with a copy button / rename input inside) keeps the look of
+ * the shared card style (componentCard.css), exactly like the AI Prompt card: the legacy button / field rules below
+ * never apply inside it.
+ */
+
 /* ---------------- subline: moved badges read as plain text ---------------- */
 .monaco-workbench .acc-adopt.acc-adopt .acc-adopt-target [style] {
 	background: none !important;
@@ -30,7 +36,7 @@
 }
 
 /* ---------------- fields ---------------- */
-.monaco-workbench .acc-adopt.acc-adopt :is(input:not([type]), input[type='text'], input[type='number'], input[type='url'], input[type='search'], input[type='password'], textarea, select):not(.acc-input, .acc-select, .acc-textbox-area, [class*='search-input'], [class*='dropdown'] *, [class*='autocomplete'] *) {
+.monaco-workbench .acc-adopt.acc-adopt :is(input:not([type]), input[type='text'], input[type='number'], input[type='url'], input[type='search'], input[type='password'], textarea, select):not(.acc-input, .acc-select, .acc-textbox-area, [class*='search-input'], [class*='dropdown'] *, [class*='autocomplete'] *, .anyagent-output-var-chip *) {
 	box-sizing: border-box !important;
 	border-radius: var(--acc-radius-sm) !important;
 	border: 1px solid var(--acc-field-border) !important;
@@ -39,10 +45,10 @@
 	font-size: 12.5px !important;
 	outline: none;
 }
-.monaco-workbench .acc-adopt.acc-adopt :is(input, textarea, select):not(.acc-input, .acc-select, [class*='search-input']):focus {
+.monaco-workbench .acc-adopt.acc-adopt :is(input, textarea, select):not(.acc-input, .acc-select, [class*='search-input'], .anyagent-output-var-chip *):focus {
 	border-color: var(--acc-focus) !important;
 }
-.monaco-workbench .acc-adopt.acc-adopt :is(input:not([type]), input[type='text'], input[type='number'], input[type='url'], input[type='password'], select):not(.acc-input, .acc-select, [class*='search-input'], [class*='dropdown'] *, [class*='autocomplete'] *) {
+.monaco-workbench .acc-adopt.acc-adopt :is(input:not([type]), input[type='text'], input[type='number'], input[type='url'], input[type='password'], select):not(.acc-input, .acc-select, [class*='search-input'], [class*='dropdown'] *, [class*='autocomplete'] *, .anyagent-output-var-chip *) {
 	min-height: 28px;
 	padding-left: 10px !important;
 	padding-right: 10px !important;
@@ -71,7 +77,7 @@
 }
 
 /* ---------------- buttons ---------------- */
-.monaco-workbench .acc-adopt.acc-adopt button:not(.acc-btn, .acc-icon-btn, .acc-chip, .acc-toggle, .acc-link, .acc-menu-item, .acc-select, .acc-adopt-chip, .credential-manage-link, [class*='dropdown'] *, [class*='autocomplete'] *, [class*='model-list'] *, .anyagent-output-var-chip, .prompt-token-pill, [role='tab'], [role='switch'], [role='option'], [class*='insert-ctx-chip'], [class*='ctx-more-btn'], [class*='insert-chip'], [class*='ref-chip']) {
+.monaco-workbench .acc-adopt.acc-adopt button:not(.acc-btn, .acc-icon-btn, .acc-chip, .acc-toggle, .acc-link, .acc-menu-item, .acc-select, .acc-adopt-chip, .credential-manage-link, [class*='dropdown'] *, [class*='autocomplete'] *, [class*='model-list'] *, .anyagent-output-var-chip, .anyagent-output-var-chip *, .prompt-token-pill, [role='tab'], [role='switch'], [role='option'], [class*='insert-ctx-chip'], [class*='ctx-more-btn'], [class*='insert-chip'], [class*='ref-chip']) {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -90,7 +96,7 @@
 	box-shadow: none !important;
 	cursor: pointer;
 }
-.monaco-workbench .acc-adopt.acc-adopt button:not(.acc-btn, .acc-icon-btn, .acc-chip, .acc-toggle, .acc-link, .acc-menu-item, .acc-select, .acc-adopt-chip):hover:not(:disabled) {
+.monaco-workbench .acc-adopt.acc-adopt button:not(.acc-btn, .acc-icon-btn, .acc-chip, .acc-toggle, .acc-link, .acc-menu-item, .acc-select, .acc-adopt-chip, .anyagent-output-var-chip *):hover:not(:disabled) {
 	background: var(--vscode-button-secondaryHoverBackground, var(--acc-hover)) !important;
 }
 .monaco-workbench .acc-adopt.acc-adopt button:disabled {
