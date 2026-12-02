@@ -1,0 +1,42 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { ACC_INPUT_COMPONENT_TYPES } from './inputComponentDisplay.js';
+
+/**
+ * UI-79 / UI-80: the component types whose settings panel uses the shared component settings style
+ * (browser/componentCardStyles.ts): in the template designer their card shows "Field label" / "Output variable" as a
+ * boxed section, and a Freestyle ticket opens their settings in the shared dialog frame ("Enabled" in the header,
+ * "Ignore errors" + Cancel / Save changes in the footer). One entry per line, so parallel UI-80 groups can add theirs.
+ */
+export const ACC_STYLED_SETTINGS_TYPES: ReadonlySet<string> = new Set([
+	'prompt',
+	// UI-80 group A
+	'python',
+	'shell',
+	'git',
+	'ssh',
+	'http_request',
+	// UI-80 group C (inputComponentDisplay.ts)
+	...ACC_INPUT_COMPONENT_TYPES,
+]);
+
+/** Title of the shared settings dialog of a component type ("Shell component settings"). */
+export function accSettingsTitle(type: string, typeLabel: string): string {
+	return type === 'prompt' ? 'AI prompt component settings' : `${typeLabel} component settings`;
+}
+
+const TYPE_LABELS: Record<string, string> = {
+	prompt: 'AI prompt',
+	python: 'Python',
+	shell: 'Shell',
+	git: 'Git',
+	ssh: 'SSH',
+	http_request: 'HTTP request',
+};
+
+/** Short name of a component type in sentence case ("HTTP request"); unknown types: the type id with spaces. */
+export function componentTypeLabel(type: string): string {
+	return TYPE_LABELS[type] ?? type.replace(/_/g, ' ');
+}

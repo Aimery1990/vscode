@@ -1110,3 +1110,99 @@ button.acc-select {
 	background: var(--vscode-button-secondaryBackground, transparent) !important;
 	color: var(--vscode-button-secondaryForeground, var(--acc-fg)) !important;
 }
+
+/* ---------------- UI-80 group A: the bodies of the Git, Shell, HTTP Request, SSH and Python components ----------------
+ * Their forms are shared by the ticket card and the settings panel (gitComponentView.ts, shellComponentView.ts,
+ * httpRequestComponentView.ts) or built by the card / designer; many parts carry inline styles, hence !important. */
+.git-config-form input[type='text']:not(.anyagent-credential-field input),
+.git-config-form textarea,
+.git-config-form select,
+.shell-config-form input[type='text']:not(.anyagent-credential-field input),
+.shell-config-form input[type='number'],
+.shell-config-form textarea,
+.shell-config-form select,
+.http-request-editor .http-url-input,
+.http-request-editor .http-method-select,
+.http-request-editor .http-auth-type,
+.acc-card .python-interpreter-input {
+	box-sizing: border-box !important;
+	min-height: 28px;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	color: var(--vscode-input-foreground, var(--acc-fg)) !important;
+	font-size: 12.5px !important;
+}
+.git-config-form textarea,
+.shell-config-form textarea.shell-script-input {
+	padding: 8px 10px !important;
+	line-height: 1.5 !important;
+	font-family: var(--monaco-monospace-font, monospace) !important;
+}
+.git-config-form label,
+.shell-config-form label {
+	font-size: 11.5px !important;
+	font-weight: 400 !important;
+	color: var(--acc-muted) !important;
+	opacity: 1 !important;
+}
+.acc-result .git-result,
+.acc-result .shell-result {
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+}
+/* the copy button of a result moved into the Output section header (it still runs from there) */
+.acc-result .git-result-copy,
+.acc-result .shell-result-copy {
+	display: none !important;
+}
+.acc-output-section .acc-section-title .acc-pill,
+.acc-output-section .acc-section-title .python-exit-badge {
+	font-weight: 500;
+}
+/* Python */
+.acc-card .python-code-wrapper {
+	border-color: var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	border-radius: var(--acc-radius-sm) !important;
+}
+.acc-card .python-result-block {
+	border-color: var(--acc-field-border) !important;
+	background: transparent !important;
+}
+.acc-card .python-interpreter-section > .acc-row:first-of-type {
+	flex-wrap: wrap;
+}
+/* SSH: the two collapsible panels and the connection section */
+.acc-card .ssh-acc-panel {
+	border: 1px solid var(--acc-border) !important;
+	background: transparent !important;
+	border-radius: var(--acc-radius) !important;
+}
+.acc-card .ssh-acc-panel > div:first-child {
+	background: transparent !important;
+}
+.acc-card .ssh-acc-panel > div:first-child,
+.acc-card .ssh-acc-panel > div:first-child > div:first-child {
+	color: var(--acc-fg) !important;
+}
+.acc-card .ssh-acc-panel > div:first-child .codicon {
+	color: var(--acc-icon) !important;
+}
+.acc-card .ssh-acc-panel > div:nth-child(2) {
+	border-top-color: var(--acc-border) !important;
+}
+.acc-card .ssh-conn-card .acc-section-title {
+	text-transform: none;
+	letter-spacing: normal;
+}
+/* the section title already says "Script" */
+.shell-card-section .shell-config-form > div:first-child > label,
+.shell-schema-config.acc-panel .shell-config-form > div:first-child > label {
+	display: none !important;
+}
+.git-card-section .git-config-form > div:first-child > label,
+.git-schema-config.acc-panel .git-config-form > div:first-child > label {
+	display: none !important;
+}

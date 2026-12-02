@@ -33,7 +33,9 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
 import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accToggle, accToggleRow } from './componentCardStyles.js';
 import { PROMPT_TEST_OUTPUT_PLACEHOLDER } from '../common/aiPromptDisplay.js';
-import { formatCount, isAccInputComponentType } from '../common/inputComponentDisplay.js';
+import { formatCount } from '../common/inputComponentDisplay.js';
+import { ACC_STYLED_SETTINGS_TYPES } from '../common/accStyledComponents.js';
+import { isAccInputComponentType } from '../common/inputComponentDisplay.js';
 import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
@@ -2282,11 +2284,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}));
 				// UI-79: the AI Prompt settings use the shared settings style. In the settings dialog (embedded mode) the
 				// dialog frame has the title, "Enabled" and "Ignore errors": the designer card header is not shown.
-				// UI-80 (group C): the input, data-entry and display components use the same settings style
-				const isAccSettingsCard = field.type === 'prompt' || isAccInputComponentType(field.type);
+				// UI-80: every type of ACC_STYLED_SETTINGS_TYPES (AI Prompt, groups A and C) uses the same settings style
+				const isAccSettingsCard = ACC_STYLED_SETTINGS_TYPES.has(field.type);
 				const accSettingsPrefix = field.type === 'prompt' ? 'prompt-settings' : 'acc-settings';
 				if (isAccSettingsCard) {
-					fieldCard.classList.add('acc-settings-card', field.type === 'prompt' ? 'prompt-settings-card' : 'acc-input-settings');
+					fieldCard.classList.add('acc-settings-card', field.type === 'prompt' ? 'prompt-settings-card' : (isAccInputComponentType(field.type) ? 'acc-input-settings' : `${field.type.replace(/_/g, '-')}-settings-card`));
 					if (isEmbeddedFieldMode) {
 						cardHeader.classList.add(ACC_HIDDEN_CLASS);
 						fieldCard.style.cssText = 'display: flex; flex-direction: column; gap: 12px; padding: 0; border: none; background: transparent; box-shadow: none; position: relative;';
@@ -4137,12 +4139,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 				// Git Primitive Configuration Box (CI-24): command selector + the selected command's parameters
 				if (field.type === 'git') {
-					const gitSchemaBox = append(fieldCard, $('.git-schema-config', {
-						style: 'display: flex; flex-direction: column; gap: 10px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(163, 230, 53, 0.25);'
-					}));
-					const gitNote = append(gitSchemaBox, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4;' }));
-					append(gitNote, $('span' + ThemeIcon.asCSSSelector(Codicon.sourceControl), { style: 'margin-right: 6px;' }));
-					append(gitNote, $('span', {}, 'Runs one git command when the ticket or node runs. Text values accept {variables}; git never prompts for credentials (it uses your credential helper / SSH keys).'));
+					// UI-80: "Command" section of the shared settings style, then "Test preview"
+					const gitSchemaBox = append(fieldCard, $('.git-schema-config.acc-panel'));
+					for (const el of accSectionHeader('Command', { subtitle: 'Runs one git command when the ticket or node runs. Text values accept {variables}; git never prompts for credentials (it uses your credential helper / SSH keys).' })) {
+						append(gitSchemaBox, el);
+					}
 					if (!field.gitCommand && !field.gitRepoPath && field.gitRemoteUrl) {
 						append(gitSchemaBox, $('div', { style: 'font-size: 11px; color: #fbbf24;' }, 'This component only records a repository URL (older reference-only component). Pick a command and a repository path to make it run.'));
 					}
@@ -4153,15 +4154,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						this._syncDraft();
 					});
 
-					const gitRunRow = append(gitSchemaBox, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
-					const gitRunBtn = append(gitRunRow, $('button.monaco-button', {
-						type: 'button',
-						title: 'Run this git command now (test). {variables} have no values here.',
-						'aria-label': 'Run git command',
-						style: 'display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; font-size: 11.5px; border-radius: 4px; border: 1px solid rgba(163, 230, 53, 0.4); background: rgba(163, 230, 53, 0.12); color: inherit; cursor: pointer;'
-					}, $('span.codicon.codicon-play', { style: 'font-size: 12px;' }), 'Run')) as HTMLButtonElement;
-					append(gitRunRow, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, 'Test run; the result is not saved in the template.'));
-					const gitResultMount = append(gitSchemaBox, $('div.git-result-mount'));
+					const gitTestPanel = append(fieldCard, accPanel('git-settings-test acc-settings-test'));
+					const gitRunBtn = accButton('Test', 'primary', { className: 'git-settings-test-btn', attrs: { title: 'Run this git command now (test). {variables} have no values here.', 'aria-label': 'Run git command' } });
+					append(gitTestPanel, $('div.acc-section-header', undefined, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Test preview'), accPill('Template only', 'warning', Codicon.warning)), $('span.acc-row', { style: 'margin-left: auto;' }, gitRunBtn)));
+					append(gitTestPanel, $('div.acc-section-subtitle', undefined, 'Test run; the result is not saved in the template.'));
+					const gitResultMount = append(gitTestPanel, $('div.git-result-mount.acc-result'));
 					const showGitResult = (result: IGitRunResult | undefined, running = false) => renderGitResultView(gitResultMount, result, {
 						running,
 						emptyText: 'Not run yet.',
@@ -4213,11 +4210,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				// SSH Terminal settings (UI-71): host, port, user / password (credential pickers), folder, commands, output lines.
 				// Tickets made from the template start from these values and run from the ticket card.
 				if (field.type === 'ssh') {
-					const sshBox = append(fieldCard, $('.ssh-schema-config', {
-						style: 'display: flex; flex-direction: column; gap: 8px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(52, 211, 153, 0.3);'
-					}));
-					const sshHead = append(sshBox, $('div', { style: 'display: flex; align-items: flex-start; gap: 8px;' }));
-					append(sshHead, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4; flex: 1 1 auto; min-width: 0;' }, 'Runs the commands on a remote Linux host over SSH, in order. The user and the password can come from a credential (key icon); a ticket can change these settings on its card.'));
+					// UI-80: "Connection" section of the shared settings style
+					const sshBox = append(fieldCard, $('.ssh-schema-config.acc-panel'));
+					const sshHead = append(sshBox, $('div.acc-section-header', { style: 'align-items: flex-start;' }));
+					append(sshHead, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Connection')));
+					append(sshBox, $('div.acc-section-subtitle', { style: 'margin-top: -6px;' }, 'Runs the commands on a remote Linux host over SSH, in order. The user and the password can come from a credential (key icon); a ticket can change these settings on its card.'));
 					sshHead.appendChild(this._manageCredentialsLink());
 					// CI-108: same layout as the ticket card: row 1 Host (wide) / Port (narrow) / Remote folder, row 2 Username /
 					// Password with a compact credential control each, one Manage Credentials button; rows wrap when narrow
@@ -4254,11 +4251,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 				// Shell Primitive Configuration Box (CI-55): script, folder, shell, environment, timeout + confirmation
 				if (field.type === 'shell') {
-					const shellSchemaBox = append(fieldCard, $('.shell-schema-config', {
-						style: 'display: flex; flex-direction: column; gap: 10px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(245, 158, 11, 0.25);'
-					}));
-					const shellNote = append(shellSchemaBox, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4;' }));
-					append(shellNote, $('span' + ThemeIcon.asCSSSelector(Codicon.terminal), { style: 'margin-right: 6px;' }));
+					// UI-80: "Script" section of the shared settings style, then "Test preview"
+					const shellSchemaBox = append(fieldCard, $('.shell-schema-config.acc-panel'));
+					const shellNote = append(shellSchemaBox, $('div.acc-section-subtitle'));
+					shellSchemaBox.insertBefore($('div.acc-section-header', undefined, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Script'))), shellNote);
+					shellNote.style.marginTop = '0';
 					append(shellNote, $('span', {}, 'Runs the script on this computer when the ticket or node runs. {variables} are passed as environment variables, never pasted into the script. Scripts written or changed by AI must be confirmed before they run.'));
 					const shellBar = renderShellConfirmBar(shellSchemaBox, this._storageService, () => { void confirmShell(); });
 					const refreshShellBar = () => shellBar.update(pickShellConfig(field), [field.shellConfirmedHash]);
@@ -4297,15 +4294,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					});
 					void refreshShellBar();
 
-					const shellRunRow = append(shellSchemaBox, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
-					const shellRunBtn = append(shellRunRow, $('button.monaco-button', {
-						type: 'button',
-						title: 'Run this script now (test). {variables} have no values here.',
-						'aria-label': 'Run shell script',
-						style: 'display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; font-size: 11.5px; font-family: inherit; border-radius: 4px; border: 1px solid rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.12); color: inherit; cursor: pointer;'
-					}, $('span.codicon.codicon-play', { style: 'font-size: 12px;' }), 'Run')) as HTMLButtonElement;
-					append(shellRunRow, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, 'Test run; the result is not saved in the template.'));
-					const shellResultMount = append(shellSchemaBox, $('div.shell-result-mount'));
+					const shellTestPanel = append(fieldCard, accPanel('shell-settings-test acc-settings-test'));
+					const shellRunBtn = accButton('Test', 'primary', { className: 'shell-settings-test-btn', attrs: { title: 'Run this script now (test). {variables} have no values here.', 'aria-label': 'Run shell script' } });
+					append(shellTestPanel, $('div.acc-section-header', undefined, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Test preview'), accPill('Template only', 'warning', Codicon.warning)), $('span.acc-row', { style: 'margin-left: auto;' }, shellRunBtn)));
+					append(shellTestPanel, $('div.acc-section-subtitle', undefined, 'Test run; the result is not saved in the template.'));
+					const shellResultMount = append(shellTestPanel, $('div.shell-result-mount.acc-result'));
 					const showShellResult = (result: IShellRunResult | undefined, running = false) => renderShellResultView(shellResultMount, result, {
 						running,
 						emptyText: 'Not run yet.',
@@ -9510,18 +9503,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 				// Python Primitive Configuration Box
 				if (field.type === 'python') {
-					const pythonBox = append(fieldCard, $('.python-schema-config', {
-						style: 'display: flex; flex-direction: column; gap: 12px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.08);'
+					// UI-80: the shared settings style (a boxed section; the generic note is not shown)
+					const pythonBox = append(fieldCard, $('.python-schema-config.acc-panel', {
+						style: 'gap: 12px;'
 					}));
 
-					const pythonNote = append(pythonBox, $('div', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4; color: inherit; display: flex; align-items: center; gap: 6px;' }));
+					const pythonNote = append(pythonBox, $(`div.${ACC_HIDDEN_CLASS}`, { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4; color: inherit; display: flex; align-items: center; gap: 6px;' }));
 					append(pythonNote, $('span' + ThemeIcon.asCSSSelector(Codicon.code)));
 					append(pythonNote, $('span', {}, 'Python Code Automation & Scripting Primitive. Run local scripts with custom Python interpreters or virtual environments.'));
 
 					// Python Interpreter / Virtualenv Row
 					const interpRow = append(pythonBox, $('div', { style: 'display: flex; flex-direction: column; gap: 5px;' }));
 					const interpTop = append(interpRow, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' }));
-					append(interpTop, $('label', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85; color: inherit;' }, 'Python Interpreter / Virtualenv:'));
+					// UI-80: section titles of the shared settings style
+					interpTop.classList.add('acc-section-header');
+					append(interpTop, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Interpreter')));
 					append(interpTop, $('span', { style: 'font-size: 10px; opacity: 0.55;' }, 'Leave empty for auto-detection (.venv or python3)'));
 
 					let initialPyPath = '';
@@ -9743,12 +9739,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					if (!Array.isArray(field.externalScripts)) {
 						field.externalScripts = [];
 					}
-					const scriptsRow = append(pythonBox, $('div', {
-						style: 'display: flex; flex-direction: column; gap: 6px; background: rgba(0, 0, 0, 0.16); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 8px 10px;'
+					const scriptsRow = append(pythonBox, $('div.acc-section', {
+						style: 'display: flex; flex-direction: column; gap: 6px;'
 					}));
 					const scriptsTop = append(scriptsRow, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' }));
 					const scriptsTitle = append(scriptsTop, $('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
-					append(scriptsTitle, $('span', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'External Python Scripts (Executed sequentially prior to inline code):'));
+					scriptsTop.classList.add('acc-section-header');
+					append(scriptsTitle, $('span.acc-section-title', { title: 'Executed in order before the code below' }, $('span.acc-section-title-text', undefined, 'External scripts')));
 
 					const addScriptBtn = append(scriptsTop, $('button', {
 						style: 'padding: 3px 10px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(255, 255, 255, 0.08); color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;',
@@ -9832,7 +9829,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					// Source Code Row
 					const codeRow = append(pythonBox, $('div', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
 					const codeTop = append(codeRow, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' }));
-					append(codeTop, $('label', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'Source Code:'));
+					codeTop.classList.add('acc-section-header');
+					append(codeTop, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Code')));
 					const codeTopRight = append(codeTop, $('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
 					append(codeTopRight, $('span', { style: 'font-size: 10px; opacity: 0.55; margin-right: 2px;' }, 'Supports {{variable}} interpolation'));
 
@@ -10169,7 +10167,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					const renderPythonContextChips = () => {
 						clearNode(varBar);
-						append(varBar, $('span', { style: 'font-size: 10.5px; opacity: 0.65;' }, 'Insert Context:'));
+						// UI-80: no "Insert Context:" label in front of the chips
 
 						const baseChip = append(varBar, $('button', {
 							type: 'button',
@@ -10303,14 +10301,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const previewHeader = append(previewRow, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;' }));
 
 					const previewHeaderLeft = append(previewHeader, $('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
-					append(previewHeaderLeft, $('span', {
-						style: 'font-size: 11px; font-weight: 600; opacity: 0.9; text-transform: uppercase; color: #94a3b8; white-space: nowrap;'
-					}, this._isFlowchartNodeMode ? 'EXECUTION OUTPUT & LOGS:' : 'DEBUG: Execution Output & Logs Preview:'));
-					append(previewHeaderLeft, $('span.python-debug-badge', {
-						style: this._isFlowchartNodeMode
-							? 'font-size: 9.5px; padding: 2px 6px; border-radius: 3px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-weight: 600; white-space: nowrap;'
-							: 'font-size: 9.5px; padding: 2px 6px; border-radius: 3px; background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.3); font-weight: 600; white-space: nowrap;'
-					}, this._isFlowchartNodeMode ? 'Node Runtime & Test' : 'Template Debug Only'));
+					// UI-80: "Test preview" + "Template only" of the shared settings style (node view: "Output" + "Node runtime")
+					previewRow.classList.add('acc-section', 'python-settings-test');
+					previewHeader.classList.add('acc-section-header');
+					append(previewHeaderLeft, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, this._isFlowchartNodeMode ? 'Output' : 'Test preview')));
+					const pythonDebugBadge = append(previewHeaderLeft, this._isFlowchartNodeMode ? accPill('Node runtime and test', 'neutral') : accPill('Template only', 'warning', Codicon.warning));
+					pythonDebugBadge.classList.add('python-debug-badge');
 
 					const previewActions = append(previewHeader, $('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto;' }));
 
@@ -10723,8 +10719,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					field.httpParams = Array.isArray(field.httpParams) ? field.httpParams : [];
 					field.httpTimeoutMs = typeof field.httpTimeoutMs === 'number' && field.httpTimeoutMs > 0 ? field.httpTimeoutMs : 30000;
 
-					const httpBox = append(fieldCard, $('.http-request-schema-config', {
-						style: 'display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; background: rgba(6, 182, 212, 0.04); border: 1px solid rgba(6, 182, 212, 0.28); border-radius: 6px; margin-top: 4px; width: 100%; box-sizing: border-box;'
+					// UI-80: the shared settings style (a boxed "Request" section)
+					const httpBox = append(fieldCard, $('.http-request-schema-config.acc-panel', {
+						style: 'display: flex; flex-direction: column; gap: 10px; width: 100%; box-sizing: border-box;'
 					}));
 
 					// Method color helper
@@ -10738,6 +10735,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						return '#8b5cf6';
 					};
 
+					// UI-80: "Request" section title
+					append(httpBox, $('div.acc-section-header', undefined, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Request'))));
 					// 1. Top URL & Method & Test Action Bar
 					const topRow = append(httpBox, $('div', {
 						style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%;'
@@ -10779,6 +10778,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					})) as HTMLButtonElement;
 					const sendIcon = append(sendBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.play), { style: 'font-size: 11px;' }));
 					const sendBtnLabel = append(sendBtn, $('span', {}, 'Send Request'));
+					// UI-80: the primary button of the shared settings style
+					sendBtn.classList.add('acc-btn', 'acc-btn-primary', 'http-settings-send-btn');
+					sendBtn.style.cssText = '';
+					sendIcon.classList.add(ACC_HIDDEN_CLASS);
 
 					// Status pill in header
 					const statusPill = append(topRow, $('span', {

@@ -68,8 +68,8 @@ export function renderHttpRequestEditor(parent: HTMLElement, initial: HttpReques
 	method.value = (config.httpMethod || 'GET').toUpperCase();
 	const url = append(top, $('input.http-url-input', { type: 'text', spellcheck: 'false', placeholder: 'https://api.example.com/items?q={query}', 'aria-label': 'Request URL', style: `${INPUT} ${MONO} flex: 1 1 220px; min-width: 0;` })) as HTMLInputElement;
 	url.value = config.httpUrl || '';
-	const send = append(top, $('button.http-send-btn', { type: 'button', title: 'Send this request now', 'aria-label': 'Send request', style: 'display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; font-size: 12px; border-radius: 4px; border: 1px solid rgba(6, 182, 212, 0.5); background: rgba(6, 182, 212, 0.16); color: inherit; cursor: pointer;' },
-		$('span.codicon.codicon-play', { style: 'font-size: 12px;' }), 'Send')) as HTMLButtonElement;
+	// UI-80: the primary button of the shared component card style (componentCardStyles.ts)
+	const send = append(top, $('button.http-send-btn.acc-btn.acc-btn-primary', { type: 'button', title: 'Send this request now', 'aria-label': 'Send request', style: 'min-width: 0;' }, 'Send')) as HTMLButtonElement;
 	method.disabled = url.readOnly = !!options.readOnly;
 	method.onchange = () => {
 		config.httpMethod = method.value;

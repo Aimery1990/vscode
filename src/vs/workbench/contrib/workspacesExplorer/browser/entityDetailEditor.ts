@@ -104,6 +104,8 @@ import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../custo
 import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accDivider, accField, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShowMenu, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
+import { gitCardTarget, httpCardTarget, pythonCardTarget, shellCardTarget } from '../../customModules/common/componentCardTargets.js';
+import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from '../../customModules/common/accStyledComponents.js';
 import { BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { renderVariableTable } from '../../customModules/browser/variableTableView.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
@@ -281,6 +283,11 @@ interface IEditorParts {
 	promptCardFooter?: HTMLElement;
 	/** UI-79: "Read-only" / "Editable" pill of the instruction prompt box (follows its lock). */
 	promptLockStatePill?: HTMLElement;
+	/** UI-80: the target line and the footer of a card of the shared card style (component cards; slot: accVarSlot). */
+	accTargetLine?: HTMLElement;
+	accCardFooter?: HTMLElement;
+	/** UI-80: the Output section of a card of the shared style (copy / clear icons in its header). */
+	accOutputMount?: HTMLElement;
 	/** UI-79: hidden buttons of the AI Prompt card, run from its "..." menu. */
 	promptAgentCentralBtn?: HTMLButtonElement;
 	promptSaveBtn?: HTMLButtonElement;
@@ -1138,7 +1145,7 @@ function accInputCardTop(type: string, title: string, rawKey: string, options: {
 		actions: [
 			...options.stepBadges,
 			// UI-81: the "..." button only when the card has a settings target
-			...(options.menu ? [accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': rawKey }, 'acc-input-card-menu-btn')] : []),
+			...(options.menu ? [accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': rawKey }, 'acc-card-menu-btn acc-input-card-menu-btn')] : []),
 			...(options.hidden?.length ? [$(`span.${ACC_HIDDEN_CLASS}`, undefined, ...options.hidden)] : [])
 		]
 	})));
@@ -2295,7 +2302,8 @@ export class EntityDetailEditor extends EditorPane {
 		// UI-80 (group C): the input, data-entry and display components use the same frame ("Ignore errors" only for
 		// components that can fail when run)
 		const isAccInputSettings = isAccInputComponentType(field.type);
-		if (field.type === 'prompt' || isAccInputSettings) {
+		// UI-80: every type of ACC_STYLED_SETTINGS_TYPES (AI Prompt, groups A and C)
+		if (ACC_STYLED_SETTINGS_TYPES.has(field.type)) {
 			const draftPromptField = findDraftField(input.draftModule);
 			const canIgnore = canIgnoreError(field.type);
 			const enabledToggle = accToggle({ checked: !draftPromptField?.disabled, ariaLabel: 'Enabled', title: 'Enabled: the component runs. Off: it is skipped during execution.' });
@@ -2308,10 +2316,12 @@ export class EntityDetailEditor extends EditorPane {
 			};
 			cancelBtn = accButton('Cancel', 'secondary', { className: 'component-settings-cancel', attrs: { title: 'Discard the changes (Escape)' } });
 			saveBtn = accButton('Save changes', 'primary', { className: 'component-settings-save', attrs: { title: 'Save the component configuration to this ticket' } });
+			const spec = getComponentSpec(field.type);
+			const frameTitle = field.type === 'prompt' ? PROMPT_SETTINGS_TITLE : isAccInputSettings ? accInputSettingsTitle(field.type) : accSettingsTitle(field.type, componentTypeLabel(field.type));
 			const frame = accDialogFrame({
-				icon: field.type === 'prompt' ? AI_PROMPT_ICON : (getComponentSpec(field.type)?.icon ?? Codicon.settingsGear),
-				title: field.type === 'prompt' ? PROMPT_SETTINGS_TITLE : accInputSettingsTitle(field.type),
-				ariaLabel: `${field.type === 'prompt' ? PROMPT_SETTINGS_TITLE : accInputSettingsTitle(field.type)}: ${label}`,
+				icon: field.type === 'prompt' ? AI_PROMPT_ICON : (spec?.icon ?? Codicon.settingsGear),
+				title: frameTitle,
+				ariaLabel: `${frameTitle}: ${label}`,
 				// UI-80: components with only a label / output variable (or one small section) get a shorter dialog
 				className: `component-settings-dialog-acc${!isAccInputSettings ? '' : ['text', 'textarea', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range'].includes(field.type) ? ' component-settings-dialog-short' : ['select', 'multiselect', 'number', 'display'].includes(field.type) ? ' component-settings-dialog-medium' : ''}`,
 				headerExtras: [accToggleRow('Enabled', enabledToggle, 'success', 'component-settings-enabled')],
@@ -2494,6 +2504,45 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
+	 * UI-80: the frame of a component card in the shared card style: the header (component icon, title, type pill, the
+	 * step badges and the "..." button when the card has a settings target), the target line with the "-> var" slot,
+	 * and the footer ("Ignore errors: On"). The caller adds the card class `ACC_CARD_CLASS` and puts its body between
+	 * the subline and the footer.
+	 */
+	private _accCardFrame(options: { fieldId: string; type: string; title: string; typeLabel: string; target: string | HTMLElement; actions?: readonly Node[]; hidden?: readonly Node[] }): { header: HTMLElement; subline: HTMLElement; footer: HTMLElement } {
+		const menuBtn = this._componentSettingsMenuItem(options.fieldId) ? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-id': options.fieldId }, 'acc-card-menu-btn') : undefined;
+		const header = part('sectionTitle', withParts(() => accCardHeader({
+			icon: getComponentSpec(options.type)?.icon ?? Codicon.symbolMisc,
+			title: options.title,
+			typeLabel: options.typeLabel,
+			className: 'section-title',
+			actions: [
+				...(options.actions ?? []),
+				...(menuBtn ? [menuBtn] : []),
+				...(options.hidden?.length ? [$(`span.${ACC_HIDDEN_CLASS}`, undefined, ...options.hidden)] : [])
+			]
+		})));
+		const target = typeof options.target === 'string' ? part('accTargetLine', $('span.acc-card-target', undefined, options.target)) : options.target;
+		target.classList.add('acc-card-target');
+		const subline = accCardSubline(target);
+		part('accVarSlot', subline.varSlot);
+		return { header, subline: subline.element, footer: part('accCardFooter', $('div.acc-card-footer')) };
+	}
+
+	/**
+	 * UI-80: an "Output" section of the shared card style around `body` (a result view mount): title, optional extras
+	 * next to it (status pills), and copy / clear icon buttons whose actions the caller wires (`acc-output-copy` /
+	 * `acc-output-clear`).
+	 */
+	private _accOutputSection(body: HTMLElement, onCopy: () => void, onClear: () => void, titleExtras: readonly Node[] = []): HTMLElement {
+		const copy = accIconButton(Codicon.copy, 'Copy output', undefined, 'acc-output-copy');
+		const clear = accIconButton(Codicon.eraser, 'Clear output', undefined, 'acc-output-clear');
+		copy.onclick = e => { e.preventDefault(); e.stopPropagation(); onCopy(); };
+		clear.onclick = e => { e.preventDefault(); e.stopPropagation(); onClear(); };
+		return accSection('acc-output-section', ...accSectionHeader('Output', { titleExtras, aside: [copy, clear] }), body);
+	}
+
+	/**
 	 * UI-81: the "Component settings..." entry of a card's "..." menu: the settings dialog on a Freestyle ticket, the
 	 * template designer (focused on the component) on a template ticket. Undefined when the card has nothing to
 	 * configure from here (preview, a ticket embedded in a workflow, no template): the "..." button is then not shown.
@@ -2577,10 +2626,10 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
-	 * UI-80 (group C): the "..." menu of an input, data-entry or display card: "Component settings..." (the settings
-	 * dialog of a Freestyle ticket, else the template designer on this component).
+	 * UI-80: the "..." menu of a component card of the shared style (groups A and C): "Component settings..." (the
+	 * settings dialog of a Freestyle ticket, else the template designer on this component).
 	 */
-	private _showInputCardMenu(card: HTMLElement, anchor: HTMLElement): void {
+	private _showCardSettingsMenu(card: HTMLElement, anchor: HTMLElement): void {
 		const settingsItem = this._componentSettingsMenuItem(card.getAttribute('data-field-id') || '');
 		accShowMenu(anchor, settingsItem ? [settingsItem] : []);
 	}
@@ -2719,7 +2768,7 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		const editable = this._isFreestyleStructureEditable();
-		const footer = card.classList.contains(ACC_CARD_CLASS) ? partsOf(card).promptCardFooter as HTMLElement | undefined : undefined;
+		const footer = card.classList.contains(ACC_CARD_CLASS) ? (partsOf(card).promptCardFooter ?? partsOf(card).accCardFooter) as HTMLElement | undefined : undefined;
 		if (footer) {
 			// UI-79: the shared card says "Ignore errors: On" in its footer (changed in the component settings)
 			if (isIgnoreErrorOn(field)) {
@@ -4498,26 +4547,17 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 
-			// UI-79: the "..." menu of an AI Prompt card
-			const promptMenuBtn = target.closest('.prompt-card-menu-btn') as HTMLElement | null;
-			if (promptMenuBtn) {
+			// UI-79 / UI-80: the "..." menu of every card of the shared card style (one handler): "Component settings..."
+			// (an AI Prompt card goes through its own menu, which can hold more entries)
+			const cardMenuBtn = target.closest('.acc-card-menu-btn') as HTMLElement | null;
+			if (cardMenuBtn) {
 				e.preventDefault();
 				e.stopPropagation();
-				const card = promptMenuBtn.closest('.prompt-primitive-card') as HTMLElement | null;
-				if (card) {
-					this._showPromptCardMenu(card, promptMenuBtn);
-				}
-				return;
-			}
-
-			// UI-80 (group C): the "..." menu of an input / data-entry / display card
-			const inputCardMenuBtn = target.closest('.acc-input-card-menu-btn') as HTMLElement | null;
-			if (inputCardMenuBtn) {
-				e.preventDefault();
-				e.stopPropagation();
-				const card = inputCardMenuBtn.closest('.section-card') as HTMLElement | null;
-				if (card) {
-					this._showInputCardMenu(card, inputCardMenuBtn);
+				const card = cardMenuBtn.closest('.section-card') as HTMLElement | null;
+				if (card?.classList.contains('prompt-primitive-card')) {
+					this._showPromptCardMenu(card, cardMenuBtn);
+				} else if (card) {
+					this._showCardSettingsMenu(card, cardMenuBtn);
 				}
 				return;
 			}
@@ -5086,10 +5126,8 @@ export class EntityDetailEditor extends EditorPane {
 				if (text && !text.startsWith('No execution')) {
 					await this._clipboardService.writeText(text);
 					const prevContent = Array.from(copyPyOutBtn.childNodes);
-					reset(copyPyOutBtn,
-						part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })),
-						$('span', { style: 'color: #4ade80;' }, 'Copied!')
-					);
+					// UI-80: an icon button: the check icon alone says "copied"
+					reset(copyPyOutBtn, part('codicon', $('span.codicon.codicon-check')));
 					setTimeout(() => { if (copyPyOutBtn.isConnected) { reset(copyPyOutBtn, ...prevContent); } }, 1500);
 					this._notificationService.info('Complete Python console logs copied to clipboard.');
 				} else {
@@ -5114,11 +5152,7 @@ export class EntityDetailEditor extends EditorPane {
 					}
 					const outputDisplay = partsOf(card).pythonOutputDisplay as HTMLElement | null;
 					if (outputDisplay) {
-						reset(outputDisplay,
-							$('span', { style: 'opacity: 0.4; font-style: italic;' },
-								'No execution logs yet. Click "Run Script" above to execute the automation code.'
-							)
-						);
+						reset(outputDisplay, accOutputPlaceholder('No execution logs yet. Click "Run Script" above to execute the automation code.'));
 					}
 					const statusText = partsOf(card).pythonStatusText as HTMLElement | null;
 					if (statusText) {
@@ -18243,7 +18277,29 @@ ${rawErr}
 				const body = data !== undefined && data !== null ? (typeof data === 'object' ? JSON.stringify(data, null, 2) : String(data)) : String(stored.httpResponseBody ?? '');
 				return { status, statusText: String(stored.httpResponseStatusText ?? ''), durationMs: typeof stored.httpLastDurationMs === 'number' ? stored.httpLastDurationMs : undefined, body, at: stored.httpLastExecutionTime ? String(stored.httpLastExecutionTime) : undefined };
 			};
-			const editor = renderHttpRequestEditor(mount, current, next => {
+			// UI-80: "Request" section (the editor; the response is its Response tab), the "Output" section (status, copy / clear)
+			const requestSection = append(mount, accSection('http-card-section', ...accSectionHeader('Request')));
+			const outputSummary = $('div.acc-note.acc-text-muted.http-card-output-summary');
+			const syncSummary = () => {
+				const r = responseOf();
+				outputSummary.textContent = r ? `${r.status} ${r.statusText ?? ''}`.trim() + (r.durationMs !== undefined ? ` · ${r.durationMs} ms` : '') + (r.at ? ` · ${r.at}` : '') + ' — see the Response tab' : 'No response yet. Click Send, or run the ticket.';
+			};
+			append(mount, accDivider());
+			append(mount, this._accOutputSection(outputSummary, () => {
+				const body = responseOf()?.body;
+				if (body) {
+					this._clipboardService.writeText(body);
+					this._notificationService.info('HTTP response copied to clipboard.');
+				}
+			}, () => {
+				for (const key of ['httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders', 'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs']) {
+					delete stored[key];
+				}
+				persist();
+				editor.showResponse(undefined);
+				syncSummary();
+			}));
+			const editor = renderHttpRequestEditor(requestSection, current, next => {
 				current = next;
 				if (saveTimer) { clearTimeout(saveTimer); }
 				saveTimer = setTimeout(persist, 350);
@@ -18275,12 +18331,14 @@ ${rawErr}
 						persist();
 						this._markCardOwnRun(card, !res.error && res.status >= 200 && res.status < 400, res.durationMs, res.error || (res.status >= 400 ? `HTTP ${res.status}` : undefined));
 						editor.showResponse({ ...responseOf()!, error: res.error }, false, true);
+						syncSummary();
 					} finally {
 						editor.setSending(false);
 					}
 				}
 			});
 			editor.showResponse(responseOf());
+			syncSummary();
 		}
 	}
 
@@ -18313,6 +18371,7 @@ ${rawErr}
 				}
 			};
 
+			// UI-80: the confirmation bar, "Script" section (the form), the Run button, the "Output" section
 			const confirmBar = renderShellConfirmBar(mount, this._storageService, () => { void confirm(); });
 			const refreshBar = () => confirmBar.update(effective(), markers());
 			const confirm = async (): Promise<boolean> => {
@@ -18326,7 +18385,8 @@ ${rawErr}
 				return true;
 			};
 
-			const formBox = append(mount, $('div.shell-card-form'));
+			const shellSection = append(mount, accSection('shell-card-section', ...accSectionHeader('Script')));
+			const formBox = append(shellSection, $('div.shell-card-form.acc-form'));
 			let saveTimer: ReturnType<typeof setTimeout> | undefined;
 			let edits: Promise<void> = Promise.resolve();
 			renderShellConfigForm(formBox, ticketConfig, (next, changed) => {
@@ -18357,17 +18417,29 @@ ${rawErr}
 			});
 			void refreshBar();
 
-			const actions = append(mount, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
-			const runBtn = append(actions, $('button.shell-run-btn', {
+			append(mount, accDivider());
+			const actions = append(mount, $('div.acc-row', { style: 'display: flex; align-items: center; gap: 8px;' }));
+			const runBtn = append(actions, $('button.shell-run-btn.acc-btn.acc-btn-primary', {
 				type: 'button',
 				title: 'Run this script now',
-				'aria-label': 'Run shell script',
-				style: 'display: inline-flex; align-items: center; gap: 5px; padding: 3px 12px; font-size: 12px; font-family: inherit; border-radius: 4px; border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.14); color: inherit; cursor: pointer;'
-			}, $('span.codicon.codicon-play', { style: 'font-size: 12px;' }), 'Run')) as HTMLButtonElement;
+				'aria-label': 'Run shell script'
+			}, 'Run')) as HTMLButtonElement;
 			if (this._isPreviewMode) {
 				append(actions, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, 'Node view: edit the settings in the node\'s component editor.'));
 			}
-			const resultMount = append(mount, $('div.shell-card-result'));
+			append(mount, accDivider());
+			const resultMount = $('div.shell-card-result.acc-result');
+			append(mount, this._accOutputSection(resultMount, () => {
+				if (lastResult) {
+					const text = [lastResult.command ? `$ ${lastResult.command}` : '', lastResult.stdout, lastResult.stderr].filter(Boolean).join('\n') || shellMainOutput(lastResult);
+					this._clipboardService.writeText(text);
+					this._notificationService.info('Shell output copied to clipboard.');
+				}
+			}, () => {
+				lastResult = undefined;
+				persist();
+				showResult();
+			}));
 			const showResult = (running = false) => renderShellResultView(resultMount, lastResult, {
 				running,
 				emptyText: 'Not run yet. Click Run, or run the ticket.',
@@ -18528,10 +18600,12 @@ ${rawErr}
 				}
 			};
 
+			// UI-80: "Command" section (the form), the Run button, the "Output" section
+			const gitSection = append(mount, accSection('git-card-section', ...accSectionHeader('Command')));
 			if (isGitReferenceOnly(effectiveGitConfig(templateConfig, ticketConfig)) && templateConfig.gitRemoteUrl) {
-				mount.appendChild($('div', { style: 'font-size: 11.5px; opacity: 0.75;' }, `Repository: ${templateConfig.gitRemoteUrl}${schemaField?.gitBranch ? ` (${schemaField.gitBranch})` : ''} — pick a command below to run git.`));
+				gitSection.appendChild($('div.acc-section-subtitle', undefined, `Repository: ${templateConfig.gitRemoteUrl}${schemaField?.gitBranch ? ` (${schemaField.gitBranch})` : ''} — pick a command below to run git.`));
 			}
-			const formBox = append(mount, $('div.git-card-form'));
+			const formBox = append(gitSection, $('div.git-card-form.acc-form'));
 			let saveTimer: ReturnType<typeof setTimeout> | undefined;
 			const initialForm: IGitComponentConfig = { ...ticketConfig, gitCommand: ticketConfig.gitCommand ?? templateConfig.gitCommand ?? 'status' };
 			renderGitConfigForm(formBox, initialForm, next => {
@@ -18548,17 +18622,29 @@ ${rawErr}
 				saveTimer = setTimeout(persist, 350);
 			}, { fallback: templateConfig });
 
-			const actions = append(mount, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
-			const runBtn = append(actions, $('button.git-run-btn', {
+			append(mount, accDivider());
+			const actions = append(mount, $('div.acc-row', { style: 'display: flex; align-items: center; gap: 8px;' }));
+			const runBtn = append(actions, $('button.git-run-btn.acc-btn.acc-btn-primary', {
 				type: 'button',
 				title: 'Run this git command now',
-				'aria-label': 'Run git command',
-				style: 'display: inline-flex; align-items: center; gap: 5px; padding: 3px 12px; font-size: 12px; border-radius: 4px; border: 1px solid rgba(163, 230, 53, 0.45); background: rgba(163, 230, 53, 0.14); color: inherit; cursor: pointer;'
-			}, $('span.codicon.codicon-play', { style: 'font-size: 12px;' }), 'Run')) as HTMLButtonElement;
+				'aria-label': 'Run git command'
+			}, 'Run')) as HTMLButtonElement;
 			if (isNodeView) {
 				append(actions, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, 'Node view: edit the settings in the node\'s component editor.'));
 			}
-			const resultMount = append(mount, $('div.git-card-result'));
+			append(mount, accDivider());
+			const resultMount = $('div.git-card-result.acc-result');
+			append(mount, this._accOutputSection(resultMount, () => {
+				if (lastResult) {
+					const text = [lastResult.command ? `$ ${lastResult.command}` : '', lastResult.stdout, lastResult.stderr].filter(Boolean).join('\n') || gitMainOutput(lastResult);
+					this._clipboardService.writeText(text);
+					this._notificationService.info('Git output copied to clipboard.');
+				}
+			}, () => {
+				lastResult = undefined;
+				persist();
+				showResult();
+			}));
 			const showResult = (running = false) => renderGitResultView(resultMount, lastResult, {
 				running,
 				emptyText: 'Not run yet. Click Run, or run the ticket.',
@@ -18729,10 +18815,14 @@ ${rawErr}
 			const connCard = document.createElement('div');
 			connCard.style.cssText = 'display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 7px; background: rgba(16, 185, 129, 0.06); border: 1px solid rgba(16, 185, 129, 0.25);';
 			mount.appendChild(connCard);
+			// UI-80: the shared card style: a "Connection" section, secondary buttons, a status pill
+			connCard.className = 'ssh-conn-card acc-section';
+			connCard.style.cssText = 'display: flex; flex-direction: column; gap: 10px;';
 
 			const connHeaderRow = document.createElement('div');
 			connHeaderRow.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;';
 			connCard.appendChild(connHeaderRow);
+			connHeaderRow.classList.add('acc-section-header');
 
 			const connTitleWrap = document.createElement('div');
 			connTitleWrap.style.cssText = 'display: flex; align-items: center; gap: 7px;';
@@ -18746,6 +18836,11 @@ ${rawErr}
 			const connTitle = document.createElement('span');
 			connTitle.style.cssText = 'font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #34d399;';
 			connTitle.textContent = 'SSH Connection Credentials (IP / Port / Account / Password)';
+			connIcon.classList.add(ACC_HIDDEN_CLASS);
+			connTitle.className = 'acc-section-title';
+			connTitle.style.cssText = '';
+			reset(connTitle, $('span.acc-section-title-text', undefined, 'Connection'));
+			connTitle.title = 'IP / host, port, remote folder, user name and password';
 			connTitleWrap.appendChild(connTitle);
 
 			const connActionsWrap = document.createElement('div');
@@ -18756,6 +18851,8 @@ ${rawErr}
 			connStatusPill.style.cssText = 'font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: rgba(255,255,255,0.06); color: #94a3b8; font-family: var(--vscode-editor-font-family, monospace);';
 			connStatusPill.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Ready';
 			connActionsWrap.appendChild(connStatusPill);
+			connStatusPill.classList.add('acc-pill', 'ssh-conn-status-pill');
+			connStatusPill.style.cssText = '';
 
 			const testConnBtn = document.createElement('button');
 			testConnBtn.type = 'button';
@@ -18767,6 +18864,8 @@ ${rawErr}
 			testConnLabel.textContent = 'Test Login';
 			testConnBtn.appendChild(testConnLabel);
 			connActionsWrap.appendChild(testConnBtn);
+			testConnBtn.className = 'acc-btn acc-btn-secondary acc-btn-small ssh-test-login-btn';
+			testConnBtn.style.cssText = '';
 
 			const openIdeTermBtn = document.createElement('button');
 			openIdeTermBtn.type = 'button';
@@ -18779,6 +18878,8 @@ ${rawErr}
 			openIdeLabel.textContent = 'Open in IDE Terminal';
 			openIdeTermBtn.appendChild(openIdeLabel);
 			connActionsWrap.appendChild(openIdeTermBtn);
+			openIdeTermBtn.className = 'acc-btn acc-btn-secondary acc-btn-small ssh-open-terminal-btn';
+			openIdeTermBtn.style.cssText = '';
 
 			// CI-108 layout, top-aligned: row 1 IP / Host (wide), Port (narrow), Remote dir; row 2 Username and Password, each an
 			// input with a compact "Use credential" control (the credential chip with x once chosen); one
@@ -18923,6 +19024,9 @@ ${rawErr}
 
 			const panelTitleText = document.createElement('span');
 			panelTitleText.textContent = 'SSH Terminal & Command Console';
+			sshCollapsiblePanel.classList.add('ssh-acc-panel');
+			panelTermIcon.classList.add(ACC_HIDDEN_CLASS);
+			panelTitleText.textContent = 'Terminal';
 			sshPanelToggleLeft.appendChild(panelTitleText);
 
 			const sshCollapsibleBody = document.createElement('div');
@@ -19008,12 +19112,17 @@ ${rawErr}
 
 			const multiCmdTitleText = document.createElement('span');
 			multiCmdTitleText.textContent = 'SSH Command Send';
+			multiCmdCard.classList.add('ssh-acc-panel');
+			listIcon.classList.add(ACC_HIDDEN_CLASS);
+			multiCmdTitleText.textContent = 'Commands';
 			multiCmdTitleWrap.appendChild(multiCmdTitleText);
 
 			const panelCmdCountBadge = document.createElement('span');
 			panelCmdCountBadge.style.cssText = 'font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 10px; background: rgba(16, 185, 129, 0.14); color: #a7f3d0; border: 1px solid rgba(52, 211, 153, 0.3); font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;';
 			panelCmdCountBadge.textContent = formatPanelCmdBadgeText();
 			multiCmdTitleWrap.appendChild(panelCmdCountBadge);
+			panelCmdCountBadge.classList.add('acc-pill');
+			panelCmdCountBadge.style.cssText = '';
 
 			const multiCmdBtns = document.createElement('div');
 			multiCmdBtns.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto;';
@@ -19031,6 +19140,8 @@ ${rawErr}
 			addCmdLbl.textContent = 'Add Command';
 			addCmdRowBtn.appendChild(addCmdLbl);
 			multiCmdBtns.appendChild(addCmdRowBtn);
+			addCmdRowBtn.className = 'acc-btn acc-btn-secondary acc-btn-small ssh-add-command-btn';
+			addCmdRowBtn.style.cssText = '';
 
 			const runAllCmdsBtn = document.createElement('button');
 			runAllCmdsBtn.type = 'button';
@@ -19044,6 +19155,9 @@ ${rawErr}
 			runAllCmdsBtnLabel.textContent = 'Run All';
 			runAllCmdsBtn.appendChild(runAllCmdsBtnLabel);
 			multiCmdBtns.appendChild(runAllCmdsBtn);
+			runAllCmdsBtn.className = 'acc-btn acc-btn-primary acc-btn-small ssh-run-all-btn';
+			runAllCmdsBtn.style.cssText = '';
+			runAllCmdsIcon.classList.add(ACC_HIDDEN_CLASS);
 
 			const multiCmdBody = document.createElement('div');
 			multiCmdBody.className = 'ssh-multi-command-body';
@@ -19216,11 +19330,15 @@ ${rawErr}
 			sshOutputSection.className = 'ssh-output-result-section';
 			sshOutputSection.style.cssText = 'display: flex; flex-direction: column; gap: 6px; margin-top: 2px; padding-top: 10px; border-top: 1px dashed rgba(255,255,255,0.12);';
 			mount.appendChild(sshOutputSection);
+			sshOutputSection.classList.add('acc-section', 'acc-output-section');
+			sshOutputSection.style.cssText = 'display: flex; flex-direction: column; gap: 8px;';
+			mount.insertBefore(accDivider(), sshOutputSection);
 			refreshPartsAround(mount);
 
 			const sshOutputHeader = document.createElement('div');
 			sshOutputHeader.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;';
 			sshOutputSection.appendChild(sshOutputHeader);
+			sshOutputHeader.classList.add('acc-section-header');
 
 			const sshOutputHeaderLeft = document.createElement('div');
 			sshOutputHeaderLeft.style.cssText = 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;';
@@ -19229,17 +19347,23 @@ ${rawErr}
 			const sshOutputTitle = document.createElement('span');
 			sshOutputTitle.style.cssText = 'font-size: 11px; font-weight: 600; opacity: 0.85; text-transform: uppercase; letter-spacing: 0.04em;';
 			sshOutputTitle.textContent = 'SSH JSON Output:';
+			sshOutputTitle.className = 'acc-section-title';
+			sshOutputTitle.style.cssText = '';
+			reset(sshOutputTitle, $('span.acc-section-title-text', undefined, 'Output'));
+			sshOutputTitle.title = 'Standard JSON: { "<command>": ["line 1", ...] }';
 			sshOutputHeaderLeft.appendChild(sshOutputTitle);
 
 			const sshJsonFormatBadge = document.createElement('span');
 			sshJsonFormatBadge.style.cssText = 'font-size: 9.5px; padding: 1px 6px; border-radius: 3px; background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); font-weight: 600; white-space: nowrap;';
 			sshJsonFormatBadge.textContent = 'Standard JSON';
 			sshOutputHeaderLeft.appendChild(sshJsonFormatBadge);
+			sshJsonFormatBadge.classList.add(ACC_HIDDEN_CLASS);
 
 			const sshOutStatusBadge = document.createElement('span');
 			sshOutStatusBadge.className = 'ssh-run-status-badge';
 			sshOutStatusBadge.style.cssText = 'font-size: 10.5px; padding: 1px 7px; border-radius: 4px; background: rgba(255,255,255,0.06); opacity: 0.9; display: none;';
 			sshOutputHeaderLeft.appendChild(sshOutStatusBadge);
+			sshOutStatusBadge.classList.add('acc-pill');
 
 			const sshOutputActions = document.createElement('div');
 			sshOutputActions.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto;';
@@ -19266,6 +19390,10 @@ ${rawErr}
 			copySshOutBtn.style.cssText = 'padding: 3px 8px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.12); cursor: pointer;';
 			copySshOutBtn.title = 'Copy current JSON Output to clipboard';
 			copySshOutBtn.textContent = 'Copy';
+			copySshOutBtn.className = 'acc-icon-btn acc-output-copy ssh-copy-output-btn';
+			copySshOutBtn.style.cssText = '';
+			copySshOutBtn.setAttribute('aria-label', 'Copy output');
+			reset(copySshOutBtn, $('span.codicon.codicon-copy'));
 			sshOutputActions.appendChild(copySshOutBtn);
 
 			const clearSshOutBtn = document.createElement('button');
@@ -19273,12 +19401,17 @@ ${rawErr}
 			clearSshOutBtn.style.cssText = 'padding: 3px 8px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.12); cursor: pointer;';
 			clearSshOutBtn.title = 'Clear current JSON Output';
 			clearSshOutBtn.textContent = 'Clear';
+			clearSshOutBtn.className = 'acc-icon-btn acc-output-clear ssh-clear-output-btn';
+			clearSshOutBtn.style.cssText = '';
+			clearSshOutBtn.setAttribute('aria-label', 'Clear output');
+			reset(clearSshOutBtn, $('span.codicon.codicon-eraser'));
 			sshOutputActions.appendChild(clearSshOutBtn);
 
 			const sshOutputDisplay = document.createElement('div');
 			sshOutputDisplay.className = 'ssh-output-box';
 			sshOutputDisplay.style.cssText = 'min-height: 88px; max-height: 220px; overflow-y: auto; padding: 10px 12px; font-size: 12px; line-height: 1.55; border-radius: 5px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.28); color: var(--vscode-editor-foreground); white-space: pre-wrap; word-break: break-word; font-family: var(--vscode-editor-font-family, monospace); user-select: text;';
 			sshOutputSection.appendChild(sshOutputDisplay);
+			sshOutputDisplay.classList.add('acc-output');
 
 			const setSshOutputDisplayContent = (text: string | undefined, emptyAfterExec = false) => {
 				if (text && text.length > 0) {
@@ -23391,10 +23524,10 @@ ${interpolatedPrompt}`;
 					const pythonExitBadgeEl = $('span.python-exit-badge', { style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px;' });
 					applyPythonExitBadge(pythonExitBadgeEl, pythonRun.exitCode);
 
-					const baseChipHtml = part('pythonInsertCtxChips', $<HTMLButtonElement>('button.python-insert-ctx-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': 'TICKET_CONTEXT[\'\']', 'data-cursor-offset': '-2', style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(56, 189, 248, 0.1); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: 'Insert TICKET_CONTEXT[\'\'] into script' },
+					const baseChipHtml = part('pythonInsertCtxChips', $<HTMLButtonElement>('button.python-insert-ctx-chip.acc-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': 'TICKET_CONTEXT[\'\']', 'data-cursor-offset': '-2', style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(56, 189, 248, 0.1); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: 'Insert TICKET_CONTEXT[\'\'] into script' },
 						'+ TICKET_CONTEXT[\'\']'
 					));
-					const outputChipHtml = part('pythonInsertCtxChips', $<HTMLButtonElement>('button.python-insert-ctx-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': '\nOUTPUT = ', 'data-cursor-offset': '0', style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(52, 211, 153, 0.4); background: rgba(52, 211, 153, 0.1); color: #34d399; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: 'Insert return value assignment OUTPUT = ... (consumed by downstream primitives & Output Manifest)' },
+					const outputChipHtml = part('pythonInsertCtxChips', $<HTMLButtonElement>('button.python-insert-ctx-chip.acc-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': '\nOUTPUT = ', 'data-cursor-offset': '0', style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(52, 211, 153, 0.4); background: rgba(52, 211, 153, 0.1); color: #34d399; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: 'Insert return value assignment OUTPUT = ... (consumed by downstream primitives & Output Manifest)' },
 						'+ OUTPUT ='
 					));
 
@@ -23408,7 +23541,7 @@ ${interpolatedPrompt}`;
 					const hiddenExprs = pythonContextExprs.slice(maxInitialVisible);
 
 					const visibleChipsNodes = visibleExprs.map(expr => {
-						return part('pythonInsertCtxChips', $<HTMLButtonElement>('button.python-insert-ctx-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': textOf(expr), 'data-cursor-offset': '0', style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(56, 189, 248, 0.1); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: pythonContextTitles.get(expr) ?? `Insert ${textOf(expr)}` },
+						return part('pythonInsertCtxChips', $<HTMLButtonElement>('button.python-insert-ctx-chip.acc-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': textOf(expr), 'data-cursor-offset': '0', style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(56, 189, 248, 0.1); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: pythonContextTitles.get(expr) ?? `Insert ${textOf(expr)}` },
 							'+ ',
 							textOf(expr)
 						));
@@ -23419,13 +23552,13 @@ ${interpolatedPrompt}`;
 						hiddenChipsNodes.push(part('pythonCtxHiddenGroup', $('span.python-ctx-hidden-group', { style: 'display: none;' },
 							...hiddenExprs.flatMap(expr => {
 								return [
-									part('pythonInsertCtxChips', $<HTMLButtonElement>('button.python-insert-ctx-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': textOf(expr), 'data-cursor-offset': '0', style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(56, 189, 248, 0.1); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: pythonContextTitles.get(expr) ?? `Insert ${textOf(expr)}` },
+									part('pythonInsertCtxChips', $<HTMLButtonElement>('button.python-insert-ctx-chip.acc-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': textOf(expr), 'data-cursor-offset': '0', style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(56, 189, 248, 0.1); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: pythonContextTitles.get(expr) ?? `Insert ${textOf(expr)}` },
 										'+ ',
 										textOf(expr)
 									))
 								];
 							})
-						)), $<HTMLButtonElement>('button.python-ctx-more-btn', { type: 'button', 'data-count': `${hiddenExprs.length}`, style: 'padding: 2px 8px; font-size: 10px; font-weight: 600; border-radius: 4px; border: 1px dashed rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.06); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;', title: 'Toggle more context fields' },
+						)), $<HTMLButtonElement>('button.python-ctx-more-btn.acc-chip.acc-chip-more', { type: 'button', 'data-count': `${hiddenExprs.length}`, style: 'padding: 2px 8px; font-size: 10px; font-weight: 600; border-radius: 4px; border: 1px dashed rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.06); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;', title: 'Toggle more context fields' },
 							'+',
 							String(hiddenExprs.length),
 							' More...'
@@ -23477,64 +23610,55 @@ ${interpolatedPrompt}`;
 					const pythonCodeDisplay = part('pythonCodeDisplay', $('div.python-code-display', { style: 'position: relative; width: 100%; min-height: 140px; pointer-events: none !important; user-select: none !important; -webkit-user-select: none !important; overflow: hidden; padding: 8px 10px 26px 10px; margin: 0; border: none; font-size: 12px; font-family: var(--monaco-monospace-font, \'SF Mono\', Menlo, Monaco, Consolas, \'Courier New\', monospace); font-weight: 400; font-style: normal; font-variant-ligatures: none; letter-spacing: 0px; word-spacing: 0px; line-height: 18px; tab-size: 4; white-space: pre-wrap; word-break: break-all; overflow-wrap: break-word; color: #d4d4d4; box-sizing: border-box; z-index: 1;' }));
 					renderHighlightedPythonToDOM(pythonCodeDisplay, pythonCode, { showLineNumbers: false, isLiveBackdrop: true, placeholder: 'Enter Python script to execute...' });
 
-					customFieldsContent.push(part(['sectionCards', 'pythonPrimitiveCard', 'pythonPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card python-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'python', 'data-external-scripts': textOf(JSON.stringify(externalScripts)), 'data-python-code': textOf(pythonCode), 'data-python-locked': (pythonLocked ? 'true' : 'false'), 'data-python-run': textOf(JSON.stringify(pythonRun)), 'data-python-template-time-limit': textOf(pythonTemplateTimeLimit === undefined || pythonTemplateTimeLimit === null ? '' : String(pythonTemplateTimeLimit)) },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(56,189,248,0.12); color: #38bdf8; font-weight: 700; text-transform: uppercase;' },
-									'Python'
-								),
-								part('pythonEnvBadge', $('span.python-env-badge', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.06); color: rgba(255,255,255,0.7); font-family: monospace;' },
-									textOf(pythonPath || '.venv / python3')
-								))
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								...stepBadge(),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'python', 'data-ai-field-label': k, 'data-ai-current-value': textOf(pythonCode), title: `Edit ${k} with AI` },
-									$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-									)
-								))
-							)
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' },
-							$('div', { style: 'background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px;' },
-								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' },
-									$('label', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85; color: inherit; display: flex; align-items: center; gap: 6px;' },
-										$('span', undefined, 'Virtual Environment / Interpreter:')
-									),
-									part('pythonTestStatus', $('span.python-test-status', { style: 'font-size: 10px; opacity: 0.65;' }))
+					// UI-80: the shared card frame; the interpreter is the target line
+					const pyTargetBadge = part('pythonEnvBadge', $('span.python-env-badge', undefined, textOf(pythonCardTarget(pythonPath))));
+					const accFrame = this._accCardFrame({
+						fieldId: fieldItem.id || '', type: 'python', title: k, typeLabel: 'Python', target: pyTargetBadge, actions: stepBadge(), hidden: [
+							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'python', 'data-ai-field-label': k, 'data-ai-current-value': textOf(pythonCode), title: `Edit ${k} with AI` },
+								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
+									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
+								)
+							))
+						]
+					});
+					customFieldsContent.push(part(['sectionCards', 'pythonPrimitiveCard', 'pythonPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card python-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'python', 'data-external-scripts': textOf(JSON.stringify(externalScripts)), 'data-python-code': textOf(pythonCode), 'data-python-locked': (pythonLocked ? 'true' : 'false'), 'data-python-run': textOf(JSON.stringify(pythonRun)), 'data-python-template-time-limit': textOf(pythonTemplateTimeLimit === undefined || pythonTemplateTimeLimit === null ? '' : String(pythonTemplateTimeLimit)) },
+						accFrame.header,
+						accFrame.subline,
+						accDivider(),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.python-card-body', { style: 'display: flex; flex-direction: column; gap: 12px; min-width: 0;' },
+							$('div.acc-section.python-interpreter-section', undefined,
+								$('div.acc-section-header', undefined,
+									$('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Interpreter')),
+									part('pythonTestStatus', $('span.python-test-status.acc-section-aside', { style: 'font-size: 11px;' }))
 								),
 								$('div', { style: 'display: flex; gap: 6px; align-items: center; flex-wrap: wrap;' },
-									part('pythonInterpreterInput', $<HTMLInputElement>('input.python-interpreter-input.monaco-inputbox', { type: 'text', 'data-field-key': textOf(rawKey), value: textOf(pythonPath), placeholder: 'Auto-detect (.venv or system python3) \u2014 or click Browse to select', style: 'flex: 1; min-width: 160px; padding: 6px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.28); color: inherit; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace);' })),
-									$<HTMLButtonElement>('button.python-browse-interpreter-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Select Python Interpreter or Virtualenv Folder', style: 'padding: 5px 12px; font-size: 11px; border-radius: 5px; cursor: pointer; background: rgba(255,255,255,0.08); color: inherit; border: 1px solid rgba(255,255,255,0.15); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;' },
+									part('pythonInterpreterInput', $<HTMLInputElement>('input.python-interpreter-input.monaco-inputbox.acc-input.acc-input-mono', { type: 'text', 'data-field-key': textOf(rawKey), value: textOf(pythonPath), placeholder: 'Auto-detect (.venv or system python3) \u2014 or click Browse to select', style: 'flex: 1 1 160px;' })),
+									$<HTMLButtonElement>('button.python-browse-interpreter-btn.acc-btn.acc-btn-secondary.acc-btn-small', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Select Python Interpreter or Virtualenv Folder' },
 										$.SVG('svg', { width: '12', height: '12', viewBox: '0 0 16 16', fill: 'currentColor' },
 											$.SVG('path', { d: 'M14.5 3H7.71l-.85-.85L6.51 2h-5l-.5.5v11l.5.5h13l.5-.5v-10l-.5-.5zm-.5 10H2V3h4.29l.85.85.35.15H14v9z' })
 										),
 										$('span', undefined, 'Browse')
 									)
 								),
-								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 3px;' },
-									part('pythonEnvBadge', $('div.python-env-badge', { style: 'font-size: 10.5px; display: inline-flex; align-items: center; gap: 6px; padding: 2.5px 8px; border-radius: 4px; background: rgba(255,255,255,0.05); color: rgba(255,255,255,0.7); word-break: break-all;' },
+								$('div.acc-row', undefined,
+									part('pythonEnvBadge', $('div.python-env-badge.acc-pill', { style: 'font-size: 10.5px; display: inline-flex; align-items: center; gap: 6px; padding: 2.5px 8px; border-radius: 4px; background: rgba(255,255,255,0.05); color: rgba(255,255,255,0.7); word-break: break-all;' },
 										textOf(pythonPath ? `Path: ${pythonPath}` : 'Auto-detect: System / Active .venv')
 									)),
 									$('div', { style: 'display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-left: auto;' },
-										part('pythonTestInterpreterBtn', $<HTMLButtonElement>('button.python-test-interpreter-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Test Python binary and check version', style: 'padding: 3.5px 12px; font-size: 11px; font-weight: 500; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.08); color: inherit; border: 1px solid rgba(255,255,255,0.15); white-space: nowrap;' },
+										part('pythonTestInterpreterBtn', $<HTMLButtonElement>('button.python-test-interpreter-btn.acc-btn.acc-btn-secondary.acc-btn-small', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Test Python binary and check version' },
 											'Test'
 										)),
-										part('pythonCreateVenvBtn', $<HTMLButtonElement>('button.python-create-venv-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Initialize a local virtual environment (.venv) via python3 -m venv', style: 'padding: 3.5px 12px; font-size: 11px; font-weight: 600; border-radius: 4px; cursor: pointer; background: rgba(0,122,204,0.15); color: #38bdf8; border: 1px solid rgba(0,122,204,0.4); white-space: nowrap;' },
+										part('pythonCreateVenvBtn', $<HTMLButtonElement>('button.python-create-venv-btn.acc-btn.acc-btn-secondary.acc-btn-small', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Initialize a local virtual environment (.venv) via python3 -m venv' },
 											'+ Create Virtualenv'
 										))
 									)
 								)
 							),
 							pythonTimeLimitRow.element,
-							$('div.python-scripts-container', { style: 'display: flex; flex-direction: column; gap: 6px; background: rgba(0, 0, 0, 0.16); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 8px 10px;' },
-								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' },
-									$('span', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' },
-										'External Python Scripts (Executed sequentially prior to inline code):'
-									),
-									$<HTMLButtonElement>('button.python-add-script-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'padding: 3px 10px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(255, 255, 255, 0.08); color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;', title: 'Select an external Python script file (.py) to execute in order' },
+							$('div.python-scripts-container.acc-section', undefined,
+								$('div.acc-section-header', undefined,
+									$('span.acc-section-title', { title: 'Executed in order before the code below' }, $('span.acc-section-title-text', undefined, 'External scripts')),
+									$<HTMLButtonElement>('button.python-add-script-btn.acc-btn.acc-btn-secondary.acc-btn-small', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Select an external Python script file (.py) to execute in order' },
 										$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
 											$.SVG('path', { d: 'M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2Z' })
 										),
@@ -23543,18 +23667,17 @@ ${interpolatedPrompt}`;
 								),
 								part('pythonScriptsList', $('div.python-scripts-list', { style: 'display: flex; flex-direction: column; gap: 4px;' }, ...externalScriptsList))
 							),
-							$('div', { style: 'display: flex; flex-direction: column; gap: 4px;' },
-								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' },
-									$('label', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'Source Code:'),
-									$('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' },
-										$('span', { style: 'font-size: 10px; opacity: 0.55; margin-right: 2px;' }, 'Supports TICKET_CONTEXT, {{variables}}, and ANY_AGENT_CONTEXT'),
-										part('pythonCopyCodeBtn', withParts(() => $<HTMLButtonElement>('button.python-copy-code-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0; border-radius: 4px; cursor: pointer; background: rgba(255, 255, 255, 0.07); color: inherit; border: 1px solid rgba(255, 255, 255, 0.16); user-select: none; -webkit-user-select: none;', title: 'Copy complete Python source code to clipboard' },
+							$('div.acc-section.python-code-section', undefined,
+								$('div.acc-section-header', undefined,
+									$('span.acc-section-title', { title: 'Supports TICKET_CONTEXT, {{variables}}, and ANY_AGENT_CONTEXT' }, $('span.acc-section-title-text', undefined, 'Code')),
+									$('span.acc-section-aside', undefined,
+										part('pythonCopyCodeBtn', withParts(() => $<HTMLButtonElement>('button.python-copy-code-btn.acc-icon-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy complete Python source code to clipboard' },
 											part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 12.5px;' }))
 										))),
-										part('pythonPasteCodeBtn', withParts(() => $<HTMLButtonElement>('button.python-paste-code-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: `display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0; border-radius: 4px; cursor: pointer; background: rgba(255, 255, 255, 0.07); color: inherit; border: 1px solid rgba(255, 255, 255, 0.16); opacity: ${pythonLocked ? '0.4' : '1'}; user-select: none; -webkit-user-select: none;`, title: (pythonLocked ? 'Locked — Click the lock icon to unlock before pasting' : 'Paste clipboard content into Python source code') },
+										part('pythonPasteCodeBtn', withParts(() => $<HTMLButtonElement>('button.python-paste-code-btn.acc-icon-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: (pythonLocked ? 'Locked — Click the lock icon to unlock before pasting' : 'Paste clipboard content into Python source code') },
 											part('codicon', $('span.codicon.codicon-clippy', { style: 'font-size: 12.5px;' }))
 										))),
-										part('pythonLockCodeBtn', withParts(() => $<HTMLButtonElement>('button.python-lock-code-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: `display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0; border-radius: 4px; cursor: pointer; background: ${pythonLocked ? 'rgba(251, 191, 36, 0.12)' : 'rgba(52, 211, 153, 0.1)'}; color: ${pythonLocked ? '#fbbf24' : '#34d399'}; border: 1px solid ${pythonLocked ? 'rgba(251, 191, 36, 0.45)' : 'rgba(52, 211, 153, 0.4)'}; user-select: none; -webkit-user-select: none;`, title: (pythonLocked ? 'Locked (Read-Only) — Click to Unlock for editing' : 'Unlocked (Editable) — Click to Lock and protect from accidental edits') },
+										part('pythonLockCodeBtn', withParts(() => $<HTMLButtonElement>('button.python-lock-code-btn.acc-icon-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: (pythonLocked ? 'Locked (Read-Only) — Click to Unlock for editing' : 'Unlocked (Editable) — Click to Lock and protect from accidental edits') },
 											part('codicon', $('span', { class: `codicon ${pythonLocked ? 'codicon-lock' : 'codicon-unlock'}`, style: 'font-size: 12.5px;' }))
 										)))
 									)
@@ -23570,8 +23693,7 @@ ${interpolatedPrompt}`;
 										))
 									)
 								)),
-								part('pythonCtxChipsBar', withParts(() => $('div.python-ctx-chips-bar', { style: `display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 2px 0; opacity: ${pythonLocked ? '0.45' : '1'};` },
-									$('span', { style: 'font-size: 10.5px; opacity: 0.65;' }, 'Insert Context:'),
+								part('pythonCtxChipsBar', withParts(() => $('div.python-ctx-chips-bar.acc-chip-row', { style: `opacity: ${pythonLocked ? '0.45' : '1'};` },
 									baseChipHtml,
 									' ',
 									outputChipHtml,
@@ -23581,63 +23703,56 @@ ${interpolatedPrompt}`;
 									...hiddenChipsNodes
 								)))
 							),
-							$('div', { style: 'display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;' },
-								$('div', { style: 'display: flex; gap: 8px; align-items: center;' },
-									part('pythonRunScriptBtn', $<HTMLButtonElement>('button.python-run-script-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 6px; padding: 6px 16px; font-size: 11.5px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(56,189,248,0.15); color: #38bdf8; border: 1px solid rgba(56,189,248,0.45); transition: all 0.15s ease;', title: 'Run Python script in virtualenv or interpreter' },
-										$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-											$.SVG('path', { d: 'M4 2.5l9 5.5-9 5.5v-11z' })
-										),
-										$('span', undefined, 'Run Script')
-									)),
-									$<HTMLButtonElement>('button.python-save-code-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 5px; padding: 6px 12px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(255,255,255,0.08); color: inherit; border: 1px solid rgba(255,255,255,0.15);', title: 'Save code without running' },
-										$('span', undefined, 'Save Code')
-									)
-								),
-								part('pythonStatusText', $('span.python-status-text', { style: `font-size: 10px; padding: 2px 8px; border-radius: 4px; background: rgba(255,255,255,0.06); opacity: 0.7;${PYTHON_RUN_TONE_COLOR[pythonRunPill.tone] ? ` color: ${PYTHON_RUN_TONE_COLOR[pythonRunPill.tone]};` : ''}` },
-									statusTag
-								))
+							accDivider(),
+							$('div.acc-row.python-card-actions', undefined,
+								part('pythonRunScriptBtn', $<HTMLButtonElement>('button.python-run-script-btn.acc-btn.acc-btn-primary', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Run Python script in virtualenv or interpreter' }, 'Run script')),
+								$<HTMLButtonElement>('button.python-save-code-btn.acc-btn.acc-btn-secondary', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Save code without running' }, 'Save code')
 							),
-							part('pythonOutputSection', $('div.python-output-section', { style: 'background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;' },
-								...(pythonResult !== undefined ? [
-									part('pythonResultBlock', withParts(() => $('div.python-result-block', { style: 'background: rgba(56, 189, 248, 0.05); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 5px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px;' },
-										$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' },
-											$('span', { style: 'font-size: 11px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px;' },
-												'Return Value (Output):'
-											),
-											$('div', { style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;' },
-												$('span', { style: 'font-size: 9.5px; opacity: 0.65; color: #38bdf8;' }, 'Consumed by Output Manifest & Downstream Primitives'),
-												$<HTMLButtonElement>('button.python-copy-result-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy complete Return Value (Output)', style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' },
-													part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })),
-													$('span', undefined, 'Copy')
-												)
-											)
-										),
-										part(['pythonResultDisplay', 'pres'], $('pre.python-result-display', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: #e0f2fe; max-height: 180px; overflow-y: auto;' },
-											textOf(typeof pythonResult === 'object' ? JSON.stringify(pythonResult, null, 2) : String(pythonResult))
-										))
-									)))
-								] : []),
-								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 6px;' },
-									$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
-										$('span', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'Console Logs & Execution:'),
+							accDivider(),
+							// UI-80: "Output" section: the status pill and the exit code badge (CI-68), copy / clear; the return value and the console
+							$('div.acc-section.acc-output-section.python-output-section', undefined,
+								$('div.acc-section-header', undefined,
+									$('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Output'),
+										part('pythonStatusText', $('span.python-status-text.acc-pill', { style: `${PYTHON_RUN_TONE_COLOR[pythonRunPill.tone] ? ` color: ${PYTHON_RUN_TONE_COLOR[pythonRunPill.tone]};` : ''}` },
+											statusTag
+										)),
 										part('pythonExitBadge', pythonExitBadgeEl)
 									),
-									$('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto;' },
-										$<HTMLButtonElement>('button.python-copy-output-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy complete Console Logs', style: 'display: inline-flex; align-items: center; gap: 4px; background: transparent; border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; opacity: 0.85; cursor: pointer; color: inherit;' },
-											part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })),
-											$('span', undefined, 'Copy Logs')
+									$('span.acc-section-aside', undefined,
+										$<HTMLButtonElement>('button.python-copy-output-btn.acc-icon-btn.acc-output-copy', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy complete Console Logs', 'aria-label': 'Copy output' },
+											part('codicon', $('span.codicon.codicon-copy'))
 										),
-										$<HTMLButtonElement>('button.python-clear-output-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'background: transparent; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; opacity: 0.75; cursor: pointer; color: inherit;' },
-											'Clear'
+										$<HTMLButtonElement>('button.python-clear-output-btn.acc-icon-btn.acc-output-clear', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Clear output', 'aria-label': 'Clear output' },
+											part('codicon', $('span.codicon.codicon-eraser'))
 										)
 									)
 								),
-								part(['pythonOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.python-output-display.desc-content-box', { style: 'max-height: 280px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;' },
-									pythonOutput ? textOf(pythonOutput) : $('span', { style: 'opacity: 0.4; font-style: italic;' },
-										'No execution logs yet. Click "Run Script" above to execute the automation code.'
-									)
+								part('pythonOutputSection', $('div.python-output-body', { style: 'display: flex; flex-direction: column; gap: 8px;' },
+									...(pythonResult !== undefined ? [
+										part('pythonResultBlock', withParts(() => $('div.python-result-block', { style: 'background: rgba(56, 189, 248, 0.05); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 5px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px;' },
+											$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' },
+												$('span', { style: 'font-size: 11px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px;' },
+													'Return Value (Output):'
+												),
+												$('div', { style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;' },
+													$('span', { style: 'font-size: 9.5px; opacity: 0.65; color: #38bdf8;' }, 'Consumed by Output Manifest & Downstream Primitives'),
+													$<HTMLButtonElement>('button.python-copy-result-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy complete Return Value (Output)', style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' },
+														part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })),
+														$('span', undefined, 'Copy')
+													)
+												)
+											),
+											part(['pythonResultDisplay', 'pres'], $('pre.python-result-display', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: #e0f2fe; max-height: 180px; overflow-y: auto;' },
+												textOf(typeof pythonResult === 'object' ? JSON.stringify(pythonResult, null, 2) : String(pythonResult))
+											))
+										)))
+									] : []),
+									part(['pythonOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.python-output-display.desc-content-box.acc-output', undefined,
+										pythonOutput ? textOf(pythonOutput) : accOutputPlaceholder('No execution logs yet. Click "Run Script" above to execute the automation code.')
+									))
 								))
-							))
+							),
+							accFrame.footer
 						))
 					))));
 				} else if (fType === 'browser') {
@@ -24107,7 +24222,7 @@ ${interpolatedPrompt}`;
 					) : undefined;
 
 					// UI-81: the "..." button only when the card has a settings target
-					const promptCardMenuBtn = this._componentSettingsMenuItem(fieldItem.id || '') ? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': textOf(rawKey) }, 'prompt-card-menu-btn') : undefined;
+					const promptCardMenuBtn = this._componentSettingsMenuItem(fieldItem.id || '') ? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': textOf(rawKey) }, 'acc-card-menu-btn prompt-card-menu-btn') : undefined;
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptMode, promptProvider, promptModel, promptAgentName || promptAgentId))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
@@ -24692,53 +24807,35 @@ ${interpolatedPrompt}`;
 				} else if (fType === 'git') {
 					// Git component card (CI-24): settings + Run + last result; hydrated by _hydrateGitPrimitiveCards
 					const gitStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
-					customFieldsContent.push(part(['sectionCards', 'gitPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card git-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'git', 'data-git-json': textOf(gitStored) },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(163, 230, 53, 0.16); color: #a3e635; font-weight: 700; text-transform: uppercase;' },
-									'Git'
-								)
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-								...stepBadge()
-							)
-						))),
-						part('gitCardMount', $('div.git-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' }))
+					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'git', title: k, typeLabel: 'Git', target: gitCardTarget(gitStored, customModule?.fields?.find(f => f && f.id === fieldItem.id) ?? fieldItem), actions: stepBadge() });
+					customFieldsContent.push(part(['sectionCards', 'gitPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card git-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'git', 'data-git-json': textOf(gitStored) },
+						accFrame.header,
+						accFrame.subline,
+						accDivider(),
+						part('gitCardMount', $('div.git-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' })),
+						accFrame.footer
 					))));
 				} else if (fType === 'http_request') {
 					// UI-71: HTTP Request card: method, URL, Send, Params / Headers / Auth / Body / Response; hydrated by _hydrateHttpPrimitiveCards
 					const httpStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
-					customFieldsContent.push(part(['sectionCards', 'httpPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card http-request-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'http_request', 'data-http-json': textOf(httpStored) },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(6, 182, 212, 0.16); color: #06b6d4; font-weight: 700; text-transform: uppercase;' },
-									'HTTP Request'
-								)
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-								...stepBadge()
-							)
-						))),
-						part('httpCardMount', $('div.http-card-mount', { style: 'display: flex; flex-direction: column; gap: 8px; padding: 4px 0;' }))
+					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'http_request', title: k, typeLabel: 'HTTP Request', target: httpCardTarget(httpStored, customModule?.fields?.find(f => f && f.id === fieldItem.id) ?? fieldItem), actions: stepBadge() });
+					customFieldsContent.push(part(['sectionCards', 'httpPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card http-request-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'http_request', 'data-http-json': textOf(httpStored) },
+						accFrame.header,
+						accFrame.subline,
+						accDivider(),
+						part('httpCardMount', $('div.http-card-mount', { style: 'display: flex; flex-direction: column; gap: 8px; padding: 4px 0;' })),
+						accFrame.footer
 					))));
 				} else if (fType === 'shell') {
 					// Shell component card (CI-55): settings + confirmation + Run + last result; hydrated by _hydrateShellPrimitiveCards
 					const shellStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
-					customFieldsContent.push(part(['sectionCards', 'shellPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card shell-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'shell', 'data-shell-json': textOf(shellStored) },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(245, 158, 11, 0.16); color: #f59e0b; font-weight: 700; text-transform: uppercase;' },
-									'Shell'
-								)
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-								...stepBadge()
-							)
-						))),
-						part('shellCardMount', $('div.shell-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' }))
+					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'shell', title: k, typeLabel: 'Shell', target: shellCardTarget(shellStored, customModule?.fields?.find(f => f && f.id === fieldItem.id) ?? fieldItem), actions: stepBadge() });
+					customFieldsContent.push(part(['sectionCards', 'shellPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card shell-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'shell', 'data-shell-json': textOf(shellStored) },
+						accFrame.header,
+						accFrame.subline,
+						accDivider(),
+						part('shellCardMount', $('div.shell-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' })),
+						accFrame.footer
 					))));
 				} else if (fType === 'check') {
 					// Check component card (CI-71): value to check + condition + Run + last result; hydrated by _hydrateCheckPrimitiveCards
@@ -24832,27 +24929,23 @@ ${interpolatedPrompt}`;
 					});
 					const connTargetLabel = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort) : 'Not Connected';
 
-					customFieldsContent.push(part(['sectionCards', 'sshPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card ssh-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'ssh', 'data-ssh-json': textOf(sshPayloadStr) },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(16, 185, 129, 0.18); color: #34d399; font-weight: 700; text-transform: uppercase;' },
-									'SSH Terminal'
-								),
-								part('sshHeaderTargetBadge', $('span.ssh-header-target-badge', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.06); color: #6ee7b7; font-family: monospace;' },
-									textOf(connTargetLabel)
-								))
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-								...stepBadge(),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'ssh', 'data-ai-field-label': k, 'data-ai-current-value': textOf(sshCommand), title: `Edit ${k} SSH command with AI` },
-									$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-									)
-								))
-							)
-						))),
-						part(['customFieldView', 'customFieldViews', 'sshCardMount'], $('div.custom-field-view.ssh-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' }))
+					// UI-80: the shared card frame; the connection label (CI-108) is the target line
+					const sshTargetBadge = part('sshHeaderTargetBadge', $('span.ssh-header-target-badge', undefined, textOf(connTargetLabel)));
+					const accFrame = this._accCardFrame({
+						fieldId: fieldItem.id || '', type: 'ssh', title: k, typeLabel: 'SSH Terminal', target: sshTargetBadge, actions: stepBadge(), hidden: [
+							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'ssh', 'data-ai-field-label': k, 'data-ai-current-value': textOf(sshCommand), title: `Edit ${k} SSH command with AI` },
+								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
+									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
+								)
+							))
+						]
+					});
+					customFieldsContent.push(part(['sectionCards', 'sshPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card ssh-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'ssh', 'data-ssh-json': textOf(sshPayloadStr) },
+						accFrame.header,
+						accFrame.subline,
+						accDivider(),
+						part(['customFieldView', 'customFieldViews', 'sshCardMount'], $('div.custom-field-view.ssh-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' })),
+						accFrame.footer
 					))));
 				} else if (fType === 'output') {
 					const enabledSpecs = (fieldItem.outputSpecs || []).filter(s => s.enabled);
