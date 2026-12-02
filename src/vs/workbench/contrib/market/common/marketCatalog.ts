@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { ComponentCategory, ComponentUsage, documentedOutputs, getAllComponentSpecs, IComponentSpec } from '../../customModules/common/componentRegistry.js';
+import { getAllComponentSpecs, IComponentSpec } from '../../customModules/common/componentRegistry.js';
+import { COMPONENT_CATEGORY_LABELS, COMPONENT_USAGE_LABELS, componentInputs, componentOutputs, IComponentDetailInput, IComponentDetailOutput } from '../../customModules/common/componentDetail.js';
 import { sortByComponentLabel } from '../../customModules/common/componentSort.js';
 
 /*
@@ -30,31 +31,8 @@ export const MARKET_SECTIONS: readonly IMarketSection[] = [
 
 export const MARKET_BROWSE_ONLINE_MESSAGE = 'Coming soon: connect to the official AnyAgent Market to download new components.';
 
-const CATEGORY_LABELS: { readonly [c in ComponentCategory]: string } = {
-	input: 'Input',
-	processing: 'Processing',
-	output: 'Output',
-	data: 'Data',
-	composite: 'Composite'
-};
-
-const USAGE_LABELS: { readonly [u in ComponentUsage]: string } = {
-	ticket: 'Tickets',
-	node: 'Workflow nodes'
-};
-
-export interface IMarketComponentInput {
-	readonly name: string;
-	readonly kind: string;
-	readonly required: boolean;
-	readonly description: string;
-}
-
-export interface IMarketComponentOutput {
-	readonly name: string;
-	readonly type: string;
-	readonly description: string;
-}
+export type IMarketComponentInput = IComponentDetailInput;
+export type IMarketComponentOutput = IComponentDetailOutput;
 
 /** One entry of the Components section. */
 export interface IMarketComponentEntry {
@@ -83,13 +61,12 @@ function toEntry(spec: IComponentSpec): IMarketComponentEntry {
 		icon: spec.icon,
 		description: spec.purpose,
 		details: spec.description,
-		category: CATEGORY_LABELS[spec.category] ?? spec.category,
+		category: COMPONENT_CATEGORY_LABELS[spec.category] ?? spec.category,
 		group: spec.help.badge,
-		usableIn: spec.usableIn.map(u => USAGE_LABELS[u] ?? u),
+		usableIn: spec.usableIn.map(u => COMPONENT_USAGE_LABELS[u] ?? u),
 		builtIn: true,
-		// settings of the template / node (state written by a run is not an input)
-		inputs: spec.props.filter(p => (p.role ?? 'config') !== 'state').map(p => ({ name: String(p.name), kind: p.kind, required: !!p.required, description: p.description })),
-		outputs: documentedOutputs(spec.outputs).map(o => ({ name: o.name, type: o.type, description: o.description }))
+		inputs: componentInputs(spec),
+		outputs: componentOutputs(spec)
 	};
 }
 

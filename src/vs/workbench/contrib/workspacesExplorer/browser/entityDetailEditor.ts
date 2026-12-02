@@ -78,7 +78,7 @@ import { IClipboardService } from '../../../../platform/clipboard/common/clipboa
 import { parseYaml } from '../../customModules/common/templateYaml.js';
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
 import { CustomModuleSchemaEditor } from '../../customModules/browser/customModuleSchemaEditor.js';
-import { showPrimitiveHelpModal } from '../../customModules/browser/primitiveHelpGuide.js';
+import { openComponentDetail } from '../../customModules/browser/componentDetailEditorInput.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { loadInheritedRunStatusSettings } from '../../workflowsManager/browser/runCompletionStatus.js';
 import { parseTicketRunStatusOverride, RUN_STATUS_INHERIT, RUN_STATUS_SETTING_KEY, setTicketRunStatusOverrideLine, TICKET_RUN_STATUS_FIELD_KEY, ticketRunStatusOverrideFromMetadata } from '../../workflowsManager/common/runCompletionStatus.js';
@@ -1846,9 +1846,8 @@ export class EntityDetailEditor extends EditorPane {
 		infoBtn.onclick = e => {
 			e.preventDefault();
 			e.stopPropagation();
-			if (this._rootEl) {
-				showPrimitiveHelpModal(this._rootEl, composite ? 'reusable_class' : (paletteItem?.type ?? 'text'), label, composite?.id);
-			}
+			// UI-77: the guide opens as a component detail tab
+			void openComponentDetail(this._editorService, composite ? 'reusable_class' : (paletteItem?.type ?? 'text'), label, composite?.id);
 		};
 		const item = $('div.component-toolbox-item', { draggable: 'true', role: 'button', tabindex: '0', title: `${label}: click to append, or drag onto the ticket` },
 			$(`span${ThemeIcon.asCSSSelector(icon)}`),

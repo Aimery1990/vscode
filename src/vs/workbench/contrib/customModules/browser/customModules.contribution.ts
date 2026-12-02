@@ -28,6 +28,8 @@ import { CustomModuleSchemaEditor } from './customModuleSchemaEditor.js';
 import { CustomModuleSchemaEditorInput, customModulesViewIcon } from './customModuleSchemaEditorInput.js';
 import './tools/customModuleTools.contribution.js';
 import { isLegacyFreestyleDesignerModuleId } from '../common/freestyleTicket.js';
+import { ComponentDetailEditor } from './componentDetailEditor.js';
+import { ComponentDetailEditorInput } from './componentDetailEditorInput.js';
 
 // 1. Register Singleton Service
 registerSingleton(ICustomModulesService, CustomModulesService, InstantiationType.Delayed);
@@ -217,3 +219,43 @@ class CustomModuleSchemaEditorInputSerializer implements IEditorSerializer {
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory)
 	.registerEditorSerializer(CustomModuleSchemaEditorInput.ID, CustomModuleSchemaEditorInputSerializer);
 
+
+// UI-77: component detail tabs (opened from the Market list and the designers' info buttons)
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+	EditorPaneDescriptor.create(
+		ComponentDetailEditor,
+		ComponentDetailEditor.ID,
+		localize('anyagentComponentDetailEditor', "Component Details")
+	),
+	[
+		new SyncDescriptor(ComponentDetailEditorInput)
+	]
+);
+
+class ComponentDetailEditorInputSerializer implements IEditorSerializer {
+	canSerialize(input: EditorInput): boolean {
+		return input instanceof ComponentDetailEditorInput;
+	}
+
+	serialize(input: EditorInput): string | undefined {
+		if (!(input instanceof ComponentDetailEditorInput)) {
+			return undefined;
+		}
+		return JSON.stringify({ type: input.componentType, label: input.label, componentRef: input.componentRef });
+	}
+
+	deserialize(_instantiationService: IInstantiationService, raw: string): ComponentDetailEditorInput | undefined {
+		try {
+			const data = JSON.parse(raw);
+			if (typeof data?.type !== 'string' || !data.type) {
+				return undefined;
+			}
+			return new ComponentDetailEditorInput(data.type, typeof data.label === 'string' ? data.label : undefined, typeof data.componentRef === 'string' ? data.componentRef : undefined);
+		} catch {
+			return undefined;
+		}
+	}
+}
+
+Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory)
+	.registerEditorSerializer(ComponentDetailEditorInput.ID, ComponentDetailEditorInputSerializer);

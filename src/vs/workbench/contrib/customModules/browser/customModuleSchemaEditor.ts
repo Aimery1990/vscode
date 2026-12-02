@@ -44,7 +44,7 @@ import { renderVariableTable } from './variableTableView.js';
 import { IAgentsManagerService, IAgentCredentialService, IAgentItem, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
-import { showPrimitiveHelpModal } from './primitiveHelpGuide.js';
+import { openComponentDetail } from './componentDetailEditorInput.js';
 import { ITicketWorkflowRuntimeService, findUnresolvedTemplateVariables } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { describeTableHeaderPlan, PAGE_SQL_READ_ONLY_MESSAGE, planTableHeaderUpdate, writingSqlStatements } from '../common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from './pythonSyntaxHighlighter.js';
@@ -380,6 +380,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			await this._loadAndRender(input, focusFieldId);
 		});
 		await this._loadAndRender(input, input.focusFieldId);
+	}
+
+	/** UI-77: a component's guide opens as its detail editor tab (one tab per component type / class). */
+	private _openComponentDetail(type: string, label?: string, componentRef?: string): void {
+		const editorService = this._instantiationService.invokeFunction(accessor => accessor.get(IEditorService));
+		void openComponentDetail(editorService, type, label, componentRef);
 	}
 
 	private _disposeRenderCleanupFns(): void {
@@ -2323,7 +2329,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				infoCircleBtn.onclick = (e) => {
 					e.stopPropagation();
 					e.preventDefault();
-					showPrimitiveHelpModal(this._container!, field.type, field.label || field.id, field.componentRef);
+					this._openComponentDetail(field.type, field.label || field.id, field.componentRef);
 				};
 
 				// Output variable chip (UI-27): shown, copied and renamed right on the card. The embedded single-component
@@ -16179,7 +16185,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				toolboxInfoBtn.onclick = (e) => {
 					e.stopPropagation();
 					e.preventDefault();
-					showPrimitiveHelpModal(this._container!, bc.type, bc.label);
+					this._openComponentDetail(bc.type, bc.label);
 				};
 			}
 
@@ -16255,7 +16261,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					ccInfoBtn.onclick = (e) => {
 						e.stopPropagation();
 						e.preventDefault();
-						showPrimitiveHelpModal(this._container!, 'reusable_class', cc.name, cc.id);
+						this._openComponentDetail('reusable_class', cc.name, cc.id);
 					};
 				}
 

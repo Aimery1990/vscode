@@ -12,7 +12,7 @@ import { sortByComponentLabel } from './componentSort.js';
  * Component registry (CI-30 / CI-32): the ONLY place where component types are described.
  *
  * Every consumer is generated from COMPONENT_SPECS:
- * - the help guide modal (customModules/browser/primitiveHelpGuide.ts);
+ * - the component detail editor tab (customModules/common/componentDetail.ts, UI-77);
  * - the component types the AI may use in templates and the per-type `config` allowlist (customModuleTools.ts);
  * - the `base_primitives` of listCustomModules and the GET_PRIMITIVES_CATALOG runtime catalog;
  * - the template / Freestyle toolbox (componentPalette.ts) and the workflow "Node Components" palette.
@@ -106,7 +106,7 @@ export function documentedOutputs(outputs: readonly IComponentOutputVar[]): ICom
 	return outputs.filter(o => !o.internal);
 }
 
-/** Text of the help modal (user facing). */
+/** Help text of the component detail tab (user facing). */
 export interface IComponentHelp {
 	/** Category badge shown next to the title. */
 	readonly badge: string;
@@ -2148,7 +2148,7 @@ export function getNodeComponentPalette(): INodeComponentPaletteItem[] {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Help guide (rendered by customModules/browser/primitiveHelpGuide.ts)
+// Help guide (shown by the component detail editor tab, customModules/common/componentDetail.ts)
 // ---------------------------------------------------------------------------------------------
 
 export interface IPrimitiveGuide {
