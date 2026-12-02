@@ -703,6 +703,9 @@ interface IFreestyleStructureEdit {
 	readonly revealFieldId?: string;
 }
 
+/** UI-81: the AI Prompt card's "..." menu shows only "Component settings..." (the other entries are kept, off). */
+const PROMPT_CARD_EXTRA_MENU_ITEMS = false;
+
 /** Styles of the docked component toolbox, the component card frames and the component settings dialog. */
 const COMPONENT_STRUCTURE_CSS = `
 .entity-detail-root .component-toolbox {
@@ -2423,35 +2426,54 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
-	 * UI-79: the "..." menu of an AI Prompt card. The actions that are not shown on the card any more (the per-ticket
-	 * model selection, Agent Central, Edit with AI, Save prompt) stay reachable here; their buttons are kept hidden in
-	 * the card so the existing handlers run unchanged.
+	 * UI-81: the "Component settings..." entry of a card's "..." menu: the settings dialog on a Freestyle ticket, the
+	 * template designer (focused on the component) on a template ticket. Undefined when the card has nothing to
+	 * configure from here (preview, a ticket embedded in a workflow, no template): the "..." button is then not shown.
+	 */
+	private _componentSettingsMenuItem(fieldId: string): IAccMenuItem | undefined {
+		if (!fieldId) {
+			return undefined;
+		}
+		if (this._isFreestyleStructureEditable()) {
+			return { id: 'settings', label: 'Component settings...', icon: Codicon.settingsGear, run: () => { void this._openComponentSettings(fieldId); } };
+		}
+		const mod = this._lastCustomModule;
+		const ticketUri = this._entityUri;
+		if (this._isPreviewMode || this._isEmbeddedInWorkflow || isFreestyleTicketType(this._entityType) || !mod?.id || !ticketUri) {
+			return undefined;
+		}
+		return {
+			id: 'settings', label: 'Component settings...', icon: Codicon.settingsGear, run: async () => {
+				const input = new CustomModuleSchemaEditorInput(mod.id, mod.name || mod.id, await this._findWorkspaceRootForTicket(ticketUri));
+				input.focusFieldId = fieldId;
+				await this._editorService.openEditor(input, { pinned: true });
+			}
+		};
+	}
+
+	/**
+	 * UI-79 / UI-81: the "..." menu of an AI Prompt card holds only "Component settings...". The other actions (the
+	 * per-ticket model selection, Agent Central, Edit with AI, Save prompt) are kept as hidden parts of the card and as
+	 * menu entries behind `PROMPT_CARD_EXTRA_MENU_ITEMS` (off).
 	 */
 	private _showPromptCardMenu(card: HTMLElement, anchor: HTMLElement): void {
 		const fieldId = card.getAttribute('data-field-id') || '';
 		const clickHidden = (role: 'promptAgentCentralBtn' | 'promptSaveBtn' | 'aiEditBtn') => (partsOf(card)[role] as HTMLElement | undefined)?.click();
 		const items: IAccMenuItem[] = [];
-		if (fieldId && this._isFreestyleStructureEditable()) {
-			items.push({ id: 'settings', label: 'Component settings...', icon: Codicon.settingsGear, run: () => { void this._openComponentSettings(fieldId); } });
-		} else if (!this._isPreviewMode && this._lastCustomModule?.id && this._entityUri) {
-			const mod = this._lastCustomModule;
-			const ticketUri = this._entityUri;
-			items.push({
-				id: 'designer', label: 'Open in template designer', icon: Codicon.settingsGear, run: async () => {
-					const input = new CustomModuleSchemaEditorInput(mod.id, mod.name || mod.id, await this._findWorkspaceRootForTicket(ticketUri));
-					input.focusFieldId = fieldId || undefined;
-					await this._editorService.openEditor(input, { pinned: true });
-				}
-			});
+		const settingsItem = this._componentSettingsMenuItem(fieldId);
+		if (settingsItem) {
+			items.push(settingsItem);
 		}
-		const selectorRow = partsOf(card).promptTargetSelectorRow as HTMLElement | null;
-		if (selectorRow) {
-			const shown = !selectorRow.classList.contains(ACC_HIDDEN_CLASS);
-			items.push({ id: 'model', label: shown ? 'Hide model selection' : 'Change model for this ticket...', icon: Codicon.symbolMisc, run: () => selectorRow.classList.toggle(ACC_HIDDEN_CLASS) });
+		if (PROMPT_CARD_EXTRA_MENU_ITEMS) {
+			const selectorRow = partsOf(card).promptTargetSelectorRow as HTMLElement | null;
+			if (selectorRow) {
+				const shown = !selectorRow.classList.contains(ACC_HIDDEN_CLASS);
+				items.push({ id: 'model', label: shown ? 'Hide model selection' : 'Change model for this ticket...', icon: Codicon.symbolMisc, run: () => selectorRow.classList.toggle(ACC_HIDDEN_CLASS) });
+			}
+			items.push({ id: 'agent-central', label: 'Open in Agent Central', icon: Codicon.commentDiscussion, run: () => clickHidden('promptAgentCentralBtn') });
+			items.push({ id: 'edit-with-ai', label: 'Edit with AI', icon: Codicon.sparkle, run: () => clickHidden('aiEditBtn') });
+			items.push({ id: 'save', label: 'Save prompt', icon: Codicon.save, run: () => clickHidden('promptSaveBtn') });
 		}
-		items.push({ id: 'agent-central', label: 'Open in Agent Central', icon: Codicon.commentDiscussion, run: () => clickHidden('promptAgentCentralBtn') });
-		items.push({ id: 'edit-with-ai', label: 'Edit with AI', icon: Codicon.sparkle, run: () => clickHidden('aiEditBtn') });
-		items.push({ id: 'save', label: 'Save prompt', icon: Codicon.save, run: () => clickHidden('promptSaveBtn') });
 		accShowMenu(anchor, items);
 	}
 
@@ -24072,7 +24094,8 @@ ${interpolatedPrompt}`;
 						)
 					) : undefined;
 
-					const promptCardMenuBtn = accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': textOf(rawKey) }, 'prompt-card-menu-btn');
+					// UI-81: the "..." button only when the card has a settings target
+					const promptCardMenuBtn = this._componentSettingsMenuItem(fieldItem.id || '') ? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': textOf(rawKey) }, 'prompt-card-menu-btn') : undefined;
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptMode, promptProvider, promptModel, promptAgentName || promptAgentId))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
@@ -24084,7 +24107,7 @@ ${interpolatedPrompt}`;
 							className: 'section-title',
 							actions: [
 								...stepBadge(),
-								promptCardMenuBtn,
+								...(promptCardMenuBtn ? [promptCardMenuBtn] : []),
 								// kept for the "..." menu (Edit with AI) and older callers; not shown (UI-79)
 								$('span.acc-hidden', undefined,
 									part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'prompt', 'data-ai-field-label': k, 'data-ai-current-value': textOf(userPromptText), title: `Edit ${k} with AI` },

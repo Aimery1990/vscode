@@ -299,7 +299,10 @@ export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[])
 			item.run();
 		};
 	}
-	doc.body.appendChild(menu);
+	// UI-81: inside the workbench element, where the theme color variables (--vscode-menu-*) are defined; on the body
+	// they are undefined and the menu was transparent with black text
+	const host = anchor.closest('.monaco-workbench') ?? doc.body;
+	host.appendChild(menu);
 	const rect = anchor.getBoundingClientRect();
 	const win = getWindow(anchor);
 	const menuRect = menu.getBoundingClientRect();

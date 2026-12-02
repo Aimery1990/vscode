@@ -614,10 +614,11 @@ button.acc-select {
 	flex-direction: column;
 	min-width: 200px;
 	padding: 4px;
-	border-radius: var(--acc-radius);
-	background: var(--vscode-menu-background, var(--acc-bg));
-	color: var(--vscode-menu-foreground, var(--acc-fg));
-	border: 1px solid var(--vscode-menu-border, var(--acc-border));
+	border-radius: var(--acc-radius, 6px);
+	/* UI-81: always opaque: the menu / widget colors of the theme, never a transparent fallback */
+	background-color: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
+	color: var(--vscode-menu-foreground, var(--vscode-foreground, #cccccc));
+	border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
 	box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
 }
 .acc-menu-item {
@@ -639,8 +640,8 @@ button.acc-select {
 .acc-menu-item:hover,
 .acc-menu-item:focus-visible {
 	outline: none;
-	background: var(--vscode-menu-selectionBackground, var(--acc-hover));
-	color: var(--vscode-menu-selectionForeground, inherit);
+	background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground, #04395e));
+	color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground, inherit));
 }
 .acc-menu-item .codicon {
 	font-size: 14px;
