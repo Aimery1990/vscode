@@ -100,7 +100,9 @@ import { countStepOutcomes, describeStepCounts, SKIP_REASON_DISABLED, skippedBad
 import { CredentialFieldPicker, createManageCredentialsLink } from '../../customModules/browser/credentialFieldPicker.js';
 import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
 import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
-import { getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
+import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
+import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accDivider, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShowMenu, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
+import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { renderVariableTable } from '../../customModules/browser/variableTableView.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
@@ -266,6 +268,19 @@ interface IEditorParts {
 	promptSelectedModelText?: HTMLElement;
 	promptStatusText?: HTMLElement;
 	promptTargetBadge?: HTMLElement;
+	/** UI-79: "Provider / model" text under the AI Prompt card title. */
+	promptTargetLine?: HTMLElement;
+	/** UI-79: where the "-> var" chip of the AI Prompt card goes (right of the target line). */
+	promptVarSlot?: HTMLElement;
+	/** UI-79: the (hidden) per-ticket provider / model selection of the AI Prompt card. */
+	promptTargetSelectorRow?: HTMLElement;
+	/** UI-79: the footer of the AI Prompt card ("Ignore errors: On"). */
+	promptCardFooter?: HTMLElement;
+	/** UI-79: "Read-only" / "Editable" pill of the instruction prompt box (follows its lock). */
+	promptLockStatePill?: HTMLElement;
+	/** UI-79: hidden buttons of the AI Prompt card, run from its "..." menu. */
+	promptAgentCentralBtn?: HTMLButtonElement;
+	promptSaveBtn?: HTMLButtonElement;
 	promptTokenizedDisplay?: HTMLElement;
 	promptUserInputBadge?: HTMLElement;
 	promptUserInputChips?: HTMLElement;
@@ -961,6 +976,11 @@ const COMPONENT_STRUCTURE_CSS = `
 	background: var(--vscode-editor-background, #181818);
 	border: 1px solid rgba(45, 212, 191, 0.4);
 	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+}
+/* UI-79: the shared settings dialog frame (AI Prompt): narrower, like the design */
+.entity-detail-root .component-settings-dialog-acc {
+	width: min(680px, calc(100% - 32px));
+	height: calc(100% - 48px);
 }
 .entity-detail-root .component-settings-header,
 .entity-detail-root .component-settings-footer {
@@ -2200,26 +2220,58 @@ export class EntityDetailEditor extends EditorPane {
 			}
 		}
 
-		const closeBtn = $<HTMLButtonElement>('button.component-toolbox-icon-btn', { type: 'button', title: 'Cancel (Escape)', 'aria-label': 'Cancel' },
-			$(`span${ThemeIcon.asCSSSelector(Codicon.close)}`)
-		);
-		const cancelBtn = $<HTMLButtonElement>('button.component-settings-btn', { type: 'button', title: 'Discard the changes (Escape)' }, 'Cancel');
-		const saveBtn = $<HTMLButtonElement>('button.component-settings-btn.primary', { type: 'button', title: 'Save the component configuration to this ticket' },
-			$(`span${ThemeIcon.asCSSSelector(Codicon.check)}`),
-			'Save'
-		);
+		let closeBtn: HTMLButtonElement;
+		let cancelBtn: HTMLButtonElement;
+		let saveBtn: HTMLButtonElement;
 		const body = $('div.component-settings-body');
-		const overlay = $('div.component-settings-overlay', undefined,
-			$('div.component-settings-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': `Configure ${label}` },
-				$('div.component-settings-header', undefined,
-					$(`span${ThemeIcon.asCSSSelector(Codicon.settingsGear)}`),
-					$('span.component-settings-title', undefined, `Configure Component: ${label}`),
-					closeBtn
-				),
+		let overlay: HTMLElement;
+		// UI-79: the AI Prompt settings use the shared settings dialog frame: "Enabled" in the header, "Ignore errors" in
+		// the footer (both applied to the edited component on Save), "Cancel" / "Save changes"
+		let applyFrameToggles: ((target: ICustomField) => void) | undefined;
+		if (field.type === 'prompt') {
+			const draftPromptField = findDraftField(input.draftModule);
+			const enabledToggle = accToggle({ checked: !draftPromptField?.disabled, ariaLabel: 'Enabled', title: 'Enabled: the component runs. Off: it is skipped during execution.' });
+			const ignoreToggle = accToggle({ checked: isIgnoreErrorOn(draftPromptField ?? field), ariaLabel: 'Ignore errors', variant: 'warning', title: 'Ignore errors: a failure of this component does not stop the run (its output variable holds the error).' });
+			applyFrameToggles = target => {
+				target.disabled = !enabledToggle.isChecked();
+				setIgnoreError(target, ignoreToggle.isChecked());
+			};
+			cancelBtn = accButton('Cancel', 'secondary', { className: 'component-settings-cancel', attrs: { title: 'Discard the changes (Escape)' } });
+			saveBtn = accButton('Save changes', 'primary', { className: 'component-settings-save', attrs: { title: 'Save the component configuration to this ticket' } });
+			const frame = accDialogFrame({
+				icon: AI_PROMPT_ICON,
+				title: PROMPT_SETTINGS_TITLE,
+				ariaLabel: `${PROMPT_SETTINGS_TITLE}: ${label}`,
+				className: 'component-settings-dialog-acc',
+				headerExtras: [accToggleRow('Enabled', enabledToggle, 'success', 'component-settings-enabled')],
 				body,
-				$('div.component-settings-footer', undefined, cancelBtn, saveBtn)
-			)
-		);
+				footerStart: [accToggleRow('Ignore errors', ignoreToggle, 'warning', 'component-settings-ignore-errors')],
+				footerEnd: [cancelBtn, saveBtn],
+				onClose: () => close()
+			});
+			closeBtn = frame.closeButton;
+			overlay = $('div.component-settings-overlay', undefined, frame.element);
+		} else {
+			closeBtn = $<HTMLButtonElement>('button.component-toolbox-icon-btn', { type: 'button', title: 'Cancel (Escape)', 'aria-label': 'Cancel' },
+				$(`span${ThemeIcon.asCSSSelector(Codicon.close)}`)
+			);
+			cancelBtn = $<HTMLButtonElement>('button.component-settings-btn', { type: 'button', title: 'Discard the changes (Escape)' }, 'Cancel');
+			saveBtn = $<HTMLButtonElement>('button.component-settings-btn.primary', { type: 'button', title: 'Save the component configuration to this ticket' },
+				$(`span${ThemeIcon.asCSSSelector(Codicon.check)}`),
+				'Save'
+			);
+			overlay = $('div.component-settings-overlay', undefined,
+				$('div.component-settings-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': `Configure ${label}` },
+					$('div.component-settings-header', undefined,
+						$(`span${ThemeIcon.asCSSSelector(Codicon.settingsGear)}`),
+						$('span.component-settings-title', undefined, `Configure Component: ${label}`),
+						closeBtn
+					),
+					body,
+					$('div.component-settings-footer', undefined, cancelBtn, saveBtn)
+				)
+			);
+		}
 		root.append(overlay);
 		const pane = this._instantiationService.createInstance(CustomModuleSchemaEditor, this.group);
 		this._componentSettingsDialog = { overlay, pane };
@@ -2258,6 +2310,12 @@ export class EntityDetailEditor extends EditorPane {
 					} else {
 						draftField[key] = field[key];
 					}
+				}
+			}
+			if (applyFrameToggles) {
+				const toggled = findDraftField(input.draftModule);
+				if (toggled) {
+					applyFrameToggles(toggled);
 				}
 			}
 			const edited = input.draftModule ? normalizeFreestyleSchema(input.draftModule) : undefined;
@@ -2364,6 +2422,70 @@ export class EntityDetailEditor extends EditorPane {
 		};
 	}
 
+	/**
+	 * UI-79: the "..." menu of an AI Prompt card. The actions that are not shown on the card any more (the per-ticket
+	 * model selection, Agent Central, Edit with AI, Save prompt) stay reachable here; their buttons are kept hidden in
+	 * the card so the existing handlers run unchanged.
+	 */
+	private _showPromptCardMenu(card: HTMLElement, anchor: HTMLElement): void {
+		const fieldId = card.getAttribute('data-field-id') || '';
+		const clickHidden = (role: 'promptAgentCentralBtn' | 'promptSaveBtn' | 'aiEditBtn') => (partsOf(card)[role] as HTMLElement | undefined)?.click();
+		const items: IAccMenuItem[] = [];
+		if (fieldId && this._isFreestyleStructureEditable()) {
+			items.push({ id: 'settings', label: 'Component settings...', icon: Codicon.settingsGear, run: () => { void this._openComponentSettings(fieldId); } });
+		} else if (!this._isPreviewMode && this._lastCustomModule?.id && this._entityUri) {
+			const mod = this._lastCustomModule;
+			const ticketUri = this._entityUri;
+			items.push({
+				id: 'designer', label: 'Open in template designer', icon: Codicon.settingsGear, run: async () => {
+					const input = new CustomModuleSchemaEditorInput(mod.id, mod.name || mod.id, await this._findWorkspaceRootForTicket(ticketUri));
+					input.focusFieldId = fieldId || undefined;
+					await this._editorService.openEditor(input, { pinned: true });
+				}
+			});
+		}
+		const selectorRow = partsOf(card).promptTargetSelectorRow as HTMLElement | null;
+		if (selectorRow) {
+			const shown = !selectorRow.classList.contains(ACC_HIDDEN_CLASS);
+			items.push({ id: 'model', label: shown ? 'Hide model selection' : 'Change model for this ticket...', icon: Codicon.symbolMisc, run: () => selectorRow.classList.toggle(ACC_HIDDEN_CLASS) });
+		}
+		items.push({ id: 'agent-central', label: 'Open in Agent Central', icon: Codicon.commentDiscussion, run: () => clickHidden('promptAgentCentralBtn') });
+		items.push({ id: 'edit-with-ai', label: 'Edit with AI', icon: Codicon.sparkle, run: () => clickHidden('aiEditBtn') });
+		items.push({ id: 'save', label: 'Save prompt', icon: Codicon.save, run: () => clickHidden('promptSaveBtn') });
+		accShowMenu(anchor, items);
+	}
+
+	/**
+	 * UI-79: keeps the "Provider / model" line of an AI Prompt card in step with the (hidden) model selection, whatever
+	 * path changes it (provider / model pickers, credential hydration, a run): it follows the card's target attributes
+	 * and the hidden target badge text ("Model: x" / "Agent: y").
+	 */
+	private _observePromptTargetLine(card: HTMLElement): void {
+		const sync = () => {
+			const line = partsOf(card).promptTargetLine as HTMLElement | null;
+			if (!line) {
+				return;
+			}
+			const badge = (partsOf(card).promptTargetBadge as HTMLElement | null)?.textContent || '';
+			const mode = card.getAttribute('data-target-mode') || 'model';
+			const agent = /^Agent:\s*(.*)$/.exec(badge)?.[1];
+			const badgeModel = /^Model:\s*(.*)$/.exec(badge)?.[1];
+			const model = badgeModel || card.getAttribute('data-target-model') || '';
+			const provider = card.getAttribute('data-target-provider') || (partsOf(card).promptProviderSelect as HTMLSelectElement | null)?.value || '';
+			const text = formatPromptTargetLine(agent !== undefined ? 'agent' : mode, provider, model, agent);
+			if (line.textContent !== text) {
+				line.textContent = text;
+			}
+		};
+		const win = getWindow(card);
+		const observer = new win.MutationObserver(sync);
+		observer.observe(card, { attributes: true, attributeFilter: ['data-target-provider', 'data-target-model', 'data-target-mode'] });
+		const badge = partsOf(card).promptTargetBadge as HTMLElement | null;
+		if (badge) {
+			observer.observe(badge, { childList: true, characterData: true, subtree: true });
+		}
+	}
+
 	private _closeComponentSettingsDialog(): void {
 		const dialog = this._componentSettingsDialog;
 		if (!dialog) {
@@ -2395,9 +2517,11 @@ export class EntityDetailEditor extends EditorPane {
 			}
 			const controls = this._cardTitleControls(titleRow);
 			const chip = renderOutputVariableChip({ field, clipboardService: this._clipboardService, notificationService: this._notificationService, components: fields });
+			// UI-79: a card of the shared card style has its own slot for the chip (right of the target line)
+			const varSlot = card.classList.contains(ACC_CARD_CLASS) ? partsOf(card).promptVarSlot as HTMLElement | undefined : undefined;
 			if (chip) {
 				chip.classList.add('card-title-output-var-chip');
-				controls.appendChild(chip);
+				(varSlot ?? controls).appendChild(chip);
 			}
 			this._addIgnoreErrorParts(card, controls, titleRow, field);
 		}
@@ -2431,6 +2555,10 @@ export class EntityDetailEditor extends EditorPane {
 		if (!isHTMLElement(labelGroup) || labelGroup.tagName !== 'DIV') {
 			return titleRow;
 		}
+		if (labelGroup.classList.contains('acc-card-header-main')) {
+			// UI-79: the shared card header already is a wrapping group (icon, title, type pill, chips)
+			return labelGroup;
+		}
 		const existing = Array.from(labelGroup.children).find(c => c.classList.contains('card-title-controls'));
 		if (isHTMLElement(existing)) {
 			return existing;
@@ -2460,13 +2588,23 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		const editable = this._isFreestyleStructureEditable();
-		const toggle = renderIgnoreErrorToggle({
-			checked: isIgnoreErrorOn(field),
-			onChange: editable ? on => { void this._setFreestyleIgnoreError(field.id, on); } : undefined,
-			readOnlyHint: 'Change it in the template designer (it applies to every ticket of the template).'
-		});
-		toggle.classList.add('card-title-ignore-error');
-		controls.appendChild(toggle);
+		const footer = card.classList.contains(ACC_CARD_CLASS) ? partsOf(card).promptCardFooter as HTMLElement | undefined : undefined;
+		if (footer) {
+			// UI-79: the shared card says "Ignore errors: On" in its footer (changed in the component settings)
+			if (isIgnoreErrorOn(field)) {
+				footer.appendChild($('span.acc-note.acc-text-warning.card-ignore-errors-note', {
+					title: editable ? 'Failures of this card do not stop the run. Change it in the component settings ("..." > Component settings).' : 'Failures of this card do not stop the run. Change it in the template designer (it applies to every ticket of the template).'
+				}, 'Ignore errors: On'));
+			}
+		} else {
+			const toggle = renderIgnoreErrorToggle({
+				checked: isIgnoreErrorOn(field),
+				onChange: editable ? on => { void this._setFreestyleIgnoreError(field.id, on); } : undefined,
+				readOnlyHint: 'Change it in the template designer (it applies to every ticket of the template).'
+			});
+			toggle.classList.add('card-title-ignore-error');
+			controls.appendChild(toggle);
+		}
 
 		const label = (field.label || field.id || '').toLowerCase();
 		const step = this._stepMarks?.find(r => (r.fieldId && field.id && r.fieldId.toLowerCase() === field.id.toLowerCase()) || (r.fieldLabel || '').toLowerCase() === label);
@@ -4229,6 +4367,18 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 
+			// UI-79: the "..." menu of an AI Prompt card
+			const promptMenuBtn = target.closest('.prompt-card-menu-btn') as HTMLElement | null;
+			if (promptMenuBtn) {
+				e.preventDefault();
+				e.stopPropagation();
+				const card = promptMenuBtn.closest('.prompt-primitive-card') as HTMLElement | null;
+				if (card) {
+					this._showPromptCardMenu(card, promptMenuBtn);
+				}
+				return;
+			}
+
 			// 0.45 Prompt Primitive: Copy Output
 			const copyPromptOutBtn = target.closest('.prompt-copy-output-btn') as HTMLElement | null;
 			if (copyPromptOutBtn) {
@@ -4257,11 +4407,7 @@ export class EntityDetailEditor extends EditorPane {
 					if (rawTa) { rawTa.value = ''; }
 					const display = partsOf(card).promptOutputDisplay as HTMLElement | null;
 					if (display) {
-						reset(display,
-							$('span', { style: 'opacity: 0.4; font-style: italic;' },
-								'No execution output yet. Click "Run with Model" or "Dispatch to Agent" above to run instructions.'
-							)
-						);
+						reset(display, accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER));
 					}
 					const statusText = partsOf(card).promptStatusText as HTMLElement | null;
 					if (statusText) { statusText.textContent = 'Ready'; }
@@ -11182,7 +11328,7 @@ ${rawErr}
 
 	private _renderPromptTokenized(rawText: string, placeholderText: string): HTMLElement[] {
 		if (!rawText) {
-			return [$('span', { style: 'color: rgba(255, 255, 255, 0.35); font-style: italic;' }, textOf(placeholderText))];
+			return [$('span.prompt-box-placeholder', { style: 'color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); font-style: italic;' }, textOf(placeholderText))];
 		}
 		const regex = /\{\{([^{}\n]+)\}\}|\{([^{}\n]+)\}/g;
 		let lastIndex = 0;
@@ -11414,6 +11560,12 @@ ${rawErr}
 		if (chipsContainer) {
 			chipsContainer.style.opacity = isLocked ? '0.5' : '1';
 		}
+
+		// UI-79: the "Read-only" / "Editable" pill of the instruction prompt follows its lock
+		const lockPill = wrapper.closest('.prompt-preinjected-section') ? partsOf(wrapper.closest('.prompt-primitive-card')).promptLockStatePill : undefined;
+		if (lockPill) {
+			lockPill.textContent = isLocked ? 'Read-only' : 'Editable';
+		}
 	}
 
 	private _togglePromptBoxLock(wrapper: HTMLElement): void {
@@ -11435,6 +11587,9 @@ ${rawErr}
 	private _pulsePromptLockBtn(wrapper: HTMLElement): void {
 		const lockBtn = partsOf(wrapper).promptLockBoxBtn as HTMLElement | null;
 		const displayEl = partsOf(wrapper).promptTokenizedDisplay as HTMLElement | null;
+		// UI-79: the shared text box shows the "locked" pulse with a class (its border is set by the style layer)
+		wrapper.classList.add('acc-pulse');
+		setTimeout(() => wrapper.classList.remove('acc-pulse'), 450);
 		if (lockBtn) {
 			const prevShadow = lockBtn.style.boxShadow;
 			const prevTransform = lockBtn.style.transform;
@@ -11600,17 +11755,12 @@ ${rawErr}
 		const isMulti = totalBoxes > 1;
 		const canMoveUp = isMulti && boxIdx > 0;
 		const canMoveDown = isMulti && boxIdx < totalBoxes - 1;
-		const rightPadPx = isMulti ? 106 : 48;
 		const effectiveLocked = typeof isLocked === 'boolean' ? isLocked : Boolean((boxVal || '').trim().length > 0);
 		const placeholderText = isMulti
 			? `Enter or voice-dictate User Input #${boxIdx + 1} (e.g. experience / item #${boxIdx + 1})...`
-			: 'Enter your prompt or custom instructions here...';
-		const chipsInner = promptChips.some(node => node.textContent?.includes('Insert Output:'))
-			? promptChips
-			: [
-				$('span', { style: 'font-size: 10.5px; opacity: 0.65;' }, 'Insert Output:'),
-				...promptChips
-			];
+			: 'Enter your prompt or custom instructions...';
+		// UI-79: no "Insert Output:" label in front of the chips (chips copied from another box may still carry it)
+		const chipsInner = promptChips.filter(node => !(isHTMLElement(node) && !node.classList.contains('acc-chip') && !node.classList.contains('prompt-ctx-hidden-group') && node.textContent?.includes('Insert Output:')));
 		const isLong = this._isPromptBoxContentLong(boxVal || '');
 		const maxH = EntityDetailEditor._PROMPT_BOX_DEFAULT_MAX_HEIGHT;
 		const lockColor = effectiveLocked ? '#fbbf24' : '#34d399';
@@ -11626,50 +11776,50 @@ ${rawErr}
 			? 'Locked — Unlock this prompt box first to record voice input'
 			: 'Record voice input (Speech-to-Text)';
 		const chipsOpacity = effectiveLocked ? '0.5' : '1';
-		return part('promptUserInputItems', withParts(() => $('div.prompt-user-input-item', { 'data-input-index': `${boxIdx}`, style: 'display: flex; flex-direction: column; gap: 6px;' },
-			part(['voiceInputTextareaWrapper', 'voiceInputTextareaWrappers'], withParts(() => $('div.voice-input-textarea-wrapper', { 'data-expanded': 'false', 'data-locked': (effectiveLocked ? 'true' : 'false'), style: 'position: relative; width: 100%;' },
-				$('div.prompt-user-input-top-actions', { style: 'position: absolute; top: 4px; right: 6px; z-index: 15; display: inline-flex; align-items: center; gap: 2px;' },
-					part('promptUserInputBadge', $('span.prompt-user-input-badge', { title: `Click to jump / move User Input #${boxIdx + 1} to any position (1 ~ ${totalBoxes})`, style: `font-size: 9.5px; font-weight: 700; color: #38bdf8; background: transparent; border: none; padding: 0 3px; line-height: 1; user-select: none; cursor: pointer; display: ${isMulti ? 'inline-flex' : 'none'}; align-items: center; opacity: 0.85;` },
+		// UI-79: the shared text box: lock / move / expand / trash in the top-right corner, the mic in the bottom-right
+		return part('promptUserInputItems', withParts(() => $('div.prompt-user-input-item', { 'data-input-index': `${boxIdx}`, style: 'display: flex; flex-direction: column; gap: 8px;' },
+			part(['voiceInputTextareaWrapper', 'voiceInputTextareaWrappers'], withParts(() => $('div.voice-input-textarea-wrapper.acc-textbox', { 'data-expanded': 'false', 'data-locked': (effectiveLocked ? 'true' : 'false'), style: 'position: relative; width: 100%;' },
+				$('div.prompt-user-input-top-actions.acc-textbox-top', undefined,
+					part('promptUserInputBadge', $('span.prompt-user-input-badge.acc-pill', { title: `Click to jump / move User Input #${boxIdx + 1} to any position (1 ~ ${totalBoxes})`, style: `cursor: pointer; display: ${isMulti ? 'inline-flex' : 'none'};` },
 						'#',
 						String(boxIdx + 1)
 					)),
-					part('promptLockBoxBtn', withParts(() => $<HTMLButtonElement>('button.prompt-lock-box-btn', { type: 'button', style: `display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: ${lockColor}; background: transparent; border: none; opacity: 0.9; padding: 0; transition: all 120ms ease;`, title: lockTitle },
-						part('codicon', $('span', { class: `codicon ${lockIcon}`, style: 'font-size: 12px;' }))
+					part('promptLockBoxBtn', withParts(() => $<HTMLButtonElement>('button.prompt-lock-box-btn.acc-icon-btn', { type: 'button', style: `color: ${lockColor}; opacity: 0.9;`, title: lockTitle, 'aria-label': 'Lock or unlock this prompt' },
+						part('codicon', $('span', { class: `codicon ${lockIcon}` }))
 					))),
-					part('promptMoveUpUserInputBtn', $<HTMLButtonElement>('button.prompt-move-up-user-input-btn', { type: 'button', style: `display: ${isMulti ? 'inline-flex' : 'none'}; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: ${canMoveUp ? 'pointer' : 'default'}; color: #cbd5e1; background: transparent; border: none; opacity: ${canMoveUp ? '0.8' : '0.22'}; pointer-events: ${canMoveUp ? 'auto' : 'none'}; padding: 0; transition: all 120ms ease;`, title: (canMoveUp ? `Move User Input #${boxIdx + 1} Up (to #${boxIdx})` : 'Already at the top (#1)') },
-						part('codicon', $('span.codicon.codicon-arrow-up', { style: 'font-size: 12px;' }))
+					part('promptMoveUpUserInputBtn', $<HTMLButtonElement>('button.prompt-move-up-user-input-btn.acc-icon-btn', { type: 'button', style: `display: ${isMulti ? 'inline-flex' : 'none'}; cursor: ${canMoveUp ? 'pointer' : 'default'}; opacity: ${canMoveUp ? '0.8' : '0.22'}; pointer-events: ${canMoveUp ? 'auto' : 'none'};`, title: (canMoveUp ? `Move User Input #${boxIdx + 1} Up (to #${boxIdx})` : 'Already at the top (#1)') },
+						part('codicon', $('span.codicon.codicon-arrow-up'))
 					)),
-					part('promptMoveDownUserInputBtn', $<HTMLButtonElement>('button.prompt-move-down-user-input-btn', { type: 'button', style: `display: ${isMulti ? 'inline-flex' : 'none'}; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: ${canMoveDown ? 'pointer' : 'default'}; color: #cbd5e1; background: transparent; border: none; opacity: ${canMoveDown ? '0.8' : '0.22'}; pointer-events: ${canMoveDown ? 'auto' : 'none'}; padding: 0; transition: all 120ms ease;`, title: (canMoveDown ? `Move User Input #${boxIdx + 1} Down (to #${boxIdx + 2})` : `Already at the bottom (#${totalBoxes})`) },
-						part('codicon', $('span.codicon.codicon-arrow-down', { style: 'font-size: 12px;' }))
+					part('promptMoveDownUserInputBtn', $<HTMLButtonElement>('button.prompt-move-down-user-input-btn.acc-icon-btn', { type: 'button', style: `display: ${isMulti ? 'inline-flex' : 'none'}; cursor: ${canMoveDown ? 'pointer' : 'default'}; opacity: ${canMoveDown ? '0.8' : '0.22'}; pointer-events: ${canMoveDown ? 'auto' : 'none'};`, title: (canMoveDown ? `Move User Input #${boxIdx + 1} Down (to #${boxIdx + 2})` : `Already at the bottom (#${totalBoxes})`) },
+						part('codicon', $('span.codicon.codicon-arrow-down'))
 					)),
-					part('promptExpandBoxBtn', withParts(() => $<HTMLButtonElement>('button.prompt-expand-box-btn', { type: 'button', style: `display: ${isLong ? 'inline-flex' : 'none'}; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: #38bdf8; background: transparent; border: none; opacity: 0.9; padding: 0; transition: all 120ms ease;`, title: 'Expand input box to show full content' },
-						part('codicon', $('span.codicon.codicon-chevron-down', { style: 'font-size: 13px;' }))
+					part('promptExpandBoxBtn', withParts(() => $<HTMLButtonElement>('button.prompt-expand-box-btn.acc-icon-btn', { type: 'button', style: `display: ${isLong ? 'inline-flex' : 'none'};`, title: 'Expand input box to show full content' },
+						part('codicon', $('span.codicon.codicon-chevron-down'))
 					))),
-					part('promptRemoveUserInputBtn', $<HTMLButtonElement>('button.prompt-remove-user-input-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: #f87171; background: transparent; border: none; opacity: 0.72; padding: 0; transition: all 120ms ease;', title: (isMulti ? `Delete User Input #${boxIdx + 1} (Requires Confirmation)` : 'Delete User Prompt Input Box (Requires Confirmation)') },
-						part('codicon', $('span.codicon.codicon-trash', { style: 'font-size: 12px;' }))
+					part('promptRemoveUserInputBtn', $<HTMLButtonElement>('button.prompt-remove-user-input-btn.acc-icon-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: (isMulti ? `Delete User Input #${boxIdx + 1} (Requires Confirmation)` : 'Delete User Prompt Input Box (Requires Confirmation)'), 'aria-label': 'Delete this prompt' },
+						part('codicon', $('span.codicon.codicon-trash'))
 					))
 				),
-				part('promptTokenizedDisplay', $('div.prompt-tokenized-display', { 'data-placeholder': textOf(placeholderText), title: displayTitle, style: `width: 100%; min-height: 118px; max-height: ${maxH}px; padding: 8px ${rightPadPx}px 18px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); line-height: 1.55; white-space: pre-wrap; word-break: break-word; cursor: text; user-select: text; -webkit-user-select: text; resize: vertical; overflow-y: auto;` },
+				part('promptTokenizedDisplay', $('div.prompt-tokenized-display.acc-textbox-area', { 'data-placeholder': textOf(placeholderText), title: displayTitle, style: `padding-right: ${isMulti ? 150 : 64}px; min-height: 96px; max-height: ${maxH}px; white-space: pre-wrap; word-break: break-word; cursor: text; user-select: text; -webkit-user-select: text; resize: vertical; overflow-y: auto;` },
 					...this._renderPromptTokenized(boxVal || '', placeholderText)
 				)),
-				part(['promptInstructionTextarea', 'promptUserTextarea', 'promptUserTextareas', 'promptBoxTextarea'], $<HTMLTextAreaElement>('textarea.prompt-instruction-textarea.prompt-user-textarea.monaco-inputbox', { 'data-field-key': textOf(rawKey), 'data-input-index': `${boxIdx}`, rows: '5', placeholder: textOf(placeholderText), style: `width: 100%; min-height: 118px; max-height: ${maxH}px; height: 140px; padding: 8px ${rightPadPx}px 18px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid #38bdf8; background: rgba(0,0,0,0.35); color: inherit; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); line-height: 1.45; resize: vertical; overflow-y: auto; display: none; outline: none;` },
+				part(['promptInstructionTextarea', 'promptUserTextarea', 'promptUserTextareas', 'promptBoxTextarea'], $<HTMLTextAreaElement>('textarea.prompt-instruction-textarea.prompt-user-textarea.monaco-inputbox.acc-textbox-area', { 'data-field-key': textOf(rawKey), 'data-input-index': `${boxIdx}`, rows: '5', placeholder: textOf(placeholderText), style: `padding-right: ${isMulti ? 150 : 64}px; min-height: 96px; max-height: ${maxH}px; height: 140px; resize: vertical; overflow-y: auto; display: none; outline: none;` },
 					textOf(boxVal)
 				)),
 				part('promptExpandBottomPill', $<HTMLButtonElement>('button.prompt-expand-bottom-pill', { type: 'button', style: 'display: none;' })),
-				$('div.prompt-voice-input-controls', { style: 'position: absolute; bottom: 4px; right: 6px; z-index: 15; display: inline-flex; align-items: center; gap: 4px;' },
-					part('promptVoiceRecordingIndicator', withParts(() => $('div.prompt-voice-recording-indicator', { style: 'display: none; align-items: center; gap: 6px; font-size: 11px; color: #ff3b30; font-weight: 500; background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(255, 59, 48, 0.35); padding: 2px 8px; border-radius: 12px; user-select: none;' },
-						$('span.prompt-voice-recording-dot', { style: 'width: 8px; height: 8px; border-radius: 50%; background-color: #ff3b30; display: inline-block;' }),
+				$('div.prompt-voice-input-controls.acc-textbox-bottom', undefined,
+					part('promptVoiceRecordingIndicator', withParts(() => $('div.prompt-voice-recording-indicator', { style: 'display: none; align-items: center; gap: 6px; font-size: 11px; color: var(--vscode-errorForeground, #f14c4c); font-weight: 500; background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-errorForeground, #f14c4c); padding: 2px 8px; border-radius: 12px; user-select: none;' },
+						$('span.prompt-voice-recording-dot', { style: 'width: 8px; height: 8px; border-radius: 50%; background-color: var(--vscode-errorForeground, #f14c4c); display: inline-block;' }),
 						' ',
 						part('promptVoiceRecordingTime', $('span.prompt-voice-recording-time', undefined, '0:00 / 5:00'))
 					))),
-					part('promptVoiceMicBtn', $<HTMLButtonElement>('button.prompt-voice-mic-btn', { type: 'button', 'data-field-key': textOf(rawKey), 'data-voice-target': 'user', style: `display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: var(--vscode-foreground); background: transparent; border: none; opacity: ${micOpacity}; padding: 0; transition: all 120ms ease;`, title: micTitle },
-						part('codicon', $('span.codicon.codicon-mic', { style: 'font-size: 12.5px;' }))
+					part('promptVoiceMicBtn', $<HTMLButtonElement>('button.prompt-voice-mic-btn.acc-icon-btn.acc-hide-when-locked', { type: 'button', 'data-field-key': textOf(rawKey), 'data-voice-target': 'user', style: `opacity: ${micOpacity};`, title: micTitle, 'aria-label': 'Record voice input' },
+						part('codicon', $('span.codicon.codicon-mic'))
 					))
 				)
 			))),
-			part('promptUserInputChips', withParts(() => $('div.prompt-user-input-chips', { style: `display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 2px; opacity: ${chipsOpacity};` },
+			part('promptUserInputChips', withParts(() => $('div.prompt-user-input-chips.acc-chip-row', { style: `opacity: ${chipsOpacity};` },
 				...chipsInner
-
 			)))
 		)));
 	}
@@ -11686,19 +11836,16 @@ ${rawErr}
 		const items = partsOf(listEl).promptUserInputItems ?? [];
 		const total = items.length;
 		const isMulti = total > 1;
-		const rightPadPx = isMulti ? 106 : 48;
+		const rightPadPx = isMulti ? 150 : 64;
 		listEl.style.display = total > 0 ? 'flex' : 'none';
 		if (countBadge) {
-			if (isMulti) {
-				countBadge.style.display = 'inline-block';
-				countBadge.textContent = `${total} Inputs`;
-			} else {
-				countBadge.style.display = 'none';
-			}
+			// UI-79: always "N prompt(s)"
+			countBadge.style.display = '';
+			countBadge.textContent = formatPromptCount(total);
 		}
 		items.forEach((item, idx) => {
 			item.setAttribute('data-input-index', String(idx));
-			item.style.cssText = 'display: flex; flex-direction: column; gap: 6px;';
+			item.style.cssText = 'display: flex; flex-direction: column; gap: 8px;';
 			const badge = partsOf(item).promptUserInputBadge as HTMLElement | null;
 			if (badge) {
 				badge.textContent = `#${idx + 1}`;
@@ -11737,7 +11884,7 @@ ${rawErr}
 				ta.setAttribute('data-input-index', String(idx));
 				ta.placeholder = isMulti
 					? `Enter or voice-dictate User Input #${idx + 1} (e.g. experience / item #${idx + 1})...`
-					: 'Enter your prompt or custom instructions here...';
+					: 'Enter your prompt or custom instructions...';
 				this._syncPromptTokenizedDisplay(ta, false);
 			}
 			const wrapper = partsOf(item).voiceInputTextareaWrapper as HTMLElement | null;
@@ -23758,8 +23905,6 @@ ${interpolatedPrompt}`;
 					const targetBadgeText = isAgentMode
 						? `Agent: ${promptAgentName || promptAgentId || 'Unassigned'}`
 						: `Model: ${promptModel || resolveDefaultModelId(promptProvider, 'gemini-2.5-flash')}`;
-					const targetBadgeBg = isAgentMode ? 'rgba(56, 189, 248, 0.15)' : 'rgba(59, 130, 246, 0.15)';
-					const targetBadgeColor = isAgentMode ? '#38bdf8' : '#60a5fa';
 
 					const agentOptionsNodes = [
 						$<HTMLOptionElement>('option', { value: '', selected: !promptAgentId ? true : undefined }, '-- Select AI Agent --'),
@@ -23813,10 +23958,7 @@ ${interpolatedPrompt}`;
 					}
 					const renderPromptChipBtn = (rf: { label: string }) => {
 						const tokenStr = `{${rf.label}}`;
-						return $<HTMLButtonElement>('button.prompt-insert-ctx-chip', { type: 'button', 'data-field-key': textOf(rawKey), 'data-insert': textOf(tokenStr), style: 'padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(56, 189, 248, 0.1); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;', title: `Insert ${textOf(tokenStr)}` },
-							'+ ',
-							textOf(tokenStr)
-						);
+						return accChip(`+ ${tokenStr}`, { 'data-field-key': textOf(rawKey), 'data-insert': textOf(tokenStr), title: `Insert ${textOf(tokenStr)}` }, 'prompt-insert-ctx-chip');
 					};
 					const maxVisiblePromptChips = 4;
 					const visiblePromptRefs = promptRefFields.slice(0, maxVisiblePromptChips);
@@ -23826,11 +23968,7 @@ ${interpolatedPrompt}`;
 						...visiblePromptRefs.map(renderPromptChipBtn),
 						...(hiddenPromptRefs.length > 0 ? [
 							part('promptCtxHiddenGroup', $('span.prompt-ctx-hidden-group', { style: 'display: none;' }, ...hiddenPromptRefs.map(renderPromptChipBtn))),
-							$<HTMLButtonElement>('button.prompt-ctx-more-btn', { type: 'button', 'data-count': `${hiddenPromptRefs.length}`, style: 'padding: 2px 8px; font-size: 10px; font-weight: 600; border-radius: 4px; border: 1px dashed rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.06); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;', title: 'Show / hide more referenceable fields' },
-								'+',
-								String(hiddenPromptRefs.length),
-								' More...'
-							)
+							accChip(`+${hiddenPromptRefs.length} More...`, { 'data-count': `${hiddenPromptRefs.length}`, title: 'Show / hide more referenceable fields' }, 'prompt-ctx-more-btn acc-chip-more')
 						] : [])
 					];
 
@@ -23852,73 +23990,65 @@ ${interpolatedPrompt}`;
 					const preMicTitle = effectivePreInjectedLocked
 						? 'Locked — Unlock this prompt box first to record voice input'
 						: 'Record voice input (Speech-to-Text)';
-					const preInjectedBlock = isPreInjectedVisible ? $('div.prompt-preinjected-section', { style: 'display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 6px; background: rgba(59, 130, 246, 0.04); border: 1px solid rgba(59, 130, 246, 0.22);' },
-						$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' },
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('label', { style: 'font-size: 11px; font-weight: 600; color: #60a5fa;' }, 'Pre-Injected Prompt (Template Instruction):')
-							),
-							$('span', { style: 'font-size: 10px; color: #38bdf8;' }, 'Pre-configured in module template')
-						),
-						part(['voiceInputTextareaWrapper', 'voiceInputTextareaWrappers'], withParts(() => $('div.voice-input-textarea-wrapper', { 'data-expanded': 'false', 'data-locked': (effectivePreInjectedLocked ? 'true' : 'false'), style: 'position: relative; width: 100%;' },
-							$('div.prompt-user-input-top-actions', { style: 'position: absolute; top: 4px; right: 6px; z-index: 15; display: inline-flex; align-items: center; gap: 2px;' },
-								part('promptLockBoxBtn', withParts(() => $<HTMLButtonElement>('button.prompt-lock-box-btn', { type: 'button', style: `display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: ${preLockColor}; background: transparent; border: none; opacity: 0.9; padding: 0; transition: all 120ms ease;`, title: preLockTitle },
-									part('codicon', $('span', { class: `codicon ${preLockIcon}`, style: 'font-size: 12px;' }))
+					// UI-79: "Instruction prompt" section: title + "Read-only" / "Editable" pill (follows the lock), the text box
+					// with the lock (top right) and the mic (bottom right, hidden while locked)
+					const preInjectedBlock = isPreInjectedVisible ? accSection('prompt-preinjected-section',
+						...accSectionHeader('Instruction prompt', { aside: [part('promptLockStatePill', accPill(effectivePreInjectedLocked ? 'Read-only' : 'Editable', 'neutral', undefined, { class: 'acc-pill prompt-lock-state-pill' }))] }),
+						part(['voiceInputTextareaWrapper', 'voiceInputTextareaWrappers'], withParts(() => $('div.voice-input-textarea-wrapper.acc-textbox', { 'data-expanded': 'false', 'data-locked': (effectivePreInjectedLocked ? 'true' : 'false'), style: 'position: relative; width: 100%;' },
+							$('div.prompt-user-input-top-actions.acc-textbox-top', undefined,
+								part('promptLockBoxBtn', withParts(() => $<HTMLButtonElement>('button.prompt-lock-box-btn.acc-icon-btn', { type: 'button', style: `color: ${preLockColor}; opacity: 0.9;`, title: preLockTitle, 'aria-label': preLockTitle },
+									part('codicon', $('span', { class: `codicon ${preLockIcon}` }))
 								))),
-								part('promptExpandBoxBtn', withParts(() => $<HTMLButtonElement>('button.prompt-expand-box-btn', { type: 'button', style: `display: ${isPreInjectedLong ? 'inline-flex' : 'none'}; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: #38bdf8; background: transparent; border: none; opacity: 0.9; padding: 0; transition: all 120ms ease;`, title: 'Expand input box to show full content' },
-									part('codicon', $('span.codicon.codicon-chevron-down', { style: 'font-size: 13px;' }))
+								part('promptExpandBoxBtn', withParts(() => $<HTMLButtonElement>('button.prompt-expand-box-btn.acc-icon-btn', { type: 'button', style: `display: ${isPreInjectedLong ? 'inline-flex' : 'none'};`, title: 'Expand input box to show full content' },
+									part('codicon', $('span.codicon.codicon-chevron-down'))
 								)))
 							),
-							part('promptTokenizedDisplay', $('div.prompt-tokenized-display', { 'data-placeholder': textOf(preInjectedPlaceholder), title: preDisplayTitle, style: `width: 100%; min-height: 118px; max-height: ${maxPromptBoxH}px; padding: 8px 48px 18px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(0, 0, 0, 0.25); color: inherit; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); line-height: 1.55; white-space: pre-wrap; word-break: break-word; cursor: text; user-select: text; -webkit-user-select: text; resize: vertical; overflow-y: auto;` },
+							part('promptTokenizedDisplay', $('div.prompt-tokenized-display.acc-textbox-area', { 'data-placeholder': textOf(preInjectedPlaceholder), title: preDisplayTitle, style: `min-height: 64px; max-height: ${maxPromptBoxH}px; white-space: pre-wrap; word-break: break-word; cursor: text; user-select: text; -webkit-user-select: text; resize: vertical; overflow-y: auto;` },
 								...this._renderPromptTokenized(preInjectedPrompt || '', preInjectedPlaceholder)
 							)),
-							part(['promptPreinjectedTextarea', 'promptBoxTextarea'], $<HTMLTextAreaElement>('textarea.prompt-preinjected-textarea.monaco-inputbox', { 'data-field-key': textOf(rawKey), rows: '5', placeholder: textOf(preInjectedPlaceholder), style: `width: 100%; min-height: 118px; max-height: ${maxPromptBoxH}px; height: 140px; padding: 8px 48px 18px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid #38bdf8; background: rgba(0, 0, 0, 0.35); color: inherit; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); line-height: 1.45; resize: vertical; overflow-y: auto; display: none; outline: none;` },
+							part(['promptPreinjectedTextarea', 'promptBoxTextarea'], $<HTMLTextAreaElement>('textarea.prompt-preinjected-textarea.monaco-inputbox.acc-textbox-area', { 'data-field-key': textOf(rawKey), rows: '5', placeholder: textOf(preInjectedPlaceholder), style: `min-height: 64px; max-height: ${maxPromptBoxH}px; height: 140px; resize: vertical; overflow-y: auto; display: none; outline: none;` },
 								textOf(preInjectedPrompt)
 							)),
 							part('promptExpandBottomPill', $<HTMLButtonElement>('button.prompt-expand-bottom-pill', { type: 'button', style: 'display: none;' })),
-							$('div.prompt-voice-input-controls', { style: 'position: absolute; bottom: 4px; right: 6px; z-index: 15; display: inline-flex; align-items: center; gap: 4px;' },
-								part('promptVoiceRecordingIndicator', withParts(() => $('div.prompt-voice-recording-indicator', { style: 'display: none; align-items: center; gap: 6px; font-size: 11px; color: #ff3b30; font-weight: 500; background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(255, 59, 48, 0.35); padding: 2px 8px; border-radius: 12px; user-select: none;' },
-									$('span.prompt-voice-recording-dot', { style: 'width: 8px; height: 8px; border-radius: 50%; background-color: #ff3b30; display: inline-block;' }),
+							$('div.prompt-voice-input-controls.acc-textbox-bottom', undefined,
+								part('promptVoiceRecordingIndicator', withParts(() => $('div.prompt-voice-recording-indicator', { style: 'display: none; align-items: center; gap: 6px; font-size: 11px; color: var(--vscode-errorForeground, #f14c4c); font-weight: 500; background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-errorForeground, #f14c4c); padding: 2px 8px; border-radius: 12px; user-select: none;' },
+									$('span.prompt-voice-recording-dot', { style: 'width: 8px; height: 8px; border-radius: 50%; background-color: var(--vscode-errorForeground, #f14c4c); display: inline-block;' }),
 									' ',
 									part('promptVoiceRecordingTime', $('span.prompt-voice-recording-time', undefined, '0:00 / 5:00'))
 								))),
-								part('promptVoiceMicBtn', $<HTMLButtonElement>('button.prompt-voice-mic-btn', { type: 'button', 'data-field-key': textOf(rawKey), 'data-voice-target': 'preinjected', style: `display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: var(--vscode-foreground); background: transparent; border: none; opacity: ${preMicOpacity}; padding: 0; transition: all 120ms ease;`, title: preMicTitle },
-									part('codicon', $('span.codicon.codicon-mic', { style: 'font-size: 12.5px;' }))
+								part('promptVoiceMicBtn', $<HTMLButtonElement>('button.prompt-voice-mic-btn.acc-icon-btn.acc-hide-when-locked', { type: 'button', 'data-field-key': textOf(rawKey), 'data-voice-target': 'preinjected', style: `opacity: ${preMicOpacity};`, title: preMicTitle, 'aria-label': 'Record voice input' },
+									part('codicon', $('span.codicon.codicon-mic'))
 								))
 							)
 						)))
 					) : undefined;
 
-					const targetSelectorRow = isAgentMode ? $('div', { style: 'display: flex; flex-direction: column; gap: 6px; background: rgba(0,0,0,0.2); padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.22);' },
-						$('label', { style: 'font-size: 11px; font-weight: 600; color: #38bdf8;' }, 'Target AI Agent:'),
-						part('promptAgentSelect', $<HTMLSelectElement>('select.prompt-agent-select.monaco-select', { 'data-field-key': textOf(rawKey), style: 'width: 100%; padding: 6px 10px; font-size: 11.5px; border-radius: 4px; border: 1px solid rgba(56,189,248,0.35); background: rgba(0,0,0,0.25); color: inherit;' },
+					// The provider / model selection of this ticket (hidden; "..." > "Change model" shows it). UI-79: the card
+					// shows the target as text ("Aliyun / qwen3.7-flash") under its title.
+					const targetSelectorRow = isAgentMode ? $('div.acc-field', undefined,
+						$('label.acc-field-label', undefined, 'Target AI agent'),
+						accSelectWrap(part('promptAgentSelect', $<HTMLSelectElement>('select.prompt-agent-select.monaco-select.acc-select', { 'data-field-key': textOf(rawKey) },
 							...agentOptionsNodes
-						))
-					) : $('div', { style: 'display: flex; flex-direction: column; gap: 6px; background: rgba(0,0,0,0.2); padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(59, 130, 246, 0.22);' },
-						$('label', { style: 'font-size: 11px; font-weight: 600; color: #60a5fa;' }, 'Target AI Model:'),
-						$('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' },
-							part('promptProviderSelect', $<HTMLSelectElement>('select.prompt-provider-select.monaco-select', { 'data-field-key': textOf(rawKey), style: 'min-width: 170px; padding: 6px 8px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(59,130,246,0.35); background: #1a1a1a; color: inherit; cursor: pointer;', title: 'Select AI Provider / Configured Credential' },
+						)))
+					) : $('div.acc-field', undefined,
+						$('label.acc-field-label', undefined, 'Provider and model for this ticket'),
+						$('div.acc-row', undefined,
+							$('div', { style: 'flex: 1 1 170px; min-width: 0; display: flex;' }, accSelectWrap(part('promptProviderSelect', $<HTMLSelectElement>('select.prompt-provider-select.monaco-select.acc-select', { 'data-field-key': textOf(rawKey), title: 'Select AI Provider / Configured Credential' },
 								...providerOptionsNodes
-							)),
+							)))),
 							part('promptModelSelect', $<HTMLInputElement>('input.prompt-model-select', { type: 'hidden', 'data-field-key': textOf(rawKey), value: textOf(promptModel) })),
-							$('div.prompt-model-picker-container', { style: 'flex: 1; min-width: 220px; position: relative;' },
-								part('promptModelPickerBtn', $<HTMLButtonElement>('button.prompt-model-picker-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'width: 100%; padding: 6px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(59,130,246,0.35); background: #1a1a1a; color: inherit; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left;', title: 'Select or search AI model from your configured provider credentials (consistent with Agent Central)' },
-									$('span', { style: 'display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' },
-										$.SVG('svg', { width: '12', height: '12', viewBox: '0 0 16 16', fill: '#60a5fa' },
-											$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-										),
-										part('promptSelectedModelText', $('span.prompt-selected-model-text', { style: 'font-weight: 600; font-family: var(--vscode-editor-font-family, monospace);' },
-											textOf(promptModel)
-										))
-									),
-									$.SVG('svg', { width: '10', height: '10', viewBox: '0 0 16 16', fill: 'currentColor', style: 'opacity: 0.7;' },
-										$.SVG('path', { d: 'M4 6l4 4 4-4H4z' })
-									)
+							$('div.prompt-model-picker-container', { style: 'flex: 1 1 200px; min-width: 0; position: relative;' },
+								part('promptModelPickerBtn', $<HTMLButtonElement>('button.prompt-model-picker-btn.acc-select', { type: 'button', 'data-field-key': textOf(rawKey), style: 'width: 100%;', title: 'Select or search AI model from your configured provider credentials (consistent with Agent Central)' },
+									part('promptSelectedModelText', $('span.prompt-selected-model-text', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' },
+										textOf(promptModel)
+									)),
+									$('span.codicon.codicon-chevron-down', { 'aria-hidden': 'true' })
 								)),
-								part('promptModelDropdown', $('div.prompt-model-dropdown', { style: 'display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 1200; background: #1e1e1e; border: 1px solid rgba(59,130,246,0.45); border-radius: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.7); padding: 6px; flex-direction: column; gap: 6px;' },
-									$('div', { style: 'display: flex; align-items: center; gap: 6px; padding: 2px 6px; border-bottom: 1px solid rgba(255,255,255,0.08);' },
+								part('promptModelDropdown', $('div.prompt-model-dropdown', { style: 'display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 1200; background: var(--vscode-dropdown-background, var(--vscode-editorWidget-background)); color: var(--vscode-dropdown-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border)); border-radius: 6px; box-shadow: 0 10px 28px var(--vscode-widget-shadow, rgba(0,0,0,0.5)); padding: 6px; flex-direction: column; gap: 6px;' },
+									$('div', { style: 'display: flex; align-items: center; gap: 6px; padding: 2px 6px; border-bottom: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.3));' },
 										part('codicon', $('span.codicon.codicon-search', { style: 'font-size: 12px; opacity: 0.65;' })),
 										part('promptModelSearchInput', $<HTMLInputElement>('input.prompt-model-search-input', { type: 'text', placeholder: 'Search models (e.g. flash, sonnet, 4o, gpt-5) or enter ID...', style: 'flex: 1; background: transparent; border: none; outline: none; color: inherit; font-size: 11.5px; padding: 4px 2px;' })),
-										part('promptDropdownProviderBadge', $('span.prompt-dropdown-provider-badge', { style: 'font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(59,130,246,0.2); color: #60a5fa; text-transform: uppercase;' },
+										part('promptDropdownProviderBadge', $('span.prompt-dropdown-provider-badge.acc-pill', undefined,
 											textOf((promptProvider || 'openai').toUpperCase())
 										))
 									),
@@ -23931,109 +24061,76 @@ ${interpolatedPrompt}`;
 					const userInputsItemsNodes = userPromptsList.map((boxVal, boxIdx) =>
 						this._buildPromptUserInputItem(rawKey, boxIdx, userPromptsList.length, boxVal, promptChips(), userPromptsLockedList[boxIdx])
 					);
-					const userPromptSection = isUserInputVisible ? $('div.prompt-user-inputs-section', { style: 'display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 6px; background: rgba(59, 130, 246, 0.04); border: 1px solid rgba(59, 130, 246, 0.22);' },
-						$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' },
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('label', { style: 'font-size: 11px; font-weight: 600; color: #60a5fa;' }, 'User Prompt / Instructions:'),
-								part('promptUserInputsCountBadge', $('span.prompt-user-inputs-count-badge', { style: `font-size: 9.5px; padding: 1px 6px; border-radius: 10px; background: rgba(56, 189, 248, 0.16); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-weight: 600; display: ${userPromptsList.length > 1 ? 'inline-block' : 'none'};` },
-									String(userPromptsList.length),
-									' Inputs'
-								))
-							),
-							$('span', { style: 'font-size: 10px; color: #38bdf8;' },
-								'Combined in order when sent to AI \u00B7 Supports {{param_name}} or {Field Label}'
-							)
-						),
-						part('promptUserInputsList', withParts(() => $('div.prompt-user-inputs-list', { style: `display: ${userPromptsList.length > 0 ? 'flex' : 'none'}; flex-direction: column; gap: 10px;` },
+					// UI-79: "Your instructions" section: title + "N prompt(s)", the boxes, "+ Add prompt"
+					const userPromptSection = isUserInputVisible ? accSection('prompt-user-inputs-section',
+						...accSectionHeader('Your instructions', { aside: [part('promptUserInputsCountBadge', $('span.prompt-user-inputs-count-badge', undefined, formatPromptCount(userPromptsList.length)))] }),
+						part('promptUserInputsList', withParts(() => $('div.prompt-user-inputs-list', { style: `display: ${userPromptsList.length > 0 ? 'flex' : 'none'}; flex-direction: column; gap: 12px;` },
 							...userInputsItemsNodes
 						))),
-						$('div', { style: 'display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px;' },
-							$<HTMLButtonElement>('button.prompt-add-user-input-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 14px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: linear-gradient(135deg, #059669, #10b981); color: #ffffff; border: 1px solid #34d399; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); transition: all 0.15s ease;', title: 'Add a user prompt input box below to enter or voice-dictate an input segment' },
-								part('codicon', $('span.codicon.codicon-add', { style: 'font-size: 12px;' })),
-								$('span', undefined, 'Add User Prompt Input Box')
-							)
+						$('div.acc-row.acc-row-end', undefined,
+							accButton('Add prompt', 'secondary', { icon: Codicon.add, small: true, className: 'prompt-add-user-input-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Add a user prompt input box below to enter or voice-dictate an input segment' } })
 						)
 					) : undefined;
 
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-target-mode': textOf(promptMode), 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
-						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-								$('span', undefined, k),
-								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(59,130,246,0.18); color: #60a5fa; font-weight: 700; text-transform: uppercase;' },
-									'Prompt'
-								),
-								part('promptTargetBadge', $('span.prompt-target-badge', { style: `font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: ${targetBadgeBg}; color: ${targetBadgeColor}; font-weight: 600;` },
-									textOf(targetBadgeText)
-								))
-							),
-							$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
+					const promptCardMenuBtn = accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': textOf(rawKey) }, 'prompt-card-menu-btn');
+					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptMode, promptProvider, promptModel, promptAgentName || promptAgentId))));
+					const promptSubline = accCardSubline(promptTargetLine);
+					part('promptVarSlot', promptSubline.varSlot);
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-target-mode': textOf(promptMode), 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
+						part('sectionTitle', withParts(() => accCardHeader({
+							icon: AI_PROMPT_ICON,
+							title: k,
+							typeLabel: 'AI Prompt',
+							className: 'section-title',
+							actions: [
 								...stepBadge(),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'prompt', 'data-ai-field-label': k, 'data-ai-current-value': textOf(userPromptText), title: `Edit ${k} with AI` },
-									$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-									)
-								))
-							)
-						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' },
-							targetSelectorRow,
+								promptCardMenuBtn,
+								// kept for the "..." menu (Edit with AI) and older callers; not shown (UI-79)
+								$('span.acc-hidden', undefined,
+									part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'prompt', 'data-ai-field-label': k, 'data-ai-current-value': textOf(userPromptText), title: `Edit ${k} with AI` },
+										$('span.codicon.codicon-sparkle')
+									)),
+									part('promptTargetBadge', $('span.prompt-target-badge', undefined, textOf(targetBadgeText)))
+								)
+							]
+						}))),
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.prompt-card-body', { style: 'display: flex; flex-direction: column; gap: 12px; min-width: 0;' },
+							promptSubline.element,
+							accDivider(),
+							part('promptTargetSelectorRow', $(`div.prompt-target-selector-row.${ACC_HIDDEN_CLASS}`, undefined, targetSelectorRow)),
 							...(preInjectedBlock ? [preInjectedBlock] : []),
 							...(userPromptSection ? [userPromptSection] : []),
-							$('div', { style: 'display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;' },
-								$('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' },
-									$<HTMLButtonElement>('button.prompt-run-model-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: `display: inline-flex; align-items: center; gap: 6px; padding: 5px 14px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(59,130,246,0.18); color: #60a5fa; border: 1px solid rgba(59,130,246,0.4); ${isAgentMode ? 'display: none;' : ''}`, title: 'Execute prompt with selected model' },
-										$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-											$.SVG('path', { d: 'M4 2.5l9 5.5-9 5.5v-11z' })
-										),
-										$('span', undefined, 'Run with Model')
-									),
-									$<HTMLButtonElement>('button.prompt-dispatch-agent-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: `display: inline-flex; align-items: center; gap: 6px; padding: 5px 14px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(56,189,248,0.18); color: #38bdf8; border: 1px solid rgba(56,189,248,0.4); ${!isAgentMode ? 'display: none;' : ''}`, title: 'Dispatch task to selected AI Agent' },
-										$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-											$.SVG('path', { d: 'M8 1L2 5v6l6 4 6-4V5L8 1z' })
-										),
-										$('span', undefined, 'Dispatch to Agent')
-									),
-									$<HTMLButtonElement>('button.prompt-open-agent-central-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(168,85,247,0.15); color: #c084fc; border: 1px solid rgba(168,85,247,0.35);', title: 'Open Agent Central Chat with this prompt' },
-										$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-											$.SVG('path', { d: 'M14 1H2a1 1 0 00-1 1v9a1 1 0 001 1h3v3l3.5-3H14a1 1 0 001-1V2a1 1 0 00-1-1z' })
-										),
-										$('span', undefined, 'Agent Central')
-									)
-								),
-								$<HTMLButtonElement>('button.prompt-save-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(255,255,255,0.08); color: inherit; border: 1px solid rgba(255,255,255,0.15);', title: 'Save prompt instruction & settings' },
-									$('span', undefined, 'Save Prompt')
+							accDivider(),
+							$('div.acc-row.prompt-card-actions', undefined,
+								accButton('Run with model', 'primary', { className: `prompt-run-model-btn${isAgentMode ? ` ${ACC_HIDDEN_CLASS}` : ''}`, attrs: { 'data-field-key': textOf(rawKey), title: 'Execute prompt with selected model' } }),
+								accButton('Dispatch to agent', 'primary', { className: `prompt-dispatch-agent-btn${!isAgentMode ? ` ${ACC_HIDDEN_CLASS}` : ''}`, attrs: { 'data-field-key': textOf(rawKey), title: 'Dispatch task to selected AI Agent' } }),
+								accButton('View sent prompt', 'secondary', { className: 'prompt-inspect-sent-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Inspect the complete prompt sent to AI (Structured breakdown + Full verbatim prompt)' } }),
+								// kept for the "..." menu (Open in Agent Central, Save prompt); not shown (UI-79)
+								$(`span.${ACC_HIDDEN_CLASS}`, undefined,
+									part('promptAgentCentralBtn', $<HTMLButtonElement>('button.prompt-open-agent-central-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Open Agent Central Chat with this prompt' }, 'Agent Central')),
+									part('promptSaveBtn', $<HTMLButtonElement>('button.prompt-save-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Save prompt instruction & settings' }, 'Save Prompt'))
 								)
 							),
-							$('div.prompt-output-section', { style: 'background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;' },
-								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 6px; gap: 8px; flex-wrap: wrap;' },
-									$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
-										$('span', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'AI Execution Output:'),
-										part('promptStatusText', $('span.prompt-status-text', { style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px; background: rgba(255,255,255,0.06); opacity: 0.65;' },
-											...(lastExecutedText ? ['Executed: ', textOf(lastExecutedText)] : ['Ready'])
-										))
-									),
-									$('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto;' },
-										$<HTMLButtonElement>('button.prompt-inspect-sent-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 8px; font-size: 10.5px; font-weight: 600; cursor: pointer; color: #38bdf8;', title: 'Inspect the complete prompt sent to AI (Structured breakdown + Full verbatim prompt)' },
-											part('codicon', $('span.codicon.codicon-eye', { style: 'font-size: 11.5px;' })),
-											$('span', undefined, 'View Sent Prompt')
-										),
-										$<HTMLButtonElement>('button.prompt-copy-output-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'background: transparent; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; opacity: 0.75; cursor: pointer; color: inherit;' },
-											'Copy'
-										),
-										$<HTMLButtonElement>('button.prompt-clear-output-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'background: transparent; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; opacity: 0.75; cursor: pointer; color: inherit;' },
-											'Clear'
-										)
-									)
-								),
+							accDivider(),
+							accSection('prompt-output-section',
+								...accSectionHeader('Execution output', {
+									titleExtras: [part('promptStatusText', $('span.prompt-status-text.acc-pill', undefined,
+										...(lastExecutedText ? ['Executed: ', textOf(lastExecutedText)] : ['Ready'])
+									))],
+									aside: [
+										accIconButton(Codicon.copy, 'Copy output', { 'data-field-key': textOf(rawKey) }, 'prompt-copy-output-btn'),
+										accIconButton(Codicon.eraser, 'Clear output', { 'data-field-key': textOf(rawKey) }, 'prompt-clear-output-btn')
+									]
+								}),
 								part('promptRawOutput', $<HTMLTextAreaElement>('textarea.prompt-raw-output', { 'data-field-key': textOf(rawKey), style: 'display: none;' }, textOf(promptOutput))),
-								part(['promptOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.prompt-output-display.desc-content-box', { style: 'max-height: 280px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;' },
-									promptOutput ? textOf(this._formatPromptOutputPreviewText(promptOutput)) : $('span', { style: 'opacity: 0.4; font-style: italic;' },
-										'No execution output yet. Click "Run with Model" or "Dispatch to Agent" above to run instructions.'
-									)
+								part(['promptOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.prompt-output-display.desc-content-box.acc-output', undefined,
+									promptOutput ? textOf(this._formatPromptOutputPreviewText(promptOutput)) : accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER)
 								))
-							)
+							),
+							part('promptCardFooter', $('div.acc-card-footer.prompt-card-footer'))
 						))
 					)));
+					this._observePromptTargetLine(promptCard);
 					cardRuntimeState(promptCard).promptChips = promptChips;
 					customFieldsContent.push(promptCard);
 				} else if (fType === 'tts') {

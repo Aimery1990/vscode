@@ -143,6 +143,8 @@ ${R}.edp-stacked .layout-container .sidebar {
 /* ---- narrow ---- */
 ${N} .section-card {
 	padding: 14px 12px !important;
+	/* UI-79: the full-bleed dividers of the shared card style follow this padding */
+	--acc-card-pad-x: 12px;
 }
 ${N} .sidebar {
 	padding: 14px 12px !important;
@@ -198,6 +200,7 @@ ${N} .python-line-numbers-gutter {
 /* ---- extra narrow ---- */
 ${X} .section-card {
 	padding: 12px 10px !important;
+	--acc-card-pad-x: 10px;
 }
 ${X} .ticket-title {
 	font-size: 1.2em !important;

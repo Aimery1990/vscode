@@ -1,0 +1,700 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * UI-79: the shared component card / component settings style layer (see componentCardStyles.ts for the DOM helpers).
+ * Every color is a VS Code theme token, so dark, light and high-contrast themes get their natural counterpart. The
+ * `acc-` classes carry no component-specific meaning; a component view opts in by building its DOM with the helpers.
+ */
+
+.monaco-workbench {
+	--acc-bg: var(--vscode-editorWidget-background, #252526);
+	--acc-border: var(--vscode-widget-border, var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.35)));
+	--acc-field-bg: var(--vscode-editor-background, #1e1e1e);
+	--acc-field-border: var(--vscode-input-border, var(--acc-border));
+	--acc-fg: var(--vscode-foreground);
+	--acc-muted: var(--vscode-descriptionForeground);
+	--acc-accent: var(--vscode-textLink-foreground, #3794ff);
+	--acc-warning: var(--vscode-editorWarning-foreground, #cca700);
+	--acc-success: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #388a34));
+	--acc-icon: var(--vscode-icon-foreground, var(--vscode-foreground));
+	--acc-hover: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.18));
+	--acc-focus: var(--vscode-focusBorder, #007fd4);
+	--acc-radius: 6px;
+	--acc-radius-sm: 4px;
+}
+
+/* ---------------- the AI Prompt icon (a speech bubble with "AI"), usable as a codicon id everywhere ---------------- */
+.codicon.codicon-anyagent-ai-prompt::before,
+.codicon-anyagent-ai-prompt::before {
+	content: '' !important;
+	display: inline-block;
+	width: 1em;
+	height: 1em;
+	vertical-align: -0.125em;
+	background-color: currentColor;
+	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 1.75h9a1.75 1.75 0 0 1 1.75 1.75v6.5a1.75 1.75 0 0 1-1.75 1.75H7.2l-3 2.45v-2.45h-.7A1.75 1.75 0 0 1 1.75 10V3.5A1.75 1.75 0 0 1 3.5 1.75z'/%3E%3Cpath d='M4.6 9.1 6.3 4.4 8 9.1M5.15 7.6h2.3M10.7 4.4v4.7'/%3E%3C/svg%3E") no-repeat center / contain;
+	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 1.75h9a1.75 1.75 0 0 1 1.75 1.75v6.5a1.75 1.75 0 0 1-1.75 1.75H7.2l-3 2.45v-2.45h-.7A1.75 1.75 0 0 1 1.75 10V3.5A1.75 1.75 0 0 1 3.5 1.75z'/%3E%3Cpath d='M4.6 9.1 6.3 4.4 8 9.1M5.15 7.6h2.3M10.7 4.4v4.7'/%3E%3C/svg%3E") no-repeat center / contain;
+}
+
+/* ---------------- card frame ---------------- */
+.acc-card {
+	--acc-card-pad-x: 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 14px var(--acc-card-pad-x) !important;
+	border-radius: var(--acc-radius) !important;
+	background: var(--acc-bg) !important;
+	border: 1px solid var(--acc-border) !important;
+	color: var(--acc-fg);
+	font-size: 12.5px;
+	min-width: 0;
+}
+.acc-card-header {
+	display: flex !important;
+	align-items: center !important;
+	justify-content: space-between !important;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	margin: 0 !important;
+	min-width: 0;
+}
+.acc-card-header-main {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.acc-card-icon {
+	flex: none;
+	font-size: 18px !important;
+	color: var(--acc-accent);
+}
+.acc-card-title {
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--acc-fg);
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.acc-card-header-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: auto;
+	flex: none;
+}
+.acc-card-subline {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	margin-top: -6px;
+	min-width: 0;
+}
+.acc-card-target {
+	font-size: 12px;
+	color: var(--acc-muted);
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.acc-card-var-slot {
+	display: inline-flex;
+	align-items: center;
+	margin-left: auto;
+	min-width: 0;
+	max-width: 100%;
+}
+.acc-card-footer {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	min-height: 0;
+}
+.acc-card-footer:empty {
+	display: none;
+}
+/* the "-> var" chip in the card's subline: a neutral mono pill */
+.acc-card-var-slot .anyagent-output-var-chip {
+	max-width: 100%;
+	border-radius: var(--acc-radius-sm) !important;
+	background: color-mix(in srgb, var(--acc-fg) 9%, transparent) !important;
+	border: 1px solid var(--acc-border) !important;
+	color: var(--acc-fg) !important;
+	font-size: 11px !important;
+}
+.acc-divider {
+	height: 0;
+	border-top: 1px solid var(--acc-border);
+	/* full bleed: as wide as the card (a narrow page sets a smaller --acc-card-pad-x with its smaller padding) */
+	margin: 0 calc(-1 * var(--acc-card-pad-x, 16px));
+}
+
+/* ---------------- sections ---------------- */
+.acc-section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.acc-section-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	min-width: 0;
+}
+.acc-section-title {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--acc-fg);
+	min-width: 0;
+}
+.acc-section-aside {
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	margin-left: auto;
+	font-size: 11px;
+	color: var(--acc-muted);
+}
+.acc-section-subtitle {
+	margin-top: -4px;
+	font-size: 11px;
+	color: var(--acc-muted);
+}
+/* a boxed section of a settings panel */
+.acc-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px;
+	border-radius: var(--acc-radius);
+	background: var(--acc-bg);
+	border: 1px solid var(--acc-border);
+	min-width: 0;
+}
+.acc-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	min-width: 0;
+}
+.acc-row-end {
+	justify-content: flex-end;
+}
+.acc-spacer {
+	flex: 1 1 auto;
+}
+
+/* ---------------- pills ---------------- */
+.acc-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	box-sizing: border-box;
+	height: 20px;
+	padding: 0 8px;
+	border-radius: var(--acc-radius-sm);
+	font-size: 11px;
+	font-weight: 500;
+	line-height: 18px;
+	white-space: nowrap;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--acc-muted);
+	background: color-mix(in srgb, var(--acc-fg) 9%, transparent);
+	border: 1px solid transparent;
+}
+.acc-pill-accent {
+	color: var(--acc-accent);
+	background: color-mix(in srgb, var(--acc-accent) 16%, transparent);
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	font-size: 10.5px;
+}
+.acc-pill-warning {
+	color: var(--acc-warning);
+	background: color-mix(in srgb, var(--acc-warning) 12%, transparent);
+	border-color: color-mix(in srgb, var(--acc-warning) 55%, transparent);
+}
+.acc-pill-success {
+	color: var(--acc-success);
+	background: color-mix(in srgb, var(--acc-success) 14%, transparent);
+}
+.acc-pill-mono {
+	font-family: var(--monaco-monospace-font, monospace);
+	color: var(--acc-fg);
+	border-color: var(--acc-border);
+}
+.acc-pill .codicon {
+	font-size: 12px !important;
+}
+
+/* ---------------- chips ({variable} insert chips) ---------------- */
+.acc-chip-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px !important;
+	min-width: 0;
+}
+.acc-chip {
+	display: inline-flex;
+	align-items: center;
+	box-sizing: border-box;
+	height: 22px;
+	padding: 0 10px !important;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid color-mix(in srgb, var(--acc-accent) 45%, transparent) !important;
+	background: color-mix(in srgb, var(--acc-accent) 14%, transparent) !important;
+	color: var(--acc-accent) !important;
+	font-family: var(--vscode-font-family) !important;
+	font-size: 11px !important;
+	font-weight: 500 !important;
+	white-space: nowrap;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+.acc-chip:hover {
+	background: color-mix(in srgb, var(--acc-accent) 24%, transparent) !important;
+}
+.acc-chip-more {
+	border-style: solid !important;
+}
+
+/* ---------------- buttons ---------------- */
+.acc-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	box-sizing: border-box;
+	height: 28px;
+	padding: 0 14px;
+	border-radius: var(--acc-radius-sm);
+	font-family: var(--vscode-font-family);
+	font-size: 12px;
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+	border: 1px solid transparent;
+}
+.acc-btn:focus-visible,
+.acc-icon-btn:focus-visible,
+.acc-toggle:focus-visible,
+.acc-chip:focus-visible {
+	outline: 1px solid var(--acc-focus);
+	outline-offset: 1px;
+}
+.acc-btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.acc-btn-primary {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+	min-width: 120px;
+}
+.acc-btn-primary:hover:not(:disabled) {
+	background: var(--vscode-button-hoverBackground);
+}
+.acc-btn-secondary {
+	color: var(--vscode-button-secondaryForeground, var(--acc-fg));
+	background: var(--vscode-button-secondaryBackground, transparent);
+	border-color: var(--vscode-button-border, var(--acc-border));
+}
+.acc-btn-secondary:hover:not(:disabled) {
+	background: var(--vscode-button-secondaryHoverBackground, var(--acc-hover));
+}
+.acc-btn-small {
+	height: 24px;
+	padding: 0 10px;
+	font-size: 11.5px;
+}
+.acc-btn .codicon {
+	font-size: 13px !important;
+}
+.acc-icon-btn {
+	/* display is not !important: a component may hide an icon button with an inline display: none */
+	display: inline-flex;
+	align-items: center !important;
+	justify-content: center !important;
+	flex: none;
+	box-sizing: border-box;
+	width: 24px !important;
+	height: 24px !important;
+	padding: 0 !important;
+	border: none !important;
+	border-radius: var(--acc-radius-sm) !important;
+	background: transparent !important;
+	color: var(--acc-icon) !important;
+	opacity: 0.85;
+	cursor: pointer;
+}
+.acc-icon-btn:hover {
+	opacity: 1 !important;
+	background: var(--acc-hover) !important;
+}
+.acc-icon-btn .codicon {
+	font-size: 16px !important;
+}
+.acc-icon-btn.acc-icon-btn-small {
+	width: 20px !important;
+	height: 20px !important;
+}
+.acc-icon-btn.acc-icon-btn-small .codicon {
+	font-size: 14px !important;
+}
+.acc-link {
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: var(--acc-accent);
+	font-family: var(--vscode-font-family);
+	font-size: 11px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.acc-link:hover {
+	text-decoration: underline;
+}
+
+/* ---------------- toggle switch ---------------- */
+.acc-toggle {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	flex: none;
+	box-sizing: border-box;
+	width: 30px;
+	height: 16px;
+	padding: 0;
+	border: none;
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--acc-fg) 28%, transparent);
+	cursor: pointer;
+	transition: background 0.15s ease;
+}
+.acc-toggle > .acc-toggle-thumb {
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	background: var(--vscode-button-foreground, #ffffff);
+	transition: transform 0.15s ease;
+}
+.acc-toggle[aria-checked='true'] {
+	background: var(--vscode-button-background);
+}
+.acc-toggle[aria-checked='true'] > .acc-toggle-thumb {
+	transform: translateX(14px);
+}
+.acc-toggle.acc-toggle-warning[aria-checked='true'] {
+	background: var(--acc-warning);
+}
+.acc-toggle:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.acc-toggle-row {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 11px;
+	color: var(--acc-muted);
+	white-space: nowrap;
+}
+.acc-toggle-row.acc-toggle-row-success {
+	color: var(--acc-success);
+	font-size: 12px;
+}
+.acc-toggle-row.acc-toggle-row-warning {
+	color: var(--acc-warning);
+	font-size: 12px;
+}
+
+/* ---------------- fields (label above a full-width control) ---------------- */
+.acc-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+.acc-field-label {
+	font-size: 11.5px !important;
+	font-weight: 400 !important;
+	color: var(--acc-muted) !important;
+	opacity: 1 !important;
+	min-width: 0 !important;
+}
+.acc-input,
+.acc-select {
+	box-sizing: border-box !important;
+	height: 28px;
+	min-width: 0 !important;
+	padding: 0 10px !important;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	color: var(--vscode-input-foreground, var(--acc-fg)) !important;
+	font-family: var(--vscode-font-family) !important;
+	font-size: 12.5px !important;
+	font-weight: 400 !important;
+	outline: none;
+}
+.acc-input:focus,
+.acc-select:focus {
+	border-color: var(--acc-focus) !important;
+}
+.acc-select {
+	cursor: pointer;
+	text-align: left;
+}
+button.acc-select {
+	display: flex !important;
+	align-items: center !important;
+	justify-content: space-between !important;
+	gap: 6px;
+}
+.acc-select-wrap {
+	position: relative;
+	display: flex;
+	min-width: 0;
+	width: 100%;
+}
+.acc-select-wrap > select.acc-select {
+	-webkit-appearance: none;
+	appearance: none;
+	width: 100%;
+	padding-right: 28px !important;
+}
+.acc-select-wrap > .acc-select-chevron {
+	position: absolute;
+	right: 8px;
+	top: 50%;
+	transform: translateY(-50%);
+	font-size: 14px;
+	opacity: 0.8;
+	pointer-events: none;
+	color: var(--vscode-input-foreground, var(--acc-fg));
+}
+.acc-input-mono {
+	font-family: var(--monaco-monospace-font, monospace) !important;
+}
+
+/* ---------------- text box with corner icons ---------------- */
+.acc-textbox {
+	position: relative !important;
+	width: 100%;
+	min-width: 0;
+}
+.acc-textbox .acc-textbox-area {
+	box-sizing: border-box !important;
+	width: 100% !important;
+	padding-top: 10px !important;
+	padding-bottom: 26px !important;
+	padding-left: 12px !important;
+	/* not !important: a box with more corner icons sets a wider right padding inline */
+	padding-right: 64px;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	color: var(--vscode-input-foreground, var(--acc-fg)) !important;
+	font-family: var(--vscode-font-family) !important;
+	font-size: 12.5px !important;
+	line-height: 1.55 !important;
+	outline: none;
+}
+.acc-textbox.acc-pulse .acc-textbox-area {
+	border-color: var(--acc-warning) !important;
+}
+.acc-textbox[data-locked='true'] .acc-hide-when-locked {
+	display: none !important;
+}
+.acc-textbox textarea.acc-textbox-area:focus {
+	border-color: var(--acc-focus) !important;
+}
+.acc-textbox .acc-textbox-area:empty::before {
+	content: attr(data-placeholder);
+	color: var(--vscode-input-placeholderForeground, var(--acc-muted));
+	font-style: italic;
+}
+.acc-textbox .acc-textbox-area::placeholder {
+	color: var(--vscode-input-placeholderForeground, var(--acc-muted));
+	font-style: italic;
+}
+.acc-textbox-top,
+.acc-textbox-bottom {
+	position: absolute !important;
+	right: 6px !important;
+	z-index: 15;
+	display: inline-flex !important;
+	align-items: center !important;
+	gap: 2px !important;
+}
+.acc-textbox-top {
+	top: 6px !important;
+}
+.acc-textbox-bottom {
+	bottom: 6px !important;
+}
+.acc-textbox-top .acc-icon-btn,
+.acc-textbox-bottom .acc-icon-btn {
+	width: 22px !important;
+	height: 22px !important;
+}
+.acc-textbox-top .acc-icon-btn .codicon,
+.acc-textbox-bottom .acc-icon-btn .codicon {
+	font-size: 15px !important;
+}
+
+/* ---------------- output box ---------------- */
+.acc-output {
+	box-sizing: border-box !important;
+	min-height: 72px;
+	max-height: 280px;
+	overflow-y: auto;
+	padding: 10px 12px !important;
+	border-radius: var(--acc-radius-sm) !important;
+	border: 1px solid var(--acc-field-border) !important;
+	background: var(--acc-field-bg) !important;
+	color: var(--acc-fg) !important;
+	font-family: var(--monaco-monospace-font, monospace) !important;
+	font-size: 12px !important;
+	line-height: 1.55 !important;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+.acc-output-empty {
+	font-family: var(--vscode-font-family);
+	font-style: italic;
+	color: var(--acc-muted);
+	opacity: 1 !important;
+}
+
+/* ---------------- text helpers ---------------- */
+.acc-text-muted {
+	color: var(--acc-muted);
+}
+.acc-text-warning {
+	color: var(--acc-warning);
+}
+.acc-note {
+	font-size: 11.5px;
+}
+.acc-hidden {
+	display: none !important;
+}
+
+/* ---------------- popup menu ("..." menu of a card) ---------------- */
+.acc-menu {
+	position: fixed;
+	z-index: 2600;
+	display: flex;
+	flex-direction: column;
+	min-width: 200px;
+	padding: 4px;
+	border-radius: var(--acc-radius);
+	background: var(--vscode-menu-background, var(--acc-bg));
+	color: var(--vscode-menu-foreground, var(--acc-fg));
+	border: 1px solid var(--vscode-menu-border, var(--acc-border));
+	box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+.acc-menu-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 26px;
+	padding: 0 10px;
+	border: none;
+	border-radius: var(--acc-radius-sm);
+	background: transparent;
+	color: inherit;
+	font-family: var(--vscode-font-family);
+	font-size: 12.5px;
+	text-align: left;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.acc-menu-item:hover,
+.acc-menu-item:focus-visible {
+	outline: none;
+	background: var(--vscode-menu-selectionBackground, var(--acc-hover));
+	color: var(--vscode-menu-selectionForeground, inherit);
+}
+.acc-menu-item .codicon {
+	font-size: 14px;
+	width: 16px;
+	text-align: center;
+}
+
+/* ---------------- settings dialog frame ---------------- */
+.acc-dialog {
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	overflow: hidden;
+	border-radius: 8px;
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--acc-border);
+	box-shadow: 0 18px 48px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.5));
+	color: var(--acc-fg);
+}
+.acc-dialog-header,
+.acc-dialog-footer {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 12px;
+	padding: 12px 16px;
+	flex-shrink: 0;
+}
+.acc-dialog-header {
+	border-bottom: 1px solid var(--acc-border);
+}
+.acc-dialog-footer {
+	border-top: 1px solid var(--acc-border);
+}
+.acc-dialog-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--acc-fg);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.acc-dialog-title .codicon {
+	font-size: 18px;
+	color: var(--acc-accent);
+}
+.acc-dialog-body {
+	position: relative;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+}

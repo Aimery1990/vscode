@@ -44,7 +44,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { IEntityPersistenceService, ICustomModule, ICustomField, IOutputSpec, CustomFieldType, IVoiceNoteClip, IParameterDefinition, generateSmartPythonVarName, sanitizePythonVarName, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshCommandsList, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
-import { getNodeComponentPalette } from '../../customModules/common/componentRegistry.js';
+import { AI_PROMPT_ICON, getNodeComponentPalette } from '../../customModules/common/componentRegistry.js';
 import { getSubWorkflowTicketVisual } from '../../customModules/common/subWorkflowType.js';
 import { findWorkflowNameReferences } from '../../customModules/common/componentNames.js';
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
@@ -483,7 +483,7 @@ const WF_COMPONENT_CAPSULE_THEMES: Record<string, IWfCapsuleTheme> = {
 	get_ticket: { icon: Codicon.tag, color: '#60a5fa', bg: 'rgba(59, 130, 246, 0.16)', border: 'rgba(96, 165, 250, 0.5)', textColor: '#dbeafe' },
 	get_tickets: { icon: Codicon.search, color: '#60a5fa', bg: 'rgba(59, 130, 246, 0.16)', border: 'rgba(96, 165, 250, 0.5)', textColor: '#dbeafe' },
 	display: { icon: Codicon.eye, color: '#f472b6', bg: 'rgba(236, 72, 153, 0.16)', border: 'rgba(244, 114, 182, 0.5)', textColor: '#fce7f3' },
-	prompt: { icon: Codicon.sparkle, color: '#2dd4bf', bg: 'rgba(20, 184, 166, 0.16)', border: 'rgba(45, 212, 191, 0.5)', textColor: '#ccfbf1' },
+	prompt: { icon: AI_PROMPT_ICON, color: '#2dd4bf', bg: 'rgba(20, 184, 166, 0.16)', border: 'rgba(45, 212, 191, 0.5)', textColor: '#ccfbf1' },
 	table: { icon: Codicon.table, color: '#fb923c', bg: 'rgba(249, 115, 22, 0.16)', border: 'rgba(251, 146, 60, 0.5)', textColor: '#ffedd5' },
 	browser: { icon: Codicon.globe, color: '#38bdf8', bg: 'rgba(14, 165, 233, 0.16)', border: 'rgba(56, 189, 248, 0.5)', textColor: '#e0f2fe' },
 	tts: { icon: Codicon.unmute, color: '#f87171', bg: 'rgba(239, 68, 68, 0.16)', border: 'rgba(248, 113, 113, 0.5)', textColor: '#fee2e2' },
@@ -4010,7 +4010,7 @@ export class WorkflowEditor extends EditorPane {
 				const promptSec = append(body, $('.trace-sub-section'));
 				const pTitleRow = append(promptSec, $('.trace-sub-title-row'));
 				const pTitle = append(pTitleRow, $('span.trace-sub-title'));
-				append(pTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkle)));
+				append(pTitle, $('span' + ThemeIcon.asCSSSelector(AI_PROMPT_ICON)));
 				append(pTitle, $('span')).textContent = `Sent Prompt (Model: ${d.model || 'model'}, Provider: ${d.provider || 'auto'})`;
 				const fullPrompt = String(d.sentPrompt || d.rawPrompt).trim();
 				attachTraceCopyBtn(pTitleRow, 'Copy Prompt', () => fullPrompt, 'Sent prompt copied to clipboard.');
@@ -5868,7 +5868,7 @@ export class WorkflowEditor extends EditorPane {
 		const comp = step.component;
 		const compMetaMap: Record<string, { label: string; icon: ThemeIcon; color: string; bg: string; border: string }> = {
 			table: { label: 'DATA TABLE', icon: Codicon.table, color: '#fb923c', bg: 'rgba(249, 115, 22, 0.16)', border: 'rgba(251, 146, 60, 0.45)' },
-			prompt: { label: 'AI PROMPT', icon: Codicon.sparkle, color: '#2dd4bf', bg: 'rgba(20, 184, 166, 0.16)', border: 'rgba(45, 212, 191, 0.45)' },
+			prompt: { label: 'AI PROMPT', icon: AI_PROMPT_ICON, color: '#2dd4bf', bg: 'rgba(20, 184, 166, 0.16)', border: 'rgba(45, 212, 191, 0.45)' },
 			python: { label: 'PYTHON SCRIPT', icon: Codicon.python, color: '#38bdf8', bg: 'rgba(14, 165, 233, 0.16)', border: 'rgba(56, 189, 248, 0.45)' },
 			browser: { label: 'BROWSER', icon: Codicon.globe, color: '#38bdf8', bg: 'rgba(14, 165, 233, 0.16)', border: 'rgba(56, 189, 248, 0.45)' },
 			tts: { label: 'O2 TTS', icon: Codicon.unmute, color: '#f87171', bg: 'rgba(239, 68, 68, 0.16)', border: 'rgba(248, 113, 113, 0.45)' },

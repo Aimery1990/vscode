@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/customModules.css';
+import './media/componentCard.css';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IViewDescriptor, IViewsRegistry, Extensions as ViewContainerExtensions, WindowEnablement, ViewContainer, IViewContainersRegistry, ViewContainerLocation } from '../../../common/views.js';

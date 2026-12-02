@@ -31,6 +31,8 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
+import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accToggle, accToggleRow } from './componentCardStyles.js';
+import { PROMPT_TEST_OUTPUT_PLACEHOLDER } from '../common/aiPromptDisplay.js';
 import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../common/credentialVault.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
@@ -2222,6 +2224,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				const headerLeft = append(cardHeader, $('.header-left', {
 					style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap;'
 				}));
+				// UI-79: the AI Prompt settings use the shared settings style. In the settings dialog (embedded mode) the
+				// dialog frame has the title, "Enabled" and "Ignore errors": the designer card header is not shown.
+				const isAccSettingsCard = field.type === 'prompt';
+				if (isAccSettingsCard) {
+					fieldCard.classList.add('acc-settings-card', 'prompt-settings-card');
+					if (isEmbeddedFieldMode) {
+						cardHeader.classList.add(ACC_HIDDEN_CLASS);
+						fieldCard.style.cssText = 'display: flex; flex-direction: column; gap: 12px; padding: 0; border: none; background: transparent; box-shadow: none; position: relative;';
+					} else {
+						fieldCard.style.gap = '12px';
+					}
+				}
 
 				if (isMandatory) {
 					const lockIcon = append(headerLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.lock), {
@@ -2681,6 +2695,16 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					style: 'flex: 1; min-width: 140px; padding: 6px 10px; font-size: 12px; font-weight: 500; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(0, 0, 0, 0.25); color: inherit;'
 				})) as HTMLInputElement;
 				labelInput.value = field.label || field.id;
+				// UI-79: AI Prompt settings: "Field label" and "Output variable" in one boxed section
+				let identityPanel: HTMLElement | undefined;
+				if (isAccSettingsCard) {
+					identityPanel = accPanel('prompt-settings-identity');
+					fieldCard.insertBefore(identityPanel, labelRow);
+					labelRow.classList.add(ACC_HIDDEN_CLASS);
+					labelInput.classList.add('acc-input', 'prompt-settings-label');
+					labelInput.style.cssText = 'width: 100%;';
+					identityPanel.appendChild(accField('Field label', labelInput));
+				}
 
 				const hasOutputVariable = !isMandatory && field.type !== 'parameters' && field.type !== 'output' && field.type !== 'display';
 				if (hasOutputVariable && !field.outputVariableName) {
@@ -2796,8 +2820,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							style: `padding: 3px 8px; font-size: 10px; font-weight: 600; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; transition: all 0.15s ease; ${field.outputVariableManual ? 'border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.06); color: #94a3b8;' : 'border: 1px solid rgba(52, 211, 153, 0.4); background: rgba(52, 211, 153, 0.12); color: #34d399;'}`,
 							title: 'Click to auto-generate a concise programmer-style variable name from Field Label'
 						}));
-						append(outputVarAutoBadge, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkle), { style: 'font-size: 10px;' }));
-						const autoBadgeText = append(outputVarAutoBadge, $('span', {}, field.outputVariableManual ? 'Auto' : 'Auto ✓'));
+						const autoBadgeIcon = append(outputVarAutoBadge, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkle), { style: 'font-size: 10px;' }));
+						// UI-79: the AI Prompt settings show "Auto" (green while the name follows the label), no check mark
+						const autoOnText = isAccSettingsCard ? 'Auto' : 'Auto ✓';
+						if (isAccSettingsCard) {
+							autoBadgeIcon.classList.add(ACC_HIDDEN_CLASS);
+						}
+						const autoBadgeText = append(outputVarAutoBadge, $('span', {}, field.outputVariableManual ? 'Auto' : autoOnText));
 
 						const copyVarBtn = append(outVarInputWrap, $('button', {
 							type: 'button',
@@ -2807,7 +2836,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						append(copyVarBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 10px;' }));
 						append(copyVarBtn, $('span', {}, 'Copy'));
 
-						const updateAutoBadgeStyle = () => {
+						let updateAutoBadgeStyle = () => {
 							if (!outputVarAutoBadge) { return; }
 							if (field.outputVariableManual) {
 								outputVarAutoBadge.style.border = '1px solid rgba(255, 255, 255, 0.18)';
@@ -2818,7 +2847,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								outputVarAutoBadge.style.border = '1px solid rgba(52, 211, 153, 0.4)';
 								outputVarAutoBadge.style.background = 'rgba(52, 211, 153, 0.12)';
 								outputVarAutoBadge.style.color = '#34d399';
-								autoBadgeText.textContent = 'Auto ✓';
+								autoBadgeText.textContent = autoOnText;
 							}
 						};
 
@@ -2831,6 +2860,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							updateAutoBadgeStyle();
 							this._syncDraft();
 							refreshAllReferenceChipBars();
+						};
+						const syncAutoState = () => outputVarAutoBadge?.setAttribute('data-auto', field.outputVariableManual ? 'false' : 'true');
+						syncAutoState();
+						const baseUpdateAutoBadgeStyle = updateAutoBadgeStyle;
+						updateAutoBadgeStyle = () => {
+							baseUpdateAutoBadgeStyle();
+							syncAutoState();
 						};
 
 						outputVarInput.onblur = () => {
@@ -2877,6 +2913,20 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							this._clipboardService.writeText(varToCopy);
 							this.notificationService.info(`Copied output variable: ${varToCopy}`);
 						};
+						if (isAccSettingsCard) {
+							// UI-79: "Output variable" field: name, "Auto", copy icon
+							outVarRow.classList.add(ACC_HIDDEN_CLASS);
+							outputVarInput.classList.add('acc-input', 'acc-input-mono', 'prompt-settings-output-var');
+							outputVarInput.style.cssText = 'flex: 1 1 160px;';
+							outputVarAutoBadge.classList.add('acc-btn', 'acc-btn-small', 'acc-auto-btn');
+							copyVarBtn.classList.add('acc-icon-btn', 'prompt-settings-copy-var');
+							copyVarBtn.setAttribute('aria-label', 'Copy variable name');
+							const copyText = copyVarBtn.lastElementChild;
+							if (copyText) {
+								copyText.classList.add(ACC_HIDDEN_CLASS);
+							}
+							identityPanel?.appendChild(accField('Output variable', $('div.acc-row', undefined, outputVarInput, outputVarAutoBadge, copyVarBtn)));
+						}
 					}
 				}
 
@@ -4626,17 +4676,19 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							field.targetProvider = getGlobalDefaultModel()?.providerId;
 						}
 					}
+					// UI-79: the sections of the shared settings style (model, instruction prompt, user prompts, test preview)
 					const promptSchemaBox = append(fieldCard, $('.prompt-schema-config', {
-						style: 'display: flex; flex-direction: column; gap: 12px; background: rgba(0, 0, 0, 0.2); padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(59, 130, 246, 0.25);'
+						style: 'display: flex; flex-direction: column; gap: 12px;'
 					}));
 
-					// Top Description
-					const promptNotice = append(promptSchemaBox, $('div', { style: 'font-size: 11px; opacity: 0.85; line-height: 1.4; color: #60a5fa; display: flex; align-items: center; gap: 6px;' }));
+					// Top Description (UI-79: not shown)
+					const promptNotice = append(promptSchemaBox, $(`div.${ACC_HIDDEN_CLASS}`, { style: 'font-size: 11px; opacity: 0.85; line-height: 1.4; color: #60a5fa; display: flex; align-items: center; gap: 6px;' }));
 					append(promptNotice, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkle)));
 					append(promptNotice, $('span', {}, 'AI Prompt Primitive: configure instruction prompt and choose whether it is processed by an AI Model or an autonomous AI Agent.'));
 
-					// Target Mode Switcher (Model vs Agent)
-					const modeRow = append(promptSchemaBox, $('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }));
+					// Target Mode Switcher (Model vs Agent). UI-79: not shown (agent mode is not implemented, CI-28); a
+					// prompt saved in agent mode still shows its agent selection below
+					const modeRow = append(promptSchemaBox, $(`div.${ACC_HIDDEN_CLASS}`, { style: 'display: flex; flex-direction: column; gap: 6px;' }));
 					append(modeRow, $('label', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'Processing Target Mode:'));
 					const modeButtons = append(modeRow, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
 
@@ -4654,16 +4706,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					append(agentModeBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.robot)));
 					append(agentModeBtn, $('span', {}, 'AI Agent (Role-based Autonomous)'));
 
-					// Target Selector Container
-					const targetSelectContainer = append(promptSchemaBox, $('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }));
+					// Target Selector Container (UI-79: the "Provider / Model / Credential" section)
+					const targetSelectContainer = append(promptSchemaBox, accPanel('prompt-settings-model'));
 
 					const renderTargetSelector = async () => {
 						clearNode(targetSelectContainer);
 						if (field.targetMode === 'agent') {
-							append(targetSelectContainer, $('label', { style: 'font-size: 11px; font-weight: 600; color: #38bdf8;' }, 'Target AI Agent:'));
-							const agentSelect = append(targetSelectContainer, $('select.monaco-select-box', {
-								style: 'width: 100%; padding: 6px 10px; font-size: 11.5px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(0, 0, 0, 0.25); color: inherit;'
-							})) as HTMLSelectElement;
+							const agentSelect = $<HTMLSelectElement>('select.monaco-select-box.acc-select', { style: 'width: 100%;' });
+							append(targetSelectContainer, accField('Target AI agent', accSelectWrap(agentSelect)));
 
 							let agentsList: IAgentItem[] = [];
 							try {
@@ -4698,33 +4748,40 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								this._persistCurrentModule().catch(() => { });
 							};
 						} else {
-							append(targetSelectContainer, $('label', { style: 'font-size: 11px; font-weight: 600; color: #60a5fa;' }, 'Target AI Model:'));
-							const modelRow = append(targetSelectContainer, $('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap; position: relative;' }));
-
+							// UI-79: "Provider" and "Model" fields, then "Credential: ..." with "Manage credentials"
 							// Provider / Credential Selector (consistent with Agent Central & Settings)
-							const providerSelect = append(modelRow, $('select.monaco-select-box', {
-								style: 'min-width: 170px; padding: 6px 8px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(59, 130, 246, 0.35); background: rgba(0, 0, 0, 0.3); color: inherit; cursor: pointer;',
+							const providerSelect = $<HTMLSelectElement>('select.monaco-select-box.acc-select.prompt-settings-provider', {
+								style: 'width: 100%;',
 								title: 'Select AI Provider / Configured Credential'
-							})) as HTMLSelectElement;
+							});
+							append(targetSelectContainer, accField('Provider', accSelectWrap(providerSelect)));
 
 							// Searchable Model Picker Button + Floating Dropdown (matches Agent Central)
-							const modelPickerWrapper = append(modelRow, $('div', {
-								style: 'flex: 1; min-width: 220px; position: relative;'
-							}));
+							const modelPickerWrapper = $('div', {
+								style: 'width: 100%; min-width: 0; position: relative;'
+							});
+							append(targetSelectContainer, accField('Model', modelPickerWrapper));
 
-							const modelPickerBtn = append(modelPickerWrapper, $('button.monaco-button', {
+							const modelPickerBtn = append(modelPickerWrapper, $('button.monaco-button.acc-select.prompt-settings-model-btn', {
 								type: 'button',
-								style: 'width: 100%; padding: 6px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(59, 130, 246, 0.35); background: rgba(0, 0, 0, 0.3); color: inherit; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left;',
+								style: 'width: 100%;',
 								title: 'Select or search AI model from your configured provider credentials'
 							})) as HTMLButtonElement;
 
 							const modelBtnLeft = append(modelPickerBtn, $('span', { style: 'display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' }));
-							append(modelBtnLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkle), { style: 'color: #60a5fa; font-size: 12px;' }));
 							if (field.targetModel === 'o1-mini' || field.targetModel === 'o1-preview') {
 								field.targetModel = 'gpt-4o';
 							}
-							const modelBtnLabel = append(modelBtnLeft, $('span', { style: 'font-weight: 600; font-family: var(--vscode-editor-font-family, monospace);' }, field.targetModel || resolveDefaultModelId(field.targetProvider, 'gpt-4o')));
-							append(modelPickerBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronDown), { style: 'font-size: 11px; opacity: 0.7;' }));
+							const modelBtnLabel = append(modelBtnLeft, $('span.prompt-settings-model-text', {}, field.targetModel || resolveDefaultModelId(field.targetProvider, 'gpt-4o')));
+							append(modelPickerBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronDown), { style: 'font-size: 14px; opacity: 0.8;' }));
+
+							const credentialRow = append(targetSelectContainer, $('div.acc-row.prompt-settings-credential-row'));
+							const credentialText = append(credentialRow, $('span.acc-text-muted.acc-note.prompt-settings-credential', undefined, 'Credential: Automatic'));
+							append(credentialRow, $('span.acc-spacer'));
+							const manageCredsLink = createManageCredentialsLink(getWindow(credentialRow).document, this._commandService);
+							manageCredsLink.textContent = 'Manage credentials';
+							manageCredsLink.style.fontSize = '11.5px';
+							append(credentialRow, manageCredsLink);
 
 							const modelDropdown = append(modelPickerWrapper, $('div.prompt-schema-model-dropdown', {
 								style: 'display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 1200; background: var(--vscode-editorWidget-background, #1e1e1e); border: 1px solid rgba(59, 130, 246, 0.45); border-radius: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.68); padding: 6px; flex-direction: column; gap: 6px;'
@@ -4878,6 +4935,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									{ id: 'custom-openai', label: 'Custom Endpoint' }
 								];
 
+								const chosenCred = field.targetCredentialId ? configuredCreds.find(c => c && c.id === field.targetCredentialId) : undefined;
+								credentialText.textContent = `Credential: ${chosenCred ? chosenCred.name : (field.targetCredentialId ? field.targetCredentialId : 'Automatic')}`;
+
 								let activeProv = field.targetProvider || 'openai';
 								if (!field.targetProvider && field.targetModel) {
 									if (field.targetModel.startsWith('gemini')) { activeProv = 'gemini'; }
@@ -5010,72 +5070,23 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						field.promptPreInjectedVisible = false;
 					}
 
-					// Pre-Injected Prompt / System Template Section
-					const promptTextRow = append(promptSchemaBox, $('div', {
-						style: 'display: flex; flex-direction: column; gap: 6px; position: relative; padding: 10px 12px; border-radius: 6px; background: rgba(59, 130, 246, 0.04); border: 1px solid rgba(59, 130, 246, 0.22);'
-					}));
-					const promptTop = append(promptTextRow, $('div', {
-						style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;'
-					}));
-					const promptTopLeft = append(promptTop, $('div', {
-						style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;'
-					}));
-					append(promptTopLeft, $('label', {
-						style: 'font-size: 11px; font-weight: 600; color: #60a5fa;'
-					}, 'Pre-Injected Prompt (Template Instruction):'));
-
-					const promptTopRight = append(promptTop, $('div', {
-						style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap;'
-					}));
-					append(promptTopRight, $('span', {
-						style: 'font-size: 10px; color: #38bdf8;'
-					}, 'Supports {Field Label} or @Field references'));
-
-					// Visible / Invisible Toggle Switch Button for Ticket Instances
-					const visibilityToggleBtn = append(promptTopRight, $('button.monaco-button', {
-						type: 'button',
-						style: 'display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; font-size: 10.5px; font-weight: 600; border-radius: 14px; cursor: pointer; transition: all 0.15s ease; user-select: none;',
-						title: 'Toggle whether this Pre-Injected Prompt panel is visible or completely hidden (invisible) inside actual Ticket instances'
-					})) as HTMLButtonElement;
-					const visIcon = append(visibilityToggleBtn, $('span'));
-					const visLabel = append(visibilityToggleBtn, $('span'));
-					const visSwitchTrack = append(visibilityToggleBtn, $('span', {
-						style: 'width: 24px; height: 13px; border-radius: 10px; position: relative; display: inline-flex; align-items: center; padding: 1px; transition: background 0.15s ease;'
-					}));
-					const visSwitchThumb = append(visSwitchTrack, $('span', {
-						style: 'width: 11px; height: 11px; border-radius: 50%; background: #ffffff; transition: transform 0.15s ease;'
-					}));
-
-					const updatePreInjectedVisibilityUI = () => {
-						const isVis = Boolean(field.promptPreInjectedVisible);
-						visIcon.className = isVis
-							? ThemeIcon.asClassName(Codicon.eye)
-							: ThemeIcon.asClassName(Codicon.eyeClosed);
-						visLabel.textContent = isVis ? 'Visible in Ticket' : 'Invisible in Ticket';
-						if (isVis) {
-							visibilityToggleBtn.style.background = 'rgba(59, 130, 246, 0.2)';
-							visibilityToggleBtn.style.border = '1px solid rgba(59, 130, 246, 0.55)';
-							visibilityToggleBtn.style.color = '#60a5fa';
-							visSwitchTrack.style.background = '#3b82f6';
-							visSwitchThumb.style.transform = 'translateX(11px)';
-						} else {
-							visibilityToggleBtn.style.background = 'rgba(59, 130, 246, 0.08)';
-							visibilityToggleBtn.style.border = '1px solid rgba(59, 130, 246, 0.28)';
-							visibilityToggleBtn.style.color = '#93c5fd';
-							visSwitchTrack.style.background = 'rgba(148, 163, 184, 0.35)';
-							visSwitchThumb.style.transform = 'translateX(0px)';
+					// Pre-Injected Prompt / System Template Section. UI-79: "Instruction prompt" section with the
+					// "Shown in ticket" switch (promptPreInjectedVisible) and the references hint as its subtitle
+					const promptTextRow = append(promptSchemaBox, accPanel('prompt-settings-instruction'));
+					const preInjectedShownToggle = accToggle({
+						checked: Boolean(field.promptPreInjectedVisible),
+						ariaLabel: 'Instruction prompt shown in ticket',
+						title: 'Show this instruction prompt on the ticket card (read-only there until unlocked)',
+						className: 'prompt-settings-instruction-shown',
+						onChange: on => {
+							field.promptPreInjectedVisible = on;
+							this._syncDraft();
+							this._persistCurrentModule().catch(() => { });
 						}
-					};
-					updatePreInjectedVisibilityUI();
-
-					visibilityToggleBtn.onclick = (e) => {
-						e.preventDefault();
-						e.stopPropagation();
-						field.promptPreInjectedVisible = !field.promptPreInjectedVisible;
-						updatePreInjectedVisibilityUI();
-						this._syncDraft();
-						this._persistCurrentModule().catch(() => { });
-					};
+					});
+					for (const el of accSectionHeader('Instruction prompt', { aside: [accToggleRow('Shown in ticket', preInjectedShownToggle)], subtitle: 'Supports {Field Label} and @Field references.' })) {
+						append(promptTextRow, el);
+					}
 
 					const buildVarMap = () => {
 						const map = new Map<string, { label: string; type: string }>();
@@ -5128,7 +5139,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							removeTooltip?: string;
 						}
 					): HTMLTextAreaElement => {
-						const wrapperEl = append(sectionContainer, $('div.prompt-template-wrapper', {
+						// UI-79: the shared text box (corner icon groups, theme colors)
+						const wrapperEl = append(sectionContainer, $('div.prompt-template-wrapper.acc-textbox', {
 							style: 'position: relative; width: 100%;',
 							'data-expanded': 'false'
 						}));
@@ -5137,9 +5149,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						let isBoxExpanded = false;
 						let isBoxLocked = Boolean((initialText || '').trim().length > 0);
 						const hasReorderBtns = Boolean(boxOptions?.indexLabel);
-						const rightPadPx = hasReorderBtns ? 106 : 48;
+						const rightPadPx = hasReorderBtns ? 150 : 64;
 
-						const topActionsWrap = append(wrapperEl, $('div.prompt-box-top-actions', {
+						const topActionsWrap = append(wrapperEl, $('div.prompt-box-top-actions.acc-textbox-top', {
 							style: 'position: absolute; top: 4px; right: 6px; z-index: 15; display: inline-flex; align-items: center; gap: 2px;'
 						}));
 						if (boxOptions?.indexLabel) {
@@ -5160,7 +5172,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							}
 						}
 
-						const lockIconBtn = append(topActionsWrap, $('button.prompt-lock-box-btn', {
+						const lockIconBtn = append(topActionsWrap, $('button.prompt-lock-box-btn.acc-icon-btn', {
 							type: 'button',
 							style: `display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: ${isBoxLocked ? '#fbbf24' : '#34d399'}; background: transparent; border: none; opacity: 0.9; padding: 0; transition: all 120ms ease;`,
 							title: isBoxLocked
@@ -5171,7 +5183,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 						if (boxOptions?.indexLabel) {
 							const canUp = Boolean(boxOptions.canMoveUp);
-							const moveUpBtn = append(topActionsWrap, $('button.prompt-move-up-box-btn', {
+							const moveUpBtn = append(topActionsWrap, $('button.prompt-move-up-box-btn.acc-icon-btn', {
 								type: 'button',
 								style: `display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: ${canUp ? 'pointer' : 'default'}; color: #cbd5e1; background: transparent; border: none; opacity: ${canUp ? '0.8' : '0.22'}; pointer-events: ${canUp ? 'auto' : 'none'}; padding: 0; transition: all 120ms ease;`,
 								title: canUp ? `Move ${boxOptions.indexLabel} Up` : 'Already at the top (#1)'
@@ -5188,7 +5200,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							};
 
 							const canDown = Boolean(boxOptions.canMoveDown);
-							const moveDownBtn = append(topActionsWrap, $('button.prompt-move-down-box-btn', {
+							const moveDownBtn = append(topActionsWrap, $('button.prompt-move-down-box-btn.acc-icon-btn', {
 								type: 'button',
 								style: `display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: ${canDown ? 'pointer' : 'default'}; color: #cbd5e1; background: transparent; border: none; opacity: ${canDown ? '0.8' : '0.22'}; pointer-events: ${canDown ? 'auto' : 'none'}; padding: 0; transition: all 120ms ease;`,
 								title: canDown ? `Move ${boxOptions.indexLabel} Down` : 'Already at the bottom'
@@ -5205,7 +5217,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							};
 						}
 
-						const expandIconBtn = append(topActionsWrap, $('button.prompt-expand-box-btn', {
+						const expandIconBtn = append(topActionsWrap, $('button.prompt-expand-box-btn.acc-icon-btn', {
 							type: 'button',
 							style: 'display: none; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: #38bdf8; background: transparent; border: none; opacity: 0.9; padding: 0; transition: all 120ms ease;',
 							title: 'Expand input box to show full content'
@@ -5213,7 +5225,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const expandIconSpan = append(expandIconBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronDown), { style: 'font-size: 13px;' }));
 
 						if (boxOptions?.onRemove) {
-							const removeIconBtn = append(topActionsWrap, $('button.prompt-remove-box-icon-btn', {
+							const removeIconBtn = append(topActionsWrap, $('button.prompt-remove-box-icon-btn.acc-icon-btn', {
 								type: 'button',
 								style: 'display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: #f87171; background: transparent; border: none; opacity: 0.72; padding: 0; transition: all 120ms ease;',
 								title: boxOptions.removeTooltip || 'Delete this user prompt input box (Requires Confirmation)'
@@ -5256,7 +5268,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 
 						// Tokenized Display View (Cursor-style pills for referenced outputs) - capped at default max height unless expanded
-						const displayEl = append(wrapperEl, $('div.prompt-tokenized-display', {
+						const displayEl = append(wrapperEl, $('div.prompt-tokenized-display.acc-textbox-area', {
 							style: `width: 100%; min-height: 118px; max-height: ${DEFAULT_BOX_MAX_HEIGHT}px; overflow-y: auto; padding: 8px ${rightPadPx}px 18px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(0, 0, 0, 0.25); color: inherit; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); line-height: 1.5; white-space: pre-wrap; word-break: break-word; cursor: text; user-select: text; -webkit-user-select: text; transition: all 0.15s ease;`,
 							title: 'Click to edit prompt'
 						}));
@@ -5267,7 +5279,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							displayEl.style.borderColor = 'rgba(255, 255, 255, 0.15)';
 						};
 
-						const textareaEl = append(wrapperEl, $('textarea.monaco-inputbox', {
+						const textareaEl = append(wrapperEl, $('textarea.monaco-inputbox.acc-textbox-area', {
 							rows: 5,
 							placeholder: placeholderText,
 							style: `width: 100%; height: 140px; min-height: 118px; max-height: ${DEFAULT_BOX_MAX_HEIGHT}px; overflow-y: auto; padding: 8px ${rightPadPx}px 18px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(56, 189, 248, 0.5); background: rgba(0, 0, 0, 0.35); color: inherit; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); line-height: 1.5; display: none; resize: vertical;`
@@ -5411,7 +5423,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						};
 
 						// Voice Input (Speech-to-Text) Control - Consistent with Agent Central
-						const voiceControlWrap = append(wrapperEl, $('div.prompt-voice-input-controls', {
+						const voiceControlWrap = append(wrapperEl, $('div.prompt-voice-input-controls.acc-textbox-bottom', {
 							style: 'position: absolute; bottom: 4px; right: 6px; z-index: 15; display: inline-flex; align-items: center; gap: 4px;'
 						}));
 						const recordingIndicator = append(voiceControlWrap, $('div.prompt-voice-recording-indicator', {
@@ -5423,7 +5435,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const recordingTimeSpan = append(recordingIndicator, $('span'));
 						recordingTimeSpan.textContent = '0:00 / 5:00';
 
-						const micBtn = append(voiceControlWrap, $('button.prompt-voice-mic-btn', {
+						const micBtn = append(voiceControlWrap, $('button.prompt-voice-mic-btn.acc-icon-btn', {
 							type: 'button',
 							style: 'display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: var(--vscode-foreground); background: transparent; border: none; opacity: 0.65; padding: 0; transition: all 120ms ease;',
 							title: 'Record voice input (Speech-to-Text)'
@@ -5594,6 +5606,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							lockIconBtn.style.boxShadow = '0 0 0 3px rgba(245, 158, 11, 0.45)';
 							lockIconBtn.style.transform = 'scale(1.12)';
 							displayEl.style.borderColor = 'rgba(245, 158, 11, 0.55)';
+							wrapperEl.classList.add('acc-pulse');
+							setTimeout(() => wrapperEl.classList.remove('acc-pulse'), 450);
 							setTimeout(() => {
 								lockIconBtn.style.boxShadow = prevShadow || '';
 								lockIconBtn.style.transform = prevTransform || '';
@@ -5671,8 +5685,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							clearNode(displayEl);
 							const content = textareaEl.value;
 							if (!content) {
-								append(displayEl, $('span', {
-									style: 'color: rgba(255, 255, 255, 0.35); font-style: italic;'
+								append(displayEl, $('span.prompt-box-placeholder', {
+									style: 'color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); font-style: italic;'
 								}, placeholderText));
 								syncExpandStateUI();
 								return;
@@ -5854,7 +5868,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						renderTokenized();
 
 						// Quick Reference Insert Toolbar (Clickable Chips) - Placed below the textarea
-						const chipBar = append(sectionContainer, $('div', {
+						const chipBar = append(sectionContainer, $('div.acc-chip-row', {
 							style: 'display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 2px;'
 						}));
 						let isPromptChipsExpanded = false;
@@ -5864,13 +5878,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const promptRefTokens = getReferenceTokensForField(field).filter(
 								rt => rt.label.toLowerCase() !== 'title' && rt.label.toLowerCase() !== 'description'
 							);
-							const allPromptTokens = promptRefTokens.length > 0 ? promptRefTokens : getReferenceTokensForField(field);
+							// UI-79: {Title} and {Description} come first (as on the ticket card), then the other components
+							const titleDescTokens: Array<{ label: string; type: string }> = isFlowchartNodeMode ? [] : [{ label: 'Title', type: 'TEXT' }, { label: 'Description', type: 'TEXTAREA' }];
+							const allPromptTokens = promptRefTokens.length > 0 ? [...titleDescTokens, ...promptRefTokens] : getReferenceTokensForField(field);
 							if (allPromptTokens.length === 0) {
 								chipBar.style.display = 'none';
 								return;
 							}
 							chipBar.style.display = 'flex';
-							append(chipBar, $('span', { style: 'font-size: 10.5px; opacity: 0.65;' }, 'Insert Output:'));
+							// UI-79: no "Insert Output:" label in front of the chips
 							const chipStyle = 'padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(56, 189, 248, 0.1); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap; transition: all 0.15s ease;';
 
 							const maxInitialVisible = 4;
@@ -5878,7 +5894,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const hiddenTokens = allPromptTokens.slice(maxInitialVisible);
 
 							visibleTokens.forEach(rt => {
-								const chip = append(chipBar, $('button.prompt-insert-chip', {
+								const chip = append(chipBar, $('button.prompt-insert-chip.acc-chip', {
 									type: 'button',
 									style: chipStyle,
 									title: `Click to insert reference {${rt.label}} (${rt.type})`
@@ -5901,7 +5917,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									style: isPromptChipsExpanded ? 'display: contents;' : 'display: none;'
 								}));
 								hiddenTokens.forEach(rt => {
-									const chip = append(hiddenContainer, $('button.prompt-insert-chip', {
+									const chip = append(hiddenContainer, $('button.prompt-insert-chip.acc-chip', {
 										type: 'button',
 										style: chipStyle,
 										title: `Click to insert reference {${rt.label}} (${rt.type})`
@@ -5919,9 +5935,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									};
 								});
 
-								const moreBtn = append(chipBar, $('button', {
+								const moreBtn = append(chipBar, $('button.acc-chip.acc-chip-more.prompt-insert-more-chip', {
 									type: 'button',
-									style: 'padding: 2px 8px; font-size: 10px; font-weight: 600; border-radius: 4px; border: 1px dashed rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.06); color: #38bdf8; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;',
 									title: 'Toggle more referenceable outputs'
 								}, isPromptChipsExpanded ? 'Less' : `+${hiddenTokens.length} More...`));
 
@@ -6040,43 +6055,20 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						field.promptUserInputVisible = true;
 					}
 
-					const userPromptSection = append(promptSchemaBox, $('div', {
-						style: 'display: flex; flex-direction: column; gap: 8px; position: relative; padding: 10px 12px; border-radius: 6px; background: rgba(59, 130, 246, 0.04); border: 1px solid rgba(59, 130, 246, 0.22);'
-					}));
-					const userPromptHeader = append(userPromptSection, $('div', {
-						style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;'
-					}));
-					const userPromptHeaderLeft = append(userPromptHeader, $('div', {
-						style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;'
-					}));
-					append(userPromptHeaderLeft, $('label', {
-						style: 'font-size: 11px; font-weight: 600; color: #60a5fa;'
-					}, 'User Prompt Input Space (Ticket User Textbox):'));
-					const userPromptCountBadge = append(userPromptHeaderLeft, $('span', {
-						style: 'font-size: 9.5px; padding: 1px 6px; border-radius: 10px; background: rgba(56, 189, 248, 0.16); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-weight: 600; display: none;'
-					}));
-
-					const userPromptHeaderRight = append(userPromptHeader, $('div', {
-						style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap;'
-					}));
-					append(userPromptHeaderRight, $('span', {
-						style: 'font-size: 10px; color: #38bdf8;'
-					}, 'Combined in order when sent to AI'));
-
-					// Visible / Invisible Toggle Switch Button for User Prompt Input Space in Ticket Instances (Default: Visible)
-					const userInputVisToggleBtn = append(userPromptHeaderRight, $('button.monaco-button', {
-						type: 'button',
-						style: 'display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; font-size: 10.5px; font-weight: 600; border-radius: 14px; cursor: pointer; transition: all 0.15s ease; user-select: none;',
-						title: 'Toggle whether this User Prompt Input Space is visible (expanded by default) or hidden inside Ticket instances'
-					})) as HTMLButtonElement;
-					const userVisIcon = append(userInputVisToggleBtn, $('span'));
-					const userVisLabel = append(userInputVisToggleBtn, $('span'));
-					const userVisSwitchTrack = append(userInputVisToggleBtn, $('span', {
-						style: 'width: 24px; height: 13px; border-radius: 10px; position: relative; display: inline-flex; align-items: center; padding: 1px; transition: background 0.15s ease;'
-					}));
-					const userVisSwitchThumb = append(userVisSwitchTrack, $('span', {
-						style: 'width: 11px; height: 11px; border-radius: 50%; background: #ffffff; transition: transform 0.15s ease;'
-					}));
+					// UI-79: "User prompts" section with the "Shown in ticket" switch (promptUserInputVisible)
+					const userPromptSection = append(promptSchemaBox, accPanel('prompt-settings-user-prompts'));
+					const userInputShownToggle = accToggle({
+						checked: field.promptUserInputVisible !== false,
+						ariaLabel: 'User prompts shown in ticket',
+						title: 'Show the user prompt boxes on the ticket card',
+						className: 'prompt-settings-user-shown',
+						onChange: () => toggleUserInputVisibility()
+					});
+					const userPromptCountBadge = accPill('', 'neutral');
+					userPromptCountBadge.style.display = 'none';
+					for (const el of accSectionHeader('User prompts', { titleExtras: [userPromptCountBadge], aside: [accToggleRow('Shown in ticket', userInputShownToggle)], subtitle: 'Combined in order when sent to AI.' })) {
+						append(userPromptSection, el);
+					}
 
 					const userPromptsList: string[] = Array.isArray(field.defaultUserPrompts)
 						? [...field.defaultUserPrompts]
@@ -6088,25 +6080,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					const updateUserPromptVisibilityUI = () => {
 						const isVis = field.promptUserInputVisible !== false;
-						userVisIcon.className = isVis
-							? ThemeIcon.asClassName(Codicon.eye)
-							: ThemeIcon.asClassName(Codicon.eyeClosed);
-						userVisLabel.textContent = isVis ? 'Visible in Ticket' : 'Invisible in Ticket';
-						if (isVis) {
-							userInputVisToggleBtn.style.background = 'rgba(59, 130, 246, 0.2)';
-							userInputVisToggleBtn.style.border = '1px solid rgba(59, 130, 246, 0.55)';
-							userInputVisToggleBtn.style.color = '#60a5fa';
-							userVisSwitchTrack.style.background = '#3b82f6';
-							userVisSwitchThumb.style.transform = 'translateX(11px)';
-							userPromptBoxesContainer.style.display = userPromptsList.length > 0 ? 'flex' : 'none';
-						} else {
-							userInputVisToggleBtn.style.background = 'rgba(59, 130, 246, 0.08)';
-							userInputVisToggleBtn.style.border = '1px solid rgba(59, 130, 246, 0.28)';
-							userInputVisToggleBtn.style.color = '#93c5fd';
-							userVisSwitchTrack.style.background = 'rgba(148, 163, 184, 0.35)';
-							userVisSwitchThumb.style.transform = 'translateX(0px)';
-							userPromptBoxesContainer.style.display = 'none';
-						}
+						userInputShownToggle.setChecked(isVis);
+						userPromptBoxesContainer.style.display = isVis && userPromptsList.length > 0 ? 'flex' : 'none';
 					};
 
 					const syncUserPromptsToField = (persistNow: boolean) => {
@@ -6131,8 +6106,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						clearNode(userPromptBoxesContainer);
 						const totalBoxes = userPromptsList.length;
 						if (totalBoxes > 1 && field.promptUserInputVisible !== false) {
-							userPromptCountBadge.style.display = 'inline-block';
-							userPromptCountBadge.textContent = `${totalBoxes} Inputs`;
+							userPromptCountBadge.style.display = '';
+							userPromptCountBadge.textContent = `${totalBoxes} prompts`;
 						} else {
 							userPromptCountBadge.style.display = 'none';
 						}
@@ -6148,7 +6123,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								boxVal || '',
 								totalBoxes > 1
 									? `Enter or voice-dictate User Input #${boxIdx + 1} (e.g. experience / item #${boxIdx + 1})...`
-									: 'Optional default user prompt (or leave blank for users to enter their own prompt instructions inside the ticket)...',
+									: 'Optional default user prompt...',
 								(val, persistNow) => {
 									userPromptsList[boxIdx] = val;
 									syncUserPromptsToField(persistNow);
@@ -6207,9 +6182,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						});
 					};
 
-					userInputVisToggleBtn.onclick = (e) => {
-						e.preventDefault();
-						e.stopPropagation();
+					const toggleUserInputVisibility = () => {
 						const nextVis = field.promptUserInputVisible === false;
 						field.promptUserInputVisible = nextVis;
 						if (nextVis && userPromptsList.length === 0) {
@@ -6221,26 +6194,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					renderUserPromptBoxes();
 
-					const addUserPromptBtnRow = append(userPromptSection, $('div', {
-						style: 'display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px;'
-					}));
-					const addUserPromptBoxBtn = append(addUserPromptBtnRow, $('button.monaco-button', {
-						type: 'button',
-						style: 'width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 5px 14px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: linear-gradient(135deg, #059669, #10b981); color: #ffffff; border: 1px solid #34d399; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); transition: all 0.15s ease;',
-						title: 'Add a user prompt input box below so users can enter or voice-dictate input segments'
-					}));
-					append(addUserPromptBoxBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.add), { style: 'font-size: 12px;' }));
-					append(addUserPromptBoxBtn, $('span', {}, 'Add User Prompt Input Box'));
-					addUserPromptBoxBtn.onmouseenter = () => {
-						addUserPromptBoxBtn.style.background = 'linear-gradient(135deg, #10b981, #059669)';
-						addUserPromptBoxBtn.style.borderColor = '#6ee7b7';
-						addUserPromptBoxBtn.style.boxShadow = '0 3px 8px rgba(16, 185, 129, 0.35)';
-					};
-					addUserPromptBoxBtn.onmouseleave = () => {
-						addUserPromptBoxBtn.style.background = 'linear-gradient(135deg, #059669, #10b981)';
-						addUserPromptBoxBtn.style.borderColor = '#34d399';
-						addUserPromptBoxBtn.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.3)';
-					};
+					const addUserPromptBtnRow = append(userPromptSection, $('div.acc-row.acc-row-end'));
+					const addUserPromptBoxBtn = append(addUserPromptBtnRow, accButton('Add user prompt', 'secondary', { icon: Codicon.add, small: true, className: 'prompt-settings-add-user-prompt', attrs: { title: 'Add a user prompt input box below so users can enter or voice-dictate input segments' } }));
 					addUserPromptBoxBtn.onclick = (e) => {
 						e.preventDefault();
 						e.stopPropagation();
@@ -6250,68 +6205,35 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						renderUserPromptBoxes();
 					};
 
-					// Debug: AI Prompt Test Execution Area (Template Preview)
-					const promptDebugArea = append(promptSchemaBox, $('.prompt-debug-container', {
-						style: 'display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08);'
-					}));
+					// Debug: AI Prompt Test Execution Area (Template Preview). UI-79: "Test preview" section: "Template only"
+					// pill, "View sent prompt" / "Test", then "Output" with its status pill, copy / clear and the output box
+					const promptDebugArea = append(promptSchemaBox, accPanel('prompt-debug-container prompt-settings-test'));
+					const testPromptBtn = accButton('Test', 'primary', { className: 'prompt-settings-test-btn', attrs: { title: 'Send the prompt to the configured model now (template preview; not saved to ticket instances)' } });
+					const viewSentPromptBtn = accButton('View sent prompt', 'secondary', { className: 'prompt-settings-view-sent-btn', attrs: { title: 'Inspect the complete prompt sent to AI (Structured breakdown + Full verbatim prompt)' } });
+					const debugBadge = this._isFlowchartNodeMode
+						? accPill('Node runtime and test', 'neutral', undefined, { class: 'acc-pill prompt-debug-badge' })
+						: accPill('Template only', 'warning', Codicon.warning);
+					debugBadge.classList.add('prompt-debug-badge');
+					debugBadge.title = this._isFlowchartNodeMode ? 'Output of the node run and of Test' : 'Test runs the prompt with the template values only; the result is not saved to tickets';
+					const debugHeaderRow = append(promptDebugArea, $('div.acc-section-header'));
+					append(debugHeaderRow, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Test preview'), debugBadge));
+					append(debugHeaderRow, $('span.acc-row', { style: 'margin-left: auto;' }, viewSentPromptBtn, testPromptBtn));
 
-					const debugHeader = append(promptDebugArea, $('div', {
-						style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;'
-					}));
+					const promptStatusBadge = accPill('Ready', 'neutral');
+					promptStatusBadge.classList.add('prompt-test-status');
+					const copyPromptOutBtn = accIconButton(Codicon.copy, 'Copy output', undefined, 'prompt-settings-copy-output');
+					const clearPromptOutBtn = accIconButton(Codicon.eraser, 'Clear output', undefined, 'prompt-settings-clear-output');
+					const outputHeaderRow = append(promptDebugArea, $('div.acc-section-header'));
+					append(outputHeaderRow, $('span.acc-section-title', { style: 'font-weight: 500; font-size: 12.5px;' }, $('span.acc-section-title-text', undefined, 'Output'), promptStatusBadge));
+					append(outputHeaderRow, $('span.acc-section-aside', undefined, copyPromptOutBtn, clearPromptOutBtn));
 
-					const debugHeaderLeft = append(debugHeader, $('div', {
-						style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'
-					}));
-
-					append(debugHeaderLeft, $('span', {
-						style: 'font-size: 11px; font-weight: 600; opacity: 0.9; text-transform: uppercase; color: #94a3b8; white-space: nowrap;'
-					}, this._isFlowchartNodeMode ? 'Execution Output: AI Response & Logs:' : 'Debug: AI Execution Output (Test Preview):'));
-
-					append(debugHeaderLeft, $('span.prompt-debug-badge', {
-						style: this._isFlowchartNodeMode
-							? 'font-size: 9.5px; padding: 2px 6px; border-radius: 3px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-weight: 600; white-space: nowrap;'
-							: 'font-size: 9.5px; padding: 2px 6px; border-radius: 3px; background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.3); font-weight: 600; white-space: nowrap;'
-					}, this._isFlowchartNodeMode ? 'Node Runtime & Test' : 'Template Debug Only'));
-
-					const promptStatusBadge = append(debugHeaderLeft, $('span.prompt-test-status', {
-						style: 'font-size: 10px; padding: 2px 7px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); opacity: 0.9; display: none; white-space: nowrap;'
-					}));
-
-					const debugHeaderRight = append(debugHeader, $('div', {
-						style: 'display: flex; gap: 5px; align-items: center; flex-wrap: wrap; margin-left: auto;'
-					}));
-
-					// Test Prompt Button
-					const testPromptBtn = append(debugHeaderRight, $('button.monaco-button', {
-						style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10.5px; font-weight: 600; border-radius: 4px; cursor: pointer; background: rgba(59, 130, 246, 0.22); border: 1px solid rgba(59, 130, 246, 0.5); color: #60a5fa; transition: all 0.15s ease; white-space: nowrap;'
-					})) as HTMLButtonElement;
-					append(testPromptBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.play)));
-					append(testPromptBtn, $('span', {}, 'Test'));
-
-					const viewSentPromptBtn = append(debugHeaderRight, $('button.monaco-button', {
-						style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 8px; font-size: 10.5px; font-weight: 600; cursor: pointer; color: #38bdf8; white-space: nowrap;',
-						title: 'Inspect the complete prompt sent to AI (Structured breakdown + Full verbatim prompt)'
-					})) as HTMLButtonElement;
-					append(viewSentPromptBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.eye), { style: 'font-size: 11px;' }));
-					append(viewSentPromptBtn, $('span', {}, 'View Sent Prompt'));
-
-					const copyPromptOutBtn = append(debugHeaderRight, $('button.monaco-button', {
-						style: 'background: transparent; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px; padding: 2px 8px; font-size: 10.5px; opacity: 0.8; cursor: pointer; color: inherit; white-space: nowrap;'
-					}));
-					copyPromptOutBtn.innerText = 'Copy';
-
-					const clearPromptOutBtn = append(debugHeaderRight, $('button.monaco-button', {
-						style: 'background: transparent; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px; padding: 2px 8px; font-size: 10.5px; opacity: 0.8; cursor: pointer; color: inherit; white-space: nowrap;'
-					}));
-					clearPromptOutBtn.innerText = 'Clear';
-
-					const promptOutputDisplay = append(promptDebugArea, $('.prompt-output-display', {
-						style: 'min-height: 110px; max-height: 260px; overflow-y: auto; padding: 10px 12px; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px; color: #e2e8f0; user-select: text; -webkit-user-select: text; cursor: text;'
+					const promptOutputDisplay = append(promptDebugArea, $('.prompt-output-display.acc-output', {
+						style: 'min-height: 96px; user-select: text; -webkit-user-select: text; cursor: text;'
 					}));
 
 					const resetPromptOutputPlaceholder = () => {
 						clearNode(promptOutputDisplay);
-						append(promptOutputDisplay, $('span', { style: 'opacity: 0.4; font-style: italic;' }, 'No test response yet. Click "Test" to test your instruction with the configured AI model/agent during template design. (This is debug preview only, not saved to ticket instances)'));
+						append(promptOutputDisplay, accOutputPlaceholder(PROMPT_TEST_OUTPUT_PLACEHOLDER));
 					};
 
 					if (field.debugPromptOutput) {
@@ -6326,7 +6248,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							promptStatusBadge.textContent = 'Saved Preview';
 							promptStatusBadge.style.color = '#34d399';
 						}
-						promptStatusBadge.style.display = 'inline-block';
+						promptStatusBadge.style.display = '';
 					} else {
 						resetPromptOutputPlaceholder();
 					}
@@ -6345,8 +6267,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					clearPromptOutBtn.onclick = async () => {
 						resetPromptOutputPlaceholder();
-						promptStatusBadge.textContent = '';
-						promptStatusBadge.style.display = 'none';
+						promptStatusBadge.textContent = 'Ready';
+						promptStatusBadge.style.color = '';
+						promptStatusBadge.style.display = '';
 						field.debugPromptOutput = '';
 						this._syncDraft();
 						await this._persistCurrentModule();

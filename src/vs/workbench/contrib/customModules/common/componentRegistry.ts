@@ -8,6 +8,12 @@ import { CustomFieldType, ICustomField } from '../../entityPersistence/common/en
 import { QWEN_TTS_LANGUAGES } from '../../agentsManager/common/qwenTts.js';
 import { sortByComponentLabel } from './componentSort.js';
 
+/**
+ * UI-79: the AI Prompt icon (a speech bubble with "AI"). Not a font glyph: media/componentCard.css draws it as a mask in
+ * the current text color wherever this id is rendered as a codicon (card header, toolbox, Market, detail tab, palette).
+ */
+export const AI_PROMPT_ICON: ThemeIcon = { id: 'anyagent-ai-prompt' };
+
 /*
  * Component registry (CI-30 / CI-32): the ONLY place where component types are described.
  *
@@ -288,7 +294,7 @@ export const COMPONENT_SPECS = {
 	prompt: {
 		type: 'prompt',
 		displayName: 'AI Prompt (Model / Agent)',
-		icon: Codicon.sparkle,
+		icon: AI_PROMPT_ICON,
 		category: 'processing',
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',

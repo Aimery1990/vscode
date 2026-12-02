@@ -1107,7 +1107,22 @@
 		"--vscode-inline-chat-affordance-height",
 		"--collapse-from-width",
 		"--slide-from-x",
-		"--slide-from-y"
+		"--slide-from-y",
+		"--acc-accent",
+		"--acc-bg",
+		"--acc-border",
+		"--acc-card-pad-x",
+		"--acc-fg",
+		"--acc-field-bg",
+		"--acc-field-border",
+		"--acc-focus",
+		"--acc-hover",
+		"--acc-icon",
+		"--acc-muted",
+		"--acc-radius",
+		"--acc-radius-sm",
+		"--acc-success",
+		"--acc-warning"
 	],
 	"sizes": [
 		"--segmented-icon-toggle-cell-radius",
