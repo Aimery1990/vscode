@@ -12,8 +12,7 @@ import { INativeEnvironmentService } from '../../../../platform/environment/comm
 import { IEntityPersistenceService, IBaseEntitySnapshot } from '../common/entityPersistence.js';
 import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { dirname } from '../../../../base/common/resources.js';
-import { FREESTYLE_TYPE_DEFINITION, FREESTYLE_TYPE_PROMPT } from '../../customModules/common/freestyleTicket.js';
-import { SUB_WORKFLOW_TYPE_DEFINITION, SUB_WORKFLOW_TYPE_PROMPT } from '../../customModules/common/subWorkflowType.js';
+import { BUILT_IN_TYPE_DEFINITIONS, BUILT_IN_TYPE_PROMPTS } from '../../customModules/common/builtInTemplates.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { createTemplateSnapshot, isSnapshotTicketType, templateSnapshotUri, writeTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { templateForNewTicket } from '../../customModules/common/templateVersions.js';
@@ -242,22 +241,8 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		const ticketRel = getRelativePath(mainMdUri, baseUri);
 		const worklogRel = getRelativePath(workLogUri, baseUri);
 
-		const builtInTypeDefs: Record<string, string> = {
-			workspace: 'A Workspace is the top-level root environment and repository container.',
-			job: 'A Job is a high-level goal-oriented operational workflow or container.',
-			project: 'A Project represents a structured software project or sub-system.',
-			task: 'A Task represents a specific, actionable unit of engineering work.',
-			workflow: 'A Workflow coordinates automated execution nodes and AI pipelines.',
-			case: 'A Case encapsulates specific test scenarios, verification runs, or business cases.',
-			agent: 'An AI Agent represents an autonomous role-based assistant entity.',
-			issue: 'An Issue tracks defects, bugs, and incident remediation items.',
-			analysis: 'An Analysis stores diagnostic findings, telemetry, and architectural studies.',
-			note: 'A Note stores unstructured research, memos, and knowledge-base items.',
-			freestyle: FREESTYLE_TYPE_DEFINITION,
-			sub_workflow: SUB_WORKFLOW_TYPE_DEFINITION,
-			folder: 'A standard directory container for grouping items.',
-			file: 'A standalone document or data asset.'
-		};
+		// CI-112: shared with the built-in templates (the texts a ticket of a type without a template gets)
+		const builtInTypeDefs: Readonly<Record<string, string>> = BUILT_IN_TYPE_DEFINITIONS;
 
 		// Auto-materialize custom module YAML into target workspace .agents/entity_type/ if it exists globally
 		if (snapshot.typeDefinition && snapshot.typeDefinition !== 'Built-in (System)' && snapshot.typeDefinition !== 'None') {
@@ -444,22 +429,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			}
 		} catch { }
 
-		const builtInTypePrompts: Record<string, string> = {
-			workspace: 'A workspace is the root environment container. Manage sub-entities, repository structure, and lifecycle.',
-			job: 'A job represents a high-level goal-oriented operational workflow. Break down tasks and record progress.',
-			project: 'A project coordinates architecture, modules, implementation code, and verification.',
-			task: 'A task is an actionable unit of engineering work. Implement changes cleanly and verify.',
-			workflow: 'A workflow executes automated nodes, transitions, and AI pipelines.',
-			agent: 'An AI agent operates autonomously following role constraints and tools.',
-			case: 'A case verifies business scenarios, validation runs, and test plans.',
-			issue: 'An issue tracks defects, root causes, and remediation actions.',
-			analysis: 'An analysis documents architectural telemetry, research, and diagnostic findings.',
-			note: 'A note captures memos, references, and knowledge-base items.',
-			freestyle: FREESTYLE_TYPE_PROMPT,
-			sub_workflow: SUB_WORKFLOW_TYPE_PROMPT,
-			folder: 'A standard directory container for grouping items.',
-			file: 'A standalone document or data asset.'
-		};
+		const builtInTypePrompts: Readonly<Record<string, string>> = BUILT_IN_TYPE_PROMPTS;
 
 		const typePromptRaw = snapshot.typePrompt;
 		const validSnapshotPrompt = (typeof typePromptRaw === 'string' && typePromptRaw.trim() && typePromptRaw !== '[object Object]') ? typePromptRaw.trim() : undefined;

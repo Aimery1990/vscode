@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { BUILT_IN_TEMPLATE_CATEGORY, getBuiltInTemplateDeleteMessage, isBuiltInTemplate } from '../common/builtInTemplates.js';
 import { buildTicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
 import { $, addDisposableListener, append, clearNode, Dimension, getActiveDocument, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
@@ -1132,6 +1133,19 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		}));
 		append(deleteBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.trash), { style: 'font-size: 13px;' }));
 		this._attachInstantTooltip(deleteBtn, 'Delete Module: Permanently remove this module template', '#f87171');
+		// CI-112: the template of a built-in ticket type cannot be deleted (no delete button; a "Built-in" pill instead)
+		const isBuiltInModule = isBuiltInTemplate(activeMod);
+		if (isBuiltInModule) {
+			deleteBtn.style.display = 'none';
+			if (!isFlowchartNodeMode) {
+				const builtInPill = append(titleEl, $('span.schema-built-in-pill', {
+					style: 'font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.35)); color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; gap: 4px;',
+					title: 'A built-in ticket type: edit its template like any other, but it cannot be deleted'
+				}));
+				append(builtInPill, $('span' + ThemeIcon.asCSSSelector(Codicon.lock), { style: 'font-size: 11px;' }));
+				append(builtInPill, $('span', {}, BUILT_IN_TEMPLATE_CATEGORY));
+			}
+		}
 
 		// Top Configuration Card (Scope, Type Definition, Color, Status)
 		const configCard = append(wrapper, $('.config-meta-container', {
@@ -1235,6 +1249,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		updateStatusVisuals();
 
 		const handleDeleteModule = async () => {
+			if (isBuiltInModule) {
+				this.notificationService.error(getBuiltInTemplateDeleteMessage(activeMod.name || activeMod.id));
+				return;
+			}
 			const res = await this.dialogService.confirm({
 				message: `Delete module "${activeMod.name}"?`,
 				detail: `This will permanently remove the schema YAML file (${activeMod.id}.yaml). Existing tickets of this type will preserve their data.`,
@@ -16656,6 +16674,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		append(footerDelBtn, $('span.codicon.codicon-trash'));
 		append(footerDelBtn, $('span', {}, 'Delete Module'));
 		footerDelBtn.onclick = handleDeleteModule;
+		if (isBuiltInModule) {
+			footerDelBtn.style.display = 'none';
+		}
 
 		const footerRight = append(footer, $('.schema-editor-footer-right', {
 			style: 'display: flex; align-items: center; gap: 12px;'

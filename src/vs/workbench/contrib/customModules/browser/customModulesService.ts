@@ -29,7 +29,8 @@ import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.j
 import { getAnyAgentGlobalFolders } from '../common/anyagentGlobalPaths.js';
 import { globalTemplateHistoryDir, ITemplateSavePlan, prepareTemplateSave, savedVersionHashOf, setTemplateSource, templateContentHash, templateHistoryDir, templateSourceOf } from '../common/templateVersions.js';
 import { templateVersionOf } from '../common/templateSnapshot.js';
-import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { assertAnyAgentWriteAllowed, isAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 
 /** Moved to `common/templateYaml.ts` (CI-84); re-exported for existing callers. */
@@ -67,6 +68,9 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		{ id: 'analysis', name: 'Analysis', icon: 'graph', color: '#14b8a6', storageScope: 'global', description: 'System pre-configured Analysis module.' }
 	];
 
+	/** CI-112: per global template folder, the run that wrote the missing built-in templates (kept once it succeeded). */
+	private readonly _builtInMaterialization = new Map<string, Promise<boolean>>();
+
 	constructor(
 		@IFileService private readonly fileService: IFileService,
 		@IStorageService private readonly storageService: IStorageService,
@@ -90,6 +94,36 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 
 	public getGlobalEntityComponentDir(): URI {
 		return getAnyAgentGlobalFolders(this.storageService, this.environmentService.userHome).entityComponent;
+	}
+
+	/**
+	 * CI-112: every built-in ticket type has a template in the global folder. A missing one is written (never over an
+	 * existing file) the first time templates are read after the account is confirmed; a failed write is retried later.
+	 */
+	private async _ensureBuiltInTemplates(globalDir: URI): Promise<void> {
+		if (!isAnyAgentWriteAllowed()) {
+			return;
+		}
+		const key = globalDir.toString();
+		let run = this._builtInMaterialization.get(key);
+		if (!run) {
+			run = (async () => {
+				try {
+					const result = await materializeBuiltInTemplates(this.fileService, globalDir);
+					if (result.failed.length > 0) {
+						console.warn(`[CustomModules] Could not write the built-in templates: ${result.failed.join(', ')}`);
+					}
+					return result.failed.length === 0;
+				} catch (e) {
+					console.warn('[CustomModules] Could not write the built-in templates:', e);
+					return false;
+				}
+			})();
+			this._builtInMaterialization.set(key, run);
+		}
+		if (!await run && this._builtInMaterialization.get(key) === run) {
+			this._builtInMaterialization.delete(key);
+		}
 	}
 
 	private async _resolveTargetWorkspaceUri(workspaceUri?: URI): Promise<URI | undefined> {
@@ -239,6 +273,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 
 		try {
 			const globalDir = this.getGlobalEntityTypeDir();
+			await this._ensureBuiltInTemplates(globalDir);
 			if (await this.fileService.exists(globalDir)) {
 				const stat = await this.fileService.resolve(globalDir, { resolveMetadata: true });
 				if (stat.children) {
@@ -428,7 +463,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 					if (stat.children) {
 						for (const child of stat.children) {
 							const id = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
-							if (!activeIdsLower.has(id)) {
+							// CI-112: built-in templates are never deleted (also when a caller's list leaves them out)
+							if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id)) {
 								await this.fileService.del(child.resource);
 								anyChanged = true;
 							}
@@ -445,7 +481,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 						if (stat.children) {
 							for (const child of stat.children) {
 								const id = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
-								if (!activeIdsLower.has(id)) {
+								// CI-112: built-in templates are never deleted (also when a caller's list leaves them out)
+								if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id)) {
 									await this.fileService.del(child.resource);
 									anyChanged = true;
 								}
@@ -540,6 +577,10 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 	async deleteCustomModule(moduleId: string, workspaceUri?: URI): Promise<void> {
 		// UI-40: no template change before the signed-in account is confirmed (callers get the error)
 		assertAnyAgentWriteAllowed();
+		// CI-112: the template of a built-in ticket type cannot be deleted (callers, incl. the AI tools, get the error)
+		if (isBuiltInTemplateId(moduleId)) {
+			throw new Error(getBuiltInTemplateDeleteMessage(moduleId));
+		}
 		const targetUri = await this._resolveTargetWorkspaceUri(workspaceUri);
 		const globalDir = this.getGlobalEntityTypeDir();
 		const targetIdLower = moduleId.toLowerCase();
@@ -594,10 +635,11 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		if (!Array.isArray(stored)) {
 			stored = [];
 		}
-		const catSet = new Set<string>(stored.filter(c => typeof c === 'string' && c.trim().length > 0));
+		// CI-112: "Built-in" is not a user category (the pane always shows it for the built-in templates)
+		const catSet = new Set<string>(stored.filter(c => typeof c === 'string' && c.trim().length > 0 && !isBuiltInTemplateCategory(c)));
 		const modules = await this.getCustomModules();
 		for (const m of modules) {
-			if (m.category && typeof m.category === 'string' && m.category.trim()) {
+			if (m.category && typeof m.category === 'string' && m.category.trim() && !isBuiltInTemplateCategory(m.category) && !isBuiltInTemplateId(m.id)) {
 				catSet.add(m.category.trim());
 			}
 		}
@@ -607,6 +649,10 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 	async addCategory(category: string): Promise<void> {
 		const trimmed = (category || '').trim();
 		if (!trimmed) { return; }
+		if (isBuiltInTemplateCategory(trimmed)) {
+			this.notificationService.error(getBuiltInCategoryMessage());
+			return;
+		}
 		const categories = await this.getCategories();
 		if (!categories.includes(trimmed)) {
 			categories.push(trimmed);
@@ -641,6 +687,10 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		const o = (oldName || '').trim();
 		const n = (newName || '').trim();
 		if (!o || !n || o === n) { return; }
+		if (isBuiltInTemplateCategory(o) || isBuiltInTemplateCategory(n)) {
+			this.notificationService.error(getBuiltInCategoryMessage());
+			return;
+		}
 
 		let categories = await this.getCategories();
 		categories = categories.map(c => c === o ? n : c);
@@ -666,6 +716,14 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 
 	async setModuleCategory(moduleId: string, category?: string): Promise<void> {
 		const cat = category?.trim() || undefined;
+		// CI-112: built-in templates always stay in the "Built-in" category; no user template moves into it
+		if (isBuiltInTemplateId(moduleId)) {
+			return;
+		}
+		if (isBuiltInTemplateCategory(cat)) {
+			this.notificationService.error(getBuiltInCategoryMessage());
+			return;
+		}
 		const modules = await this.getCustomModules();
 		const mod = modules.find(m => m.id.toLowerCase() === moduleId.toLowerCase());
 		if (mod) {

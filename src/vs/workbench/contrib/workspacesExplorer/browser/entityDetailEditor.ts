@@ -110,6 +110,7 @@ import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from 
 import { BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { renderVariableTable } from '../../customModules/browser/variableTableView.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
+import { isBuiltInTemplate } from '../../customModules/common/builtInTemplates.js';
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
@@ -3888,8 +3889,10 @@ export class EntityDetailEditor extends EditorPane {
 				delete parsed.customMetadata['outputSpecs'];
 				delete parsed.customMetadata['output_specs'];
 				const internalLifecycleKeys = ['ticket statuses', 'status mapping', 'removed status', 'ticket labels', 'git remote url', 'git branch'];
+				// CI-112: a built-in type's template keeps every value its tickets had before it existed (they stay visible)
+				const keepUnknownKeys = isBuiltInTemplate(customModule);
 				for (const k of Object.keys(parsed.customMetadata)) {
-					if (internalLifecycleKeys.includes(k.toLowerCase())) { continue; }
+					if (keepUnknownKeys || internalLifecycleKeys.includes(k.toLowerCase())) { continue; }
 					if (!validKeys.has(k.toLowerCase()) && !validKeys.has(k.toLowerCase().replace(/_/g, ' '))) {
 						const val = parsed.customMetadata[k];
 						const isEmpty = val === undefined || val === null || String(val).trim() === '' || String(val).trim() === '[]' || String(val).trim() === '{}';
@@ -23192,6 +23195,24 @@ ${interpolatedPrompt}`;
 					sshOutputLines: f.sshOutputLines,
 					sshQuickCommands: f.sshQuickCommands
 				});
+			}
+			// CI-112: a built-in type (Job, Issue, ...) used to have no template, so its tickets showed every stored value as
+			// a card. With its template, values the template does not define are still shown that way (nothing disappears).
+			if (isBuiltInTemplate(customModule)) {
+				for (const [k, v] of rawCustomMap.entries()) {
+					if (handledKeys.has(k) || k.toLowerCase() === 'title' || k.toLowerCase() === 'description' || k.toLowerCase() === 'flowchartjson') {
+						continue;
+					}
+					const isAtt = decideAttachment(undefined, k, v).yes;
+					fieldsToRender.push({
+						key: k,
+						label: k,
+						typeGuessed: true,
+						type: isAtt ? 'attachment' : ((typeof v === 'string' && v.trim().startsWith('[') && v.trim().endsWith(']')) ? 'dynamic_list' : 'text'),
+						val: v,
+						options: []
+					});
+				}
 			}
 		} else {
 			for (const [k, v] of rawCustomMap.entries()) {

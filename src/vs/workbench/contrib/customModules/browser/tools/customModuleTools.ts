@@ -19,6 +19,7 @@ import { sortByComponentLabel } from '../../common/componentSort.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../common/componentConfigSchema.js';
 import { CREDENTIAL_MASK, isPlaintextSecretValue } from '../../common/credentialVault.js';
 import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../../common/shellComponent.js';
+import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
 export const GenerateCustomModuleToolId = 'anyagent_generate_custom_module';
@@ -204,6 +205,8 @@ export class ListCustomModulesTool implements IToolImpl {
 				name: m.name,
 				color: m.color,
 				storageScope: m.storageScope || 'global',
+				// CI-112: the template of a built-in ticket type (editable, never deletable)
+				built_in: isBuiltInTemplate(m),
 				type_definition: m.description || '',
 				type_prompt: m.prompt || '',
 				field_count: m.fields?.length || 0,
@@ -925,7 +928,7 @@ export class DeleteCustomModuleTool implements IToolImpl {
 			toolReferenceName: 'deleteCustomModule',
 			displayName: localize('customModules.tool.delete.displayName', "Delete Custom Module"),
 			userDescription: localize('customModules.tool.delete.userDescription', "Delete a custom module schema YAML file"),
-			modelDescription: 'Permanently delete a Custom Module definition from AnyAgent. This removes the schema YAML file. Existing tickets of this type will preserve their data.',
+			modelDescription: 'Permanently delete a Custom Module definition from AnyAgent. This removes the schema YAML file. Existing tickets of this type will preserve their data. The templates of the built-in ticket types (built_in: true in listCustomModules: Job, Task, Project, Case, AI Agent, Issue, Analysis, Note) cannot be deleted; edit or disable them instead.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.trash,
@@ -954,6 +957,10 @@ export class DeleteCustomModuleTool implements IToolImpl {
 			}
 
 			const cleanId = params.module_id.trim();
+			// CI-112: a built-in ticket type's template is never deleted
+			if (isBuiltInTemplateId(cleanId)) {
+				return toolError(`Refused: ${getBuiltInTemplateDeleteMessage(cleanId)}`);
+			}
 			const workspaceUri = await resolveWorkspaceUri(this.workspacesExplorerService, params.workspace_id);
 
 			await this.customModulesService.deleteCustomModule(cleanId, workspaceUri);

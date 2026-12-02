@@ -22,6 +22,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ICustomModule, resolveCustomModuleIcon } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../common/customModules.js';
 import { sortByComponentLabel } from '../common/componentSort.js';
+import { BUILT_IN_TEMPLATE_CATEGORY, BUILT_IN_TEMPLATE_IDS, isBuiltInTemplate } from '../common/builtInTemplates.js';
 
 export const CustomModulesViewPaneId = 'workbench.view.customModules.pane';
 
@@ -141,6 +142,10 @@ export class CustomModulesPane extends ViewPane {
 		const renderModuleCard = (m: ICustomModule, targetContainer: HTMLElement) => {
 			const card = append(targetContainer, $('.custom-module-card'));
 			card.setAttribute('data-module-id', m.id);
+			const builtIn = isBuiltInTemplate(m);
+			if (builtIn) {
+				card.classList.add('built-in');
+			}
 			moduleCards.push(card);
 			if (this.selectedModuleId && m.id.toLowerCase() === this.selectedModuleId.toLowerCase()) {
 				card.classList.add('selected');
@@ -228,9 +233,9 @@ export class CustomModulesPane extends ViewPane {
 					));
 				}
 
+				// CI-112: a built-in template stays in "Built-in" and cannot be deleted
 				const menuActions: IAction[] = [
-					new SubmenuAction('customModules.categorySubmenu', 'Move to Category', moveActions),
-					new Separator(),
+					...(builtIn ? [] : [new SubmenuAction('customModules.categorySubmenu', 'Move to Category', moveActions), new Separator()]),
 					new Action('customModules.editSchema', 'Edit Module Schema', undefined, true, async () => {
 						this.selectedModuleId = m.id;
 						updateSelectedCardStyle();
@@ -241,8 +246,10 @@ export class CustomModulesPane extends ViewPane {
 					new Action('customModules.previewTicket', 'Preview Ticket Template', undefined, true, async () => {
 						await this.customModulesService.openModuleTicketPreview(m);
 					}),
-					new Separator(),
-					new Action('customModules.deleteModule', 'Delete Module', undefined, true, async () => {
+					...(builtIn ? [] : [new Separator()]),
+				];
+				if (!builtIn) {
+					menuActions.push(new Action('customModules.deleteModule', 'Delete Module', undefined, true, async () => {
 						const res = await this.dialogService.confirm({
 							message: `Delete module "${m.name}"?`,
 							detail: `This will remove the YAML schema file (${m.id}.yaml). Existing entities of this type will preserve their data.`,
@@ -251,8 +258,8 @@ export class CustomModulesPane extends ViewPane {
 						if (res.confirmed) {
 							await this.customModulesService.deleteCustomModule(m.id);
 						}
-					})
-				];
+					}));
+				}
 
 				this.contextMenuService.showContextMenu({
 					getAnchor: () => ({ x: e.clientX, y: e.clientY }),
@@ -290,10 +297,41 @@ export class CustomModulesPane extends ViewPane {
 				return;
 			}
 
+			// CI-112: the built-in ticket types first, in their own fixed category (no rename / delete, canonical order)
+			const builtInModules = filtered.filter(m => isBuiltInTemplate(m))
+				.sort((a, b) => BUILT_IN_TEMPLATE_IDS.indexOf(a.id.toLowerCase()) - BUILT_IN_TEMPLATE_IDS.indexOf(b.id.toLowerCase()));
+			const userModules = filtered.filter(m => !isBuiltInTemplate(m));
+			if (builtInModules.length > 0) {
+				const isCollapsed = this.collapsedCategories.has(BUILT_IN_TEMPLATE_CATEGORY);
+				const groupEl = append(listContainer, $('.custom-modules-category-group.built-in-category'));
+				const catHeader = append(groupEl, $('.custom-modules-category-header'));
+				if (!isCollapsed) {
+					catHeader.classList.add('expanded');
+				}
+				catHeader.title = 'The built-in ticket types. Their templates can be edited like any other template, but not deleted.';
+				const headerLeft = append(catHeader, $('.custom-modules-category-header-left'));
+				append(headerLeft, $('span.custom-modules-category-chevron' + ThemeIcon.asCSSSelector(isCollapsed ? Codicon.chevronRight : Codicon.chevronDown)));
+				append(headerLeft, $('span.custom-modules-category-icon' + ThemeIcon.asCSSSelector(Codicon.lock)));
+				append(headerLeft, $('span.custom-modules-category-title', {}, BUILT_IN_TEMPLATE_CATEGORY));
+				append(headerLeft, $('span.custom-modules-category-count', {}, `(${builtInModules.length})`));
+				catHeader.onclick = () => {
+					if (this.collapsedCategories.has(BUILT_IN_TEMPLATE_CATEGORY)) {
+						this.collapsedCategories.delete(BUILT_IN_TEMPLATE_CATEGORY);
+					} else {
+						this.collapsedCategories.add(BUILT_IN_TEMPLATE_CATEGORY);
+					}
+					renderList();
+				};
+				if (!isCollapsed) {
+					const bodyEl = append(groupEl, $('.custom-modules-category-body'));
+					builtInModules.forEach(m => renderModuleCard(m, bodyEl));
+				}
+			}
+
 			// Render each Category Group
 			if (categories.length > 0) {
 				categories.forEach(cat => {
-					const catModules = filtered.filter(m => (m.category || '').toLowerCase() === cat.toLowerCase());
+					const catModules = userModules.filter(m => (m.category || '').toLowerCase() === cat.toLowerCase());
 					if (this.filterText && catModules.length === 0) {
 						return;
 					}
@@ -365,9 +403,9 @@ export class CustomModulesPane extends ViewPane {
 			}
 
 			// Uncategorized modules (always remain at root / outer level per user requirement)
-			const uncategorizedModules = filtered.filter(m => !m.category || !categories.some(c => c.toLowerCase() === (m.category || '').toLowerCase()));
+			const uncategorizedModules = userModules.filter(m => !m.category || !categories.some(c => c.toLowerCase() === (m.category || '').toLowerCase()));
 			if (uncategorizedModules.length > 0) {
-				if (categories.length > 0) {
+				if (categories.length > 0 || builtInModules.length > 0) {
 					const uncatSection = append(listContainer, $('.custom-modules-uncategorized-section'));
 					const uncatHeader = append(uncatSection, $('.custom-modules-uncategorized-header'));
 					append(uncatHeader, $('span' + ThemeIcon.asCSSSelector(Codicon.package)));
