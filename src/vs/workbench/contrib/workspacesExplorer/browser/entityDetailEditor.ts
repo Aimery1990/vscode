@@ -101,7 +101,7 @@ import { CredentialFieldPicker, createManageCredentialsLink } from '../../custom
 import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
 import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
-import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accDivider, accField, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShowMenu, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
+import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accChipRow, accDivider, accField, accFilterPill, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShowMenu, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
@@ -19047,7 +19047,6 @@ ${rawErr}
 
 			// 1. SSH Connection Settings Panel (IP, Port, Username, Password, CWD, Test Login & Open IDE Terminal)
 			const connCard = document.createElement('div');
-			connCard.style.cssText = 'display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 7px; background: rgba(16, 185, 129, 0.06); border: 1px solid rgba(16, 185, 129, 0.25);';
 			mount.appendChild(connCard);
 			// UI-80: the shared card style: a "Connection" section, secondary buttons, a status pill
 			connCard.className = 'ssh-conn-card acc-section';
@@ -19064,11 +19063,10 @@ ${rawErr}
 
 			const connIcon = document.createElement('span');
 			connIcon.className = 'codicon codicon-vm-connect';
-			connIcon.style.cssText = 'color: #34d399; font-size: 14px;';
+			connIcon.style.cssText = 'font-size: 14px;';
 			connTitleWrap.appendChild(connIcon);
 
 			const connTitle = document.createElement('span');
-			connTitle.style.cssText = 'font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #34d399;';
 			connTitle.textContent = 'SSH Connection Credentials (IP / Port / Account / Password)';
 			connIcon.classList.add(ACC_HIDDEN_CLASS);
 			connTitle.className = 'acc-section-title';
@@ -19081,16 +19079,23 @@ ${rawErr}
 			connActionsWrap.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;';
 			connHeaderRow.appendChild(connActionsWrap);
 
-			const connStatusPill = document.createElement('span');
-			connStatusPill.style.cssText = 'font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: rgba(255,255,255,0.06); color: #94a3b8; font-family: var(--vscode-editor-font-family, monospace);';
-			connStatusPill.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Ready';
+			// UI-84: no summary pill after the title (the card's target line and the fields below already show the target);
+			// this pill only reports Test Login / a failed connection (Connecting..., Connected, Connection failed) and
+			// hides again when a connection field changes
+			const connStatusPill = accPill('', 'neutral', undefined, { 'aria-live': 'polite' });
+			connStatusPill.classList.add('ssh-conn-status-pill', ACC_HIDDEN_CLASS);
 			connActionsWrap.appendChild(connStatusPill);
-			connStatusPill.classList.add('acc-pill', 'ssh-conn-status-pill');
-			connStatusPill.style.cssText = '';
+			const setConnStatus = (text: string | undefined, state: 'busy' | 'ok' | 'failed' = 'busy', detail?: string) => {
+				connStatusPill.classList.toggle(ACC_HIDDEN_CLASS, !text);
+				connStatusPill.classList.toggle('acc-pill-warning', state === 'busy');
+				connStatusPill.classList.toggle('acc-pill-success', state === 'ok');
+				connStatusPill.classList.toggle('ssh-conn-status-failed', state === 'failed');
+				connStatusPill.title = detail ?? text ?? '';
+				reset(connStatusPill, $('span.acc-pill-text', undefined, text ?? ''));
+			};
 
 			const testConnBtn = document.createElement('button');
 			testConnBtn.type = 'button';
-			testConnBtn.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 5px; background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); cursor: pointer;';
 			const testConnIcon = document.createElement('span');
 			testConnIcon.className = 'codicon codicon-plug';
 			testConnBtn.appendChild(testConnIcon);
@@ -19103,7 +19108,6 @@ ${rawErr}
 
 			const openIdeTermBtn = document.createElement('button');
 			openIdeTermBtn.type = 'button';
-			openIdeTermBtn.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 5px; background: rgba(56, 189, 248, 0.16); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); cursor: pointer;';
 			openIdeTermBtn.title = 'Open an interactive SSH session in the bottom IDE Terminal with automatic password login';
 			const openIdeIcon = document.createElement('span');
 			openIdeIcon.className = 'codicon codicon-terminal';
@@ -19191,8 +19195,14 @@ ${rawErr}
 				const eye = eyeButtons.get(inp);
 				this._instantiationService.createInstance(CredentialFieldPicker, { input: inp, fieldLabel: label, secret, extraButtons: eye ? [eye] : undefined });
 			}
-			// UI-73: one Manage Credentials link for the section, at its top-right
-			connActionsWrap.appendChild(createManageCredentialsLink(connCard.ownerDocument, this._commandService));
+			// UI-84: the one "Manage credentials" link of the section sits right under the Username / Password fields (like
+			// the AI Prompt settings' "Credential: ... Manage credentials" line and the Browser credentials table), not at
+			// the far end of the header row
+			const manageCredsLink = createManageCredentialsLink(connCard.ownerDocument, this._commandService);
+			manageCredsLink.style.marginLeft = '0';
+			connCard.appendChild($('div.acc-row.ssh-credential-actions', undefined,
+				$('span.acc-text-muted.acc-note', undefined, 'Username and password can use a stored credential (key icon).'),
+				manageCredsLink));
 
 			const getPromptPrefixText = () => {
 				const h = (sshHost || 'remote').trim() || 'remote';
@@ -19204,7 +19214,7 @@ ${rawErr}
 
 			hostInput.oninput = () => {
 				sshHost = hostInput.value.trim();
-				connStatusPill.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Ready';
+				setConnStatus(undefined);
 				updatePromptPrefix();
 				persistState();
 			};
@@ -19212,12 +19222,12 @@ ${rawErr}
 				const rawPort = portInput.value.trim();
 				const p = parseInt(rawPort, 10);
 				sshPort = !isNaN(p) && p > 0 ? p : (rawPort || 22);
-				connStatusPill.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Ready';
+				setConnStatus(undefined);
 				persistState();
 			};
 			userInput.oninput = () => {
 				sshUser = userInput.value.trim() || 'root';
-				connStatusPill.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Ready';
+				setConnStatus(undefined);
 				updatePromptPrefix();
 				persistState();
 			};
@@ -19232,256 +19242,71 @@ ${rawErr}
 			};
 
 			// 2. Collapsible Terminal & Quick Commands Panel (Collapsed by default; integrates Terminal Window + Quick Linux Commands)
-			const sshCollapsiblePanel = document.createElement('div');
-			sshCollapsiblePanel.className = 'ssh-collapsible-panel';
-			sshCollapsiblePanel.style.cssText = 'display: flex; flex-direction: column; border-radius: 7px; border: 1px solid rgba(52, 211, 153, 0.34); background: rgba(9, 13, 22, 0.55); overflow: hidden; width: 100%; box-sizing: border-box;';
+			// UI-84: both panels use the shared component card style (theme colors only; section headers, shared buttons,
+			// chips, pills, icon buttons); the behaviour is unchanged
+			const sshCollapsiblePanel = $('div.ssh-collapsible-panel.ssh-acc-panel', { style: 'display: flex; flex-direction: column; overflow: hidden; width: 100%; box-sizing: border-box;' });
 			mount.appendChild(sshCollapsiblePanel);
 
-			const sshPanelToggleBar = document.createElement('div');
-			sshPanelToggleBar.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; background: rgba(17, 24, 39, 0.9); flex-wrap: wrap; cursor: pointer; user-select: none;';
-			sshPanelToggleBar.title = 'Click to expand or collapse SSH Terminal & Command Console';
-			sshCollapsiblePanel.appendChild(sshPanelToggleBar);
+			const sshPanelToggleBar = append(sshCollapsiblePanel, $('div.ssh-panel-head', { title: 'Click to expand or collapse SSH Terminal & Command Console' }));
+			const sshPanelToggleLeft = append(sshPanelToggleBar, $('div.ssh-panel-head-title'));
+			const panelChevronIcon = append(sshPanelToggleLeft, $('span.codicon.codicon-chevron-right', { 'aria-hidden': 'true' }));
+			append(sshPanelToggleLeft, $('span.acc-section-title-text', undefined, 'Terminal'));
 
-			const sshPanelToggleLeft = document.createElement('div');
-			sshPanelToggleLeft.style.cssText = 'display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; color: #6ee7b7; cursor: pointer; user-select: none; min-width: 0; flex-wrap: wrap;';
-			sshPanelToggleBar.appendChild(sshPanelToggleLeft);
-
-			const panelChevronIcon = document.createElement('span');
-			panelChevronIcon.className = 'codicon codicon-chevron-right';
-			panelChevronIcon.style.cssText = 'font-size: 12px; color: #34d399;';
-			sshPanelToggleLeft.appendChild(panelChevronIcon);
-
-			const panelTermIcon = document.createElement('span');
-			panelTermIcon.className = 'codicon codicon-terminal';
-			panelTermIcon.style.cssText = 'font-size: 12px; color: #34d399;';
-			sshPanelToggleLeft.appendChild(panelTermIcon);
-
-			const panelTitleText = document.createElement('span');
-			panelTitleText.textContent = 'SSH Terminal & Command Console';
-			sshCollapsiblePanel.classList.add('ssh-acc-panel');
-			panelTermIcon.classList.add(ACC_HIDDEN_CLASS);
-			panelTitleText.textContent = 'Terminal';
-			sshPanelToggleLeft.appendChild(panelTitleText);
-
-			const sshCollapsibleBody = document.createElement('div');
-			sshCollapsibleBody.className = 'ssh-collapsible-operation-body';
-			sshCollapsibleBody.style.cssText = 'display: none; flex-direction: column; gap: 10px; padding: 10px 11px; border-top: 1px solid rgba(52, 211, 153, 0.2); width: 100%; box-sizing: border-box;';
-			sshCollapsiblePanel.appendChild(sshCollapsibleBody);
+			const sshCollapsibleBody = append(sshCollapsiblePanel, $('div.ssh-collapsible-operation-body.ssh-panel-body', { style: 'display: none;' }));
 
 			// 2a. Terminal Display Window
-			const termContainer = document.createElement('div');
-			termContainer.style.cssText = 'display: flex; flex-direction: column; border-radius: 7px; overflow: hidden; border: 1px solid rgba(16, 185, 129, 0.35); background: #090d16; box-shadow: inset 0 2px 10px rgba(0,0,0,0.6);';
-			sshCollapsibleBody.appendChild(termContainer);
-
-			const termHeader = document.createElement('div');
-			termHeader.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; background: #111827; border-bottom: 1px solid rgba(255,255,255,0.08); gap: 8px; flex-wrap: wrap;';
-			termContainer.appendChild(termHeader);
-
-			const termHeaderLeft = document.createElement('div');
-			termHeaderLeft.style.cssText = 'display: flex; align-items: center; gap: 8px; min-width: 0; user-select: none;';
-			termHeader.appendChild(termHeaderLeft);
-
-			const dotsWrap = document.createElement('div');
-			dotsWrap.style.cssText = 'display: flex; align-items: center; gap: 5px; flex-shrink: 0;';
-			['#ef4444', '#f59e0b', '#10b981'].forEach(col => {
-				const dot = document.createElement('span');
-				dot.style.cssText = `width: 9px; height: 9px; border-radius: 50%; background: ${col}; display: inline-block; opacity: 0.85;`;
-				dotsWrap.appendChild(dot);
-			});
-			termHeaderLeft.appendChild(dotsWrap);
-
-			const termTitleLabel = document.createElement('span');
-			termTitleLabel.style.cssText = 'font-size: 11px; font-family: var(--vscode-editor-font-family, monospace); color: #94a3b8; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
-			termTitleLabel.textContent = `bash — ${getPromptPrefixText()}`;
-			termHeaderLeft.appendChild(termTitleLabel);
-
-			const termHeaderRight = document.createElement('div');
-			termHeaderRight.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto;';
-			termHeader.appendChild(termHeaderRight);
-
-			const copyTermBtn = document.createElement('button');
-			copyTermBtn.type = 'button';
-			copyTermBtn.style.cssText = 'padding: 2px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: #cbd5e1; border: 1px solid rgba(255,255,255,0.14); cursor: pointer; white-space: nowrap;';
-			copyTermBtn.title = 'Copy full terminal screen content to clipboard';
-			copyTermBtn.textContent = 'Copy';
-			termHeaderRight.appendChild(copyTermBtn);
-
-			const clearTermBtn = document.createElement('button');
-			clearTermBtn.type = 'button';
-			clearTermBtn.style.cssText = 'padding: 2px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: #cbd5e1; border: 1px solid rgba(255,255,255,0.14); cursor: pointer; white-space: nowrap;';
-			clearTermBtn.title = 'Clear terminal screen content';
-			clearTermBtn.textContent = 'Clear';
-			termHeaderRight.appendChild(clearTermBtn);
+			const termContainer = append(sshCollapsibleBody, $('div.ssh-terminal-box'));
+			const termHeader = append(termContainer, $('div.ssh-terminal-head'));
+			const termTitleLabel = append(termHeader, $('span.ssh-terminal-title', undefined, `bash — ${getPromptPrefixText()}`));
+			const copyTermBtn = accIconButton(Codicon.copy, 'Copy full terminal screen content to clipboard', undefined, 'ssh-terminal-copy-btn');
+			const clearTermBtn = accIconButton(Codicon.clearAll, 'Clear terminal screen content', undefined, 'ssh-terminal-clear-btn');
+			append(termHeader, $('span.ssh-terminal-actions', undefined, copyTermBtn, clearTermBtn));
 
 			const termInitialPlaceholder = `# SSH Terminal ready. Configure IP, Port, Username, and Password above, then click a Quick Command or send Linux commands below.`;
-			const termViewport = part('pres', document.createElement('pre'));
-			termViewport.style.cssText = 'margin: 0; padding: 10px 14px; min-height: 140px; max-height: 240px; overflow-y: auto; font-family: var(--vscode-editor-font-family, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace); font-size: 11.5px; line-height: 1.55; color: #d1fae5; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; cursor: text;';
+			const termViewport = part('pres', $<HTMLPreElement>('pre.ssh-terminal-screen'));
 			termViewport.textContent = sshOutput || termInitialPlaceholder;
 			termContainer.appendChild(termViewport);
 
-			// 2b. Independent Collapsible Panel: SSH Command Send
-			const multiCmdCard = document.createElement('div');
-			multiCmdCard.className = 'ssh-multi-command-card';
-			multiCmdCard.style.cssText = 'display: flex; flex-direction: column; border-radius: 7px; border: 1px solid rgba(52, 211, 153, 0.34); background: rgba(15, 23, 42, 0.8); overflow: hidden; width: 100%; box-sizing: border-box;';
+			// 2b. Independent Collapsible Panel: SSH Command Send ("Commands")
+			const multiCmdCard = $('div.ssh-multi-command-card.ssh-acc-panel', { style: 'display: flex; flex-direction: column; overflow: hidden; width: 100%; box-sizing: border-box;' });
 			mount.appendChild(multiCmdCard);
 
-			const multiCmdHeader = document.createElement('div');
-			multiCmdHeader.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; background: rgba(17, 24, 39, 0.9); flex-wrap: wrap;';
-			multiCmdCard.appendChild(multiCmdHeader);
+			const multiCmdHeader = append(multiCmdCard, $('div.ssh-panel-head'));
+			const multiCmdTitleWrap = append(multiCmdHeader, $('div.ssh-panel-head-title', { title: 'Click to expand or collapse SSH Command Send' }));
+			const cmdBarsChevronIcon = append(multiCmdTitleWrap, $('span.codicon.codicon-chevron-right', { 'aria-hidden': 'true' }));
+			append(multiCmdTitleWrap, $('span.acc-section-title-text', undefined, 'Commands'));
+			const panelCmdCountBadge = append(multiCmdTitleWrap, accPill(formatPanelCmdBadgeText()));
+			panelCmdCountBadge.classList.add('ssh-cmd-count-pill');
 
-			const multiCmdTitleWrap = document.createElement('div');
-			multiCmdTitleWrap.style.cssText = 'display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; color: #6ee7b7; cursor: pointer; user-select: none; min-width: 0; flex-wrap: wrap;';
-			multiCmdTitleWrap.title = 'Click to expand or collapse SSH Command Send';
-			multiCmdHeader.appendChild(multiCmdTitleWrap);
+			const addCmdRowBtn = accButton('Add command', 'secondary', { icon: Codicon.add, small: true, className: 'ssh-add-command-btn', attrs: { title: 'Add a new SSH command send bar' } });
+			const runAllCmdsBtn = accButton('Run All', 'primary', { small: true, className: 'ssh-run-all-btn', attrs: { title: 'Execute all SSH command send bars sequentially (#1 → #2 → ...)' } });
+			const runAllCmdsBtnLabel = runAllCmdsBtn.lastElementChild as HTMLElement;
+			append(multiCmdHeader, $('div.ssh-panel-head-actions', undefined, addCmdRowBtn, runAllCmdsBtn));
 
-			const cmdBarsChevronIcon = document.createElement('span');
-			cmdBarsChevronIcon.className = 'codicon codicon-chevron-right';
-			cmdBarsChevronIcon.style.cssText = 'font-size: 12px; color: #34d399;';
-			multiCmdTitleWrap.appendChild(cmdBarsChevronIcon);
+			const multiCmdBody = append(multiCmdCard, $('div.ssh-multi-command-body.ssh-panel-body', { style: 'display: none;' }));
 
-			const listIcon = document.createElement('span');
-			listIcon.className = 'codicon codicon-list-ordered';
-			listIcon.style.cssText = 'font-size: 12px; color: #34d399;';
-			multiCmdTitleWrap.appendChild(listIcon);
-
-			const multiCmdTitleText = document.createElement('span');
-			multiCmdTitleText.textContent = 'SSH Command Send';
-			multiCmdCard.classList.add('ssh-acc-panel');
-			listIcon.classList.add(ACC_HIDDEN_CLASS);
-			multiCmdTitleText.textContent = 'Commands';
-			multiCmdTitleWrap.appendChild(multiCmdTitleText);
-
-			const panelCmdCountBadge = document.createElement('span');
-			panelCmdCountBadge.style.cssText = 'font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 10px; background: rgba(16, 185, 129, 0.14); color: #a7f3d0; border: 1px solid rgba(52, 211, 153, 0.3); font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap;';
-			panelCmdCountBadge.textContent = formatPanelCmdBadgeText();
-			multiCmdTitleWrap.appendChild(panelCmdCountBadge);
-			panelCmdCountBadge.classList.add('acc-pill');
-			panelCmdCountBadge.style.cssText = '';
-
-			const multiCmdBtns = document.createElement('div');
-			multiCmdBtns.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto;';
-			multiCmdHeader.appendChild(multiCmdBtns);
-
-			const addCmdRowBtn = document.createElement('button');
-			addCmdRowBtn.type = 'button';
-			addCmdRowBtn.style.cssText = 'display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.4); cursor: pointer; white-space: nowrap;';
-			addCmdRowBtn.title = 'Add a new SSH command send bar';
-			const addCmdIcon = document.createElement('span');
-			addCmdIcon.className = 'codicon codicon-add';
-			addCmdIcon.style.fontSize = '11px';
-			addCmdRowBtn.appendChild(addCmdIcon);
-			const addCmdLbl = document.createElement('span');
-			addCmdLbl.textContent = 'Add Command';
-			addCmdRowBtn.appendChild(addCmdLbl);
-			multiCmdBtns.appendChild(addCmdRowBtn);
-			addCmdRowBtn.className = 'acc-btn acc-btn-secondary acc-btn-small ssh-add-command-btn';
-			addCmdRowBtn.style.cssText = '';
-
-			const runAllCmdsBtn = document.createElement('button');
-			runAllCmdsBtn.type = 'button';
-			runAllCmdsBtn.style.cssText = 'display: inline-flex; align-items: center; gap: 4px; padding: 3px 11px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(16, 185, 129, 0.28); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.6); cursor: pointer; white-space: nowrap;';
-			runAllCmdsBtn.title = 'Execute all SSH command send bars sequentially (#1 → #2 → ...)';
-			const runAllCmdsIcon = document.createElement('span');
-			runAllCmdsIcon.className = 'codicon codicon-run-all';
-			runAllCmdsIcon.style.fontSize = '11px';
-			runAllCmdsBtn.appendChild(runAllCmdsIcon);
-			const runAllCmdsBtnLabel = document.createElement('span');
-			runAllCmdsBtnLabel.textContent = 'Run All';
-			runAllCmdsBtn.appendChild(runAllCmdsBtnLabel);
-			multiCmdBtns.appendChild(runAllCmdsBtn);
-			runAllCmdsBtn.className = 'acc-btn acc-btn-primary acc-btn-small ssh-run-all-btn';
-			runAllCmdsBtn.style.cssText = '';
-			runAllCmdsIcon.classList.add(ACC_HIDDEN_CLASS);
-
-			const multiCmdBody = document.createElement('div');
-			multiCmdBody.className = 'ssh-multi-command-body';
-			multiCmdBody.style.cssText = 'display: none; flex-direction: column; gap: 8px; padding: 10px 12px; border-top: 1px solid rgba(52, 211, 153, 0.2); width: 100%; box-sizing: border-box;';
-			multiCmdCard.appendChild(multiCmdBody);
-
-			// Quick Linux Commands Bar (Moved inside SSH Command Send panel; displays 2 rows by default; toggle More / Less chip)
-			const quickCard = document.createElement('div');
-			quickCard.style.cssText = 'display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.24); border: 1px solid rgba(255, 255, 255, 0.1);';
-			multiCmdBody.appendChild(quickCard);
-
-			const quickHeader = document.createElement('div');
-			quickHeader.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;';
-			quickCard.appendChild(quickHeader);
-
-			const quickTitleLeft = document.createElement('div');
-			quickTitleLeft.style.cssText = 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;';
-			quickHeader.appendChild(quickTitleLeft);
-
-			const quickTitle = document.createElement('span');
-			quickTitle.style.cssText = 'font-size: 11px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.04em;';
-			quickTitle.textContent = 'Quick Linux Commands';
-			quickTitleLeft.appendChild(quickTitle);
-
-			const quickRightBtns = document.createElement('div');
-			quickRightBtns.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;';
-			quickHeader.appendChild(quickRightBtns);
-
-			const addQuickToggleBtn = document.createElement('button');
-			addQuickToggleBtn.type = 'button';
-			addQuickToggleBtn.style.cssText = 'padding: 2px 8px; font-size: 10.5px; font-weight: 600; border-radius: 4px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); cursor: pointer;';
-			addQuickToggleBtn.textContent = '+ Add Shortcut';
-			quickRightBtns.appendChild(addQuickToggleBtn);
-
-			const resetQuickBtn = document.createElement('button');
-			resetQuickBtn.type = 'button';
-			resetQuickBtn.style.cssText = 'padding: 2px 8px; font-size: 10px; border-radius: 4px; background: rgba(255, 255, 255, 0.05); color: rgba(255, 255, 255, 0.7); border: 1px solid rgba(255, 255, 255, 0.12); cursor: pointer;';
-			resetQuickBtn.textContent = 'Reset Defaults';
-			quickRightBtns.appendChild(resetQuickBtn);
+			// Quick commands (inside the Commands panel; two rows of shortcuts by default, "+N More..." / "Less")
+			const quickCard = append(multiCmdBody, $('div.acc-section.ssh-quick-commands'));
+			const addQuickToggleBtn = accButton('Add shortcut', 'secondary', { icon: Codicon.add, small: true, className: 'ssh-add-shortcut-btn', attrs: { title: 'Add a quick command shortcut' } });
+			const resetQuickBtn = accButton('Reset defaults', 'secondary', { icon: Codicon.discard, small: true, className: 'ssh-reset-shortcuts-btn', attrs: { title: 'Restore the default quick commands' } });
+			append(quickCard, ...accSectionHeader('Quick commands', { aside: [addQuickToggleBtn, resetQuickBtn], className: 'ssh-quick-header' }));
 
 			let activeCategory = 'All';
-			const catRow = document.createElement('div');
-			catRow.style.cssText = 'display: flex; align-items: center; gap: 5px; flex-wrap: wrap;';
-			quickCard.appendChild(catRow);
+			const catRow = append(quickCard, $('div.acc-filter-row.ssh-quick-categories', { role: 'group', 'aria-label': 'Quick command categories' }));
 
-			const addQuickForm = document.createElement('div');
-			addQuickForm.style.cssText = 'display: none; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 8px; border-radius: 5px; background: rgba(56, 189, 248, 0.07); border: 1px solid rgba(56, 189, 248, 0.25);';
-			quickCard.appendChild(addQuickForm);
+			const addQuickForm = append(quickCard, $('div.acc-row.ssh-quick-add-form', { style: 'display: none;' }));
+			const newQuickLabelInp = append(addQuickForm, $<HTMLInputElement>('input.acc-input.ssh-quick-label-input', { type: 'text', placeholder: 'Label (e.g. Tail Nginx Log)', 'aria-label': 'Shortcut label' }));
+			const newQuickCmdInp = append(addQuickForm, $<HTMLInputElement>('input.acc-input.acc-input-mono.ssh-quick-command-input', { type: 'text', spellcheck: 'false', placeholder: 'Command (e.g. tail -n 50 /var/log/nginx/error.log)', 'aria-label': 'Shortcut command' }));
+			const newQuickCatSelect = $<HTMLSelectElement>('select', { 'aria-label': 'Shortcut category' });
+			['System', 'Files', 'Network', 'Docker', 'Custom'].forEach(c => append(newQuickCatSelect, $<HTMLOptionElement>('option', { value: c }, c)));
+			append(addQuickForm, $('div.ssh-quick-category-select', undefined, accSelectWrap(newQuickCatSelect)));
+			const saveQuickBtn = append(addQuickForm, accButton('Add', 'primary', { small: true, className: 'ssh-quick-save-btn' }));
 
-			const newQuickLabelInp = document.createElement('input');
-			newQuickLabelInp.type = 'text';
-			newQuickLabelInp.placeholder = 'Label (e.g. Tail Nginx Log)';
-			newQuickLabelInp.style.cssText = 'padding: 4px 7px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.16); background: rgba(0,0,0,0.35); color: inherit; width: 150px;';
-			addQuickForm.appendChild(newQuickLabelInp);
+			const chipsWrap = append(quickCard, accChipRow([], 'ssh-quick-chips'));
 
-			const newQuickCmdInp = document.createElement('input');
-			newQuickCmdInp.type = 'text';
-			newQuickCmdInp.placeholder = 'Command (e.g. tail -n 50 /var/log/nginx/error.log)';
-			newQuickCmdInp.style.cssText = 'flex: 1; min-width: 200px; padding: 4px 7px; font-size: 11px; font-family: var(--vscode-editor-font-family, monospace); border-radius: 4px; border: 1px solid rgba(255,255,255,0.16); background: rgba(0,0,0,0.35); color: inherit;';
-			addQuickForm.appendChild(newQuickCmdInp);
-
-			const newQuickCatSelect = document.createElement('select');
-			newQuickCatSelect.style.cssText = 'padding: 4px 7px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.16); background: var(--vscode-dropdown-background, #1e1e1e); color: inherit;';
-			['System', 'Files', 'Network', 'Docker', 'Custom'].forEach(c => {
-				const opt = document.createElement('option');
-				opt.value = c;
-				opt.textContent = c;
-				newQuickCatSelect.appendChild(opt);
-			});
-			addQuickForm.appendChild(newQuickCatSelect);
-
-			const saveQuickBtn = document.createElement('button');
-			saveQuickBtn.type = 'button';
-			saveQuickBtn.style.cssText = 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: rgba(16, 185, 129, 0.22); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); cursor: pointer;';
-			saveQuickBtn.textContent = 'Add';
-			addQuickForm.appendChild(saveQuickBtn);
-
-			const chipsWrap = document.createElement('div');
-			chipsWrap.style.cssText = 'display: flex; align-items: center; gap: 5px; flex-wrap: wrap; width: 100%;';
-			quickCard.appendChild(chipsWrap);
-
-			// Reference Token Insertion Row (supports {Field Label} interpolation in active command bar or connection input)
-			const refChipsRow = document.createElement('div');
-			refChipsRow.style.cssText = 'display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding: 4px 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.03); border: 1px dashed rgba(255,255,255,0.1);';
-			multiCmdBody.appendChild(refChipsRow);
-
-			const refLabel = document.createElement('span');
-			refLabel.style.cssText = 'font-size: 10px; opacity: 0.7;';
-			refLabel.textContent = 'Insert Ticket Variable:';
-			refChipsRow.appendChild(refLabel);
+			// Command rows, then the "+ {Field}" insert chips under them (like the AI Prompt card): a chip puts {Field} into
+			// the command (or connection field) last focused
+			const cmdRowsContainer = append(multiCmdBody, $('div.ssh-cmd-rows'));
 
 			const refTokens: string[] = ['Title', 'Description'];
 			if (this._lastCustomModule?.fields) {
@@ -19500,13 +19325,10 @@ ${rawErr}
 					}
 				}
 			}
-			refTokens.forEach(tok => {
-				const tokBtn = document.createElement('button');
-				tokBtn.type = 'button';
-				tokBtn.style.cssText = 'padding: 1px 6px; font-size: 10px; font-family: var(--vscode-editor-font-family, monospace); border-radius: 8px; background: rgba(56, 189, 248, 0.12); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.3); cursor: pointer;';
-				tokBtn.textContent = `{${tok}}`;
-				tokBtn.title = `Insert {${tok}} into active SSH input`;
-				tokBtn.onmousedown = (ev) => { ev.stopPropagation(); };
+			const SSH_VISIBLE_REF_CHIPS = 4;
+			const refChips = refTokens.map(tok => {
+				const tokBtn = accChip(`+ {${tok}}`, { title: `Insert {${tok}} into active SSH input`, 'data-insert': `{${tok}}` }, 'ssh-ref-chip');
+				tokBtn.onmousedown = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
 				tokBtn.onclick = (ev) => {
 					ev.preventDefault();
 					ev.stopPropagation();
@@ -19520,12 +19342,21 @@ ${rawErr}
 					targetInp.focus();
 					targetInp.setSelectionRange(start + tokenStr.length, start + tokenStr.length);
 				};
-				refChipsRow.appendChild(tokBtn);
+				return tokBtn;
 			});
-
-			const cmdRowsContainer = document.createElement('div');
-			cmdRowsContainer.style.cssText = 'display: flex; flex-direction: column; gap: 6px; width: 100%;';
-			multiCmdBody.appendChild(cmdRowsContainer);
+			const hiddenRefChips = refChips.slice(SSH_VISIBLE_REF_CHIPS);
+			hiddenRefChips.forEach(chip => chip.classList.add(ACC_HIDDEN_CLASS));
+			const refMoreChip = accChip(`+${hiddenRefChips.length} More...`, { title: 'Show / hide more ticket fields' }, 'acc-chip-more ssh-ref-more');
+			refMoreChip.onmousedown = (ev) => { ev.stopPropagation(); };
+			refMoreChip.onclick = (ev) => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				const show = hiddenRefChips[0]?.classList.contains(ACC_HIDDEN_CLASS) ?? false;
+				hiddenRefChips.forEach(chip => chip.classList.toggle(ACC_HIDDEN_CLASS, !show));
+				refMoreChip.textContent = show ? 'Less' : `+${hiddenRefChips.length} More...`;
+			};
+			const refChipsRow = append(multiCmdBody, accChipRow([...refChips, ...(hiddenRefChips.length ? [refMoreChip] : [])], 'ssh-ref-chips'));
+			refChipsRow.setAttribute('aria-label', 'Insert ticket variable');
 
 			// Set once the quick-commands list exists (further below); expanding before that only toggles visibility
 			const quickCommandsOnExpand: { refresh?: () => void } = {};
@@ -19555,7 +19386,7 @@ ${rawErr}
 			updatePromptPrefix = () => {
 				const p = getPromptPrefixText();
 				termTitleLabel.textContent = `bash — ${p}`;
-				cmdRowPromptLabels.forEach(lbl => { lbl.textContent = p; });
+				cmdRowPromptLabels.forEach(lbl => { lbl.textContent = p; lbl.title = p; });
 				panelCmdCountBadge.textContent = formatPanelCmdBadgeText();
 			};
 
@@ -19595,28 +19426,25 @@ ${rawErr}
 
 			const sshOutStatusBadge = document.createElement('span');
 			sshOutStatusBadge.className = 'ssh-run-status-badge';
-			sshOutStatusBadge.style.cssText = 'font-size: 10.5px; padding: 1px 7px; border-radius: 4px; background: rgba(255,255,255,0.06); opacity: 0.9; display: none;';
+			sshOutStatusBadge.style.cssText = 'display: none;';
 			sshOutputHeaderLeft.appendChild(sshOutStatusBadge);
 			sshOutStatusBadge.classList.add('acc-pill');
+			// UI-84: the run state colors come from the theme (shared pill variants), not inline colors
+			const paintOutStatus = (state: 'busy' | 'ok' | 'failed') => {
+				sshOutStatusBadge.classList.toggle('acc-pill-warning', state === 'busy');
+				sshOutStatusBadge.classList.toggle('acc-pill-success', state === 'ok');
+				sshOutStatusBadge.classList.toggle('ssh-conn-status-failed', state === 'failed');
+			};
 
 			const sshOutputActions = document.createElement('div');
 			sshOutputActions.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto;';
 			sshOutputHeader.appendChild(sshOutputActions);
 
-			const outLinesWrap = document.createElement('div');
-			outLinesWrap.style.cssText = 'display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 4px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(52, 211, 153, 0.28);';
-			outLinesWrap.title = 'Retain only the last N lines per command in the JSON Output array';
-			const outLinesLabel = document.createElement('span');
-			outLinesLabel.style.cssText = 'font-size: 10px; font-weight: 600; color: #6ee7b7; white-space: nowrap;';
-			outLinesLabel.textContent = 'Output Lines:';
-			outLinesWrap.appendChild(outLinesLabel);
-			const outLinesInp = document.createElement('input');
-			outLinesInp.type = 'number';
-			outLinesInp.min = '1';
-			outLinesInp.max = '5000';
+			// UI-84: "Output lines [50]": a label and a small field of the shared style
+			const outLinesInp = $<HTMLInputElement>('input.acc-input.acc-input-mono.ssh-output-lines-input', { type: 'number', min: '1', max: '5000', 'aria-label': 'Output lines per command' });
 			outLinesInp.value = String(sshOutputLines);
-			outLinesInp.style.cssText = 'width: 52px; padding: 1px 4px; font-size: 10.5px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.45); color: #f8fafc; font-family: var(--vscode-editor-font-family, monospace); text-align: center; box-sizing: border-box;';
-			outLinesWrap.appendChild(outLinesInp);
+			const outLinesWrap = $('label.acc-toggle-row.ssh-output-lines', { title: 'Retain only the last N lines per command in the JSON Output array' },
+				$('span.acc-toggle-row-label', undefined, 'Output lines'), outLinesInp);
 			sshOutputActions.appendChild(outLinesWrap);
 
 			const copySshOutBtn = document.createElement('button');
@@ -19675,7 +19503,7 @@ ${rawErr}
 				if (runState) {
 					sshOutStatusBadge.style.display = 'inline-block';
 					sshOutStatusBadge.textContent = runState.text;
-					sshOutStatusBadge.style.color = runState.ok ? '#10b981' : '#f87171';
+					paintOutStatus(runState.ok ? 'ok' : 'failed');
 					sshOutStatusBadge.title = lastError ?? '';
 				}
 			} else {
@@ -19758,7 +19586,7 @@ ${rawErr}
 				runAllCmdsBtnLabel.textContent = (running && mode === 'all') ? 'Running...' : 'Run All';
 				cmdRowRunButtons.forEach((item, idx) => {
 					item.btn.disabled = running;
-					item.label.textContent = (running && mode === 'single' && activeRowIdx === idx) ? 'Sending...' : '\u25B7 Send';
+					item.label.textContent = (running && mode === 'single' && activeRowIdx === idx) ? 'Sending...' : 'Send';
 				});
 			};
 
@@ -19784,8 +19612,7 @@ ${rawErr}
 				}
 
 				setButtonsRunningState(true, undefined, 'connect');
-				connStatusPill.textContent = `Connecting to ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)}...`;
-				connStatusPill.style.color = '#fbbf24';
+				setConnStatus('Connecting...', 'busy', `Connecting to ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)}...`);
 
 				try {
 					const batchRes = await runtime.executeSshBatchCommands({
@@ -19811,18 +19638,15 @@ ${rawErr}
 
 					if (!batchRes.success || batchRes.connectionFailed) {
 						const errMsg = batchRes.error || `SSH Connection Failed (${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)})`;
-						connStatusPill.textContent = `Connection Failed · ${interpolatedHost}:${interpolatedPort}`;
-						connStatusPill.style.color = '#f87171';
+						setConnStatus('Connection failed', 'failed', `Connection failed · ${interpolatedHost}:${interpolatedPort}`);
 						this._notificationService.error(errMsg);
 					} else {
-						connStatusPill.textContent = `Connected · ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)} (${batchRes.durationMs}ms)`;
-						connStatusPill.style.color = '#34d399';
+						setConnStatus(`Connected (${batchRes.durationMs}ms)`, 'ok', `Connected · ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)} (${batchRes.durationMs}ms)`);
 					}
 					persistState(true);
 				} catch (err) {
 					const errMsg = (err as Error | undefined)?.message || String(err);
-					connStatusPill.textContent = 'Connection Failed';
-					connStatusPill.style.color = '#f87171';
+					setConnStatus('Connection failed', 'failed', errMsg);
 					this._notificationService.error(`SSH Connection Failed: ${errMsg}`);
 				} finally {
 					setButtonsRunningState(false);
@@ -19881,9 +19705,8 @@ ${rawErr}
 				setButtonsRunningState(true, targetRowIdx, mode);
 				sshOutStatusBadge.style.display = 'inline-block';
 				sshOutStatusBadge.textContent = `Running 0/${totalCmdCount}...`;
-				sshOutStatusBadge.style.color = '#fbbf24';
-				connStatusPill.textContent = `Running (${totalCmdCount} cmd${totalCmdCount > 1 ? 's' : ''}) on ${sshTargetLabel(interpolatedUser, interpolatedHost)}...`;
-				connStatusPill.style.color = '#fbbf24';
+				paintOutStatus('busy');
+				setConnStatus(undefined);
 
 				try {
 					const batchRes = await runtime.executeSshBatchCommands({
@@ -19952,16 +19775,14 @@ ${rawErr}
 					if (!batchRes.success || batchRes.connectionFailed) {
 						const connErrMsg = batchRes.error || `SSH Connection Failed (${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)})`;
 						sshOutStatusBadge.textContent = sshRunStatus({ error: connErrMsg, durationMs: batchRes.durationMs })?.text ?? 'Failed';
-						sshOutStatusBadge.style.color = '#f87171';
-						connStatusPill.textContent = `Connection Failed · ${interpolatedHost}:${interpolatedPort}`;
-						connStatusPill.style.color = '#f87171';
+						paintOutStatus('failed');
+						setConnStatus('Connection failed', 'failed', `Connection failed · ${interpolatedHost}:${interpolatedPort}`);
 						this._notificationService.error(connErrMsg);
 					} else {
 						const runState = sshRunStatus({ exitCode: lastExitCode, durationMs: lastDurationMs });
 						sshOutStatusBadge.textContent = runState?.text ?? `${batchRes.durationMs}ms`;
-						sshOutStatusBadge.style.color = runState && !runState.ok ? '#f87171' : '#10b981';
-						connStatusPill.textContent = `Connected · ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)}`;
-						connStatusPill.style.color = '#34d399';
+						paintOutStatus(runState && !runState.ok ? 'failed' : 'ok');
+						setConnStatus(undefined);
 					}
 					sshOutStatusBadge.title = lastError ?? '';
 					persistState(true);
@@ -19980,9 +19801,8 @@ ${rawErr}
 					sshOutStatusBadge.style.display = 'inline-block';
 					sshOutStatusBadge.textContent = sshRunStatus({ error: errMsg })?.text ?? 'Failed';
 					sshOutStatusBadge.title = errMsg;
-					sshOutStatusBadge.style.color = '#f87171';
-					connStatusPill.textContent = 'Connection Failed';
-					connStatusPill.style.color = '#f87171';
+					paintOutStatus('failed');
+					setConnStatus('Connection failed', 'failed', errMsg);
 					persistState(true);
 				} finally {
 					setButtonsRunningState(false);
@@ -20003,29 +19823,17 @@ ${rawErr}
 				const currentPrefix = getPromptPrefixText();
 
 				sshCommands.forEach((cmdVal, rowIdx) => {
-					const rowBar = document.createElement('div');
-					rowBar.className = 'ssh-cmd-row';
-					rowBar.style.cssText = 'display: flex; align-items: center; gap: 7px; padding: 5px 8px; border-radius: 5px; background: #090d16; border: 1px solid rgba(52, 211, 153, 0.28); width: 100%; box-sizing: border-box;';
-					cmdRowsContainer.appendChild(rowBar);
-
-					const seqBadge = document.createElement('span');
-					seqBadge.style.cssText = 'font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 3px; background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.3); font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap; user-select: none; flex-shrink: 0;';
-					seqBadge.title = `Command #${rowIdx + 1} (executed sequentially)`;
-					seqBadge.textContent = `#${rowIdx + 1}`;
-					rowBar.appendChild(seqBadge);
-
-					const rowPromptLbl = document.createElement('span');
-					rowPromptLbl.style.cssText = 'font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; font-weight: 700; color: #34d399; user-select: none; flex-shrink: 0; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
-					rowPromptLbl.textContent = currentPrefix;
-					rowBar.appendChild(rowPromptLbl);
+					// UI-84: a command row is a field of the shared style: "#n" pill, the prompt (user@host:folder$), the
+					// command input, a secondary "Send" button and a remove icon button; the focus ring comes from the theme
+					const rowBar = append(cmdRowsContainer, $('div.ssh-cmd-row'));
+					const seqBadge = append(rowBar, accPill(`#${rowIdx + 1}`, 'mono', undefined, { title: `Command #${rowIdx + 1} (executed sequentially)` }));
+					seqBadge.classList.add('ssh-cmd-seq');
+					const rowPromptLbl = append(rowBar, $('span.ssh-cmd-prompt', { title: currentPrefix }, currentPrefix));
 					cmdRowPromptLabels.push(rowPromptLbl);
 
-					const rowInput = document.createElement('input');
-					rowInput.type = 'text';
+					const rowInput = append(rowBar, $<HTMLInputElement>('input.ssh-cmd-input', { type: 'text', spellcheck: 'false', 'aria-label': `Command #${rowIdx + 1}` }));
 					rowInput.value = cmdVal;
 					rowInput.placeholder = 'Enter Linux command or {Variable} (e.g. cd {dir} && ls -la)...';
-					rowInput.style.cssText = 'flex: 1; min-width: 0; padding: 4px 6px; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; color: #f8fafc; background: transparent; border: none; outline: none;';
-					rowBar.appendChild(rowInput);
 					cmdInputElements.push(rowInput);
 					if (rowIdx === activeCmdRowIdx && activeTargetInput === undefined) {
 						activeTargetInput = rowInput;
@@ -20034,10 +19842,6 @@ ${rawErr}
 					rowInput.onfocus = () => {
 						activeCmdRowIdx = rowIdx;
 						activeTargetInput = rowInput;
-						rowBar.style.borderColor = '#34d399';
-					};
-					rowInput.onblur = () => {
-						rowBar.style.borderColor = 'rgba(52, 211, 153, 0.28)';
 					};
 					rowInput.oninput = () => {
 						sshCommands[rowIdx] = rowInput.value;
@@ -20053,14 +19857,8 @@ ${rawErr}
 						}
 					};
 
-					const rowRunBtn = document.createElement('button');
-					rowRunBtn.type = 'button';
-					rowRunBtn.style.cssText = 'display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; font-size: 11px; font-weight: 700; border-radius: 4px; background: rgba(16, 185, 129, 0.25); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.55); cursor: pointer; flex-shrink: 0; white-space: nowrap;';
-					rowRunBtn.title = `Send & Execute Command #${rowIdx + 1}`;
-					const rowRunLbl = document.createElement('span');
-					rowRunLbl.textContent = '\u25B7 Send';
-					rowRunBtn.appendChild(rowRunLbl);
-					rowBar.appendChild(rowRunBtn);
+					const rowRunBtn = append(rowBar, accButton('Send', 'secondary', { icon: Codicon.play, small: true, className: 'ssh-cmd-send-btn', attrs: { title: `Send & Execute Command #${rowIdx + 1}` } }));
+					const rowRunLbl = rowRunBtn.lastElementChild as HTMLElement;
 					cmdRowRunButtons.push({ btn: rowRunBtn, label: rowRunLbl });
 					rowRunBtn.onmousedown = (ev) => { ev.stopPropagation(); };
 					rowRunBtn.onclick = (ev) => {
@@ -20069,16 +19867,7 @@ ${rawErr}
 						executeCommandSequence('single', rowIdx);
 					};
 
-					const rowDelBtn = document.createElement('button');
-					rowDelBtn.type = 'button';
-					rowDelBtn.style.cssText = 'padding: 3px 6px; font-size: 11px; border-radius: 4px; cursor: pointer; background: transparent; border: 1px solid rgba(255, 255, 255, 0.12); color: #94a3b8; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;';
-					rowDelBtn.title = sshCommands.length > 1 ? `Remove Command Bar #${rowIdx + 1}` : 'Clear command';
-					rowDelBtn.dataset.destructive = 'true';
-					const delIcon = document.createElement('span');
-					delIcon.className = 'codicon codicon-close';
-					delIcon.style.fontSize = '11px';
-					rowDelBtn.appendChild(delIcon);
-					rowBar.appendChild(rowDelBtn);
+					const rowDelBtn = append(rowBar, accIconButton(Codicon.close, sshCommands.length > 1 ? `Remove Command Bar #${rowIdx + 1}` : 'Clear command', { 'data-destructive': 'true' }, 'ssh-cmd-remove-btn'));
 					rowDelBtn.onmousedown = (ev) => { ev.stopPropagation(); };
 					rowDelBtn.onclick = (ev) => {
 						ev.preventDefault();
@@ -20144,11 +19933,8 @@ ${rawErr}
 				});
 
 				categories.forEach(cat => {
-					const catBtn = document.createElement('button');
-					catBtn.type = 'button';
-					const isAct = activeCategory === cat;
-					catBtn.style.cssText = `padding: 2px 8px; font-size: 10px; font-weight: ${isAct ? '700' : '500'}; border-radius: 10px; cursor: pointer; background: ${isAct ? 'rgba(56, 189, 248, 0.22)' : 'rgba(255,255,255,0.04)'}; color: ${isAct ? '#38bdf8' : 'rgba(255,255,255,0.65)'}; border: 1px solid ${isAct ? 'rgba(56, 189, 248, 0.45)' : 'rgba(255,255,255,0.08)'};`;
-					catBtn.textContent = cat;
+					// UI-84: the category filter is a row of shared filter pills (the active one has aria-pressed)
+					const catBtn = append(catRow, accFilterPill(cat, activeCategory === cat, { 'data-category': cat }));
 					catBtn.onmousedown = (ev) => { ev.stopPropagation(); };
 					catBtn.onclick = (ev) => {
 						ev.preventDefault();
@@ -20156,7 +19942,6 @@ ${rawErr}
 						activeCategory = cat;
 						renderQuickCommands();
 					};
-					catRow.appendChild(catBtn);
 				});
 
 				const filtered = activeCategory === 'All'
@@ -20166,33 +19951,27 @@ ${rawErr}
 				const chipElements: HTMLElement[] = [];
 
 				filtered.forEach(qc => {
-					const chip = document.createElement('div');
-					chip.style.cssText = 'display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 5px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.32); color: #a7f3d0; font-size: 11px; cursor: pointer; transition: background 0.15s ease;';
-					chip.title = `${qc.description ? qc.description + '\n' : ''}Click to insert into active command bar: ${qc.command}`;
-					chip.onmouseenter = () => { chip.style.background = 'rgba(16, 185, 129, 0.24)'; };
-					chip.onmouseleave = () => { chip.style.background = 'rgba(16, 185, 129, 0.12)'; };
-
-					const lblSpan = document.createElement('span');
-					lblSpan.style.cssText = 'font-weight: 600; color: #ecfdf5;';
-					lblSpan.textContent = qc.label;
-					chip.appendChild(lblSpan);
-
-					const cmdPreviewSpan = document.createElement('span');
-					cmdPreviewSpan.style.cssText = 'font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; color: #34d399; opacity: 0.9;';
-					cmdPreviewSpan.textContent = qc.command.length > 26 ? qc.command.slice(0, 24) + '…' : qc.command;
-					chip.appendChild(cmdPreviewSpan);
-
-					const delChipBtn = document.createElement('span');
-					delChipBtn.textContent = '×';
-					delChipBtn.title = 'Remove shortcut';
-					delChipBtn.style.cssText = 'margin-left: 2px; font-size: 12px; opacity: 0.55; padding: 0 2px; cursor: pointer;';
+					// UI-84: a shortcut is a chip of the shared style (label, the command in mono, a remove icon button)
+					const delChipBtn = accIconButton(Codicon.close, 'Remove shortcut', undefined, 'acc-icon-btn-small ssh-quick-chip-remove');
+					const chip = $('span.acc-chip.ssh-quick-chip', { role: 'button', tabindex: '0', 'data-command': qc.command, title: `${qc.description ? qc.description + '\n' : ''}Click to insert into active command bar: ${qc.command}` },
+						$('span.ssh-quick-chip-label', undefined, qc.label),
+						$('span.ssh-quick-chip-cmd', undefined, qc.command.length > 26 ? qc.command.slice(0, 24) + '…' : qc.command),
+						delChipBtn);
+					delChipBtn.onmousedown = (ev) => { ev.stopPropagation(); };
 					delChipBtn.onclick = (ev) => {
+						ev.preventDefault();
 						ev.stopPropagation();
-						quickCommands = quickCommands.filter(item => item.id !== qc.id);
+						// UI-84: by identity: the default shortcuts have no id, and removing one removed them all
+						quickCommands = quickCommands.filter(item => item !== qc);
 						renderQuickCommands();
 						persistState(true);
 					};
-					chip.appendChild(delChipBtn);
+					chip.onkeydown = (ev) => {
+						if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === chip) {
+							ev.preventDefault();
+							chip.click();
+						}
+					};
 
 					chip.onmousedown = (ev) => { ev.stopPropagation(); };
 					chip.onclick = (ev) => {
@@ -20224,18 +20003,12 @@ ${rawErr}
 					chipElements.push(chip);
 				});
 
-				// Inline More / Less toggle chip
-				const inlineMoreLessChip = document.createElement('button');
-				inlineMoreLessChip.type = 'button';
-				inlineMoreLessChip.style.cssText = 'display: none; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 12px; font-size: 10.5px; font-weight: 600; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.42); color: #7dd3fc; cursor: pointer; user-select: none; white-space: nowrap;';
-				inlineMoreLessChip.title = isQuickCmdsExpanded ? 'Collapse quick commands to 2 rows' : 'Expand all quick commands';
-				const inlineMoreLessIcon = document.createElement('span');
-				inlineMoreLessIcon.className = isQuickCmdsExpanded ? 'codicon codicon-chevron-up' : 'codicon codicon-chevron-down';
-				inlineMoreLessIcon.style.fontSize = '10px';
-				inlineMoreLessChip.appendChild(inlineMoreLessIcon);
-				const inlineMoreLessLabel = document.createElement('span');
-				inlineMoreLessLabel.textContent = isQuickCmdsExpanded ? 'Less' : 'More';
-				inlineMoreLessChip.appendChild(inlineMoreLessLabel);
+				// Inline More / Less toggle chip ("+N More..." like the AI Prompt insert chips)
+				const inlineMoreLessChip = accChip('', { title: isQuickCmdsExpanded ? 'Collapse quick commands to 2 rows' : 'Expand all quick commands', style: 'display: none;' }, 'acc-chip-more ssh-quick-more');
+				const setMoreLessText = () => {
+					const hidden = chipElements.filter(el => el.style.display === 'none').length;
+					inlineMoreLessChip.textContent = isQuickCmdsExpanded ? 'Less' : `+${hidden} More...`;
+				};
 				inlineMoreLessChip.onmousedown = (ev) => { ev.stopPropagation(); };
 				inlineMoreLessChip.onclick = toggleQuickCmdsExpanded;
 				chipsWrap.appendChild(inlineMoreLessChip);
@@ -20265,8 +20038,6 @@ ${rawErr}
 							inlineMoreLessChip.style.display = 'none';
 							return;
 						}
-						inlineMoreLessIcon.className = isQuickCmdsExpanded ? 'codicon codicon-chevron-up' : 'codicon codicon-chevron-down';
-						inlineMoreLessLabel.textContent = isQuickCmdsExpanded ? 'Less' : 'More';
 						inlineMoreLessChip.style.display = 'inline-flex';
 
 						if (!isQuickCmdsExpanded) {
@@ -20279,22 +20050,24 @@ ${rawErr}
 								}
 							}
 							const secondRowTop = rowTops[1];
+							setMoreLessText();
 							while (lastVisibleIdx > 0 && inlineMoreLessChip.offsetTop > secondRowTop + 6) {
 								chipElements[lastVisibleIdx].style.display = 'none';
 								lastVisibleIdx--;
+								setMoreLessText();
 							}
 						}
+						setMoreLessText();
 					} else {
 						const defaultTwoRowLimit = 8;
 						const hasMore = chipElements.length > defaultTwoRowLimit;
-						inlineMoreLessIcon.className = isQuickCmdsExpanded ? 'codicon codicon-chevron-up' : 'codicon codicon-chevron-down';
-						inlineMoreLessLabel.textContent = isQuickCmdsExpanded ? 'Less' : 'More';
 						inlineMoreLessChip.style.display = hasMore ? 'inline-flex' : 'none';
 						if (hasMore && !isQuickCmdsExpanded) {
 							for (let i = defaultTwoRowLimit - 1; i < chipElements.length; i++) {
 								chipElements[i].style.display = 'none';
 							}
 						}
+						setMoreLessText();
 					}
 				};
 

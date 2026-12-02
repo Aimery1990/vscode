@@ -21,6 +21,7 @@
  * Small controls
  *   accPill(text, variant?, icon?)                      status pill: 'neutral' | 'accent' | 'warning' | 'success' | 'mono'
  *   accChip(text, attrs?) / accChipRow(chips)           "+ {Title}" insert chips and their wrapping row
+ *   accFilterPill(text, pressed, attrs?)                a filter choice of a wrapping filter row ('acc-filter-row'; UI-84)
  *   accButton(label, 'primary' | 'secondary', { icon, small, attrs })
  *   accIconButton(icon, title, attrs?)                  icon-only button (copy, clear, menu, lock, trash, mic)
  *   accToggle({ checked, ariaLabel, variant, onChange })  switch (role="switch", aria-checked); returns { element, setChecked }
@@ -67,6 +68,14 @@ export function accChip(text: string, attrs?: Attrs, className = ''): HTMLButton
 /** The wrapping row of insert chips. */
 export function accChipRow(chips: readonly Node[], className = ''): HTMLElement {
 	return $(`div.acc-chip-row${className ? `.${className}` : ''}`, undefined, ...chips);
+}
+
+/**
+ * UI-84: one choice of a filter row (e.g. the SSH quick command categories "All", "System", ...). Put them in a
+ * `div.acc-filter-row`; the active one has aria-pressed="true".
+ */
+export function accFilterPill(text: string, pressed: boolean, attrs?: Attrs): HTMLButtonElement {
+	return $<HTMLButtonElement>('button.acc-filter-pill', { type: 'button', 'aria-pressed': String(pressed), ...attrs }, text);
 }
 
 export interface IAccButtonOptions {

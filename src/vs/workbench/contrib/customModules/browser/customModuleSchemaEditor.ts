@@ -4234,16 +4234,16 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const sshHead = append(sshBox, $('div.acc-section-header', { style: 'align-items: flex-start;' }));
 					append(sshHead, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'Connection')));
 					append(sshBox, $('div.acc-section-subtitle', { style: 'margin-top: -6px;' }, 'Runs the commands on a remote Linux host over SSH, in order. The user and the password can come from a credential (key icon); a ticket can change these settings on its card.'));
-					sshHead.appendChild(this._manageCredentialsLink());
 					// CI-108: same layout as the ticket card: row 1 Host (wide) / Port (narrow) / Remote folder, row 2 Username /
 					// Password with a compact credential control each, one Manage Credentials button; rows wrap when narrow
-					const inputStyle = 'width: 100%; height: 28px; box-sizing: border-box; min-width: 0; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);';
+					// UI-84: border / background / text colors come from the shared field style (componentCard.css)
+					const inputStyle = 'width: 100%; height: 28px; box-sizing: border-box; min-width: 0; padding: 4px 8px; font-size: 12px; border-radius: 4px; font-family: var(--vscode-editor-font-family, monospace);';
 					const sshRowBox = (cls: string) => append(sshBox, $(`div.${cls}`, { style: 'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 10px;' }));
 					const row1 = sshRowBox('ssh-conn-row');
 					const row2 = sshRowBox('ssh-credential-rows');
 					const sshField = (row: HTMLElement, flex: string, labelText: string, value: string, placeholder: string, aria: string, set: (v: string) => void, credential?: { label: string; secret: boolean }): HTMLInputElement => {
 						const col = append(row, $(credential ? 'div.ssh-field.ssh-credential-row' : 'div.ssh-field', { style: `display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: ${flex};` }));
-						append(col, $('span', { style: 'font-size: 10px; font-weight: 600; opacity: 0.75; text-transform: uppercase; letter-spacing: 0.03em; line-height: 14px; height: 14px; white-space: nowrap;' }, labelText));
+						append(col, $('span.acc-field-label', { style: 'white-space: nowrap;' }, labelText));
 						const control = append(col, $('div.ssh-field-control', { style: 'display: flex; min-width: 0;' }));
 						const input = append(control, $('input.monaco-inputbox', { type: 'text', spellcheck: 'false', placeholder, title: placeholder, 'aria-label': aria, style: inputStyle })) as HTMLInputElement;
 						input.value = value;
@@ -4259,9 +4259,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					sshField(row1, '2 1 150px', 'Remote folder', field.sshCwd || '', '~ or /var/www', 'SSH remote folder', v => { field.sshCwd = v; });
 					sshField(row2, '1 1 220px', 'Username', field.sshUser || '', 'root or {ssh_user}', 'SSH username', v => { field.sshUser = v; }, { label: 'SSH username', secret: false });
 					sshField(row2, '1 1 220px', 'Password', field.sshPassword || '', '{ssh_pass}', 'SSH password', v => { field.sshPassword = v; }, { label: 'SSH password', secret: true });
+					// UI-84: "Manage credentials" right under the Username / Password fields (as on the ticket card), not in the header
+					const sshManageCreds = this._manageCredentialsLink();
+					sshManageCreds.style.marginLeft = '0';
+					append(sshBox, $('div.acc-row.ssh-credential-actions', undefined, $('span.acc-text-muted.acc-note', undefined, 'Username and password can use a stored credential (key icon).'), sshManageCreds));
 					const sshRow = (labelText: string, value: string, placeholder: string, aria: string, set: (v: string) => void): HTMLInputElement => sshField(sshRowBox('ssh-extra-row'), '0 1 200px', labelText, value, placeholder, aria, set);
-					append(sshBox, $('div', { style: 'font-size: 11px; opacity: 0.8;' }, 'Commands (one per line, run in order; {variables} allowed)'));
-					const cmds = append(sshBox, $('textarea.monaco-inputbox.ssh-schema-commands', { rows: '3', spellcheck: 'false', 'aria-label': 'SSH commands', placeholder: 'uptime\ndf -h', style: 'width: 100%; box-sizing: border-box; resize: vertical; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.2); color: inherit; font-family: var(--vscode-editor-font-family, monospace);' })) as HTMLTextAreaElement;
+					// UI-84: "Commands" sub-section header of the shared style (was a plain line of text)
+					append(sshBox, ...accSectionHeader('Commands', { subtitle: 'One per line, run in order; {variables} allowed.', className: 'ssh-schema-commands-header' }));
+					const cmds = append(sshBox, $('textarea.monaco-inputbox.ssh-schema-commands', { rows: '3', spellcheck: 'false', 'aria-label': 'SSH commands', placeholder: 'uptime\ndf -h', style: 'width: 100%; box-sizing: border-box; resize: vertical; padding: 6px 8px; font-size: 12px; border-radius: 4px; font-family: var(--vscode-editor-font-family, monospace);' })) as HTMLTextAreaElement;
 					cmds.value = (Array.isArray(field.sshCommands) ? field.sshCommands : []).join('\n');
 					cmds.oninput = () => { field.sshCommands = cmds.value.split(/\r?\n/).map(c => c.trim()).filter(Boolean); this._syncDraft(); };
 					cmds.onchange = () => { this._persistCurrentModule().catch(() => { }); };

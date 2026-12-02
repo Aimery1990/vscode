@@ -1848,12 +1848,12 @@ export const COMPONENT_SPECS = {
 		notes: ['Runs remote commands: ask the user before running it.', 'Not offered in the template toolbox yet; it can be added by the AI or in workflow nodes.'],
 		help: {
 			badge: 'Execution & Automation',
-			summary: 'Connects to remote Linux servers via SSH using IP/Host, Port, Username, and Password. Features a unified collapsible operation panel (Terminal Window + Quick Linux Commands + Dynamic Multi-Command Send Bars) and outputs a standard JSON object.',
+			summary: 'Connects to remote Linux servers via SSH using IP/Host, Port, Username, and Password. On the card: a Connection section, a collapsible Terminal panel and a collapsible Commands panel (quick commands, command rows, "+ {Field}" insert chips); outputs a standard JSON object.',
 			designerConfig: [
 				{ name: 'SSH Credentials & Dynamic Variables', desc: 'Target Linux server IP/Host, Port (default 22), Username (default root), Password, and Remote Dir (CWD) — all supporting {variable} interpolation from upstream Workflow nodes.' },
-				{ name: 'Unified Collapsible Operation Panel', desc: 'Integrates the Terminal Display Window, Quick Linux Commands bar, and Dynamic Command Send Bars into a single panel (collapsed by default; click to expand or collapse as one unit).' },
+				{ name: 'Terminal and Commands panels', desc: 'Terminal shows the session transcript; Commands holds the quick commands (filter by category, Add shortcut, Reset defaults), the command rows and the "+ {Field}" insert chips. Both are collapsed by default.' },
 				{ name: 'Dynamic Multi-Command Send Bars', desc: 'Add any number of command send bars (#1 → #2 → ...). Each bar can be executed individually ("Send") or all bars sequentially ("Run All"), and supports full-command or inline {variable} interpolation.' },
-				{ name: 'Unified Standard JSON Output', desc: 'Outputs a clean JSON object { "<actual_command>": ["line 1", "line 2", ...] } retaining the last N lines (Output Lines) per command without mixing with previous runs.' }
+				{ name: 'Unified Standard JSON Output', desc: 'Outputs a clean JSON object { "<actual_command>": ["line 1", "line 2", ...] } retaining the last N lines (Output lines) per command without mixing with previous runs.' }
 			],
 			headline: 'How Workflow & RUN_TICKETS Execute SSH Terminal Primitive',
 			steps: [
@@ -1870,14 +1870,14 @@ export const COMPONENT_SPECS = {
 				'{dynamic_ssh_command}'
 			],
 			tips: [
-				'Click "SSH Terminal & Command Console" to expand or collapse the Terminal Window, Quick Linux Commands, and Command Send Bars together as a single unit.',
-				'Click "+ Add Command" to add multiple command send bars; use each bar\'s "Send" button to run a single command or "Run All" to execute all bars sequentially.',
-				'Adjust "Output Lines" in the JSON Output header to control how many trailing lines are retained per command array in the JSON output.',
-				'Click "IDE Terminal" to open a full interactive PTY session directly in the IDE bottom terminal panel.'
+				'Click "Terminal" or "Commands" to expand or collapse that panel; a quick command fills the command row last focused.',
+				'Click "Add command" to add multiple command rows; use each bar\'s "Send" button to run a single command or "Run All" to execute all bars sequentially.',
+				'Adjust "Output lines" in the Output header to control how many trailing lines are retained per command array in the JSON output.',
+				'Click "Open in IDE Terminal" to open a full interactive PTY session directly in the IDE bottom terminal panel.'
 			]
 		},
 		templatePalette: { defaultName: 'SSH Terminal' },
-		nodePalette: { label: 'SSH Terminal', accent: '#34d399', tooltip: 'SSH Remote Linux Terminal component (IP, Port, Account, Password, Quick Linux Commands & embedded terminal).' }
+		nodePalette: { label: 'SSH Terminal', accent: '#34d399', tooltip: 'SSH Remote Linux Terminal component (IP, Port, Account, Password, quick commands & embedded terminal).' }
 	},
 
 	sub_workflow: {
