@@ -16064,7 +16064,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}
 
 				// UI-80 (group C): the configuration boxes of an input / data-entry / display component become sections
-				if (isAccSettingsCard && field.type !== 'prompt') {
+				// (group B's adopted cards are made into panels by accAdoptSettingsCard below)
+				if (isAccSettingsCard && field.type !== 'prompt' && !fieldCard.hasAttribute('data-acc-adopt')) {
 					this._accWrapInputSettings(fieldCard, field);
 				}
 			});
