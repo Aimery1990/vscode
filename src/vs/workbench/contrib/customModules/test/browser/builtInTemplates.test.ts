@@ -165,6 +165,25 @@ suite('built-in ticket type templates (CI-112)', () => {
 		assert.deepStrictEqual([saved.version, saved.fields?.map(f => f.id).join()], [2, 'title,description,screenshots']);
 	});
 
+	test('workspace copies work for built-in templates: the copy wins in its workspace and is saved back to itself', async () => {
+		await svc.getCustomModules(ws, { preferGlobal: true });
+		const copyFile = URI.joinPath(ws, '.agents', 'entity_type', 'issue.yaml');
+		const copy = { ...createBuiltInTemplate('issue'), storageScope: 'workspace', basedOnGlobalVersion: 1, fields: [...createBuiltInTemplate('issue').fields!, { id: 'severity', label: 'Severity', type: 'text' }] };
+		await fileService.writeFile(copyFile, VSBuffer.fromString(stringifyYaml(copy) + '\n'));
+		const inWs = (await svc.getCustomModules(ws)).find(m => m.id === 'issue')!;
+		assert.deepStrictEqual(inWs.fields?.map(f => f.id), ['title', 'description', 'severity'], 'the workspace copy is the template there');
+		const global = (await svc.getCustomModules(ws, { preferGlobal: true })).find(m => m.id === 'issue')!;
+		assert.deepStrictEqual(global.fields?.map(f => f.id), ['title', 'description'], 'the designer edits the global one');
+		const all = await svc.getCustomModules(ws);
+		const edited: ICustomModule = JSON.parse(JSON.stringify(inWs));
+		edited.fields = [...edited.fields!, { id: 'shots', label: 'Shots', type: 'attachment' }];
+		await svc.saveCustomModules(all.map(m => m.id === 'issue' ? Object.assign(m, { fields: edited.fields }) : m), ws);
+		assert.deepStrictEqual((await read(copyFile)).fields?.map(f => f.id), ['title', 'description', 'severity', 'shots'], 'saved to the copy');
+		assert.deepStrictEqual((await read(URI.joinPath(globalDir, 'issue.yaml'))).fields?.map(f => f.id), ['title', 'description'], 'global untouched');
+		await assert.rejects(svc.deleteCustomModule('issue', ws));
+		assert.ok(await fileService.exists(copyFile));
+	});
+
 	test('"Built-in" is not a user category; built-in templates keep it', async () => {
 		await svc.getCustomModules(ws, { preferGlobal: true });
 		await svc.addCategory('built-in');
