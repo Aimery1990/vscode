@@ -66,6 +66,8 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		this._register(this._authenticationService.onDidChangeSessions(() => this._requestPass()));
 		this._register(this._authenticationService.onDidRegisterAuthenticationProvider(() => this._requestPass()));
 		this._register(this._authenticationService.onDidUnregisterAuthenticationProvider(() => this._requestPass()));
+		// CI-114: a provider declared later (its extension enabled when a folder becomes trusted) is asked too
+		this._register(this._authenticationService.onDidChangeDeclaredProviders(() => this._requestPass()));
 
 		const timer = setTimeout(() => {
 			if (this._machine.settle()) {

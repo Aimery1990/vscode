@@ -2,18 +2,21 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
-import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 
 import { AccountManagementDialog } from './accountManagementDialog.js';
 import { AccountSignInModal } from './accountSignInModal.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IAnyAgentIdentityService } from '../common/anyagentIdentity.js';
 import { AnyAgentIdentityService } from './anyagentIdentityService.js';
+import { decideSignInGate } from '../common/signInGate.js';
 
 // UI-40: the signed-in identity (gates AnyAgent data editors and writes); eager so the write guard is in place at startup
 registerSingleton(IAnyAgentIdentityService, AnyAgentIdentityService, InstantiationType.Eager);
@@ -106,51 +109,58 @@ export class AccountManagementContribution extends Disposable implements IWorkbe
 	static readonly ID = 'workbench.contrib.accountManagement';
 
 	private activeModal: AccountSignInModal | undefined;
+	private extensionsRegistered = false;
+	private trustInitialized = false;
 
 	constructor(
-		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService,
+		@IExtensionService extensionService: IExtensionService,
+		@IWorkspaceTrustManagementService workspaceTrustManagementService: IWorkspaceTrustManagementService,
+		@ILogService private readonly logService: ILogService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService
 	) {
 		super();
 
-		this._register(this.authenticationService.onDidChangeSessions(() => this.checkAuthenticationState()));
-		this._register(this.authenticationService.onDidRegisterAuthenticationProvider(() => this.checkAuthenticationState()));
-
-		// Check initial authentication state
-		this.checkAuthenticationState();
+		// CI-114: the forced modal follows the identity service (one pass at a time, `resolving` until every auth provider
+		// answered) and is shown only once "signed out" is certain. It used to ask the providers itself and treat a
+		// provider that could not answer yet (e.g. disabled in Restricted Mode right after opening a folder) as "signed
+		// out"; a slow, stale check then showed the modal after the account had been found, and nothing closed it.
+		this._register(this.identityService.onDidChangeIdentity(() => this.update()));
+		extensionService.whenInstalledExtensionsRegistered().finally(() => {
+			this.extensionsRegistered = true;
+			this.update();
+		});
+		workspaceTrustManagementService.workspaceTrustInitialized.finally(() => {
+			this.trustInitialized = true;
+			this.update();
+		});
+		this._register(toDisposable(() => this.closeModal()));
+		this.update();
 	}
 
-	private async checkAuthenticationState(): Promise<void> {
-		try {
-			const providers = ['google', 'github', 'microsoft', 'apple', ...this.authenticationService.declaredProviders.map(p => p.id)];
-			const uniqueProviders = Array.from(new Set(providers));
-			let hasActiveSession = false;
+	private update(): void {
+		if (this._store.isDisposed) {
+			return;
+		}
+		const decision = decideSignInGate({
+			identityState: this.identityService.identityState,
+			extensionsRegistered: this.extensionsRegistered,
+			trustInitialized: this.trustInitialized
+		});
+		if (decision === 'show' && !this.activeModal) {
+			this.logService.info('[AccountManagement] No signed-in account: showing the sign-in modal.');
+			this.activeModal = this.instantiationService.createInstance(AccountSignInModal);
+			this.activeModal.show(true); // force = true
+		} else if (decision === 'hide') {
+			this.closeModal();
+		}
+	}
 
-			for (const providerId of uniqueProviders) {
-				try {
-					const sessions = await this.authenticationService.getSessions(providerId);
-					if (sessions && sessions.length > 0) {
-						hasActiveSession = true;
-						break;
-					}
-				} catch {
-					// Ignore unsupported/unregistered providers
-				}
-			}
-
-			if (!hasActiveSession) {
-				if (!this.activeModal) {
-					this.activeModal = this.instantiationService.createInstance(AccountSignInModal);
-					this.activeModal.show(true); // force = true
-				}
-			} else {
-				if (this.activeModal) {
-					this.activeModal.close();
-					this.activeModal = undefined;
-				}
-			}
-		} catch (err) {
-			console.error('Failed to check authentication state in AccountManagementContribution:', err);
+	private closeModal(): void {
+		if (this.activeModal) {
+			this.activeModal.close();
+			this.activeModal.dispose();
+			this.activeModal = undefined;
 		}
 	}
 }

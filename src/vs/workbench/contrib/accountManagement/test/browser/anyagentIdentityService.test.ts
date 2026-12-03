@@ -75,6 +75,8 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 	let sessions: DeferredPromise<readonly AuthenticationSession[]>;
 	let extensionsRegistered: DeferredPromise<boolean>;
 	let onDidChangeSessions: Emitter<void>;
+	let onDidChangeDeclaredProviders: Emitter<void>;
+	let declared: { id: string; label: string }[];
 	const file = (p: string) => URI.file(p);
 	const ALICE_SESSION: AuthenticationSession = { id: 's1', accessToken: 't', account: { id: 'a', label: 'Alice (Alice@X.com)' }, scopes: [] };
 
@@ -87,6 +89,8 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		sessions = new DeferredPromise();
 		extensionsRegistered = new DeferredPromise();
 		onDidChangeSessions = disposables.add(new Emitter<void>());
+		onDidChangeDeclaredProviders = disposables.add(new Emitter<void>());
+		declared = [{ id: 'google', label: 'Google' }];
 	});
 	teardown(() => {
 		disposables.clear();
@@ -95,12 +99,13 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 
 	function createService(isBuilt = true): AnyAgentIdentityService {
 		const auth = {
-			declaredProviders: [{ id: 'google', label: 'Google' }],
-			isAuthenticationProviderRegistered: (id: string) => id === 'google',
+			get declaredProviders() { return declared; },
+			isAuthenticationProviderRegistered: (id: string) => declared.some(p => p.id === id),
 			getSessions: (id: string) => id === 'google' ? sessions.p : Promise.resolve([]),
 			onDidChangeSessions: onDidChangeSessions.event,
 			onDidRegisterAuthenticationProvider: Event.None,
-			onDidUnregisterAuthenticationProvider: Event.None
+			onDidUnregisterAuthenticationProvider: Event.None,
+			onDidChangeDeclaredProviders: onDidChangeDeclaredProviders.event
 		} as unknown as IAuthenticationService;
 		const extensionService = { whenInstalledExtensionsRegistered: () => extensionsRegistered.p } as unknown as IExtensionService;
 		const environmentService = { isBuilt } as IWorkbenchEnvironmentService;
@@ -165,6 +170,21 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		onDidChangeSessions.fire();
 		sessions.complete([ALICE_SESSION]);
 		assert.strictEqual((await signedIn).email, 'alice@x.com');
+	});
+
+	test('CI-114: a provider declared later (its extension enabled when the folder is trusted) is asked and signs in', async () => {
+		declared = []; // google disabled (Restricted Mode): not declared, not registered
+		const service = createService();
+		const signedOut = Event.toPromise(Event.filter(service.onDidChangeIdentity, e => e.state === 'signedOut'));
+		extensionsRegistered.complete(true);
+		await signedOut;
+
+		const signedIn = service.whenSignedIn();
+		declared = [{ id: 'google', label: 'Google' }];
+		onDidChangeDeclaredProviders.fire();
+		sessions.complete([ALICE_SESSION]);
+		assert.strictEqual((await signedIn).email, 'alice@x.com');
+		assert.strictEqual(service.identityState, 'signedIn');
 	});
 
 	test('the write guard is removed with the service', async () => {

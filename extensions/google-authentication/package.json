@@ -16,6 +16,12 @@
     "ui",
     "workspace"
   ],
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
   "contributes": {
     "authentication": [
       {

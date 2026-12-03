@@ -86,6 +86,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 	private activeUserEmail: string = '';
 	private activeUserInitPromise: Promise<void>;
+	/** CI-114: only the latest active-user pass may apply its result (an older, slower one is stale). */
+	private activeUserPass = 0;
 
 	private readonly _childEntityMetaCache = new Map<string, {
 		type: ResourceType;
@@ -384,6 +386,11 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			await this.updateActiveUser();
 		}));
 
+		// CI-114: a provider declared later (its extension enabled when the folder is trusted) is asked too
+		this._register(this.authenticationService.onDidChangeDeclaredProviders(async () => {
+			await this.updateActiveUser();
+		}));
+
 		this.activeUserInitPromise = this.updateActiveUser();
 	}
 
@@ -393,6 +400,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 
 	private async updateActiveUser(): Promise<void> {
+		const pass = ++this.activeUserPass;
 		try {
 			// the declared providers are known once the extensions are registered (before that the list is incomplete)
 			await this.extensionService.whenInstalledExtensionsRegistered().catch(() => undefined);
@@ -425,6 +433,9 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			// providers before it have answered, without waiting for the slower ones after it
 			const activeResult = await firstInOrder(sessionPromises);
 			let newUserIdentifier = '';
+			if (pass !== this.activeUserPass) {
+				return; // CI-114: a newer pass started meanwhile (e.g. a provider registered); its answer wins
+			}
 
 			if (activeResult) {
 				const account: AuthenticationSessionAccount & { email?: string } = activeResult.session.account;
