@@ -274,6 +274,12 @@ export interface IAccMenuItem {
 	readonly icon?: ThemeIcon;
 	readonly id?: string;
 	readonly run: () => void;
+	/** UI-90: a separator line above this item. */
+	readonly separatorBefore?: boolean;
+	/** UI-90: a destructive action (error colour), e.g. Delete. */
+	readonly danger?: boolean;
+	/** UI-90: a toggle; `true` / `false` shows the item as a checkbox item with a check mark on the right when on. */
+	readonly checked?: boolean;
 }
 
 /** Shows a small popup menu under `anchor` (closed by a pick, Escape, a click elsewhere or a scroll). */
@@ -297,9 +303,20 @@ export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[])
 	openMenuClose = close;
 	let firstItem: HTMLButtonElement | undefined;
 	for (const item of items) {
-		const btn = append(menu, $<HTMLButtonElement>('button.acc-menu-item', { type: 'button', role: 'menuitem', 'data-menu-id': item.id ?? item.label },
+		if (item.separatorBefore && menu.childElementCount > 0) {
+			append(menu, $('div.acc-menu-separator', { role: 'separator' }));
+		}
+		const isToggle = typeof item.checked === 'boolean';
+		const btn = append(menu, $<HTMLButtonElement>('button.acc-menu-item', { type: 'button', role: isToggle ? 'menuitemcheckbox' : 'menuitem', 'data-menu-id': item.id ?? item.label },
 			item.icon ? iconEl(item.icon) : $('span.codicon', { 'aria-hidden': 'true' }),
-			$('span', undefined, item.label)));
+			$('span.acc-menu-label', undefined, item.label)));
+		if (isToggle) {
+			btn.setAttribute('aria-checked', String(item.checked));
+			append(btn, $('span.acc-menu-check' + (item.checked ? ThemeIcon.asCSSSelector(Codicon.check) : '.codicon'), { 'aria-hidden': 'true' }));
+		}
+		if (item.danger) {
+			btn.classList.add('acc-menu-item-danger');
+		}
 		firstItem ??= btn;
 		btn.onclick = e => {
 			e.preventDefault();

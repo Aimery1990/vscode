@@ -9,8 +9,8 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { accButton, accDialogFrame, accField, accLink, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
 import { IStatusOption } from '../../workspacesExplorer/common/ticketStatusPicker.js';
-import { IQuickNoteConversion, QuickNoteFileFormat, QuickNoteStatus } from '../common/quickNotes.js';
-import { FILE_FORMAT_LABELS, fileBaseNameFromTitle, pickTicketStatusForNote } from '../common/quickNotesConversion.js';
+import { IQuickNoteConversion, QuickNoteFileFormat } from '../common/quickNotes.js';
+import { FILE_FORMAT_LABELS, fileBaseNameFromTitle, pickDefaultTicketStatus } from '../common/quickNotesConversion.js';
 
 /*
  * UI-88: the Quick Notes dialogs (polish preview, convert / title preview, default conversion), built with the shared
@@ -227,7 +227,6 @@ export interface IConvertDialogOptions {
 	readonly host: HTMLElement;
 	/** `preview`: the type was chosen before the drop: type, status and location fold behind a link. */
 	readonly mode: 'preview' | 'full';
-	readonly noteStatus: QuickNoteStatus;
 	readonly types: readonly IQuickNoteTicketType[];
 	readonly initial?: IQuickNoteConversion;
 	/** The first one is selected. */
@@ -328,7 +327,7 @@ export async function showConvertDialog(options: IConvertDialogOptions): Promise
 			return;
 		}
 		statusSelect.disabled = false;
-		fillStatusSelect(statusSelect, statusOptions, pickTicketStatusForNote(statusOptions, options.noteStatus, requested ?? statusSelect.value));
+		fillStatusSelect(statusSelect, statusOptions, pickDefaultTicketStatus(statusOptions, requested ?? statusSelect.value));
 		update();
 	};
 	const generate = async () => {
@@ -404,14 +403,14 @@ export async function showDefaultConversionDialog(options: IDefaultConversionDia
 	const body = $('div.quick-notes-dialog-content');
 	const typeSelect = select('quick-notes-default-type', 'Default type');
 	const current = options.current;
-	fillTypeSelect(typeSelect, options.types, current ? (current.kind === 'file' ? FILE_TYPE_VALUE : current.ticketType) : '', 'None (ask on every drop)');
+	fillTypeSelect(typeSelect, options.types, current ? (current.kind === 'file' ? FILE_TYPE_VALUE : current.ticketType) : '', 'None (built-in: Task · To Do)');
 	const statusSelect = select('quick-notes-default-status', 'Default status');
 	const formatSelect = select('quick-notes-default-format', 'Default file format');
 	fillFormatSelect(formatSelect, current?.kind === 'file' ? current.format : 'md');
 	const statusField = accField('Status', accSelectWrap(statusSelect));
 	const formatField = accField('Format', accSelectWrap(formatSelect));
 	append(body,
-		$('div.quick-notes-dialog-hint', undefined, 'Notes without a type of their own use this when dropped on the Workspaces tree. The status of each ticket type comes from its template.'),
+		$('div.quick-notes-dialog-hint', undefined, 'Notes without a type of their own use this when dropped on the Workspaces tree (None: Task · To Do). The status of each ticket type comes from its template.'),
 		accField('Convert to', accSelectWrap(typeSelect)),
 		statusField,
 		formatField
@@ -433,7 +432,7 @@ export async function showDefaultConversionDialog(options: IDefaultConversionDia
 		if (value && value !== FILE_TYPE_VALUE) {
 			const statusOptions = await options.getStatusOptions(value);
 			const requested = statusSelect.value || (current?.kind === 'ticket' ? current.status : undefined);
-			fillStatusSelect(statusSelect, statusOptions, pickTicketStatusForNote(statusOptions, 'todo', requested));
+			fillStatusSelect(statusSelect, statusOptions, pickDefaultTicketStatus(statusOptions, requested));
 		}
 	};
 	dialog.store.add(addDisposableListener(typeSelect, 'change', () => void update()));

@@ -8,7 +8,7 @@ import { InMemoryStorageService } from '../../../../../platform/storage/common/s
 import { DEFAULT_TICKET_STATUS_INFO } from '../../../workspacesExplorer/common/templateStatuses.js';
 import { IStatusOption } from '../../../workspacesExplorer/common/ticketStatusPicker.js';
 import {
-	buildNoteFileContent, cleanGeneratedTitle, cleanPolishedText, describeConversion, fallbackTitleFromContent, fileBaseNameFromTitle,
+	buildNoteFileContent, builtInDefaultTicketType, cleanGeneratedTitle, defaultNoteConversion, pickDefaultTicketStatus, cleanPolishedText, describeConversion, fallbackTitleFromContent, fileBaseNameFromTitle,
 	migrateStoredQuickNotes, normalizeQuickNoteStatus, QUICK_NOTE_STATUS_LABELS, QUICK_NOTE_STATUSES, parseQuickNoteConversion, pickTicketStatusForNote, readDefaultConversion,
 	readRememberPromptSuppressed, sameConversion, shouldAskToRemember, uniqueFileName, writeDefaultConversion, writeRememberPromptSuppressed
 } from '../../common/quickNotesConversion.js';
@@ -166,6 +166,43 @@ suite('UI-88 Quick Notes conversion', () => {
 			assert.deepStrictEqual(parseQuickNoteConversion({ kind: 'ticket', ticketType: 'bug', status: '' }), { kind: 'ticket', ticketType: 'bug' });
 			assert.strictEqual(describeConversion({ kind: 'ticket', ticketType: 'task', status: 'Todo' }, 'Task'), 'Task · Todo');
 			assert.strictEqual(describeConversion({ kind: 'file', format: 'md' }), 'File · Markdown (.md)');
+		});
+	});
+	suite('UI-90 default conversion (Task · To Do)', () => {
+		const types = [{ id: 'bug', name: 'Bug' }, { id: 'task', name: 'Task' }, { id: 'story', name: 'Story' }];
+		const custom: IStatusOption[] = [
+			{ status: 'Fixing', category: 'In Progress' },
+			{ status: 'Backlog', category: 'Todo' },
+			{ status: 'Triage', category: 'Todo' },
+			{ status: 'Fixed', category: 'Done' }
+		];
+
+		test('Task is the built-in type (by id or name); without it the first available type; none without types', () => {
+			assert.strictEqual(builtInDefaultTicketType(types), 'task');
+			assert.strictEqual(builtInDefaultTicketType([{ id: 'my-task', name: 'task' }, { id: 'bug', name: 'Bug' }]), 'my-task');
+			assert.strictEqual(builtInDefaultTicketType([{ id: 'bug', name: 'Bug' }, { id: 'story', name: 'Story' }]), 'bug');
+			assert.strictEqual(builtInDefaultTicketType([]), undefined);
+		});
+
+		test('no remembered default: Task (status left to the first Todo status)', () => {
+			assert.deepStrictEqual(defaultNoteConversion(undefined, types), { kind: 'ticket', ticketType: 'task' });
+			assert.deepStrictEqual(defaultNoteConversion(undefined, [{ id: 'bug', name: 'Bug' }]), { kind: 'ticket', ticketType: 'bug' });
+			assert.strictEqual(defaultNoteConversion(undefined, []), undefined);
+		});
+
+		test('a remembered Default Conversion wins; one whose type is gone falls back to Task', () => {
+			assert.deepStrictEqual(defaultNoteConversion({ kind: 'ticket', ticketType: 'Bug', status: 'Triage' }, types), { kind: 'ticket', ticketType: 'Bug', status: 'Triage' });
+			assert.deepStrictEqual(defaultNoteConversion({ kind: 'file', format: 'txt' }, types), { kind: 'file', format: 'txt' });
+			assert.deepStrictEqual(defaultNoteConversion({ kind: 'ticket', ticketType: 'epic', status: 'Open' }, types), { kind: 'ticket', ticketType: 'task' });
+		});
+
+		test('the status is the first Todo status (not the note status); a requested status the template has wins', () => {
+			assert.strictEqual(pickDefaultTicketStatus(DEFAULT_TICKET_STATUS_INFO.options), 'Todo');
+			assert.strictEqual(pickDefaultTicketStatus(custom), 'Backlog');
+			assert.strictEqual(pickDefaultTicketStatus(custom, 'triage'), 'Triage');
+			assert.strictEqual(pickDefaultTicketStatus(custom, 'Unknown'), 'Backlog');
+			assert.strictEqual(pickDefaultTicketStatus([{ status: 'Open', category: 'In Progress' }]), 'Open');
+			assert.strictEqual(pickDefaultTicketStatus([]), undefined);
 		});
 	});
 });

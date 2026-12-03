@@ -147,6 +147,35 @@ export function pickTicketStatusForNote(options: readonly IStatusOption[], noteS
 		?? options[0]?.status;
 }
 
+/**
+ * UI-90: the status a new ticket made from a note starts in, whatever the note's own status: `requested` (the user's
+ * pick on the card / in the dialog) when the template has it, else the first Todo status ("To Do"), else the first.
+ */
+export function pickDefaultTicketStatus(options: readonly IStatusOption[], requested?: string): string | undefined {
+	return pickTicketStatusForNote(options, 'todo', requested);
+}
+
+/** UI-90: the ticket type used when nothing was chosen or remembered. */
+export const BUILT_IN_DEFAULT_TICKET_TYPE = 'task';
+
+/** UI-90: the type of the built-in default: Task (by id or name), else the first available type, else none. */
+export function builtInDefaultTicketType(types: readonly { readonly id: string; readonly name: string }[]): string | undefined {
+	const task = types.find(t => t.id.toLowerCase() === BUILT_IN_DEFAULT_TICKET_TYPE || t.name.trim().toLowerCase() === BUILT_IN_DEFAULT_TICKET_TYPE);
+	return (task ?? types[0])?.id;
+}
+
+/**
+ * UI-90: the conversion a note without a type of its own uses: the remembered Default Conversion (when its type
+ * still exists), else the built-in default (Task, status left to {@link pickDefaultTicketStatus}: To Do).
+ */
+export function defaultNoteConversion(remembered: IQuickNoteConversion | undefined, types: readonly { readonly id: string; readonly name: string }[]): IQuickNoteConversion | undefined {
+	if (remembered && (remembered.kind === 'file' || types.some(t => t.id.toLowerCase() === remembered.ticketType.toLowerCase()))) {
+		return remembered;
+	}
+	const type = builtInDefaultTicketType(types);
+	return type ? { kind: 'ticket', ticketType: type } : undefined;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Titles and file names
 // ---------------------------------------------------------------------------------------------------------------

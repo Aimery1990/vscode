@@ -27,11 +27,11 @@ import { IViewDescriptorService } from '../../../common/views.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IStatusOption } from '../../workspacesExplorer/common/ticketStatusPicker.js';
 import { WORKSPACES_TICKET_DRAG_MIME } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { accButton, accSelectWrap, accShowMenu, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
+import { accSelectWrap, accShowMenu, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { IQuickNoteAttachment, IQuickNoteConversion, IQuickNoteItem, IQuickNotesService, QUICK_NOTE_DRAG_MIME, QuickNoteFileFormat, QuickNoteStatus } from '../common/quickNotes.js';
-import { describeConversion, FILE_FORMAT_LABELS, pickTicketStatusForNote, QUICK_NOTE_STATUSES } from '../common/quickNotesConversion.js';
+import { defaultNoteConversion, FILE_FORMAT_LABELS, pickDefaultTicketStatus, QUICK_NOTE_STATUSES } from '../common/quickNotesConversion.js';
 import { applyQuickNoteClick, deleteNotesLabel, deleteNotesQuestion, EMPTY_QUICK_NOTE_SELECTION, IQuickNoteSelection, notesToDelete, pruneQuickNoteSelection, selectAllQuickNotes } from '../common/quickNotesSelection.js';
 import { IQuickNoteTicketType } from './quickNotesDialogs.js';
 import { IQuickNotesConversionService } from './quickNotesConversionService.js';
@@ -84,6 +84,8 @@ export class QuickNotesPane extends ViewPane {
 	private selection: IQuickNoteSelection = EMPTY_QUICK_NOTE_SELECTION;
 	private readonly cardElById = new Map<string, HTMLElement>();
 	private lastFocusedNoteId?: string;
+	/** UI-90: the type / status row open (true) or closed (false) per note, for this window; unset: open only for a linked note. */
+	private readonly convertRowOpenById = new Map<string, boolean>();
 
 	constructor(
 		options: IViewPaneOptions,
@@ -247,6 +249,9 @@ export class QuickNotesPane extends ViewPane {
 			const target = e.target as HTMLElement | null;
 			const inControl = !!target?.closest('textarea, input, select, button');
 			if (!toggle && !range) {
+				if (this.selection.selected.has(noteId) && target?.closest('.quick-note-actions')) {
+					return; // UI-90: the "..." menu of a selected card acts on the whole selection ("Delete 3 Notes")
+				}
 				if (this.selection.selected.size > 0) {
 					this.setSelection({ selected: new Set(), anchor: noteId });
 				} else {
@@ -658,6 +663,11 @@ export class QuickNotesPane extends ViewPane {
 		clearNode(this.listContainerEl);
 
 		const notes = this.quickNotesService.getNotes();
+		for (const id of [...this.convertRowOpenById.keys()]) {
+			if (!notes.some(n => n.id === id)) {
+				this.convertRowOpenById.delete(id);
+			}
+		}
 
 		if (notes.length === 0) {
 			const emptyEl = append(this.listContainerEl, $('.quick-notes-empty'));
@@ -830,53 +840,37 @@ export class QuickNotesPane extends ViewPane {
 		mainWindow.document.body.appendChild(overlay);
 	}
 
-	/**
-	 * UI-88: the title line and the conversion bar under the header: Polish, the type to convert to (ticket types from
-	 * the templates, or File), then the status of that type (from its template) or the file format, and the link to
-	 * the ticket / file the note was converted to.
-	 */
-	private renderConvertBar(cardEl: HTMLElement, note: IQuickNoteItem): void {
-		const titleInput = append(cardEl, $('input.quick-note-title-input', {
-			type: 'text',
-			placeholder: localize('quickNotes.titlePlaceholder', "Title (optional)"),
-			'aria-label': localize('quickNotes.titleAria', "Note title"),
-			spellcheck: 'false'
-		})) as HTMLInputElement;
-		titleInput.value = note.title ?? '';
-		this.listDisposables.add(addDisposableListener(titleInput, EventType.INPUT, () => {
-			this.quickNotesService.updateNoteTitle(note.id, titleInput.value);
-		}));
+	/** UI-90: whether the type / status row of a note is open (the convert icon in the header toggles it). */
+	private isConvertRowOpen(note: IQuickNoteItem): boolean {
+		return this.convertRowOpenById.get(note.id) ?? !!note.link;
+	}
 
+	/**
+	 * UI-90: the type / status row under the header (toggled by the convert icon): the type to convert to (ticket types
+	 * from the templates, or File), then the status of that type (from its template) or the file format, and the link
+	 * to the ticket / file the note was converted to.
+	 */
+	private renderConvertRow(cardEl: HTMLElement, note: IQuickNoteItem): HTMLElement {
 		const bar = append(cardEl, $('.quick-note-convert-bar'));
-		const polishBtn = append(bar, accButton(localize('quickNotes.polish', "Polish"), 'secondary', {
-			icon: Codicon.sparkle,
-			small: true,
-			className: 'quick-note-polish-btn',
-			attrs: { title: localize('quickNotes.polishTitle', "Polish: rewrite the note as clear written text with your Default Model (you review it before it replaces the text)") }
-		}));
-		this.listDisposables.add(addDisposableListener(polishBtn, EventType.CLICK, e => {
-			e.preventDefault();
-			e.stopPropagation();
-			void this.conversionService.polishNote(note.id);
-		}));
+		bar.classList.toggle('is-collapsed', !this.isConvertRowOpen(note));
 
 		const types = this.ensureTicketTypes();
-		const conversion = note.conversion;
-		const defaultConversion = this.quickNotesService.getDefaultConversion();
-		const typeName = (id: string) => types?.find(t => t.id.toLowerCase() === id.toLowerCase())?.name ?? id;
+		// UI-90: a note without a type of its own shows (and is converted with) the remembered default, else Task · To Do
+		const own = note.conversion;
+		const conversion = own ?? (types ? defaultNoteConversion(this.quickNotesService.getDefaultConversion(), types) : undefined);
 
 		const typeSelect = $<HTMLSelectElement>('select.quick-note-type-select', {
 			'aria-label': localize('quickNotes.convertTo', "Convert to"),
 			title: localize('quickNotes.convertToTitle', "Convert to: the ticket type (or file) this note becomes when you drag it to the Workspaces tree")
 		});
-		const placeholder = defaultConversion
-			? localize('quickNotes.defaultConversionOption', "Default: {0}", describeConversion(defaultConversion, defaultConversion.kind === 'ticket' ? typeName(defaultConversion.ticketType) : undefined))
-			: localize('quickNotes.convertToPlaceholder', "Convert to...");
 		const addOption = (parent: HTMLElement, value: string, label: string, selected: boolean) => {
 			const opt = append(parent, $('option', { value }, label)) as HTMLOptionElement;
 			opt.selected = selected;
 		};
-		addOption(typeSelect, '', placeholder, !conversion);
+		if (!conversion) {
+			// no ticket type at all (or still loading)
+			addOption(typeSelect, '', localize('quickNotes.convertToPlaceholder', "Convert to..."), true);
+		}
 		const ticketGroup = append(typeSelect, $('optgroup', { label: localize('quickNotes.ticketTypes', "Ticket types") }));
 		const selectedTicketType = conversion?.kind === 'ticket' ? conversion.ticketType : undefined;
 		for (const t of types ?? []) {
@@ -898,7 +892,7 @@ export class QuickNotesPane extends ViewPane {
 				apply({ kind: 'file', format: 'md' });
 			} else {
 				const options = await this.statusOptionsOf(value);
-				apply({ kind: 'ticket', ticketType: value, status: pickTicketStatusForNote(options, note.status) });
+				apply({ kind: 'ticket', ticketType: value, status: pickDefaultTicketStatus(options) });
 			}
 		}));
 
@@ -915,12 +909,13 @@ export class QuickNotesPane extends ViewPane {
 				if (!statusSelect.isConnected) {
 					return;
 				}
-				const chosen = pickTicketStatusForNote(options, note.status, conversion.status);
+				const chosen = pickDefaultTicketStatus(options, conversion.status);
 				clearNode(statusSelect);
 				for (const o of options) {
 					addOption(statusSelect, o.status, o.status, o.status === chosen);
 				}
-				if (chosen && chosen !== conversion.status) {
+				// only the note's own choice is stored; the default stays a default (it follows Default Conversion)
+				if (own && chosen && chosen !== conversion.status) {
 					apply({ ...conversion, status: chosen });
 				}
 			});
@@ -939,6 +934,15 @@ export class QuickNotesPane extends ViewPane {
 			this.listDisposables.add(addDisposableListener(formatSelect, EventType.CHANGE, () => {
 				apply({ kind: 'file', format: formatSelect.value as QuickNoteFileFormat });
 			}));
+		} else {
+			// UI-90: the second dropdown is always there (as in the design); it lists the statuses once a type is chosen
+			const statusSelect = $<HTMLSelectElement>('select.quick-note-ticket-status-select', {
+				'aria-label': localize('quickNotes.ticketStatus', "Ticket status"),
+				title: localize('quickNotes.statusAfterType', "Choose a type first: the statuses come from its template"),
+				disabled: 'true'
+			});
+			addOption(statusSelect, '', localize('quickNotes.statusPlaceholder', "Status"), true);
+			append(bar, accSelectWrap(statusSelect)).classList.add('quick-note-status-wrap');
 		}
 
 		const link = note.link;
@@ -957,6 +961,32 @@ export class QuickNotesPane extends ViewPane {
 				void this.conversionService.openLink(link);
 			}));
 		}
+		return bar;
+	}
+
+	/** UI-90: the "Title (optional)" line with the Polish icon at its right end (the top right of the text area). */
+	private renderTitleRow(cardEl: HTMLElement, note: IQuickNoteItem): void {
+		const row = append(cardEl, $('.quick-note-title-row'));
+		const titleInput = append(row, $('input.quick-note-title-input', {
+			type: 'text',
+			placeholder: localize('quickNotes.titlePlaceholder', "Title (optional)"),
+			'aria-label': localize('quickNotes.titleAria', "Note title"),
+			spellcheck: 'false'
+		})) as HTMLInputElement;
+		titleInput.value = note.title ?? '';
+		this.listDisposables.add(addDisposableListener(titleInput, EventType.INPUT, () => {
+			this.quickNotesService.updateNoteTitle(note.id, titleInput.value);
+		}));
+
+		const polishTitle = localize('quickNotes.polishTitle', "Polish: rewrite the note as clear written text with your Default Model (you review it before it replaces the text)");
+		const polishBtn = append(row, $('button.quick-note-action-btn.quick-note-polish-btn', { type: 'button', title: polishTitle, 'aria-label': polishTitle }));
+		// the glyph of the design (lines with a turning arrow: the text is rewritten)
+		append(polishBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.debugRestartFrame)));
+		this.listDisposables.add(addDisposableListener(polishBtn, EventType.CLICK, e => {
+			e.preventDefault();
+			e.stopPropagation();
+			void this.conversionService.polishNote(note.id);
+		}));
 	}
 
 	private renderNoteCard(parent: HTMLElement, note: IQuickNoteItem): void {
@@ -1037,8 +1067,9 @@ export class QuickNotesPane extends ViewPane {
 			title: localize('quickNotes.statusDotTitle', "Status: {0} (Click to change)", statusLabelMap[currentStatus]),
 			'aria-label': localize('quickNotes.statusDotTitle', "Status: {0} (Click to change)", statusLabelMap[currentStatus])
 		})) as HTMLButtonElement;
+		// UI-90: the dot only (as in the design); the status name is in its tooltip and the menu
+		statusDotBtn.dataset.status = currentStatus;
 		append(statusDotBtn, $(`span.quick-note-status-dot.status-${currentStatus}`));
-		append(statusDotBtn, $('span.quick-note-status-label', undefined, statusLabelMap[currentStatus]));
 
 		this.listDisposables.add(addDisposableListener(statusDotBtn, EventType.CLICK, (e: MouseEvent) => {
 			e.preventDefault();
@@ -1058,6 +1089,20 @@ export class QuickNotesPane extends ViewPane {
 		append(metaEl, $('span.qn-ts-time', {}, tsParts.time));
 
 		const actionsEl = append(headerEl, $('.quick-note-actions'));
+
+		// UI-90: convert icon: opens / closes the type / status row under the header
+		const convertBtn = append(actionsEl, $('button.quick-note-action-btn.convert-btn', { type: 'button' })) as HTMLButtonElement;
+		append(convertBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.arrowSwap)));
+		const syncConvertBtn = (open: boolean) => {
+			const label = open
+				? localize('quickNotes.hideConvert', "Hide type and status")
+				: localize('quickNotes.showConvert', "Convert to: choose the ticket type and status (or File)");
+			convertBtn.classList.toggle('is-active', open);
+			convertBtn.setAttribute('aria-pressed', String(open));
+			convertBtn.title = note.link ? `${label}\n${localize('quickNotes.linkedTo', "Linked to {0}", note.link.label)}` : label;
+			convertBtn.setAttribute('aria-label', label);
+		};
+		syncConvertBtn(this.isConvertRowOpen(note));
 
 		// Copy button (copies text + all image/audio attachments)
 		const copyBtn = append(actionsEl, $('button.quick-note-action-btn.copy-btn', {
@@ -1239,7 +1284,7 @@ export class QuickNotesPane extends ViewPane {
 			}, 1200);
 		}));
 
-		// More Actions Menu (...): UI-88 note actions, then Keep Voice Audio, Add Image and Delete Note
+		// More Actions Menu (...): UI-90 order: Duplicate, Convert to File, Add Image / Audio | Default Conversion, Keep Voice Audio | Delete
 		const moreBtn = append(actionsEl, $('button.quick-note-action-btn.more-btn', {
 			type: 'button',
 			title: localize('quickNotes.moreActions', "More actions..."),
@@ -1252,6 +1297,7 @@ export class QuickNotesPane extends ViewPane {
 			e.stopPropagation();
 			const keepVoice = this.quickNotesService.getKeepVoiceAudio();
 			const deleteIds = notesToDelete(this.noteOrder(), this.selection, note.id);
+			// UI-90: the menu of the design; Polish and the type / status have direct controls on the card
 			const items: IAccMenuItem[] = [
 				{
 					id: 'duplicate', label: localize('quickNotes.duplicate', "Duplicate Note"), icon: Codicon.files, run: () => {
@@ -1261,20 +1307,31 @@ export class QuickNotesPane extends ViewPane {
 						}
 					}
 				},
-				{ id: 'convert', label: localize('quickNotes.convert', "Convert to Ticket or File..."), icon: Codicon.arrowSwap, run: () => void this.conversionService.convertNote(note.id) },
-				{ id: 'polish', label: localize('quickNotes.polishMenu', "Polish..."), icon: Codicon.sparkle, run: () => void this.conversionService.polishNote(note.id) },
-				{ id: 'default-conversion', label: localize('quickNotes.defaultConversion', "Default Conversion..."), icon: Codicon.settingsGear, run: () => void this.conversionService.editDefaultConversion() },
-				{ id: 'keep-voice', label: localize('quickNotes.keepVoiceAudio', "Keep Voice Audio"), icon: keepVoice ? Codicon.check : undefined, run: () => this.quickNotesService.setKeepVoiceAudio(!this.quickNotesService.getKeepVoiceAudio()) },
+				{
+					id: 'convert-file', label: localize('quickNotes.convertToFile', "Convert to File..."), icon: Codicon.arrowSwap,
+					run: () => void this.conversionService.convertNote(note.id, undefined, { kind: 'file', format: note.conversion?.kind === 'file' ? note.conversion.format : 'md' })
+				},
 				{ id: 'add-attachment', label: localize('quickNotes.addAttachment', "Add Image / Audio..."), icon: Codicon.fileMedia, run: () => hiddenFileInput.click() },
+				{ id: 'default-conversion', label: localize('quickNotes.defaultConversion', "Default Conversion..."), icon: Codicon.settings, separatorBefore: true, run: () => void this.conversionService.editDefaultConversion() },
+				{ id: 'keep-voice', label: localize('quickNotes.keepVoiceAudio', "Keep Voice Audio"), icon: Codicon.mic, checked: keepVoice, run: () => this.quickNotesService.setKeepVoiceAudio(!this.quickNotesService.getKeepVoiceAudio()) },
 				{
 					// UI-88: on a selected card, every selected note (after one confirmation)
-					id: 'delete', label: deleteNotesLabel(deleteIds.length), icon: Codicon.trash, run: () => void this.deleteNotesConfirmed(deleteIds)
+					id: 'delete', label: deleteNotesLabel(deleteIds.length), icon: Codicon.trash, separatorBefore: true, danger: true, run: () => void this.deleteNotesConfirmed(deleteIds)
 				}
 			];
 			accShowMenu(moreBtn, items);
 		}));
 
-		this.renderConvertBar(cardEl, note);
+		const convertRow = this.renderConvertRow(cardEl, note);
+		this.listDisposables.add(addDisposableListener(convertBtn, EventType.CLICK, e => {
+			e.preventDefault();
+			e.stopPropagation();
+			const open = convertRow.classList.contains('is-collapsed');
+			this.convertRowOpenById.set(note.id, open);
+			convertRow.classList.toggle('is-collapsed', !open);
+			syncConvertBtn(open);
+		}));
+		this.renderTitleRow(cardEl, note);
 
 		// Editor area wrapper (textarea + attachments tray + voice microphone control)
 		const editorWrap = append(cardEl, $('.quick-note-editor-wrap'));

@@ -26,7 +26,7 @@ import { readTicketReadmeDescription } from '../../workspacesExplorer/common/tic
 import { findTemplateForType, IStatusOption } from '../../workspacesExplorer/common/ticketStatusPicker.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IQuickNoteConversion, IQuickNoteDropTarget, IQuickNoteItem, IQuickNoteLink, IQuickNotesService } from '../common/quickNotes.js';
-import { buildNoteFileContent, cleanGeneratedTitle, cleanPolishedText, describeConversion, fallbackTitleFromContent, fileBaseNameFromTitle, POLISH_SYSTEM_PROMPT, shouldAskToRemember, TITLE_SYSTEM_PROMPT, uniqueFileName } from '../common/quickNotesConversion.js';
+import { buildNoteFileContent, cleanGeneratedTitle, cleanPolishedText, defaultNoteConversion, describeConversion, fallbackTitleFromContent, fileBaseNameFromTitle, pickDefaultTicketStatus, POLISH_SYSTEM_PROMPT, shouldAskToRemember, TITLE_SYSTEM_PROMPT, uniqueFileName } from '../common/quickNotesConversion.js';
 import { IQuickNoteConvertLocation, IQuickNoteTicketType, IQuickNoteTitleSuggestion, showConvertDialog, showDefaultConversionDialog, showPolishDialog } from './quickNotesDialogs.js';
 
 export const IQuickNotesConversionService = createDecorator<IQuickNotesConversionService>('quickNotesConversionService');
@@ -48,7 +48,8 @@ export interface IQuickNotesConversionService {
 	 * otherwise the conversion dialog (type, status, location, title). Then creates the ticket / file, links the note,
 	 * offers to remember the conversion and reveals the new item in the Workspaces tree.
 	 */
-	convertNote(noteId: string, target?: IQuickNoteDropTarget): Promise<void>;
+	/** `preset` (UI-90 "Convert to File..."): the type the dialog starts with, instead of the note's or the default one. */
+	convertNote(noteId: string, target?: IQuickNoteDropTarget, preset?: IQuickNoteConversion): Promise<void>;
 	editDefaultConversion(): Promise<void>;
 	/** A ticket dropped on Quick Notes: a note from its title and description (the ticket is not changed). */
 	createNoteFromTicket(ticketUri: URI): Promise<IQuickNoteItem | undefined>;
@@ -243,7 +244,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 
 	// ----- convert -----
 
-	async convertNote(noteId: string, target?: IQuickNoteDropTarget): Promise<void> {
+	async convertNote(noteId: string, target?: IQuickNoteDropTarget, presetOverride?: IQuickNoteConversion): Promise<void> {
 		const note = this.quickNotesService.getNotes().find(n => n.id === noteId);
 		if (!note) {
 			return;
@@ -260,14 +261,15 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 				this.notificationService.warn('There is no workspace to create the ticket in. Add a workspace to the Workspaces pane first.');
 				return;
 			}
-			const preset = note.conversion ?? this.quickNotesService.getDefaultConversion();
 			const types = await this.getTicketTypes(dropLocation ? await this.workspaceRootOf(dropLocation.ticketParent) : undefined);
-			const presetValid = preset && (preset.kind === 'file' || types.some(t => t.id.toLowerCase() === preset.ticketType.toLowerCase())) ? preset : undefined;
+			// UI-90: the note's own type, else the remembered default, else Task · To Do (not the note's status)
+			const own = presetOverride ?? note.conversion;
+			const ownValid = own && (own.kind === 'file' || types.some(t => t.id.toLowerCase() === own.ticketType.toLowerCase())) ? own : undefined;
+			const presetValid = ownValid ?? defaultNoteConversion(this.quickNotesService.getDefaultConversion(), types);
 			const content = note.content;
 			const result = await showConvertDialog({
 				host: this.dialogHost,
 				mode: presetValid && dropLocation ? 'preview' : 'full',
-				noteStatus: note.status ?? 'todo',
 				types,
 				initial: presetValid,
 				locations,
@@ -290,7 +292,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 				this.quickNotesService.setNoteConversion(note.id, result.conversion);
 			}
 			await revealResourceInPane(this.viewsService, URI.parse(link.uri));
-			this.askToRemember(result.conversion, types);
+			await this.askToRemember(result.conversion, types);
 		} catch (err) {
 			this.notificationService.error(`Could not convert the note: ${err instanceof Error ? err.message : String(err)}`);
 		}
@@ -339,8 +341,18 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 		return { kind: 'file', uri: fileUri.toString(), label: name };
 	}
 
-	private askToRemember(used: IQuickNoteConversion, types: readonly IQuickNoteTicketType[]): void {
-		if (!shouldAskToRemember(used, this.quickNotesService.getDefaultConversion(), this.quickNotesService.getRememberPromptSuppressed())) {
+	/** UI-90: the built-in default with its status resolved (Task · first Todo status), for comparisons. */
+	private async resolvedDefault(types: readonly IQuickNoteTicketType[]): Promise<IQuickNoteConversion | undefined> {
+		const conversion = defaultNoteConversion(this.quickNotesService.getDefaultConversion(), types);
+		if (conversion?.kind !== 'ticket' || conversion.status) {
+			return conversion;
+		}
+		return { ...conversion, status: pickDefaultTicketStatus(await this.getStatusOptions(conversion.ticketType)) };
+	}
+
+	private async askToRemember(used: IQuickNoteConversion, types: readonly IQuickNoteTicketType[]): Promise<void> {
+		// UI-90: nothing to remember when the used conversion is already the default (remembered or built-in)
+		if (!shouldAskToRemember(used, await this.resolvedDefault(types), this.quickNotesService.getRememberPromptSuppressed())) {
 			return;
 		}
 		const typeName = used.kind === 'ticket' ? types.find(t => t.id.toLowerCase() === used.ticketType.toLowerCase())?.name : undefined;
@@ -366,7 +378,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 			// asking again after a conversion is useful again once the user set a default on purpose
 			this.quickNotesService.setRememberPromptSuppressed(false);
 		}
-		this.notificationService.info(result.conversion ? `Default conversion: ${describeConversion(result.conversion, result.conversion.kind === 'ticket' ? types.find(t => result.conversion?.kind === 'ticket' && t.id.toLowerCase() === result.conversion.ticketType.toLowerCase())?.name : undefined)}.` : 'Default conversion cleared: dropped notes ask for a type.');
+		this.notificationService.info(result.conversion ? `Default conversion: ${describeConversion(result.conversion, result.conversion.kind === 'ticket' ? types.find(t => result.conversion?.kind === 'ticket' && t.id.toLowerCase() === result.conversion.ticketType.toLowerCase())?.name : undefined)}.` : 'Default conversion cleared: notes are converted to Task · To Do unless you choose a type.');
 	}
 
 	// ----- ticket -> note -----
