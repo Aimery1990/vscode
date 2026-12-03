@@ -7,6 +7,7 @@ import { getActiveDocument } from '../../../../base/browser/dom.js';
 import { createTrustedTypesPolicy } from '../../../../base/browser/trustedTypes.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { anyAgentLogoSvg } from './anyagentLogo.js';
 
 const ttPolicy = createTrustedTypesPolicy('accountSignInModal', { createHTML: value => value });
 
@@ -109,26 +110,19 @@ export class AccountSignInModal extends Disposable {
 			modal.appendChild(closeBtn);
 		}
 
-		// Brand Icon Header (Any Agent / Google AI Icon)
-		const iconContainer = targetDocument.createElement('div');
-		iconContainer.style.cssText = `
+		// CI-114: the AnyAgent app logo (vector, the app icon's squircle and "M" mark)
+		const logo = targetDocument.createElement('div');
+		logo.className = 'anyagent-signin-modal-logo';
+		logo.setAttribute('role', 'img');
+		logo.setAttribute('aria-label', 'Any Agent');
+		logo.style.cssText = `
 			width: 64px;
 			height: 64px;
-			border-radius: 16px;
-			background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%);
 			display: flex;
-			align-items: center;
-			justify-content: center;
 			margin-bottom: 20px;
-			box-shadow: 0 8px 24px rgba(59, 130, 246, 0.3);
 		`;
-		this.setElementHTML(iconContainer, `
-			<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-				<path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8z"/>
-				<circle cx="12" cy="12" r="3" fill="#ffffff"/>
-			</svg>
-		`);
-		modal.appendChild(iconContainer);
+		this.setElementHTML(logo, anyAgentLogoSvg(64));
+		modal.appendChild(logo);
 
 		// Title
 		const title = targetDocument.createElement('h2');
