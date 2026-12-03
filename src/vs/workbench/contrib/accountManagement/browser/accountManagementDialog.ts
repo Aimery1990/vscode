@@ -2,15 +2,17 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import './media/accountSettings.css';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { $, addDisposableListener, append, getActiveDocument } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append } from '../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
+import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ANYAGENT_GLOBAL_DATA_PATH_KEY, ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, AnyAgentGlobalSubfolder, DEFAULT_ANYAGENT_GLOBAL_DATA_PATH, expandHomePath, getFolderNotAccessibleMessage, isFolderPermissionError, resolveAnyAgentGlobalPaths, validateGlobalPathInput } from '../../customModules/common/anyagentGlobalPaths.js';
-import { createTrustedTypesPolicy } from '../../../../base/browser/trustedTypes.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
@@ -26,15 +28,130 @@ import { IRequestService } from '../../../../platform/request/common/request.js'
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPriceCatalog, lookupModelPrice } from '../../agentsManager/browser/modelPricing.js';
+import { accButton, accField, accIconButton, accPill, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
 
 export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Credentials' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
 
-const ttPolicy = createTrustedTypesPolicy('accountManagementDialog', { createHTML: value => value });
-
 /** The overlay of the most recently opened account dialog, per document (shared across instances so only one is shown). */
 const activeAccountModalOverlays = new WeakMap<Document, HTMLElement>();
-/** The injected keyframe `<style>` element, per document. */
-const modalStyleElements = new WeakMap<Document, HTMLStyleElement>();
+
+interface INavItem { readonly id: AccountPanelTab; readonly label: string; readonly icon: ThemeIcon }
+
+/** UI-89: the Settings menu (groups, order, codicons) and the breadcrumb name of each page. */
+const NAV_GROUPS: readonly { readonly section: string; readonly items: readonly INavItem[] }[] = [
+	{
+		section: 'User & System',
+		items: [
+			{ id: 'Account', label: 'Account Profile', icon: Codicon.account },
+			{ id: 'General', label: 'General', icon: Codicon.settings },
+			{ id: 'Permissions', label: 'Workspace Permissions', icon: Codicon.shield },
+			{ id: 'Credentials', label: 'Credentials', icon: Codicon.key }
+		]
+	},
+	{
+		section: 'Environment',
+		items: [
+			{ id: 'Appearance', label: 'Appearance & Theme', icon: Codicon.deviceDesktop },
+			{ id: 'Models', label: 'AI LLM Providers', icon: Codicon.chip },
+			{ id: 'VoiceModels', label: 'Voice & Audio Models', icon: Codicon.mic },
+			{ id: 'Customizations', label: 'Agent Customizations', icon: Codicon.commentDiscussion }
+		]
+	}
+];
+
+const TAB_CRUMBS: Record<AccountPanelTab, string> = {
+	Account: 'Account',
+	General: 'General',
+	Permissions: 'Permissions',
+	Credentials: 'Credentials',
+	Appearance: 'Appearance',
+	Models: 'Models',
+	VoiceModels: 'Voice Models',
+	Customizations: 'Customizations'
+};
+
+const MASKED_KEY = '•'.repeat(20);
+
+type SettingsPillVariant = 'neutral' | 'success' | 'info' | 'danger' | 'tag';
+
+/** A status pill of the shared acc- layer, plus the Settings-only variants (info, danger, uppercase tag). */
+function settingsPill(text: string, variant: SettingsPillVariant = 'neutral', icon?: ThemeIcon): HTMLElement {
+	const pill = accPill(text, variant === 'success' ? 'success' : 'neutral', icon);
+	if (variant === 'info' || variant === 'danger' || variant === 'tag') {
+		pill.classList.add(`aas-pill-${variant}`);
+	}
+	return pill;
+}
+
+/** A text button of the shared acc- layer; 'danger' is the red-tinted outlined variant (Sign Out, Delete). */
+function settingsButton(label: string, kind: 'primary' | 'secondary' | 'danger', options: { icon?: ThemeIcon; small?: boolean; title?: string } = {}): HTMLButtonElement {
+	const btn = accButton(label, kind === 'primary' ? 'primary' : 'secondary', { icon: options.icon, small: options.small, className: kind === 'danger' ? 'aas-btn-danger' : undefined });
+	if (options.title) {
+		btn.title = options.title;
+	}
+	return btn;
+}
+
+/** Changes the label of a button made by `settingsButton` (keeps its icon). */
+function setButtonLabel(btn: HTMLButtonElement, label: string): void {
+	const labelEl = btn.lastElementChild;
+	if (labelEl) {
+		labelEl.textContent = label;
+	} else {
+		btn.textContent = label;
+	}
+}
+
+/** Page title + subtitle (+ optional right-aligned actions). */
+function pageHeader(parent: HTMLElement, title: string, subtitle: string, ...aside: HTMLElement[]): HTMLElement {
+	const header = append(parent, $('div.aas-page-header'));
+	append(header, $('div.aas-page-heading', undefined, $('h2.aas-page-title', undefined, title), $('p.aas-page-subtitle', undefined, subtitle)));
+	for (const a of aside) {
+		append(header, a);
+	}
+	return header;
+}
+
+/** A section: title with a divider under it (+ optional right-aligned actions); returns the section element. */
+function section(parent: HTMLElement, title: string, ...aside: HTMLElement[]): HTMLElement {
+	const sec = append(parent, $('section.aas-section'));
+	const header = append(sec, $('div.aas-section-header', undefined, $('h3.aas-section-title', undefined, title)));
+	if (aside.length) {
+		append(header, $('div.aas-section-aside', undefined, ...aside));
+	}
+	return sec;
+}
+
+/** A text input drawn like the shared fields. */
+function textInput(placeholder = '', value = ''): HTMLInputElement {
+	const input = $<HTMLInputElement>('input.acc-input', { type: 'text', spellcheck: 'false' });
+	input.placeholder = placeholder;
+	input.value = value;
+	return input;
+}
+
+function option(value: string, text: string, selected = false): HTMLOptionElement {
+	const opt = $<HTMLOptionElement>('option');
+	opt.value = value;
+	opt.textContent = text;
+	opt.selected = selected;
+	return opt;
+}
+
+/** "Account: Name (a•••••@gmail.com)": an e-mail address keeps its first letter and its domain. */
+function maskEmails(label: string): string {
+	return label.replace(/([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, (_m, first: string, domain: string) => `${first}${'•'.repeat(5)}@${domain}`);
+}
+
+/** Shows a success / error message box (icon + text); returns the text so it can be copied. */
+function showResult(box: HTMLElement, textEl: HTMLElement, iconEl: HTMLElement, success: boolean, text: string): string {
+	box.style.display = '';
+	box.classList.toggle('aas-result-success', success);
+	box.classList.toggle('aas-result-error', !success);
+	iconEl.className = ThemeIcon.asClassName(success ? Codicon.pass : Codicon.error);
+	textEl.textContent = text;
+	return text;
+}
 
 export class AccountManagementDialog extends Disposable {
 	private container: HTMLElement | undefined;
@@ -55,7 +172,8 @@ export class AccountManagementDialog extends Disposable {
 		@IMainProcessService private readonly mainProcessService: IMainProcessService,
 		@IFileService private readonly fileService: IFileService,
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
-		@IPathService private readonly pathService: IPathService
+		@IPathService private readonly pathService: IPathService,
+		@ILayoutService private readonly layoutService: ILayoutService
 	) {
 		super();
 	}
@@ -93,16 +211,19 @@ export class AccountManagementDialog extends Disposable {
 		await this.createModal();
 	}
 
-	private setElementHTML(element: HTMLElement, html: string): void {
-		if (ttPolicy) {
-			element.innerHTML = ttPolicy.createHTML(html) as unknown as string;
-		} else {
-			element.innerHTML = html;
+	private async switchTab(tab: AccountPanelTab, contentArea: HTMLElement, targetDocument: Document): Promise<void> {
+		this.activeTab = tab;
+		if (this.tabTitleSpan) {
+			this.tabTitleSpan.textContent = TAB_CRUMBS[tab];
 		}
+		this.renderNavFn?.();
+		await this.renderContent(contentArea, targetDocument);
 	}
 
 	private async createModal(): Promise<void> {
-		const targetDocument = getActiveDocument();
+		// UI-89: inside the workbench element, so the theme color tokens (--vscode-*) apply to the panel
+		const host = this.layoutService.activeContainer;
+		const targetDocument = host.ownerDocument;
 
 		// Remove any existing modal
 		const existing = activeAccountModalOverlays.get(targetDocument);
@@ -110,214 +231,44 @@ export class AccountManagementDialog extends Disposable {
 			existing.remove();
 		}
 
-		// Overlay
-		const overlay = targetDocument.createElement('div');
-		overlay.className = 'anyagent-account-modal-overlay';
-		overlay.style.cssText = `
-			position: fixed;
-			top: 0;
-			left: 0;
-			width: 100vw;
-			height: 100vh;
-			background: rgba(0, 0, 0, 0.75);
-			backdrop-filter: blur(12px);
-			-webkit-backdrop-filter: blur(12px);
-			z-index: 99999999;
-			display: flex;
-			align-items: center;
-			justify-content: center;
-			animation: anyagentFadeIn 0.15s ease-out;
-		`;
+		const overlay = $('div.anyagent-account-modal-overlay.aas-overlay');
+		const dialog = append(overlay, $('div.anyagent-account-dialog.aas-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Settings' }));
 
-
-		// Keyframe style if not injected
-		if (!modalStyleElements.get(targetDocument)?.isConnected) {
-			const style = targetDocument.createElement('style');
-			style.id = 'anyagent-modal-styles';
-			modalStyleElements.set(targetDocument, style);
-			this.setElementHTML(style, `
-				@keyframes anyagentFadeIn {
-					from { opacity: 0; }
-					to { opacity: 1; }
-				}
-				@keyframes anyagentSlideUp {
-					from { transform: translateY(16px); opacity: 0; }
-					to { transform: translateY(0); opacity: 1; }
-				}
-			`);
-			targetDocument.head.appendChild(style);
-		}
-
-		// Dialog Container (Settings Panel layout matching AnyAgent Theme)
-		const dialog = targetDocument.createElement('div');
-		dialog.className = 'anyagent-account-dialog';
-		dialog.style.cssText = `
-			width: min(1120px, 92vw);
-			height: min(760px, 88vh);
-			background: #1e1e1e;
-			border: 1px solid #2a2a2a;
-			border-radius: 12px;
-			box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6);
-			display: flex;
-			flex-direction: column;
-			overflow: hidden;
-			color: #cccccc;
-			font-family: var(--vscode-font-family);
-			animation: anyagentSlideUp 0.2s ease-out;
-		`;
-
-		// Header Bar
-		const header = targetDocument.createElement('div');
-		header.style.cssText = `
-			height: 52px;
-			background: #181818;
-			border-bottom: 1px solid #2a2a2a;
-			padding: 0 20px;
-			display: flex;
-			align-items: center;
-			justify-content: space-between;
-		`;
-
-		const title = targetDocument.createElement('div');
-		title.style.cssText = `
-			font-size: 14px;
-			font-weight: 600;
-			color: #888888;
-			letter-spacing: 0.3px;
-		`;
-		this.setElementHTML(title, `Settings <span style="color:#555555;margin:0 6px;">—</span> <span style="color:#ffffff;" id="anyagent-panel-tab-title">${this.activeTab}</span>`);
-		this.tabTitleSpan = (title.lastElementChild as HTMLElement | null) ?? undefined;
-
-		const closeBtn = targetDocument.createElement('button');
-		this.setElementHTML(closeBtn, '\u2715');
-		closeBtn.style.cssText = `
-			background: transparent;
-			border: none;
-			color: #888888;
-			font-size: 16px;
-			cursor: pointer;
-			padding: 4px 8px;
-			border-radius: 4px;
-			transition: all 0.15s ease;
-		`;
-		closeBtn.onmouseenter = () => { closeBtn.style.color = '#ffffff'; closeBtn.style.background = '#2a2a2a'; };
-		closeBtn.onmouseleave = () => { closeBtn.style.color = '#888888'; closeBtn.style.background = 'transparent'; };
+		// Header: "Settings > Page" + close
+		const header = append(dialog, $('div.aas-header'));
+		const crumb = append(header, $('div.aas-breadcrumb'));
+		append(crumb, renderIcon(Codicon.settingsGear));
+		append(crumb, $('span.aas-crumb-root', undefined, 'Settings'));
+		append(crumb, $(`span.aas-crumb-sep${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true' }));
+		this.tabTitleSpan = append(crumb, $('span#anyagent-panel-tab-title.aas-crumb-current', undefined, TAB_CRUMBS[this.activeTab]));
+		const closeBtn = append(header, accIconButton(Codicon.close, 'Close Settings', undefined, 'aas-close'));
 		closeBtn.onclick = () => this.close();
 
-		header.appendChild(title);
-		header.appendChild(closeBtn);
-		dialog.appendChild(header);
-
-		// Layout: Sidebar (Left) + Content (Right)
-		const mainBody = targetDocument.createElement('div');
-		mainBody.style.cssText = `
-			flex: 1;
-			display: flex;
-			overflow: hidden;
-		`;
-
-		const sidebar = targetDocument.createElement('div');
-		sidebar.style.cssText = `
-			width: 240px;
-			background: #181818;
-			border-right: 1px solid #2a2a2a;
-			padding: 16px 12px;
-			overflow-y: auto;
-			display: flex;
-			flex-direction: column;
-			gap: 4px;
-		`;
-
-		// Sidebar Navigation Configuration
-		const navGroups = [
-			{
-				section: 'User & System',
-				items: [
-					{ id: 'Account', label: 'Account Profile' },
-					{ id: 'General', label: 'General' },
-					{ id: 'Permissions', label: 'Workspace Permissions' },
-					{ id: 'Credentials', label: 'Credentials' }
-				]
-			},
-			{
-				section: 'Environment',
-				items: [
-					{ id: 'Appearance', label: 'Appearance & Theme' },
-					{ id: 'Models', label: 'AI LLM Providers' },
-					{ id: 'VoiceModels', label: 'Voice & Audio Models' },
-					{ id: 'Customizations', label: 'Agent Customizations' }
-				]
-			}
-		];
-
-		const contentArea = targetDocument.createElement('div');
-		contentArea.style.cssText = `
-			flex: 1;
-			padding: 28px 36px;
-			overflow-y: auto;
-			background: #141414;
-		`;
+		// Body: nav (left) + content (right)
+		const mainBody = append(dialog, $('div.aas-body'));
+		const sidebar = append(mainBody, $('nav.aas-nav', { 'aria-label': 'Settings sections' }));
+		const contentArea = append(mainBody, $('div.aas-content'));
 
 		const renderNav = () => {
 			sidebar.textContent = '';
-			navGroups.forEach(group => {
-				const groupTitle = targetDocument.createElement('div');
-				groupTitle.style.cssText = `font-size: 11px; text-transform: uppercase; color: #555555; font-weight: 600; padding: 6px 12px; margin-top: 4px;`;
-				groupTitle.textContent = group.section;
-				sidebar.appendChild(groupTitle);
-
-				group.items.forEach(item => {
-					const btn = targetDocument.createElement('button');
-					const isActive = this.activeTab === item.id;
-					btn.style.cssText = `
-						width: 100%;
-						text-align: left;
-						background: ${isActive ? '#2563eb' : 'transparent'};
-						color: ${isActive ? '#ffffff' : '#aaaaaa'};
-						border: none;
-						border-radius: 6px;
-						padding: 8px 12px;
-						font-size: 13px;
-						font-weight: ${isActive ? '600' : '500'};
-						cursor: pointer;
-						transition: all 0.15s ease;
-					`;
-					btn.textContent = item.label;
-					btn.onmouseenter = () => {
-						if (!isActive) {
-							btn.style.background = 'rgba(255, 255, 255, 0.08)';
-							btn.style.color = '#ffffff';
-						}
-					};
-					btn.onmouseleave = () => {
-						if (!isActive) {
-							btn.style.background = 'transparent';
-							btn.style.color = '#aaaaaa';
-						}
-					};
-					btn.onclick = async () => {
-						this.activeTab = item.id as AccountPanelTab;
-						const tabTitleSpan = this.tabTitleSpan;
-						if (tabTitleSpan) {
-							tabTitleSpan.textContent = this.activeTab;
-						}
-						renderNav();
-						await this.renderContent(contentArea, targetDocument);
-					};
-					sidebar.appendChild(btn);
-				});
-			});
+			for (const group of NAV_GROUPS) {
+				append(sidebar, $('div.aas-nav-group-title', undefined, group.section));
+				for (const item of group.items) {
+					const btn = append(sidebar, $<HTMLButtonElement>('button.aas-nav-item', { type: 'button', 'data-tab': item.id, title: item.label }));
+					if (this.activeTab === item.id) {
+						btn.setAttribute('aria-current', 'page');
+					}
+					append(btn, renderIcon(item.icon));
+					append(btn, $('span.aas-nav-label', undefined, item.label));
+					btn.onclick = () => this.switchTab(item.id, contentArea, targetDocument);
+				}
+			}
 		};
 
 		this.renderNavFn = renderNav;
 		renderNav();
-		mainBody.appendChild(sidebar);
-		mainBody.appendChild(contentArea);
-		dialog.appendChild(mainBody);
-		overlay.appendChild(dialog);
 
-		// Synchronously append to target document body
-		targetDocument.body.appendChild(overlay);
+		host.appendChild(overlay);
 		this.container = overlay;
 		activeAccountModalOverlays.set(targetDocument, overlay);
 
@@ -332,90 +283,49 @@ export class AccountManagementDialog extends Disposable {
 	private async renderContent(container: HTMLElement, targetDocument: Document): Promise<void> {
 		container.textContent = '';
 		this._credentialsDisposables.clear();
+		const page = append(container, $('div.aas-page', { 'data-page': this.activeTab }));
 
 		if (this.activeTab === 'Account') {
-			await this.renderAccountTab(container, targetDocument);
+			await this.renderAccountTab(page, container, targetDocument);
 		} else if (this.activeTab === 'Permissions') {
-			await this.renderPermissionsTab(container, targetDocument);
+			this.renderPermissionsTab(page);
 		} else if (this.activeTab === 'Credentials') {
 			// CI-34: Settings → Credentials
 			this._credentialsDisposables.clear();
 			const tab = this._credentialsDisposables.add(this.instantiationService.createInstance(CredentialsSettingsTab));
-			await tab.render(container, targetDocument);
+			await tab.render(page, targetDocument);
 		} else if (this.activeTab === 'Models') {
-			await this.renderModelsTab(container, targetDocument);
+			await this.renderModelsTab(page, container, targetDocument);
 		} else if (this.activeTab === 'VoiceModels') {
-			await this.renderVoiceModelsTab(container, targetDocument);
+			await this.renderVoiceModelsTab(page, container, targetDocument);
 		} else if (this.activeTab === 'Customizations') {
-			await this.renderCustomizationsTab(container, targetDocument);
+			this.renderCustomizationsTab(page);
 		} else {
-			await this.renderGenericTab(container, targetDocument, this.activeTab);
+			this.renderGenericTab(page, this.activeTab);
 		}
+		container.scrollTop = 0;
 	}
 
-	private async renderAccountTab(container: HTMLElement, targetDocument: Document): Promise<void> {
-		// Header Description
-		const header = targetDocument.createElement('div');
-		header.style.marginBottom = '24px';
-		this.setElementHTML(header, `
-			<h3 style="margin:0 0 8px 0;font-size:18px;font-weight:600;color:#ffffff;">Account Profile</h3>
-			<p style="margin:0;font-size:13px;color:#888888;line-height:1.5;">Manage your Any Agent brand accounts, single sign-on preferences, and subscription details.</p>
-		`);
-		container.appendChild(header);
+	// ------------------------------------------------------------------ Account Profile
 
-		// Active Plan (Antigravity Style)
-		const planCard = targetDocument.createElement('div');
-		planCard.style.cssText = `
-			background: #1c1c1c;
-			border: 1px solid #2a2a2a;
-			border-radius: 8px;
-			padding: 16px 20px;
-			margin-bottom: 24px;
-			display: flex;
-			align-items: center;
-			justify-content: space-between;
-		`;
+	private async renderAccountTab(page: HTMLElement, container: HTMLElement, targetDocument: Document): Promise<void> {
+		pageHeader(page, 'Account Profile', 'Manage your Any Agent accounts, single sign-on preferences, and subscription details.');
 
-		const planLeft = targetDocument.createElement('div');
-		this.setElementHTML(planLeft, `
-			<div style="font-size:12px;color:#888888;margin-bottom:4px;">Active Plan</div>
-			<div style="font-size:15px;font-weight:600;color:#ffffff;">Any Agent AI Pro Plan</div>
-		`);
-
-		const planBtn = targetDocument.createElement('button');
-		planBtn.style.cssText = `
-			background: #38bdf8;
-			color: #0f172a;
-			border: none;
-			border-radius: 6px;
-			padding: 8px 16px;
-			font-size: 12px;
-			font-weight: 600;
-			cursor: pointer;
-		`;
-		planBtn.textContent = 'Upgrade Plan';
+		// Active Plan
+		const planCard = append(page, $('div.aas-card.aas-plan-card'));
+		const planRow = append(planCard, $('div.aas-row'));
+		append(planRow, $('div.aas-row-main', undefined, $('div.aas-label', undefined, 'Active Plan'), $('div.aas-name', undefined, 'Any Agent AI Pro Plan')));
+		const planBtn = append(planRow, $('div.aas-row-actions')).appendChild(settingsButton('Upgrade Plan', 'primary'));
 		planBtn.onclick = () => {
 			this.notificationService.info('Any Agent Pro Plan is active.');
 		};
 
-		planCard.appendChild(planLeft);
-		planCard.appendChild(planBtn);
-		container.appendChild(planCard);
+		// Identity Providers
+		const sec = section(page, 'Connected Identity Providers');
+		const list = append(sec, $('div.aas-list.aas-identity-list'));
 
-		// Identity Providers Section
-		const sectionTitle = targetDocument.createElement('h4');
-		sectionTitle.style.cssText = `margin: 0 0 16px 0; font-size: 14px; font-weight: 600; color: #ffffff; border-bottom: 1px solid #2a2a2a; padding-bottom: 8px;`;
-		sectionTitle.textContent = 'Connected Identity Providers';
-		container.appendChild(sectionTitle);
-
-		const grid = targetDocument.createElement('div');
-		grid.style.cssText = `display: grid; grid-template-columns: 1fr; gap: 16px; margin-bottom: 24px;`;
-		container.appendChild(grid);
-
-		// Check session states
 		let isGoogleConnected = false;
 		let googleAccount = '';
-
 		try {
 			const sessions = await this.authenticationService.getSessions('google');
 			if (sessions && sessions.length > 0) {
@@ -426,9 +336,7 @@ export class AccountManagementDialog extends Disposable {
 			// ignore
 		}
 
-		// Google Provider Card
-		grid.appendChild(this.createProviderCard(
-			targetDocument,
+		append(list, this.createProviderRow(
 			'Google',
 			'Google Cloud & Any Agent AI OAuth Authentication.',
 			isGoogleConnected,
@@ -443,174 +351,68 @@ export class AccountManagementDialog extends Disposable {
 				} else {
 					await this.commandService.executeCommand('anyagent.google.login');
 				}
-				this.renderAccountTab(container, targetDocument);
+				if (container.isConnected) {
+					await this.renderContent(container, targetDocument);
+				}
 			}
 		));
-
-		// GitHub Provider Card
-		grid.appendChild(this.createProviderCard(
-			targetDocument,
-			'GitHub',
-			'GitHub repository synchronization & OAuth access.',
-			false,
-			undefined,
-			'Connect GitHub',
-			async () => {
-				this.notificationService.info('GitHub Authentication configuration is ready in resources/auth.');
-			}
-		));
-
-		// Microsoft Provider Card
-		grid.appendChild(this.createProviderCard(
-			targetDocument,
-			'Microsoft',
-			'Microsoft Azure AD & Enterprise SSO login.',
-			false,
-			undefined,
-			'Connect Microsoft',
-			async () => {
-				this.notificationService.info('Microsoft Authentication configuration is ready in resources/auth.');
-			}
-		));
-
-		// Apple Provider Card
-		grid.appendChild(this.createProviderCard(
-			targetDocument,
-			'Apple',
-			'Apple Account SSO integration.',
-			false,
-			undefined,
-			'Connect Apple',
-			async () => {
-				this.notificationService.info('Apple Authentication configuration is ready in resources/auth.');
-			}
-		));
+		append(list, this.createProviderRow('GitHub', 'GitHub repository synchronization & OAuth access.', false, undefined, 'Connect GitHub', async () => {
+			this.notificationService.info('GitHub Authentication configuration is ready in resources/auth.');
+		}));
+		append(list, this.createProviderRow('Microsoft', 'Microsoft Azure AD & Enterprise SSO login.', false, undefined, 'Connect Microsoft', async () => {
+			this.notificationService.info('Microsoft Authentication configuration is ready in resources/auth.');
+		}));
+		append(list, this.createProviderRow('Apple', 'Apple Account SSO integration.', false, undefined, 'Connect Apple', async () => {
+			this.notificationService.info('Apple Authentication configuration is ready in resources/auth.');
+		}));
 	}
 
-	private createProviderCard(
-		targetDocument: Document,
-		providerName: string,
-		desc: string,
-		isConnected: boolean,
-		accountLabel: string | undefined,
-		actionText: string,
-		onAction: () => void
-	): HTMLElement {
-		const card = targetDocument.createElement('div');
-		card.style.cssText = `
-			background: #181818;
-			border: 1px solid #2a2a2a;
-			border-radius: 8px;
-			padding: 16px 20px;
-			display: flex;
-			align-items: center;
-			justify-content: space-between;
-			transition: all 0.15s ease;
-		`;
-
-		const left = targetDocument.createElement('div');
-		left.style.cssText = `display:flex; flex-direction:column; gap:4px;`;
-
-		const nameContainer = targetDocument.createElement('div');
-		nameContainer.style.cssText = `display:flex; align-items:center; gap:8px;`;
-
-		const name = targetDocument.createElement('span');
-		name.style.cssText = `font-size: 14px; font-weight: 600; color: #ffffff;`;
-		name.textContent = providerName;
-
-		const badge = targetDocument.createElement('span');
-		badge.style.cssText = `
-			font-size: 10px;
-			font-weight: 600;
-			padding: 2px 6px;
-			border-radius: 4px;
-			background: ${isConnected ? '#15803d' : '#3f3f46'};
-			color: #ffffff;
-		`;
-		badge.textContent = isConnected ? 'CONNECTED' : 'NOT CONNECTED';
-
-		nameContainer.appendChild(name);
-		nameContainer.appendChild(badge);
-
-		const accountInfo = targetDocument.createElement('div');
-		accountInfo.style.cssText = `font-size: 12px; color: ${isConnected ? '#4ade80' : '#888888'};`;
-		accountInfo.textContent = isConnected && accountLabel ? `Account: ${accountLabel}` : desc;
-
-		left.appendChild(nameContainer);
-		left.appendChild(accountInfo);
-
-		const actionBtn = targetDocument.createElement('button');
-		actionBtn.style.cssText = `
-			background: ${isConnected ? '#b91c1c' : '#27272a'};
-			color: #ffffff;
-			border: 1px solid #3f3f46;
-			border-radius: 6px;
-			padding: 6px 14px;
-			font-size: 12px;
-			font-weight: 500;
-			cursor: pointer;
-			transition: all 0.15s ease;
-		`;
-		actionBtn.textContent = actionText;
-		actionBtn.onmouseenter = () => { actionBtn.style.borderColor = '#52525b'; };
-		actionBtn.onmouseleave = () => { actionBtn.style.borderColor = '#3f3f46'; };
+	private createProviderRow(providerName: string, desc: string, isConnected: boolean, accountLabel: string | undefined, actionText: string, onAction: () => void): HTMLElement {
+		const row = $('div.aas-row.aas-identity-row', { 'data-provider': providerName });
+		const main = append(row, $('div.aas-row-main'));
+		append(main, $('div.aas-title-line', undefined,
+			$('span.aas-name', undefined, providerName),
+			settingsPill(isConnected ? 'Connected' : 'Not connected', isConnected ? 'success' : 'neutral')
+		));
+		append(main, $('div.aas-desc', undefined, isConnected && accountLabel ? `Account: ${maskEmails(accountLabel)}` : desc));
+		const actionBtn = append(row, $('div.aas-row-actions')).appendChild(settingsButton(actionText, isConnected ? 'danger' : 'secondary'));
 		actionBtn.onclick = onAction;
-
-		card.appendChild(left);
-		card.appendChild(actionBtn);
-
-		return card;
+		return row;
 	}
 
-	private async renderPermissionsTab(container: HTMLElement, targetDocument: Document): Promise<void> {
-		this.setElementHTML(container, `
-			<h3 style="margin:0 0 8px 0;font-size:18px;font-weight:600;color:#ffffff;">Workspace Permissions</h3>
-			<p style="margin:0 0 20px 0;font-size:13px;color:#888888;line-height:1.5;">Configure authorization scopes for local workspaces and directories.</p>
-			
-			<div style="background:#1c1c1c; border:1px solid #2a2a2a; border-radius:8px; padding:16px; margin-bottom:20px;">
-				<div style="font-size:14px; font-weight:600; color:#ffffff; margin-bottom:6px;">Allow Filesystem Access</div>
-				<div style="font-size:12px; color:#888888; line-height:1.4;">Allows Any Agent to read and write files under project folders for task execution.</div>
-				<div style="margin-top:12px; display:flex; gap:8px;">
-					<button style="background:#2563eb; color:#ffffff; border:none; padding:6px 12px; border-radius:4px; font-size:12px; cursor:pointer;">Granted</button>
-				</div>
-			</div>
-			
-			<div style="background:#1c1c1c; border:1px solid #2a2a2a; border-radius:8px; padding:16px;">
-				<div style="font-size:14px; font-weight:600; color:#ffffff; margin-bottom:6px;">Terminal Command Execution</div>
-				<div style="font-size:12px; color:#888888; line-height:1.4;">Allows agents to execute local commands and run server builders.</div>
-				<div style="margin-top:12px; display:flex; gap:8px;">
-					<button style="background:#2563eb; color:#ffffff; border:none; padding:6px 12px; border-radius:4px; font-size:12px; cursor:pointer;">Granted</button>
-				</div>
-			</div>
-		`);
+	// ------------------------------------------------------------------ Workspace Permissions
+
+	private renderPermissionsTab(page: HTMLElement): void {
+		pageHeader(page, 'Workspace Permissions', 'Configure authorization scopes for local workspaces and directories.');
+		const sec = section(page, 'Agent Access');
+		const list = append(sec, $('div.aas-list'));
+		const permission = (icon: ThemeIcon, name: string, desc: string) => {
+			const row = append(list, $('div.aas-row.aas-permission-row'));
+			append(row, $('div.aas-row-lead', undefined, renderIcon(icon)));
+			append(row, $('div.aas-row-main', undefined,
+				$('div.aas-title-line', undefined, $('span.aas-name.aas-name-sm', undefined, name), settingsPill('Granted', 'success', Codicon.check)),
+				$('div.aas-desc', undefined, desc)
+			));
+		};
+		permission(Codicon.folder, 'Allow Filesystem Access', 'Allows Any Agent to read and write files under project folders for task execution.');
+		permission(Codicon.terminal, 'Terminal Command Execution', 'Allows agents to execute local commands and run server builders.');
 	}
+
+	// ------------------------------------------------------------------ AI LLM Providers
 
 	/** "Default Model" picker: the model used wherever a model can be chosen but was not. */
-	private async renderDefaultModelCard(container: HTMLElement, targetDocument: Document): Promise<void> {
+	private async renderDefaultModelCard(page: HTMLElement, container: HTMLElement, targetDocument: Document): Promise<void> {
 		const credentials = (await this.agentCredentialService.getCredentials()).filter(c => c.isEnabled !== false);
 		const current = this.agentCredentialService.getDefaultModel();
 
-		const card = targetDocument.createElement('div');
-		card.style.cssText = `background: #1c1c1c; border: 1px solid ${current ? '#2563eb' : '#2a2a2a'}; border-radius: 8px; padding: 14px 16px; margin-bottom: 20px; display: flex; align-items: center; gap: 16px;`;
+		const card = append(page, $('div.aas-card.aas-default-model-card'));
+		const row = append(card, $('div.aas-row'));
+		const textCol = append(row, $('div.aas-row-main'));
+		append(textCol, $('div.aas-name.aas-name-sm', undefined, 'Default Model'));
+		const desc = append(textCol, $('div.aas-desc', undefined, 'Pre-selected in Agent Central chat, new agents and prompt fields, or used when no model is chosen. Voice models are configured separately.'));
 
-		const textCol = targetDocument.createElement('div');
-		textCol.style.cssText = `flex: 1; min-width: 0;`;
-		const title = targetDocument.createElement('div');
-		title.style.cssText = `font-size: 13.5px; font-weight: 600; color: #ffffff; margin-bottom: 4px;`;
-		title.textContent = 'Default Model';
-		const desc = targetDocument.createElement('div');
-		desc.style.cssText = `font-size: 11.5px; color: #888888; line-height: 1.45;`;
-		desc.textContent = 'Pre-selected everywhere you can pick a model (Agent Central chat, new agents, new prompt fields), and used whenever no model was chosen. Voice models are configured separately.';
-		textCol.appendChild(title);
-		textCol.appendChild(desc);
-		card.appendChild(textCol);
-
-		const select = targetDocument.createElement('select');
-		select.style.cssText = `flex-shrink: 0; width: 320px; padding: 7px 10px; font-size: 12px; background: #121212; border: 1px solid #2a2a2a; border-radius: 6px; color: #ffffff; outline: none;`;
-		const noneOpt = targetDocument.createElement('option');
-		noneOpt.value = '';
-		noneOpt.textContent = 'Not set (each feature uses its own fallback)';
-		select.appendChild(noneOpt);
+		const select = $<HTMLSelectElement>('select.aas-default-model-select', { 'aria-label': 'Default Model' });
+		select.appendChild(option('', 'Not set (each feature uses its own fallback)'));
 
 		let hasAny = false;
 		for (const cred of credentials) {
@@ -619,17 +421,16 @@ export class AccountManagementDialog extends Disposable {
 				continue;
 			}
 			hasAny = true;
-			const group = targetDocument.createElement('optgroup');
+			const group = $<HTMLOptGroupElement>('optgroup');
 			group.label = `${cred.name} (${cred.providerId})`;
 			for (const m of models) {
-				const opt = targetDocument.createElement('option');
-				opt.value = JSON.stringify({ providerId: cred.providerId, modelId: m, credentialId: cred.id });
 				const price = lookupModelPrice(this._priceCatalog, m);
-				opt.textContent = price ? `${m}  ·  ~${formatPerMillion(price.input)} in / ${formatPerMillion(price.output)} out` : m;
-				if (current && current.modelId === m && (current.credentialId ? current.credentialId === cred.id : current.providerId === cred.providerId)) {
-					opt.selected = true;
-				}
-				group.appendChild(opt);
+				const selected = !!current && current.modelId === m && (current.credentialId ? current.credentialId === cred.id : current.providerId === cred.providerId);
+				group.appendChild(option(
+					JSON.stringify({ providerId: cred.providerId, modelId: m, credentialId: cred.id }),
+					price ? `${m}  ·  ~${formatPerMillion(price.input)} in / ${formatPerMillion(price.output)} out` : m,
+					selected
+				));
 			}
 			select.appendChild(group);
 		}
@@ -643,35 +444,27 @@ export class AccountManagementDialog extends Disposable {
 			this.notificationService.info(ref ? `Default model set to ${ref.modelId}.` : 'Default model cleared.');
 			await this.renderContent(container, targetDocument);
 		};
-		card.appendChild(select);
-		container.appendChild(card);
+		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
 	}
 
 	/** Makes clear that prices are estimates, with the catalog age and a manual refresh. */
-	private renderPriceDisclaimer(container: HTMLElement, targetDocument: Document): void {
-		const note = targetDocument.createElement('div');
-		note.style.cssText = `display: flex; align-items: flex-start; gap: 10px; font-size: 11.5px; line-height: 1.5; color: #9ca3af; background: rgba(148, 163, 184, 0.06); border: 1px solid #2a2a2a; border-radius: 8px; padding: 10px 14px; margin-bottom: 20px;`;
-		const text = targetDocument.createElement('div');
-		text.style.cssText = `flex: 1;`;
-		const strong = targetDocument.createElement('b');
-		strong.style.color = '#e2e8f0';
-		strong.textContent = 'Prices are estimates only. ';
-		text.appendChild(strong);
+	private renderPriceDisclaimer(page: HTMLElement, container: HTMLElement, targetDocument: Document): void {
+		const card = append(page, $('div.aas-card.aas-price-card'));
+		const row = append(card, $('div.aas-row'));
+		append(row, $('div.aas-row-lead.aas-row-lead-plain', undefined, renderIcon(Codicon.info)));
 		const updated = this._priceCatalog ? new Date(this._priceCatalog.fetchedAt).toLocaleString() : 'not available (offline?)';
-		text.appendChild(targetDocument.createTextNode(`They come from public third-party catalogs (OpenRouter, LiteLLM), shown in USD per 1M tokens, and are not official provider pricing. Actual prices may differ by region, context length, discounts or recent changes — check the provider's pricing page before relying on them. "~" means the price of the base model was used. Last updated: ${updated}.`));
-		note.appendChild(text);
-
-		const refreshBtn = targetDocument.createElement('button');
-		refreshBtn.style.cssText = `flex-shrink: 0; white-space: nowrap; background: rgba(255, 255, 255, 0.06); color: #e2e8f0; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 6px; padding: 4px 10px; font-size: 11px; cursor: pointer;`;
-		refreshBtn.textContent = 'Refresh prices';
+		append(row, $('div.aas-row-main', undefined,
+			$('div.aas-name.aas-name-sm', undefined, 'Prices are estimates only'),
+			$('div.aas-desc', undefined, 'Public catalogs (OpenRouter, LiteLLM) provide unofficial USD estimates per 1M tokens. Actual prices may vary by region, context length, discounts, or recent changes. Check provider pricing. "~" denotes a base-model price.'),
+			$('div.aas-desc.aas-price-updated', undefined, `Last updated: ${updated}`)
+		));
+		const refreshBtn = append(row, $('div.aas-row-actions')).appendChild(settingsButton('Refresh prices', 'secondary'));
 		refreshBtn.onclick = async () => {
 			refreshBtn.disabled = true;
-			refreshBtn.textContent = 'Refreshing...';
+			setButtonLabel(refreshBtn, 'Refreshing...');
 			await this.loadPriceCatalog(true);
 			await this.renderContent(container, targetDocument);
 		};
-		note.appendChild(refreshBtn);
-		container.appendChild(note);
 	}
 
 	/** Model table of one credential: estimated prices, sortable, click "Set default" for chat models. */
@@ -686,10 +479,7 @@ export class AccountManagementDialog extends Disposable {
 		const defaultRef = this.agentCredentialService.getDefaultModel();
 		const isDefault = (id: string) => !!defaultRef && defaultRef.modelId === id && (defaultRef.credentialId ? defaultRef.credentialId === cred.id : defaultRef.providerId === cred.providerId);
 
-		const wrap = targetDocument.createElement('div');
-		host.appendChild(wrap);
-
-		const cellCss = `padding: 5px 10px; border-bottom: 1px solid #232323; white-space: nowrap;`;
+		const wrap = append(host, $('div.aas-section'));
 		const render = () => {
 			wrap.textContent = '';
 			const sorted = [...rows].sort((a, b) => {
@@ -710,482 +500,209 @@ export class AccountManagementDialog extends Disposable {
 			});
 			const visible = isExpanded ? sorted : sorted.slice(0, collapsedLimit);
 
-			const scroller = targetDocument.createElement('div');
-			scroller.style.cssText = `max-height: ${isExpanded ? '360px' : 'none'}; overflow-y: auto; border: 1px solid #2a2a2a; border-radius: 6px;`;
-			const table = targetDocument.createElement('table');
-			table.style.cssText = `width: 100%; border-collapse: collapse; font-size: 11.5px; color: #cccccc;`;
-
-			const thead = targetDocument.createElement('thead');
-			const headRow = targetDocument.createElement('tr');
-			const header = (label: string, key: SortKey | undefined, align: string) => {
-				const th = targetDocument.createElement('th');
-				th.style.cssText = `${cellCss} position: sticky; top: 0; background: #1a1a1a; text-align: ${align}; font-size: 10px; font-weight: 600; text-transform: uppercase; color: #777; ${key ? 'cursor: pointer; user-select: none;' : ''}`;
-				th.textContent = label + (key && key === sortKey ? (sortAsc ? ' \u25B2' : ' ▼') : '');
+			const scroller = append(wrap, $(`div.aas-table-wrap${isExpanded ? '.aas-table-scroll' : ''}`));
+			const table = append(scroller, $('table.aas-table.aas-model-table'));
+			const headRow = append(append(table, $('thead')), $('tr'));
+			const header = (label: string, key: SortKey | undefined, cls: string) => {
+				const th = append(headRow, $(`th.${cls}`, { title: label }, label));
 				if (key) {
-					th.title = 'Click to sort';
+					th.classList.add('aas-sortable');
+					th.title = `${label}: click to sort`;
+					if (key === sortKey) {
+						th.setAttribute('aria-sort', sortAsc ? 'ascending' : 'descending');
+						append(th, renderIcon(sortAsc ? Codicon.chevronUp : Codicon.chevronDown));
+					}
 					th.onclick = () => {
 						sortAsc = key === sortKey ? !sortAsc : true;
 						sortKey = key;
 						render();
 					};
 				}
-				headRow.appendChild(th);
 			};
-			header('Model', 'name', 'left');
-			header('Input / 1M (est.)', 'input', 'right');
-			header('Output / 1M (est.)', 'output', 'right');
-			header('Context', undefined, 'right');
-			header('', undefined, 'right');
-			thead.appendChild(headRow);
-			table.appendChild(thead);
+			header('Model', 'name', 'aas-col-model');
+			header('Input / 1M (est.)', 'input', 'aas-col-price.aas-num');
+			header('Output / 1M (est.)', 'output', 'aas-col-price.aas-num');
+			header('Context', undefined, 'aas-col-ctx.aas-num');
+			header('Action', undefined, 'aas-col-action');
 
-			const tbody = targetDocument.createElement('tbody');
+			const tbody = append(table, $('tbody'));
 			for (const row of visible) {
-				const tr = targetDocument.createElement('tr');
 				const def = isDefault(row.id);
-				if (def) {
-					tr.style.background = 'rgba(37, 99, 235, 0.12)';
-				}
-				const td = (text: string, align: string, extra = '') => {
-					const cell = targetDocument.createElement('td');
-					cell.style.cssText = `${cellCss} text-align: ${align}; ${extra}`;
-					cell.textContent = text;
-					tr.appendChild(cell);
-					return cell;
-				};
+				const tr = append(tbody, $(`tr${def ? '.aas-row-default' : ''}${row.chat ? '' : '.aas-row-nonchat'}`, { 'data-model': row.id }));
 				const approx = row.price && row.price.matchedId !== row.id.toLowerCase() ? '~' : '';
-				td(def ? `${row.id} (default)` : row.id, 'left', `font-family: monospace; color: ${def ? '#ffffff' : row.chat ? '#cccccc' : '#666666'};`);
 				const priceTitle = row.price ? `Estimated, from ${row.price.source} (${row.price.matchedId}). Not an official price.` : 'No public price estimate found.';
-				td(row.price ? approx + formatPerMillion(row.price.input) : '—', 'right', 'font-variant-numeric: tabular-nums;').title = priceTitle;
-				td(row.price ? approx + formatPerMillion(row.price.output) : '—', 'right', 'font-variant-numeric: tabular-nums;').title = priceTitle;
-				td(formatContextLength(row.price?.contextLength), 'right', 'color: #888;');
-				const actionCell = td('', 'right');
+				append(tr, $('td.aas-col-model', { title: row.id }, row.id));
+				append(tr, $('td.aas-num', { title: priceTitle }, row.price ? approx + formatPerMillion(row.price.input) : '—'));
+				append(tr, $('td.aas-num', { title: priceTitle }, row.price ? approx + formatPerMillion(row.price.output) : '—'));
+				append(tr, $('td.aas-num.aas-muted', undefined, formatContextLength(row.price?.contextLength)));
+				const actionCell = append(tr, $('td.aas-col-action'));
 				if (def) {
-					actionCell.textContent = 'Default';
-					actionCell.style.color = '#60a5fa';
-					actionCell.style.fontWeight = '600';
+					append(actionCell, settingsPill('Default', 'info'));
 				} else if (row.chat) {
-					const btn = targetDocument.createElement('button');
-					btn.style.cssText = `background: rgba(255, 255, 255, 0.06); color: #e2e8f0; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 4px; padding: 1px 8px; font-size: 10.5px; cursor: pointer;`;
-					btn.textContent = 'Set default';
+					const btn = append(actionCell, settingsButton('Set default', 'secondary', { small: true }));
 					btn.onclick = async () => {
 						this.agentCredentialService.setDefaultModel({ providerId: cred.providerId, modelId: row.id, credentialId: cred.id });
 						this.notificationService.info(`Default model set to ${row.id}.`);
 						await this.renderContent(container, targetDocument);
 					};
-					actionCell.appendChild(btn);
 				} else {
-					actionCell.textContent = 'non-chat';
-					actionCell.style.color = '#555';
+					append(actionCell, $('span.aas-muted', undefined, 'non-chat'));
 				}
-				tbody.appendChild(tr);
 			}
-			table.appendChild(tbody);
-			scroller.appendChild(table);
-			wrap.appendChild(scroller);
 
 			if (rows.length > collapsedLimit) {
-				const toggle = targetDocument.createElement('a');
-				toggle.style.cssText = `display: inline-block; margin-top: 6px; font-size: 10.5px; color: #38bdf8; cursor: pointer; font-weight: 600; user-select: none;`;
-				toggle.textContent = isExpanded ? 'Collapse \u25B2' : `Show all ${rows.length} models ▼`;
+				const toggle = append(wrap, $<HTMLButtonElement>('button.aas-link-btn.aas-table-toggle', { type: 'button' }));
+				append(toggle, $('span', undefined, isExpanded ? 'Collapse' : `Show all ${rows.length} models`));
+				append(toggle, renderIcon(isExpanded ? Codicon.chevronUp : Codicon.chevronDown));
 				toggle.onclick = e => {
 					e.preventDefault();
 					isExpanded = !isExpanded;
 					render();
 				};
-				wrap.appendChild(toggle);
 			}
 		};
 		render();
 	}
 
-	private async renderModelsTab(container: HTMLElement, targetDocument: Document): Promise<void> {
-		const header = targetDocument.createElement('div');
-		header.style.marginBottom = '20px';
-		this.setElementHTML(header, `
-			<h3 style="margin:0 0 8px 0;font-size:18px;font-weight:600;color:#ffffff;">AI LLM Providers & Credentials</h3>
-			<p style="margin:0;font-size:13px;color:#888888;line-height:1.5;">Configure and manage your API keys, custom endpoints, and secure credentials for Any Agent models.</p>
-		`);
-		container.appendChild(header);
+	private async renderModelsTab(page: HTMLElement, container: HTMLElement, targetDocument: Document): Promise<void> {
+		pageHeader(page, 'AI LLM Providers & Credentials', 'Configure and manage API keys, custom endpoints, and secure credentials for Any Agent models.');
 
 		await this.loadPriceCatalog();
-		await this.renderDefaultModelCard(container, targetDocument);
-		this.renderPriceDisclaimer(container, targetDocument);
+		await this.renderDefaultModelCard(page, container, targetDocument);
+		this.renderPriceDisclaimer(page, container, targetDocument);
 
-		// Voice & Audio Speech-to-Text Quick Navigation Banner
-		const voiceBanner = targetDocument.createElement('div');
-		voiceBanner.style.cssText = `
-			background: linear-gradient(90deg, rgba(37, 99, 235, 0.12) 0%, rgba(16, 185, 129, 0.08) 100%);
-			border: 1px solid rgba(37, 99, 235, 0.3);
-			border-radius: 8px;
-			padding: 12px 16px;
-			margin-bottom: 24px;
-			display: flex;
-			align-items: center;
-			justify-content: space-between;
-			gap: 16px;
-		`;
-		this.setElementHTML(voiceBanner, `
-			<div style="display:flex;align-items:center;gap:12px;">
-				<span class="codicon codicon-mic" style="font-size:20px;"></span>
-				<div>
-					<div style="font-size:13px;font-weight:600;color:#ffffff;margin-bottom:2px;">Voice & Audio Speech-to-Text Models</div>
-					<div style="font-size:11.5px;color:#aaaaaa;">Looking to configure speech recognition models for Agent Central voice input? Manage audio transcription here.</div>
-				</div>
-			</div>
-		`);
-		const voiceBtn = targetDocument.createElement('button');
-		voiceBtn.style.cssText = `
-			background: #2563eb;
-			color: #ffffff;
-			border: none;
-			border-radius: 6px;
-			padding: 6px 14px;
-			font-size: 11.5px;
-			font-weight: 600;
-			cursor: pointer;
-			white-space: nowrap;
-			transition: all 0.15s ease;
-		`;
-		voiceBtn.textContent = 'Voice Models \u203A';
-		voiceBtn.onclick = async () => {
-			this.activeTab = 'VoiceModels';
-			const tabTitleSpan = this.tabTitleSpan;
-			if (tabTitleSpan) {
-				tabTitleSpan.textContent = this.activeTab;
-			}
-			this.renderNavFn?.();
-			await this.renderContent(container, targetDocument);
-		};
-		voiceBanner.appendChild(voiceBtn);
-		container.appendChild(voiceBanner);
+		// Voice & Audio Speech-to-Text: link to the Voice Models page
+		const voiceCard = append(page, $('div.aas-card.aas-card-highlight.aas-voice-link-card'));
+		const voiceRow = append(voiceCard, $('div.aas-row'));
+		append(voiceRow, $('div.aas-row-lead.aas-row-lead-plain', undefined, renderIcon(Codicon.mic)));
+		append(voiceRow, $('div.aas-row-main', undefined,
+			$('div.aas-name.aas-name-sm', undefined, 'Voice & Audio Speech-to-Text Models'),
+			$('div.aas-desc', undefined, 'Manage speech recognition and transcription for Agent Central voice input.')
+		));
+		const voiceBtn = append(append(voiceRow, $('div.aas-row-actions')), $<HTMLButtonElement>('button.aas-link-btn', { type: 'button' }));
+		append(voiceBtn, $('span', undefined, 'Voice Models'));
+		append(voiceBtn, renderIcon(Codicon.chevronRight));
+		voiceBtn.onclick = () => this.switchTab('VoiceModels', container, targetDocument);
 
-		// Section 2: User Configured Credentials (Secure OS Keychain)
-		const userTitle = targetDocument.createElement('h4');
-		userTitle.style.cssText = `margin: 0 0 14px 0; font-size: 13.5px; font-weight: 600; color: #ffffff; border-bottom: 1px solid #2a2a2a; padding-bottom: 6px;`;
-		userTitle.textContent = 'Secure Custom Credentials (OS Keychain)';
-		container.appendChild(userTitle);
-
+		// Saved credentials (secure OS keychain)
+		const credSec = section(page, 'Secure Custom Credentials (OS Keychain)');
 		const credentials = await this.agentCredentialService.getCredentials();
 
-		const credsListContainer = targetDocument.createElement('div');
-		credsListContainer.style.cssText = `display: flex; flex-direction: column; gap: 12px; margin-bottom: 28px;`;
-		container.appendChild(credsListContainer);
-
 		if (credentials.length === 0) {
-			const emptyCard = targetDocument.createElement('div');
-			emptyCard.style.cssText = `background: #181818; border: 1px dashed #2a2a2a; border-radius: 8px; padding: 24px; text-align: center; color: #666666; font-size: 12.5px;`;
-			emptyCard.textContent = 'No custom API credentials configured yet. Save keys securely using keychain storage below.';
-			credsListContainer.appendChild(emptyCard);
-		} else {
-			for (const cred of credentials) {
-				const credCard = targetDocument.createElement('div');
-				credCard.style.cssText = `
-					background: #181818;
-					border: 1px solid #2a2a2a;
-					border-radius: 8px;
-					padding: 16px;
-					display: flex;
-					flex-direction: column;
-					gap: 12px;
-					transition: all 0.15s ease;
-					opacity: ${cred.isEnabled !== false ? '1' : '0.55'};
-				`;
+			append(credSec, $('div.aas-card.aas-card-empty', undefined, 'No custom API credentials configured yet. Save keys securely using keychain storage below.'));
+		}
+		for (const cred of credentials) {
+			const enabled = cred.isEnabled !== false;
+			const credCard = append(credSec, $(`div.aas-card.aas-provider-card${enabled ? '' : '.aas-card-dim'}`, { 'data-credential': cred.name }));
+			const topRow = append(credCard, $('div.aas-row'));
+			const leftInfo = append(topRow, $('div.aas-row-main'));
 
-				const topRow = targetDocument.createElement('div');
-				topRow.style.cssText = `display: flex; align-items: flex-start; justify-content: space-between;`;
+			const status = cred.connectionStatus || 'unverified';
+			const statusPill = !enabled ? settingsPill('Disabled', 'neutral')
+				: status === 'connected' ? settingsPill('Connected', 'success')
+					: status === 'error' ? settingsPill('Error', 'danger')
+						: settingsPill('Unverified', 'neutral');
+			append(leftInfo, $('div.aas-title-line', undefined, $('span.aas-name', undefined, cred.name), settingsPill(cred.providerId, 'info'), statusPill));
 
-				const leftInfo = targetDocument.createElement('div');
-				leftInfo.style.cssText = `display: flex; flex-direction: column; gap: 4px;`;
-
-				const nameRow = targetDocument.createElement('div');
-				nameRow.style.cssText = `display: flex; align-items: center; gap: 8px;`;
-
-				const nameSpan = targetDocument.createElement('span');
-				nameSpan.style.cssText = `font-size: 13.5px; font-weight: 600; color: #ffffff;`;
-				nameSpan.textContent = cred.name;
-
-				const providerBadge = targetDocument.createElement('span');
-				providerBadge.style.cssText = `
-					font-size: 9px;
-					font-weight: 600;
-					text-transform: uppercase;
-					padding: 1px 5px;
-					border-radius: 4px;
-					background: #2563eb;
-					color: #ffffff;
-				`;
-				providerBadge.textContent = cred.providerId;
-
-				nameRow.appendChild(nameSpan);
-				nameRow.appendChild(providerBadge);
-
-				const statusBadge = targetDocument.createElement('span');
-				const status = cred.connectionStatus || 'unverified';
-				statusBadge.style.cssText = `
-					font-size: 9px;
-					font-weight: 600;
-					text-transform: uppercase;
-					padding: 1px 5px;
-					border-radius: 4px;
-					margin-left: 6px;
-				`;
-				if (cred.isEnabled === false) {
-					statusBadge.style.background = '#4b5563';
-					statusBadge.style.color = '#9ca3af';
-					statusBadge.textContent = 'DISABLED';
-				} else if (status === 'connected') {
-					statusBadge.style.background = '#16a34a';
-					statusBadge.style.color = '#ffffff';
-					statusBadge.textContent = 'CONNECTED';
-				} else if (status === 'error') {
-					statusBadge.style.background = '#dc2626';
-					statusBadge.style.color = '#ffffff';
-					statusBadge.textContent = 'ERROR';
-				} else {
-					statusBadge.style.background = '#4b5563';
-					statusBadge.style.color = '#ffffff';
-					statusBadge.textContent = 'UNVERIFIED';
+			append(leftInfo, $('div.aas-meta', undefined, renderIcon(Codicon.lock), $('span.aas-masked', undefined, MASKED_KEY), $('span', undefined, 'Stored securely')));
+			if (cred.customUrl) {
+				append(leftInfo, $('div.aas-meta', undefined, `Endpoint: ${cred.customUrl}`));
+			}
+			if (cred.lastVerifiedAt) {
+				const verified = append(leftInfo, $('div.aas-meta', undefined, `Last verified: ${new Date(cred.lastVerifiedAt).toLocaleString()}`));
+				if (status === 'error' && cred.connectionMessage) {
+					verified.textContent += ` (${cred.connectionMessage})`;
+					verified.classList.add('aas-text-danger');
 				}
-				nameRow.appendChild(statusBadge);
+			}
 
-				leftInfo.appendChild(nameRow);
+			const actionsDiv = append(topRow, $('div.aas-row-actions'));
+			const toggleContainer = append(actionsDiv, $(`label.aas-check${enabled ? '.aas-check-on' : ''}`));
+			const toggleInput = append(toggleContainer, $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': `Enable ${cred.name}` }));
+			toggleInput.checked = enabled;
+			append(toggleContainer, $('span', undefined, enabled ? 'Enabled' : 'Disabled'));
+			toggleInput.onchange = async () => {
+				await this.agentCredentialService.updateCredential({ ...cred, isEnabled: toggleInput.checked });
+				this.notificationService.info(`Credential '${cred.name}' is now ${toggleInput.checked ? 'Enabled' : 'Disabled'}.`);
+				await this.renderContent(container, targetDocument);
+			};
 
-				if (cred.customUrl) {
-					const urlRow = targetDocument.createElement('div');
-					urlRow.style.cssText = `font-size: 11px; color: #888888;`;
-					urlRow.textContent = `Endpoint: ${cred.customUrl}`;
-					leftInfo.appendChild(urlRow);
+			const refreshBtn = append(actionsDiv, settingsButton('Refresh', 'secondary'));
+			refreshBtn.onclick = async () => {
+				setButtonLabel(refreshBtn, 'Refreshing...');
+				refreshBtn.disabled = true;
+				try {
+					await this.agentCredentialService.refreshCredential(cred.id);
+					this.notificationService.info(`Credential '${cred.name}' verified successfully!`);
+				} catch (err) {
+					this.notificationService.error(`Verification failed: ${err.message || err}`);
 				}
+				await this.renderContent(container, targetDocument);
+			};
 
-				const keyRow = targetDocument.createElement('div');
-				keyRow.style.cssText = `font-size: 11px; color: #555555; font-family: monospace;`;
-				keyRow.textContent = '•••••••••••••••••••• (Stored Securely)';
-				leftInfo.appendChild(keyRow);
-
-				if (cred.lastVerifiedAt) {
-					const verifiedRow = targetDocument.createElement('div');
-					verifiedRow.style.cssText = `font-size: 11px; color: #888888;`;
-					const dateStr = new Date(cred.lastVerifiedAt).toLocaleString();
-					verifiedRow.textContent = `Last verified: ${dateStr}`;
-					if (status === 'error' && cred.connectionMessage) {
-						verifiedRow.textContent += ` (${cred.connectionMessage})`;
-					}
-					leftInfo.appendChild(verifiedRow);
-				}
-
-				topRow.appendChild(leftInfo);
-
-				const actionsDiv = targetDocument.createElement('div');
-				actionsDiv.style.cssText = `display: flex; align-items: center; gap: 8px;`;
-
-				const toggleContainer = targetDocument.createElement('label');
-				toggleContainer.style.cssText = `
-					display: inline-flex;
-					align-items: center;
-					gap: 6px;
-					font-size: 11px;
-					color: #888888;
-					cursor: pointer;
-					margin-right: 8px;
-					user-select: none;
-				`;
-				const toggleInput = targetDocument.createElement('input');
-				toggleInput.type = 'checkbox';
-				toggleInput.checked = cred.isEnabled !== false;
-				toggleInput.style.cssText = `
-					cursor: pointer;
-					margin: 0;
-					width: 13px;
-					height: 13px;
-				`;
-				toggleInput.onchange = async () => {
-					const updated = {
-						...cred,
-						isEnabled: toggleInput.checked
-					};
-					await this.agentCredentialService.updateCredential(updated);
-					this.notificationService.info(`Credential '${cred.name}' is now ${toggleInput.checked ? 'Enabled' : 'Disabled'}.`);
+			const delBtn = append(actionsDiv, settingsButton('Delete', 'danger'));
+			delBtn.onclick = async () => {
+				if (confirm(`Are you sure you want to delete the API key '${cred.name}'?`)) {
+					await this.agentCredentialService.removeCredential(cred.id);
+					this.notificationService.info(`Credential '${cred.name}' deleted successfully.`);
 					await this.renderContent(container, targetDocument);
-				};
-				const toggleText = targetDocument.createElement('span');
-				toggleText.textContent = cred.isEnabled !== false ? 'Enabled' : 'Disabled';
-				toggleText.style.color = cred.isEnabled !== false ? '#4ade80' : '#f43f5e';
-				toggleText.style.fontWeight = 'bold';
-
-				toggleContainer.appendChild(toggleInput);
-				toggleContainer.appendChild(toggleText);
-				actionsDiv.appendChild(toggleContainer);
-
-				const refreshBtn = targetDocument.createElement('button');
-				refreshBtn.style.cssText = `
-					background: rgba(56, 189, 248, 0.1);
-					color: #38bdf8;
-					border: 1px solid rgba(56, 189, 248, 0.3);
-					border-radius: 4px;
-					padding: 5px 12px;
-					font-size: 11px;
-					cursor: pointer;
-					transition: all 0.15s ease;
-				`;
-				refreshBtn.textContent = 'Refresh';
-				refreshBtn.onclick = async () => {
-					refreshBtn.textContent = 'Refreshing...';
-					refreshBtn.disabled = true;
-					try {
-						await this.agentCredentialService.refreshCredential(cred.id);
-						this.notificationService.info(`Credential '${cred.name}' verified successfully!`);
-					} catch (err) {
-						this.notificationService.error(`Verification failed: ${err.message || err}`);
-					}
-					await this.renderContent(container, targetDocument);
-				};
-				actionsDiv.appendChild(refreshBtn);
-
-				const delBtn = targetDocument.createElement('button');
-				delBtn.style.cssText = `
-					background: #991b1b;
-					color: #ffffff;
-					border: none;
-					border-radius: 4px;
-					padding: 5px 12px;
-					font-size: 11px;
-					cursor: pointer;
-					transition: all 0.15s ease;
-				`;
-				delBtn.textContent = 'Delete';
-				delBtn.onmouseenter = () => { delBtn.style.background = '#7f1d1d'; };
-				delBtn.onmouseleave = () => { delBtn.style.background = '#991b1b'; };
-				delBtn.onclick = async () => {
-					if (confirm(`Are you sure you want to delete the API key '${cred.name}'?`)) {
-						await this.agentCredentialService.removeCredential(cred.id);
-						this.notificationService.info(`Credential '${cred.name}' deleted successfully.`);
-						await this.renderContent(container, targetDocument);
-					}
-				};
-				actionsDiv.appendChild(delBtn);
-				topRow.appendChild(actionsDiv);
-
-				credCard.appendChild(topRow);
-
-				const modelsBlock = targetDocument.createElement('div');
-				modelsBlock.style.cssText = `
-					border-top: 1px solid #222;
-					padding-top: 10px;
-					margin-top: 4px;
-				`;
-				const modelsLabel = targetDocument.createElement('div');
-				modelsLabel.style.cssText = `font-size: 10px; font-weight: bold; text-transform: uppercase; color: #666; margin-bottom: 6px;`;
-				modelsLabel.textContent = 'Available Models · estimated prices (USD)';
-				modelsBlock.appendChild(modelsLabel);
-
-				const modelsContainer = targetDocument.createElement('div');
-				modelsContainer.style.cssText = `display: flex; flex-wrap: wrap; gap: 6px;`;
-
-				const cached = cred.cachedModels || [];
-				if (cached.length === 0) {
-					const noModels = targetDocument.createElement('div');
-					noModels.style.cssText = `font-size: 11.5px; color: #888888; font-style: italic;`;
-					noModels.textContent = status === 'unverified' ? 'Not verified yet. Click Refresh to query models.' : 'No models retrieved from provider.';
-					modelsContainer.appendChild(noModels);
-				} else {
-					modelsContainer.style.display = 'block';
-					this.renderCredentialModelsTable(modelsContainer, cred, cached, container, targetDocument);
 				}
-				modelsBlock.appendChild(modelsContainer);
-				credCard.appendChild(modelsBlock);
+			};
 
-				credsListContainer.appendChild(credCard);
+			append(credCard, $('div.aas-divider'));
+			append(credCard, $('div.aas-caption', undefined, 'Available Models · Estimated Prices (USD)'));
+			const cached = cred.cachedModels || [];
+			if (cached.length === 0) {
+				append(credCard, $('div.aas-desc', undefined, status === 'unverified' ? 'Not verified yet. Click Refresh to query models.' : 'No models retrieved from provider.'));
+			} else {
+				this.renderCredentialModelsTable(credCard, cred, cached, container, targetDocument);
 			}
 		}
 
-		// Section 3: Add New API Key / Token Form
-		const addTitle = targetDocument.createElement('h4');
-		addTitle.style.cssText = `margin: 0 0 14px 0; font-size: 13.5px; font-weight: 600; color: #ffffff; border-bottom: 1px solid #2a2a2a; padding-bottom: 6px;`;
-		addTitle.textContent = 'Configure New API Credential';
-		container.appendChild(addTitle);
+		this.renderAddCredentialForm(page, credentials, container, targetDocument);
+	}
 
-		const formCard = targetDocument.createElement('div');
-		formCard.style.cssText = `
-			background: #181818;
-			border: 1px solid #2a2a2a;
-			border-radius: 8px;
-			padding: 20px;
-			display: flex;
-			flex-direction: column;
-			gap: 12px;
-		`;
-		container.appendChild(formCard);
+	/** "Configure New API Credential": title, provider, endpoint, key, fetch models, test, save. */
+	private renderAddCredentialForm(page: HTMLElement, credentials: readonly { providerId: string; cachedModels?: string[] }[], container: HTMLElement, targetDocument: Document): void {
+		const addSec = section(page, 'Configure New API Credential');
+		const formCard = append(addSec, $('div.aas-card.aas-form.aas-add-credential-form'));
 
-		const formLabelStyle = `display: block; font-size: 10px; font-weight: 600; text-transform: uppercase; color: #888888; margin-bottom: 5px;`;
-		const formInputStyle = `width: 100%; padding: 8px 12px; font-size: 12px; background: #121212; border: 1px solid #2a2a2a; border-radius: 6px; color: #ffffff; outline: none; box-sizing: border-box;`;
+		// Title
+		const nameInput = textInput('e.g. Gemini Pro Production, Anthropic Team Key');
+		append(formCard, accField('Credential Custom Title', nameInput, $('div.aas-hint', undefined, 'Your own label for this key, used to tell saved credentials apart. It is shown in the credential list and in the provider dropdown of prompt nodes. Optional.')));
 
-		// Title Field
-		const nameGroup = targetDocument.createElement('div');
-		const nameLabel = targetDocument.createElement('label');
-		nameLabel.style.cssText = formLabelStyle;
-		nameLabel.textContent = 'Credential Custom Title:';
-		const nameInput = targetDocument.createElement('input');
-		nameInput.style.cssText = formInputStyle;
-		nameInput.placeholder = 'e.g. Gemini Pro Production, Anthropic Team Key';
-		const nameHelp = targetDocument.createElement('div');
-		nameHelp.style.cssText = `font-size: 11px; color: #888888; margin-top: 4px; line-height: 1.4;`;
-		nameHelp.textContent = 'Your own label for this key, used to tell saved credentials apart. It is shown in the credential list and in the provider dropdown of prompt nodes. Optional.';
-		nameGroup.appendChild(nameLabel);
-		nameGroup.appendChild(nameInput);
-		nameGroup.appendChild(nameHelp);
-		formCard.appendChild(nameGroup);
+		// Provider
+		const provSelect = $<HTMLSelectElement>('select', { 'aria-label': 'Model Provider' });
+		provSelect.append(
+			option('gemini', 'Google Gemini'),
+			option('openai', 'OpenAI'),
+			option('anthropic', 'Anthropic Claude'),
+			option('aliyun', 'Alibaba Cloud Model Studio (Qwen, DeepSeek, Kimi, GLM)'),
+			option('custom-openai', 'Custom / Other Endpoint (OpenAI/Compatible)')
+		);
+		append(formCard, accField('Model Provider', accSelectWrap(provSelect)));
 
-		// Provider Selector
-		const provGroup = targetDocument.createElement('div');
-		const provLabel = targetDocument.createElement('label');
-		provLabel.style.cssText = formLabelStyle;
-		provLabel.textContent = 'Model Provider:';
-		const provSelect = targetDocument.createElement('select');
-		provSelect.style.cssText = formInputStyle + '; cursor: pointer;';
-		this.setElementHTML(provSelect, `
-			<option value="gemini">Google Gemini</option>
-			<option value="openai">OpenAI</option>
-			<option value="anthropic">Anthropic Claude</option>
-			<option value="aliyun">Alibaba Cloud Model Studio (Qwen, DeepSeek, Kimi, GLM)</option>
-			<option value="custom-openai">Custom / Other Endpoint (OpenAI/Compatible)</option>
-		`);
-		provGroup.appendChild(provLabel);
-		provGroup.appendChild(provSelect);
-		formCard.appendChild(provGroup);
-
-		const customEndpointGroup = targetDocument.createElement('div');
+		// Endpoint (OpenAI-compatible providers)
+		const endpointInput = textInput('e.g. https://api.deepseek.com/v1, http://localhost:11434/v1');
+		const endpointHelp = $('div.aas-hint', undefined, 'For DeepSeek, use: https://api.deepseek.com/v1. For SiliconFlow, use: https://api.siliconflow.cn/v1. For local Ollama, use: http://localhost:11434/v1');
+		const customEndpointGroup = append(formCard, accField('Custom Endpoint Base URL', endpointInput, endpointHelp));
+		const endpointLabel = customEndpointGroup.firstElementChild as HTMLElement;
 		customEndpointGroup.style.display = 'none';
-		const endpointLabel = targetDocument.createElement('label');
-		endpointLabel.style.cssText = formLabelStyle;
-		endpointLabel.textContent = 'Custom Endpoint Base URL:';
-		const endpointInput = targetDocument.createElement('input');
-		endpointInput.style.cssText = formInputStyle;
-		endpointInput.placeholder = 'e.g. https://api.deepseek.com/v1, http://localhost:11434/v1';
-
-		const endpointHelp = targetDocument.createElement('div');
-		endpointHelp.style.cssText = `font-size: 11px; color: #888888; margin-top: 4px; line-height: 1.4;`;
-		endpointHelp.textContent = 'For DeepSeek, use: https://api.deepseek.com/v1. For SiliconFlow, use: https://api.siliconflow.cn/v1. For local Ollama, use: http://localhost:11434/v1';
-
-		customEndpointGroup.appendChild(endpointLabel);
-		customEndpointGroup.appendChild(endpointInput);
-		customEndpointGroup.appendChild(endpointHelp);
-		formCard.appendChild(customEndpointGroup);
 
 		const customEndpointHelpText = endpointHelp.textContent;
 		const aliyunRegionUrls = ALIYUN_MODEL_STUDIO_REGIONS.map(r => r.url);
 		provSelect.onchange = () => {
 			if (provSelect.value === ALIYUN_PROVIDER_ID) {
 				// Same OpenAI-compatible form, pre-filled with the region endpoint (a key only works in its own region)
-				customEndpointGroup.style.display = 'block';
-				endpointLabel.textContent = 'Region Endpoint Base URL:';
+				customEndpointGroup.style.display = '';
+				endpointLabel.textContent = 'Region Endpoint Base URL';
 				if (!endpointInput.value.trim()) {
 					endpointInput.value = ALIYUN_MODEL_STUDIO_REGIONS[0].url;
 				}
 				endpointHelp.textContent = 'Use the endpoint of the region where the API key was created. ' + ALIYUN_MODEL_STUDIO_REGIONS.map(r => `${r.label}: ${r.url}`).join(' · ');
 			} else if (provSelect.value === 'custom-openai') {
-				customEndpointGroup.style.display = 'block';
-				endpointLabel.textContent = 'Custom Endpoint Base URL:';
+				customEndpointGroup.style.display = '';
+				endpointLabel.textContent = 'Custom Endpoint Base URL';
 				if (aliyunRegionUrls.includes(endpointInput.value.trim())) {
 					endpointInput.value = '';
 				}
@@ -1195,65 +712,30 @@ export class AccountManagementDialog extends Disposable {
 			}
 		};
 
-		// API Key Field
-		const keyGroup = targetDocument.createElement('div');
-		const keyLabel = targetDocument.createElement('label');
-		keyLabel.style.cssText = formLabelStyle;
-		keyLabel.textContent = 'API Key / Token String:';
-
-		const inputWrapper = targetDocument.createElement('div');
-		inputWrapper.style.cssText = 'position: relative; display: flex; align-items: center; width: 100%;';
-
-		const keyInput = targetDocument.createElement('input');
-		keyInput.style.cssText = formInputStyle + '; padding-right: 40px;';
+		// API key (masked, with a show / hide eye)
+		const keyInput = textInput('Paste key value here...');
 		keyInput.type = 'password';
-		keyInput.placeholder = 'Paste key value here...';
-
-		const toggleBtn = targetDocument.createElement('button');
-		toggleBtn.type = 'button';
-		toggleBtn.style.cssText = 'position: absolute; right: 10px; background: none; border: none; color: #888888; cursor: pointer; font-size: 14px; outline: none; padding: 4px; display: flex; align-items: center; justify-content: center;';
-		this.setElementHTML(toggleBtn, '<span class="codicon codicon-eye"></span>');
-
-		toggleBtn.onclick = () => {
-			if (keyInput.type === 'password') {
-				keyInput.type = 'text';
-				this.setElementHTML(toggleBtn, '<span class="codicon codicon-eye-closed"></span>');
-			} else {
-				keyInput.type = 'password';
-				this.setElementHTML(toggleBtn, '<span class="codicon codicon-eye"></span>');
-			}
+		keyInput.autocomplete = 'off';
+		keyInput.setAttribute('aria-label', 'API Key');
+		const revealBtn = accIconButton(Codicon.eye, 'Show key');
+		revealBtn.onclick = () => {
+			const hidden = keyInput.type === 'password';
+			keyInput.type = hidden ? 'text' : 'password';
+			revealBtn.textContent = '';
+			append(revealBtn, renderIcon(hidden ? Codicon.eyeClosed : Codicon.eye));
+			revealBtn.title = hidden ? 'Hide key' : 'Show key';
+			revealBtn.setAttribute('aria-label', revealBtn.title);
 		};
-
-		inputWrapper.appendChild(keyInput);
-		inputWrapper.appendChild(toggleBtn);
-
-		keyGroup.appendChild(keyLabel);
-		keyGroup.appendChild(inputWrapper);
-		formCard.appendChild(keyGroup);
+		append(formCard, accField('API Key / Token String', $('div.aas-input-reveal', undefined, keyInput, revealBtn)));
 		let fetchedModelsList: string[] = [];
 
-		// Fetch Models & Default Model Group
-		const fetchModelsGroup = targetDocument.createElement('div');
-		fetchModelsGroup.style.cssText = 'display: flex; flex-direction: column; gap: 8px; margin-top: 4px;';
-		formCard.appendChild(fetchModelsGroup);
-
-		// Default Model Label & Dropdown
-		const modelSelectLabel = targetDocument.createElement('label');
-		modelSelectLabel.style.cssText = formLabelStyle;
-		modelSelectLabel.textContent = 'Default / Test Model:';
-
-		const modelSelectWrapper = targetDocument.createElement('div');
-		modelSelectWrapper.style.cssText = 'display: flex; gap: 10px; align-items: center; width: 100%;';
-
-		const testModelSelect = targetDocument.createElement('select');
-		testModelSelect.style.cssText = formInputStyle + '; flex: 1; cursor: pointer;';
-
+		// Default / test model + Fetch Models
+		const testModelSelect = $<HTMLSelectElement>('select', { 'aria-label': 'Default / Test Model' });
 		const updateTestModelDefaults = () => {
 			testModelSelect.textContent = '';
 			const prov = provSelect.value;
-			const matchingCreds = credentials.filter(c => c.providerId === prov && Array.isArray(c.cachedModels) && c.cachedModels.length > 0);
 			const cachedList: string[] = [];
-			for (const c of matchingCreds) {
+			for (const c of credentials.filter(c => c.providerId === prov && Array.isArray(c.cachedModels) && c.cachedModels.length > 0)) {
 				for (const m of (c.cachedModels || [])) {
 					if (!cachedList.includes(m)) {
 						cachedList.push(m);
@@ -1293,81 +775,45 @@ export class AccountManagementDialog extends Disposable {
 					opts.push({ value: m, label: m });
 				}
 			}
-
 			for (const opt of opts) {
-				const optionEl = targetDocument.createElement('option');
-				optionEl.value = opt.value;
-				optionEl.textContent = opt.label;
-				testModelSelect.appendChild(optionEl);
+				testModelSelect.appendChild(option(opt.value, opt.label));
 			}
 		};
 		updateTestModelDefaults();
 		provSelect.addEventListener('change', updateTestModelDefaults);
 
-		const fetchBtn = targetDocument.createElement('button');
-		fetchBtn.type = 'button';
-		fetchBtn.style.cssText = `
-			background: rgba(34, 197, 94, 0.1);
-			color: #4ade80;
-			border: 1px solid rgba(34, 197, 94, 0.3);
-			border-radius: 6px;
-			padding: 7px 14px;
-			font-size: 11px;
-			font-weight: 600;
-			cursor: pointer;
-			white-space: nowrap;
-			transition: all 0.1s ease;
-		`;
-		fetchBtn.textContent = 'Fetch Models';
-		fetchBtn.onmouseenter = () => { fetchBtn.style.background = 'rgba(34, 197, 94, 0.2)'; };
-		fetchBtn.onmouseleave = () => { fetchBtn.style.background = 'rgba(34, 197, 94, 0.1)'; };
+		const fetchBtn = settingsButton('Fetch Models', 'secondary', { icon: Codicon.cloudDownload });
+		append(formCard, accField('Default / Test Model', $('div.aas-input-row', undefined, accSelectWrap(testModelSelect), fetchBtn)));
 
-		modelSelectWrapper.appendChild(testModelSelect);
-		modelSelectWrapper.appendChild(fetchBtn);
-		fetchModelsGroup.appendChild(modelSelectLabel);
-		fetchModelsGroup.appendChild(modelSelectWrapper);
-
-		// Button Row
-		const btnRow = targetDocument.createElement('div');
-		btnRow.style.cssText = `display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 6px;`;
-		formCard.appendChild(btnRow);
-
-		// Test connection alerts
-		const testResultContainer = targetDocument.createElement('div');
-		testResultContainer.style.cssText = 'display: none; position: relative; width: 100%; margin-top: 10px;';
-		formCard.appendChild(testResultContainer);
-
-		const testResultBox = targetDocument.createElement('div');
-		testResultBox.style.cssText = `font-size: 11.5px; padding: 10px 14px; padding-right: 60px; border-radius: 6px; line-height: 1.4; word-break: break-all; font-family: monospace; width: 100%; box-sizing: border-box; white-space: pre-wrap; user-select: text; -webkit-user-select: text;`;
-		testResultContainer.appendChild(testResultBox);
-
-		const copyBtn = targetDocument.createElement('button');
-		copyBtn.style.cssText = 'position: absolute; right: 10px; top: 10px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); border-radius: 4px; color: #cccccc; cursor: pointer; font-size: 11px; padding: 4px 8px; font-weight: 500; outline: none; transition: all 0.1s ease;';
-		copyBtn.textContent = 'Copy';
-		copyBtn.onmouseenter = () => { copyBtn.style.background = 'rgba(255,255,255,0.15)'; };
-		copyBtn.onmouseleave = () => { copyBtn.style.background = 'rgba(255,255,255,0.08)'; };
-
+		// Test / fetch result
+		const resultBox = append(formCard, $('div.aas-result'));
+		resultBox.style.display = 'none';
+		const resultIcon = append(resultBox, renderIcon(Codicon.pass));
+		const resultText = append(resultBox, $('span.aas-result-text'));
+		const copyBtn = append(resultBox, settingsButton('Copy', 'secondary', { small: true }));
 		let textToCopy = '';
 		copyBtn.onclick = () => {
 			this.clipboardService.writeText(textToCopy).then(() => {
-				copyBtn.textContent = 'Copied!';
-				setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+				setButtonLabel(copyBtn, 'Copied!');
+				setTimeout(() => setButtonLabel(copyBtn, 'Copy'), 2000);
 			}).catch(err => {
 				console.error('Failed to copy text:', err);
 			});
 		};
-		testResultContainer.appendChild(copyBtn);
+		const show = (success: boolean, text: string) => { textToCopy = showResult(resultBox, resultText, resultIcon, success, text); };
+		const hideResult = () => {
+			resultBox.style.display = 'none';
+			resultText.textContent = '';
+		};
 
-		const testSpinner = targetDocument.createElement('span');
-		testSpinner.style.cssText = `font-size:12px; color:#888888; display:none; margin-right:auto;`;
-		testSpinner.textContent = 'Connecting to model API...';
-		btnRow.appendChild(testSpinner);
+		// Button row
+		const btnRow = append(formCard, $('div.aas-form-actions'));
+		const testSpinner = append(btnRow, $('span.aas-status-text'));
+		testSpinner.style.display = 'none';
 
-		// Fetch Button click handler
 		fetchBtn.onclick = async () => {
-			testResultContainer.style.display = 'none';
-			testResultBox.textContent = '';
-			testSpinner.style.display = 'inline';
+			hideResult();
+			testSpinner.style.display = '';
 			testSpinner.textContent = 'Fetching models list...';
 			fetchBtn.disabled = true;
 
@@ -1381,12 +827,7 @@ export class AccountManagementDialog extends Disposable {
 					if (!endpointVal) {
 						testSpinner.style.display = 'none';
 						fetchBtn.disabled = false;
-						testResultContainer.style.display = 'block';
-						testResultBox.style.background = 'rgba(244, 63, 94, 0.1)';
-						testResultBox.style.border = '1px solid rgba(244, 63, 94, 0.3)';
-						testResultBox.style.color = '#f43f5e';
-						testResultBox.textContent = 'Please enter a custom endpoint URL to fetch models.';
-						textToCopy = testResultBox.textContent;
+						show(false, 'Please enter a custom endpoint URL to fetch models.');
 						return;
 					}
 					customUrlVal = endpointVal;
@@ -1395,12 +836,7 @@ export class AccountManagementDialog extends Disposable {
 				if (!apiKeyVal) {
 					testSpinner.style.display = 'none';
 					fetchBtn.disabled = false;
-					testResultContainer.style.display = 'block';
-					testResultBox.style.background = 'rgba(244, 63, 94, 0.1)';
-					testResultBox.style.border = '1px solid rgba(244, 63, 94, 0.3)';
-					testResultBox.style.color = '#f43f5e';
-					testResultBox.textContent = 'Please enter an API Key to fetch models.';
-					textToCopy = testResultBox.textContent;
+					show(false, 'Please enter an API Key to fetch models.');
 					return;
 				}
 
@@ -1412,53 +848,23 @@ export class AccountManagementDialog extends Disposable {
 					fetchedModelsList = models;
 					testModelSelect.textContent = '';
 					for (const m of models) {
-						const opt = targetDocument.createElement('option');
-						opt.value = m;
-						opt.textContent = m;
-						testModelSelect.appendChild(opt);
+						testModelSelect.appendChild(option(m, m));
 					}
-
-					testResultContainer.style.display = 'block';
-					testResultBox.style.background = 'rgba(34, 197, 94, 0.1)';
-					testResultBox.style.border = '1px solid rgba(34, 197, 94, 0.3)';
-					testResultBox.style.color = '#4ade80';
-					testResultBox.textContent = `✓ Model list retrieved successfully! Found ${models.length} models.`;
+					show(true, `Model list retrieved successfully! Found ${models.length} models.`);
 				} else {
-					testResultContainer.style.display = 'block';
-					testResultBox.style.background = 'rgba(244, 63, 94, 0.1)';
-					testResultBox.style.border = '1px solid rgba(244, 63, 94, 0.3)';
-					testResultBox.style.color = '#f43f5e';
-					testResultBox.textContent = `\u2717 Failed to retrieve models: No models returned by the endpoint.`;
+					show(false, 'Failed to retrieve models: No models returned by the endpoint.');
 				}
-				textToCopy = testResultBox.textContent;
 			} catch (err) {
 				testSpinner.style.display = 'none';
 				fetchBtn.disabled = false;
-				testResultContainer.style.display = 'block';
-				testResultBox.style.background = 'rgba(244, 63, 94, 0.1)';
-				testResultBox.style.border = '1px solid rgba(244, 63, 94, 0.3)';
-				testResultBox.style.color = '#f43f5e';
-				testResultBox.textContent = `\u2717 Error fetching models: ${err.message || err}`;
-				textToCopy = testResultBox.textContent;
+				show(false, `Error fetching models: ${err.message || err}`);
 			}
 		};
 
-		const testBtn = targetDocument.createElement('button');
-		testBtn.style.cssText = `
-			background: rgba(56, 189, 248, 0.1);
-			color: #38bdf8;
-			border: 1px solid rgba(56, 189, 248, 0.3);
-			border-radius: 6px;
-			padding: 7px 14px;
-			font-size: 12px;
-			font-weight: 600;
-			cursor: pointer;
-		`;
-		testBtn.textContent = 'Test API';
+		const testBtn = append(btnRow, settingsButton('Test API', 'secondary'));
 		testBtn.onclick = async () => {
-			testResultContainer.style.display = 'none';
-			testResultBox.textContent = '';
-			testSpinner.style.display = 'inline';
+			hideResult();
+			testSpinner.style.display = '';
 			testSpinner.textContent = 'Testing connection...';
 			testBtn.disabled = true;
 
@@ -1473,12 +879,7 @@ export class AccountManagementDialog extends Disposable {
 					if (!endpointVal) {
 						testSpinner.style.display = 'none';
 						testBtn.disabled = false;
-						testResultContainer.style.display = 'block';
-						testResultBox.style.background = 'rgba(244, 63, 94, 0.1)';
-						testResultBox.style.border = '1px solid rgba(244, 63, 94, 0.3)';
-						testResultBox.style.color = '#f43f5e';
-						testResultBox.textContent = 'Please enter a custom endpoint URL to test.';
-						textToCopy = testResultBox.textContent;
+						show(false, 'Please enter a custom endpoint URL to test.');
 						return;
 					}
 					customUrlVal = endpointVal;
@@ -1487,12 +888,7 @@ export class AccountManagementDialog extends Disposable {
 				if (!apiKeyVal) {
 					testSpinner.style.display = 'none';
 					testBtn.disabled = false;
-					testResultContainer.style.display = 'block';
-					testResultBox.style.background = 'rgba(244, 63, 94, 0.1)';
-					testResultBox.style.border = '1px solid rgba(244, 63, 94, 0.3)';
-					testResultBox.style.color = '#f43f5e';
-					testResultBox.textContent = 'Please enter an API Key to test connection.';
-					textToCopy = testResultBox.textContent;
+					show(false, 'Please enter an API Key to test connection.');
 					return;
 				}
 
@@ -1502,45 +898,19 @@ export class AccountManagementDialog extends Disposable {
 				const res = await this.agentCredentialService.testConnection(providerVal, apiKeyVal, selectedModel, customUrlVal);
 				testSpinner.style.display = 'none';
 				testBtn.disabled = false;
-				testResultContainer.style.display = 'block';
-
 				if (res.success) {
-					testResultBox.style.background = 'rgba(34, 197, 94, 0.1)';
-					testResultBox.style.border = '1px solid rgba(34, 197, 94, 0.3)';
-					testResultBox.style.color = '#4ade80';
-					testResultBox.textContent = `✓ Connection Successful!\n\nVerified with model: ${selectedModel}\nResponse:\n${res.message}`;
+					show(true, `Connection Successful!\n\nVerified with model: ${selectedModel}\nResponse:\n${res.message}`);
 				} else {
-					testResultBox.style.background = 'rgba(244, 63, 94, 0.1)';
-					testResultBox.style.border = '1px solid rgba(244, 63, 94, 0.3)';
-					testResultBox.style.color = '#f43f5e';
-					testResultBox.textContent = `\u2717 Connection Failed using model ${selectedModel}:\n${res.message}`;
+					show(false, `Connection Failed using model ${selectedModel}:\n${res.message}`);
 				}
-				textToCopy = testResultBox.textContent;
 			} catch (err) {
 				testSpinner.style.display = 'none';
 				testBtn.disabled = false;
-				testResultContainer.style.display = 'block';
-				testResultBox.style.background = 'rgba(244, 63, 94, 0.1)';
-				testResultBox.style.border = '1px solid rgba(244, 63, 94, 0.3)';
-				testResultBox.style.color = '#f43f5e';
-				testResultBox.textContent = `\u2717 Error running connection test: ${err.message || err}`;
-				textToCopy = testResultBox.textContent;
+				show(false, `Error running connection test: ${err.message || err}`);
 			}
 		};
-		btnRow.appendChild(testBtn);
 
-		const saveBtn = targetDocument.createElement('button');
-		saveBtn.style.cssText = `
-			background: #2563eb;
-			color: #ffffff;
-			border: none;
-			border-radius: 6px;
-			padding: 7px 18px;
-			font-size: 12px;
-			font-weight: 600;
-			cursor: pointer;
-		`;
-		saveBtn.textContent = 'Save Credential';
+		const saveBtn = append(btnRow, settingsButton('Save Credential', 'primary'));
 		saveBtn.onclick = async () => {
 			const nameVal = nameInput.value.trim();
 			const keyVal = keyInput.value.trim();
@@ -1567,117 +937,54 @@ export class AccountManagementDialog extends Disposable {
 			const createdCred = await this.agentCredentialService.addCredential(finalName, providerVal, keyVal, customUrlVal);
 
 			if (fetchedModelsList.length > 0) {
-				const updatedCred = {
+				await this.agentCredentialService.updateCredential({
 					...createdCred,
 					cachedModels: fetchedModelsList,
 					connectionStatus: 'connected' as const,
 					connectionMessage: `Connected successfully (retrieved model: ${testModelSelect.value})`,
 					lastVerifiedAt: Date.now()
-				};
-				await this.agentCredentialService.updateCredential(updatedCred);
+				});
 			}
 
 			this.notificationService.info(`Credential '${finalName}' saved securely!`);
 			await this.renderContent(container, targetDocument);
 		};
-		btnRow.appendChild(saveBtn);
 	}
 
-	private async renderVoiceModelsTab(container: HTMLElement, targetDocument: Document): Promise<void> {
-		const header = targetDocument.createElement('div');
-		header.style.marginBottom = '24px';
-		this.setElementHTML(header, `
-			<h3 style="margin:0 0 8px 0;font-size:18px;font-weight:600;color:#ffffff;display:flex;align-items:center;gap:8px;">
-				<span class="codicon codicon-mic"></span> Voice & Audio Input Models
-			</h3>
-			<p style="margin:0;font-size:13px;color:#888888;line-height:1.5;">Configure Speech-to-Text (STT) models for Agent Central voice input. Spoken audio is recorded and transcribed into prompt text using your active default model.</p>
-		`);
-		container.appendChild(header);
+	// ------------------------------------------------------------------ Voice & Audio Models
+
+	private async renderVoiceModelsTab(page: HTMLElement, container: HTMLElement, targetDocument: Document): Promise<void> {
+		pageHeader(page, 'Voice & Audio Input Models', 'Configure speech-to-text models for Agent Central. Spoken audio is recorded and transcribed into prompt text using your active default model.');
 
 		const activeModel = await this.voiceModelService.getActiveVoiceModel();
 		const allModels = await this.voiceModelService.getVoiceModels();
 		const credentials = await this.agentCredentialService.getCredentials();
+		const providerName = (p: VoiceModelProvider) => p === 'gemini' ? 'Google Gemini' : (p === 'openai' ? 'OpenAI' : (p === 'aliyun' ? 'Alibaba Cloud Model Studio' : 'Custom Endpoint'));
 
-		// Section 1: Active Default STT Model Card
-		const activeSecTitle = targetDocument.createElement('h4');
-		activeSecTitle.style.cssText = `margin: 0 0 14px 0; font-size: 13.5px; font-weight: 600; color: #ffffff; border-bottom: 1px solid #2a2a2a; padding-bottom: 6px;`;
-		activeSecTitle.textContent = 'Active Default Model (Used by Agent Central)';
-		container.appendChild(activeSecTitle);
-
-		const activeCard = targetDocument.createElement('div');
-		activeCard.style.cssText = `
-			background: linear-gradient(135deg, rgba(37, 99, 235, 0.08) 0%, rgba(16, 185, 129, 0.05) 100%);
-			border: 1px solid #2563eb;
-			border-radius: 8px;
-			padding: 16px 20px;
-			margin-bottom: 28px;
-			display: flex;
-			align-items: center;
-			justify-content: space-between;
-			gap: 16px;
-		`;
-		container.appendChild(activeCard);
-
-		const activeLeft = targetDocument.createElement('div');
-		activeLeft.style.cssText = `display: flex; flex-direction: column; gap: 4px;`;
-		const activeNameRow = targetDocument.createElement('div');
-		activeNameRow.style.cssText = `display: flex; align-items: center; gap: 10px;`;
-
-		const activeNameSpan = targetDocument.createElement('span');
-		activeNameSpan.style.cssText = `font-size: 14.5px; font-weight: 600; color: #ffffff;`;
-		activeNameSpan.textContent = activeModel ? activeModel.name : 'None Selected';
-		activeNameRow.appendChild(activeNameSpan);
-
-		const activeBadge = targetDocument.createElement('span');
-		activeBadge.style.cssText = `font-size: 10.5px; font-weight: 600; color: #22c55e; border: 1px solid #22c55e; background: rgba(34, 197, 94, 0.1); padding: 2px 8px; border-radius: 12px;`;
-		activeBadge.textContent = 'ACTIVE IN AGENT CENTRAL';
-		activeNameRow.appendChild(activeBadge);
-
-		activeLeft.appendChild(activeNameRow);
-
-		const activeDescSpan = targetDocument.createElement('span');
-		activeDescSpan.style.cssText = `font-size: 12px; color: #999999;`;
+		// Section 1: Active default model
+		const activeSec = section(page, 'Active Default Model');
+		const activeCard = append(activeSec, $('div.aas-card.aas-card-highlight.aas-active-voice-card'));
+		const activeRow = append(activeCard, $('div.aas-row'));
+		append(activeRow, $('div.aas-row-lead', undefined, renderIcon(Codicon.mic)));
+		const activeLeft = append(activeRow, $('div.aas-row-main'));
+		const activeTitle = append(activeLeft, $('div.aas-title-line', undefined, $('span.aas-name', undefined, activeModel ? activeModel.name : 'None Selected')));
 		if (activeModel) {
-			const provUpper = activeModel.provider === 'gemini' ? 'Google Gemini' : (activeModel.provider === 'openai' ? 'OpenAI' : (activeModel.provider === 'aliyun' ? 'Alibaba Cloud Model Studio' : 'Custom Endpoint'));
-			activeDescSpan.textContent = `Provider: ${provUpper} | Model ID: ${activeModel.modelId} | ${activeModel.connectionMessage || 'Ready for speech transcription'}`;
-		} else {
-			activeDescSpan.textContent = 'No voice model selected. Please choose or add a model below.';
-		}
-		activeLeft.appendChild(activeDescSpan);
-		activeCard.appendChild(activeLeft);
+			append(activeTitle, settingsPill('Active in Agent Central', 'success'));
+			append(activeLeft, $('div.aas-meta', undefined,
+				$('span', undefined, `Provider: ${providerName(activeModel.provider)}`),
+				$('span.aas-meta-sep'),
+				$('span', undefined, `Model ID: ${activeModel.modelId}`)
+			));
+			const statusCls = activeModel.connectionStatus === 'connected' ? '.aas-text-success' : activeModel.connectionStatus === 'error' ? '.aas-text-danger' : '';
+			append(activeLeft, $(`div.aas-meta.aas-active-voice-status${statusCls}`, undefined, activeModel.connectionMessage || 'Ready for speech transcription'));
 
-		if (activeModel) {
-			const activeTestBtn = targetDocument.createElement('button');
-			activeTestBtn.style.cssText = `
-				background: linear-gradient(135deg, #2563eb, #1d4ed8);
-				color: #ffffff;
-				border: 1px solid rgba(59, 130, 246, 0.5);
-				border-radius: 6px;
-				padding: 7px 16px;
-				font-size: 11.5px;
-				font-weight: 600;
-				cursor: pointer;
-				white-space: nowrap;
-				box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
-				transition: all 0.15s ease;
-			`;
-			activeTestBtn.onmouseenter = () => {
-				activeTestBtn.style.background = 'linear-gradient(135deg, #3b82f6, #2563eb)';
-				activeTestBtn.style.boxShadow = '0 4px 14px rgba(37, 99, 235, 0.45)';
-				activeTestBtn.style.transform = 'translateY(-1px)';
-			};
-			activeTestBtn.onmouseleave = () => {
-				activeTestBtn.style.background = 'linear-gradient(135deg, #2563eb, #1d4ed8)';
-				activeTestBtn.style.boxShadow = '0 2px 8px rgba(37, 99, 235, 0.3)';
-				activeTestBtn.style.transform = 'translateY(0)';
-			};
-			activeTestBtn.textContent = 'Test Active Model';
+			const activeTestBtn = append(append(activeRow, $('div.aas-row-actions')), settingsButton('Test Active Model', 'secondary'));
 			activeTestBtn.onclick = async () => {
 				activeTestBtn.disabled = true;
-				activeTestBtn.textContent = 'Testing...';
+				setButtonLabel(activeTestBtn, 'Testing...');
 				const res = await this.voiceModelService.testVoiceModel(activeModel);
 				activeTestBtn.disabled = false;
-				activeTestBtn.textContent = 'Test Active Model';
+				setButtonLabel(activeTestBtn, 'Test Active Model');
 				if (res.success) {
 					this.notificationService.info(`[Voice Model Test] ${res.message}`);
 				} else {
@@ -1685,231 +992,91 @@ export class AccountManagementDialog extends Disposable {
 				}
 				await this.renderContent(container, targetDocument);
 			};
-			activeCard.appendChild(activeTestBtn);
+		} else {
+			append(activeLeft, $('div.aas-meta', undefined, 'No voice model selected. Please choose or add a model below.'));
 		}
 
-		// Section 2: Configured Voice Models
-		const listHeaderRow = targetDocument.createElement('div');
-		listHeaderRow.style.cssText = `display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; border-bottom: 1px solid #2a2a2a; padding-bottom: 6px;`;
+		// Section 2: configured voice models
+		const addModelToggleBtn = settingsButton('Add Voice Model', 'primary', { icon: Codicon.add });
+		const listSec = section(page, 'Available Voice & Audio Models', addModelToggleBtn);
 
-		const listTitle = targetDocument.createElement('h4');
-		listTitle.style.cssText = `margin: 0; font-size: 13.5px; font-weight: 600; color: #ffffff;`;
-		listTitle.textContent = 'Available Voice & Audio Models';
-		listHeaderRow.appendChild(listTitle);
-
-		const addModelToggleBtn = targetDocument.createElement('button');
-		addModelToggleBtn.style.cssText = `
-			background: linear-gradient(135deg, #2563eb, #1d4ed8);
-			color: #ffffff;
-			border: 1px solid rgba(59, 130, 246, 0.5);
-			border-radius: 6px;
-			padding: 5px 14px;
-			font-size: 11.5px;
-			font-weight: 600;
-			cursor: pointer;
-			display: flex;
-			align-items: center;
-			gap: 4px;
-			box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
-			transition: all 0.15s ease;
-		`;
-		addModelToggleBtn.onmouseenter = () => {
-			addModelToggleBtn.style.background = 'linear-gradient(135deg, #3b82f6, #2563eb)';
-			addModelToggleBtn.style.boxShadow = '0 4px 14px rgba(37, 99, 235, 0.45)';
-			addModelToggleBtn.style.transform = 'translateY(-1px)';
-		};
-		addModelToggleBtn.onmouseleave = () => {
-			addModelToggleBtn.style.background = 'linear-gradient(135deg, #2563eb, #1d4ed8)';
-			addModelToggleBtn.style.boxShadow = '0 2px 8px rgba(37, 99, 235, 0.3)';
-			addModelToggleBtn.style.transform = 'translateY(0)';
-		};
-		addModelToggleBtn.textContent = '+ Add Voice Model';
-		listHeaderRow.appendChild(addModelToggleBtn);
-		container.appendChild(listHeaderRow);
-
-		// Models List Container
-		const modelsListContainer = targetDocument.createElement('div');
-		modelsListContainer.style.cssText = `display: flex; flex-direction: column; gap: 12px; margin-bottom: 28px;`;
-		container.appendChild(modelsListContainer);
+		// Edit Voice Model modal (opened from a model's error pill)
+		const openEditModal = (model: IVoiceModel) => this.openVoiceModelEditor(model, credentials, container, targetDocument);
 
 		// Default model first, the rest in the order they were added
 		const orderedModels = [...allModels].sort((a, b) => Number(b.id === activeModel?.id) - Number(a.id === activeModel?.id));
+		if (orderedModels.length === 0) {
+			append(listSec, $('div.aas-card.aas-card-empty', undefined, 'No voice models yet. Click "Add Voice Model" to register one.'));
+		}
 		for (const model of orderedModels) {
 			const isCurrentActive = activeModel?.id === model.id;
-			const card = targetDocument.createElement('div');
-			card.style.cssText = `
-				background: #181818;
-				border: 1px solid ${isCurrentActive ? '#2563eb' : '#2a2a2a'};
-				border-radius: 8px;
-				padding: 14px 16px;
-				display: flex;
-				align-items: center;
-				justify-content: space-between;
-				gap: 12px;
-			`;
+			const card = append(listSec, $('div.aas-card.aas-voice-model-card', { 'data-voice-model': model.name }));
+			const row = append(card, $('div.aas-row'));
+			const infoCol = append(row, $('div.aas-row-main'));
 
-			const infoCol = targetDocument.createElement('div');
-			infoCol.style.cssText = `display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0;`;
-
-			const titleRow = targetDocument.createElement('div');
-			titleRow.style.cssText = `display: flex; align-items: center; gap: 8px;`;
-
-			const modelName = targetDocument.createElement('span');
-			modelName.style.cssText = `font-size: 13.5px; font-weight: 600; color: #ffffff;`;
-			modelName.textContent = model.name;
-			titleRow.appendChild(modelName);
-
-			// Provider Badge
-			const provBadge = targetDocument.createElement('span');
-			provBadge.style.cssText = `
-				font-size: 10px;
-				font-weight: 600;
-				padding: 1px 6px;
-				border-radius: 4px;
-				background: rgba(148, 163, 184, 0.12);
-				color: #cbd5e1;
-				border: 1px solid rgba(148, 163, 184, 0.3);
-			`;
-			provBadge.textContent = model.provider.toUpperCase();
-			titleRow.appendChild(provBadge);
-
-			if (model.isBuiltIn) {
-				const builtInBadge = targetDocument.createElement('span');
-				builtInBadge.style.cssText = `font-size: 10px; font-weight: 500; color: #94a3b8; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.12); padding: 1px 6px; border-radius: 4px;`;
-				builtInBadge.textContent = 'Built-in';
-				titleRow.appendChild(builtInBadge);
-			}
-
+			const titleRow = append(infoCol, $('div.aas-title-line', undefined, $('span.aas-name.aas-name-sm', undefined, model.name), settingsPill(model.provider, 'tag')));
 			if (isCurrentActive) {
-				const activeFlag = targetDocument.createElement('span');
-				activeFlag.style.cssText = `font-size: 10px; font-weight: 600; color: #22c55e; background: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.4); padding: 1px 8px; border-radius: 12px;`;
-				activeFlag.textContent = 'DEFAULT';
-				titleRow.appendChild(activeFlag);
+				append(titleRow, settingsPill('Default', 'info'));
+			}
+			if (model.isBuiltIn) {
+				append(titleRow, settingsPill('Built-in', 'neutral'));
 			}
 
-			infoCol.appendChild(titleRow);
+			const metaRow = append(infoCol, $('div.aas-meta'));
+			append(metaRow, $('span', undefined, `Model ID: ${model.modelId}`));
 
-			const metaRow = targetDocument.createElement('div');
-			metaRow.style.cssText = `font-size: 11.5px; color: #777777; display: flex; align-items: center; flex-wrap: wrap; column-gap: 12px; row-gap: 2px; white-space: nowrap;`;
-
-			const modelIdSpan = targetDocument.createElement('span');
-			modelIdSpan.textContent = `Model ID: ${model.modelId}`;
-			metaRow.appendChild(modelIdSpan);
-
-			let keyLabelText = 'Key: Auto-detect from AI LLM Providers';
-			let keyLabelColor = '#777777';
-
+			let keyLabelText: string;
+			let keyCls = '';
 			if (model.credentialId) {
 				const matched = credentials.find(c => c.id === model.credentialId);
 				keyLabelText = `Key: Linked to ${matched ? matched.name : 'Credential'}`;
-				keyLabelColor = '#94a3b8';
 			} else if (model.apiKey) {
 				keyLabelText = 'Key: Dedicated Key Configured';
-				keyLabelColor = '#4ade80';
+				keyCls = '.aas-text-success';
 			} else {
 				const hasMatching = credentials.some(c =>
 					(c.providerId === model.provider || (model.provider === 'gemini' && c.providerId === 'google')) && c.isEnabled !== false
 				);
 				if (hasMatching) {
-					keyLabelText = 'Key: Auto-detect (Found in AI LLM Providers)';
-					keyLabelColor = '#94a3b8';
+					keyLabelText = 'Key: Auto-detect (found in AI LLM Providers)';
 				} else {
 					keyLabelText = 'Key: Not Configured';
-					keyLabelColor = '#fbbf24';
+					keyCls = '.aas-text-warning';
 				}
 			}
-
-			const keySpan = targetDocument.createElement('span');
-			keySpan.style.color = keyLabelColor;
-			keySpan.textContent = keyLabelText;
-			metaRow.appendChild(keySpan);
+			append(metaRow, $('span.aas-meta-sep'));
+			append(metaRow, $(`span${keyCls}`, undefined, keyLabelText));
 
 			if (model.connectionStatus === 'connected') {
-				const statusSpan = targetDocument.createElement('span');
-				statusSpan.style.color = '#22c55e';
-				statusSpan.textContent = '✓ Verified';
-				metaRow.appendChild(statusSpan);
+				append(metaRow, settingsPill('Verified', 'success', Codicon.check));
 			} else if (model.connectionStatus === 'error') {
-				const statusSpan = targetDocument.createElement('span');
-				statusSpan.style.color = '#f43f5e';
-				statusSpan.style.cursor = 'pointer';
 				const isNoKey = model.connectionMessage?.includes('No API key') || model.connectionMessage?.includes('No API Key');
-				statusSpan.textContent = isNoKey ? '\u2717 No API Key (Click to Add)' : '\u2717 Connection Error';
-				statusSpan.title = model.connectionMessage || 'Connection error. Click to enter or update the API key.';
-				statusSpan.onclick = () => openEditModal(model);
-				metaRow.appendChild(statusSpan);
+				const errPill = append(metaRow, settingsPill(isNoKey ? 'No API Key (Click to Add)' : 'Connection Error', 'danger', Codicon.error));
+				errPill.classList.add('aas-pill-clickable');
+				errPill.setAttribute('role', 'button');
+				errPill.tabIndex = 0;
+				errPill.title = model.connectionMessage || 'Connection error. Click to enter or update the API key.';
+				errPill.onclick = () => openEditModal(model);
 			}
 
-			infoCol.appendChild(metaRow);
-			card.appendChild(infoCol);
-
-			// Action Buttons
-			const actionsRow = targetDocument.createElement('div');
-			actionsRow.style.cssText = `display: flex; align-items: center; gap: 8px; flex-shrink: 0; white-space: nowrap;`;
-
+			// Action buttons
+			const actionsRow = append(row, $('div.aas-row-actions'));
 			if (!isCurrentActive) {
-				const setDefaultBtn = targetDocument.createElement('button');
-				setDefaultBtn.style.cssText = `
-					background: rgba(255, 255, 255, 0.06);
-					color: #e2e8f0;
-					border: 1px solid rgba(255, 255, 255, 0.16);
-					border-radius: 6px;
-					padding: 5px 12px;
-					font-size: 11px;
-					font-weight: 500;
-					cursor: pointer;
-					transition: all 0.15s ease;
-				`;
-				setDefaultBtn.onmouseenter = () => {
-					setDefaultBtn.style.background = 'rgba(255, 255, 255, 0.12)';
-					setDefaultBtn.style.borderColor = 'rgba(255, 255, 255, 0.3)';
-					setDefaultBtn.style.color = '#ffffff';
-				};
-				setDefaultBtn.onmouseleave = () => {
-					setDefaultBtn.style.background = 'rgba(255, 255, 255, 0.06)';
-					setDefaultBtn.style.borderColor = 'rgba(255, 255, 255, 0.16)';
-					setDefaultBtn.style.color = '#e2e8f0';
-				};
-				setDefaultBtn.textContent = 'Set as Default';
+				const setDefaultBtn = append(actionsRow, settingsButton('Set as Default', 'secondary'));
 				setDefaultBtn.onclick = async () => {
 					await this.voiceModelService.setActiveVoiceModel(model.id);
 					this.notificationService.info(`Default voice model set to: ${model.name}`);
 					await this.renderContent(container, targetDocument);
 				};
-				actionsRow.appendChild(setDefaultBtn);
 			}
 
-			const testBtn = targetDocument.createElement('button');
-			testBtn.style.cssText = `
-				background: rgba(56, 189, 248, 0.12);
-				color: #38bdf8;
-				border: 1px solid rgba(56, 189, 248, 0.35);
-				border-radius: 6px;
-				padding: 5px 14px;
-				font-size: 11px;
-				font-weight: 600;
-				cursor: pointer;
-				transition: all 0.15s ease;
-			`;
-			testBtn.onmouseenter = () => {
-				testBtn.style.background = 'rgba(56, 189, 248, 0.22)';
-				testBtn.style.borderColor = 'rgba(56, 189, 248, 0.6)';
-				testBtn.style.color = '#ffffff';
-				testBtn.style.boxShadow = '0 0 10px rgba(56, 189, 248, 0.25)';
-			};
-			testBtn.onmouseleave = () => {
-				testBtn.style.background = 'rgba(56, 189, 248, 0.12)';
-				testBtn.style.borderColor = 'rgba(56, 189, 248, 0.35)';
-				testBtn.style.color = '#38bdf8';
-				testBtn.style.boxShadow = 'none';
-			};
-			testBtn.textContent = 'Test';
+			const testBtn = append(actionsRow, settingsButton('Test', 'secondary'));
 			testBtn.onclick = async () => {
 				testBtn.disabled = true;
-				testBtn.textContent = 'Testing...';
+				setButtonLabel(testBtn, 'Testing...');
 				const res = await this.voiceModelService.testVoiceModel(model);
 				testBtn.disabled = false;
-				testBtn.textContent = 'Test';
+				setButtonLabel(testBtn, 'Test');
 				if (res.success) {
 					this.notificationService.info(`[${model.name}] ${res.message}`);
 				} else {
@@ -1917,440 +1084,91 @@ export class AccountManagementDialog extends Disposable {
 				}
 				await this.renderContent(container, targetDocument);
 			};
-			actionsRow.appendChild(testBtn);
 
-			{
-				const delBtn = targetDocument.createElement('button');
-				delBtn.style.cssText = `
-					background: rgba(244, 63, 94, 0.1);
-					color: #f87171;
-					border: 1px solid rgba(244, 63, 94, 0.3);
-					border-radius: 6px;
-					padding: 5px 12px;
-					font-size: 11px;
-					font-weight: 500;
-					cursor: pointer;
-					transition: all 0.15s ease;
-				`;
-				delBtn.onmouseenter = () => {
-					delBtn.style.background = 'rgba(244, 63, 94, 0.2)';
-					delBtn.style.borderColor = 'rgba(244, 63, 94, 0.5)';
-					delBtn.style.color = '#ffffff';
-					delBtn.style.boxShadow = '0 0 10px rgba(244, 63, 94, 0.2)';
-				};
-				delBtn.onmouseleave = () => {
-					delBtn.style.background = 'rgba(244, 63, 94, 0.1)';
-					delBtn.style.borderColor = 'rgba(244, 63, 94, 0.3)';
-					delBtn.style.color = '#f87171';
-					delBtn.style.boxShadow = 'none';
-				};
-				delBtn.textContent = 'Delete';
-				delBtn.title = model.isBuiltIn ? 'Remove this built-in model. You can add it back with "+ Add Voice Model".' : 'Remove this voice model.';
-				delBtn.onclick = async () => {
-					const { confirmed } = await this.dialogService.confirm({
-						message: `Delete voice model '${model.name}'?`,
-						detail: model.isBuiltIn ? 'This built-in model will stay removed after restart. You can add it back with "+ Add Voice Model".' : undefined,
-						primaryButton: 'Delete'
-					});
-					if (!confirmed) {
-						return;
-					}
-					await this.voiceModelService.removeVoiceModel(model.id);
-					this.notificationService.info(`Removed voice model '${model.name}'.`);
-					await this.renderContent(container, targetDocument);
-				};
-				actionsRow.appendChild(delBtn);
-			}
-
-			card.appendChild(actionsRow);
-			modelsListContainer.appendChild(card);
-		}
-
-		// Edit Voice Model Modal Helper
-		const openEditModal = (model: IVoiceModel) => {
-			const editOverlay = targetDocument.createElement('div');
-			editOverlay.style.cssText = `
-				position: fixed;
-				inset: 0;
-				background: rgba(0, 0, 0, 0.75);
-				backdrop-filter: blur(4px);
-				z-index: 999999;
-				display: flex;
-				align-items: center;
-				justify-content: center;
-			`;
-
-			const modalBox = targetDocument.createElement('div');
-			modalBox.style.cssText = `
-				width: 520px;
-				background: #1c1c1c;
-				border: 1px solid #333333;
-				border-radius: 10px;
-				padding: 24px;
-				display: flex;
-				flex-direction: column;
-				gap: 16px;
-				box-shadow: 0 16px 36px rgba(0, 0, 0, 0.6);
-			`;
-			editOverlay.appendChild(modalBox);
-
-			const modalHeader = targetDocument.createElement('div');
-			modalHeader.style.cssText = `display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #2a2a2a; padding-bottom: 12px;`;
-			modalHeader.innerHTML = `
-				<div>
-					<h3 style="margin:0; font-size:16px; font-weight:600; color:#ffffff;">Configure Voice Model</h3>
-					<div style="font-size:12px; color:#888888; margin-top:2px;">${model.name}</div>
-				</div>
-			`;
-			const closeBtn = targetDocument.createElement('button');
-			closeBtn.style.cssText = `background:none; border:none; color:#888888; font-size:18px; cursor:pointer;`;
-			closeBtn.textContent = '\u2715';
-			closeBtn.onclick = () => editOverlay.remove();
-			modalHeader.appendChild(closeBtn);
-			modalBox.appendChild(modalHeader);
-
-			// Field: Display Name
-			const nameGrp = targetDocument.createElement('div');
-			nameGrp.innerHTML = `<label style="display:block; font-size:11px; font-weight:600; text-transform:uppercase; margin-bottom:6px; color:#888888;">Display Name:</label>`;
-			const nameInp = targetDocument.createElement('input');
-			nameInp.style.cssText = `width:100%; padding:8px 12px; font-size:12px; background:#121212; border:1px solid #2a2a2a; border-radius:6px; color:#ffffff; outline:none; box-sizing:border-box;`;
-			nameInp.value = model.name;
-			nameGrp.appendChild(nameInp);
-			modalBox.appendChild(nameGrp);
-
-			// Field: Model ID
-			const modelIdGrp = targetDocument.createElement('div');
-			modelIdGrp.innerHTML = `<label style="display:block; font-size:11px; font-weight:600; text-transform:uppercase; margin-bottom:6px; color:#888888;">Model Identifier:</label>`;
-			const modelIdInp = targetDocument.createElement('input');
-			modelIdInp.style.cssText = `width:100%; padding:8px 12px; font-size:12px; background:#121212; border:1px solid #2a2a2a; border-radius:6px; color:#ffffff; outline:none; box-sizing:border-box;`;
-			modelIdInp.value = model.modelId;
-			modelIdGrp.appendChild(modelIdInp);
-			modalBox.appendChild(modelIdGrp);
-
-			// Field: API Key Source
-			const keyGrp = targetDocument.createElement('div');
-			keyGrp.innerHTML = `<label style="display:block; font-size:11px; font-weight:600; text-transform:uppercase; margin-bottom:6px; color:#888888;">API Key Source:</label>`;
-			const keySrcSelect = targetDocument.createElement('select');
-			keySrcSelect.style.cssText = `width:100%; padding:8px 12px; font-size:12px; background:#121212; border:1px solid #2a2a2a; border-radius:6px; color:#ffffff; outline:none; box-sizing:border-box; margin-bottom:8px;`;
-
-			let editKeyOpts = `<option value="auto">Auto-detect from configured AI LLM Providers</option>`;
-			credentials.forEach(c => {
-				const isSel = model.credentialId === c.id;
-				editKeyOpts += `<option value="cred:${c.id}" ${isSel ? 'selected' : ''}>Link to Credential: ${c.name} (${c.providerId})</option>`;
-			});
-			const isCustomKey = !!model.apiKey;
-			editKeyOpts += `<option value="custom" ${isCustomKey ? 'selected' : ''}>Enter Dedicated API Key for Voice...</option>`;
-			keySrcSelect.innerHTML = editKeyOpts;
-			keyGrp.appendChild(keySrcSelect);
-
-			const dedicatedKeyInp = targetDocument.createElement('input');
-			dedicatedKeyInp.type = 'password';
-			dedicatedKeyInp.style.cssText = `width:100%; padding:8px 12px; font-size:12px; background:#121212; border:1px solid #2a2a2a; border-radius:6px; color:#ffffff; outline:none; box-sizing:border-box; display:${isCustomKey ? 'block' : 'none'};`;
-			dedicatedKeyInp.placeholder = model.provider === 'gemini' ? 'Paste Google Gemini API Key (AIzaSy...)' : 'Paste API Key';
-			dedicatedKeyInp.value = model.apiKey || '';
-			keyGrp.appendChild(dedicatedKeyInp);
-
-			keySrcSelect.onchange = () => {
-				dedicatedKeyInp.style.display = keySrcSelect.value === 'custom' ? 'block' : 'none';
-			};
-			modalBox.appendChild(keyGrp);
-
-			// Custom Endpoint (if provider === 'custom' or whisper)
-			const endpGrp = targetDocument.createElement('div');
-			endpGrp.style.display = model.provider === 'custom' ? 'block' : 'none';
-			endpGrp.innerHTML = `<label style="display:block; font-size:11px; font-weight:600; text-transform:uppercase; margin-bottom:6px; color:#888888;">Custom Endpoint URL:</label>`;
-			const endpInp = targetDocument.createElement('input');
-			endpInp.style.cssText = `width:100%; padding:8px 12px; font-size:12px; background:#121212; border:1px solid #2a2a2a; border-radius:6px; color:#ffffff; outline:none; box-sizing:border-box;`;
-			endpInp.placeholder = 'e.g. http://localhost:8000/v1/audio/transcriptions';
-			endpInp.value = model.customUrl || '';
-			endpGrp.appendChild(endpInp);
-			modalBox.appendChild(endpGrp);
-
-			// Inline Test Result Container
-			const modalTestResult = targetDocument.createElement('div');
-			modalTestResult.style.cssText = `display:none; padding:8px 12px; font-size:11.5px; border-radius:6px;`;
-			modalBox.appendChild(modalTestResult);
-
-			// Button Row
-			const modalBtnRow = targetDocument.createElement('div');
-			modalBtnRow.style.cssText = `display:flex; justify-content:space-between; align-items:center; margin-top:8px;`;
-
-			const modalTestBtn = targetDocument.createElement('button');
-			modalTestBtn.style.cssText = `
-				background: rgba(56, 189, 248, 0.12);
-				color: #38bdf8;
-				border: 1px solid rgba(56, 189, 248, 0.35);
-				border-radius: 6px;
-				padding: 7px 16px;
-				font-size: 11.5px;
-				font-weight: 600;
-				cursor: pointer;
-				transition: all 0.15s ease;
-			`;
-			modalTestBtn.onmouseenter = () => {
-				modalTestBtn.style.background = 'rgba(56, 189, 248, 0.22)';
-				modalTestBtn.style.borderColor = 'rgba(56, 189, 248, 0.6)';
-				modalTestBtn.style.color = '#ffffff';
-				modalTestBtn.style.boxShadow = '0 0 10px rgba(56, 189, 248, 0.25)';
-			};
-			modalTestBtn.onmouseleave = () => {
-				modalTestBtn.style.background = 'rgba(56, 189, 248, 0.12)';
-				modalTestBtn.style.borderColor = 'rgba(56, 189, 248, 0.35)';
-				modalTestBtn.style.color = '#38bdf8';
-				modalTestBtn.style.boxShadow = 'none';
-			};
-			modalTestBtn.textContent = 'Test Connection';
-			modalTestBtn.onclick = async () => {
-				modalTestBtn.disabled = true;
-				modalTestBtn.textContent = 'Testing...';
-				modalTestResult.style.display = 'none';
-
-				let tempKey = model.apiKey;
-				let tempCredId = model.credentialId;
-				if (keySrcSelect.value === 'custom') {
-					tempKey = dedicatedKeyInp.value.trim();
-					tempCredId = undefined;
-				} else if (keySrcSelect.value.startsWith('cred:')) {
-					tempCredId = keySrcSelect.value.substring(5);
-					tempKey = undefined;
-				} else {
-					tempKey = undefined;
-					tempCredId = undefined;
+			const delBtn = append(actionsRow, settingsButton('Delete', 'danger', { title: model.isBuiltIn ? 'Remove this built-in model. You can add it back with "Add Voice Model".' : 'Remove this voice model.' }));
+			delBtn.onclick = async () => {
+				const { confirmed } = await this.dialogService.confirm({
+					message: `Delete voice model '${model.name}'?`,
+					detail: model.isBuiltIn ? 'This built-in model will stay removed after restart. You can add it back with "Add Voice Model".' : undefined,
+					primaryButton: 'Delete'
+				});
+				if (!confirmed) {
+					return;
 				}
-
-				const testCandidate: IVoiceModel = {
-					...model,
-					name: nameInp.value.trim() || model.name,
-					modelId: modelIdInp.value.trim() || model.modelId,
-					apiKey: tempKey,
-					credentialId: tempCredId,
-					customUrl: endpInp.value.trim() || undefined
-				};
-
-				const res = await this.voiceModelService.testVoiceModel(testCandidate);
-				modalTestBtn.disabled = false;
-				modalTestBtn.textContent = 'Test Connection';
-
-				modalTestResult.style.display = 'block';
-				if (res.success) {
-					modalTestResult.style.background = 'rgba(34, 197, 94, 0.1)';
-					modalTestResult.style.border = '1px solid rgba(34, 197, 94, 0.3)';
-					modalTestResult.style.color = '#4ade80';
-					modalTestResult.textContent = `✓ ${res.message}`;
-				} else {
-					modalTestResult.style.background = 'rgba(244, 63, 94, 0.1)';
-					modalTestResult.style.border = '1px solid rgba(244, 63, 94, 0.3)';
-					modalTestResult.style.color = '#f43f5e';
-					modalTestResult.textContent = `\u2717 ${res.message}`;
-				}
-			};
-			modalBtnRow.appendChild(modalTestBtn);
-
-			const rightBtns = targetDocument.createElement('div');
-			rightBtns.style.cssText = `display:flex; gap:10px;`;
-
-			const cancelBtn = targetDocument.createElement('button');
-			cancelBtn.style.cssText = `
-				background: rgba(255, 255, 255, 0.08);
-				color: #e2e8f0;
-				border: 1px solid rgba(255, 255, 255, 0.16);
-				border-radius: 6px;
-				padding: 7px 16px;
-				font-size: 12px;
-				font-weight: 500;
-				cursor: pointer;
-				transition: all 0.15s ease;
-			`;
-			cancelBtn.onmouseenter = () => {
-				cancelBtn.style.background = 'rgba(255, 255, 255, 0.14)';
-				cancelBtn.style.color = '#ffffff';
-			};
-			cancelBtn.onmouseleave = () => {
-				cancelBtn.style.background = 'rgba(255, 255, 255, 0.08)';
-				cancelBtn.style.color = '#e2e8f0';
-			};
-			cancelBtn.textContent = 'Cancel';
-			cancelBtn.onclick = () => editOverlay.remove();
-			rightBtns.appendChild(cancelBtn);
-
-			const saveEditBtn = targetDocument.createElement('button');
-			saveEditBtn.style.cssText = `
-				background: linear-gradient(135deg, #2563eb, #1d4ed8);
-				color: #ffffff;
-				border: 1px solid rgba(59, 130, 246, 0.5);
-				border-radius: 6px;
-				padding: 7px 18px;
-				font-size: 12px;
-				font-weight: 600;
-				cursor: pointer;
-				box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
-				transition: all 0.15s ease;
-			`;
-			saveEditBtn.onmouseenter = () => {
-				saveEditBtn.style.background = 'linear-gradient(135deg, #3b82f6, #2563eb)';
-				saveEditBtn.style.boxShadow = '0 4px 14px rgba(37, 99, 235, 0.45)';
-			};
-			saveEditBtn.onmouseleave = () => {
-				saveEditBtn.style.background = 'linear-gradient(135deg, #2563eb, #1d4ed8)';
-				saveEditBtn.style.boxShadow = '0 2px 8px rgba(37, 99, 235, 0.3)';
-			};
-			saveEditBtn.textContent = 'Save Changes';
-			saveEditBtn.onclick = async () => {
-				let finalKey = model.apiKey;
-				let finalCredId = model.credentialId;
-				if (keySrcSelect.value === 'custom') {
-					finalKey = dedicatedKeyInp.value.trim() || undefined;
-					finalCredId = undefined;
-				} else if (keySrcSelect.value.startsWith('cred:')) {
-					finalCredId = keySrcSelect.value.substring(5);
-					finalKey = undefined;
-				} else {
-					finalKey = undefined;
-					finalCredId = undefined;
-				}
-
-				const updated: IVoiceModel = {
-					...model,
-					name: nameInp.value.trim() || model.name,
-					modelId: modelIdInp.value.trim() || model.modelId,
-					apiKey: finalKey,
-					credentialId: finalCredId,
-					customUrl: endpInp.value.trim() || undefined
-				};
-
-				await this.voiceModelService.updateVoiceModel(updated);
-				this.notificationService.info(`Voice model '${updated.name}' updated successfully!`);
-				editOverlay.remove();
+				await this.voiceModelService.removeVoiceModel(model.id);
+				this.notificationService.info(`Removed voice model '${model.name}'.`);
 				await this.renderContent(container, targetDocument);
 			};
-			rightBtns.appendChild(saveEditBtn);
-			modalBtnRow.appendChild(rightBtns);
-			modalBox.appendChild(modalBtnRow);
+		}
 
-			targetDocument.body.appendChild(editOverlay);
-		};
-
-		// Section 3: Add / Register Voice Model Form (collapsible)
-		const addFormCard = targetDocument.createElement('div');
-		addFormCard.style.cssText = `
-			background: #1c1c1c;
-			border: 1px solid #2a2a2a;
-			border-radius: 8px;
-			padding: 20px;
-			display: none;
-			flex-direction: column;
-			gap: 16px;
-			margin-bottom: 24px;
-		`;
-		container.appendChild(addFormCard);
+		// Section 3: Add / register voice model form (collapsible)
+		const addFormCard = append(page, $('div.aas-card.aas-form.aas-add-voice-form'));
+		addFormCard.style.display = 'none';
 
 		addModelToggleBtn.onclick = () => {
-			const isVisible = addFormCard.style.display === 'flex';
-			addFormCard.style.display = isVisible ? 'none' : 'flex';
-			addModelToggleBtn.textContent = isVisible ? '+ Add Voice Model' : '\u2715 Cancel';
+			const isVisible = addFormCard.style.display !== 'none';
+			addFormCard.style.display = isVisible ? 'none' : '';
+			setButtonLabel(addModelToggleBtn, isVisible ? 'Add Voice Model' : 'Cancel');
+			const iconEl = addModelToggleBtn.firstElementChild;
+			if (iconEl) {
+				iconEl.className = ThemeIcon.asClassName(isVisible ? Codicon.add : Codicon.close);
+			}
 			if (!isVisible) {
 				addFormCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 			}
 		};
 
-		const formTitle = targetDocument.createElement('h4');
-		formTitle.style.cssText = `margin: 0; font-size: 14px; font-weight: 600; color: #ffffff;`;
-		formTitle.textContent = 'Register New Speech-to-Text Model';
-		addFormCard.appendChild(formTitle);
-
-		const fieldLabelCss = `display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; margin-bottom: 6px; color: #888888;`;
-		const fieldInputCss = `width: 100%; padding: 8px 12px; font-size: 12px; background: #121212; border: 1px solid #2a2a2a; border-radius: 6px; color: #ffffff; outline: none; box-sizing: border-box;`;
-		const hintCss = `font-size: 11.5px; color: #9ca3af; margin-top: 6px; line-height: 1.4;`;
-		const makeLabel = (text: string) => {
-			const label = targetDocument.createElement('label');
-			label.style.cssText = fieldLabelCss;
-			label.textContent = text;
-			return label;
-		};
-		const makeOption = (value: string, text: string) => {
-			const opt = targetDocument.createElement('option');
-			opt.value = value;
-			opt.textContent = text;
-			return opt;
-		};
+		append(addFormCard, $('div.aas-name.aas-name-sm', undefined, 'Register New Speech-to-Text Model'));
 		const OTHER_MODEL = '__other__';
 
 		// Step 1: Provider
-		const provGroup = targetDocument.createElement('div');
-		provGroup.appendChild(makeLabel('1. Provider'));
-		const provSelect = targetDocument.createElement('select');
-		provSelect.style.cssText = fieldInputCss;
+		const provSelect = $<HTMLSelectElement>('select', { 'aria-label': 'Voice Provider' });
 		for (const p of VOICE_PROVIDER_CATALOG) {
-			provSelect.appendChild(makeOption(p.id, p.label));
+			provSelect.appendChild(option(p.id, p.label));
 		}
-		provGroup.appendChild(provSelect);
-		addFormCard.appendChild(provGroup);
+		append(addFormCard, accField('1. Provider', accSelectWrap(provSelect)));
 
 		// Step 2: Model (speech-to-text models of the chosen provider)
-		const modelGroup = targetDocument.createElement('div');
-		modelGroup.appendChild(makeLabel('2. Speech-to-Text Model'));
-		const modelSelect = targetDocument.createElement('select');
-		modelSelect.style.cssText = fieldInputCss;
-		const modelIdInput = targetDocument.createElement('input');
-		modelIdInput.style.cssText = fieldInputCss + 'margin-top: 8px;';
-		modelIdInput.placeholder = 'Model ID, e.g. whisper-large-v3';
-		const modelHint = targetDocument.createElement('div');
-		modelHint.style.cssText = hintCss;
-		modelGroup.appendChild(modelSelect);
-		modelGroup.appendChild(modelIdInput);
-		modelGroup.appendChild(modelHint);
-		addFormCard.appendChild(modelGroup);
+		const modelSelect = $<HTMLSelectElement>('select', { 'aria-label': 'Speech-to-Text Model' });
+		const modelSelectWrap = accSelectWrap(modelSelect);
+		const modelIdInput = textInput('Model ID, e.g. whisper-large-v3');
+		const modelHint = $('div.aas-hint');
+		append(addFormCard, accField('2. Speech-to-Text Model', modelSelectWrap, modelIdInput, modelHint));
 
 		// Endpoint (custom provider only)
-		const endpointGroup = targetDocument.createElement('div');
-		endpointGroup.appendChild(makeLabel('Endpoint URL'));
-		const endpointInput = targetDocument.createElement('input');
-		endpointInput.style.cssText = fieldInputCss;
-		endpointInput.placeholder = 'e.g. http://localhost:8000/v1/audio/transcriptions';
-		endpointGroup.appendChild(endpointInput);
-		addFormCard.appendChild(endpointGroup);
+		const endpointInput = textInput('e.g. http://localhost:8000/v1/audio/transcriptions');
+		const endpointGroup = append(addFormCard, accField('Endpoint URL', endpointInput));
 
 		// Step 3: API key
-		const keyGroup = targetDocument.createElement('div');
-		keyGroup.appendChild(makeLabel('3. API Key'));
-		const keySourceSelect = targetDocument.createElement('select');
-		keySourceSelect.style.cssText = fieldInputCss;
-		const customKeyInput = targetDocument.createElement('input');
+		const keySourceSelect = $<HTMLSelectElement>('select', { 'aria-label': 'API Key Source' });
+		const customKeyInput = textInput('Paste secret API Key (stored locally)');
 		customKeyInput.type = 'password';
-		customKeyInput.style.cssText = fieldInputCss + 'margin-top: 8px; display: none;';
-		customKeyInput.placeholder = 'Paste secret API Key (stored locally)';
-		const keyHint = targetDocument.createElement('div');
-		keyHint.style.cssText = hintCss;
-		keyGroup.appendChild(keySourceSelect);
-		keyGroup.appendChild(customKeyInput);
-		keyGroup.appendChild(keyHint);
-		addFormCard.appendChild(keyGroup);
+		customKeyInput.autocomplete = 'off';
+		customKeyInput.style.display = 'none';
+		const keyHint = $('div.aas-hint');
+		append(addFormCard, accField('3. API Key', accSelectWrap(keySourceSelect), customKeyInput, keyHint));
 		keySourceSelect.onchange = () => {
-			customKeyInput.style.display = keySourceSelect.value === 'custom' ? 'block' : 'none';
+			customKeyInput.style.display = keySourceSelect.value === 'custom' ? '' : 'none';
 		};
 
 		// Step 4: Display name (auto-filled until the user edits it)
-		const nameGroup = targetDocument.createElement('div');
-		nameGroup.appendChild(makeLabel('4. Display Name (optional)'));
-		const nameInput = targetDocument.createElement('input');
-		nameInput.style.cssText = fieldInputCss;
+		const nameInput = textInput();
 		let nameEdited = false;
 		nameInput.oninput = () => { nameEdited = nameInput.value.trim().length > 0; };
-		nameGroup.appendChild(nameInput);
-		addFormCard.appendChild(nameGroup);
+		append(addFormCard, accField('4. Display Name (optional)', nameInput));
 
 		const currentProvider = () => VOICE_PROVIDER_CATALOG.find(p => p.id === provSelect.value) ?? VOICE_PROVIDER_CATALOG[0];
-		const currentModelId = () => (modelSelect.style.display === 'none' || modelSelect.value === OTHER_MODEL) ? modelIdInput.value.trim() : modelSelect.value;
+		const currentModelId = () => (modelSelectWrap.style.display === 'none' || modelSelect.value === OTHER_MODEL) ? modelIdInput.value.trim() : modelSelect.value;
 
 		const updateModelDetails = () => {
 			const provider = currentProvider();
-			const option = provider.models.find(m => m.id === modelSelect.value);
+			const opt = provider.models.find(m => m.id === modelSelect.value);
 			const isOther = provider.models.length === 0 || modelSelect.value === OTHER_MODEL;
-			modelIdInput.style.display = isOther ? 'block' : 'none';
-			modelHint.textContent = option ? `${option.description} Model ID: ${option.id}` : (provider.id === 'custom' ? 'The model name your endpoint expects.' : 'Enter any speech-to-text model ID this provider supports.');
+			modelIdInput.style.display = isOther ? '' : 'none';
+			modelHint.textContent = opt ? `${opt.description} Model ID: ${opt.id}` : (provider.id === 'custom' ? 'The model name your endpoint expects.' : 'Enter any speech-to-text model ID this provider supports.');
 			if (!nameEdited) {
 				nameInput.value = '';
-				nameInput.placeholder = option ? `${option.label}` : `${provider.label} voice model`;
+				nameInput.placeholder = opt ? `${opt.label}` : `${provider.label} voice model`;
 			}
 		};
 
@@ -2359,33 +1177,33 @@ export class AccountManagementDialog extends Disposable {
 
 			modelSelect.textContent = '';
 			for (const m of provider.models) {
-				modelSelect.appendChild(makeOption(m.id, m.recommended ? `${m.label} (Recommended)` : m.label));
+				modelSelect.appendChild(option(m.id, m.recommended ? `${m.label} (Recommended)` : m.label));
 			}
 			if (provider.models.length > 0) {
-				modelSelect.appendChild(makeOption(OTHER_MODEL, 'Other (enter model ID)...'));
+				modelSelect.appendChild(option(OTHER_MODEL, 'Other (enter model ID)...'));
 			}
-			modelSelect.style.display = provider.models.length > 0 ? 'block' : 'none';
+			modelSelectWrap.style.display = provider.models.length > 0 ? '' : 'none';
 			modelIdInput.value = '';
-			endpointGroup.style.display = provider.id === 'custom' ? 'block' : 'none';
+			endpointGroup.style.display = provider.id === 'custom' ? '' : 'none';
 
 			const matching = provider.credentialProviderIds.length === 0
 				? credentials
 				: credentials.filter(c => provider.credentialProviderIds.includes(c.providerId) && c.isEnabled !== false);
 			keySourceSelect.textContent = '';
 			for (const c of matching) {
-				keySourceSelect.appendChild(makeOption(`cred:${c.id}`, `Use saved key: ${c.name}`));
+				keySourceSelect.appendChild(option(`cred:${c.id}`, `Use saved key: ${c.name}`));
 			}
 			if (provider.id === 'custom') {
-				keySourceSelect.appendChild(makeOption('auto', 'No API key needed'));
+				keySourceSelect.appendChild(option('auto', 'No API key needed'));
 			}
-			keySourceSelect.appendChild(makeOption('custom', 'Enter a dedicated API key for voice...'));
+			keySourceSelect.appendChild(option('custom', 'Enter a dedicated API key for voice...'));
 			keySourceSelect.selectedIndex = 0;
-			customKeyInput.style.display = keySourceSelect.value === 'custom' ? 'block' : 'none';
-			keyHint.style.color = '#9ca3af';
+			customKeyInput.style.display = keySourceSelect.value === 'custom' ? '' : 'none';
+			keyHint.classList.remove('aas-text-warning');
 			if (matching.length > 0 || provider.id === 'custom') {
 				keyHint.textContent = provider.id === 'custom' ? 'Only needed if your endpoint requires a Bearer token.' : `Found ${matching.length} saved ${provider.label} key(s) in AI LLM Providers.`;
 			} else {
-				keyHint.style.color = '#fbbf24';
+				keyHint.classList.add('aas-text-warning');
 				keyHint.textContent = `No ${provider.label} key found in AI LLM Providers. Paste one here, or add it under AI LLM Providers first.`;
 			}
 
@@ -2397,36 +1215,14 @@ export class AccountManagementDialog extends Disposable {
 		updateProviderDetails();
 
 		// Set as default checkbox
-		const checkRow = targetDocument.createElement('div');
-		checkRow.style.cssText = `display: flex; align-items: center; gap: 8px; margin-top: 4px;`;
-		const defaultCheckbox = targetDocument.createElement('input');
-		defaultCheckbox.type = 'checkbox';
-		defaultCheckbox.id = 'set-default-voice-model-check';
+		const checkRow = append(addFormCard, $('label.aas-check'));
+		const defaultCheckbox = append(checkRow, $<HTMLInputElement>('input', { type: 'checkbox', id: 'set-default-voice-model-check' }));
 		defaultCheckbox.checked = true;
-		const checkLabel = targetDocument.createElement('label');
-		checkLabel.htmlFor = 'set-default-voice-model-check';
-		checkLabel.style.cssText = `font-size: 12px; color: #cccccc; cursor: pointer;`;
-		checkLabel.textContent = 'Set as Active Default voice model for Agent Central';
-		checkRow.appendChild(defaultCheckbox);
-		checkRow.appendChild(checkLabel);
-		addFormCard.appendChild(checkRow);
+		append(checkRow, $('span', undefined, 'Set as Active Default voice model for Agent Central'));
 
-		// Form Action Buttons
-		const formBtnRow = targetDocument.createElement('div');
-		formBtnRow.style.cssText = `display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px;`;
-
-		const saveModelBtn = targetDocument.createElement('button');
-		saveModelBtn.style.cssText = `
-			background: #2563eb;
-			color: #ffffff;
-			border: none;
-			border-radius: 6px;
-			padding: 7px 18px;
-			font-size: 12px;
-			font-weight: 600;
-			cursor: pointer;
-		`;
-		saveModelBtn.textContent = 'Save Voice Model';
+		// Form action buttons
+		const formBtnRow = append(addFormCard, $('div.aas-form-actions'));
+		const saveModelBtn = append(formBtnRow, settingsButton('Save Voice Model', 'primary'));
 		saveModelBtn.onclick = async () => {
 			const providerOption = currentProvider();
 			const provider = providerOption.id as VoiceModelProvider;
@@ -2461,7 +1257,7 @@ export class AccountManagementDialog extends Disposable {
 			}
 
 			saveModelBtn.disabled = true;
-			saveModelBtn.textContent = 'Saving & testing...';
+			setButtonLabel(saveModelBtn, 'Saving & testing...');
 			const added = await this.voiceModelService.addVoiceModel({
 				name,
 				provider,
@@ -2481,36 +1277,130 @@ export class AccountManagementDialog extends Disposable {
 			this.notificationService.info(`Voice model "${name}" registered successfully!`);
 			await this.renderContent(container, targetDocument);
 		};
-
-		formBtnRow.appendChild(saveModelBtn);
-		addFormCard.appendChild(formBtnRow);
 	}
 
-	private async renderCustomizationsTab(container: HTMLElement, _targetDocument: Document): Promise<void> {
+	/** The "Configure Voice Model" modal (name, model id, key source, endpoint, test, save). */
+	private openVoiceModelEditor(model: IVoiceModel, credentials: readonly { id: string; name: string; providerId: string }[], container: HTMLElement, targetDocument: Document): void {
+		const editOverlay = $('div.aas-modal-overlay');
+		const modalBox = append(editOverlay, $('div.aas-modal', { role: 'dialog', 'aria-label': 'Configure Voice Model' }));
+
+		const modalHeader = append(modalBox, $('div.aas-modal-header'));
+		append(modalHeader, $('div', undefined, $('h3.aas-modal-title', undefined, 'Configure Voice Model'), $('div.aas-desc', undefined, model.name)));
+		const closeBtn = append(modalHeader, accIconButton(Codicon.close, 'Close'));
+		closeBtn.onclick = () => editOverlay.remove();
+
+		const form = append(modalBox, $('div.aas-form'));
+		const nameInp = textInput('', model.name);
+		append(form, accField('Display Name', nameInp));
+		const modelIdInp = textInput('', model.modelId);
+		append(form, accField('Model Identifier', modelIdInp));
+
+		const keySrcSelect = $<HTMLSelectElement>('select', { 'aria-label': 'API Key Source' });
+		keySrcSelect.appendChild(option('auto', 'Auto-detect from configured AI LLM Providers'));
+		for (const c of credentials) {
+			keySrcSelect.appendChild(option(`cred:${c.id}`, `Link to Credential: ${c.name} (${c.providerId})`, model.credentialId === c.id));
+		}
+		const isCustomKey = !!model.apiKey;
+		keySrcSelect.appendChild(option('custom', 'Enter Dedicated API Key for Voice...', isCustomKey));
+		const dedicatedKeyInp = textInput(model.provider === 'gemini' ? 'Paste Google Gemini API Key (AIzaSy...)' : 'Paste API Key', model.apiKey || '');
+		dedicatedKeyInp.type = 'password';
+		dedicatedKeyInp.autocomplete = 'off';
+		dedicatedKeyInp.style.display = isCustomKey ? '' : 'none';
+		keySrcSelect.onchange = () => {
+			dedicatedKeyInp.style.display = keySrcSelect.value === 'custom' ? '' : 'none';
+		};
+		append(form, accField('API Key Source', accSelectWrap(keySrcSelect), dedicatedKeyInp));
+
+		// Custom endpoint (custom provider only)
+		const endpInp = textInput('e.g. http://localhost:8000/v1/audio/transcriptions', model.customUrl || '');
+		const endpGrp = append(form, accField('Custom Endpoint URL', endpInp));
+		endpGrp.style.display = model.provider === 'custom' ? '' : 'none';
+
+		// Inline test result
+		const resultBox = append(modalBox, $('div.aas-result'));
+		resultBox.style.display = 'none';
+		const resultIcon = append(resultBox, renderIcon(Codicon.pass));
+		const resultText = append(resultBox, $('span.aas-result-text'));
+
+		const keySource = (): { apiKey: string | undefined; credentialId: string | undefined } => {
+			if (keySrcSelect.value === 'custom') {
+				return { apiKey: dedicatedKeyInp.value.trim() || undefined, credentialId: undefined };
+			} else if (keySrcSelect.value.startsWith('cred:')) {
+				return { apiKey: undefined, credentialId: keySrcSelect.value.substring(5) };
+			}
+			return { apiKey: undefined, credentialId: undefined };
+		};
+
+		const btnRow = append(modalBox, $('div.aas-modal-actions'));
+		const modalTestBtn = append(btnRow, settingsButton('Test Connection', 'secondary'));
+		modalTestBtn.onclick = async () => {
+			modalTestBtn.disabled = true;
+			setButtonLabel(modalTestBtn, 'Testing...');
+			resultBox.style.display = 'none';
+
+			// the test uses the typed key as is (an empty dedicated key is tested as empty)
+			const src = keySource();
+			const testCandidate: IVoiceModel = {
+				...model,
+				name: nameInp.value.trim() || model.name,
+				modelId: modelIdInp.value.trim() || model.modelId,
+				apiKey: keySrcSelect.value === 'custom' ? dedicatedKeyInp.value.trim() : src.apiKey,
+				credentialId: src.credentialId,
+				customUrl: endpInp.value.trim() || undefined
+			};
+
+			const res = await this.voiceModelService.testVoiceModel(testCandidate);
+			modalTestBtn.disabled = false;
+			setButtonLabel(modalTestBtn, 'Test Connection');
+			showResult(resultBox, resultText, resultIcon, res.success, res.message);
+		};
+		append(btnRow, $('span.acc-spacer'));
+
+		const cancelBtn = append(btnRow, settingsButton('Cancel', 'secondary'));
+		cancelBtn.onclick = () => editOverlay.remove();
+
+		const saveEditBtn = append(btnRow, settingsButton('Save Changes', 'primary'));
+		saveEditBtn.onclick = async () => {
+			const src = keySource();
+			const updated: IVoiceModel = {
+				...model,
+				name: nameInp.value.trim() || model.name,
+				modelId: modelIdInp.value.trim() || model.modelId,
+				apiKey: src.apiKey,
+				credentialId: src.credentialId,
+				customUrl: endpInp.value.trim() || undefined
+			};
+
+			await this.voiceModelService.updateVoiceModel(updated);
+			this.notificationService.info(`Voice model '${updated.name}' updated successfully!`);
+			editOverlay.remove();
+			await this.renderContent(container, targetDocument);
+		};
+
+		// inside the Settings overlay, so it sits above the panel and gets the same theme tokens
+		(this.container ?? targetDocument.body).appendChild(editOverlay);
+	}
+
+	// ------------------------------------------------------------------ Agent Customizations
+
+	private renderCustomizationsTab(page: HTMLElement): void {
 		this._customizationsDisposables.clear();
 		const store = this._customizationsDisposables;
 		const homePath = this.pathService.userHome({ preferLocal: true }).fsPath;
 
-		const header = append(container, $('div', { style: 'margin-bottom: 24px;' }));
-		append(header, $('h3', { style: 'margin:0 0 8px 0;font-size:18px;font-weight:600;color:#ffffff;' }, 'Agent Customizations Settings'));
-		append(header, $('p', { style: 'margin:0;font-size:13px;color:#888888;line-height:1.5;' },
-			'AnyAgent keeps everything that is not stored in a workspace (templates, components, workflow run history) in one global folder. Workflows, agents and tickets always live inside a workspace you choose.'));
+		pageHeader(page, 'Agent Customizations', 'AnyAgent keeps everything that is not stored in a workspace (templates, components, workflow run history) in one global folder. Workflows, agents and tickets always live inside a workspace you choose.');
 
-		const formCard = append(container, $('div', { style: 'background: #1c1c1c; border: 1px solid #2a2a2a; border-radius: 8px; padding: 20px; display: flex; flex-direction: column; gap: 16px; margin-bottom: 24px;' }));
+		const sec = section(page, 'Global Folders');
+		const formCard = append(sec, $('div.aas-card.aas-form.aas-global-folders-form'));
 
 		interface IPathRow { readonly input: HTMLInputElement; readonly hint: HTMLElement }
 		const createPathRow = (label: string, storageKey: string, placeholder: string, browseTitle: string): IPathRow => {
-			const group = append(formCard, $('div'));
-			append(group, $('label', { style: 'display: block; font-size: 11px; opacity: 0.85; font-weight: 600; text-transform: uppercase; margin-bottom: 6px; letter-spacing: 0.05em; color: #888888;' }, label));
-			const row = append(group, $('div', { style: 'display: flex; gap: 8px; align-items: center;' }));
-			const input = append(row, $<HTMLInputElement>('input', { style: 'flex: 1; padding: 8px 12px; font-size: 12px; background: #121212; border: 1px solid #2a2a2a; border-radius: 6px; color: #ffffff; outline: none; box-sizing: border-box;' }));
-			input.value = this._storageService.get(storageKey, StorageScope.PROFILE, '');
-			input.placeholder = placeholder;
-			const browseBtn = append(row, $<HTMLButtonElement>('button', { style: 'display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; background: #262626; border: 1px solid #2a2a2a; border-radius: 6px; color: #cccccc; cursor: pointer;' }));
-			browseBtn.title = browseTitle;
+			const input = textInput(placeholder, this._storageService.get(storageKey, StorageScope.PROFILE, ''));
+			input.setAttribute('aria-label', label);
+			const browseBtn = settingsButton('Browse', 'secondary', { icon: Codicon.folderOpened, title: browseTitle });
 			browseBtn.setAttribute('aria-label', browseTitle);
-			append(browseBtn, renderIcon(Codicon.folderOpened));
-			const hint = append(group, $('div', { style: 'margin-top: 6px; font-size: 11px; color: #777777; line-height: 1.4; word-break: break-all;' }));
+			const hint = $('div.aas-hint');
+			append(formCard, accField(label, $('div.aas-input-row', undefined, input, browseBtn), hint));
 			store.add(addDisposableListener(browseBtn, 'click', async () => {
 				// The system folder picker also grants macOS access to the chosen folder
 				const current = input.value.trim();
@@ -2543,7 +1433,7 @@ export class AccountManagementDialog extends Disposable {
 			const paths = resolveFromInputs();
 			const hintFor = (row: IPathRow, effective: string, extra?: string) => {
 				const error = validateGlobalPathInput(row.input.value);
-				row.hint.style.color = error ? '#f87171' : '#777777';
+				row.hint.classList.toggle('aas-text-danger', !!error);
 				row.hint.textContent = error ?? `In use: ${effective}${extra ? ` ${extra}` : ''}`;
 			};
 			hintFor(rootRow, paths.root, `(run history goes to ${AnyAgentGlobalSubfolder.WorkflowHistory}/)`);
@@ -2552,8 +1442,8 @@ export class AccountManagementDialog extends Disposable {
 		};
 		updateHints();
 
-		const btnRow = append(formCard, $('div', { style: 'display: flex; justify-content: flex-end; gap: 12px; margin-top: 10px;' }));
-		const saveBtn = append(btnRow, $<HTMLButtonElement>('button', { style: 'background: #38bdf8; color: #0f172a; border: none; border-radius: 6px; padding: 8px 16px; font-size: 12px; font-weight: 600; cursor: pointer;' }, 'Save Changes'));
+		const btnRow = append(formCard, $('div.aas-form-actions'));
+		const saveBtn = append(btnRow, settingsButton('Save Changes', 'primary'));
 		store.add(addDisposableListener(saveBtn, 'click', async () => {
 			const rows: Array<[IPathRow, string]> = [[rootRow, ANYAGENT_GLOBAL_DATA_PATH_KEY], [typeRow, ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY], [componentRow, ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY]];
 			for (const [row] of rows) {
@@ -2595,14 +1485,14 @@ export class AccountManagementDialog extends Disposable {
 		}));
 	}
 
-	private async renderGenericTab(container: HTMLElement, targetDocument: Document, tabId: string): Promise<void> {
-		this.setElementHTML(container, `
-			<h3 style="margin:0 0 8px 0;font-size:18px;font-weight:600;color:#ffffff;">${tabId} Settings</h3>
-			<p style="margin:0 0 20px 0;font-size:13px;color:#888888;line-height:1.5;">Customize settings and configuration options for ${tabId}.</p>
-			<div style="background:#1c1c1c; border:1px solid #2a2a2a; border-radius:8px; padding:24px; text-align:center; color:#888888; font-size:13px;">
-				Any Agent ${tabId} settings framework is ready. Custom settings will be populated here.
-			</div>
-		`);
+	// ------------------------------------------------------------------ General / Appearance (no settings yet)
+
+	private renderGenericTab(page: HTMLElement, tabId: AccountPanelTab): void {
+		const item = NAV_GROUPS.flatMap(g => g.items).find(i => i.id === tabId);
+		const label = item?.label ?? tabId;
+		pageHeader(page, label, `Customize settings and configuration options for ${label}.`);
+		const card = append(page, $('div.aas-card.aas-card-empty'));
+		append(card, $('div.aas-row-lead', undefined, renderIcon(item?.icon ?? Codicon.settings)));
+		append(card, $('div', undefined, `Any Agent ${label} settings framework is ready. Custom settings will be populated here.`));
 	}
 }
-

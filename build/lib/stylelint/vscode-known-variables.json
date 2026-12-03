@@ -1122,7 +1122,19 @@
 		"--acc-radius",
 		"--acc-radius-sm",
 		"--acc-success",
-		"--acc-warning"
+		"--acc-warning",
+		"--aas-accent",
+		"--aas-bg",
+		"--aas-border",
+		"--aas-card-bg",
+		"--aas-chrome-bg",
+		"--aas-danger",
+		"--aas-fg",
+		"--aas-mono",
+		"--aas-muted",
+		"--aas-strong",
+		"--aas-success",
+		"--aas-warning"
 	],
 	"sizes": [
 		"--segmented-icon-toggle-cell-radius",
