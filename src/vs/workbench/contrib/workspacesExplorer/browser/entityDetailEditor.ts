@@ -105,7 +105,6 @@ import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubl
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
-import { gitCardTarget, httpCardTarget, pythonCardTarget, shellCardTarget } from '../../customModules/common/componentCardTargets.js';
 import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from '../../customModules/common/accStyledComponents.js';
 import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { renderVariableTable } from '../../customModules/browser/variableTableView.js';
@@ -355,7 +354,6 @@ interface IEditorParts {
 	checkCardMount?: HTMLElement;
 	checkPrimitiveCards?: HTMLElement[];
 	ignoredFailureNote?: HTMLElement;
-	sshHeaderTargetBadge?: HTMLElement;
 	sshPrimitiveCards?: HTMLElement[];
 	statusLifecycleInfoBtn?: HTMLButtonElement;
 	statusLifecyclePopover?: HTMLElement;
@@ -740,6 +738,12 @@ interface IFreestyleStructureEdit {
 
 /** UI-81: the AI Prompt card's "..." menu shows only "Component settings..." (the other entries are kept, off). */
 const PROMPT_CARD_EXTRA_MENU_ITEMS = false;
+
+/**
+ * UI-87: adopted (group B) cards whose subline shows the component's one-line purpose. Their body holds only a few
+ * settings rows, and the purpose is not shown elsewhere on the card; it is static text, so it cannot go stale.
+ */
+const ADOPT_PURPOSE_SUBLINE_TYPES: ReadonlySet<string> = new Set(['sub_workflow', 'run_tickets', 'create_tickets', 'get_ticket', 'get_tickets', 'get_outputs']);
 
 /** Styles of the docked component toolbox, the component card frames and the component settings dialog. */
 const COMPONENT_STRUCTURE_CSS = `
@@ -1174,7 +1178,7 @@ function accInputCardTop(type: string, title: string, rawKey: string, options: {
 			...(options.hidden?.length ? [$(`span.${ACC_HIDDEN_CLASS}`, undefined, ...options.hidden)] : [])
 		]
 	})));
-	const subline = accCardSubline($('span.acc-card-target', undefined, options.target ?? ''));
+	const subline = accCardSubline($('span.acc-card-target', undefined, ...(options.target ? [options.target] : [])));
 	part('accVarSlot', subline.varSlot);
 	return [header, subline.element];
 }
@@ -2530,11 +2534,13 @@ export class EntityDetailEditor extends EditorPane {
 
 	/**
 	 * UI-80: the frame of a component card in the shared card style: the header (component icon, title, type pill, the
-	 * step badges and the "..." button when the card has a settings target), the target line with the "-> var" slot,
-	 * and the footer ("Ignore errors: On"). The caller adds the card class `ACC_CARD_CLASS` and puts its body between
-	 * the subline and the footer.
+	 * step badges and the "..." button when the card has a settings target), the subline with the "-> var" slot, and
+	 * the footer ("Ignore errors: On"). The caller adds the card class `ACC_CARD_CLASS` and puts its body between the
+	 * subline and the footer.
+	 * UI-87: the subline holds only what is useful and not shown elsewhere on the card (`target`, kept in step by the
+	 * caller); without one it holds only the "-> var" pill.
 	 */
-	private _accCardFrame(options: { fieldId: string; type: string; title: string; typeLabel: string; target: string | HTMLElement; actions?: readonly Node[]; hidden?: readonly Node[] }): { header: HTMLElement; subline: HTMLElement; footer: HTMLElement } {
+	private _accCardFrame(options: { fieldId: string; type: string; title: string; typeLabel: string; target?: string | HTMLElement; actions?: readonly Node[]; hidden?: readonly Node[] }): { header: HTMLElement; subline: HTMLElement; footer: HTMLElement } {
 		const menuBtn = this._componentSettingsMenuItem(options.fieldId) ? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-id': options.fieldId }, 'acc-card-menu-btn') : undefined;
 		const header = part('sectionTitle', withParts(() => accCardHeader({
 			icon: getComponentSpec(options.type)?.icon ?? Codicon.symbolMisc,
@@ -2547,7 +2553,7 @@ export class EntityDetailEditor extends EditorPane {
 				...(options.hidden?.length ? [$(`span.${ACC_HIDDEN_CLASS}`, undefined, ...options.hidden)] : [])
 			]
 		})));
-		const target = typeof options.target === 'string' ? part('accTargetLine', $('span.acc-card-target', undefined, options.target)) : options.target;
+		const target = options.target === undefined || typeof options.target === 'string' ? part('accTargetLine', $('span.acc-card-target', undefined, ...(options.target ? [options.target] : []))) : options.target;
 		target.classList.add('acc-card-target');
 		const subline = accCardSubline(target);
 		part('accVarSlot', subline.varSlot);
@@ -2727,20 +2733,13 @@ export class EntityDetailEditor extends EditorPane {
 		}
 		const hasRole = (el: Element, ...roles: EditorPartRole[]) => (partRolesOf.get(el) ?? []).some(r => roles.includes(r));
 		const actions = tagged.filter(el => hasRole(el, 'ticketStepBadgeContainer'));
-		const targetEls = tagged.filter(el => hasRole(el, 'tableHeaderStatsBadge', 'mediaPlayerHeaderBadge', 'ttsHeaderModelBadge', 'ttsCachedBadge'));
+		// UI-87: the subline keeps only what the card does not show elsewhere: the TTS model (its picker is in the
+		// collapsed AI section) and the saved audio file, kept in step by the TTS card code; the Data Table / media
+		// badges repeat the card body and stay hidden. The workflow cards keep their one-line purpose (static text).
+		const targetEls = tagged.filter(el => hasRole(el, 'ttsHeaderModelBadge', 'ttsCachedBadge'));
 		const hidden = tagged.filter(el => !actions.includes(el) && !targetEls.includes(el) && !hasRole(el, 'codicon'));
-		const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === title);
 		const target: (Node | string)[] = [...targetEls];
-		const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
-		if (type === 'browser') {
-			target.push('Web page');
-		} else if (type === 'check') {
-			target.push(schemaField?.checkMode === 'number' ? 'Number check' : 'Text check');
-		} else if (type === 'attachment') {
-			target.push(count((partsOf(card).attachmentCards ?? []).length, 'file'));
-		} else if (type === 'voice_note') {
-			target.push(count(Number(/\((\d+)\)/.exec(oldTitleRow?.textContent || '')?.[1] || 0), 'recording'));
-		} else if (!targetEls.length) {
+		if (ADOPT_PURPOSE_SUBLINE_TYPES.has(type)) {
 			const purpose = getComponentSpec(type)?.purpose;
 			if (purpose) {
 				target.push(purpose);
@@ -14092,6 +14091,8 @@ ${rawErr}
 					speechTextBody.style.display = nextExpanded ? 'flex' : 'none';
 					card.setAttribute('data-show-speech-text', nextExpanded ? 'true' : 'false');
 					toggleSpeechTextBtn.textContent = nextExpanded ? 'Collapse AI Section' : 'Show AI Section';
+					// UI-87: the open AI section shows the model and format itself: the subline does not repeat them
+					headerModelBadge?.classList.toggle(ACC_HIDDEN_CLASS, nextExpanded);
 				};
 			}
 
@@ -18963,8 +18964,6 @@ ${rawErr}
 			let lastExitCode: number | undefined = parsed.exitCode !== undefined && parsed.exitCode !== null && String(parsed.exitCode) !== '' && Number.isFinite(Number(parsed.exitCode)) ? Number(parsed.exitCode) : undefined;
 			let lastError: string | undefined = typeof parsed.sshLastError === 'string' && parsed.sshLastError ? parsed.sshLastError : undefined;
 
-			const headerBadgeEl = partsOf(card).sshHeaderTargetBadge as HTMLElement | null;
-
 			let activeTargetInput: HTMLInputElement | undefined;
 			let activeCmdRowIdx = 0;
 			const cmdInputElements: HTMLInputElement[] = [];
@@ -19013,9 +19012,6 @@ ${rawErr}
 				};
 				const str = JSON.stringify(payload);
 				card.setAttribute('data-ssh-json', str);
-				if (headerBadgeEl) {
-					headerBadgeEl.textContent = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort || 22) : 'Not Connected';
-				}
 				const aiBtn = partsOf(card).aiEditBtn as HTMLElement | null;
 				if (aiBtn) {
 					aiBtn.setAttribute('data-ai-current-value', sshCommand || '');
@@ -23256,7 +23252,6 @@ ${interpolatedPrompt}`;
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
 						...accInputCardTop('select', k, rawKey, {
 							stepBadges: stepBadge(), menu: hasSettingsMenu,
-							target: formatCount(selectOptions.length, 'option'),
 							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'select', k, textOf(String(v || '')), { 'data-ai-options': textOf(JSON.stringify(fieldItem.options || [])) })]
 						}),
 						...accSectionHeader('Value'),
@@ -23280,7 +23275,6 @@ ${interpolatedPrompt}`;
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
 						...accInputCardTop('multiselect', k, rawKey, {
 							stepBadges: stepBadge(), menu: hasSettingsMenu,
-							target: formatCount(optionValues.length, 'option'),
 							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'multiselect', k, textOf(String(v || '')), { 'data-ai-options': textOf(JSON.stringify(fieldItem.options || [])) })]
 						}),
 						...accSectionHeader('Value', { aside: [`${selectedArr.length} selected`] }),
@@ -23354,7 +23348,7 @@ ${interpolatedPrompt}`;
 					});
 
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card action-button-group-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						...accInputCardTop('button_group', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, target: formatCount(buttonsList.length, 'action') }),
+						...accInputCardTop('button_group', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu }),
 						...accSectionHeader('Actions'),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;' },
 							$('div.action-buttons-group-row', undefined, ...buttonsNodes),
@@ -23384,10 +23378,9 @@ ${interpolatedPrompt}`;
 							formattedVal = formattedNum;
 						}
 					}
-					const numberTarget = [fieldItem.unit ? `Unit: ${fieldItem.unit}` : '', formatCount(prec, 'decimal')].filter(Boolean).join(' · ');
 					// UI-80: the number in a field-like box; a click edits it (checked by the number rules on save)
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card number-field-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': textOf(fType || 'text') },
-						...accInputCardTop('number', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, target: textOf(numberTarget), hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'number', k, textOf(String(v ?? '')))] }),
+						...accInputCardTop('number', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'number', k, textOf(String(v ?? '')))] }),
 						...accSectionHeader('Value'),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.number-field-view.acc-value-box.acc-value-number', { 'data-field-key': textOf(rawKey), 'data-multiline': 'false', title: `Click to edit ${textOf(k)}` },
 							formattedVal ? formattedVal : $('span.acc-value-empty', undefined, 'No number set. Click to enter one.')
@@ -23451,7 +23444,6 @@ ${interpolatedPrompt}`;
 					customFieldsContent.push(part(['sectionCards', 'ticketParametersCard'], withParts(() => $('div', { class: `section-card custom-property-card ticket-parameters-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'parameters' },
 						...accInputCardTop('parameters', k, rawKey, {
 							stepBadges: stepBadge(), menu: hasSettingsMenu,
-							target: formatCount(paramDefs.length, 'variable'),
 							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'parameters', k, textOf(typeof v === 'string' ? v : JSON.stringify(paramValues)))]
 						}),
 						...accSectionHeader('Variables', { subtitle: 'Use them as {{variable_name}} in URLs, prompts and actions.' }),
@@ -23637,10 +23629,9 @@ ${interpolatedPrompt}`;
 					const pythonCodeDisplay = part('pythonCodeDisplay', $('div.python-code-display', { style: 'position: relative; width: 100%; min-height: 140px; pointer-events: none !important; user-select: none !important; -webkit-user-select: none !important; overflow: hidden; padding: 8px 10px 26px 10px; margin: 0; border: none; font-size: 12px; font-family: var(--monaco-monospace-font, \'SF Mono\', Menlo, Monaco, Consolas, \'Courier New\', monospace); font-weight: 400; font-style: normal; font-variant-ligatures: none; letter-spacing: 0px; word-spacing: 0px; line-height: 18px; tab-size: 4; white-space: pre-wrap; word-break: break-all; overflow-wrap: break-word; color: #d4d4d4; box-sizing: border-box; z-index: 1;' }));
 					renderHighlightedPythonToDOM(pythonCodeDisplay, pythonCode, { showLineNumbers: false, isLiveBackdrop: true, placeholder: 'Enter Python script to execute...' });
 
-					// UI-80: the shared card frame; the interpreter is the target line
-					const pyTargetBadge = part('pythonEnvBadge', $('span.python-env-badge', undefined, textOf(pythonCardTarget(pythonPath))));
+					// UI-80: the shared card frame (UI-87: no target text, the interpreter is shown in the card)
 					const accFrame = this._accCardFrame({
-						fieldId: fieldItem.id || '', type: 'python', title: k, typeLabel: 'Python', target: pyTargetBadge, actions: stepBadge(), hidden: [
+						fieldId: fieldItem.id || '', type: 'python', title: k, typeLabel: 'Python', actions: stepBadge(), hidden: [
 							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'python', 'data-ai-field-label': k, 'data-ai-current-value': textOf(pythonCode), title: `Edit ${k} with AI` },
 								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
 									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
@@ -24411,7 +24402,7 @@ ${interpolatedPrompt}`;
 								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(236,72,153,0.18); color: #f472b6; font-weight: 700; text-transform: uppercase;' },
 									'Audio / TTS'
 								),
-								part('ttsHeaderModelBadge', $('span.tts-header-model-badge', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(236,72,153,0.12); color: #f9a8d4; font-weight: 600;' },
+								part('ttsHeaderModelBadge', $(`span.tts-header-model-badge${ttsShowSpeechTextInTicket ? `.${ACC_HIDDEN_CLASS}` : ''}`, { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(236,72,153,0.12); color: #f9a8d4; font-weight: 600;' },
 									'Model: ',
 									textOf(ttsModel),
 									' (',
@@ -24834,7 +24825,7 @@ ${interpolatedPrompt}`;
 				} else if (fType === 'git') {
 					// Git component card (CI-24): settings + Run + last result; hydrated by _hydrateGitPrimitiveCards
 					const gitStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
-					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'git', title: k, typeLabel: 'Git', target: gitCardTarget(gitStored, customModule?.fields?.find(f => f && f.id === fieldItem.id) ?? fieldItem), actions: stepBadge() });
+					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'git', title: k, typeLabel: 'Git', actions: stepBadge() });
 					customFieldsContent.push(part(['sectionCards', 'gitPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card git-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'git', 'data-git-json': textOf(gitStored) },
 						accFrame.header,
 						accFrame.subline,
@@ -24845,7 +24836,7 @@ ${interpolatedPrompt}`;
 				} else if (fType === 'http_request') {
 					// UI-71: HTTP Request card: method, URL, Send, Params / Headers / Auth / Body / Response; hydrated by _hydrateHttpPrimitiveCards
 					const httpStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
-					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'http_request', title: k, typeLabel: 'HTTP Request', target: httpCardTarget(httpStored, customModule?.fields?.find(f => f && f.id === fieldItem.id) ?? fieldItem), actions: stepBadge() });
+					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'http_request', title: k, typeLabel: 'HTTP Request', actions: stepBadge() });
 					customFieldsContent.push(part(['sectionCards', 'httpPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card http-request-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'http_request', 'data-http-json': textOf(httpStored) },
 						accFrame.header,
 						accFrame.subline,
@@ -24856,7 +24847,7 @@ ${interpolatedPrompt}`;
 				} else if (fType === 'shell') {
 					// Shell component card (CI-55): settings + confirmation + Run + last result; hydrated by _hydrateShellPrimitiveCards
 					const shellStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
-					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'shell', title: k, typeLabel: 'Shell', target: shellCardTarget(shellStored, customModule?.fields?.find(f => f && f.id === fieldItem.id) ?? fieldItem), actions: stepBadge() });
+					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'shell', title: k, typeLabel: 'Shell', actions: stepBadge() });
 					customFieldsContent.push(part(['sectionCards', 'shellPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card shell-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'shell', 'data-shell-json': textOf(shellStored) },
 						accFrame.header,
 						accFrame.subline,
@@ -24954,12 +24945,9 @@ ${interpolatedPrompt}`;
 						exitCode: sshVal?.exitCode,
 						sshLastError: sshVal?.sshLastError
 					});
-					const connTargetLabel = sshHost ? sshTargetLabel(sshUser, sshHost, sshPort) : 'Not Connected';
-
-					// UI-80: the shared card frame; the connection label (CI-108) is the target line
-					const sshTargetBadge = part('sshHeaderTargetBadge', $('span.ssh-header-target-badge', undefined, textOf(connTargetLabel)));
+					// UI-80: the shared card frame (UI-87: no target text, host / port / user are shown in the card)
 					const accFrame = this._accCardFrame({
-						fieldId: fieldItem.id || '', type: 'ssh', title: k, typeLabel: 'SSH Terminal', target: sshTargetBadge, actions: stepBadge(), hidden: [
+						fieldId: fieldItem.id || '', type: 'ssh', title: k, typeLabel: 'SSH Terminal', actions: stepBadge(), hidden: [
 							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': `/Custom/${rawKey}`, 'data-ai-field-type': 'ssh', 'data-ai-field-label': k, 'data-ai-current-value': textOf(sshCommand), title: `Edit ${k} SSH command with AI` },
 								$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
 									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
@@ -25257,7 +25245,7 @@ ${interpolatedPrompt}`;
 
 					// UI-80: the shared card: header ("..." menu), "Outputs" with Sync / copy all / download, the items
 					customFieldsContent.push(part(['sectionCards', 'outputPrimitiveCard', 'resultPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card output-primitive-card result-primitive-card custom-primitive-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'output' },
-						...accInputCardTop('output', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, target: enabledSpecs.length ? formatCount(enabledSpecs.length, 'item') : '' }),
+						...accInputCardTop('output', k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu }),
 						...accSectionHeader('Outputs', {
 							aside: [
 								accButton('Sync all', 'secondary', { small: true, icon: Codicon.sync, className: 'output-sync-all-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Sync outputs from the ticket\'s components' } }),

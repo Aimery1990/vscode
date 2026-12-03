@@ -126,8 +126,8 @@ export function renderHttpRequestEditor(parent: HTMLElement, initial: HttpReques
 			on.onchange = () => { item.enabled = on.checked; emit(); renderTabs(); };
 			const k = append(row, $('input', { type: 'text', spellcheck: 'false', placeholder: what === 'header' ? 'Header name' : 'Parameter name', 'aria-label': `${what} name`, style: `${INPUT} ${MONO} flex: 1 1 110px; min-width: 0; font-size: 11px;` })) as HTMLInputElement;
 			k.value = item.key || '';
-			k.oninput = () => { item.key = k.value; emit(); };
-			k.onchange = () => renderTabs();
+			// UI-87: the tab count follows the typed name at once (a row counts once it has a name)
+			k.oninput = () => { item.key = k.value; emit(); renderTabs(); };
 			const vHost = append(row, $('div', { style: 'flex: 2 1 180px; min-width: 0; display: flex;' }));
 			const v = append(vHost, $('input', { type: 'text', spellcheck: 'false', placeholder: 'value, {variable} or a credential', 'aria-label': `${what} value`, style: `${INPUT} ${MONO} width: 100%; min-width: 0; font-size: 11px;` })) as HTMLInputElement;
 			v.value = item.value || '';
