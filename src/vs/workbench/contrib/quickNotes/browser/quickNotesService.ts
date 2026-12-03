@@ -7,6 +7,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
+import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
 import { IQuickNoteAttachment, IQuickNoteConversion, IQuickNoteItem, IQuickNoteLink, IQuickNotesService, QuickNoteStatus } from '../common/quickNotes.js';
 import { migrateStoredQuickNotes, parseQuickNoteConversion, readDefaultConversion, readRememberPromptSuppressed, writeDefaultConversion, writeRememberPromptSuppressed } from '../common/quickNotesConversion.js';
 
@@ -38,6 +39,11 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 		}));
 
 		this._register(this.authenticationService.onDidRegisterAuthenticationProvider(async () => {
+			await this.updateActiveUser();
+		}));
+
+		// CI-116: a provider declared later (its extension enabled when the folder is trusted) is asked too
+		this._register(this.authenticationService.onDidChangeDeclaredProviders(async () => {
 			await this.updateActiveUser();
 		}));
 
@@ -79,7 +85,14 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 		}
 	}
 
-	private async updateActiveUser(): Promise<void> {
+	/** CI-116: overlapping passes; only the latest applies its answer (a slow, older one is stale). */
+	private readonly activeUserPasses = new LatestPassRunner();
+
+	private updateActiveUser(): Promise<void> {
+		return this.activeUserPasses.run(isLatest => this.doUpdateActiveUser(isLatest));
+	}
+
+	private async doUpdateActiveUser(isLatest: () => boolean): Promise<void> {
 		try {
 			const providers = ['google', 'github', 'microsoft', 'apple', ...this.authenticationService.declaredProviders.map(p => p.id)];
 			const uniqueProviders = Array.from(new Set(providers));
@@ -107,6 +120,9 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 			});
 
 			const results = await Promise.all(sessionPromises);
+			if (!isLatest()) {
+				return; // CI-116: a newer pass started meanwhile; its answer wins
+			}
 			const activeResult = results.find(r => r !== null && r !== undefined);
 			let newUserIdentifier = '';
 

@@ -41,6 +41,7 @@ import { externalizeVoiceNoteAudio } from '../../workflowsManager/common/subWork
 import { applyVoiceNoteAudioPlan } from '../../workflowsManager/common/subWorkflowVoiceNoteFiles.js';
 import { buildSubWorkflowDraftFromInput, findEnclosingWorkflowFolder, buildSubWorkflowTicketDescription, buildSubWorkflowTicketMetadata, getSubWorkflowDefinitionUri, getSubWorkflowParentError, normalizeSubWorkflowDefinition, serializeSubWorkflowDefinition } from '../../workflowsManager/common/subWorkflowTicket.js';
 import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
+import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { EditorsOrder } from '../../../common/editor.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
@@ -86,8 +87,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 	private activeUserEmail: string = '';
 	private activeUserInitPromise: Promise<void>;
-	/** CI-114: only the latest active-user pass may apply its result (an older, slower one is stale). */
-	private activeUserPass = 0;
 
 	private readonly _childEntityMetaCache = new Map<string, {
 		type: ResourceType;
@@ -399,8 +398,14 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	}
 
 
-	private async updateActiveUser(): Promise<void> {
-		const pass = ++this.activeUserPass;
+	/** CI-116: overlapping passes; only the latest applies its answer (a slow, older one is stale). */
+	private readonly activeUserPasses = new LatestPassRunner();
+
+	private updateActiveUser(): Promise<void> {
+		return this.activeUserPasses.run(isLatest => this.doUpdateActiveUser(isLatest));
+	}
+
+	private async doUpdateActiveUser(isLatest: () => boolean): Promise<void> {
 		try {
 			// the declared providers are known once the extensions are registered (before that the list is incomplete)
 			await this.extensionService.whenInstalledExtensionsRegistered().catch(() => undefined);
@@ -432,10 +437,10 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			// UI-54: the first provider (in order) with a session wins, as before; it is known as soon as it and the
 			// providers before it have answered, without waiting for the slower ones after it
 			const activeResult = await firstInOrder(sessionPromises);
-			let newUserIdentifier = '';
-			if (pass !== this.activeUserPass) {
-				return; // CI-114: a newer pass started meanwhile (e.g. a provider registered); its answer wins
+			if (!isLatest()) {
+				return; // CI-116: a newer pass started meanwhile; its answer wins
 			}
+			let newUserIdentifier = '';
 
 			if (activeResult) {
 				const account: AuthenticationSessionAccount & { email?: string } = activeResult.session.account;

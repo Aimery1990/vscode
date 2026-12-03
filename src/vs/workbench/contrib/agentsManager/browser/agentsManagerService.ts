@@ -13,6 +13,7 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IAgentItem, IAgentsManagerService, AgentScopeType, getGlobalDefaultModel, resolveDefaultModelId } from '../common/agentsManager.js';
 import { IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
+import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
 
 const STORAGE_KEY = 'workbench.agentsManager.agents';
 
@@ -58,10 +59,22 @@ export class AgentsManagerService extends Disposable implements IAgentsManagerSe
 			await this.updateActiveUser();
 		}));
 
+		// CI-116: a provider declared later (its extension enabled when the folder is trusted) is asked too
+		this._register(this.authenticationService.onDidChangeDeclaredProviders(async () => {
+			await this.updateActiveUser();
+		}));
+
 		this.activeUserInitPromise = this.updateActiveUser();
 	}
 
-	private async updateActiveUser(): Promise<void> {
+	/** CI-116: overlapping passes; only the latest applies its answer (a slow, older one is stale). */
+	private readonly activeUserPasses = new LatestPassRunner();
+
+	private updateActiveUser(): Promise<void> {
+		return this.activeUserPasses.run(isLatest => this.doUpdateActiveUser(isLatest));
+	}
+
+	private async doUpdateActiveUser(isLatest: () => boolean): Promise<void> {
 		try {
 			const providers = ['google', 'github', 'microsoft', 'apple', ...this.authenticationService.declaredProviders.map(p => p.id)];
 			const uniqueProviders = Array.from(new Set(providers));
@@ -86,6 +99,9 @@ export class AgentsManagerService extends Disposable implements IAgentsManagerSe
 			});
 
 			const results = await Promise.all(sessionPromises);
+			if (!isLatest()) {
+				return; // CI-116: a newer pass started meanwhile; its answer wins
+			}
 			const activeResult = results.find(r => r !== null && r !== undefined);
 			let newUserIdentifier = '';
 
