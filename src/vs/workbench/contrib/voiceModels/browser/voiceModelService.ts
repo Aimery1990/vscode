@@ -100,6 +100,11 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		this._loadModels();
 
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, undefined, this._store)(e => {
+			// CI-115: only changes from elsewhere (another window). Our own writes fire this synchronously, and reloading
+			// between the models write and the active-id write put the previous active model back.
+			if (!e.external) {
+				return;
+			}
 			if (e.key === STORAGE_KEY_MODELS || e.key === STORAGE_KEY_ACTIVE_ID || e.key === STORAGE_KEY_REMOVED_BUILTINS) {
 				this._loadModels();
 				this._onDidChangeVoiceModels.fire();
@@ -153,15 +158,16 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 	}
 
 	private _saveModels(): void {
+		// CI-115: the active id first, so a reader triggered by the models write already sees the new active model
 		this.storageService.store(
-			STORAGE_KEY_MODELS,
-			JSON.stringify(this._models),
+			STORAGE_KEY_ACTIVE_ID,
+			this._activeModelId,
 			StorageScope.PROFILE,
 			StorageTarget.USER
 		);
 		this.storageService.store(
-			STORAGE_KEY_ACTIVE_ID,
-			this._activeModelId,
+			STORAGE_KEY_MODELS,
+			JSON.stringify(this._models),
 			StorageScope.PROFILE,
 			StorageTarget.USER
 		);
