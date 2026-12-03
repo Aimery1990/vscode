@@ -22,3 +22,15 @@ export async function revealWorkspaceInPane(viewsService: IViewsService, workspa
 	}
 	return false;
 }
+
+/**
+ * UI-88: opens the Workspaces view (without focus) and shows the ticket folder or file `uri` in the tree, selected and
+ * scrolled into view. Returns true when it was revealed.
+ */
+export async function revealResourceInPane(viewsService: IViewsService, uri: URI): Promise<boolean> {
+	const pane = await viewsService.openView(WORKSPACE_PANE_VIEW_ID, false);
+	if (pane instanceof MainWorkspaceViewPane) {
+		return pane.revealResource(uri);
+	}
+	return false;
+}

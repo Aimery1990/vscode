@@ -1,0 +1,11 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/* UI-88: a workspace card header or tree row while a Quick Note card is dragged over it */
+.anyagent-quick-note-drop-target {
+	background-color: var(--vscode-list-dropBackground, rgba(56, 189, 248, 0.18)) !important;
+	outline: 1px dashed var(--vscode-focusBorder, #007fd4) !important;
+	outline-offset: -1px;
+	border-radius: 4px;
+}

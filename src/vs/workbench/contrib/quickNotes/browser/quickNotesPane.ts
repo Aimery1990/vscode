@@ -5,7 +5,9 @@
 import './media/quickNotes.css';
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { Action, Separator } from '../../../../base/common/actions.js';
+import { Action } from '../../../../base/common/actions.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -22,8 +24,20 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../common/views.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IStatusOption } from '../../workspacesExplorer/common/ticketStatusPicker.js';
+import { WORKSPACES_TICKET_DRAG_MIME } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { accButton, accSelectWrap, accShowMenu, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
+import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
-import { IQuickNoteAttachment, IQuickNoteItem, IQuickNotesService, QuickNoteStatus } from '../common/quickNotes.js';
+import { IQuickNoteAttachment, IQuickNoteConversion, IQuickNoteItem, IQuickNotesService, QUICK_NOTE_DRAG_MIME, QuickNoteFileFormat, QuickNoteStatus } from '../common/quickNotes.js';
+import { describeConversion, FILE_FORMAT_LABELS, pickTicketStatusForNote, QUICK_NOTE_STATUSES } from '../common/quickNotesConversion.js';
+import { applyQuickNoteClick, deleteNotesLabel, deleteNotesQuestion, EMPTY_QUICK_NOTE_SELECTION, IQuickNoteSelection, notesToDelete, pruneQuickNoteSelection, selectAllQuickNotes } from '../common/quickNotesSelection.js';
+import { IQuickNoteTicketType } from './quickNotesDialogs.js';
+import { IQuickNotesConversionService } from './quickNotesConversionService.js';
+
+/** UI-88: the value of the card's type select for a file conversion. */
+const FILE_CONVERSION_VALUE = '__file__';
 
 interface IActiveVoiceRecording {
 	readonly noteId: string;
@@ -62,6 +76,14 @@ export class QuickNotesPane extends ViewPane {
 	private activeAudioChipEl?: HTMLElement;
 	private pendingFocusNoteId?: string;
 	private lastCreatedNoteId?: string;
+	/** UI-88: the global ticket types (templates), loaded once and again when templates change. */
+	private ticketTypes?: readonly IQuickNoteTicketType[];
+	private ticketTypesLoading?: Promise<void>;
+	private readonly statusOptionsByType = new Map<string, Promise<readonly IStatusOption[]>>();
+	/** UI-88: multi-select (Cmd / Ctrl+click, Shift+click, Cmd / Ctrl+A, Escape) for bulk delete. */
+	private selection: IQuickNoteSelection = EMPTY_QUICK_NOTE_SELECTION;
+	private readonly cardElById = new Map<string, HTMLElement>();
+	private lastFocusedNoteId?: string;
 
 	constructor(
 		options: IViewPaneOptions,
@@ -77,7 +99,10 @@ export class QuickNotesPane extends ViewPane {
 		@IQuickNotesService private readonly quickNotesService: IQuickNotesService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@IVoiceModelService private readonly voiceModelService: IVoiceModelService,
-		@INotificationService private readonly notificationService: INotificationService
+		@INotificationService private readonly notificationService: INotificationService,
+		@IQuickNotesConversionService private readonly conversionService: IQuickNotesConversionService,
+		@ICustomModulesService customModulesService: ICustomModulesService,
+		@IDialogService private readonly dialogService: IDialogService
 	) {
 		super(
 			options,
@@ -110,6 +135,14 @@ export class QuickNotesPane extends ViewPane {
 			}
 		}));
 
+		this._register(customModulesService.onDidChangeModules(() => {
+			this.ticketTypes = undefined;
+			this.statusOptionsByType.clear();
+			if (this.listContainerEl) {
+				this.renderNotes();
+			}
+		}));
+
 		this._register(this.onDidChangeBodyVisibility(visible => {
 			if (visible && this.listContainerEl) {
 				this.renderNotes();
@@ -129,9 +162,189 @@ export class QuickNotesPane extends ViewPane {
 		container.classList.add('quick-notes-viewpane');
 
 		const rootEl = append(container, $('.quick-notes-container'));
-		this.listContainerEl = append(rootEl, $('.quick-notes-list'));
+		this.listContainerEl = append(rootEl, $('.quick-notes-list', { tabIndex: '0', role: 'list', 'aria-multiselectable': 'true', 'aria-label': localize('quickNotes.listAria', "Quick Notes") }));
+		this.registerTicketDrop(this.listContainerEl);
+		this.registerSelectionKeys(this.listContainerEl);
 
 		this.renderNotes();
+	}
+
+	private noteOrder(): string[] {
+		return this.quickNotesService.getNotes().map(n => n.id);
+	}
+
+	private setSelection(next: IQuickNoteSelection): void {
+		this.selection = next;
+		for (const [id, el] of this.cardElById) {
+			const on = next.selected.has(id);
+			el.classList.toggle('is-selected', on);
+			el.setAttribute('aria-selected', String(on));
+		}
+	}
+
+	/** Cmd / Ctrl+A (outside text fields) selects all, Escape clears, Delete / Backspace deletes the selected notes. */
+	private registerSelectionKeys(list: HTMLElement): void {
+		this._register(addDisposableListener(list, EventType.KEY_DOWN, (e: KeyboardEvent) => {
+			const target = e.target as HTMLElement | null;
+			const editable = !!target?.closest('textarea, input, select, [contenteditable="true"]');
+			const mod = isMacintosh ? e.metaKey : e.ctrlKey;
+			if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a' && !editable) {
+				e.preventDefault();
+				e.stopPropagation();
+				this.setSelection(selectAllQuickNotes(this.noteOrder()));
+			} else if (e.key === 'Escape' && this.selection.selected.size > 0) {
+				e.preventDefault();
+				e.stopPropagation();
+				this.setSelection(EMPTY_QUICK_NOTE_SELECTION);
+			} else if ((e.key === 'Delete' || e.key === 'Backspace') && !editable && this.selection.selected.size > 0) {
+				e.preventDefault();
+				e.stopPropagation();
+				void this.deleteNotesConfirmed(notesToDelete(this.noteOrder(), this.selection));
+			}
+		}));
+	}
+
+	/** Deletes `ids`: one note right away (as before), several after one confirmation ("Delete 3 notes?"). */
+	private async deleteNotesConfirmed(ids: readonly string[]): Promise<void> {
+		if (ids.length === 0) {
+			return;
+		}
+		if (ids.length > 1) {
+			const { confirmed } = await this.dialogService.confirm({
+				type: 'warning',
+				message: deleteNotesQuestion(ids.length),
+				detail: localize('quickNotes.deleteNotesDetail', "The selected notes and their attachments are deleted. This cannot be undone."),
+				primaryButton: localize('quickNotes.deleteNotesButton', "Delete")
+			});
+			if (!confirmed) {
+				return;
+			}
+		}
+		const notes = this.quickNotesService.getNotes().filter(n => ids.includes(n.id));
+		if (this.activeRecording && ids.includes(this.activeRecording.noteId)) {
+			this.cancelActiveRecording();
+		}
+		if (this.activeAudioAttachmentId && notes.some(n => (n.attachments || []).some(a => a.id === this.activeAudioAttachmentId))) {
+			this.stopActiveAudio();
+		}
+		this.selection = EMPTY_QUICK_NOTE_SELECTION;
+		if (ids.length === 1) {
+			this.quickNotesService.deleteNote(ids[0]);
+		} else {
+			this.quickNotesService.deleteNotes(ids);
+		}
+		this.listContainerEl?.focus();
+	}
+
+	/** Modifier clicks select cards; a plain click clears the selection; right-click on a selected card: bulk delete. */
+	private registerCardSelection(cardEl: HTMLElement, noteId: string): void {
+		this.listDisposables.add(addDisposableListener(cardEl, EventType.MOUSE_DOWN, (e: MouseEvent) => {
+			if (e.button !== 0) {
+				return;
+			}
+			const toggle = isMacintosh ? e.metaKey : e.ctrlKey;
+			const range = e.shiftKey;
+			const target = e.target as HTMLElement | null;
+			const inControl = !!target?.closest('textarea, input, select, button');
+			if (!toggle && !range) {
+				if (this.selection.selected.size > 0) {
+					this.setSelection({ selected: new Set(), anchor: noteId });
+				} else {
+					this.selection = { selected: this.selection.selected, anchor: noteId };
+				}
+				return;
+			}
+			if (inControl && range && !toggle) {
+				return; // Shift+click in a text field extends the text selection
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			this.setSelection(applyQuickNoteClick(this.noteOrder(), this.selection, noteId, { toggle, range }, this.lastFocusedNoteId));
+			this.listContainerEl?.focus();
+		}));
+		this.listDisposables.add(addDisposableListener(cardEl, EventType.CONTEXT_MENU, (e: MouseEvent) => {
+			if (!this.selection.selected.has(noteId)) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			const ids = notesToDelete(this.noteOrder(), this.selection, noteId);
+			this.contextMenuService.showContextMenu({
+				getAnchor: () => ({ x: e.clientX, y: e.clientY }),
+				getActions: () => [
+					new Action('quickNotes.deleteSelected', deleteNotesLabel(ids.length), ThemeIcon.asClassName(Codicon.trash), true, () => this.deleteNotesConfirmed(ids)),
+					new Action('quickNotes.clearSelection', localize('quickNotes.clearSelection', "Clear Selection"), undefined, true, async () => this.setSelection(EMPTY_QUICK_NOTE_SELECTION))
+				]
+			});
+		}));
+	}
+
+	/** UI-88: a ticket row dragged from the Workspaces tree onto the list becomes a note (the ticket is not changed). */
+	private registerTicketDrop(list: HTMLElement): void {
+		const isTicketDrag = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes(WORKSPACES_TICKET_DRAG_MIME);
+		this._register(addDisposableListener(list, EventType.DRAG_OVER, (e: DragEvent) => {
+			if (!isTicketDrag(e)) {
+				return;
+			}
+			e.preventDefault();
+			if (e.dataTransfer) {
+				e.dataTransfer.dropEffect = 'copy';
+			}
+			list.classList.add('ticket-drop-over');
+		}));
+		this._register(addDisposableListener(list, EventType.DRAG_LEAVE, (e: DragEvent) => {
+			if (!list.contains(e.relatedTarget as Node | null)) {
+				list.classList.remove('ticket-drop-over');
+			}
+		}));
+		this._register(addDisposableListener(list, EventType.DROP, async (e: DragEvent) => {
+			list.classList.remove('ticket-drop-over');
+			if (!isTicketDrag(e)) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			let uri: URI | undefined;
+			try {
+				const payload = JSON.parse(e.dataTransfer?.getData(WORKSPACES_TICKET_DRAG_MIME) || '{}');
+				uri = typeof payload.uri === 'string' ? URI.parse(payload.uri) : undefined;
+			} catch {
+				uri = undefined;
+			}
+			if (!uri) {
+				return;
+			}
+			const note = await this.conversionService.createNoteFromTicket(uri);
+			if (note) {
+				this.focusNote(note.id);
+			}
+		}));
+	}
+
+	private ensureTicketTypes(): readonly IQuickNoteTicketType[] | undefined {
+		if (!this.ticketTypes && !this.ticketTypesLoading) {
+			this.ticketTypesLoading = this.conversionService.getTicketTypes().then(types => {
+				this.ticketTypes = types;
+			}, () => {
+				this.ticketTypes = [];
+			}).finally(() => {
+				this.ticketTypesLoading = undefined;
+				if (this.listContainerEl) {
+					this.renderNotes();
+				}
+			});
+		}
+		return this.ticketTypes;
+	}
+
+	private statusOptionsOf(ticketType: string): Promise<readonly IStatusOption[]> {
+		const key = ticketType.toLowerCase();
+		let pending = this.statusOptionsByType.get(key);
+		if (!pending) {
+			pending = this.conversionService.getStatusOptions(ticketType);
+			this.statusOptionsByType.set(key, pending);
+		}
+		return pending;
 	}
 
 	protected override layoutBody(height: number, width: number): void {
@@ -441,6 +654,7 @@ export class QuickNotesPane extends ViewPane {
 		this.listDisposables.clear();
 		this.textareaById.clear();
 		this.voiceUiById.clear();
+		this.cardElById.clear();
 		clearNode(this.listContainerEl);
 
 		const notes = this.quickNotesService.getNotes();
@@ -466,6 +680,7 @@ export class QuickNotesPane extends ViewPane {
 		for (const note of notes) {
 			this.renderNoteCard(this.listContainerEl, note);
 		}
+		this.setSelection(pruneQuickNoteSelection(notes.map(n => n.id), this.selection));
 
 		const focusId = this.pendingFocusNoteId;
 		this.lastCreatedNoteId = undefined;
@@ -615,9 +830,141 @@ export class QuickNotesPane extends ViewPane {
 		mainWindow.document.body.appendChild(overlay);
 	}
 
+	/**
+	 * UI-88: the title line and the conversion bar under the header: Polish, the type to convert to (ticket types from
+	 * the templates, or File), then the status of that type (from its template) or the file format, and the link to
+	 * the ticket / file the note was converted to.
+	 */
+	private renderConvertBar(cardEl: HTMLElement, note: IQuickNoteItem): void {
+		const titleInput = append(cardEl, $('input.quick-note-title-input', {
+			type: 'text',
+			placeholder: localize('quickNotes.titlePlaceholder', "Title (optional)"),
+			'aria-label': localize('quickNotes.titleAria', "Note title"),
+			spellcheck: 'false'
+		})) as HTMLInputElement;
+		titleInput.value = note.title ?? '';
+		this.listDisposables.add(addDisposableListener(titleInput, EventType.INPUT, () => {
+			this.quickNotesService.updateNoteTitle(note.id, titleInput.value);
+		}));
+
+		const bar = append(cardEl, $('.quick-note-convert-bar'));
+		const polishBtn = append(bar, accButton(localize('quickNotes.polish', "Polish"), 'secondary', {
+			icon: Codicon.sparkle,
+			small: true,
+			className: 'quick-note-polish-btn',
+			attrs: { title: localize('quickNotes.polishTitle', "Polish: rewrite the note as clear written text with your Default Model (you review it before it replaces the text)") }
+		}));
+		this.listDisposables.add(addDisposableListener(polishBtn, EventType.CLICK, e => {
+			e.preventDefault();
+			e.stopPropagation();
+			void this.conversionService.polishNote(note.id);
+		}));
+
+		const types = this.ensureTicketTypes();
+		const conversion = note.conversion;
+		const defaultConversion = this.quickNotesService.getDefaultConversion();
+		const typeName = (id: string) => types?.find(t => t.id.toLowerCase() === id.toLowerCase())?.name ?? id;
+
+		const typeSelect = $<HTMLSelectElement>('select.quick-note-type-select', {
+			'aria-label': localize('quickNotes.convertTo', "Convert to"),
+			title: localize('quickNotes.convertToTitle', "Convert to: the ticket type (or file) this note becomes when you drag it to the Workspaces tree")
+		});
+		const placeholder = defaultConversion
+			? localize('quickNotes.defaultConversionOption', "Default: {0}", describeConversion(defaultConversion, defaultConversion.kind === 'ticket' ? typeName(defaultConversion.ticketType) : undefined))
+			: localize('quickNotes.convertToPlaceholder', "Convert to...");
+		const addOption = (parent: HTMLElement, value: string, label: string, selected: boolean) => {
+			const opt = append(parent, $('option', { value }, label)) as HTMLOptionElement;
+			opt.selected = selected;
+		};
+		addOption(typeSelect, '', placeholder, !conversion);
+		const ticketGroup = append(typeSelect, $('optgroup', { label: localize('quickNotes.ticketTypes', "Ticket types") }));
+		const selectedTicketType = conversion?.kind === 'ticket' ? conversion.ticketType : undefined;
+		for (const t of types ?? []) {
+			addOption(ticketGroup, t.id, t.name, !!selectedTicketType && t.id.toLowerCase() === selectedTicketType.toLowerCase());
+		}
+		if (selectedTicketType && !(types ?? []).some(t => t.id.toLowerCase() === selectedTicketType.toLowerCase())) {
+			addOption(ticketGroup, selectedTicketType, selectedTicketType, true);
+		}
+		const fileGroup = append(typeSelect, $('optgroup', { label: localize('quickNotes.fileGroup', "File") }));
+		addOption(fileGroup, FILE_CONVERSION_VALUE, localize('quickNotes.fileOption', "File"), conversion?.kind === 'file');
+		append(bar, accSelectWrap(typeSelect)).classList.add('quick-note-type-wrap');
+
+		const apply = (next: IQuickNoteConversion | undefined) => this.quickNotesService.setNoteConversion(note.id, next);
+		this.listDisposables.add(addDisposableListener(typeSelect, EventType.CHANGE, async () => {
+			const value = typeSelect.value;
+			if (!value) {
+				apply(undefined);
+			} else if (value === FILE_CONVERSION_VALUE) {
+				apply({ kind: 'file', format: 'md' });
+			} else {
+				const options = await this.statusOptionsOf(value);
+				apply({ kind: 'ticket', ticketType: value, status: pickTicketStatusForNote(options, note.status) });
+			}
+		}));
+
+		if (conversion?.kind === 'ticket') {
+			const statusSelect = $<HTMLSelectElement>('select.quick-note-ticket-status-select', {
+				'aria-label': localize('quickNotes.ticketStatus', "Ticket status"),
+				title: localize('quickNotes.ticketStatusTitle', "Status of the new ticket (the statuses of its template)")
+			});
+			if (conversion.status) {
+				addOption(statusSelect, conversion.status, conversion.status, true);
+			}
+			append(bar, accSelectWrap(statusSelect)).classList.add('quick-note-status-wrap');
+			void this.statusOptionsOf(conversion.ticketType).then(options => {
+				if (!statusSelect.isConnected) {
+					return;
+				}
+				const chosen = pickTicketStatusForNote(options, note.status, conversion.status);
+				clearNode(statusSelect);
+				for (const o of options) {
+					addOption(statusSelect, o.status, o.status, o.status === chosen);
+				}
+				if (chosen && chosen !== conversion.status) {
+					apply({ ...conversion, status: chosen });
+				}
+			});
+			this.listDisposables.add(addDisposableListener(statusSelect, EventType.CHANGE, () => {
+				apply({ kind: 'ticket', ticketType: conversion.ticketType, status: statusSelect.value || undefined });
+			}));
+		} else if (conversion?.kind === 'file') {
+			const formatSelect = $<HTMLSelectElement>('select.quick-note-format-select', {
+				'aria-label': localize('quickNotes.fileFormat', "File format"),
+				title: localize('quickNotes.fileFormatTitle', "Format of the new file")
+			});
+			for (const format of ['md', 'txt'] as const) {
+				addOption(formatSelect, format, FILE_FORMAT_LABELS[format], conversion.format === format);
+			}
+			append(bar, accSelectWrap(formatSelect)).classList.add('quick-note-format-wrap');
+			this.listDisposables.add(addDisposableListener(formatSelect, EventType.CHANGE, () => {
+				apply({ kind: 'file', format: formatSelect.value as QuickNoteFileFormat });
+			}));
+		}
+
+		const link = note.link;
+		if (link) {
+			const linkBtn = append(bar, $('button.quick-note-link-chip', {
+				type: 'button',
+				title: link.kind === 'ticket'
+					? localize('quickNotes.linkTicketTitle', "Linked to ticket {0}: click to show it in the Workspaces tree", link.label)
+					: localize('quickNotes.linkFileTitle', "Linked to file {0}: click to open it", link.label)
+			}));
+			append(linkBtn, $('span' + ThemeIcon.asCSSSelector(link.kind === 'ticket' ? Codicon.link : Codicon.file)));
+			append(linkBtn, $('span.quick-note-link-text', undefined, link.label));
+			this.listDisposables.add(addDisposableListener(linkBtn, EventType.CLICK, e => {
+				e.preventDefault();
+				e.stopPropagation();
+				void this.conversionService.openLink(link);
+			}));
+		}
+	}
+
 	private renderNoteCard(parent: HTMLElement, note: IQuickNoteItem): void {
 		const isNew = this.lastCreatedNoteId === note.id;
-		const cardEl = append(parent, $(isNew ? '.quick-note-card.is-new' : '.quick-note-card'));
+		const cardEl = append(parent, $(isNew ? '.quick-note-card.is-new' : '.quick-note-card', { role: 'listitem' }));
+		cardEl.classList.add(`status-${note.status ?? 'todo'}`);
+		this.cardElById.set(note.id, cardEl);
+		this.registerCardSelection(cardEl, note.id);
 
 		// Hidden file picker for "Add Image..." menu action
 		const hiddenFileInput = append(cardEl, $('input', {
@@ -661,42 +1008,47 @@ export class QuickNotesPane extends ViewPane {
 		const headerEl = append(cardEl, $('.quick-note-card-header'));
 		const headerLeftEl = append(headerEl, $('.quick-note-header-left'));
 
-		// Compact Status Colored Dot (click to expand To Do / Doing / Done menu)
+		// UI-88: the header is the drag handle: drop the card on the Workspaces tree to create a ticket / file there
+		headerEl.draggable = true;
+		headerEl.title = localize('quickNotes.dragHint', "Drag to a workspace, ticket or folder in the Workspaces tree to create a ticket or file there");
+		append(headerLeftEl, $('span.quick-note-drag-handle' + ThemeIcon.asCSSSelector(Codicon.gripper), { 'aria-hidden': 'true' }));
+		this.listDisposables.add(addDisposableListener(headerEl, EventType.DRAG_START, (e: DragEvent) => {
+			if (!e.dataTransfer) {
+				return;
+			}
+			e.dataTransfer.setData(QUICK_NOTE_DRAG_MIME, note.id);
+			e.dataTransfer.effectAllowed = 'copy';
+			cardEl.classList.add('is-dragging');
+		}));
+		this.listDisposables.add(addDisposableListener(headerEl, EventType.DRAG_END, () => {
+			cardEl.classList.remove('is-dragging');
+		}));
+
+		// Compact Status Colored Dot (click to expand To Do / In Progress / Done menu)
 		const currentStatus: QuickNoteStatus = note.status ?? 'todo';
 		const statusLabelMap: Record<QuickNoteStatus, string> = {
 			todo: localize('quickNotes.status.todo', "To Do"),
-			doing: localize('quickNotes.status.doing', "Doing"),
-			done: localize('quickNotes.status.done', "Done")
+			inProgress: localize('quickNotes.status.inProgress', "In Progress"),
+			done: localize('quickNotes.status.done', "Done"),
+			archived: localize('quickNotes.status.archived', "Archived")
 		};
 		const statusDotBtn = append(headerLeftEl, $('button.quick-note-status-dot-btn', {
 			type: 'button',
 			title: localize('quickNotes.statusDotTitle', "Status: {0} (Click to change)", statusLabelMap[currentStatus]),
 			'aria-label': localize('quickNotes.statusDotTitle', "Status: {0} (Click to change)", statusLabelMap[currentStatus])
 		})) as HTMLButtonElement;
-		const statusDot = append(statusDotBtn, $(`span.quick-note-status-dot.status-${currentStatus}`));
-		void statusDot;
+		append(statusDotBtn, $(`span.quick-note-status-dot.status-${currentStatus}`));
+		append(statusDotBtn, $('span.quick-note-status-label', undefined, statusLabelMap[currentStatus]));
 
 		this.listDisposables.add(addDisposableListener(statusDotBtn, EventType.CLICK, (e: MouseEvent) => {
 			e.preventDefault();
 			e.stopPropagation();
-			const rect = statusDotBtn.getBoundingClientRect();
-			const statuses: QuickNoteStatus[] = ['todo', 'doing', 'done'];
-			const actions = statuses.map(st => new Action(
-				`quickNotes.setStatus.${st}`,
-				statusLabelMap[st],
-				undefined,
-				true,
-				() => {
-					this.quickNotesService.updateNoteStatus(note.id, st);
-				}
-			));
-			actions.forEach((act, idx) => {
-				act.checked = statuses[idx] === currentStatus;
-			});
-			this.contextMenuService.showContextMenu({
-				getAnchor: () => ({ x: rect.left, y: rect.bottom + 2 }),
-				getActions: () => actions
-			});
+			accShowMenu(statusDotBtn, QUICK_NOTE_STATUSES.map(st => ({
+				id: `status-${st}`,
+				label: statusLabelMap[st],
+				icon: st === currentStatus ? Codicon.check : undefined,
+				run: () => this.quickNotesService.updateNoteStatus(note.id, st)
+			})));
 		}));
 
 		const tsParts = this.getTimestampParts(note.createdAt);
@@ -887,7 +1239,7 @@ export class QuickNotesPane extends ViewPane {
 			}, 1200);
 		}));
 
-		// More Actions Menu (...) — consolidates Keep Voice Audio toggle, Add Image, and Delete Note
+		// More Actions Menu (...): UI-88 note actions, then Keep Voice Audio, Add Image and Delete Note
 		const moreBtn = append(actionsEl, $('button.quick-note-action-btn.more-btn', {
 			type: 'button',
 			title: localize('quickNotes.moreActions', "More actions..."),
@@ -898,56 +1250,31 @@ export class QuickNotesPane extends ViewPane {
 		this.listDisposables.add(addDisposableListener(moreBtn, EventType.CLICK, (e: MouseEvent) => {
 			e.preventDefault();
 			e.stopPropagation();
-			const rect = moreBtn.getBoundingClientRect();
 			const keepVoice = this.quickNotesService.getKeepVoiceAudio();
-			const keepVoiceAction = new Action(
-				'quickNotes.toggleKeepVoiceAudio',
-				localize('quickNotes.keepVoiceAudio', "Keep Voice Audio"),
-				undefined,
-				true,
-				() => {
-					const nextVal = !this.quickNotesService.getKeepVoiceAudio();
-					this.quickNotesService.setKeepVoiceAudio(nextVal);
-				}
-			);
-			keepVoiceAction.checked = keepVoice;
-
-			const addImageAction = new Action(
-				'quickNotes.addImage',
-				localize('quickNotes.addAttachment', "Add Image / Audio..."),
-				undefined,
-				true,
-				() => {
-					hiddenFileInput.click();
-				}
-			);
-
-			const deleteAction = new Action(
-				'quickNotes.deleteNoteAction',
-				localize('quickNotes.deleteNote', "Delete Note"),
-				undefined,
-				true,
-				() => {
-					if (this.activeRecording?.noteId === note.id) {
-						this.cancelActiveRecording();
+			const deleteIds = notesToDelete(this.noteOrder(), this.selection, note.id);
+			const items: IAccMenuItem[] = [
+				{
+					id: 'duplicate', label: localize('quickNotes.duplicate', "Duplicate Note"), icon: Codicon.files, run: () => {
+						const copy = this.quickNotesService.duplicateNote(note.id);
+						if (copy) {
+							this.pendingFocusNoteId = copy.id;
+						}
 					}
-					if (this.activeAudioAttachmentId && (note.attachments || []).some(a => a.id === this.activeAudioAttachmentId)) {
-						this.stopActiveAudio();
-					}
-					this.quickNotesService.deleteNote(note.id);
+				},
+				{ id: 'convert', label: localize('quickNotes.convert', "Convert to Ticket or File..."), icon: Codicon.arrowSwap, run: () => void this.conversionService.convertNote(note.id) },
+				{ id: 'polish', label: localize('quickNotes.polishMenu', "Polish..."), icon: Codicon.sparkle, run: () => void this.conversionService.polishNote(note.id) },
+				{ id: 'default-conversion', label: localize('quickNotes.defaultConversion', "Default Conversion..."), icon: Codicon.settingsGear, run: () => void this.conversionService.editDefaultConversion() },
+				{ id: 'keep-voice', label: localize('quickNotes.keepVoiceAudio', "Keep Voice Audio"), icon: keepVoice ? Codicon.check : undefined, run: () => this.quickNotesService.setKeepVoiceAudio(!this.quickNotesService.getKeepVoiceAudio()) },
+				{ id: 'add-attachment', label: localize('quickNotes.addAttachment', "Add Image / Audio..."), icon: Codicon.fileMedia, run: () => hiddenFileInput.click() },
+				{
+					// UI-88: on a selected card, every selected note (after one confirmation)
+					id: 'delete', label: deleteNotesLabel(deleteIds.length), icon: Codicon.trash, run: () => void this.deleteNotesConfirmed(deleteIds)
 				}
-			);
-
-			this.contextMenuService.showContextMenu({
-				getAnchor: () => ({ x: rect.right, y: rect.bottom + 2 }),
-				getActions: () => [
-					keepVoiceAction,
-					addImageAction,
-					new Separator(),
-					deleteAction
-				]
-			});
+			];
+			accShowMenu(moreBtn, items);
 		}));
+
+		this.renderConvertBar(cardEl, note);
 
 		// Editor area wrapper (textarea + attachments tray + voice microphone control)
 		const editorWrap = append(cardEl, $('.quick-note-editor-wrap'));
@@ -957,6 +1284,9 @@ export class QuickNotesPane extends ViewPane {
 			spellcheck: 'false'
 		})) as HTMLTextAreaElement;
 		textarea.value = note.content;
+		this.listDisposables.add(addDisposableListener(textarea, EventType.FOCUS, () => {
+			this.lastFocusedNoteId = note.id;
+		}));
 		this.textareaById.set(note.id, textarea);
 
 		const recordSelection = () => {

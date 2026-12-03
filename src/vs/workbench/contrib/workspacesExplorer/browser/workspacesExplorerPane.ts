@@ -36,7 +36,8 @@ import { isMacintosh } from '../../../../base/common/platform.js';
 import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_ID, REFRESH_WORKSPACES_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, CanonicalStatusCategory } from '../common/workspacesExplorer.js';
+import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_ID, REFRESH_WORKSPACES_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, CanonicalStatusCategory, WORKSPACES_TICKET_DRAG_MIME } from '../common/workspacesExplorer.js';
+import { attachQuickNoteDropTarget, isQuickNoteDrag } from './quickNoteDropTarget.js';
 import { DEPENDENCY_OUTCOME_FILE_NAME, parseDerivedReason } from '../common/ticketDependencies.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentsManagerService, IAgentCredentialService, IAgentCredential, IAgentItem, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
@@ -1383,6 +1384,19 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (!ticketUri) {
 			return false;
 		}
+		return this._revealTicketUri(ticketUri, manual);
+	}
+
+	/**
+	 * UI-88: shows the ticket folder (or file) `uri` in the tree (expands its workspace and ancestors, selects and
+	 * scrolls to its row), re-reading the cached children of its parent first so a just-created item is listed.
+	 */
+	async revealResource(uri: URI): Promise<boolean> {
+		this.workspacesExplorerService.refreshCaches(dirname(uri));
+		return this._revealTicketUri(uri, true);
+	}
+
+	private async _revealTicketUri(ticketUri: URI, manual: boolean): Promise<boolean> {
 		const token = ++this._autoRevealToken;
 		try {
 			const workspaces = (await this.workspacesExplorerService.getWorkspaces()).filter(w => !w.isMissing);
@@ -2028,6 +2042,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				};
 
 				wsCard.ondragover = (e) => {
+					if (isQuickNoteDrag(e)) {
+						return; // UI-88: handled by the quick note drop target of the card
+					}
 					e.preventDefault();
 					e.stopPropagation();
 					if (e.dataTransfer) {
@@ -2050,6 +2067,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				};
 
 				wsCard.ondrop = async (e) => {
+					if (isQuickNoteDrag(e)) {
+						return;
+					}
 					e.preventDefault();
 					e.stopPropagation();
 					wsCard.style.borderTop = '';
@@ -2061,6 +2081,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 						this.renderContent();
 					}
 				};
+
+				// UI-88: a Quick Note dropped on the workspace card becomes a ticket / file at the workspace root
+				attachQuickNoteDropTarget(wsCard, () => ({ uri: ws.uri.toString(), kind: 'workspace', label: ws.name }), this.commandService);
 
 				const isExpanded = this._isNodeExpanded(canonicalWsId);
 				const isPinned = isWorkspacePinned(workspacePins, canonicalWsId);
@@ -2543,6 +2566,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 					e.stopPropagation();
 					if (e.dataTransfer) {
 						e.dataTransfer.setData('text/plain', `any-agent-import:${child.type}:${child.name}`);
+						// UI-88: the ticket itself (e.g. dropped on Quick Notes to make a note from it)
+						e.dataTransfer.setData(WORKSPACES_TICKET_DRAG_MIME, JSON.stringify({ uri: child.uri.toString(), type: child.type, name: child.name }));
 						e.dataTransfer.effectAllowed = 'copy';
 					}
 					childRow.style.opacity = '0.5';
@@ -2551,6 +2576,18 @@ export class MainWorkspaceViewPane extends ViewPane {
 				childRow.ondragend = () => {
 					childRow.style.opacity = restingOpacity;
 				};
+			}
+
+			// UI-88: a Quick Note dropped on a ticket becomes its child ticket; on a folder / file a file in that folder (a
+			// ticket goes to the folder's nearest ticket); removed tickets take no drops
+			if (!isRemoved) {
+				const dropKind = child.type === 'file' ? 'file' : child.type === 'folder' ? 'folder' : 'ticket';
+				attachQuickNoteDropTarget(childRow, () => ({
+					uri: child.uri.toString(),
+					kind: dropKind,
+					ticketType: dropKind === 'ticket' ? child.type : undefined,
+					label: dropKind === 'ticket' ? (child.ticketId || child.code || child.name) : child.name
+				}), this.commandService);
 			}
 
 			if (isChildSelected) {

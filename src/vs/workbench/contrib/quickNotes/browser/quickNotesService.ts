@@ -7,7 +7,8 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
-import { IQuickNoteAttachment, IQuickNoteItem, IQuickNotesService, QuickNoteStatus } from '../common/quickNotes.js';
+import { IQuickNoteAttachment, IQuickNoteConversion, IQuickNoteItem, IQuickNoteLink, IQuickNotesService, QuickNoteStatus } from '../common/quickNotes.js';
+import { migrateStoredQuickNotes, parseQuickNoteConversion, readDefaultConversion, readRememberPromptSuppressed, writeDefaultConversion, writeRememberPromptSuppressed } from '../common/quickNotesConversion.js';
 
 const STORAGE_KEY_PREFIX = 'anyagent.quickNotes.items';
 const KEEP_VOICE_AUDIO_STORAGE_KEY = 'anyagent.quickNotes.keepVoiceAudio';
@@ -54,13 +55,12 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 			if (!raw) {
 				return [];
 			}
-			const parsed = JSON.parse(raw);
-			if (!Array.isArray(parsed)) {
-				return [];
+			// UI-88: statuses normalized ("Doing" -> "In Progress"); a migrated list is written back once
+			const { notes, changed } = migrateStoredQuickNotes(JSON.parse(raw));
+			if (changed) {
+				this.storageService.store(this.getStorageKey(userEmail), JSON.stringify(notes), StorageScope.PROFILE, StorageTarget.USER);
 			}
-			return parsed.filter((item): item is IQuickNoteItem =>
-				item && typeof item === 'object' && typeof item.id === 'string' && typeof item.content === 'string'
-			);
+			return notes;
 		} catch {
 			return [];
 		}
@@ -180,7 +180,7 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 		return this.notes;
 	}
 
-	createNote(initialContent: string = ''): IQuickNoteItem {
+	createNote(initialContent: string = '', init?: { readonly title?: string; readonly link?: IQuickNoteLink }): IQuickNoteItem {
 		const now = Date.now();
 		const note: IQuickNoteItem = {
 			id: generateUuid(),
@@ -189,6 +189,12 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 			createdAt: now,
 			updatedAt: now
 		};
+		if (init?.title) {
+			note.title = init.title;
+		}
+		if (init?.link) {
+			note.link = init.link;
+		}
 		// Newest note is always placed at the top
 		this.notes.unshift(note);
 		if (!this.hasResolvedInitialUser) {
@@ -201,7 +207,7 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 		return note;
 	}
 
-	updateNote(id: string, content: string): void {
+	updateNote(id: string, content: string, refresh = false): void {
 		const note = this.notes.find(n => n.id === id);
 		if (!note) {
 			return;
@@ -212,6 +218,103 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 		note.content = content;
 		note.updatedAt = Date.now();
 		this.saveToStorage();
+		if (refresh) {
+			this._onDidChangeNotes.fire();
+		}
+	}
+
+	duplicateNote(id: string): IQuickNoteItem | undefined {
+		const index = this.notes.findIndex(n => n.id === id);
+		if (index === -1) {
+			return undefined;
+		}
+		const source = this.notes[index];
+		const now = Date.now();
+		const copy: IQuickNoteItem = {
+			id: generateUuid(),
+			content: source.content,
+			status: source.status ?? 'todo',
+			createdAt: now,
+			updatedAt: now
+		};
+		if (source.title) {
+			copy.title = source.title;
+		}
+		if (source.conversion) {
+			copy.conversion = { ...source.conversion };
+		}
+		if (source.attachments?.length) {
+			copy.attachments = source.attachments.map(a => ({ ...a, id: generateUuid(), createdAt: now }));
+		}
+		this.notes.splice(index + 1, 0, copy);
+		this.saveToStorage();
+		this._onDidChangeNotes.fire();
+		return copy;
+	}
+
+	updateNoteTitle(id: string, title: string): void {
+		const note = this.notes.find(n => n.id === id);
+		if (!note || (note.title ?? '') === title) {
+			return;
+		}
+		if (title) {
+			note.title = title;
+		} else {
+			delete note.title;
+		}
+		note.updatedAt = Date.now();
+		this.saveToStorage();
+	}
+
+	setNoteConversion(id: string, conversion: IQuickNoteConversion | undefined): void {
+		const note = this.notes.find(n => n.id === id);
+		if (!note) {
+			return;
+		}
+		const valid = parseQuickNoteConversion(conversion);
+		if (JSON.stringify(valid) === JSON.stringify(note.conversion)) {
+			return;
+		}
+		if (valid) {
+			note.conversion = valid;
+		} else {
+			delete note.conversion;
+		}
+		note.updatedAt = Date.now();
+		this.saveToStorage();
+		this._onDidChangeNotes.fire();
+	}
+
+	setNoteLink(id: string, link: IQuickNoteLink | undefined): void {
+		const note = this.notes.find(n => n.id === id);
+		if (!note) {
+			return;
+		}
+		if (link) {
+			note.link = link;
+		} else {
+			delete note.link;
+		}
+		note.updatedAt = Date.now();
+		this.saveToStorage();
+		this._onDidChangeNotes.fire();
+	}
+
+	getDefaultConversion(): IQuickNoteConversion | undefined {
+		return readDefaultConversion(this.storageService, this.activeUserEmail);
+	}
+
+	setDefaultConversion(conversion: IQuickNoteConversion | undefined): void {
+		writeDefaultConversion(this.storageService, this.activeUserEmail, conversion);
+		this._onDidChangeNotes.fire();
+	}
+
+	getRememberPromptSuppressed(): boolean {
+		return readRememberPromptSuppressed(this.storageService, this.activeUserEmail);
+	}
+
+	setRememberPromptSuppressed(suppressed: boolean): void {
+		writeRememberPromptSuppressed(this.storageService, this.activeUserEmail, suppressed);
 	}
 
 	updateNoteStatus(id: string, status: QuickNoteStatus): void {
@@ -281,6 +384,17 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 			return;
 		}
 		this.notes.splice(index, 1);
+		this.saveToStorage();
+		this._onDidChangeNotes.fire();
+	}
+
+	deleteNotes(ids: readonly string[]): void {
+		const remove = new Set(ids);
+		const next = this.notes.filter(n => !remove.has(n.id));
+		if (next.length === this.notes.length) {
+			return;
+		}
+		this.notes = next;
 		this.saveToStorage();
 		this._onDidChangeNotes.fire();
 	}

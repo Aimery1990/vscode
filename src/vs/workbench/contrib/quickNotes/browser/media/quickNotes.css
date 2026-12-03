@@ -123,11 +123,16 @@
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 18px;
+	gap: 5px;
+	min-width: 18px;
 	height: 18px;
-	padding: 0;
+	padding: 0 5px;
 	border: none;
-	border-radius: 50%;
+	border-radius: 9px;
+	color: var(--vscode-descriptionForeground);
+	font-family: var(--vscode-font-family);
+	font-size: 11px;
+	white-space: nowrap;
 	background: transparent;
 	cursor: pointer;
 	flex-shrink: 0;
@@ -136,7 +141,6 @@
 
 .quick-note-status-dot-btn:hover {
 	background: var(--vscode-toolbar-hoverBackground, rgba(255, 255, 255, 0.1));
-	transform: scale(1.12);
 }
 
 .quick-note-status-dot {
@@ -152,7 +156,7 @@
 	box-shadow: 0 0 0 1.5px rgba(148, 163, 184, 0.3);
 }
 
-.quick-note-status-dot.status-doing {
+.quick-note-status-dot.status-inProgress {
 	background: #38bdf8;
 	box-shadow: 0 0 6px rgba(56, 189, 248, 0.65);
 }
@@ -160,6 +164,16 @@
 .quick-note-status-dot.status-done {
 	background: #22c55e;
 	box-shadow: 0 0 5px rgba(34, 197, 94, 0.55);
+}
+
+.quick-note-status-dot.status-archived {
+	background: transparent;
+	box-shadow: inset 0 0 0 1.5px var(--vscode-descriptionForeground, #94a3b8);
+}
+
+.quick-note-card.status-archived .quick-note-textarea,
+.quick-note-card.status-archived .quick-note-title-input {
+	opacity: 0.75;
 }
 
 .quick-note-actions {
@@ -509,4 +523,283 @@
 
 .quick-notes-empty-btn:hover {
 	background: var(--vscode-button-hoverBackground, #1177bb);
+}
+
+/* ===================================================================================================================
+ * UI-88: drag handle, title, conversion bar, link chip, ticket drop, dialogs
+ * ================================================================================================================ */
+
+.quick-note-card-header[draggable="true"] {
+	cursor: grab;
+}
+
+.quick-note-card-header[draggable="true"]:active {
+	cursor: grabbing;
+}
+
+.quick-note-drag-handle {
+	flex-shrink: 0;
+	font-size: 14px !important;
+	color: var(--vscode-descriptionForeground);
+	opacity: 0.7;
+}
+
+.quick-note-card-header:hover .quick-note-drag-handle {
+	opacity: 1;
+}
+
+.quick-note-card.is-dragging {
+	opacity: 0.55;
+}
+
+@container (max-width: 230px) {
+	.quick-note-status-label {
+		display: none;
+	}
+}
+
+.quick-note-title-input {
+	box-sizing: border-box;
+	width: 100%;
+	height: 28px;
+	padding: 0 10px;
+	border: none;
+	border-bottom: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.2));
+	background: transparent;
+	color: var(--vscode-foreground);
+	font-family: var(--vscode-font-family);
+	font-size: 12.5px;
+	font-weight: 600;
+	outline: none;
+}
+
+.quick-note-title-input::placeholder {
+	color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
+	font-weight: 400;
+}
+
+.quick-note-title-input:focus {
+	box-shadow: inset 0 -1px 0 var(--vscode-focusBorder);
+}
+
+.quick-note-convert-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 8px;
+	border-bottom: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.2));
+	min-width: 0;
+}
+
+.quick-note-convert-bar .acc-btn-small {
+	height: 24px;
+	padding: 0 8px;
+}
+
+.quick-note-convert-bar .acc-select-wrap {
+	width: auto;
+	flex: 1 1 96px;
+	max-width: 180px;
+}
+
+.quick-note-convert-bar .acc-select {
+	height: 24px;
+	font-size: 11.5px !important;
+	padding-left: 8px !important;
+}
+
+.quick-note-link-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	max-width: 100%;
+	height: 22px;
+	padding: 0 8px;
+	border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+	border-radius: 11px;
+	background: transparent;
+	color: var(--vscode-textLink-foreground);
+	font-family: var(--vscode-font-family);
+	font-size: 11px;
+	cursor: pointer;
+	overflow: hidden;
+}
+
+.quick-note-link-chip:hover {
+	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.15));
+}
+
+.quick-note-link-chip .codicon {
+	font-size: 12px;
+}
+
+.quick-note-link-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.quick-notes-list.ticket-drop-over {
+	outline: 1px dashed var(--vscode-focusBorder, #007fd4);
+	outline-offset: -3px;
+	background: var(--vscode-list-dropBackground, rgba(56, 189, 248, 0.08));
+}
+
+.quick-notes-dialog-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 2550;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+	background: rgba(0, 0, 0, 0.35);
+}
+
+.quick-notes-dialog {
+	width: min(560px, 100%);
+	max-height: calc(100vh - 32px);
+}
+
+.quick-notes-dialog .acc-dialog-body {
+	overflow-y: auto;
+}
+
+.quick-notes-dialog-content {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 14px 16px;
+}
+
+.quick-notes-dialog-content input[type="text"],
+.quick-notes-dialog-content textarea {
+	box-sizing: border-box;
+	width: 100%;
+	border-radius: var(--acc-radius-sm, 4px);
+	border: 1px solid var(--acc-field-border, var(--vscode-input-border, rgba(128, 128, 128, 0.35)));
+	background: var(--acc-field-bg, var(--vscode-editor-background));
+	color: var(--vscode-input-foreground, var(--vscode-foreground));
+	font-family: var(--vscode-font-family);
+	font-size: 12.5px;
+	outline: none;
+}
+
+.quick-notes-dialog-content input[type="text"] {
+	height: 28px;
+	padding: 0 10px;
+}
+
+.quick-notes-dialog-content input[type="text"]:focus,
+.quick-notes-dialog-content textarea:focus {
+	border-color: var(--vscode-focusBorder);
+}
+
+.quick-notes-polish-original {
+	max-height: 140px;
+	overflow-y: auto;
+	padding: 8px 10px;
+	border-radius: var(--acc-radius-sm, 4px);
+	border: 1px solid var(--acc-border, rgba(128, 128, 128, 0.35));
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.quick-notes-polish-result {
+	min-height: 160px;
+	padding: 8px 10px;
+	line-height: 1.5;
+	resize: vertical;
+}
+
+.quick-notes-dialog-status {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 16px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11.5px;
+}
+
+.quick-notes-dialog-status.error {
+	color: var(--vscode-errorForeground);
+}
+
+.quick-notes-dialog-status.warning {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.quick-notes-dialog-hint,
+.quick-notes-convert-filename,
+.quick-notes-convert-location-note {
+	color: var(--vscode-descriptionForeground);
+	font-size: 11.5px;
+	line-height: 1.45;
+}
+
+.quick-notes-convert-location-note {
+	padding: 6px 10px;
+	border-left: 2px solid var(--vscode-editorWarning-foreground);
+	background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.1));
+}
+
+.quick-notes-convert-summary {
+	padding: 8px 10px;
+	border-radius: var(--acc-radius-sm, 4px);
+	background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.1));
+	color: var(--vscode-foreground);
+	font-size: 12.5px;
+	font-weight: 600;
+	word-break: break-word;
+}
+
+.quick-notes-convert-fields {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.quick-notes-convert-fields.collapsed {
+	display: none;
+}
+
+.quick-notes-dialog-content > .acc-link {
+	align-self: flex-start;
+}
+
+.quick-notes-title-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.quick-notes-title-row input[type="text"] {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+/* UI-88: multi-select */
+.quick-notes-list:focus {
+	outline: none;
+}
+
+.quick-note-card.is-selected {
+	border-color: var(--vscode-list-focusOutline, var(--vscode-focusBorder, #007fd4));
+	box-shadow: 0 0 0 1px var(--vscode-list-focusOutline, var(--vscode-focusBorder, #007fd4));
+}
+
+.quick-note-card.is-selected .quick-note-card-header {
+	background: var(--vscode-list-activeSelectionBackground, rgba(4, 57, 94, 0.9));
+	color: var(--vscode-list-activeSelectionForeground, inherit);
+}
+
+.quick-note-card.is-selected .quick-note-card-header .quick-note-meta,
+.quick-note-card.is-selected .quick-note-card-header .quick-note-status-dot-btn,
+.quick-note-card.is-selected .quick-note-card-header .quick-note-drag-handle {
+	color: inherit;
 }

@@ -1,0 +1,443 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { basename, dirname, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
+import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
+import { ICustomModulesService } from '../../customModules/common/customModules.js';
+import { isReservedFreestyleTemplate } from '../../customModules/common/freestyleTicket.js';
+import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
+import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
+import { ICustomModule, resolveCustomModuleIcon } from '../../entityPersistence/common/entityPersistence.js';
+import { TicketDataEngine } from '../../workspacesExplorer/browser/tools/ticketDataEngine.js';
+import { revealResourceInPane } from '../../workspacesExplorer/browser/workspaceRevealInPane.js';
+import { buildTicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
+import { readTicketReadmeDescription } from '../../workspacesExplorer/common/ticketDescription.js';
+import { findTemplateForType, IStatusOption } from '../../workspacesExplorer/common/ticketStatusPicker.js';
+import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { IQuickNoteConversion, IQuickNoteDropTarget, IQuickNoteItem, IQuickNoteLink, IQuickNotesService } from '../common/quickNotes.js';
+import { buildNoteFileContent, cleanGeneratedTitle, cleanPolishedText, describeConversion, fallbackTitleFromContent, fileBaseNameFromTitle, POLISH_SYSTEM_PROMPT, shouldAskToRemember, TITLE_SYSTEM_PROMPT, uniqueFileName } from '../common/quickNotesConversion.js';
+import { IQuickNoteConvertLocation, IQuickNoteTicketType, IQuickNoteTitleSuggestion, showConvertDialog, showDefaultConversionDialog, showPolishDialog } from './quickNotesDialogs.js';
+
+export const IQuickNotesConversionService = createDecorator<IQuickNotesConversionService>('quickNotesConversionService');
+
+/**
+ * UI-88: polishing a note with the Default Model, and turning notes into tickets / files of the Workspaces tree (and
+ * tickets back into notes).
+ */
+export interface IQuickNotesConversionService {
+	readonly _serviceBrand: undefined;
+	/** The ticket types a note can become (the templates; Freestyle, AI Agent and Sub-Workflow excluded). */
+	getTicketTypes(workspaceUri?: URI): Promise<readonly IQuickNoteTicketType[]>;
+	/** The statuses of a ticket type: its template's in the workspace of `parentUri`, else the global template's. */
+	getStatusOptions(ticketType: string, parentUri?: URI): Promise<readonly IStatusOption[]>;
+	/** Polishes the note with the Default Model and shows the result: Replace or Keep Original. */
+	polishNote(noteId: string): Promise<void>;
+	/**
+	 * Converts the note: with a type chosen on the card (or a remembered default) and a drop target, a title preview;
+	 * otherwise the conversion dialog (type, status, location, title). Then creates the ticket / file, links the note,
+	 * offers to remember the conversion and reveals the new item in the Workspaces tree.
+	 */
+	convertNote(noteId: string, target?: IQuickNoteDropTarget): Promise<void>;
+	editDefaultConversion(): Promise<void>;
+	/** A ticket dropped on Quick Notes: a note from its title and description (the ticket is not changed). */
+	createNoteFromTicket(ticketUri: URI): Promise<IQuickNoteItem | undefined>;
+	/** Shows the ticket (Workspaces tree) or opens the file a note is linked to. */
+	openLink(link: IQuickNoteLink): Promise<void>;
+}
+
+/** Ticket types a note is never converted into (they need more than a title and description). */
+const EXCLUDED_TICKET_TYPES = new Set(['agent', 'workspace']);
+
+export class QuickNotesConversionService implements IQuickNotesConversionService {
+	declare readonly _serviceBrand: undefined;
+
+	private engine: TicketDataEngine | undefined;
+
+	constructor(
+		@IQuickNotesService private readonly quickNotesService: IQuickNotesService,
+		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
+		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
+		@IAgentCredentialService private readonly credentialService: IAgentCredentialService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IFileService private readonly fileService: IFileService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@IDialogService private readonly dialogService: IDialogService,
+		@IViewsService private readonly viewsService: IViewsService,
+		@ILayoutService private readonly layoutService: ILayoutService,
+		@IEditorService private readonly editorService: IEditorService
+	) { }
+
+	private get ticketEngine(): TicketDataEngine {
+		this.engine ??= this.instantiationService.createInstance(TicketDataEngine);
+		return this.engine;
+	}
+
+	private get dialogHost(): HTMLElement {
+		return this.layoutService.activeContainer;
+	}
+
+	// ----- types and statuses -----
+
+	async getTicketTypes(workspaceUri?: URI): Promise<readonly IQuickNoteTicketType[]> {
+		let modules: ICustomModule[];
+		try {
+			modules = await this.customModulesService.getCustomModules(workspaceUri);
+		} catch {
+			modules = [];
+		}
+		return modules
+			.filter(m => !m.isDeprecated && !isReservedFreestyleTemplate(m) && !clashesWithBuiltInTicketType(m) && !isSubWorkflowTicketType(m.id) && !EXCLUDED_TICKET_TYPES.has(m.id.toLowerCase()))
+			.map(m => ({ id: m.id, name: m.name || m.id, icon: resolveCustomModuleIcon(m.icon, m.id), color: m.color }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	async getStatusOptions(ticketType: string, parentUri?: URI): Promise<readonly IStatusOption[]> {
+		if (parentUri) {
+			try {
+				return (await this.workspacesExplorerService.getStatusInfoForTicket(parentUri, ticketType)).options;
+			} catch {
+				// fall back to the global template
+			}
+		}
+		let modules: ICustomModule[];
+		try {
+			modules = await this.customModulesService.getCustomModules(undefined);
+		} catch {
+			modules = [];
+		}
+		return buildTicketStatusInfo(findTemplateForType(modules, ticketType)?.statuses).options;
+	}
+
+	// ----- the Default Model -----
+
+	private modelLabel(): string | undefined {
+		return this.credentialService.getDefaultModel()?.modelId;
+	}
+
+	/** The same call path as the AI Prompt component: the credential service with the user's Default Model. */
+	private async runModel(systemPrompt: string, prompt: string): Promise<{ text?: string; error?: string }> {
+		const model = this.credentialService.getDefaultModel();
+		if (!model) {
+			return { error: 'No Default Model is set. Choose one in Settings > AI LLM Providers.' };
+		}
+		try {
+			const res = await this.credentialService.executePrompt(model.modelId, prompt, systemPrompt, model.providerId);
+			if (!res.success || !res.text?.trim()) {
+				return { error: res.error || 'The model returned no text.' };
+			}
+			return { text: res.text };
+		} catch (err) {
+			return { error: err instanceof Error ? err.message : String(err) };
+		}
+	}
+
+	async polishNote(noteId: string): Promise<void> {
+		const note = this.quickNotesService.getNotes().find(n => n.id === noteId);
+		if (!note) {
+			return;
+		}
+		if (!note.content.trim()) {
+			this.notificationService.info('The note is empty: there is nothing to polish.');
+			return;
+		}
+		const modelLabel = this.modelLabel();
+		if (!modelLabel) {
+			this.notificationService.warn('Polish uses your Default Model, and none is set. Choose one in Settings > AI LLM Providers.');
+			return;
+		}
+		const original = note.content;
+		const polished = await showPolishDialog({
+			host: this.dialogHost,
+			original,
+			modelLabel,
+			polish: async () => {
+				const res = await this.runModel(POLISH_SYSTEM_PROMPT, original);
+				return res.text ? { text: cleanPolishedText(res.text) } : { error: `Polish failed: ${res.error}` };
+			}
+		});
+		if (polished !== undefined) {
+			this.quickNotesService.updateNote(noteId, polished, true);
+		}
+	}
+
+	private async suggestTitle(content: string): Promise<IQuickNoteTitleSuggestion> {
+		const fallback = fallbackTitleFromContent(content) || 'Quick Note';
+		const res = await this.runModel(TITLE_SYSTEM_PROMPT, content);
+		const title = res.text ? cleanGeneratedTitle(res.text) : '';
+		if (title) {
+			return { title };
+		}
+		return { title: fallback, message: `${res.error || 'The model returned no title.'} Using the note's first line instead.` };
+	}
+
+	// ----- locations -----
+
+	private async workspaceRootOf(uri: URI): Promise<URI> {
+		return this.workspacesExplorerService.findWorkspaceRootUri(uri);
+	}
+
+	private async isTicketFolder(folder: URI): Promise<boolean> {
+		return this.fileService.exists(joinPath(folder, '.agents', 'ticket.md'));
+	}
+
+	private async labelOf(folder: URI, root: URI): Promise<string> {
+		if (isEqual(folder, root)) {
+			const ws = (await this.workspacesExplorerService.getWorkspaces()).find(w => isEqual(w.uri, root));
+			return `Workspace ${ws?.name ?? basename(root)}`;
+		}
+		return basename(folder);
+	}
+
+	/** Where a drop target puts a ticket (a ticket, or the nearest ticket above a plain folder / file) and a file. */
+	private async locationFromTarget(target: IQuickNoteDropTarget): Promise<IQuickNoteConvertLocation> {
+		const uri = URI.parse(target.uri);
+		const root = await this.workspaceRootOf(uri);
+		const fileFolder = target.kind === 'file' ? dirname(uri) : uri;
+		let ticketParent = uri;
+		let ticketNote: string | undefined;
+		if (target.kind === 'folder' || target.kind === 'file') {
+			ticketParent = root;
+			for (let dir = fileFolder; isEqualOrParent(dir, root) && !isEqual(dir, root); dir = dirname(dir)) {
+				if (await this.isTicketFolder(dir)) {
+					ticketParent = dir;
+					break;
+				}
+			}
+			const parentLabel = await this.labelOf(ticketParent, root);
+			ticketNote = `"${target.label}" is a plain ${target.kind}: tickets live in ticket folders, so the ticket is created under ${parentLabel} (its nearest ticket). A file is created ${target.kind === 'file' ? 'next to it' : 'in it'}.`;
+		}
+		const ticketParentLabel = await this.labelOf(ticketParent, root);
+		const rootLabel = await this.labelOf(root, root);
+		const fileFolderLabel = isEqual(fileFolder, root) ? `${rootLabel} (root folder)` : relativePath(root, fileFolder) || basename(fileFolder);
+		return { id: `target:${target.uri}`, label: `${target.kind === 'workspace' ? '' : `${target.label} - `}${rootLabel} (drop target)`, ticketParent, ticketParentLabel, fileFolder, fileFolderLabel, ticketNote };
+	}
+
+	private async otherLocations(): Promise<IQuickNoteConvertLocation[]> {
+		const locations: IQuickNoteConvertLocation[] = [];
+		const workspaces = (await this.workspacesExplorerService.getWorkspaces()).filter(w => !w.isMissing);
+		for (const ws of workspaces) {
+			locations.push({ id: `ws:${ws.uri.toString()}`, label: `Workspace ${ws.name}`, ticketParent: ws.uri, ticketParentLabel: `Workspace ${ws.name}`, fileFolder: ws.uri, fileFolderLabel: `Workspace ${ws.name} (root folder)` });
+		}
+		try {
+			const index = await this.workspacesExplorerService.getTicketSearchIndex();
+			for (const entry of index.entries.filter(e => !e.removedInPath).slice(0, 300)) {
+				const label = `${entry.ticketId}${entry.title ? ` · ${entry.title}` : ''}`;
+				locations.push({ id: `ticket:${entry.resource.toString()}`, label: `${label} (${entry.workspaceName})`, ticketParent: entry.resource, ticketParentLabel: entry.ticketId, fileFolder: entry.resource, fileFolderLabel: `${entry.ticketId} folder` });
+			}
+		} catch {
+			// the workspace roots are enough
+		}
+		return locations;
+	}
+
+	// ----- convert -----
+
+	async convertNote(noteId: string, target?: IQuickNoteDropTarget): Promise<void> {
+		const note = this.quickNotesService.getNotes().find(n => n.id === noteId);
+		if (!note) {
+			return;
+		}
+		if (!note.content.trim() && !note.title?.trim()) {
+			this.notificationService.info('The note is empty: write something before converting it.');
+			return;
+		}
+		try {
+			const dropLocation = target ? await this.locationFromTarget(target) : undefined;
+			const others = await this.otherLocations();
+			const locations = dropLocation ? [dropLocation, ...others.filter(l => !isEqual(l.ticketParent, dropLocation.ticketParent) || !isEqual(l.fileFolder, dropLocation.fileFolder))] : others;
+			if (!locations.length) {
+				this.notificationService.warn('There is no workspace to create the ticket in. Add a workspace to the Workspaces pane first.');
+				return;
+			}
+			const preset = note.conversion ?? this.quickNotesService.getDefaultConversion();
+			const types = await this.getTicketTypes(dropLocation ? await this.workspaceRootOf(dropLocation.ticketParent) : undefined);
+			const presetValid = preset && (preset.kind === 'file' || types.some(t => t.id.toLowerCase() === preset.ticketType.toLowerCase())) ? preset : undefined;
+			const content = note.content;
+			const result = await showConvertDialog({
+				host: this.dialogHost,
+				mode: presetValid && dropLocation ? 'preview' : 'full',
+				noteStatus: note.status ?? 'todo',
+				types,
+				initial: presetValid,
+				locations,
+				getStatusOptions: (type, loc) => this.getStatusOptions(type, loc.ticketParent),
+				initialTitle: note.title,
+				modelLabel: this.modelLabel(),
+				generateTitle: () => this.suggestTitle(content || note.title || '')
+			});
+			if (!result) {
+				return;
+			}
+			const link = result.conversion.kind === 'ticket'
+				? await this.createTicket(note, result.conversion.ticketType, result.conversion.status, result.title, result.location)
+				: await this.createFile(note, result.conversion.format, result.title, result.location);
+			if (!link) {
+				return;
+			}
+			this.quickNotesService.setNoteLink(note.id, link);
+			if (!note.conversion || note.conversion.kind !== result.conversion.kind || describeConversion(note.conversion) !== describeConversion(result.conversion)) {
+				this.quickNotesService.setNoteConversion(note.id, result.conversion);
+			}
+			await revealResourceInPane(this.viewsService, URI.parse(link.uri));
+			this.askToRemember(result.conversion, types);
+		} catch (err) {
+			this.notificationService.error(`Could not convert the note: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	private async createTicket(note: IQuickNoteItem, ticketType: string, status: string | undefined, title: string, location: IQuickNoteConvertLocation): Promise<IQuickNoteLink | undefined> {
+		const root = await this.workspaceRootOf(location.ticketParent);
+		const rel = isEqual(root, location.ticketParent) ? '' : relativePath(root, location.ticketParent) ?? '';
+		const description = note.content.trim();
+		const res = await this.ticketEngine.createTicket({
+			workspace_id: root.fsPath,
+			parent_path: rel ? `/${rel}` : '/',
+			ticket_type: ticketType,
+			title,
+			description,
+			status,
+			worklog_record: {
+				user_request: 'Convert a Quick Note into a ticket (dropped on the Workspaces tree).',
+				update_summary: `Created ${ticketType} '${title}' from a Quick Note.`,
+				update_details: `- Title: ${title}\n- Status: ${status ?? '(template default)'}\n- Parent: ${location.ticketParentLabel}\n- Description: the note text (${description.length} characters)`,
+				update_conclusion: 'Ticket created from the Quick Note; the note keeps a link to it.',
+				commit: null
+			}
+		});
+		const folder = URI.file(res.folder_path);
+		this.notificationService.info(`Created ${res.ticket_id} '${title}' (${res.status}) in ${location.ticketParentLabel}.${res.status_warning ? ` ${res.status_warning}` : ''}`);
+		return { kind: 'ticket', uri: folder.toString(), label: res.ticket_id };
+	}
+
+	private async createFile(note: IQuickNoteItem, format: 'md' | 'txt', title: string, location: IQuickNoteConvertLocation): Promise<IQuickNoteLink | undefined> {
+		const folder = location.fileFolder;
+		const existing = new Set<string>();
+		try {
+			const stat = await this.fileService.resolve(folder);
+			for (const child of stat.children ?? []) {
+				existing.add(child.name.toLowerCase());
+			}
+		} catch {
+			// a missing folder is created by writeFile
+		}
+		const name = await uniqueFileName(fileBaseNameFromTitle(title), format, async n => existing.has(n.toLowerCase()) || await this.fileService.exists(joinPath(folder, n)));
+		const fileUri = joinPath(folder, name);
+		await this.fileService.createFile(fileUri, VSBuffer.fromString(buildNoteFileContent(title, note.content, format)), { overwrite: false });
+		this.workspacesExplorerService.refreshCaches(folder);
+		this.notificationService.info(`Created ${name} in ${location.fileFolderLabel}.`);
+		return { kind: 'file', uri: fileUri.toString(), label: name };
+	}
+
+	private askToRemember(used: IQuickNoteConversion, types: readonly IQuickNoteTicketType[]): void {
+		if (!shouldAskToRemember(used, this.quickNotesService.getDefaultConversion(), this.quickNotesService.getRememberPromptSuppressed())) {
+			return;
+		}
+		const typeName = used.kind === 'ticket' ? types.find(t => t.id.toLowerCase() === used.ticketType.toLowerCase())?.name : undefined;
+		this.notificationService.prompt(Severity.Info, `Remember this type and status for next time? (${describeConversion(used, typeName)})`, [
+			{ label: 'Remember', run: () => this.quickNotesService.setDefaultConversion(used) },
+			{ label: 'Don\'t Ask Again', run: () => this.quickNotesService.setRememberPromptSuppressed(true) }
+		]);
+	}
+
+	async editDefaultConversion(): Promise<void> {
+		const types = await this.getTicketTypes();
+		const result = await showDefaultConversionDialog({
+			host: this.dialogHost,
+			types,
+			current: this.quickNotesService.getDefaultConversion(),
+			getStatusOptions: type => this.getStatusOptions(type)
+		});
+		if (!result) {
+			return;
+		}
+		this.quickNotesService.setDefaultConversion(result.conversion);
+		if (result.conversion) {
+			// asking again after a conversion is useful again once the user set a default on purpose
+			this.quickNotesService.setRememberPromptSuppressed(false);
+		}
+		this.notificationService.info(result.conversion ? `Default conversion: ${describeConversion(result.conversion, result.conversion.kind === 'ticket' ? types.find(t => result.conversion?.kind === 'ticket' && t.id.toLowerCase() === result.conversion.ticketType.toLowerCase())?.name : undefined)}.` : 'Default conversion cleared: dropped notes ask for a type.');
+	}
+
+	// ----- ticket -> note -----
+
+	async createNoteFromTicket(ticketUri: URI): Promise<IQuickNoteItem | undefined> {
+		const existing = this.quickNotesService.getNotes().find(n => n.link?.kind === 'ticket' && isEqual(URI.parse(n.link.uri), ticketUri));
+		const ticketId = basename(ticketUri);
+		if (existing) {
+			this.notificationService.info(`${ticketId} already has a note in Quick Notes (it is linked to the ticket).`);
+			return existing;
+		}
+		let title = '';
+		let description = '';
+		for (const file of ['README.md', 'ticket.md']) {
+			try {
+				const text = (await this.fileService.readFile(joinPath(ticketUri, '.agents', file))).value.toString();
+				title ||= (text.match(/^- \*\*Title\*\*:[ \t]*(.*)$/m)?.[1] ?? '').trim();
+				const desc = readTicketReadmeDescription(text);
+				if (!description && desc && desc !== 'None') {
+					description = desc;
+				}
+			} catch {
+				// a ticket without that file
+			}
+		}
+		if (!title && !description) {
+			this.notificationService.warn(`${ticketId} has no title or description to make a note from.`);
+			return undefined;
+		}
+		const note = this.quickNotesService.createNote(description, { title: title || ticketId, link: { kind: 'ticket', uri: ticketUri.toString(), label: ticketId } });
+		this.notificationService.prompt(Severity.Info, `Created a note from ${ticketId}${title ? ` '${title}'` : ''}. The ticket was not changed.`, [
+			{ label: 'Move Back (Mark Ticket Removed)...', run: () => void this.moveTicketBack(ticketUri, ticketId) }
+		]);
+		return note;
+	}
+
+	/** "Move back": the ticket is marked Removed (its template's Removed status) after a confirmation; never deleted. */
+	private async moveTicketBack(ticketUri: URI, ticketId: string): Promise<void> {
+		const { confirmed } = await this.dialogService.confirm({
+			type: 'question',
+			message: `Mark ${ticketId} as Removed?`,
+			detail: 'The note now holds its title and description. The ticket folder is kept (Removed tickets can be restored from the Workspaces tree).',
+			primaryButton: 'Mark Removed'
+		});
+		if (!confirmed) {
+			return;
+		}
+		try {
+			const removed = (await this.workspacesExplorerService.getStatusInfoForTicket(ticketUri)).removedStatus;
+			await this.workspacesExplorerService.setEntityStatus(ticketUri, removed, 'User');
+			this.workspacesExplorerService.refreshCaches(dirname(ticketUri));
+			this.notificationService.info(`${ticketId} was marked ${removed}.`);
+		} catch (err) {
+			this.notificationService.error(`Could not mark ${ticketId} as Removed: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	async openLink(link: IQuickNoteLink): Promise<void> {
+		const uri = URI.parse(link.uri);
+		if (!await this.fileService.exists(uri)) {
+			this.notificationService.warn(`${link.label} no longer exists.`);
+			return;
+		}
+		const revealed = await revealResourceInPane(this.viewsService, uri);
+		if (link.kind === 'file') {
+			await this.editorService.openEditor({ resource: uri, options: { pinned: true } });
+		} else if (!revealed) {
+			this.notificationService.info(`${link.label} is not shown in the Workspaces tree (its workspace is not listed or a filter hides it).`);
+		}
+	}
+}
+
+export const QUICK_NOTES_POLISH_ICON = Codicon.sparkle;
+export const QUICK_NOTES_CONVERT_ICON = Codicon.arrowSwap;

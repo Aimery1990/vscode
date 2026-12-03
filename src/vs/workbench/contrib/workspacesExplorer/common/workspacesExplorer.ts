@@ -23,6 +23,12 @@ export const PROCESS_WORKSPACE_REQUESTS_COMMAND_ID = 'workbench.action.workspace
 /** CI-113: "Refresh Workspaces": reloads the list and the trees and handles the pending workspace requests. */
 export const REFRESH_WORKSPACES_COMMAND_ID = 'workbench.action.workspacesExplorer.refreshWorkspaces';
 
+/**
+ * UI-88: the data transfer type of a ticket row dragged out of the Workspaces tree (value: JSON `{ uri, type, name }`),
+ * e.g. dropped on the Quick Notes pane to make a note from it.
+ */
+export const WORKSPACES_TICKET_DRAG_MIME = 'application/vnd.anyagent.ticket';
+
 export interface IWorkspaceItem {
 	id: string;
 	name: string;

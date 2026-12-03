@@ -5,6 +5,7 @@
 import { Codicon } from '../../../../base/common/codicons.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -15,17 +16,30 @@ import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContaine
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptor, IViewsRegistry, ViewContainer, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import {
+	IQuickNoteDropTarget,
 	IQuickNotesService,
 	QUICK_NOTES_CLEAR_ALL_COMMAND_ID,
+	QUICK_NOTES_DROP_ON_TARGET_COMMAND_ID,
 	QUICK_NOTES_CONTAINER_ID,
 	QUICK_NOTES_NEW_COMMAND_ID,
 	QUICK_NOTES_VIEW_ID
 } from '../common/quickNotes.js';
 import { QuickNotesPane } from './quickNotesPane.js';
 import { QuickNotesService } from './quickNotesService.js';
+import { IQuickNotesConversionService, QuickNotesConversionService } from './quickNotesConversionService.js';
 
 // 1. Register Quick Notes Service
 registerSingleton(IQuickNotesService, QuickNotesService, InstantiationType.Delayed);
+// UI-88: polish / convert notes, tickets back into notes
+registerSingleton(IQuickNotesConversionService, QuickNotesConversionService, InstantiationType.Delayed);
+
+// UI-88: a Quick Note card dropped on the Workspaces tree (workspace card, ticket, folder or file row)
+CommandsRegistry.registerCommand(QUICK_NOTES_DROP_ON_TARGET_COMMAND_ID, (accessor, noteId: unknown, target: unknown) => {
+	if (typeof noteId !== 'string' || !target || typeof target !== 'object') {
+		return;
+	}
+	return accessor.get(IQuickNotesConversionService).convertNote(noteId, target as IQuickNoteDropTarget);
+});
 
 // 2. Register Icon
 const quickNotesIcon = registerIcon(
