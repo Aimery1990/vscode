@@ -18,6 +18,10 @@ export const WORKSPACE_PANE_VIEW_ID = 'workbench.workspacesExplorer.mainPane';
 export const WORKSPACES_EXPLORER_VIEW_ID = WORKSPACE_PANE_VIEW_ID;
 /** UI-85: "Add Existing Workspace..." (optional argument: the folder URI, skips the folder picker). */
 export const ADD_EXISTING_WORKSPACE_COMMAND_ID = 'workbench.action.workspacesExplorer.addExistingWorkspace';
+/** CI-113: handles the pending requests of the workspace request inbox (`<global folder>/workspace_requests`) now. */
+export const PROCESS_WORKSPACE_REQUESTS_COMMAND_ID = 'workbench.action.workspacesExplorer.processWorkspaceRequests';
+/** CI-113: "Refresh Workspaces": reloads the list and the trees and handles the pending workspace requests. */
+export const REFRESH_WORKSPACES_COMMAND_ID = 'workbench.action.workspacesExplorer.refreshWorkspaces';
 
 export interface IWorkspaceItem {
 	id: string;
@@ -140,6 +144,10 @@ export interface IExistingWorkspaceAddResult {
 	readonly message: IExistingWorkspaceAddMessage;
 	/** A folder that is not a workspace: a workspace found one level up or down, offered instead. */
 	readonly suggestion?: { readonly uri: URI; readonly name: string; readonly relation: 'parent' | 'child' };
+	/** CI-113: the code written in the picked folder's files (when it is a workspace). */
+	readonly code?: string;
+	/** CI-113: the Title written in the picked folder's files (when it is a workspace). */
+	readonly title?: string;
 }
 
 export interface ICreateWorkspaceResult {

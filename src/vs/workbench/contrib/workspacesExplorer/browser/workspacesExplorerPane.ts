@@ -36,7 +36,7 @@ import { isMacintosh } from '../../../../base/common/platform.js';
 import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ADD_EXISTING_WORKSPACE_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, CanonicalStatusCategory } from '../common/workspacesExplorer.js';
+import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_ID, REFRESH_WORKSPACES_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, CanonicalStatusCategory } from '../common/workspacesExplorer.js';
 import { DEPENDENCY_OUTCOME_FILE_NAME, parseDerivedReason } from '../common/ticketDependencies.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentsManagerService, IAgentCredentialService, IAgentCredential, IAgentItem, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
@@ -1686,7 +1686,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 				getAnchor: () => ({ x: r.left, y: r.bottom }),
 				getActions: () => [
 					toAction({ id: 'anyagent.workspaces.create', label: localize('anyagent.workspaces.createWorkspace', "Create Workspace..."), run: () => this.showCreateWorkspaceModal() }),
-					toAction({ id: ADD_EXISTING_WORKSPACE_COMMAND_ID, label: localize('anyagent.workspaces.addExistingWorkspace', "Add Existing Workspace..."), run: () => this.commandService.executeCommand(ADD_EXISTING_WORKSPACE_COMMAND_ID) })
+					toAction({ id: ADD_EXISTING_WORKSPACE_COMMAND_ID, label: localize('anyagent.workspaces.addExistingWorkspace', "Add Existing Workspace..."), run: () => this.commandService.executeCommand(ADD_EXISTING_WORKSPACE_COMMAND_ID) }),
+					new Separator(),
+					// CI-113: reloads the list and adds the workspaces that scripts / AI agents asked for (request inbox)
+					toAction({ id: REFRESH_WORKSPACES_COMMAND_ID, label: localize('anyagent.workspaces.refreshWorkspaces', "Refresh Workspaces"), run: () => this.commandService.executeCommand(REFRESH_WORKSPACES_COMMAND_ID) })
 				]
 			});
 		};
@@ -2086,6 +2089,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 							this._toggleWorkspacePin(canonicalWsId);
 						}),
 						new Action('refresh_workspace', 'Refresh', ThemeIcon.asClassName(Codicon.refresh), true, async () => {
+							// CI-113: Refresh also adds the workspaces waiting in the request inbox
+							void this.commandService.executeCommand(PROCESS_WORKSPACE_REQUESTS_COMMAND_ID);
 							this.workspacesExplorerService.refreshCaches(ws.uri);
 							this.renderContent();
 							const activeEditor = this.editorService.activeEditorPane;

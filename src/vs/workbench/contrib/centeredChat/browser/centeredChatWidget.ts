@@ -3266,6 +3266,9 @@ You have direct access to tool capabilities that manage the AnyAgent Workspace &
 When the user gives you a request or when structured context is provided (such as "[Workspace: ... | Ticket: ... | Target: ...]"), you MUST call the appropriate tool(s) to fulfill the operation.
 
 AVAILABLE ANYAGENT TOOLS:
+- anyagent_list_workspaces: List the workspaces in the user's Workspaces pane with name, code, workspace_id and folder path.
+- anyagent_create_workspace: Create a new workspace (name, parent folder, optional code and description); it appears in the Workspaces pane right away. Then create its tickets with anyagent_create_ticket.
+- anyagent_add_existing_workspace: Add a workspace folder that already exists on disk to the Workspaces pane (its files are not changed); returns the outcome and the reason when refused.
 - anyagent_get_ticket_data: Query current ticket values, metadata, field types, allowed workspace statuses, and dynamic list of direct children sub-tickets under it.
 - anyagent_get_ticket_history: Read the automatically recorded field change history of a ticket (who changed which field when, old -> new). Use it to learn what the user or a workflow changed since you last worked on the ticket.
 - anyagent_query_workspace_tree: Explore and search the hierarchical ticket/job tree of a workspace on-demand with optional parent ticket filter and keyword query.
@@ -3944,6 +3947,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	private getAnthropicTools(): IAnthropicTool[] {
 		const toolIds = [
+			'anyagent_list_workspaces',
+			'anyagent_create_workspace',
+			'anyagent_add_existing_workspace',
 			'anyagent_get_ticket_data',
 			'anyagent_get_ticket_history',
 			'anyagent_query_workspace_tree',
@@ -3974,6 +3980,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	private getOpenAITools(): IOpenAITool[] {
 		const toolIds = [
+			'anyagent_list_workspaces',
+			'anyagent_create_workspace',
+			'anyagent_add_existing_workspace',
 			'anyagent_get_ticket_data',
 			'anyagent_get_ticket_history',
 			'anyagent_query_workspace_tree',
@@ -4007,6 +4016,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	private getGeminiTools(): IGeminiToolGroup[] {
 		const toolIds = [
+			'anyagent_list_workspaces',
+			'anyagent_create_workspace',
+			'anyagent_add_existing_workspace',
 			'anyagent_get_ticket_data',
 			'anyagent_get_ticket_history',
 			'anyagent_query_workspace_tree',

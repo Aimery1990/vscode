@@ -6,7 +6,12 @@ import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { ILanguageModelToolsService } from '../../../chat/common/tools/languageModelToolsService.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
+import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { TicketDataEngine } from './ticketDataEngine.js';
+import { AddExistingWorkspaceTool, CreateWorkspaceTool, IWorkspaceToolServices, ListWorkspacesTool } from './workspaceTools.js';
 import { CreateTicketTool, DeleteTicketTool, GetTicketDataTool, GetTicketHistoryTool, ManageLinksTool, OperateTicketTableTool, QueryWorkspaceTreeTool, UpdateTicketTool } from './ticketTools.js';
 
 export class TicketToolsContribution extends Disposable implements IWorkbenchContribution {
@@ -16,6 +21,10 @@ export class TicketToolsContribution extends Disposable implements IWorkbenchCon
 	constructor(
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IInstantiationService instantiationService: IInstantiationService,
+		@IWorkspacesExplorerService workspacesExplorerService: IWorkspacesExplorerService,
+		@IFileService fileService: IFileService,
+		@IPathService pathService: IPathService,
+		@IViewsService viewsService: IViewsService,
 	) {
 		super();
 
@@ -38,6 +47,12 @@ export class TicketToolsContribution extends Disposable implements IWorkbenchCon
 		this._register(toolsService.registerTool(queryTreeTool.getToolData(), queryTreeTool));
 		this._register(toolsService.registerTool(operateTableTool.getToolData(), operateTableTool));
 		this._register(toolsService.registerTool(historyTool.getToolData(), historyTool));
+
+		// CI-113: create a workspace / add an existing one; it shows up in the Workspaces pane right away
+		const workspaceServices: IWorkspaceToolServices = { workspacesExplorerService, fileService, pathService, viewsService };
+		for (const tool of [new ListWorkspacesTool(workspaceServices), new CreateWorkspaceTool(workspaceServices), new AddExistingWorkspaceTool(workspaceServices)]) {
+			this._register(toolsService.registerTool(tool.getToolData(), tool));
+		}
 	}
 }
 

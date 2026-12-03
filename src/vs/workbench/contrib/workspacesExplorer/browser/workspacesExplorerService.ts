@@ -835,7 +835,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				break;
 		}
 		const message = describeExistingWorkspaceAdd(decision, folderName, suggestion);
-		return { decision, folderUri, workspaceUri, message, suggestion };
+		return { decision, folderUri, workspaceUri, message, suggestion, code: facts.code, title: facts.title };
 	}
 
 	async removeWorkspace(uri: URI): Promise<void> {

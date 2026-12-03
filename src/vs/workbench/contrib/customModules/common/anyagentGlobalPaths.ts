@@ -26,7 +26,9 @@ export const AnyAgentGlobalSubfolder = {
 	EntityType: 'entity_type',
 	EntityComponent: 'entity_component',
 	WorkflowHistory: 'workflow_history',
-	Workflows: 'workflows'
+	Workflows: 'workflows',
+	/** CI-113: the workspace request inbox (scripts drop `{"action": "add", "path": ...}` files to register workspaces). */
+	WorkspaceRequests: 'workspace_requests'
 } as const;
 
 export interface IAnyAgentGlobalPathSettings {
