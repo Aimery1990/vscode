@@ -1,0 +1,167 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/* CI-116: the sign-in modal follows the color theme (theme tokens only). */
+/* It sits inside .monaco-workbench, where the --vscode-* variables are defined. */
+
+.anyagent-signin-modal-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 99999999;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--vscode-editor-background);
+}
+
+.anyagent-signin-modal {
+	position: relative;
+	width: 460px;
+	max-width: calc(100vw - 32px);
+	box-sizing: border-box;
+	padding: 36px 32px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	color: var(--vscode-foreground);
+	background: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, transparent));
+	border-radius: 6px;
+	box-shadow: 0 4px 20px var(--vscode-widget-shadow, transparent);
+	font-family: var(--vscode-font-family);
+}
+
+.anyagent-signin-modal-close {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: none;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+	cursor: pointer;
+}
+
+.anyagent-signin-modal-close:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.anyagent-signin-modal-logo {
+	display: flex;
+	width: 64px;
+	height: 64px;
+	margin-bottom: 20px;
+}
+
+.anyagent-signin-modal-title {
+	margin: 0 0 24px 0;
+	font-size: 20px;
+	font-weight: 600;
+	text-align: center;
+	color: var(--vscode-foreground);
+}
+
+.anyagent-signin-modal-buttons {
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.anyagent-signin-modal-button {
+	width: 100%;
+	height: 38px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	font-family: inherit;
+	font-size: 13px;
+	border-radius: 4px;
+	cursor: pointer;
+	color: var(--vscode-button-secondaryForeground);
+	background: var(--vscode-button-secondaryBackground);
+	border: 1px solid var(--vscode-button-border, var(--vscode-widget-border, transparent));
+}
+
+.anyagent-signin-modal-button:hover:not(:disabled) {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.anyagent-signin-modal-button.primary {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+	border-color: var(--vscode-button-border, transparent);
+}
+
+.anyagent-signin-modal-button.primary:hover:not(:disabled) {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.anyagent-signin-modal-button:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.anyagent-signin-modal-button:focus-visible,
+.anyagent-signin-modal-close:focus-visible,
+.anyagent-signin-modal-cancel:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.anyagent-signin-modal-button svg {
+	flex: 0 0 auto;
+}
+
+.anyagent-signin-modal-status {
+	min-height: 18px;
+	margin: 14px 0 10px 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	font-size: 12px;
+	text-align: center;
+	color: var(--vscode-descriptionForeground);
+}
+
+.anyagent-signin-modal-status.error {
+	color: var(--vscode-errorForeground);
+}
+
+.anyagent-signin-modal-cancel {
+	padding: 0;
+	border: none;
+	background: transparent;
+	font-family: inherit;
+	font-size: 12px;
+	color: var(--vscode-textLink-foreground);
+	cursor: pointer;
+}
+
+.anyagent-signin-modal-cancel:hover {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}
+
+.anyagent-signin-modal-footer {
+	padding: 0 10px;
+	font-size: 11px;
+	line-height: 1.5;
+	text-align: center;
+	color: var(--vscode-descriptionForeground);
+}
+
+.anyagent-signin-modal-footer .link {
+	color: var(--vscode-textLink-foreground);
+	text-decoration: underline;
+	cursor: pointer;
+}
