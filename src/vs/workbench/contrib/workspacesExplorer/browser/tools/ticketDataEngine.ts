@@ -4,7 +4,7 @@
 
 import { ICustomField, normalizeNumberFieldValue } from '../../../entityPersistence/common/entityPersistence.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { dirname, isEqual, relativePath } from '../../../../../base/common/resources.js';
+import { basename, dirname, isEqual, relativePath } from '../../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceChildItem, IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
@@ -123,6 +123,15 @@ export interface IManageLinksToolOptions {
 	link_type?: 'link' | 'depends_on';
 	/** depends_on only: the sources' "Update status from dependencies" switch (default on). */
 	update_status_from_dependencies?: boolean;
+}
+
+export interface IMoveTicketToolOptions {
+	workspace_id: string;
+	/** Ticket ID or Ticket Path of the ticket to move. */
+	ticket_id: string;
+	/** Ticket ID / Ticket Path of the new parent, or `/` for the workspace root. */
+	target_parent_id: string;
+	worklog_record?: IWorklogRecord;
 }
 
 export interface IGetTicketHistoryToolOptions {
@@ -1697,6 +1706,43 @@ export class TicketDataEngine {
 			...(worklogFailed.length > 0 ? { worklog_failed: worklogFailed } : {}),
 			synchronized_tickets_count: changedTickets.size
 		};
+	}
+
+	/**
+	 * anyagent_move_ticket (CI-118): moves a ticket (with its child tickets) under another ticket of the same workspace or
+	 * to the workspace root. The ticket ID stays; Ticket Paths are rewritten; a move record goes on the moved ticket.
+	 */
+	public async moveTicket(options: IMoveTicketToolOptions) {
+		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
+		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
+		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id);
+		if (!paths) { throw new Error(`Ticket '${options.ticket_id}' not found in workspace '${options.workspace_id}'.`); }
+		const targetRef = (options.target_parent_id ?? '').trim();
+		if (!targetRef) { throw new Error(`target_parent_id is required: a ticket ID / Ticket Path of workspace '${options.workspace_id}', or '/' for the workspace root.`); }
+		let targetUri: URI;
+		if (targetRef === '/' || targetRef.toLowerCase() === 'root') {
+			targetUri = wsUri;
+		} else {
+			const all = await this.relationOps.scanWorkspaceTickets(wsUri);
+			const target = this.relationOps.findTicket(all, targetRef);
+			if (!target) {
+				throw new Error(`Target '${targetRef}' is not a ticket of workspace '${options.workspace_id}' (missing, or in another workspace: tickets only move inside their own workspace).`);
+			}
+			targetUri = target.folderUri;
+		}
+		const res = await this.relationOps.moveTicket(paths.folderUri, targetUri, 'AI Agent', wsUri);
+		if (options.worklog_record) {
+			const moved = await this._checkFolderForTicketPaths(URI.joinPath(targetUri, basename(paths.folderUri)));
+			if (moved) {
+				try {
+					await this.appendWorklog(moved.worklogMdUri, options.worklog_record);
+				} catch (err) {
+					res.failed.push({ ticket_id: res.ticket_id, ticket_path: res.to, error: `work log record not written: ${(err as Error)?.message || err}` });
+					res.success = false;
+				}
+			}
+		}
+		return res;
 	}
 
 	/**

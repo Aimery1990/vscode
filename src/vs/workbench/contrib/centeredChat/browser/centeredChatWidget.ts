@@ -3273,10 +3273,11 @@ AVAILABLE ANYAGENT TOOLS:
 - anyagent_get_ticket_history: Read the automatically recorded field change history of a ticket (who changed which field when, old -> new). Use it to learn what the user or a workflow changed since you last worked on the ticket.
 - anyagent_query_workspace_tree: Explore and search the hierarchical ticket/job tree of a workspace on-demand with optional parent ticket filter and keyword query.
 - anyagent_create_ticket: Create a new sub-entity (job, task, note, resume, workflow, custom types).
-- anyagent_delete_ticket: Mark a ticket and its sub-tickets as Removed and clean up references.
+- anyagent_delete_ticket: Mark a ticket and its sub-tickets as Removed (or move them to the OS Trash) after removing their IDs from Link To / Linked By / Depends On of the other tickets.
 - anyagent_update_ticket: Update standard attributes (/Title, /Status, /Description, /Custom/...), or custom card items. independent_from_parent: true marks a ticket (e.g. a test fixture) as not counting toward its parent's completion.
 - anyagent_run_ticket: Run one ticket exactly like its Run button (same last run record, same Check judging, same "After a run" status change). Only when the user asks to run it; returns success, the failed step and reason, each Check, the ignored failures and each step's output; a step with status "skipped" (reason "disabled") did NOT run, so never say it ran or executed normally. include_children: true runs its descendant tickets first (deepest first), then the ticket, and returns each one's outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket's final Status.
-- anyagent_manage_links: Add, remove, or set bidirectional links between tickets (supports 1-to-N, N-to-1, N-to-M).
+- anyagent_manage_links: Add, remove, or set Link To (both sides kept consistent) or Depends On between existing tickets of one workspace (supports 1-to-N, N-to-1, N-to-M); missing or Removed targets are refused.
+- anyagent_move_ticket: Move a ticket (with its child tickets) under another ticket of the same workspace or to the workspace root; a ticket's parent is the folder that contains it.
 - anyagent_list_custom_modules: List existing custom modules, Base Primitives catalog, and reusable classes.
 - anyagent_generate_custom_module: Synthesize and register a new Custom Module (entity type schema) or update an existing module with Type Definition, Type Prompt, and fields composed from Base Primitives and Reusable Classes.
 - anyagent_toggle_custom_module_status: Disable (deactivate) or re-enable an existing custom module so it hides or shows in ticket type options.
@@ -3958,6 +3959,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			'anyagent_update_ticket',
 			'anyagent_run_ticket',
 			'anyagent_manage_links',
+			'anyagent_move_ticket',
 			'anyagent_list_custom_modules',
 			'anyagent_generate_custom_module',
 			'anyagent_toggle_custom_module_status',
@@ -3991,6 +3993,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			'anyagent_update_ticket',
 			'anyagent_run_ticket',
 			'anyagent_manage_links',
+			'anyagent_move_ticket',
 			'anyagent_list_custom_modules',
 			'anyagent_generate_custom_module',
 			'anyagent_toggle_custom_module_status',
@@ -4027,6 +4030,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			'anyagent_update_ticket',
 			'anyagent_run_ticket',
 			'anyagent_manage_links',
+			'anyagent_move_ticket',
 			'anyagent_list_custom_modules',
 			'anyagent_generate_custom_module',
 			'anyagent_toggle_custom_module_status',

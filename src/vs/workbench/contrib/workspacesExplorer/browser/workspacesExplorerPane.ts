@@ -12,6 +12,8 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
+import { TicketRelationOps } from './ticketRelationOps.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -44,6 +46,7 @@ import { IAgentsManagerService, IAgentCredentialService, IAgentCredential, IAgen
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
 import { EntityDetailEditor } from './entityDetailEditor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
+import { EditorsOrder } from '../../../common/editor.js';
 import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEditorInput.js';
 import { openSubWorkflowTicketCanvas } from '../../workflowsManager/browser/subWorkflowLiveView.js';
 import { getSubWorkflowTicketVisual, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
@@ -693,6 +696,85 @@ export class MainWorkspaceViewPane extends ViewPane {
 			this.updateSelectionVisuals();
 		};
 		void leftInfo;
+	}
+
+	/** CI-118: the relation logic shared with the AI ticket tools (delete, move, check). */
+	private _relationOpsInstance: TicketRelationOps | undefined;
+	private get _relationOps(): TicketRelationOps {
+		return this._relationOpsInstance ??= new TicketRelationOps(this.fileService, this.workspacesExplorerService);
+	}
+
+	/** Closes the open editors of `folders` and everything below them (before they are moved or deleted). */
+	private async _closeEditorsUnder(folders: readonly URI[]): Promise<void> {
+		const toClose = this.editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => {
+			const target = (editor as EditorInput & { workflowUri?: URI }).workflowUri || editor.resource;
+			return !!target && folders.some(f => this.uriIdentityService.extUri.isEqualOrParent(target, f));
+		});
+		if (toClose.length > 0) {
+			try {
+				await this.editorService.closeEditors(toClose);
+			} catch {
+				// an editor that refuses to close stays open; its file operation still runs
+			}
+		}
+	}
+
+	/**
+	 * CI-118: "Move to...": picks a new parent (the workspace root or any ticket of the same workspace except the ticket
+	 * itself and its descendants) and moves the ticket folder there with the shared logic (Ticket Paths rewritten, a
+	 * move record on the ticket).
+	 */
+	private async _moveTicketTo(item: IWorkspaceChildItem, ticketId: string): Promise<void> {
+		const ops = this._relationOps;
+		const root = await ops.workspaceRootOf(item.uri);
+		if (!root) {
+			this.notificationService.error(`Could not move ${ticketId}: no workspace contains ${item.uri.fsPath}.`);
+			return;
+		}
+		const all = await ops.scanWorkspaceTickets(root);
+		const currentParent = dirname(item.uri);
+		interface IMovePick extends IQuickPickItem { readonly target: URI; readonly current: boolean }
+		const picks: IMovePick[] = all
+			.filter(t => !t.removed && !this.uriIdentityService.extUri.isEqualOrParent(t.folderUri, item.uri))
+			.map(t => {
+				const current = this.uriIdentityService.extUri.isEqual(t.folderUri, currentParent);
+				return {
+					label: t.isWorkspaceRoot ? 'Workspace root' : t.id,
+					description: `${t.isWorkspaceRoot ? basename(root) : t.title}${current ? ' (current parent)' : ''}`,
+					detail: `Ticket Path: ${t.ticketPath}`,
+					target: t.folderUri,
+					current
+				};
+			});
+		const quickInputService = this.instantiationService.invokeFunction(accessor => accessor.get(IQuickInputService));
+		const pick = await quickInputService.pick(picks, {
+			title: `Move ${ticketId} to...`,
+			placeHolder: `New parent of ${ticketId} (its child tickets move with it)`,
+			matchOnDescription: true,
+			matchOnDetail: true
+		});
+		if (!pick) {
+			return;
+		}
+		if (pick.current) {
+			this.notificationService.info(`${ticketId} is already directly under ${pick.label}.`);
+			return;
+		}
+		await this._closeEditorsUnder([item.uri]);
+		try {
+			const res = await ops.moveTicket(item.uri, pick.target, 'User', root);
+			if (res.success) {
+				this.notificationService.info(`Moved ${ticketId}: ${res.from} -> ${res.to}.`);
+			} else {
+				this.notificationService.warn(`Moved ${ticketId} to ${res.to}, but: ${res.failed.map(f => `${f.ticket_id}: ${f.error}`).join('; ')}`);
+			}
+		} catch (err) {
+			this.notificationService.error(`Could not move ${ticketId}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+		this.workspacesExplorerService.refreshCaches(root);
+		this.selectedItemIds.clear();
+		this.selectedItemId = undefined;
+		await this.renderContent();
 	}
 
 	private async deleteSelectedItems(explicitItems?: IWorkspaceChildItem[]): Promise<void> {
@@ -2791,6 +2873,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 							await this.markSelectedItemsRemoved(selectedChildren.length > 1 ? selectedChildren : [child]);
 						})
 					);
+				}
+
+				// CI-118: a ticket's parent is the folder that contains it; "Move to..." gives it a new parent
+				if (selectedChildren.length <= 1 && isDirectory && child.type !== 'file' && child.type !== 'folder' && childTypeLower !== 'workspace') {
+					const moveTo = new Action('move_ticket_to', 'Move to...', ThemeIcon.asClassName(Codicon.move), true, async () => {
+						await this._moveTicketTo(child, realTicketId);
+					});
+					moveTo.tooltip = 'Move this ticket (with its child tickets) under another ticket of this workspace or to the workspace root';
+					childActions.push(moveTo);
 				}
 
 				childActions.push(

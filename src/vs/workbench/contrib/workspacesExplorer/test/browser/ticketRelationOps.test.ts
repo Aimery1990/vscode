@@ -184,4 +184,38 @@ suite('Ticket relations on disk (CI-118)', () => {
 		const again = await links({ src: ['REL-0002'], tgt: ['REL-0003'], action: 'add_links', type: 'depends_on' });
 		assert.deepStrictEqual([again.success, again.changes.length, again.unchanged], [true, 0, ['REL-0002']]);
 	});
+
+	test('move: ID kept, Ticket Path of the ticket and its descendants rewritten, move record on the ticket', async () => {
+		await write(at('REL-0001'), ticketMd('REL-0001', { path: 'REL-0001' }) + '- **Ego MDs Paths**:\n  - [README.md](REL-0001/.agents/README.md)\n');
+		await fileService.writeFile(URI.joinPath(at('REL-0001'), '.agents', 'README.md'), VSBuffer.fromString('# REL-0001\n\n- **Ticket ID**: REL-0001\n- **Ticket Path**: REL-0001\n- **Title**: One\n'));
+		const res = await engine.moveTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0001', target_parent_id: 'REL-0002', worklog_record: worklog });
+		assert.strictEqual(res.success, true, JSON.stringify(res));
+		assert.deepStrictEqual([res.ticket_id, res.from, res.to], ['REL-0001', 'REL-0001', 'REL-0002/REL-0001']);
+		assert.ok(!(await fileService.exists(at('REL-0001'))));
+		const moved = await read(at('REL-0002', 'REL-0001'));
+		assert.strictEqual(readTicketPath(moved), 'REL-0002/REL-0001');
+		assert.ok(moved.includes('[README.md](REL-0002/REL-0001/.agents/README.md)'), 'Ego MDs links follow the move');
+		assert.ok((await fileService.readFile(URI.joinPath(at('REL-0002', 'REL-0001'), '.agents', 'README.md'))).value.toString().includes('- **Ticket Path**: REL-0002/REL-0001'));
+		assert.strictEqual(readTicketPath(await read(at('REL-0002', 'REL-0001', 'REL-0011'))), 'REL-0002/REL-0001/REL-0011');
+		await flushTicketChangeRecorder();
+		const rec = (await history('REL-0001')).find(c => c.field === 'ticket_moved');
+		assert.deepStrictEqual([rec?.old, rec?.new], ['REL-0001', 'REL-0002/REL-0001']);
+		// and back to the root via '/'
+		const back = await engine.moveTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0002/REL-0001', target_parent_id: '/' });
+		assert.deepStrictEqual([back.from, back.to], ['REL-0002/REL-0001', 'REL-0001']);
+		assert.strictEqual(readTicketPath(await read(at('REL-0001', 'REL-0011'))), 'REL-0001/REL-0011');
+	});
+
+	test('move refuses: into itself / a descendant, a missing target, a name collision, already there, the root', async () => {
+		const move = (ticket: string, target: string) => engine.moveTicket({ workspace_id: 'REL-0000', ticket_id: ticket, target_parent_id: target });
+		await assert.rejects(move('REL-0001', 'REL-0001/REL-0011'), /into itself or into one of its own child tickets/);
+		await assert.rejects(move('REL-0001', 'REL-0001'), /into itself/);
+		await assert.rejects(move('REL-0001', 'REL-0777'), /not a ticket of workspace/);
+		await fileService.createFolder(URI.joinPath(at('REL-0002'), 'REL-0001'));
+		await assert.rejects(move('REL-0001', 'REL-0002'), /already has a folder named 'REL-0001'/);
+		await assert.rejects(move('REL-0001', '/'), /already directly under the workspace root/);
+		await assert.rejects(engine.relationOps.moveTicket(at('REL-0001'), URI.file('/elsewhere/X-0001'), 'User', ws), /another workspace/);
+		await assert.rejects(engine.relationOps.moveTicket(ws, at('REL-0002'), 'User', ws), /workspace root ticket cannot be moved/);
+		assert.ok(await fileService.exists(at('REL-0001', 'REL-0011')), 'nothing moved');
+	});
 });

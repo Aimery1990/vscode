@@ -3,9 +3,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
-import { dirname, isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
+import { basename, dirname, isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { computeTicketPath, editRelationIds, normalizeTicketPath, readRelationIds, removeIdsFromRelations, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
+import { computeTicketPath, editRelationIds, normalizeTicketPath, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, removeIdsFromRelations, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
 import { setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from '../common/ticketChangeLog.js';
@@ -77,6 +78,8 @@ function errorText(err: unknown): string {
 /** One ticket of a workspace as the relation logic sees it (read from disk by {@link TicketRelationOps.scanWorkspaceTickets}). */
 export interface IWorkspaceTicket {
 	readonly id: string;
+	/** The ticket.md heading (the entity name). */
+	readonly title: string;
 	readonly folderUri: URI;
 	readonly ticketMdUri: URI;
 	/** From the folder (`/` for the workspace root). */
@@ -163,6 +166,18 @@ export class TicketRelationValidationError extends Error {
 	}
 }
 
+export interface ITicketMoveResult {
+	/** Moved and every Ticket Path updated. */
+	success: boolean;
+	ticket_id: string;
+	from: string;
+	to: string;
+	new_folder: string;
+	/** The moved ticket and its descendants whose Ticket Path was written. */
+	ticket_paths_updated: { ticket_id: string; from: string; to: string }[];
+	failed: ITicketReferenceFailure[];
+}
+
 /**
  * Ticket relation operations on disk (CI-118), shared by the AI ticket tools and the Workspaces UI: delete / remove a
  * ticket with its children and clean the references to them, move a ticket, check the relations of a workspace.
@@ -205,6 +220,7 @@ export class TicketRelationOps {
 				const isRoot = isEqual(folder, workspaceRoot);
 				out.push({
 					id: id && id !== 'None' ? id : (folder.path.split('/').filter(Boolean).pop() || ''),
+					title: (content.match(/^#\s+(.+)$/m)?.[1] || '').trim(),
 					folderUri: folder,
 					ticketMdUri: mdUri,
 					ticketPath: computeTicketPath(workspaceRoot.path, folder.path) ?? folder.path,
@@ -454,6 +470,108 @@ export class TicketRelationOps {
 		this.workspacesExplorerService.refreshCaches(workspaceRoot);
 		result.success = result.failed.length === 0;
 		return result;
+	}
+
+	/**
+	 * CI-118: moves the ticket folder `folderUri` (with its child tickets) into `targetParent` (a ticket folder of the
+	 * same workspace or the workspace root). The ticket ID stays; the Ticket Path of the moved ticket and of every
+	 * descendant is rewritten, and a move record (from -> to) is written on the moved ticket. Refused (nothing moves):
+	 * the workspace root, a target inside the ticket itself, another workspace, a missing target, a name collision.
+	 */
+	async moveTicket(folderUri: URI, targetParent: URI, actor: TicketChangeActorInput, workspaceRoot?: URI): Promise<ITicketMoveResult> {
+		const root = workspaceRoot ?? await this.workspaceRootOf(folderUri);
+		if (!root) {
+			throw new Error(`No workspace contains ${folderUri.fsPath}.`);
+		}
+		if (isEqual(folderUri, root)) {
+			throw new Error('The workspace root ticket cannot be moved.');
+		}
+		if (!isEqualOrParent(targetParent, root)) {
+			throw new Error('The target is in another workspace: tickets can only be moved inside their own workspace.');
+		}
+		if (isEqualOrParent(targetParent, folderUri)) {
+			throw new Error('A ticket cannot be moved into itself or into one of its own child tickets.');
+		}
+		const all = await this.scanWorkspaceTickets(root);
+		const ticket = all.find(t => isEqual(t.folderUri, folderUri));
+		if (!ticket) {
+			throw new Error(`No ticket.md in ${folderUri.fsPath}: not a ticket.`);
+		}
+		const target = all.find(t => isEqual(t.folderUri, targetParent));
+		if (!target) {
+			throw new Error(`The target ${targetParent.fsPath} is not a ticket of this workspace (missing or no ticket.md).`);
+		}
+		if (isEqual(dirname(folderUri), targetParent)) {
+			throw new Error(`${ticket.id} is already directly under ${target.isWorkspaceRoot ? 'the workspace root' : target.id}.`);
+		}
+		const dest = URI.joinPath(targetParent, basename(folderUri));
+		if (await this.fileService.exists(dest)) {
+			throw new Error(`${target.isWorkspaceRoot ? 'The workspace root' : target.id} already has a folder named '${basename(folderUri)}'.`);
+		}
+		const subtree = all.filter(t => isEqualOrParent(t.folderUri, folderUri));
+		const from = ticket.ticketPath;
+
+		await this.fileService.move(folderUri, dest, false);
+		for (const t of subtree) {
+			await this.workspacesExplorerService.removeSnapshot(t.folderUri).catch(() => undefined);
+		}
+
+		const to = computeTicketPath(root.path, dest.path) ?? dest.path;
+		const result: ITicketMoveResult = { success: true, ticket_id: ticket.id, from, to, new_folder: dest.fsPath, ticket_paths_updated: [], failed: [] };
+		const oldPrefix = from;
+		for (const t of subtree) {
+			const rel = t.ticketPath === oldPrefix ? '' : t.ticketPath.slice(oldPrefix.length);
+			const newFolder = URI.joinPath(dest, ...rel.split('/').filter(Boolean));
+			const newPath = computeTicketPath(root.path, newFolder.path) ?? newFolder.path;
+			try {
+				await this.rewriteTicketPathFiles(newFolder, t.ticketPath, newPath, actor);
+				result.ticket_paths_updated.push({ ticket_id: t.id, from: t.ticketPath, to: newPath });
+			} catch (err) {
+				result.failed.push({ ticket_id: t.id, ticket_path: newPath, error: errorText(err) });
+			}
+		}
+		try {
+			await this.recordChange({ ticketMdUri: URI.joinPath(dest, ...ticket.ticketMdUri.path.slice(folderUri.path.length).split('/').filter(Boolean)) }, actor, 'ticket_moved', 'Moved', from, to);
+		} catch (err) {
+			result.failed.push({ ticket_id: ticket.id, ticket_path: to, error: `move record not written: ${errorText(err)}` });
+		}
+		this.workspacesExplorerService.refreshCaches(root);
+		result.success = result.failed.length === 0;
+		return result;
+	}
+
+	/**
+	 * Writes the Ticket Path `to` into the ticket.md of `folder` (and into README.md / instruction.md / worklog.md when
+	 * they carry the line) and moves their `Ego MDs Paths` links from the old path `from` to `to`.
+	 */
+	async rewriteTicketPathFiles(folder: URI, from: string, to: string, actor: TicketChangeActorInput): Promise<void> {
+		const relink = (text: string) => from === ROOT_TICKET_PATH || from === to ? text : text.split(`](${from}/`).join(`](${to === ROOT_TICKET_PATH ? '' : to + '/'}`);
+		let mdUri = URI.joinPath(folder, '.agents', 'ticket.md');
+		if (!await this.fileService.exists(mdUri)) {
+			mdUri = URI.joinPath(folder, 'ticket.md');
+		}
+		const md = await readTicketFileResolved(this.fileService, mdUri);
+		const nextMd = relink(setTicketPathLine(md, to));
+		if (nextMd !== md) {
+			await writeTicketFile(this.fileService, mdUri, nextMd, actor);
+		}
+		const configDir = ticketConfigDirOf(mdUri);
+		for (const name of ['README.md', 'instruction.md', 'worklog.md']) {
+			const uri = URI.joinPath(configDir, name);
+			const text = await readText(this.fileService, uri);
+			if (text === undefined) {
+				continue;
+			}
+			const next = relink(readTicketPath(text) !== undefined ? setTicketPathLine(text, to) : text);
+			if (next === text) {
+				continue;
+			}
+			if (name === 'worklog.md') {
+				await this.fileService.writeFile(uri, VSBuffer.fromString(next));
+			} else {
+				await writeTicketFile(this.fileService, uri, next, actor);
+			}
+		}
 	}
 
 	/**

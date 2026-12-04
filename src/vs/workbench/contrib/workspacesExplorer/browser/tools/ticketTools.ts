@@ -5,9 +5,10 @@
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { localize } from '../../../../../nls.js';
+import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { ITicketDeleteResult } from '../ticketRelationOps.js';
-import { ICreateTicketToolOptions, IDeleteTicketToolOptions, IGetTicketHistoryToolOptions, IManageLinksToolOptions, IOperateTicketTableToolOptions, IQueryWorkspaceTreeToolOptions, IUpdateTicketToolOptions, TicketDataEngine } from './ticketDataEngine.js';
+import { ICreateTicketToolOptions, IDeleteTicketToolOptions, IGetTicketHistoryToolOptions, IManageLinksToolOptions, IMoveTicketToolOptions, IOperateTicketTableToolOptions, IQueryWorkspaceTreeToolOptions, IUpdateTicketToolOptions, TicketDataEngine } from './ticketDataEngine.js';
 
 export const GetTicketDataToolId = 'anyagent_get_ticket_data';
 export const CreateTicketToolId = 'anyagent_create_ticket';
@@ -17,6 +18,7 @@ export const ManageLinksToolId = 'anyagent_manage_links';
 export const QueryWorkspaceTreeToolId = 'anyagent_query_workspace_tree';
 export const OperateTicketTableToolId = 'anyagent_operate_ticket_table';
 export const GetTicketHistoryToolId = 'anyagent_get_ticket_history';
+export const MoveTicketToolId = 'anyagent_move_ticket';
 
 function toolResult(data: unknown, message?: string): IToolResult {
 	return {
@@ -783,7 +785,7 @@ export class GetTicketHistoryTool implements IToolImpl {
 			toolReferenceName: 'getTicketHistory',
 			displayName: localize('ticket.tool.history.displayName', "Get Ticket History"),
 			userDescription: localize('ticket.tool.history.userDescription', "Read the recorded field changes of a ticket"),
-			modelDescription: 'Read the field change history of a ticket (newest first). Every change of a ticket field (Title, Description, Status, Priority, Labels, Current AI Agent, Link To, Ticket Prompt, template / Freestyle field values) is recorded automatically with time, actor (User / AI Agent / Workflow, plus name when known), field id + label and old -> new value. Use it to find out what a human or a workflow changed since you last worked on the ticket. Small values are returned inline; large texts come with stats, a truncated line diff and the stored versions (oldPath / newPath); pass field + include_full_text: true to get full old / new texts.',
+			modelDescription: 'Read the field change history of a ticket (newest first). Every change of a ticket field (Title, Description, Status, Priority, Labels, Current AI Agent, Link To, Linked By, Depends On, Ticket Prompt, template / Freestyle field values) is recorded automatically, as are deletions (ticket_deleted) and moves (ticket_moved) with time, actor (User / AI Agent / Workflow, plus name when known), field id + label and old -> new value. Use it to find out what a human or a workflow changed since you last worked on the ticket. Small values are returned inline; large texts come with stats, a truncated line diff and the stored versions (oldPath / newPath); pass field + include_full_text: true to get full old / new texts.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.history,
@@ -840,6 +842,75 @@ export class GetTicketHistoryTool implements IToolImpl {
 			}
 			const res = await this.ticketEngine.getTicketHistory(params);
 			return toolResult(res, `Read ${res.returned} change record(s) of ticket ${res.ticket_id}`);
+		} catch (err) {
+			return toolError(errorText(err));
+		}
+	}
+}
+
+/** The worklog_record parameter schema of the ticket tools. */
+function worklogRecordSchema(description: string): IJSONSchema {
+	return {
+		type: 'object',
+		description,
+		properties: {
+			user_request: { type: 'string', description: 'The user requirement behind this change.' },
+			update_summary: { type: 'string', description: '1-sentence summary.' },
+			update_details: { type: 'string', description: 'Details of what changed.' },
+			update_conclusion: { type: 'string', description: 'The outcome.' }
+		},
+		required: ['user_request', 'update_summary', 'update_details', 'update_conclusion']
+	};
+}
+
+// -------------------------------------------------------------
+// anyagent_move_ticket (CI-118)
+// -------------------------------------------------------------
+export class MoveTicketTool implements IToolImpl {
+
+	constructor(
+		private readonly ticketEngine: TicketDataEngine
+	) { }
+
+	getToolData(): IToolData {
+		return {
+			id: MoveTicketToolId,
+			toolReferenceName: 'moveTicket',
+			displayName: localize('ticket.tool.move.displayName', "Move Ticket"),
+			userDescription: localize('ticket.tool.move.userDescription', "Move a ticket (with its child tickets) under another ticket of the same workspace"),
+			modelDescription: 'Move a ticket folder, with all its child tickets, under another ticket of the SAME workspace or to the workspace root (target_parent_id \'/\'). A ticket\'s parent is the ticket folder that contains it, so this is how a ticket gets a new parent. The ticket ID does not change; the Ticket Path of the moved ticket and of every descendant is rewritten and a move record (from -> to) is added to the moved ticket\'s history. Refused with an error (nothing moves): moving the workspace root, moving into the ticket itself or one of its descendants, a target in another workspace or missing, a folder of the same name already under the target, the ticket already directly under the target. Returns from / to Ticket Paths and every updated Ticket Path.',
+			source: ToolDataSource.Internal,
+			canBeReferencedInPrompt: true,
+			icon: Codicon.move,
+			inputSchema: {
+				type: 'object',
+				properties: {
+					workspace_id: { type: 'string', description: 'The workspace (ID, code or name, e.g. \'FNDJ1-0000\').' },
+					ticket_id: { type: 'string', description: 'The ticket to move: ticket ID (e.g. \'FNDJ1-0004\') or Ticket Path (e.g. \'FNDJ1-0001/FNDJ1-0004\').' },
+					target_parent_id: { type: 'string', description: 'The new parent: a ticket ID or Ticket Path of the same workspace, or \'/\' for the workspace root.' },
+					worklog_record: worklogRecordSchema('Optional execution log appended to worklog.md of the moved ticket.')
+				},
+				required: ['workspace_id', 'ticket_id', 'target_parent_id']
+			}
+		};
+	}
+
+	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
+		const ticketId = context.parameters?.ticket_id || '';
+		const target = context.parameters?.target_parent_id || '';
+		return {
+			invocationMessage: localize('ticket.tool.move.invoking', "Moving ticket {0} under {1}...", ticketId, target),
+			pastTenseMessage: localize('ticket.tool.move.done', "Moved ticket {0} under {1}", ticketId, target)
+		};
+	}
+
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
+		try {
+			const res = await this.ticketEngine.moveTicket(invocation.parameters as IMoveTicketToolOptions);
+			if (!res.success) {
+				return toolFailure(res, `Ticket '${res.ticket_id}' moved to ${res.to}, but: ${res.failed.map(f => `${f.ticket_id} (${f.error})`).join('; ')}`);
+			}
+			return toolResult(res, `Ticket '${res.ticket_id}' moved: ${res.from} -> ${res.to} (${res.ticket_paths_updated.length} Ticket Path(s) updated).`);
 		} catch (err) {
 			return toolError(errorText(err));
 		}

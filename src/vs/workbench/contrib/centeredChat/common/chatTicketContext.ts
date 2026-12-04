@@ -99,7 +99,8 @@ const TICKET_ID_TOOLS = new Set([
 	'anyagent_update_ticket',
 	'anyagent_delete_ticket',
 	'anyagent_operate_ticket_table',
-	'anyagent_run_ticket'
+	'anyagent_run_ticket',
+	'anyagent_move_ticket'
 ]);
 
 /**
