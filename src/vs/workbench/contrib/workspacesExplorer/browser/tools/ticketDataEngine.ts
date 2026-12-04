@@ -4,7 +4,7 @@
 
 import { ICustomField, normalizeNumberFieldValue } from '../../../entityPersistence/common/entityPersistence.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { dirname, relativePath } from '../../../../../base/common/resources.js';
+import { dirname, isEqual, relativePath } from '../../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceChildItem, IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
@@ -36,6 +36,7 @@ import { invalidateTicketDependencyIndex } from '../../../workflowsManager/brows
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { computeTicketPath, parentTicketPathOf, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
+import { TicketRelationOps } from '../ticketRelationOps.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
 type IJsonObject = { [key: string]: unknown };
@@ -257,7 +258,12 @@ export class TicketDataEngine {
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IPathService private readonly pathService: IPathService,
 		@IStorageService private readonly storageService: IStorageService
-	) { }
+	) {
+		this.relationOps = new TicketRelationOps(fileService, workspacesExplorerService);
+	}
+
+	/** CI-118: the relation logic shared with the Workspaces UI (delete, links, move, check). */
+	readonly relationOps: TicketRelationOps;
 
 	/** A workspace given directly as a path: `file://...`, an absolute path, or `~/...` (expanded with the real user home). */
 	private _resolveDirectWorkspacePath(workspaceId?: string): URI | undefined {
@@ -1242,90 +1248,47 @@ export class TicketDataEngine {
 		}
 	}
 
+	/**
+	 * CI-118: removes (marks Removed) or trashes a ticket with all its child tickets through the shared relation logic:
+	 * the references to each of them are removed from Link To / Linked By / Depends On of every other ticket of the
+	 * workspace and the deletion is recorded on each of them before anything is trashed. `ticket_id` may be a path.
+	 */
 	public async deleteTicket(options: IDeleteTicketToolOptions) {
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 
 		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id, options.parent_path);
-		if (!paths) { throw new Error(`Ticket '${options.ticket_id}' not found.`); }
+		if (!paths) { throw new Error(`Ticket '${options.ticket_id}' not found in workspace '${options.workspace_id}'.`); }
+		if (isEqual(paths.folderUri, wsUri)) {
+			throw new Error(`'${options.ticket_id}' is the workspace root ticket; it cannot be deleted with ${DELETE_TICKET_TOOL_NAME}.`);
+		}
 
 		// CI-100: a locked workflow / Sub-Workflow is not removed (its canvas is the definition): the error tells the AI to
 		// unlock it first; the attempt is logged in the ticket's work log and notified
-		await this._guardLockedCanvases(paths.folderUri, `AI tool ${DELETE_TICKET_TOOL_NAME}`, 'delete the ticket (mark it Removed)');
+		await this._guardLockedCanvases(paths.folderUri, `AI tool ${DELETE_TICKET_TOOL_NAME}`, options.move_to_trash ? 'move the ticket to the Trash' : 'delete the ticket (mark it Removed)');
 
-		// CI-95: the first Removed-category status of the ticket's template
-		const removedStatusName = (await this.workspacesExplorerService.getStatusInfoForTicket(paths.folderUri, paths.ticketType)).removedStatus;
-
-		// 1. Mark target ticket as Removed
-		await this.workspacesExplorerService.setEntityStatus(paths.folderUri, removedStatusName, 'AI Agent');
-		await this.workspacesExplorerService.removeSnapshot(paths.folderUri);
-
-		// 2. Cascade delete all sub-tickets recursively
-		const children = await this.workspacesExplorerService.scanWorkspaceChildren(paths.folderUri, true);
-		const cascadedIds: string[] = [];
-		await this._cascadeMarkRemoved(children, removedStatusName, cascadedIds);
-
-		// 3. Clean up bidirectional links in external tickets
-		const ticketData = await this._getFullTicketData(options.workspace_id, options.ticket_id, options.parent_path);
-		const linkToList = this._splitList(ticketData.links?.link_to);
-		const linkedByList = this._splitList(ticketData.links?.linked_by);
-
-		// Remove this ticket from targets' Linked By
-		if (linkToList.length > 0) {
-			await this._syncTargetsLinkedBy(wsUri, [options.ticket_id], linkToList, 'remove');
-		}
-		// Remove this ticket from sources' Link To
-		if (linkedByList.length > 0) {
-			await this._syncSourcesLinkTo(wsUri, linkedByList, [options.ticket_id], 'remove');
-		}
-
-		// 4. Append worklog to the removed ticket
+		// the AI's work log record first (a trashed folder takes its work log along)
+		const worklogErrors: string[] = [];
 		if (options.worklog_record) {
 			try {
 				await this.appendWorklog(paths.worklogMdUri, options.worklog_record);
-			} catch { }
-		}
-
-		// 5. If move_to_trash requested, permanently move folder to OS Trash
-		let movedToOsTrash = false;
-		if (options.move_to_trash) {
-			try {
-				await this.fileService.del(paths.folderUri, { recursive: true, useTrash: true });
-				movedToOsTrash = true;
-				await this.workspacesExplorerService.removeSnapshot(paths.folderUri);
 			} catch (err) {
-				console.error('Failed to move ticket folder to OS trash:', err);
+				worklogErrors.push(`Could not append the work log record: ${(err as Error)?.message || err}`);
 			}
 		}
 
-		return {
-			success: true,
-			removed_ticket_id: options.ticket_id,
-			status_set_to: removedStatusName,
-			moved_to_os_trash: movedToOsTrash,
-			cascaded_child_tickets_removed: cascadedIds,
-			unlinked_references: {
-				targets_unlinked: linkToList,
-				sources_unlinked: linkedByList
-			}
-		};
-	}
-
-	private async _cascadeMarkRemoved(children: IWorkspaceChildItem[], removedStatus: string, collectedIds: string[]): Promise<void> {
-		for (const child of children) {
-			if (child.uri && child.type !== 'file' && child.type !== 'folder') {
-				try {
-					// CI-95: each child takes the Removed status of its own template
-					const childRemoved = (await this.workspacesExplorerService.getStatusInfoForTicket(child.uri, child.type)).removedStatus || removedStatus;
-					await this.workspacesExplorerService.setEntityStatus(child.uri, childRemoved, 'AI Agent');
-					await this.workspacesExplorerService.removeSnapshot(child.uri);
-					if (child.name) { collectedIds.push(child.name); }
-				} catch { }
-			}
-			if (child.children && child.children.length > 0) {
-				await this._cascadeMarkRemoved(child.children, removedStatus, collectedIds);
-			}
+		const res = await this.relationOps.deleteTicketTree(paths.folderUri, {
+			mode: options.move_to_trash ? 'trash' : 'remove',
+			actor: 'AI Agent',
+			source: `AI tool ${DELETE_TICKET_TOOL_NAME}`,
+			workspaceRoot: wsUri
+		});
+		if (worklogErrors.length > 0) {
+			res.errors.push(...worklogErrors);
+			res.partial = true;
+			res.success = false;
 		}
+		return res;
 	}
 
 	/**
@@ -2192,28 +2155,6 @@ export class TicketDataEngine {
 
 			const finalStr = list.length > 0 ? list.join(', ') : 'None';
 			content = content.replace(/^-\s*\*\*Linked By\*\*:\s*.*$/m, `- **Linked By**: ${finalStr}`);
-			await writeTicketFile(this.fileService, p.ticketMdUri, content, 'AI Agent');
-		}
-	}
-
-	private async _syncSourcesLinkTo(wsUri: URI, sourceIds: string[], targetIds: string[], op: 'add' | 'remove'): Promise<void> {
-		for (const sId of sourceIds) {
-			const p = await this.resolveTicketPaths(wsUri, sId);
-			if (!p) { continue; }
-			let content = await readTicketFileResolved(this.fileService, p.ticketMdUri);
-			const current = this._extractLinkValue(content, 'Link To');
-			let list = this._splitList(current);
-
-			if (op === 'add') {
-				for (const tId of targetIds) {
-					if (!list.includes(tId)) { list.push(tId); }
-				}
-			} else {
-				list = list.filter(id => !targetIds.includes(id));
-			}
-
-			const finalStr = list.length > 0 ? list.join(', ') : 'None';
-			content = content.replace(/^-\s*\*\*Link To\*\*:\s*.*$/m, `- **Link To**: ${finalStr}`);
 			await writeTicketFile(this.fileService, p.ticketMdUri, content, 'AI Agent');
 		}
 	}

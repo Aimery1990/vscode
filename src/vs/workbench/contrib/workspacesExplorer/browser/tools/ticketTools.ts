@@ -6,6 +6,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { localize } from '../../../../../nls.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
+import { ITicketDeleteResult } from '../ticketRelationOps.js';
 import { ICreateTicketToolOptions, IDeleteTicketToolOptions, IGetTicketHistoryToolOptions, IManageLinksToolOptions, IOperateTicketTableToolOptions, IQueryWorkspaceTreeToolOptions, IUpdateTicketToolOptions, TicketDataEngine } from './ticketDataEngine.js';
 
 export const GetTicketDataToolId = 'anyagent_get_ticket_data';
@@ -30,6 +31,26 @@ function toolResult(data: unknown, message?: string): IToolResult {
 function errorText(err: unknown): string {
 	const message = (err as { message?: unknown } | undefined)?.message;
 	return message ? String(message) : String(err);
+}
+
+/** CI-118: a tool result that failed (or partly failed) but carries its full report. */
+function toolFailure(data: unknown, errorMessage: string): IToolResult {
+	return {
+		content: [{
+			kind: 'text',
+			value: JSON.stringify({ error: errorMessage, ...(data && typeof data === 'object' ? data : { data }) }, undefined, 2)
+		}],
+		toolResultError: errorMessage,
+		toolResultMessage: `Error: ${errorMessage}`
+	};
+}
+
+function describeDeleteFailures(res: ITicketDeleteResult): string {
+	const parts: string[] = [...res.errors];
+	for (const f of res.references_failed) { parts.push(`references in ${f.ticket_id} not cleaned (${f.error})`); }
+	for (const f of res.records_failed) { parts.push(`no change record on ${f.ticket_id} (${f.error})`); }
+	for (const f of res.status_failed) { parts.push(`status of ${f.ticket_id} not set (${f.error})`); }
+	return parts.join('; ') || 'unknown error';
 }
 
 function toolError(errorMessage: string): IToolResult {
@@ -252,8 +273,8 @@ export class DeleteTicketTool implements IToolImpl {
 			id: DeleteTicketToolId,
 			toolReferenceName: 'deleteTicket',
 			displayName: localize('ticket.tool.delete.displayName', "Delete Ticket"),
-			userDescription: localize('ticket.tool.delete.userDescription', "Remove ticket and cascade clean references"),
-			modelDescription: 'Remove a ticket from active workspace or move it to OS Trash. Marks the ticket (and recursively all its child tickets) as REMOVED, automatically cleans up bidirectional references in other tickets Link To/Linked By, appends deletion logs to worklog.md, and physically moves the folder to OS Trash if move_to_trash is true.',
+			userDescription: localize('ticket.tool.delete.userDescription', "Remove a ticket (and its child tickets) or move it to the Trash, cleaning the references to them"),
+			modelDescription: 'Remove a ticket from its workspace (default: it and all its child tickets get their template\'s Removed status) or, with move_to_trash true, move its folder (children included) to the OS Trash. Before that it removes the IDs of the ticket and of every child ticket from Link To, Linked By and Depends On of all other tickets of the same workspace, and records the deletion in the change history of the ticket and of each child (the parent ticket is not changed). worklog_record is appended to the ticket\'s worklog.md first. ticket_id may be the ticket ID or its path (e.g. \'FNDJ1-0006/FNDJ1-0001\'). The result lists references_cleaned, references_failed, unresolved_references, records_written and status_failed; success is false (a tool error) when any step failed, partial true when some steps were done. The workspace root ticket cannot be deleted.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.trash,
@@ -274,11 +295,11 @@ export class DeleteTicketTool implements IToolImpl {
 					},
 					move_to_trash: {
 						type: 'boolean',
-						description: 'Optional flag. When true, permanently moves the ticket directory to OS Trash (Recycle Bin) in addition to workspace reference cleanup. Defaults to false.'
+						description: 'Optional. When true, moves the ticket folder (with its child tickets) to the OS Trash after the reference cleanup; a failure to trash is an error. Default false: mark the ticket and its children Removed.'
 					},
 					worklog_record: {
 						type: 'object',
-						description: 'Mandatory execution log recorded in worklog.md of the removed ticket (and cascaded children).',
+						description: 'Mandatory execution log appended to worklog.md of the removed ticket (the children get an automatic change record).',
 						properties: {
 							user_request: { type: 'string', description: 'User requirement explaining why the ticket is being removed.' },
 							update_summary: { type: 'string', description: '1-sentence summary of removal.' },
@@ -315,9 +336,15 @@ export class DeleteTicketTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
 			const res = await this.ticketEngine.deleteTicket(invocation.parameters as IDeleteTicketToolOptions);
+			const children = res.cascaded_child_tickets.length > 0 ? ` with ${res.cascaded_child_tickets.length} child ticket(s)` : '';
+			const refs = `references removed from ${res.references_cleaned.length} other ticket(s)`;
+			if (!res.success) {
+				// CI-118: a failed or partly failed delete is a tool error (with the full report), never a silent success
+				return toolFailure(res, `Delete of '${res.ticket_id}' ${res.partial ? 'partly failed' : 'failed'}: ${describeDeleteFailures(res)}`);
+			}
 			const msg = res.moved_to_os_trash
-				? `Ticket '${res.removed_ticket_id}' moved to OS Trash and references cleaned up.`
-				: `Ticket '${res.removed_ticket_id}' marked as '${res.status_set_to}' and links cleaned up.`;
+				? `Ticket '${res.ticket_id}'${children} moved to the OS Trash; ${refs}.`
+				: `Ticket '${res.ticket_id}'${children} marked as '${res.status_set_to}'; ${refs}.`;
 			return toolResult(res, msg);
 		} catch (err) {
 			return toolError(errorText(err));

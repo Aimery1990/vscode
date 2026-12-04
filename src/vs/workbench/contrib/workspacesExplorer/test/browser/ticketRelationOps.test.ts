@@ -1,0 +1,142 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
+import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
+import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
+import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
+import { TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
+import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
+import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
+import { readRelationIds, readTicketPath } from '../../common/ticketRelations.js';
+
+function ticketMd(id: string, rel: { linkTo?: string; linkedBy?: string; dependsOn?: string; status?: string; path?: string } = {}): string {
+	return [
+		`# ${id}`, '', '## Overview', '',
+		'- **Workspace ID**: REL-0000',
+		`- **Ticket ID**: ${id}`,
+		...(rel.path !== undefined ? [`- **Ticket Path**: ${rel.path}`] : []),
+		'- **Ticket Type**: task', '',
+		'### Profile Data', '- **Created By**: User', '- **Last Updated At**: 2026-12-01 09:00', '- **Last Updated By**: User', '',
+		'- **Current AI Agent**: None',
+		`- **Status**: ${rel.status ?? 'Todo'}`,
+		'- **Priority**: Medium', '',
+		'### Link',
+		`- **Link To**: ${rel.linkTo ?? 'None'}`,
+		`- **Linked By**: ${rel.linkedBy ?? 'None'}`,
+		...(rel.dependsOn !== undefined ? [`- **Depends On**: ${rel.dependsOn}`] : []),
+		''
+	].join('\n');
+}
+
+suite('Ticket relations on disk (CI-118)', () => {
+	const disposables = new DisposableStore();
+	let fileService: FileService;
+	let engine: TicketDataEngine;
+	const ws = URI.file('/ws');
+	const at = (...segs: string[]) => URI.joinPath(ws, ...segs);
+	const md = (folder: URI) => URI.joinPath(folder, '.agents', 'ticket.md');
+	const read = async (folder: URI) => (await fileService.readFile(md(folder))).value.toString();
+	const write = (folder: URI, text: string) => fileService.writeFile(md(folder), VSBuffer.fromString(text));
+	const worklog = { user_request: 'r', update_summary: 's', update_details: 'd', update_conclusion: 'c' };
+	const history = async (id: string) => (await engine.getTicketHistory({ workspace_id: 'REL-0000', ticket_id: id })).changes;
+
+	// A (Link To B, Depends On C) with child A/A1 (Link To C); B Linked By A; C Linked By A1; D Link To A1, Depends On A
+	setup(async () => {
+		fileService = disposables.add(new FileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+		await write(ws, '# WS\n\n## Overview\n\n- **Workspace ID**: REL-0000\n- **Ticket ID**: REL-0000\n- **Ticket Type**: workspace\n- **Status**: Todo\n');
+		await write(at('REL-0001'), ticketMd('REL-0001', { linkTo: 'REL-0002', dependsOn: 'REL-0003' }));
+		await write(at('REL-0001', 'REL-0011'), ticketMd('REL-0011', { linkTo: 'REL-0003, REL-0099' }));
+		await write(at('REL-0002'), ticketMd('REL-0002', { linkedBy: 'REL-0001' }));
+		await write(at('REL-0003'), ticketMd('REL-0003', { linkedBy: 'REL-0011, REL-0004' }));
+		await write(at('REL-0004'), ticketMd('REL-0004', { linkTo: 'REL-0011, REL-0003', dependsOn: 'REL-0001' }));
+		const wsService = {
+			getWorkspaces: async () => [{ name: 'Rel', code: 'REL', uri: ws, isCurrent: true }],
+			resolveEntityCode: async () => 'REL',
+			scanWorkspaceChildren: async () => [],
+			getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO,
+			getWorkspaceLabels: async () => [],
+			removeSnapshot: async () => { },
+			refreshCaches: () => { },
+			setEntityStatus: async (folder: URI, status: string, actor: TicketChangeActorInput) => {
+				const text = await read(folder);
+				await writeTicketFile(fileService, md(folder), setTicketStatusLine(text, status) ?? text, actor);
+			}
+		} as unknown as IWorkspacesExplorerService;
+		engine = new TicketDataEngine(
+			fileService, wsService, { getAgents: async () => [] } as unknown as IAgentsManagerService, {} as IInstantiationService,
+			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
+		);
+	});
+	teardown(async () => {
+		await flushTicketChangeRecorder();
+		disposables.clear();
+	});
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('scan: every ticket with its path from the folder', async () => {
+		const all = await engine.relationOps.scanWorkspaceTickets(ws);
+		assert.deepStrictEqual(all.map(t => [t.id, t.ticketPath]).sort(), [
+			['REL-0000', '/'], ['REL-0001', 'REL-0001'], ['REL-0002', 'REL-0002'], ['REL-0003', 'REL-0003'], ['REL-0004', 'REL-0004'], ['REL-0011', 'REL-0001/REL-0011']
+		]);
+	});
+
+	test('delete (Removed): the ticket and its child leave every Link To / Linked By / Depends On; records on both, not on the parent', async () => {
+		const rootBefore = await read(ws);
+		const res = await engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: '/REL-0001', worklog_record: worklog });
+		assert.strictEqual(res.success, true, JSON.stringify(res));
+		assert.strictEqual(res.ticket_id, 'REL-0001', 'a path is normalized to the ID');
+		assert.deepStrictEqual(res.cascaded_child_tickets, ['REL-0011']);
+		assert.deepStrictEqual(res.unresolved_references, ['REL-0099']);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Linked By'), []);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0003')), 'Linked By'), ['REL-0004']);
+		const d = await read(at('REL-0004'));
+		assert.deepStrictEqual([readRelationIds(d, 'Link To'), readRelationIds(d, 'Depends On')], [['REL-0003'], []]);
+		assert.deepStrictEqual(res.references_cleaned.map(c => c.ticket_id).sort(), ['REL-0002', 'REL-0003', 'REL-0004']);
+		assert.strictEqual(readTicketStatus(await read(at('REL-0001'))), 'Removed');
+		assert.strictEqual(readTicketStatus(await read(at('REL-0001', 'REL-0011'))), 'Removed');
+		assert.strictEqual(await read(ws), rootBefore, 'the workspace root (parent) is not changed');
+		await flushTicketChangeRecorder();
+		for (const id of ['REL-0001', 'REL-0011']) {
+			const changes = await history(id);
+			assert.ok(changes.some(c => c.field === 'ticket_deleted' && /Removed from the workspace/.test(c.new || '')), `${id}: deletion recorded`);
+		}
+		assert.ok((await history('REL-0004')).some(c => c.field === 'depends_on'), 'the cleaned ticket records its Depends On change');
+	});
+
+	test('delete (Trash) cleans and records first; a trash failure is an error, not a success', async () => {
+		// the in-memory file system has no trash: the move fails after the cleanup
+		const res = await engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0001', move_to_trash: true, worklog_record: worklog });
+		assert.strictEqual(res.success, false);
+		assert.strictEqual(res.partial, true);
+		assert.strictEqual(res.moved_to_os_trash, false);
+		assert.ok(res.errors.some(e => /Could not move REL-0001 to the Trash/.test(e)), res.errors.join('|'));
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Linked By'), [], 'references were cleaned before the trash attempt');
+		assert.deepStrictEqual(res.records_written, ['REL-0001', 'REL-0011']);
+	});
+
+	test('delete refuses the workspace root and a missing ticket', async () => {
+		await assert.rejects(engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: '/', worklog_record: worklog }), /workspace root/);
+		await assert.rejects(engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0777', worklog_record: worklog }), /not found/);
+	});
+
+	test('Ticket Path is not touched by a delete', async () => {
+		await write(at('REL-0002'), ticketMd('REL-0002', { linkedBy: 'REL-0001', path: 'REL-0002' }));
+		await engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0001', worklog_record: worklog });
+		assert.strictEqual(readTicketPath(await read(at('REL-0002'))), 'REL-0002');
+	});
+});
