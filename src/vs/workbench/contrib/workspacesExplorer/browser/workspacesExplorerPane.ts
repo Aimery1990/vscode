@@ -781,6 +781,29 @@ export class MainWorkspaceViewPane extends ViewPane {
 		await this.renderContent();
 	}
 
+	/** UI-91: moves a workspace folder to the OS trash after the user confirms, then takes it off the list. */
+	private async _moveWorkspaceToTrash(ws: IWorkspaceItem): Promise<void> {
+		const target = ws.uri.path.endsWith('.code-workspace') ? URI.joinPath(ws.uri, '..') : ws.uri;
+		const res = await this.dialogService.confirm({
+			type: 'warning',
+			message: `Move workspace '${ws.name}' to the Trash?`,
+			detail: `The whole folder goes to the Trash:\n${target.fsPath}\n\nYou can put it back from the Trash.`,
+			primaryButton: 'Move to Trash',
+			cancelButton: 'Cancel'
+		});
+		if (!res.confirmed) {
+			return;
+		}
+		try {
+			await this.fileService.del(target, { recursive: true, useTrash: true });
+		} catch (err) {
+			this.notificationService.error(`Could not move '${ws.name}' to the Trash: ${err}`);
+			return;
+		}
+		await this.workspacesExplorerService.removeWorkspace(ws.uri);
+		this.notificationService.info(`Moved '${ws.name}' to the Trash.`);
+	}
+
 	private async markSelectedItemsRemoved(explicitItems?: IWorkspaceChildItem[]): Promise<void> {
 		const items = explicitItems && explicitItems.length > 0
 			? explicitItems
@@ -2132,29 +2155,18 @@ export class MainWorkspaceViewPane extends ViewPane {
 								this.notificationService.warn(`Path does not exist: ${ws.uri.fsPath}`);
 							}
 						}),
-						new Action('create_entity', 'Create Entity...', ThemeIcon.asClassName(Codicon.sparkleFilled), true, () => {
-							this.showCreateResourceModal(ws);
-						}),
 						new Action('toggle_removed_items', this._showRemovedItems ? 'Hide Removed Tickets' : 'Show Removed Tickets', ThemeIcon.asClassName(this._showRemovedItems ? Codicon.eyeClosed : Codicon.eye), true, async () => {
 							this._showRemovedItems = !this._showRemovedItems;
 							this._storageService.store('anyagent.workspacesExplorer.showRemovedItems', this._showRemovedItems, StorageScope.PROFILE, StorageTarget.USER);
 							this.renderContent();
 						}),
-						new Action('remove_entry', 'Remove Entry from Explorer', ThemeIcon.asClassName(Codicon.sparkleFilled), true, async () => {
-							this.commandService.executeCommand('workbench.action.chat.toggleCenteredChatPopup', {
-								workspaceId: ws.name,
-								field: '/RemoveWorkspace',
-								label: `Remove '${ws.name}' from Explorer`,
-								prompt: `[Workspace: "${ws.name}" | Action: "Remove Workspace Entry from Explorer" | Path: "${ws.uri.fsPath}"]\nPlease remove this workspace entry from the explorer.`
-							});
+						// UI-91: removing and trashing are done by the user directly, not through Agent Central
+						new Action('remove_entry', 'Remove Entry from Explorer', ThemeIcon.asClassName(Codicon.close), true, async () => {
+							await this.workspacesExplorerService.removeWorkspace(ws.uri);
+							this.notificationService.info(`Removed '${ws.name}' from the list. The folder is unchanged; add it again any time.`);
 						}),
-						new Action('move_to_trash', 'Move to Trash...', ThemeIcon.asClassName(Codicon.sparkleFilled), true, async () => {
-							this.commandService.executeCommand('workbench.action.chat.toggleCenteredChatPopup', {
-								workspaceId: ws.name,
-								field: '/TrashWorkspace',
-								label: `Move '${ws.name}' to Trash`,
-								prompt: `[Workspace: "${ws.name}" | Action: "Move Workspace to OS Trash" | Path: "${ws.uri.fsPath}"]\nPlease move this workspace directory to OS Trash and clean up its references.`
-							});
+						new Action('move_to_trash', 'Move to Trash...', ThemeIcon.asClassName(Codicon.trash), true, async () => {
+							await this._moveWorkspaceToTrash(ws);
 						})
 					];
 
@@ -2628,22 +2640,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 					.filter(r => this.selectedItemIds.has(r.canonicalId))
 					.map(r => r.child);
 
-				const wsRootUri = await this.workspacesExplorerService.findWorkspaceRootUri(child.uri);
-				const allWorkspaces = await this.workspacesExplorerService.getWorkspaces();
-				const matchedWs = allWorkspaces.find(w => w.uri.toString() === wsRootUri.toString());
-				const actualWsName = matchedWs?.name || matchedWs?.code || 'neoWorkspace';
-
-				const rootPath = wsRootUri.path.replace(/\/+$/, '');
-				const childPath = child.uri.path.replace(/\/+$/, '');
-				let parentRelPath = '/';
-				if (childPath.startsWith(rootPath + '/')) {
-					const rel = childPath.substring(rootPath.length + 1);
-					const lastSlash = rel.lastIndexOf('/');
-					if (lastSlash > 0) {
-						parentRelPath = '/' + rel.substring(0, lastSlash);
-					}
-				}
-
 				const snapshot = this.workspacesExplorerService.getMetadataSnapshot(child.uri);
 				const realTicketId = snapshot?.ticketId || child.code || child.name;
 
@@ -2790,17 +2786,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 					);
 				} else if (child.type !== 'file' && child.type !== 'folder') {
 					childActions.push(
-						new Action('remove_child_from_ws', 'Remove from Workspace', ThemeIcon.asClassName(Codicon.sparkleFilled), true, async () => {
-							this.commandService.executeCommand('workbench.action.chat.toggleCenteredChatPopup', {
-								workspaceId: actualWsName,
-								ticketId: realTicketId,
-								parentPath: parentRelPath,
-								entityUri: child.uri.toString(),
-								field: '/Action/RemoveFromWorkspace',
-								label: `Remove '${child.name}' (${realTicketId}) from Workspace`,
-								prompt: `[Workspace: ${actualWsName} | Ticket: ${realTicketId} | Parent Path: ${parentRelPath} | Action: "Remove Ticket from Active Workspace" | Folder: "${child.name}" | Path: "${child.uri.fsPath}"]\nPlease mark ticket '${realTicketId}' (folder '${child.name}') as Removed and clean up its references.`,
-								autoSend: true
-							});
+						new Action('remove_child_from_ws', selectedChildren.length > 1 ? `Remove Selected (${selectedChildren.length} Tickets) from Workspace` : 'Remove from Workspace', ThemeIcon.asClassName(Codicon.close), true, async () => {
+							// UI-91: marks the ticket(s) Removed directly, not through Agent Central
+							await this.markSelectedItemsRemoved(selectedChildren.length > 1 ? selectedChildren : [child]);
 						})
 					);
 				}
@@ -2808,18 +2796,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 				childActions.push(
 					new Action('direct_delete_child', selectedChildren.length > 1 ? `Delete Selected (${selectedChildren.length} Items)...` : `Delete '${child.title || realTicketId}'...`, ThemeIcon.asClassName(Codicon.trash), true, async () => {
 						await this.deleteSelectedItems(selectedChildren.length > 1 ? selectedChildren : [child]);
-					}),
-					new Action('trash_child', 'Move to Trash (via AI)...', ThemeIcon.asClassName(Codicon.sparkleFilled), true, async () => {
-						this.commandService.executeCommand('workbench.action.chat.toggleCenteredChatPopup', {
-							workspaceId: actualWsName,
-							ticketId: realTicketId,
-							parentPath: parentRelPath,
-							entityUri: child.uri.toString(),
-							field: '/Action/MoveToTrash',
-							label: `Move '${child.name}' (${realTicketId}) to OS Trash`,
-							prompt: `[Workspace: ${actualWsName} | Ticket: ${realTicketId} | Parent Path: ${parentRelPath} | Action: "Move Ticket to OS Trash" | Folder: "${child.name}" | Path: "${child.uri.fsPath}"]\nPlease move ticket '${realTicketId}' (folder '${child.name}') to OS Trash, remove it from workspace, and clean up all its links and references.`,
-							autoSend: true
-						});
 					})
 				);
 
