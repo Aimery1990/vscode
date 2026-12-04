@@ -465,8 +465,8 @@ export class ManageLinksTool implements IToolImpl {
 			id: ManageLinksToolId,
 			toolReferenceName: 'manageLinks',
 			displayName: localize('ticket.tool.links.displayName', "Manage Ticket Links"),
-			userDescription: localize('ticket.tool.links.userDescription', "Batch manage bi-directional links between tickets"),
-			modelDescription: 'Batch manage bi-directional links between tickets. Supports 1-to-N, N-to-1, and N-to-M link/unlink operations, validates active status (non-REMOVED), atomically updates Link To / Linked By on both sides, and synchronizes the transaction worklog.md across all involved tickets. With link_type \'depends_on\' it edits the sources\' Depends On list instead: a ticket\'s status (and Result field) then follows the run outcomes of the tickets it depends on (all succeeded -> its "on successful run" status, default Done; any failed -> its "on failed run" status, default Blocked).',
+			userDescription: localize('ticket.tool.links.userDescription', "Add, remove or set Link To / Depends On between tickets of one workspace"),
+			modelDescription: 'Edit the links between tickets of one workspace (1-to-N, N-to-1, N-to-M). link_type \'link\' (default): the sources\' Link To list; both sides are kept consistent: an added target gets the source in its Linked By, a target removed by remove_links or left out by set_links loses it. link_type \'depends_on\': the sources\' Depends On list only (one side; a ticket\'s status then follows the run outcomes of the tickets it depends on: all succeeded -> its "on successful run" status, default Done; any failed -> its "on failed run" status, default Blocked). Tickets are named by ticket ID or Ticket Path. Everything is checked first: every source must exist; for add_links / set_links every target must exist, not be Removed and not be the source; on any problem NOTHING is written and the error lists the bad IDs. remove_links accepts targets that no longer exist (to clean dangling links). Missing Link To / Linked By / Depends On lines are created. Each changed ticket gets a change record (Link To, Linked By and Depends On are in the ticket history) and the worklog_record. The result lists every change (ticket, field, before, after); success is false when a write failed.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.link,
@@ -480,7 +480,7 @@ export class ManageLinksTool implements IToolImpl {
 					source_ticket_ids: {
 						type: 'array',
 						items: { type: 'string' },
-						description: 'List of source ticket IDs initiating or modifying the links (e.g. [\'FNDJ1-0001\']).'
+						description: 'Source ticket IDs or Ticket Paths whose Link To / Depends On is edited (e.g. [\'FNDJ1-0001\']).'
 					},
 					link_type: {
 						type: 'string',
@@ -494,12 +494,12 @@ export class ManageLinksTool implements IToolImpl {
 					action: {
 						type: 'string',
 						enum: ['add_links', 'remove_links', 'set_links'],
-						description: '\'add_links\': append targets to existing links; \'remove_links\': unlink specific targets; \'set_links\': overwrite full Link To list.'
+						description: '\'add_links\': add the targets; \'remove_links\': remove the targets; \'set_links\': replace the whole list (Link To, or Depends On with link_type depends_on) with the targets ([] clears it).'
 					},
 					target_ticket_ids: {
 						type: 'array',
 						items: { type: 'string' },
-						description: 'List of target ticket IDs to link/unlink (e.g. [\'FNDJ1-0002\', \'FNDJ1-0003\']).'
+						description: 'Target ticket IDs or Ticket Paths (e.g. [\'FNDJ1-0002\', \'FNDJ1-0003\']).'
 					},
 					worklog_record: {
 						type: 'object',
@@ -532,17 +532,21 @@ export class ManageLinksTool implements IToolImpl {
 	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
 		const action = context.parameters?.action || 'modify';
 		return {
-			invocationMessage: localize('ticket.tool.links.invoking', "Synchronizing bi-directional ticket links ({0})...", action),
-			pastTenseMessage: localize('ticket.tool.links.done', "Synchronized bi-directional ticket links ({0})", action)
+			invocationMessage: localize('ticket.tool.links.invoking', "Updating ticket links ({0})...", action),
+			pastTenseMessage: localize('ticket.tool.links.done', "Updated ticket links ({0})", action)
 		};
 	}
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
 			const res = await this.ticketEngine.manageLinks(invocation.parameters as IManageLinksToolOptions);
-			return toolResult(res, (res as { link_type?: string }).link_type === 'depends_on'
-				? `Depends On updated: action '${res.action}' on ${res.synchronized_tickets_count} ticket(s).`
-				: `Bi-directional links updated: action '${res.action}' synchronized across ${res.synchronized_tickets_count} ticket(s).`);
+			if (!res.success) {
+				return toolFailure(res, `Links partly written: ${res.failed.map(f => `${f.ticket_id} (${f.error})`).join('; ')}`);
+			}
+			const what = res.link_type === 'depends_on' ? 'Depends On' : 'Links';
+			return toolResult(res, res.changes.length === 0
+				? `${what} already as requested ('${res.action}'): nothing changed.`
+				: `${what} updated ('${res.action}'): ${res.changes.length} change(s) on ${res.synchronized_tickets_count} ticket(s).`);
 		} catch (err) {
 			return toolError(errorText(err));
 		}

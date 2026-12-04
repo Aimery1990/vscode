@@ -30,9 +30,7 @@ import { IParsedTicketMd, parseTicketMdForTools } from '../../common/ticketMdToo
 import { isIndependentValue, setIndependentFromParentLine } from '../../common/ticketFollowChildren.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode, getRetiredGlobalWorkspaceMessage } from '../../../customModules/common/anyagentGlobalPaths.js';
-import { parseDependsOn, readDependsOn, setDependsOnLine, setFollowDependenciesLine } from '../../common/ticketDependencies.js';
 import { decodeTicketDescription, readTicketReadmeDescription, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
-import { invalidateTicketDependencyIndex } from '../../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { computeTicketPath, parentTicketPathOf, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
@@ -1176,6 +1174,16 @@ export class TicketDataEngine {
 		const workspaceLabels = await this.workspacesExplorerService.getWorkspaceLabels(wsUri);
 		const labels = coerceTicketLabelsInput(options.labels);
 
+		// CI-118: Link To targets must exist (and not be Removed) before anything is created
+		const linkTargets = (options.link_to && options.link_to !== 'None') ? options.link_to.split(',').map(s => s.trim()).filter(Boolean) : [];
+		if (linkTargets.length > 0) {
+			const all = await this.relationOps.scanWorkspaceTickets(wsUri);
+			const bad = linkTargets.filter(id => { const t = this.relationOps.findTicket(all, id); return !t || t.removed || t.isWorkspaceRoot; });
+			if (bad.length > 0) {
+				throw new Error(`Nothing was created: link_to names ticket(s) that are missing or Removed in workspace '${options.workspace_id}': ${bad.join(', ')}.`);
+			}
+		}
+
 		// 4. Create resource (a sub_workflow ticket must be inside a workflow folder; its definition is validated there)
 		const isSubWorkflow = isSubWorkflowTicketType(options.ticket_type);
 		const result = await this.workspacesExplorerService.createResourceUnderWorkspace({
@@ -1189,7 +1197,7 @@ export class TicketDataEngine {
 			priority: options.priority || 'Medium',
 			labels,
 			assignedAgentName: options.assigned_agent || 'None',
-			linkTo: options.link_to || 'None',
+			linkTo: 'None',
 			ticketPrompt: options.ticket_prompt,
 			customMetadata: (options.custom_values && !isSubWorkflow) ? this._flattenCustomValues(options.custom_values) : undefined,
 			subWorkflowDefinition: isSubWorkflow ? (options.sub_workflow_definition ?? options.custom_values?.definition) : undefined
@@ -1201,11 +1209,16 @@ export class TicketDataEngine {
 			await this.appendWorklog(newPaths.worklogMdUri, options.worklog_record);
 		}
 
-		// 6. Handle link_to target sync if any
-		if (options.link_to && options.link_to !== 'None') {
-			const targetIds = options.link_to.split(',').map(s => s.trim()).filter(Boolean);
-			if (targetIds.length > 0) {
-				await this._syncTargetsLinkedBy(wsUri, [name], targetIds, 'add');
+		// 6. Link To through the shared logic: both sides written (the targets get the new ticket in Linked By)
+		let linkWarning: string | undefined;
+		if (linkTargets.length > 0) {
+			try {
+				const linked = await this.relationOps.manageLinks(wsUri, [this._ticketPathOf(wsUri, result.uri)], linkTargets, 'add_links', 'link', 'AI Agent');
+				if (!linked.success) {
+					linkWarning = `Ticket created, but some links were not written: ${linked.failed.map(f => `${f.ticket_id} (${f.error})`).join('; ')}`;
+				}
+			} catch (err) {
+				linkWarning = `Ticket created, but its links were not written: ${(err as Error)?.message || err}`;
 			}
 		}
 
@@ -1218,6 +1231,7 @@ export class TicketDataEngine {
 			status: initialStatus,
 			labels,
 			...(statusCheck?.warning ? { status_warning: statusCheck.warning } : {}),
+			...(linkWarning ? { link_warning: linkWarning } : {}),
 			...this._undefinedLabelsWarning(labels, workspaceLabels)
 		};
 	}
@@ -1651,121 +1665,37 @@ export class TicketDataEngine {
 	}
 
 	/**
-	 * 5. anyagent_manage_links
+	 * 5. anyagent_manage_links (CI-118): validated first (nothing is written when a source / target is missing or a
+	 * target is Removed), both sides of a link written, each ticket's change recorded as AI Agent.
 	 */
 	public async manageLinks(options: IManageLinksToolOptions) {
 		const wsUri = await this.findWorkspaceUri(options.workspace_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
+		const asList = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : (typeof v === 'string' && v.trim() ? v.split(',').map(x => x.trim()) : []);
+		const linkType = options.link_type === 'depends_on' ? 'depends_on' : 'link';
+		const res = await this.relationOps.manageLinks(wsUri, asList(options.source_ticket_ids), asList(options.target_ticket_ids), options.action, linkType, 'AI Agent', {
+			updateStatusFromDependencies: linkType === 'depends_on' ? options.update_status_from_dependencies : undefined
+		});
 
-		const involvedTicketPaths: ITicketResolvedPaths[] = [];
-
-		if (options.link_type === 'depends_on') {
-			return this._manageDependsOn(wsUri, options);
-		}
-
-		for (const srcId of options.source_ticket_ids) {
-			const srcPaths = await this.resolveTicketPaths(wsUri, srcId);
-			if (!srcPaths) { continue; }
-			involvedTicketPaths.push(srcPaths);
-
-			let srcTicketContent = await readTicketFileResolved(this.fileService, srcPaths.ticketMdUri);
-			const currentLinkTo = this._extractLinkValue(srcTicketContent, 'Link To');
-			let newLinkToList = this._splitList(currentLinkTo);
-
-			if (options.action === 'add_links') {
-				for (const targetId of options.target_ticket_ids) {
-					if (!newLinkToList.includes(targetId)) { newLinkToList.push(targetId); }
-				}
-			} else if (options.action === 'remove_links') {
-				newLinkToList = newLinkToList.filter(id => !options.target_ticket_ids.includes(id));
-			} else if (options.action === 'set_links') {
-				newLinkToList = [...options.target_ticket_ids];
-			}
-
-			const finalLinkToStr = newLinkToList.length > 0 ? newLinkToList.join(', ') : 'None';
-			srcTicketContent = srcTicketContent.replace(/^-\s*\*\*Link To\*\*:\s*.*$/m, `- **Link To**: ${finalLinkToStr}`);
-			await writeTicketFile(this.fileService, srcPaths.ticketMdUri, srcTicketContent, 'AI Agent');
-		}
-
-		// Update Linked By on targets
-		for (const targetId of options.target_ticket_ids) {
-			const targetPaths = await this.resolveTicketPaths(wsUri, targetId);
-			if (!targetPaths) { continue; }
-			if (!involvedTicketPaths.some(p => p.ticketId === targetPaths.ticketId)) {
-				involvedTicketPaths.push(targetPaths);
-			}
-
-			let targetTicketContent = await readTicketFileResolved(this.fileService, targetPaths.ticketMdUri);
-			const currentLinkedBy = this._extractLinkValue(targetTicketContent, 'Linked By');
-			let newLinkedByList = this._splitList(currentLinkedBy);
-
-			if (options.action === 'add_links' || options.action === 'set_links') {
-				for (const srcId of options.source_ticket_ids) {
-					if (!newLinkedByList.includes(srcId)) { newLinkedByList.push(srcId); }
-				}
-			} else if (options.action === 'remove_links') {
-				newLinkedByList = newLinkedByList.filter(id => !options.source_ticket_ids.includes(id));
-			}
-
-			const finalLinkedByStr = newLinkedByList.length > 0 ? newLinkedByList.join(', ') : 'None';
-			targetTicketContent = targetTicketContent.replace(/^-\s*\*\*Linked By\*\*:\s*.*$/m, `- **Linked By**: ${finalLinkedByStr}`);
-			await writeTicketFile(this.fileService, targetPaths.ticketMdUri, targetTicketContent, 'AI Agent');
-		}
-
-		// Synchronize worklog to all involved tickets
+		// the AI's work log record on every ticket that changed
+		const worklogFailed: string[] = [];
 		if (options.worklog_record) {
-			for (const p of involvedTicketPaths) {
-				await this.appendWorklog(p.worklogMdUri, options.worklog_record);
+			const ids = [...new Set([...res.sources, ...res.changes.map(c => c.ticket_id)])];
+			for (const id of ids) {
+				const p = await this.resolveTicketPaths(wsUri, id);
+				if (!p) { continue; }
+				try {
+					await this.appendWorklog(p.worklogMdUri, options.worklog_record);
+				} catch (err) {
+					worklogFailed.push(`${id}: ${(err as Error)?.message || err}`);
+				}
 			}
 		}
-
+		const changedTickets = new Set(res.changes.map(c => c.ticket_id));
 		return {
-			success: true,
-			action: options.action,
-			sources: options.source_ticket_ids,
-			targets: options.target_ticket_ids,
-			synchronized_tickets_count: involvedTicketPaths.length
-		};
-	}
-
-	/** anyagent_manage_links with link_type `depends_on` (CI-59): edits the sources' Depends On (no reverse field). */
-	private async _manageDependsOn(wsUri: URI, options: IManageLinksToolOptions) {
-		const targets = parseDependsOn(options.target_ticket_ids.join(', '));
-		const updated: { ticket_id: string; depends_on: string[] }[] = [];
-		for (const srcId of options.source_ticket_ids) {
-			const srcPaths = await this.resolveTicketPaths(wsUri, srcId);
-			if (!srcPaths) { continue; }
-			const content = await readTicketFileResolved(this.fileService, srcPaths.ticketMdUri);
-			let list = readDependsOn(content);
-			if (options.action === 'add_links') {
-				for (const t of targets) { if (!list.includes(t)) { list.push(t); } }
-			} else if (options.action === 'remove_links') {
-				list = list.filter(id => !targets.includes(id));
-			} else {
-				list = [...targets];
-			}
-			list = list.filter(id => id !== srcPaths.ticketId.toUpperCase());
-			let next = setDependsOnLine(content, list);
-			if (typeof options.update_status_from_dependencies === 'boolean') {
-				next = setFollowDependenciesLine(next, options.update_status_from_dependencies);
-			}
-			if (next !== content) {
-				await writeTicketFile(this.fileService, srcPaths.ticketMdUri, next, 'AI Agent');
-			}
-			if (options.worklog_record) {
-				await this.appendWorklog(srcPaths.worklogMdUri, options.worklog_record);
-			}
-			updated.push({ ticket_id: srcPaths.ticketId, depends_on: list });
-		}
-		invalidateTicketDependencyIndex(this.fileService);
-		return {
-			success: true,
-			action: options.action,
-			link_type: 'depends_on',
-			sources: options.source_ticket_ids,
-			targets,
-			updated,
-			synchronized_tickets_count: updated.length
+			...res,
+			...(worklogFailed.length > 0 ? { worklog_failed: worklogFailed } : {}),
+			synchronized_tickets_count: changedTickets.size
 		};
 	}
 
@@ -2125,38 +2055,6 @@ export class TicketDataEngine {
 			}
 		}
 		return curr;
-	}
-
-	private _extractLinkValue(content: string, field: string): string {
-		const match = content.match(new RegExp(`^-\\s*\\*\\*${field}\\*\\*:\\s*(.*)$`, 'm'));
-		return match ? match[1].trim() : 'None';
-	}
-
-	private _splitList(str?: string): string[] {
-		if (!str || str === 'None') { return []; }
-		return str.split(',').map(s => s.trim()).filter(Boolean);
-	}
-
-	private async _syncTargetsLinkedBy(wsUri: URI, sourceIds: string[], targetIds: string[], op: 'add' | 'remove'): Promise<void> {
-		for (const tId of targetIds) {
-			const p = await this.resolveTicketPaths(wsUri, tId);
-			if (!p) { continue; }
-			let content = await readTicketFileResolved(this.fileService, p.ticketMdUri);
-			const current = this._extractLinkValue(content, 'Linked By');
-			let list = this._splitList(current);
-
-			if (op === 'add') {
-				for (const sId of sourceIds) {
-					if (!list.includes(sId)) { list.push(sId); }
-				}
-			} else {
-				list = list.filter(id => !sourceIds.includes(id));
-			}
-
-			const finalStr = list.length > 0 ? list.join(', ') : 'None';
-			content = content.replace(/^-\s*\*\*Linked By\*\*:\s*.*$/m, `- **Linked By**: ${finalStr}`);
-			await writeTicketFile(this.fileService, p.ticketMdUri, content, 'AI Agent');
-		}
 	}
 
 	private _flattenCustomValues(obj: Record<string, unknown>): Record<string, string> {

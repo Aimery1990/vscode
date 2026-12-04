@@ -5,7 +5,8 @@
 import { URI } from '../../../../base/common/uri.js';
 import { dirname, isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { computeTicketPath, readRelationIds, removeIdsFromRelations, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
+import { computeTicketPath, editRelationIds, normalizeTicketPath, readRelationIds, removeIdsFromRelations, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
+import { setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from '../common/ticketChangeLog.js';
 import { readTicketStatus } from '../common/workspaceLifecycle.js';
@@ -130,6 +131,36 @@ export interface ITicketDeleteResult {
 	status_failed: ITicketReferenceFailure[];
 	moved_to_os_trash: boolean;
 	errors: string[];
+}
+
+export type TicketLinkAction = 'add_links' | 'remove_links' | 'set_links';
+
+export interface ITicketLinkChange {
+	ticket_id: string;
+	ticket_path: string;
+	field: TicketRelationField;
+	before: string[];
+	after: string[];
+}
+
+export interface IManageTicketLinksResult {
+	success: boolean;
+	action: TicketLinkAction;
+	link_type: 'link' | 'depends_on';
+	sources: string[];
+	targets: string[];
+	changes: ITicketLinkChange[];
+	/** Tickets whose lists already were as requested. */
+	unchanged: string[];
+	failed: ITicketReferenceFailure[];
+}
+
+/** A ticket reference (ID or Ticket Path, e.g. `ANYAG-0001/ANYAG-0003`) that does not name exactly one ticket. */
+export class TicketRelationValidationError extends Error {
+	constructor(message: string, readonly problems: readonly { ref: string; problem: string }[]) {
+		super(message);
+		this.name = 'TicketRelationValidationError';
+	}
 }
 
 /**
@@ -265,6 +296,164 @@ export class TicketRelationOps {
 			field, label, source: 'ticket.md', actor: actor.kind, ...(actor.name ? { actorName: actor.name } : {}), at: now.toISOString(), kind: 'inline',
 			old: oldValue, new: newValue
 		}], actor, now);
+	}
+
+	/** The ticket a reference names: its ID (case-insensitive) or its Ticket Path; undefined when none or ambiguous. */
+	findTicket(tickets: readonly IWorkspaceTicket[], ref: string): IWorkspaceTicket | undefined {
+		const r = (ref || '').trim();
+		if (!r) {
+			return undefined;
+		}
+		if (/[/\\]/.test(r)) {
+			const p = normalizeTicketPath(r);
+			const byPath = tickets.find(t => t.ticketPath === p);
+			if (byPath) {
+				return byPath;
+			}
+		}
+		const byId = tickets.filter(t => sameTicketId(t.id, r));
+		return byId.length === 1 ? byId[0] : undefined;
+	}
+
+	/**
+	 * CI-118: Link To / Linked By (`link`) or Depends On (`depends_on`, one side) of the `sources`. Everything is
+	 * validated first (sources exist; for add / set the targets exist, are not Removed and are not the source itself);
+	 * on a problem nothing is written and a {@link TicketRelationValidationError} lists the bad references. A link
+	 * change writes both sides: added targets get the source in their Linked By, dropped targets (remove, or left out
+	 * by set) lose it. Each ticket is written once, recorded as `actor`.
+	 */
+	async manageLinks(workspaceRoot: URI, sourceRefs: readonly string[], targetRefs: readonly string[], action: TicketLinkAction, linkType: 'link' | 'depends_on', actor: TicketChangeActorInput, options: { updateStatusFromDependencies?: boolean } = {}): Promise<IManageTicketLinksResult> {
+		if (!['add_links', 'remove_links', 'set_links'].includes(action)) {
+			throw new TicketRelationValidationError(`Unknown action '${action}': use add_links, remove_links or set_links.`, []);
+		}
+		const all = await this.scanWorkspaceTickets(workspaceRoot);
+		const problems: { ref: string; problem: string }[] = [];
+		const sources: IWorkspaceTicket[] = [];
+		for (const ref of sourceRefs.filter(r => typeof r === 'string' && r.trim())) {
+			const t = this.findTicket(all, ref);
+			if (!t) {
+				problems.push({ ref, problem: 'source ticket not found in this workspace' });
+			} else if (action !== 'remove_links' && t.removed) {
+				problems.push({ ref, problem: `source ticket is ${t.status}` });
+			} else if (!sources.includes(t)) {
+				sources.push(t);
+			}
+		}
+		if (sources.length === 0 && problems.length === 0) {
+			problems.push({ ref: '(none)', problem: 'no source ticket given' });
+		}
+		const cleanTargets = targetRefs.filter(r => typeof r === 'string' && r.trim());
+		if (cleanTargets.length === 0 && action !== 'set_links') {
+			problems.push({ ref: '(none)', problem: 'no target ticket given' });
+		}
+		// a target to unlink may be gone already (that is how dangling links get cleaned); to link it must be live
+		const targetIds: string[] = [];
+		const targets: IWorkspaceTicket[] = [];
+		for (const ref of cleanTargets) {
+			const t = this.findTicket(all, ref);
+			if (action === 'remove_links') {
+				const id = t ? t.id : ref.trim().split(/[/\\]/).filter(Boolean).pop() || ref.trim();
+				if (!targetIds.some(x => sameTicketId(x, id))) {
+					targetIds.push(id);
+				}
+				continue;
+			}
+			if (!t) {
+				problems.push({ ref, problem: 'target ticket not found in this workspace' });
+			} else if (t.removed) {
+				problems.push({ ref, problem: `target ticket is ${t.status}` });
+			} else if (t.isWorkspaceRoot) {
+				problems.push({ ref, problem: 'target is the workspace root' });
+			} else if (sources.includes(t)) {
+				problems.push({ ref, problem: 'a ticket cannot link to itself' });
+			} else if (!targets.includes(t)) {
+				targets.push(t);
+				targetIds.push(t.id);
+			}
+		}
+		if (problems.length > 0) {
+			throw new TicketRelationValidationError(`Nothing was changed. ${problems.map(p => `${p.ref}: ${p.problem}`).join('; ')}.`, problems);
+		}
+
+		// plan every ticket's new text (each ticket written once)
+		const plans = new Map<IWorkspaceTicket, { text: string; changes: ITicketLinkChange[] }>();
+		const planFor = async (t: IWorkspaceTicket) => {
+			let p = plans.get(t);
+			if (!p) {
+				p = { text: await readTicketFileResolved(this.fileService, t.ticketMdUri), changes: [] };
+				plans.set(t, p);
+			}
+			return p;
+		};
+		const edit = async (t: IWorkspaceTicket, field: TicketRelationField, e: { add?: string[]; remove?: string[]; set?: string[] }) => {
+			const p = await planFor(t);
+			const r = editRelationIds(p.text, field, e);
+			p.text = r.text;
+			if (r.changed) {
+				const prev = p.changes.find(c => c.field === field);
+				if (prev) {
+					prev.after = r.after;
+				} else {
+					p.changes.push({ ticket_id: t.id, ticket_path: t.ticketPath, field, before: r.before, after: r.after });
+				}
+			}
+			return r;
+		};
+
+		if (linkType === 'depends_on') {
+			for (const s of sources) {
+				const ids = targetIds.map(i => i.toUpperCase()).filter(i => !sameTicketId(i, s.id));
+				await edit(s, 'Depends On', action === 'add_links' ? { add: ids } : action === 'remove_links' ? { remove: ids } : { set: ids });
+				if (typeof options.updateStatusFromDependencies === 'boolean') {
+					const p = await planFor(s);
+					p.text = setFollowDependenciesLine(p.text, options.updateStatusFromDependencies);
+				}
+			}
+		} else {
+			for (const s of sources) {
+				const r = await edit(s, 'Link To', action === 'add_links' ? { add: targetIds } : action === 'remove_links' ? { remove: targetIds } : { set: targetIds });
+				const added = r.after.filter(a => !r.before.some(b => sameTicketId(a, b)));
+				const dropped = r.before.filter(b => !r.after.some(a => sameTicketId(a, b)));
+				// both sides: also repair a target that misses the back link of an existing link
+				for (const id of action === 'remove_links' ? [] : r.after) {
+					const t = this.findTicket(all, id);
+					if (t && (added.includes(id) || !readRelationIds(t.content, 'Linked By').some(x => sameTicketId(x, s.id)))) {
+						await edit(t, 'Linked By', { add: [s.id] });
+					}
+				}
+				for (const id of action === 'remove_links' ? [...new Set([...dropped, ...targetIds])] : dropped) {
+					const t = this.findTicket(all, id);
+					if (t && !t.isWorkspaceRoot) {
+						await edit(t, 'Linked By', { remove: [s.id] });
+					}
+				}
+			}
+		}
+
+		const result: IManageTicketLinksResult = {
+			success: true, action, link_type: linkType, sources: sources.map(s => s.id), targets: targetIds, changes: [], unchanged: [], failed: []
+		};
+		for (const [t, p] of plans) {
+			const original = await readTicketFileResolved(this.fileService, t.ticketMdUri).catch(() => undefined);
+			if (p.changes.length === 0 && p.text === original) {
+				if (sources.includes(t)) {
+					result.unchanged.push(t.id);
+				}
+				continue;
+			}
+			try {
+				await writeTicketFile(this.fileService, t.ticketMdUri, p.text, actor);
+				result.changes.push(...p.changes);
+			} catch (err) {
+				result.failed.push({ ticket_id: t.id, ticket_path: t.ticketPath, error: errorText(err) });
+			}
+		}
+		if (linkType === 'depends_on') {
+			invalidateTicketDependencyIndex(this.fileService);
+		}
+		this.workspacesExplorerService.refreshCaches(workspaceRoot);
+		result.success = result.failed.length === 0;
+		return result;
 	}
 
 	/**

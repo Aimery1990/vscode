@@ -139,4 +139,49 @@ suite('Ticket relations on disk (CI-118)', () => {
 		await engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0001', worklog_record: worklog });
 		assert.strictEqual(readTicketPath(await read(at('REL-0002'))), 'REL-0002');
 	});
+
+	const links = (opts: { src: string[]; tgt: string[]; action: 'add_links' | 'remove_links' | 'set_links'; type?: 'link' | 'depends_on' }) =>
+		engine.manageLinks({ workspace_id: 'REL-0000', source_ticket_ids: opts.src, target_ticket_ids: opts.tgt, action: opts.action, link_type: opts.type, worklog_record: worklog });
+
+	test('links: a missing or Removed target is an error listing the bad IDs; nothing is written', async () => {
+		await write(at('REL-0005'), ticketMd('REL-0005', { status: 'Removed' }));
+		const before = await read(at('REL-0002'));
+		await assert.rejects(links({ src: ['REL-0002'], tgt: ['REL-0003', 'REL-0777', 'REL-0005'], action: 'add_links' }), (err: Error) =>
+			/Nothing was changed/.test(err.message) && /REL-0777: target ticket not found/.test(err.message) && /REL-0005: target ticket is Removed/.test(err.message));
+		assert.strictEqual(await read(at('REL-0002')), before);
+		assert.strictEqual(readRelationIds(await read(at('REL-0003')), 'Linked By').includes('REL-0002'), false);
+		await assert.rejects(links({ src: ['REL-0777'], tgt: ['REL-0003'], action: 'add_links' }), /source ticket not found/);
+		await assert.rejects(links({ src: ['REL-0002'], tgt: ['REL-0777'], action: 'add_links', type: 'depends_on' }), /REL-0777: target ticket not found/);
+		await assert.rejects(links({ src: ['REL-0002'], tgt: ['REL-0002'], action: 'add_links' }), /cannot link to itself/);
+	});
+
+	test('links: add writes both sides (missing lines created), set_links drops the source from the dropped target\'s Linked By', async () => {
+		await write(at('REL-0006'), '# REL-0006\n\n## Overview\n\n- **Workspace ID**: REL-0000\n- **Ticket ID**: REL-0006\n- **Ticket Type**: task\n- **Status**: Todo\n');
+		const add = await links({ src: ['REL-0006'], tgt: ['REL-0002', 'REL-0001/REL-0011'], action: 'add_links' });
+		assert.strictEqual(add.success, true);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0006')), 'Link To'), ['REL-0002', 'REL-0011']);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Linked By'), ['REL-0001', 'REL-0006']);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0001', 'REL-0011')), 'Linked By'), ['REL-0006'], 'a missing Linked By line is created');
+		const set = await links({ src: ['REL-0006'], tgt: ['REL-0003'], action: 'set_links' });
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0006')), 'Link To'), ['REL-0003']);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Linked By'), ['REL-0001']);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0001', 'REL-0011')), 'Linked By'), []);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0003')), 'Linked By'), ['REL-0011', 'REL-0004', 'REL-0006']);
+		assert.ok(set.changes.some(c => c.ticket_id === 'REL-0002' && c.field === 'Linked By'));
+		await flushTicketChangeRecorder();
+		assert.ok((await history('REL-0002')).some(c => c.field === 'linked_by'), 'Linked By changes are in the history');
+		assert.ok((await history('REL-0006')).some(c => c.field === 'link_to'));
+	});
+
+	test('links: remove_links cleans a dangling target; depends_on is one side', async () => {
+		const rem = await links({ src: ['REL-0001/REL-0011'], tgt: ['REL-0099', 'REL-0003'], action: 'remove_links' });
+		assert.strictEqual(rem.success, true);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0001', 'REL-0011')), 'Link To'), []);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0003')), 'Linked By'), ['REL-0004']);
+		const dep = await links({ src: ['REL-0002'], tgt: ['REL-0003'], action: 'add_links', type: 'depends_on' });
+		assert.deepStrictEqual(dep.changes.map(c => [c.ticket_id, c.field, c.after]), [['REL-0002', 'Depends On', ['REL-0003']]]);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0003')), 'Linked By'), ['REL-0004'], 'the target is not changed');
+		const again = await links({ src: ['REL-0002'], tgt: ['REL-0003'], action: 'add_links', type: 'depends_on' });
+		assert.deepStrictEqual([again.success, again.changes.length, again.unchanged], [true, 0, ['REL-0002']]);
+	});
 });

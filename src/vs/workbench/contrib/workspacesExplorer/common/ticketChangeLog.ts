@@ -101,6 +101,8 @@ const TICKET_MD_STANDARD_FIELDS: ReadonlyMap<string, string> = new Map([
 	['Labels', 'labels'],
 	['Current AI Agent', 'current_ai_agent'],
 	['Link To', 'link_to'],
+	// CI-118: both sides of a link are in the history
+	['Linked By', 'linked_by'],
 	['Depends On', 'depends_on'],
 	['Update Status From Dependencies', 'update_status_from_dependencies'],
 	['Independent from Parent', 'independent_from_parent'],
