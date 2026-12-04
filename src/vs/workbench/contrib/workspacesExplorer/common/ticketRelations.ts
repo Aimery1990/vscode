@@ -1,0 +1,244 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * Ticket paths and ticket relations (CI-118): pure logic shared by the AI ticket tools and the Workspaces UI.
+ *
+ * Parent / child relations are natural from the folder path: a ticket's parent is the ticket folder that contains it.
+ * Nothing records the children of a ticket (no `Sub Tickets` list, no `Parent Path` bookkeeping). Every ticket records
+ * its own place instead: `- **Ticket Path**: ANYAG-0001/ANYAG-0328/ANYAG-0329` (folder path relative to the workspace
+ * root, `/` for the workspace root ticket itself) in the Overview of `.agents/ticket.md`, next to the Ticket ID.
+ * The folder always wins: a Ticket Path that does not match the folder is a stale record (see the relation check).
+ *
+ * The managed relations are stored as ticket IDs: Link To / Linked By (two sides of one link) and Depends On (one side).
+ */
+
+export const TICKET_PATH_FIELD_KEY = 'Ticket Path';
+/** The Ticket Path of the workspace root ticket. */
+export const ROOT_TICKET_PATH = '/';
+
+function trimSlashes(p: string): string {
+	return p.replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * The Ticket Path of the folder `ticketFolderPath` in the workspace `workspaceRootPath` (both `/`-separated paths, e.g.
+ * `URI.path`): the relative segments joined by `/`, `/` for the root itself; undefined when the folder is not inside.
+ */
+export function computeTicketPath(workspaceRootPath: string, ticketFolderPath: string): string | undefined {
+	const root = trimSlashes(workspaceRootPath);
+	const folder = trimSlashes(ticketFolderPath);
+	if (folder === root) {
+		return ROOT_TICKET_PATH;
+	}
+	if (root === '') {
+		return folder;
+	}
+	if (folder.startsWith(root + '/')) {
+		return folder.slice(root.length + 1);
+	}
+	return undefined;
+}
+
+/** A Ticket Path as written by a person or an AI (`/A/B/`, `A\B`, empty) in its stored form (`A/B`, `/` for the root). */
+export function normalizeTicketPath(value: string | undefined): string {
+	const t = trimSlashes((value || '').trim());
+	return t === '' || t === '.' ? ROOT_TICKET_PATH : t;
+}
+
+/** The Ticket Path of the parent ticket (`/` for a top-level ticket), undefined for the workspace root. */
+export function parentTicketPathOf(ticketPath: string): string | undefined {
+	const p = normalizeTicketPath(ticketPath);
+	if (p === ROOT_TICKET_PATH) {
+		return undefined;
+	}
+	const idx = p.lastIndexOf('/');
+	return idx === -1 ? ROOT_TICKET_PATH : p.slice(0, idx);
+}
+
+/** Whether the ticket at `candidate` is `ancestor` itself or lies below it (Ticket Paths). */
+export function isSameOrDescendantTicketPath(candidate: string, ancestor: string): boolean {
+	const c = normalizeTicketPath(candidate);
+	const a = normalizeTicketPath(ancestor);
+	if (a === ROOT_TICKET_PATH) {
+		return true;
+	}
+	return c === a || c.startsWith(a + '/');
+}
+
+const TICKET_PATH_LINE_RE = /^-\s*\*\*Ticket Path\*\*:\s?(.*)$/;
+
+/** The recorded Ticket Path of a ticket.md (first top-level line), undefined when there is none. */
+export function readTicketPath(ticketMd: string): string | undefined {
+	for (const line of (ticketMd || '').split(/\r?\n/)) {
+		const m = line.match(TICKET_PATH_LINE_RE);
+		if (m) {
+			return m[1].trim();
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Writes the Ticket Path line: replaces the existing line, else inserts it right after the Ticket ID line (else the
+ * Workspace ID line, else the `## Overview` heading, else after the title line).
+ */
+export function setTicketPathLine(ticketMd: string, ticketPath: string): string {
+	const eol = ticketMd.includes('\r\n') ? '\r\n' : '\n';
+	const lines = ticketMd.split(/\r?\n/);
+	const line = `- **${TICKET_PATH_FIELD_KEY}**: ${normalizeTicketPath(ticketPath)}`;
+	const existing = lines.findIndex(l => TICKET_PATH_LINE_RE.test(l));
+	if (existing !== -1) {
+		lines[existing] = line;
+		return lines.join(eol);
+	}
+	const anchors = [/^-\s*\*\*Ticket ID\*\*:/, /^-\s*\*\*Workspace ID\*\*:/];
+	for (const re of anchors) {
+		const idx = lines.findIndex(l => re.test(l));
+		if (idx !== -1) {
+			lines.splice(idx + 1, 0, line);
+			return lines.join(eol);
+		}
+	}
+	const overview = lines.findIndex(l => /^##\s+Overview\s*$/.test(l));
+	if (overview !== -1) {
+		lines.splice(overview + 1, 0, '', line);
+		return lines.join(eol);
+	}
+	const title = lines.findIndex(l => /^#\s/.test(l));
+	lines.splice(title === -1 ? 0 : title + 1, 0, line);
+	return lines.join(eol);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Relations
+// ---------------------------------------------------------------------------------------------------------------
+
+export type TicketRelationField = 'Link To' | 'Linked By' | 'Depends On';
+export const TICKET_RELATION_FIELDS: readonly TicketRelationField[] = ['Link To', 'Linked By', 'Depends On'];
+
+/** The ticket ID a reference names: the last segment of a path (`/ANYAG-0001/ANYAG-0003` -> `ANYAG-0003`). */
+export function ticketIdOfRef(ref: string): string {
+	const segs = (ref || '').trim().split(/[/\\]/).filter(Boolean);
+	return segs.length > 0 ? segs[segs.length - 1] : (ref || '').trim();
+}
+
+export function sameTicketId(a: string, b: string): boolean {
+	return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/** The IDs of a relation value (`ANYAG-0001, ANYAG-0002`, `None`, ...), unique (case-insensitive), in order. */
+export function parseTicketIdList(value: string | undefined): string[] {
+	const out: string[] = [];
+	for (const raw of (value || '').split(/[,;\n]+/)) {
+		const v = raw.trim();
+		if (!v || /^(none|null|undefined|unassigned)$/i.test(v)) {
+			continue;
+		}
+		if (!out.some(o => sameTicketId(o, v))) {
+			out.push(v);
+		}
+	}
+	return out;
+}
+
+function relationLineRe(field: string): RegExp {
+	return new RegExp(`^-\\s*\\*\\*${field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\*\\*:\\s?(.*)$`);
+}
+
+/** The IDs of a top-level relation line of ticket.md (empty when the line is missing or `None`). */
+export function readRelationIds(ticketMd: string, field: TicketRelationField): string[] {
+	const re = relationLineRe(field);
+	for (const line of (ticketMd || '').split(/\r?\n/)) {
+		const m = line.match(re);
+		if (m) {
+			const ids = parseTicketIdList(m[1]);
+			return field === 'Depends On' ? ids.map(i => i.toUpperCase()) : ids;
+		}
+	}
+	return [];
+}
+
+/** Whether ticket.md has the top-level relation line at all. */
+export function hasRelationLine(ticketMd: string, field: TicketRelationField): boolean {
+	const re = relationLineRe(field);
+	return (ticketMd || '').split(/\r?\n/).some(l => re.test(l));
+}
+
+/**
+ * Writes a relation line (`None` when empty). An existing line is replaced; a missing one is added next to the other
+ * relation lines (after Depends On / Linked By / Link To), else as a new `### Link` section before the Attachments /
+ * Git sections, else at the end.
+ */
+export function setRelationLine(ticketMd: string, field: TicketRelationField, ids: readonly string[]): string {
+	const eol = ticketMd.includes('\r\n') ? '\r\n' : '\n';
+	const lines = ticketMd.split(/\r?\n/);
+	const line = `- **${field}**: ${ids.length > 0 ? ids.join(', ') : 'None'}`;
+	const re = relationLineRe(field);
+	const idx = lines.findIndex(l => re.test(l));
+	if (idx !== -1) {
+		lines[idx] = line;
+		return lines.join(eol);
+	}
+	const order: TicketRelationField[] = field === 'Link To' ? ['Linked By', 'Depends On'] : field === 'Linked By' ? ['Link To', 'Depends On'] : ['Linked By', 'Link To'];
+	for (const other of order) {
+		const at = lines.findIndex(l => relationLineRe(other).test(l));
+		if (at !== -1) {
+			// Link To goes before Linked By; the others after their anchor
+			lines.splice(field === 'Link To' && other === 'Linked By' ? at : at + 1, 0, line);
+			return lines.join(eol);
+		}
+	}
+	const linkHeading = lines.findIndex(l => /^###\s+Link\s*$/.test(l));
+	if (linkHeading !== -1) {
+		lines.splice(linkHeading + 1, 0, line);
+		return lines.join(eol);
+	}
+	const before = lines.findIndex(l => /^###\s+(Git Configuration|Attachments Links)\b/.test(l));
+	if (before !== -1) {
+		lines.splice(before, 0, '### Link', line, '');
+		return lines.join(eol);
+	}
+	const trimmed = ticketMd.replace(/\s+$/, '');
+	return `${trimmed}${eol}${eol}### Link${eol}${line}${eol}`;
+}
+
+/** Adds / removes IDs of one relation line; returns the new text and whether the list changed. */
+export function editRelationIds(ticketMd: string, field: TicketRelationField, edit: { add?: readonly string[]; remove?: readonly string[]; set?: readonly string[] }): { text: string; changed: boolean; before: string[]; after: string[] } {
+	const before = readRelationIds(ticketMd, field);
+	let after = edit.set ? parseTicketIdList(edit.set.join(',')) : [...before];
+	if (edit.remove && edit.remove.length > 0) {
+		after = after.filter(id => !edit.remove!.some(r => sameTicketId(r, id)));
+	}
+	for (const id of edit.add || []) {
+		if (!after.some(a => sameTicketId(a, id))) {
+			after.push(id);
+		}
+	}
+	if (field === 'Depends On') {
+		after = after.map(a => a.toUpperCase());
+	}
+	const changed = before.length !== after.length || before.some((b, i) => b !== after[i]);
+	if (!changed && hasRelationLine(ticketMd, field)) {
+		return { text: ticketMd, changed: false, before, after };
+	}
+	return { text: setRelationLine(ticketMd, field, after), changed, before, after };
+}
+
+/** Removes the IDs `ids` from every relation line of ticket.md; returns the new text and the fields that changed. */
+export function removeIdsFromRelations(ticketMd: string, ids: readonly string[]): { text: string; fields: TicketRelationField[] } {
+	let text = ticketMd;
+	const fields: TicketRelationField[] = [];
+	for (const field of TICKET_RELATION_FIELDS) {
+		if (!hasRelationLine(text, field)) {
+			continue;
+		}
+		const r = editRelationIds(text, field, { remove: ids });
+		if (r.changed) {
+			text = r.text;
+			fields.push(field);
+		}
+	}
+	return { text, fields };
+}

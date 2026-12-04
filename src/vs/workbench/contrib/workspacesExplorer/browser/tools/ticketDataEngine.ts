@@ -35,6 +35,7 @@ import { decodeTicketDescription, readTicketReadmeDescription, replaceTicketRead
 import { invalidateTicketDependencyIndex } from '../../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { computeTicketPath, parentTicketPathOf, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
 type IJsonObject = { [key: string]: unknown };
@@ -1039,7 +1040,7 @@ export class TicketDataEngine {
 		const value = this._extractFieldByPath(fullData, fieldPath);
 		if (value === undefined) {
 			const custom = Object.keys((fullData.self_defined_data as IJsonObject | undefined) || {});
-			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Parent Path, /Link To, /Linked By${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
+			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Path, /Link To, /Linked By${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
 		}
 		return value;
 	}
@@ -1106,7 +1107,8 @@ export class TicketDataEngine {
 			priority: parsedTicket.priority || 'Medium',
 			labels: parsedTicket.labels,
 			current_ai_agent: parsedTicket.currentAiAgent || 'None',
-			parent_path: parsedTicket.parentPath || '/',
+			// CI-118: the parent is the folder that contains the ticket (its Ticket Path, `/` for the workspace root)
+			parent_path: parentTicketPathOf(computeTicketPath(wsUri.path, paths.folderUri.path) ?? ROOT_TICKET_PATH) ?? ROOT_TICKET_PATH,
 			children: discoveredChildren,
 			profile_data: parsedTicket.profileData,
 			self_defined_data: mergedSelfDefinedData,

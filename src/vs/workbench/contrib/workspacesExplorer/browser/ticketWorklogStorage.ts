@@ -67,7 +67,6 @@ export interface ITicketStorageEnvironment {
 	configDir: URI;
 	worklogsDir: URI;
 	ticketMdUri: URI;
-	ticketsMdUri: URI;
 	instructionMdUri: URI;
 	readmeMdUri: URI;
 	worklogMdUri: URI;
@@ -118,8 +117,8 @@ export class TicketWorklogStorage {
 	}
 
 	/**
-	 * Resolves ticket configuration directories and ensures all 5 required Markdown files
-	 * (ticket.md, instruction.md, README.md, worklog.md, tickets.md) and Worklogs/ directory exist.
+	 * Resolves ticket configuration directories and ensures the Worklogs/ directory and worklog.md exist.
+	 * CI-118: no tickets.md stub (`Parent Ticket ID` / `Sub Tickets`): children are the ticket's sub-folders.
 	 */
 	public async resolveAndEnsureTicketEnvironment(entityUri: URI): Promise<ITicketStorageEnvironment> {
 		let configDir: URI;
@@ -142,7 +141,6 @@ export class TicketWorklogStorage {
 		}
 
 		const ticketMdUri = URI.joinPath(configDir, 'ticket.md');
-		const ticketsMdUri = URI.joinPath(configDir, 'tickets.md');
 		const instructionMdUri = URI.joinPath(configDir, 'instruction.md');
 		const readmeMdUri = URI.joinPath(configDir, 'README.md');
 		let worklogMdUri = URI.joinPath(configDir, 'worklog.md');
@@ -182,12 +180,6 @@ export class TicketWorklogStorage {
 			} catch { }
 		}
 
-		// Ensure tickets.md exists (Preserve all 5 required Markdown files)
-		if (!await this.fileService.exists(ticketsMdUri)) {
-			const ticketsContent = `# Tickets - ${ticketId}\n\n## Overview\n\n- **Workspace ID**: ${workspaceId}\n- **Parent Ticket ID**: ${ticketId}\n- **Ticket Type**: ${ticketType}\n\n---\n\n## Sub Tickets\n\nNone\n`;
-			await this.fileService.writeFile(ticketsMdUri, VSBuffer.fromString(ticketsContent));
-		}
-
 		// Ensure worklog.md exists with lightweight header if missing
 		if (!await this.fileService.exists(worklogMdUri)) {
 			const worklogHeader = `# Work Log - ${ticketId}\n\n## Overview\n\n- **Workspace ID**: ${workspaceId}\n- **Ticket ID**: ${ticketId}\n- **Ticket Type**: ${ticketType}\n- **Worklogs Directory**: [Worklogs](.agents/Worklogs)\n\n---\n\n`;
@@ -198,7 +190,6 @@ export class TicketWorklogStorage {
 			configDir,
 			worklogsDir,
 			ticketMdUri,
-			ticketsMdUri,
 			instructionMdUri,
 			readmeMdUri,
 			worklogMdUri,

@@ -83,7 +83,8 @@ suite('AI tools read a ticket\'s status, priority and custom fields (CI-49)', ()
 		const data = await engine.getTicketData('/ws', 'ANYAG-0042') as Record<string, unknown>;
 		assert.deepStrictEqual(
 			[data.status, data.priority, data.current_ai_agent, data.parent_path, (data.links as Record<string, string>).link_to],
-			['Blocked', 'High', 'Coder', '/ANYAG-0040', 'ANYAG-0001']
+			// CI-118: the parent comes from the folder (ANYAG-0042 lies in the workspace root), not the stale Parent Path line
+			['Blocked', 'High', 'Coder', '/', 'ANYAG-0001']
 		);
 		assert.deepStrictEqual(data.self_defined_data, { Notes: 'my note', Amount: '42' }, 'only the indented values are custom fields');
 		assert.deepStrictEqual(data.labels, ['Dev', 'Verify']);

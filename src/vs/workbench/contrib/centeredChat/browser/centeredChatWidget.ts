@@ -3325,8 +3325,8 @@ When the user request includes 'Action: "Move Ticket to OS Trash"' or 'Action: "
 1. You MUST invoke 'anyagent_delete_ticket' IMMEDIATELY without asking the user for confirmation or clarification.
 2. In your call to 'anyagent_delete_ticket':
    - 'workspace_id': Use the workspace name or code from the tag (e.g. 'neoWorkspace' or 'NEOWO').
-   - 'ticket_id': Use the ticket ID or folder name from the tag (e.g. 'NEOWO-0017' or 'x6').
-   - 'parent_path': If 'Parent Path:' is present in the tag, pass it verbatim (e.g. '/NEOWO-0004/NEOWO-0006/Demo-XXX') to disambiguate nested sub-tickets.
+   - 'ticket_id': Use the ticket ID or folder name from the tag (e.g. 'NEOWO-0017' or 'x6'), or the ticket's Ticket Path (e.g. 'NEOWO-0004/NEOWO-0006/NEOWO-0017') to disambiguate nested sub-tickets.
+   - 'parent_path': Optional. The folder path of the ticket's parent (e.g. '/NEOWO-0004/NEOWO-0006'); a ticket's parent is always the ticket folder that contains it (tickets record their own 'Ticket Path', not their children).
    - 'move_to_trash': Set to true if Action is "Move Ticket to OS Trash" or user requested moving to trash.
    - 'worklog_record': Provide a standard worklog record describing the deletion.
 3. Sub-tickets deep in the hierarchy may not be visible in collapsed top-level tree summaries. NEVER reject a valid delete/trash request claiming a ticket is missing without executing 'anyagent_delete_ticket' first!

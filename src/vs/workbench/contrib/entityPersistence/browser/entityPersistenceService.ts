@@ -20,6 +20,8 @@ import { templateForNewTicket } from '../../customModules/common/templateVersion
 import { normalizeTicketLabels } from '../../workspacesExplorer/common/ticketLabels.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
+import { resolveTicketPath } from '../../workspacesExplorer/browser/ticketRelationOps.js';
+import { ROOT_TICKET_PATH } from '../../workspacesExplorer/common/ticketRelations.js';
 import { formatTicketDescriptionValue } from '../../workspacesExplorer/common/ticketDescription.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
@@ -249,8 +251,11 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		};
 
 		const baseUri = URI.parse(snapshot.belongsToWorkspaceUri || targetFolderUri.toString());
-		const parentUri = isNewFolder ? targetFolderUri : dirname(entityFolderUri);
-		const parentRelPath = getRelativePath(parentUri, baseUri) || '.';
+		// CI-118: every ticket records its own path (relative to the workspace root, `/` for the root); the parent is
+		// the folder that contains it, nothing else records parent / child links
+		const ticketPath = type === 'workspace'
+			? ROOT_TICKET_PATH
+			: (await resolveTicketPath(this.fileService, entityFolderUri) ?? (getRelativePath(entityFolderUri, baseUri) || ROOT_TICKET_PATH));
 
 		const instructionRel = getRelativePath(instructionUri, baseUri);
 		const readmeRel = getRelativePath(readmeUri, baseUri);
@@ -345,6 +350,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		let mainMdContent = `# ${snapshot.entityName}\n\n## Overview\n\n`;
 		mainMdContent += `- **Workspace ID**: ${workspaceId}\n`;
 		mainMdContent += `- **Ticket ID**: ${ticketId}\n`;
+		mainMdContent += `- **Ticket Path**: ${ticketPath}\n`;
 		mainMdContent += `- **Ticket Type**: ${type}\n`;
 		mainMdContent += `- **Type Definition**: ${typeDefStr}\n\n`;
 
@@ -387,7 +393,6 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		if (labelNames.length > 0) {
 			mainMdContent += `- **Labels**: ${labelNames.join(', ')}\n`;
 		}
-		mainMdContent += `- **Parent Path**: ${parentRelPath}\n`;
 		mainMdContent += `- **Ego MDs Paths**:\n`;
 		mainMdContent += `  - [instruction.md](${instructionRel})\n`;
 		mainMdContent += `  - [README.md](${readmeRel})\n`;
@@ -457,10 +462,10 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		let instructionContent = `# Instruction - ${snapshot.entityName}\n\n## Overview\n\n`;
 		instructionContent += `- **Workspace ID**: ${workspaceId}\n`;
 		instructionContent += `- **Ticket ID**: ${ticketId}\n`;
+		instructionContent += `- **Ticket Path**: ${ticketPath}\n`;
 		instructionContent += `- **Ticket Type**: ${type}\n`;
 		instructionContent += `- **Ticket Type Prompt**: ${typePromptStr}\n`;
 		instructionContent += `- **Ticket Prompt**: ${ticketPromptStr}\n`;
-		instructionContent += `- **Parent Path**: ${parentRelPath}\n`;
 		if (snapshot.git && (snapshot.git.remoteUrl || snapshot.git.branch)) {
 			instructionContent += `- **Git Remote URL**: ${snapshot.git.remoteUrl || 'Inherited'}\n`;
 			instructionContent += `- **Git Branch**: ${snapshot.git.branch || 'main'}\n`;
@@ -476,10 +481,10 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		let readmeContent = `# ${snapshot.entityName}\n\n`;
 		readmeContent += `- **Workspace ID**: ${workspaceId}\n`;
 		readmeContent += `- **Ticket ID**: ${ticketId}\n`;
+		readmeContent += `- **Ticket Path**: ${ticketPath}\n`;
 		readmeContent += `- **Ticket Type**: ${type}\n`;
 		readmeContent += `- **Title**: ${snapshot.title || snapshot.entityName}\n`;
 		readmeContent += `- **Description**: ${formatTicketDescriptionValue(description)}\n`;
-		readmeContent += `- **Parent Path**: ${parentRelPath}\n`;
 		readmeContent += `- **Ego MDs Paths**:\n`;
 		readmeContent += `  - [instruction.md](${instructionRel})\n`;
 		readmeContent += `  - [README.md](${readmeRel})\n`;
@@ -493,8 +498,8 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			let workLogContent = `# Work Log - ${snapshot.entityName}\n\n## Overview\n\n`;
 			workLogContent += `- **Workspace ID**: ${workspaceId}\n`;
 			workLogContent += `- **Ticket ID**: ${ticketId}\n`;
+			workLogContent += `- **Ticket Path**: ${ticketPath}\n`;
 			workLogContent += `- **Ticket Type**: ${type}\n`;
-			workLogContent += `- **Parent Path**: ${parentRelPath}\n`;
 			workLogContent += `- **Ego MDs Paths**:\n`;
 			workLogContent += `  - [instruction.md](${instructionRel})\n`;
 			workLogContent += `  - [README.md](${readmeRel})\n`;
@@ -524,17 +529,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			await this.fileService.writeFile(workLogUri, VSBuffer.fromString(workLogContent));
 		}
 
-		// 4.5. tickets.md (Preserve all 5 required Markdown files)
-		const ticketsUri = URI.joinPath(configDir, 'tickets.md');
-		if (!await this.fileService.exists(ticketsUri)) {
-			let ticketsContent = `# Tickets - ${snapshot.entityName}\n\n## Overview\n\n`;
-			ticketsContent += `- **Workspace ID**: ${workspaceId}\n`;
-			ticketsContent += `- **Ticket ID**: ${ticketId}\n`;
-			ticketsContent += `- **Ticket Type**: ${type}\n`;
-			ticketsContent += `- **Parent Path**: ${parentRelPath}\n\n`;
-			ticketsContent += `---\n\n## Sub Tickets\n\nNone\n`;
-			await this.fileService.writeFile(ticketsUri, VSBuffer.fromString(ticketsContent));
-		}
+		// 4.5. CI-118: no tickets.md any more (it only held a `Sub Tickets` list; children are the sub-folders)
 
 		// 4.6. Dedicated Worklogs/ directory
 		const worklogsDirUri = URI.joinPath(configDir, 'Worklogs');
