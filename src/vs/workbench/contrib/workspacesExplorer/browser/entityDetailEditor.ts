@@ -57,6 +57,8 @@ import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } 
 import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
 import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
 import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOn, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
+import { editRelationIds, parseTicketIdList } from '../common/ticketRelations.js';
+import { TicketRelationOps } from './ticketRelationOps.js';
 import { readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { getTicketDependencyUpdater, invalidateTicketDependencyIndex, ITicketCompletionState } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { AFTER_A_RUN_RULE_NOTE, CompletionPanelSection, describeCompletionPanel } from '../common/ticketCompletionRule.js';
@@ -6789,6 +6791,21 @@ export class EntityDetailEditor extends EditorPane {
 			if (!target) {
 				return;
 			}
+			// CI-118: a dependency must be an existing, active ticket of this workspace; nothing is saved otherwise
+			const previous = new Set(ids.map(d => d.toUpperCase()));
+			const bad: string[] = [];
+			for (const id of next.filter(d => !previous.has(d))) {
+				const found = await this._resolveRelationTarget(id, false);
+				if (!found) {
+					bad.push(`${id} (not found in this workspace)`);
+				} else if (found.removed) {
+					bad.push(`${id} (Removed)`);
+				}
+			}
+			if (bad.length > 0) {
+				this._notificationService.error(`Depends On was not saved: ${bad.join(', ')}.`);
+				return;
+			}
 			try {
 				const content = await this._safeReadFile(target);
 				let updated = setDependsOnLine(content, next);
@@ -6990,7 +7007,11 @@ export class EntityDetailEditor extends EditorPane {
 				items: g.items.map(i => ({ value: i.status, color: g.color, isCurrent: i.isCurrent, title: i.isOutsideLifecycle ? `${i.status} (not in this ticket's lifecycle)` : `${i.status} (${i.category})` }))
 			})), async value => {
 				if (this._entityUri && value !== status) {
-					await this._workspacesExplorerService.setEntityStatus(this._entityUri, value, 'User');
+					try {
+						await this._workspacesExplorerService.setEntityStatus(this._entityUri, value, 'User');
+					} catch (err) {
+						this._notificationService.error(`Could not set the status to '${value}': ${err instanceof Error ? err.message : String(err)}`);
+					}
 				}
 			}, 'status');
 		};
@@ -9611,62 +9632,114 @@ export class EntityDetailEditor extends EditorPane {
 		return undefined;
 	}
 
-	private async _syncBidirectionalLinks(sourceTicketId: string, oldLinkToRaw: string, newLinkToRaw: string): Promise<void> {
-		if (!sourceTicketId) { return; }
+	/** CI-118: the relation logic shared with the AI ticket tools and the Workspaces pane. */
+	private _relationOpsInstance: TicketRelationOps | undefined;
+	private get _relationOps(): TicketRelationOps {
+		return this._relationOpsInstance ??= new TicketRelationOps(this._fileService, this._workspacesExplorerService);
+	}
 
-		const parseList = (raw: string | undefined): string[] => {
-			if (!raw) { return []; }
-			return raw.split(/[,;\n]+/)
-				.map(s => s.trim())
-				.filter(s => s && s !== 'None' && s !== 'null' && s !== 'undefined' && s !== 'Unassigned');
+	/**
+	 * CI-118: where a Link To / Depends On target lives: a ticket of this ticket's workspace (all levels; `removed` when
+	 * its status is in the Removed category), else (Link To only) a ticket of another workspace; undefined when missing.
+	 */
+	private async _resolveRelationTarget(targetId: string, allowOtherWorkspaces: boolean): Promise<{ uri: URI; removed: boolean } | undefined> {
+		if (this._entityUri) {
+			try {
+				const root = await this._relationOps.workspaceRootOf(this._entityUri);
+				if (root) {
+					const t = this._relationOps.findTicket(await this._relationOps.scanWorkspaceTickets(root), targetId);
+					if (t) {
+						return { uri: t.ticketMdUri, removed: t.removed };
+					}
+				}
+			} catch (err) {
+				console.error(`Failed to scan the workspace for ${targetId}:`, err);
+			}
+		}
+		if (!allowOtherWorkspaces) {
+			return undefined;
+		}
+		const uri = await this._findTicketUriById(targetId);
+		return uri && await this._fileService.exists(uri) ? { uri, removed: false } : undefined;
+	}
+
+	/**
+	 * CI-118: the Link To targets added by an edit that are missing or Removed. When there are any, the caller shows the
+	 * error and does not save the new Link To.
+	 */
+	private async _invalidLinkToTargets(oldLinkToRaw: string, newLinkToRaw: string): Promise<string[]> {
+		const oldList = parseTicketIdList(oldLinkToRaw);
+		const added = parseTicketIdList(newLinkToRaw).filter(id => !oldList.some(o => o.toLowerCase() === id.toLowerCase()));
+		const bad: string[] = [];
+		for (const id of added) {
+			const target = await this._resolveRelationTarget(id, true);
+			if (!target) {
+				bad.push(`${id} (not found)`);
+			} else if (target.removed) {
+				bad.push(`${id} (Removed)`);
+			}
+		}
+		return bad;
+	}
+
+	/**
+	 * Keeps the targets' Linked By in step with this ticket's Link To edit. CI-118: returns the failures (target missing,
+	 * write failed) instead of only logging them; the caller shows them.
+	 */
+	private async _syncBidirectionalLinks(sourceTicketId: string, oldLinkToRaw: string, newLinkToRaw: string): Promise<string[]> {
+		if (!sourceTicketId) { return []; }
+
+		const oldList = parseTicketIdList(oldLinkToRaw);
+		const newList = parseTicketIdList(newLinkToRaw);
+		const has = (list: string[], id: string) => list.some(x => x.toLowerCase() === id.toLowerCase());
+		const added = newList.filter(id => !has(oldList, id));
+		const removed = oldList.filter(id => !has(newList, id));
+		const failures: string[] = [];
+
+		const update = async (targetId: string, op: 'add' | 'remove') => {
+			const target = await this._resolveRelationTarget(targetId, true);
+			if (!target) {
+				if (op === 'add') {
+					failures.push(`${targetId}: ticket not found, its Linked By was not updated`);
+				}
+				return;
+			}
+			try {
+				const content = await this._safeReadFile(target.uri);
+				const r = editRelationIds(content, 'Linked By', op === 'add' ? { add: [sourceTicketId] } : { remove: [sourceTicketId] });
+				if (r.changed) {
+					await writeTicketFile(this._fileService, target.uri, r.text, 'User');
+				}
+			} catch (err) {
+				failures.push(`${targetId}: could not write its Linked By (${err instanceof Error ? err.message : String(err)})`);
+			}
 		};
+		for (const targetId of added) {
+			await update(targetId, 'add');
+		}
+		for (const targetId of removed) {
+			await update(targetId, 'remove');
+		}
+		return failures;
+	}
 
-		const oldList = parseList(oldLinkToRaw);
-		const newList = parseList(newLinkToRaw);
-
-		const added = newList.filter(id => !oldList.includes(id));
-		const removed = oldList.filter(id => !newList.includes(id));
-
-		if (added.length === 0 && removed.length === 0) {
+	/** CI-118: validates and syncs a Link To edit of a save; drops it from `metadata` when a target is missing or Removed. */
+	private async _applyLinkToEdit(metadata: { [key: string]: string } | undefined): Promise<void> {
+		if (!metadata || metadata['Link To'] === undefined) {
 			return;
 		}
-
-		// 1. For each added target, add sourceTicketId to target's Linked By
-		for (const targetId of added) {
-			const targetUri = await this._findTicketUriById(targetId);
-			if (targetUri && (await this._fileService.exists(targetUri))) {
-				try {
-					const content = await this._safeReadFile(targetUri);
-					const meta = this._parseMetadata(content);
-					const existingLinkedBy = parseList(meta['Linked By']);
-					if (!existingLinkedBy.includes(sourceTicketId)) {
-						existingLinkedBy.push(sourceTicketId);
-						const updatedLinkedBy = existingLinkedBy.join(', ');
-						const newContent = this._updateTicketMdContent(content, { 'Linked By': updatedLinkedBy });
-						await writeTicketFile(this._fileService, targetUri, newContent, 'User');
-					}
-				} catch (err) {
-					console.error(`Failed to sync Linked By to target ${targetId}:`, err);
-				}
-			}
+		const oldLinkTo = this._lastParsedData?.linkTo || 'None';
+		const newLinkTo = metadata['Link To'];
+		const bad = await this._invalidLinkToTargets(oldLinkTo, newLinkTo);
+		if (bad.length > 0) {
+			delete metadata['Link To'];
+			this._notificationService.error(`Link To was not saved: ${bad.join(', ')}. Pick existing, active tickets.`);
+			return;
 		}
-
-		// 2. For each removed target, remove sourceTicketId from target's Linked By
-		for (const targetId of removed) {
-			const targetUri = await this._findTicketUriById(targetId);
-			if (targetUri && (await this._fileService.exists(targetUri))) {
-				try {
-					const content = await this._safeReadFile(targetUri);
-					const meta = this._parseMetadata(content);
-					const existingLinkedBy = parseList(meta['Linked By']);
-					const filtered = existingLinkedBy.filter(id => id !== sourceTicketId);
-					const updatedLinkedBy = filtered.length > 0 ? filtered.join(', ') : 'None';
-					const newContent = this._updateTicketMdContent(content, { 'Linked By': updatedLinkedBy });
-					await writeTicketFile(this._fileService, targetUri, newContent, 'User');
-				} catch (err) {
-					console.error(`Failed to remove Linked By from target ${targetId}:`, err);
-				}
-			}
+		const currentTicketId = this._lastParsedData?.ticketId || this._entityName || '';
+		const failures = await this._syncBidirectionalLinks(currentTicketId, oldLinkTo, newLinkTo);
+		if (failures.length > 0) {
+			this._notificationService.error(`Link To saved, but the linked tickets were not all updated: ${failures.join('; ')}`);
 		}
 	}
 
@@ -10128,12 +10201,7 @@ export class EntityDetailEditor extends EditorPane {
 			case 'saveTitleAndDescription':
 			case 'saveDescription': {
 				try {
-					if (e.metadata && e.metadata['Link To'] !== undefined) {
-						const oldLinkTo = this._lastParsedData?.linkTo || 'None';
-						const newLinkTo = e.metadata['Link To'];
-						const currentTicketId = this._lastParsedData?.ticketId || this._entityName || '';
-						await this._syncBidirectionalLinks(currentTicketId, oldLinkTo, newLinkTo);
-					}
+					await this._applyLinkToEdit(e.metadata);
 					if (this._readmeUri) {
 						if (!(await this._fileService.exists(this._readmeUri))) {
 							const parentDir = dirname(this._readmeUri);
@@ -10210,12 +10278,7 @@ export class EntityDetailEditor extends EditorPane {
 			}
 			case 'saveMetadata': {
 				try {
-					if (e.metadata && e.metadata['Link To'] !== undefined) {
-						const oldLinkTo = this._lastParsedData?.linkTo || 'None';
-						const newLinkTo = e.metadata['Link To'];
-						const currentTicketId = this._lastParsedData?.ticketId || this._entityName || '';
-						await this._syncBidirectionalLinks(currentTicketId, oldLinkTo, newLinkTo);
-					}
+					await this._applyLinkToEdit(e.metadata);
 					if (this._ticketFileUri) {
 						const content = await this._safeReadFile(this._ticketFileUri);
 						// CI-109: merged with the file; an empty set changes no component value (it used to clear them all)

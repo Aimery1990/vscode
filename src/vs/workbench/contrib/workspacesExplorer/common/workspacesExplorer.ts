@@ -229,7 +229,10 @@ export interface IWorkspacesExplorerService {
 	scanWorkspaceChildrenPaginated(workspaceUri: URI, includeRemoved?: boolean, limit?: number): Promise<IWorkspaceChildrenPage>;
 	detectCustomEntityTypeFromDisk(childUri: URI): Promise<ResourceType>;
 	detectCustomEntityStatusFromDisk(childUri: URI): Promise<string | undefined>;
-	/** Writes a ticket's status; the change is recorded in its work log as `actor` (default User, CI-50). */
+	/**
+	 * Writes a ticket's status; the change is recorded in its work log as `actor` (default User, CI-50). Rejects when the
+	 * folder has no ticket.md or the write fails (CI-118); callers show the error.
+	 */
 	setEntityStatus(entityUri: URI, status: string, actor?: TicketChangeActorInput): Promise<void>;
 	/**
 	 * Restores a removed ticket (UI-19) to the status it had right before it was (last) moved to a Removed category

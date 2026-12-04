@@ -13,7 +13,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
-import { TicketRelationOps } from './ticketRelationOps.js';
+import { ITicketDeleteResult, TicketRelationOps } from './ticketRelationOps.js';
 import { formatTicketRelationReport } from '../common/ticketRelations.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -833,6 +833,30 @@ export class MainWorkspaceViewPane extends ViewPane {
 		await this.renderContent();
 	}
 
+	/** Drops items lying inside another item of the list (their ancestor's delete / removal covers them). */
+	private _topLevelItems(items: readonly IWorkspaceChildItem[]): IWorkspaceChildItem[] {
+		const unique = new Map<string, IWorkspaceChildItem>();
+		for (const item of items) {
+			unique.set(item.uri.toString(), item);
+		}
+		const all = [...unique.values()];
+		return all.filter(item => !all.some(other => other !== item && this.uriIdentityService.extUri.isEqualOrParent(item.uri, other.uri)));
+	}
+
+	private _isTicketItem(item: IWorkspaceChildItem): boolean {
+		return item.type !== 'file' && item.type !== 'folder';
+	}
+
+	/** One line per failed step of a shared delete / removal (CI-118). */
+	private _deleteFailureLines(res: ITicketDeleteResult): string[] {
+		return [
+			...res.errors,
+			...res.references_failed.map(f => `references in ${f.ticket_id} not removed (${f.error})`),
+			...res.records_failed.map(f => `no record on ${f.ticket_id} (${f.error})`),
+			...res.status_failed.map(f => `status of ${f.ticket_id} not set (${f.error})`)
+		];
+	}
+
 	private async deleteSelectedItems(explicitItems?: IWorkspaceChildItem[]): Promise<void> {
 		const rawItems = explicitItems && explicitItems.length > 0
 			? explicitItems
@@ -843,15 +867,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 
 		// Deduplicate and filter out descendants whose parent directory is also in the delete list
-		const uniqueByPath = new Map<string, IWorkspaceChildItem>();
-		for (const item of rawItems) {
-			uniqueByPath.set(item.uri.fsPath, item);
-		}
-		const allPaths = Array.from(uniqueByPath.keys());
-		const topLevelItems = Array.from(uniqueByPath.values()).filter(item => {
-			const p = item.uri.fsPath;
-			return !allPaths.some(other => other !== p && p.startsWith(other + '/'));
-		});
+		const topLevelItems = this._topLevelItems(rawItems);
 
 		const itemLabels = topLevelItems.slice(0, 8).map(it => {
 			const snap = this.workspacesExplorerService.getMetadataSnapshot(it.uri);
@@ -863,12 +879,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 			itemLabels.push(`...and ${topLevelItems.length - 8} more`);
 		}
 
+		const hasTickets = topLevelItems.some(it => this._isTicketItem(it));
 		const confirmRes = await this.dialogService.confirm({
 			type: 'warning',
 			message: topLevelItems.length === 1
 				? `Delete '${itemLabels[0]}'?`
 				: `Delete ${topLevelItems.length} selected items?`,
-			detail: `The following item(s) will be moved to Trash:\n\n${itemLabels.map(l => `• ${l}`).join('\n')}`,
+			detail: `The following item(s) will be moved to Trash:\n\n${itemLabels.map(l => `• ${l}`).join('\n')}${hasTickets ? '\n\nTheir child tickets go with them. Their IDs are first removed from Link To, Linked By and Depends On of the other tickets.' : ''}`,
 			primaryButton: topLevelItems.length === 1 ? 'Delete' : `Delete ${topLevelItems.length} Items`,
 			cancelButton: 'Cancel'
 		});
@@ -878,27 +895,49 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 
 		// Close any open editor tabs belonging to the deleted items
-		for (const editorIdentifier of this.editorService.editors) {
-			const resource = editorIdentifier.resource;
-			const wfUri = (editorIdentifier as EditorInput & { workflowUri?: URI }).workflowUri;
-			const targetUri = wfUri || resource;
-			if (targetUri) {
-				const shouldClose = topLevelItems.some(it =>
-					this.uriIdentityService.extUri.isEqualOrParent(targetUri, it.uri)
-				);
-				if (shouldClose) {
-					try {
-						const groups = this.editorService.findEditors(editorIdentifier);
-						for (const g of groups) {
-							await g.group.closeEditor(editorIdentifier);
-						}
-					} catch { }
-				}
-			}
-		}
+		await this._closeEditorsUnder(topLevelItems.map(it => it.uri));
 
 		let deletedCount = 0;
+		let cleanedTickets = 0;
+		const failures: string[] = [];
 		for (const item of topLevelItems) {
+			const label = item.ticketId || item.name;
+			if (this._isTicketItem(item)) {
+				// CI-118: the shared logic of anyagent_delete_ticket (references cleaned and records written first)
+				try {
+					const res = await this._relationOps.deleteTicketTree(item.uri, { mode: 'trash', actor: 'User', source: 'Workspaces pane: Delete' });
+					cleanedTickets += res.references_cleaned.length;
+					if (res.moved_to_os_trash) {
+						deletedCount++;
+					}
+					const lines = this._deleteFailureLines(res);
+					if (lines.length > 0) {
+						failures.push(`${label}: ${lines.join('; ')}`);
+					}
+				} catch (err) {
+					failures.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+				}
+				continue;
+			}
+			if (item.type === 'folder') {
+				// a plain folder may hold tickets: their IDs leave the other tickets' relations first
+				try {
+					const root = await this._relationOps.workspaceRootOf(item.uri);
+					if (root) {
+						const all = await this._relationOps.scanWorkspaceTickets(root);
+						const inside = all.filter(t => this.uriIdentityService.extUri.isEqualOrParent(t.folderUri, item.uri));
+						if (inside.length > 0) {
+							const refs = await this._relationOps.removeReferences(all, inside.map(t => t.id), inside, 'User');
+							cleanedTickets += refs.cleaned.length;
+							if (refs.failed.length > 0) {
+								failures.push(`${label}: ${refs.failed.map(f => `references in ${f.ticket_id} not removed (${f.error})`).join('; ')}`);
+							}
+						}
+					}
+				} catch (err) {
+					failures.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+				}
+			}
 			try {
 				await this.fileService.del(item.uri, { recursive: true, useTrash: true });
 				deletedCount++;
@@ -907,7 +946,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					await this.fileService.del(item.uri, { recursive: true, useTrash: false });
 					deletedCount++;
 				} catch (err) {
-					this.notificationService.error(`Failed to delete '${item.name}': ${err}`);
+					failures.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
 				}
 			}
 		}
@@ -915,7 +954,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 		this.selectedItemIds.clear();
 		this.selectedItemId = undefined;
 		this.lastSelectedAnchorId = undefined;
-		this.notificationService.info(`Deleted ${deletedCount} item(s).`);
+		if (failures.length > 0) {
+			this.notificationService.error(`Delete: ${failures.join(' | ')}`);
+		}
+		this.notificationService.info(`Deleted ${deletedCount} item(s).${cleanedTickets > 0 ? ` References removed from ${cleanedTickets} other ticket(s).` : ''}`);
 		await this.renderContent();
 	}
 
@@ -949,20 +991,34 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (items.length === 0) {
 			return;
 		}
+		// CI-118: the shared logic of anyagent_delete_ticket: each ticket and its children become Removed after their IDs
+		// left Link To / Linked By / Depends On of the other tickets; each one gets a record
 		let updatedCount = 0;
-		for (const item of items) {
-			if (item.type === 'file' || item.type === 'folder') {
-				continue;
-			}
+		let cascaded = 0;
+		let cleanedTickets = 0;
+		const failures: string[] = [];
+		for (const item of this._topLevelItems(items).filter(it => this._isTicketItem(it))) {
+			const label = item.ticketId || item.name;
 			try {
-				// CI-95: the first Removed-category status of the ticket's template
-				const removedStatus = (await this.workspacesExplorerService.getStatusInfoForTicket(item.uri, item.type)).removedStatus;
-				await this.workspacesExplorerService.setEntityStatus(item.uri, removedStatus);
-				updatedCount++;
-			} catch { }
+				const res = await this._relationOps.deleteTicketTree(item.uri, { mode: 'remove', actor: 'User', source: 'Workspaces pane: Remove from Workspace' });
+				if (res.status_set_to) {
+					updatedCount++;
+				}
+				cascaded += res.cascaded_child_tickets.length;
+				cleanedTickets += res.references_cleaned.length;
+				const lines = this._deleteFailureLines(res);
+				if (lines.length > 0) {
+					failures.push(`${label}: ${lines.join('; ')}`);
+				}
+			} catch (err) {
+				failures.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+			}
 		}
 		this.selectedItemIds.clear();
-		this.notificationService.info(`Marked ${updatedCount} ticket(s) as Removed.`);
+		if (failures.length > 0) {
+			this.notificationService.error(`Remove from Workspace: ${failures.join(' | ')}`);
+		}
+		this.notificationService.info(`Marked ${updatedCount} ticket(s) as Removed${cascaded > 0 ? ` (with ${cascaded} child ticket(s))` : ''}.${cleanedTickets > 0 ? ` References removed from ${cleanedTickets} other ticket(s).` : ''}`);
 		await this.renderContent();
 	}
 
@@ -1085,7 +1141,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const runForAll = async (label: string, apply: (item: IWorkspaceChildItem) => Promise<boolean>) => {
 			let changed = 0;
 			let skipped = 0;
-			let failed = 0;
+			const failures: string[] = [];
 			for (const item of targets) {
 				try {
 					if (await apply(item)) {
@@ -1094,12 +1150,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 						skipped++;
 					}
 				} catch (err) {
-					failed++;
+					failures.push(`${item.ticketId || item.name}: ${err instanceof Error ? err.message : String(err)}`);
 					console.error(`[WorkspacesExplorer] Failed to set ${label} of '${item.name}':`, err);
 				}
 			}
-			if (failed > 0) {
-				this.notificationService.error(`Failed to set ${label} of ${failed} ticket(s).`);
+			if (failures.length > 0) {
+				this.notificationService.error(`Failed to set ${label} of ${failures.length} ticket(s): ${failures.join('; ')}`);
 			}
 			if (skipped > 0) {
 				this.notificationService.info(`Set ${label} of ${changed} ticket(s); ${skipped} skipped (value not in their lifecycle).`);

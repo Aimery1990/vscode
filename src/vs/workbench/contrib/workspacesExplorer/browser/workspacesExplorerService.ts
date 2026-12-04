@@ -1973,31 +1973,23 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 	public async setEntityStatus(entityUri: URI, newStatus: string, actor?: TicketChangeActorInput): Promise<void> {
 		this._invalidateCacheForUri(entityUri);
-		const configDir = URI.joinPath(entityUri, '.agents');
-		const ticketUri = URI.joinPath(configDir, 'ticket.md');
-		const rootTicketUri = URI.joinPath(entityUri, 'ticket.md');
-		let targetUri: URI | undefined;
-
-		if (await this.fileService.exists(ticketUri)) {
-			targetUri = ticketUri;
-		} else if (await this.fileService.exists(rootTicketUri)) {
-			targetUri = rootTicketUri;
+		// CI-118: a missing ticket.md or a failed write is an error for the caller (it used to be logged and ignored)
+		const targetUri = await this._resolveTicketMdUri(entityUri);
+		if (!targetUri) {
+			throw new Error(`No ticket.md found in '${entityUri.fsPath}': the status was not set.`);
 		}
-
-		if (targetUri) {
-			try {
-				const content = await this.fileService.readFile(targetUri);
-				const text = content.value.toString();
-				// CI-53: the ticket's own top-level Status line; the first "- **Status**:" anywhere could be an indented
-				// custom field named Status (in Self Defined Data, which comes before the ticket's Status line)
-				const updated = setTicketStatusLine(text, newStatus) ?? (text + `\n- **Status**: ${newStatus}\n`);
-				await writeTicketFile(this.fileService, targetUri, updated, actor);
-				this._invalidateCacheForUri(entityUri);
-			} catch (err) {
-				console.error('Failed to update status in ticket.md:', err);
-			}
+		try {
+			const text = (await this.fileService.readFile(targetUri)).value.toString();
+			// CI-53: the ticket's own top-level Status line; the first "- **Status**:" anywhere could be an indented
+			// custom field named Status (in Self Defined Data, which comes before the ticket's Status line)
+			const updated = setTicketStatusLine(text, newStatus) ?? (text + `\n- **Status**: ${newStatus}\n`);
+			await writeTicketFile(this.fileService, targetUri, updated, actor);
+		} catch (err) {
+			throw new Error(`Could not write the status of '${entityUri.fsPath}': ${err instanceof Error ? err.message : String(err)}`);
+		} finally {
+			this._invalidateCacheForUri(entityUri);
+			this._onDidChangeWorkspaces.fire();
 		}
-		this._onDidChangeWorkspaces.fire();
 	}
 
 	private async _resolveTicketMdUri(entityUri: URI): Promise<URI | undefined> {
