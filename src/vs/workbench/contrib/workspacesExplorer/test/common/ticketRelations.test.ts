@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	computeTicketPath, editRelationIds, isSameOrDescendantTicketPath, normalizeTicketPath, parentTicketPathOf, parseTicketIdList, readRelationIds,
+	computeTicketPath, editRelationIds, findTicketRelationIssues, formatTicketRelationReport, ITicketRelationSnapshot, planRelationFixes, isSameOrDescendantTicketPath, normalizeTicketPath, parentTicketPathOf, parseTicketIdList, readRelationIds,
 	readTicketPath, removeIdsFromRelations, setRelationLine, setTicketPathLine, ticketIdOfRef
 } from '../../common/ticketRelations.js';
 
@@ -105,5 +105,48 @@ suite('ticketRelations: Link To / Linked By / Depends On lines (CI-118a)', () =>
 		assert.strictEqual(same.text, s2.text);
 		const created = editRelationIds(TICKET, 'Depends On', { set: [] });
 		assert.ok(created.text.includes('- **Depends On**: None'));
+	});
+});
+
+suite('ticketRelations: relation check (CI-118d)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const snap = (id: string, path: string, o: Partial<ITicketRelationSnapshot> = {}): ITicketRelationSnapshot => ({
+		id, ticketPath: path, recordedPath: path, removed: false, isWorkspaceRoot: path === '/', linkTo: [], linkedBy: [], dependsOn: [], ...o
+	});
+
+	test('finds dangling / Removed targets, one-sided links both ways, Ticket Path problems, duplicate IDs', () => {
+		const tickets = [
+			snap('W-0000', '/'),
+			snap('W-0001', 'W-0001', { linkTo: ['W-0002', 'W-0003'], dependsOn: ['W-0099'] }),
+			snap('W-0002', 'W-0002', { linkedBy: [] }),
+			snap('W-0003', 'W-0003', { removed: true, recordedPath: undefined }),
+			snap('W-0004', 'W-0001/W-0004', { linkedBy: ['W-0002'], recordedPath: 'W-0004' }),
+			snap('W-0005', 'W-0005', { linkTo: ['W-0006'] }),
+			snap('W-0006', 'W-0006', { linkedBy: ['W-0005'] }),
+			snap('W-0007', 'A/W-0007'), snap('W-0007', 'B/W-0007')
+		];
+		const issues = findTicketRelationIssues(tickets);
+		const keys = issues.map(i => `${i.ticket_id}|${i.field}|${i.value}|${i.problem}`).sort();
+		assert.deepStrictEqual(keys, [
+			'W-0001|Depends On|W-0099|missing_target',
+			'W-0001|Link To|W-0002|one_sided',
+			'W-0001|Link To|W-0003|removed_target',
+			'W-0003|Ticket Path|(missing)|missing_ticket_path',
+			'W-0004|Linked By|W-0002|one_sided',
+			'W-0004|Ticket Path|W-0004|wrong_ticket_path',
+			'W-0007|Ticket ID|W-0007|duplicate_ticket_id'
+		]);
+		const fixes = planRelationFixes(issues, tickets);
+		const byPath = (p: string) => fixes.find(f => f.ticket_path === p);
+		assert.deepStrictEqual(byPath('W-0001')?.remove, { 'Link To': ['W-0003'], 'Depends On': ['W-0099'] });
+		assert.deepStrictEqual(byPath('W-0002')?.add, { 'Linked By': ['W-0001'] }, 'the one-sided Link To gets its Linked By back');
+		assert.deepStrictEqual([byPath('W-0001/W-0004')?.remove, byPath('W-0001/W-0004')?.ticketPath], [{ 'Linked By': ['W-0002'] }, 'W-0001/W-0004']);
+		assert.strictEqual(byPath('W-0003')?.ticketPath, 'W-0003');
+		assert.ok(!fixes.some(f => f.ticket_id === 'W-0007'), 'duplicate IDs are not fixed');
+		const text = formatTicketRelationReport('WS', tickets.length, issues, 2);
+		assert.ok(text.startsWith('7 issue(s) in 9 ticket(s) of WS:\n'));
+		assert.ok(text.endsWith('...and 5 more'));
+		assert.strictEqual(formatTicketRelationReport('WS', 3, []), 'No relation issues in 3 ticket(s) of WS.');
 	});
 });

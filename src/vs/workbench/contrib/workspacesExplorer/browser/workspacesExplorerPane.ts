@@ -14,6 +14,7 @@ import { IViewDescriptorService } from '../../../common/views.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { TicketRelationOps } from './ticketRelationOps.js';
+import { formatTicketRelationReport } from '../common/ticketRelations.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -774,6 +775,61 @@ export class MainWorkspaceViewPane extends ViewPane {
 		this.workspacesExplorerService.refreshCaches(root);
 		this.selectedItemIds.clear();
 		this.selectedItemId = undefined;
+		await this.renderContent();
+	}
+
+	/**
+	 * CI-118: "Check Ticket Relations" on a workspace card: the read-only check (dangling / Removed / one-sided links and
+	 * dependencies, missing or wrong Ticket Paths) shown in a dialog; Fix runs only after a second confirmation.
+	 */
+	private async _checkTicketRelations(ws: IWorkspaceItem): Promise<void> {
+		const root = ws.uri.path.endsWith('.code-workspace') ? dirname(ws.uri) : ws.uri;
+		let report;
+		try {
+			report = await this._relationOps.checkRelations(root);
+		} catch (err) {
+			this.notificationService.error(`Could not check the ticket relations of '${ws.name}': ${err instanceof Error ? err.message : String(err)}`);
+			return;
+		}
+		const fullText = formatTicketRelationReport(ws.name, report.tickets_checked, report.issues);
+		const buttons: { label: string; run: () => 'fix' | 'copy' }[] = [];
+		if (report.fixable_count > 0) {
+			buttons.push({ label: `Fix ${report.fixable_count} Issue(s)...`, run: () => 'fix' });
+		}
+		if (report.issue_count > 0) {
+			buttons.push({ label: 'Copy Report', run: () => 'copy' });
+		}
+		const { result } = await this.dialogService.prompt<'fix' | 'copy' | 'close'>({
+			type: report.issue_count > 0 ? 'warning' : 'info',
+			message: report.issue_count > 0 ? `Ticket relations of '${ws.name}': ${report.issue_count} issue(s)` : `Ticket relations of '${ws.name}': no issues`,
+			detail: formatTicketRelationReport(ws.name, report.tickets_checked, report.issues, 30),
+			buttons,
+			cancelButton: { label: 'Close', run: () => 'close' }
+		});
+		if (result === 'copy') {
+			await this.clipboardService.writeText(fullText);
+			this.notificationService.info(`Copied the relation report of '${ws.name}'.`);
+			return;
+		}
+		if (result !== 'fix') {
+			return;
+		}
+		const confirm = await this.dialogService.confirm({
+			type: 'warning',
+			message: `Fix ${report.fixable_count} relation issue(s) in '${ws.name}'?`,
+			detail: 'Links and dependencies to missing or Removed tickets are removed, a missing Linked By is added to the linked ticket, a Linked By without the matching Link To is removed, and Ticket Paths are written from the folders. Each change is recorded in the ticket\'s history. Duplicate Ticket IDs are not changed.',
+			primaryButton: 'Fix',
+			cancelButton: 'Cancel'
+		});
+		if (!confirm.confirmed) {
+			return;
+		}
+		const fix = await this._relationOps.fixRelationIssues(root, 'User');
+		if (fix.success) {
+			this.notificationService.info(`Fixed the relations of ${fix.fixed.length} ticket(s) in '${ws.name}'.${fix.not_fixed.length > 0 ? ` ${fix.not_fixed.length} issue(s) need a manual fix.` : ''}`);
+		} else {
+			this.notificationService.error(`Fixed ${fix.fixed.length} ticket(s) in '${ws.name}'; could not fix: ${fix.failed.map(f => `${f.ticket_id} (${f.error})`).join('; ')}`);
+		}
 		await this.renderContent();
 	}
 
@@ -2241,6 +2297,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 							this._showRemovedItems = !this._showRemovedItems;
 							this._storageService.store('anyagent.workspacesExplorer.showRemovedItems', this._showRemovedItems, StorageScope.PROFILE, StorageTarget.USER);
 							this.renderContent();
+						}),
+						// CI-118: read-only relation check (Fix only after a confirmation)
+						new Action('check_ticket_relations', 'Check Ticket Relations', ThemeIcon.asClassName(Codicon.checklist), true, async () => {
+							await this._checkTicketRelations(ws);
 						}),
 						// UI-91: removing and trashing are done by the user directly, not through Agent Central
 						new Action('remove_entry', 'Remove Entry from Explorer', ThemeIcon.asClassName(Codicon.close), true, async () => {

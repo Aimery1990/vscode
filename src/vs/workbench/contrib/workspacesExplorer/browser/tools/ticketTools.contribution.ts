@@ -12,7 +12,7 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { TicketDataEngine } from './ticketDataEngine.js';
 import { AddExistingWorkspaceTool, CreateWorkspaceTool, IWorkspaceToolServices, ListWorkspacesTool } from './workspaceTools.js';
-import { CreateTicketTool, DeleteTicketTool, GetTicketDataTool, GetTicketHistoryTool, ManageLinksTool, MoveTicketTool, OperateTicketTableTool, QueryWorkspaceTreeTool, UpdateTicketTool } from './ticketTools.js';
+import { CheckTicketRelationsTool, CreateTicketTool, DeleteTicketTool, GetTicketDataTool, GetTicketHistoryTool, ManageLinksTool, MoveTicketTool, OperateTicketTableTool, QueryWorkspaceTreeTool, UpdateTicketTool } from './ticketTools.js';
 
 export class TicketToolsContribution extends Disposable implements IWorkbenchContribution {
 
@@ -39,6 +39,7 @@ export class TicketToolsContribution extends Disposable implements IWorkbenchCon
 		const operateTableTool = new OperateTicketTableTool(engine);
 		const historyTool = new GetTicketHistoryTool(engine);
 		const moveTool = new MoveTicketTool(engine);
+		const checkRelationsTool = new CheckTicketRelationsTool(engine);
 
 		this._register(toolsService.registerTool(getTool.getToolData(), getTool));
 		this._register(toolsService.registerTool(createTool.getToolData(), createTool));
@@ -49,6 +50,7 @@ export class TicketToolsContribution extends Disposable implements IWorkbenchCon
 		this._register(toolsService.registerTool(operateTableTool.getToolData(), operateTableTool));
 		this._register(toolsService.registerTool(historyTool.getToolData(), historyTool));
 		this._register(toolsService.registerTool(moveTool.getToolData(), moveTool));
+		this._register(toolsService.registerTool(checkRelationsTool.getToolData(), checkRelationsTool));
 
 		// CI-113: create a workspace / add an existing one; it shows up in the Workspaces pane right away
 		const workspaceServices: IWorkspaceToolServices = { workspacesExplorerService, fileService, pathService, viewsService };

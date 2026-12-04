@@ -3278,6 +3278,7 @@ AVAILABLE ANYAGENT TOOLS:
 - anyagent_run_ticket: Run one ticket exactly like its Run button (same last run record, same Check judging, same "After a run" status change). Only when the user asks to run it; returns success, the failed step and reason, each Check, the ignored failures and each step's output; a step with status "skipped" (reason "disabled") did NOT run, so never say it ran or executed normally. include_children: true runs its descendant tickets first (deepest first), then the ticket, and returns each one's outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket's final Status.
 - anyagent_manage_links: Add, remove, or set Link To (both sides kept consistent) or Depends On between existing tickets of one workspace (supports 1-to-N, N-to-1, N-to-M); missing or Removed targets are refused.
 - anyagent_move_ticket: Move a ticket (with its child tickets) under another ticket of the same workspace or to the workspace root; a ticket's parent is the folder that contains it.
+- anyagent_check_ticket_relations: Read-only check of a workspace: Link To / Linked By / Depends On naming missing or Removed tickets, one-sided links, missing or wrong Ticket Paths.
 - anyagent_list_custom_modules: List existing custom modules, Base Primitives catalog, and reusable classes.
 - anyagent_generate_custom_module: Synthesize and register a new Custom Module (entity type schema) or update an existing module with Type Definition, Type Prompt, and fields composed from Base Primitives and Reusable Classes.
 - anyagent_toggle_custom_module_status: Disable (deactivate) or re-enable an existing custom module so it hides or shows in ticket type options.
@@ -3960,6 +3961,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			'anyagent_run_ticket',
 			'anyagent_manage_links',
 			'anyagent_move_ticket',
+			'anyagent_check_ticket_relations',
 			'anyagent_list_custom_modules',
 			'anyagent_generate_custom_module',
 			'anyagent_toggle_custom_module_status',
@@ -3994,6 +3996,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			'anyagent_run_ticket',
 			'anyagent_manage_links',
 			'anyagent_move_ticket',
+			'anyagent_check_ticket_relations',
 			'anyagent_list_custom_modules',
 			'anyagent_generate_custom_module',
 			'anyagent_toggle_custom_module_status',
@@ -4031,6 +4034,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			'anyagent_run_ticket',
 			'anyagent_manage_links',
 			'anyagent_move_ticket',
+			'anyagent_check_ticket_relations',
 			'anyagent_list_custom_modules',
 			'anyagent_generate_custom_module',
 			'anyagent_toggle_custom_module_status',

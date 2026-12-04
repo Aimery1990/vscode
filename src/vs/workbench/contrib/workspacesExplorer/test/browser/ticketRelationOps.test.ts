@@ -218,4 +218,25 @@ suite('Ticket relations on disk (CI-118)', () => {
 		await assert.rejects(engine.relationOps.moveTicket(ws, at('REL-0002'), 'User', ws), /workspace root ticket cannot be moved/);
 		assert.ok(await fileService.exists(at('REL-0001', 'REL-0011')), 'nothing moved');
 	});
+
+	test('check: planted dangling dependency, one-sided link and wrong Ticket Path are reported; fix repairs them', async () => {
+		await write(at('REL-0002'), ticketMd('REL-0002', { linkedBy: 'REL-0001', dependsOn: 'REL-0404', path: 'WRONG/REL-0002' }));
+		const report = await engine.checkTicketRelations({ workspace_id: 'REL-0000' });
+		const has = (id: string, field: string, value: string, problem: string) => report.issues.some(i => i.ticket_id === id && i.field === field && i.value === value && i.problem === problem);
+		assert.ok(has('REL-0002', 'Depends On', 'REL-0404', 'missing_target'));
+		assert.ok(has('REL-0002', 'Ticket Path', 'WRONG/REL-0002', 'wrong_ticket_path'));
+		assert.ok(has('REL-0001/REL-0011', 'Link To', 'REL-0003', 'one_sided') === false, 'REL-0003 lists REL-0011 in Linked By');
+		assert.ok(has('REL-0001', 'Link To', 'REL-0099', 'missing_target') === false);
+		assert.ok(has('REL-0011', 'Link To', 'REL-0099', 'missing_target'));
+		assert.ok(has('REL-0004', 'Link To', 'REL-0011', 'one_sided'), 'REL-0011 has no Linked By REL-0004');
+		assert.ok(has('REL-0001', 'Ticket Path', '(missing)', 'missing_ticket_path'));
+		const untouched = await read(at('REL-0002'));
+		assert.ok(untouched.includes('WRONG/REL-0002'), 'the check writes nothing');
+		const fix = await engine.relationOps.fixRelationIssues(ws, 'User');
+		assert.strictEqual(fix.success, true);
+		const after = await engine.checkTicketRelations({ workspace_id: 'REL-0000' });
+		assert.deepStrictEqual(after.issues, []);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0001', 'REL-0011')), 'Linked By'), ['REL-0004']);
+		assert.strictEqual(readTicketPath(await read(at('REL-0002'))), 'REL-0002');
+	});
 });

@@ -6,7 +6,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname, isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { computeTicketPath, editRelationIds, normalizeTicketPath, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, removeIdsFromRelations, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
+import { computeTicketPath, editRelationIds, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, normalizeTicketPath, planRelationFixes, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, removeIdsFromRelations, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
 import { setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from '../common/ticketChangeLog.js';
@@ -176,6 +176,22 @@ export interface ITicketMoveResult {
 	/** The moved ticket and its descendants whose Ticket Path was written. */
 	ticket_paths_updated: { ticket_id: string; from: string; to: string }[];
 	failed: ITicketReferenceFailure[];
+}
+
+export interface ITicketRelationReport {
+	workspace: string;
+	tickets_checked: number;
+	issue_count: number;
+	fixable_count: number;
+	issues: ITicketRelationIssue[];
+}
+
+export interface ITicketRelationFixResult {
+	success: boolean;
+	fixed: { ticket_id: string; ticket_path: string; changes: string[] }[];
+	failed: ITicketReferenceFailure[];
+	/** Issues left as they were (not fixable, e.g. a duplicate Ticket ID). */
+	not_fixed: ITicketRelationIssue[];
 }
 
 /**
@@ -572,6 +588,68 @@ export class TicketRelationOps {
 				await writeTicketFile(this.fileService, uri, next, actor);
 			}
 		}
+	}
+
+	private _snapshots(tickets: readonly IWorkspaceTicket[]): ITicketRelationSnapshot[] {
+		return tickets.map(t => ({
+			id: t.id, ticketPath: t.ticketPath, recordedPath: readTicketPath(t.content), removed: t.removed, isWorkspaceRoot: t.isWorkspaceRoot,
+			linkTo: readRelationIds(t.content, 'Link To'), linkedBy: readRelationIds(t.content, 'Linked By'), dependsOn: readRelationIds(t.content, 'Depends On')
+		}));
+	}
+
+	/** CI-118: the read-only relation check of a workspace (see `findTicketRelationIssues`). */
+	async checkRelations(workspaceRoot: URI): Promise<ITicketRelationReport> {
+		const all = await this.scanWorkspaceTickets(workspaceRoot);
+		const issues = findTicketRelationIssues(this._snapshots(all));
+		return { workspace: workspaceRoot.fsPath, tickets_checked: all.length, issue_count: issues.length, fixable_count: issues.filter(i => i.fixable).length, issues };
+	}
+
+	/**
+	 * CI-118: repairs the fixable issues of a fresh check (see `planRelationFixes`), each ticket written once as
+	 * `actor`. Only called after the user confirmed.
+	 */
+	async fixRelationIssues(workspaceRoot: URI, actor: TicketChangeActorInput): Promise<ITicketRelationFixResult> {
+		const all = await this.scanWorkspaceTickets(workspaceRoot);
+		const snapshots = this._snapshots(all);
+		const issues = findTicketRelationIssues(snapshots);
+		const result: ITicketRelationFixResult = { success: true, fixed: [], failed: [], not_fixed: issues.filter(i => !i.fixable) };
+		let dependsOnChanged = false;
+		for (const fix of planRelationFixes(issues, snapshots)) {
+			const t = all.find(x => x.ticketPath === fix.ticket_path);
+			if (!t) {
+				continue;
+			}
+			try {
+				const before = await readTicketFileResolved(this.fileService, t.ticketMdUri);
+				let text = before;
+				const changes: string[] = [];
+				for (const field of TICKET_RELATION_FIELDS) {
+					const r = editRelationIds(text, field, { add: fix.add[field] || [], remove: fix.remove[field] || [] });
+					if (r.changed) {
+						text = r.text;
+						changes.push(`${field}: ${r.before.join(', ') || 'None'} -> ${r.after.join(', ') || 'None'}`);
+						dependsOnChanged ||= field === 'Depends On';
+					}
+				}
+				if (fix.ticketPath !== undefined) {
+					const old = readTicketPath(text);
+					text = setTicketPathLine(text, fix.ticketPath);
+					changes.push(`Ticket Path: ${old ?? '(missing)'} -> ${fix.ticketPath}`);
+				}
+				if (text !== before) {
+					await writeTicketFile(this.fileService, t.ticketMdUri, text, actor);
+					result.fixed.push({ ticket_id: t.id, ticket_path: t.ticketPath, changes });
+				}
+			} catch (err) {
+				result.failed.push({ ticket_id: t.id, ticket_path: t.ticketPath, error: errorText(err) });
+			}
+		}
+		if (dependsOnChanged) {
+			invalidateTicketDependencyIndex(this.fileService);
+		}
+		this.workspacesExplorerService.refreshCaches(workspaceRoot);
+		result.success = result.failed.length === 0;
+		return result;
 	}
 
 	/**

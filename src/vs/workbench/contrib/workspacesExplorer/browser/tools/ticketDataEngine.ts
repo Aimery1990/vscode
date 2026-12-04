@@ -1745,6 +1745,13 @@ export class TicketDataEngine {
 		return res;
 	}
 
+	/** anyagent_check_ticket_relations (CI-118): the read-only relation check of a workspace. */
+	public async checkTicketRelations(options: { workspace_id: string }) {
+		const wsUri = await this.findWorkspaceUri(options.workspace_id);
+		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
+		return this.relationOps.checkRelations(wsUri);
+	}
+
 	/**
 	 * anyagent_get_ticket_history: the field change records (CI-50) of a ticket, newest first, parsed from its work log.
 	 */

@@ -242,3 +242,160 @@ export function removeIdsFromRelations(ticketMd: string, ids: readonly string[])
 	}
 	return { text, fields };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Relation check (CI-118d)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** What the relation check knows about one ticket. */
+export interface ITicketRelationSnapshot {
+	readonly id: string;
+	/** From the folder. */
+	readonly ticketPath: string;
+	/** The `Ticket Path` line of ticket.md (undefined: none). */
+	readonly recordedPath: string | undefined;
+	readonly removed: boolean;
+	readonly isWorkspaceRoot: boolean;
+	readonly linkTo: readonly string[];
+	readonly linkedBy: readonly string[];
+	readonly dependsOn: readonly string[];
+}
+
+export type TicketRelationProblem =
+	| 'missing_target'
+	| 'removed_target'
+	| 'one_sided'
+	| 'missing_ticket_path'
+	| 'wrong_ticket_path'
+	| 'duplicate_ticket_id';
+
+export interface ITicketRelationIssue {
+	readonly ticket_id: string;
+	readonly ticket_path: string;
+	readonly field: TicketRelationField | 'Ticket Path' | 'Ticket ID';
+	readonly value: string;
+	readonly problem: TicketRelationProblem;
+	readonly message: string;
+	/** Whether {@link planRelationFixes} can repair it. */
+	readonly fixable: boolean;
+}
+
+/**
+ * The relation problems of a workspace (read-only): Link To / Linked By / Depends On naming a missing or Removed
+ * ticket, one-sided links (A Link To B without B Linked By A, and the reverse), a missing or wrong Ticket Path, and
+ * ticket IDs used by more than one folder. Removed tickets are only checked for their Ticket Path.
+ */
+export function findTicketRelationIssues(tickets: readonly ITicketRelationSnapshot[]): ITicketRelationIssue[] {
+	const issues: ITicketRelationIssue[] = [];
+	const byId = new Map<string, ITicketRelationSnapshot[]>();
+	for (const t of tickets) {
+		const key = t.id.toLowerCase();
+		byId.set(key, [...(byId.get(key) || []), t]);
+	}
+	const find = (id: string) => byId.get(id.toLowerCase())?.[0];
+
+	for (const t of tickets) {
+		const where = { ticket_id: t.id, ticket_path: t.ticketPath };
+		if (t.recordedPath === undefined) {
+			issues.push({ ...where, field: 'Ticket Path', value: '(missing)', problem: 'missing_ticket_path', message: `Ticket Path is missing (folder: ${t.ticketPath})`, fixable: true });
+		} else if (normalizeTicketPath(t.recordedPath) !== t.ticketPath) {
+			issues.push({ ...where, field: 'Ticket Path', value: t.recordedPath, problem: 'wrong_ticket_path', message: `Ticket Path '${t.recordedPath}' does not match the folder (${t.ticketPath})`, fixable: true });
+		}
+		const same = byId.get(t.id.toLowerCase()) || [];
+		if (same.length > 1 && same[0] === t) {
+			issues.push({ ...where, field: 'Ticket ID', value: t.id, problem: 'duplicate_ticket_id', message: `Ticket ID ${t.id} is used by ${same.length} folders: ${same.map(s => s.ticketPath).join(', ')}`, fixable: false });
+		}
+		if (t.removed) {
+			continue;
+		}
+		const check = (field: TicketRelationField, values: readonly string[], back?: { field: 'Link To' | 'Linked By'; of: (o: ITicketRelationSnapshot) => readonly string[] }) => {
+			for (const v of values) {
+				const other = find(v);
+				if (!other) {
+					issues.push({ ...where, field, value: v, problem: 'missing_target', message: `${field} names ${v}, which is no ticket of this workspace`, fixable: true });
+				} else if (other.removed) {
+					issues.push({ ...where, field, value: v, problem: 'removed_target', message: `${field} names ${v}, which is Removed`, fixable: true });
+				} else if (back && !back.of(other).some(x => sameTicketId(x, t.id))) {
+					issues.push({ ...where, field, value: v, problem: 'one_sided', message: `${field} names ${v}, but the ${back.field} of ${v} does not list ${t.id}`, fixable: true });
+				}
+			}
+		};
+		check('Link To', t.linkTo, { field: 'Linked By', of: o => o.linkedBy });
+		check('Linked By', t.linkedBy, { field: 'Link To', of: o => o.linkTo });
+		check('Depends On', t.dependsOn);
+	}
+	return issues;
+}
+
+/** One ticket's repair: relation IDs to add / remove per field and the Ticket Path to write. */
+export interface ITicketRelationFix {
+	readonly ticket_id: string;
+	readonly ticket_path: string;
+	readonly add: Partial<Record<TicketRelationField, string[]>>;
+	readonly remove: Partial<Record<TicketRelationField, string[]>>;
+	ticketPath?: string;
+}
+
+/**
+ * The repairs for fixable issues, per ticket (keyed by Ticket Path): a missing / Removed target is removed from the
+ * field; a one-sided Link To gets its Linked By back on the target; a Linked By entry without the matching Link To is
+ * removed (Link To is what a person or an AI set); a missing / wrong Ticket Path is written from the folder.
+ */
+export function planRelationFixes(issues: readonly ITicketRelationIssue[], tickets: readonly ITicketRelationSnapshot[]): ITicketRelationFix[] {
+	const fixes = new Map<string, ITicketRelationFix>();
+	const fixOf = (t: { id: string; ticketPath: string }) => {
+		let f = fixes.get(t.ticketPath);
+		if (!f) {
+			f = { ticket_id: t.id, ticket_path: t.ticketPath, add: {}, remove: {} };
+			fixes.set(t.ticketPath, f);
+		}
+		return f;
+	};
+	const push = (rec: Partial<Record<TicketRelationField, string[]>>, field: TicketRelationField, id: string) => {
+		const list = rec[field] ??= [];
+		if (!list.some(x => sameTicketId(x, id))) {
+			list.push(id);
+		}
+	};
+	for (const issue of issues) {
+		if (!issue.fixable) {
+			continue;
+		}
+		const self = tickets.find(t => t.ticketPath === issue.ticket_path);
+		if (!self) {
+			continue;
+		}
+		if (issue.problem === 'missing_ticket_path' || issue.problem === 'wrong_ticket_path') {
+			fixOf(self).ticketPath = self.ticketPath;
+		} else if (issue.field === 'Ticket Path' || issue.field === 'Ticket ID') {
+			continue;
+		} else if (issue.problem === 'missing_target' || issue.problem === 'removed_target') {
+			push(fixOf(self).remove, issue.field, issue.value);
+		} else if (issue.problem === 'one_sided' && issue.field === 'Link To') {
+			const target = tickets.find(t => sameTicketId(t.id, issue.value));
+			if (target) {
+				push(fixOf(target).add, 'Linked By', self.id);
+			}
+		} else if (issue.problem === 'one_sided' && issue.field === 'Linked By') {
+			push(fixOf(self).remove, 'Linked By', issue.value);
+		}
+	}
+	return [...fixes.values()];
+}
+
+/** One line per issue: `ANYAG-0003 | Link To: ANYAG-0009 | Link To names ANYAG-0009, which is Removed`. */
+export function formatTicketRelationIssue(issue: ITicketRelationIssue): string {
+	return `${issue.ticket_id} | ${issue.field}: ${issue.value} | ${issue.message}`;
+}
+
+/** The plain-text report (dialog detail / clipboard), at most `maxLines` issue lines. */
+export function formatTicketRelationReport(workspaceName: string, ticketsChecked: number, issues: readonly ITicketRelationIssue[], maxLines = Number.MAX_SAFE_INTEGER): string {
+	if (issues.length === 0) {
+		return `No relation issues in ${ticketsChecked} ticket(s) of ${workspaceName}.`;
+	}
+	const lines = issues.slice(0, maxLines).map(formatTicketRelationIssue);
+	if (issues.length > maxLines) {
+		lines.push(`...and ${issues.length - maxLines} more`);
+	}
+	return `${issues.length} issue(s) in ${ticketsChecked} ticket(s) of ${workspaceName}:\n${lines.join('\n')}`;
+}

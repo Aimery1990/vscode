@@ -19,6 +19,7 @@ export const QueryWorkspaceTreeToolId = 'anyagent_query_workspace_tree';
 export const OperateTicketTableToolId = 'anyagent_operate_ticket_table';
 export const GetTicketHistoryToolId = 'anyagent_get_ticket_history';
 export const MoveTicketToolId = 'anyagent_move_ticket';
+export const CheckTicketRelationsToolId = 'anyagent_check_ticket_relations';
 
 function toolResult(data: unknown, message?: string): IToolResult {
 	return {
@@ -911,6 +912,55 @@ export class MoveTicketTool implements IToolImpl {
 				return toolFailure(res, `Ticket '${res.ticket_id}' moved to ${res.to}, but: ${res.failed.map(f => `${f.ticket_id} (${f.error})`).join('; ')}`);
 			}
 			return toolResult(res, `Ticket '${res.ticket_id}' moved: ${res.from} -> ${res.to} (${res.ticket_paths_updated.length} Ticket Path(s) updated).`);
+		} catch (err) {
+			return toolError(errorText(err));
+		}
+	}
+}
+
+// -------------------------------------------------------------
+// anyagent_check_ticket_relations (CI-118)
+// -------------------------------------------------------------
+export class CheckTicketRelationsTool implements IToolImpl {
+
+	constructor(
+		private readonly ticketEngine: TicketDataEngine
+	) { }
+
+	getToolData(): IToolData {
+		return {
+			id: CheckTicketRelationsToolId,
+			toolReferenceName: 'checkTicketRelations',
+			displayName: localize('ticket.tool.checkRelations.displayName', "Check Ticket Relations"),
+			userDescription: localize('ticket.tool.checkRelations.userDescription', "List broken links, dependencies and Ticket Paths of a workspace (read-only)"),
+			modelDescription: 'Read-only check of all tickets of one workspace. Reports: Link To / Linked By / Depends On naming a ticket that does not exist or is Removed; one-sided links (A Link To B while B\'s Linked By lacks A, or B Linked By A while A\'s Link To lacks B); a Ticket Path that is missing or does not match the ticket\'s folder; a ticket ID used by more than one folder. Each issue gives ticket_id, ticket_path, field, value, problem and message. It changes nothing; to repair, use anyagent_manage_links (remove_links also removes dangling IDs) or ask the user to run "Check Ticket Relations" on the workspace card, which offers a Fix after confirmation.',
+			source: ToolDataSource.Internal,
+			canBeReferencedInPrompt: true,
+			icon: Codicon.checklist,
+			inputSchema: {
+				type: 'object',
+				properties: {
+					workspace_id: { type: 'string', description: 'The workspace (ID, code or name, e.g. \'FNDJ1-0000\').' }
+				},
+				required: ['workspace_id']
+			}
+		};
+	}
+
+	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
+		const ws = context.parameters?.workspace_id || '';
+		return {
+			invocationMessage: localize('ticket.tool.checkRelations.invoking', "Checking ticket relations of {0}...", ws),
+			pastTenseMessage: localize('ticket.tool.checkRelations.done', "Checked ticket relations of {0}", ws)
+		};
+	}
+
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
+		try {
+			const res = await this.ticketEngine.checkTicketRelations(invocation.parameters as { workspace_id: string });
+			return toolResult(res, res.issue_count === 0
+				? `No relation issues in ${res.tickets_checked} ticket(s).`
+				: `${res.issue_count} relation issue(s) in ${res.tickets_checked} ticket(s).`);
 		} catch (err) {
 			return toolError(errorText(err));
 		}
