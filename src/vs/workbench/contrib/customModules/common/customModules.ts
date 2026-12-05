@@ -24,11 +24,16 @@ export interface ICustomModulesService {
 	/** CI-87: `autoSave` (the designer persisting each edit) keeps the version; other saves make a new version on a real change. */
 	saveCustomModules(modules: ICustomModule[], workspaceUri?: URI, options?: { autoSave?: boolean }): Promise<void>;
 	/**
-	 * Deletes every template YAML named `<moduleId>.yaml`/`.yml` (case-insensitive) in the global folder, in the target
-	 * workspace's `.agents/entity_type(s)` and its parent's `.agents/entity_type`, and in every known workspace's
-	 * `.agents/entity_type(s)`. Returns the deleted files (empty: nothing had that name).
+	 * CI-124: deletes the template YAML files named `<moduleId>.yaml`/`.yml` (case-insensitive) in ONE scope: no
+	 * `workspaceUri` = the global template folder only; a `workspaceUri` = only that workspace's own copy
+	 * (`.agents/entity_type` and `.agents/entity_types`). Other workspaces' copies and ticket folders are never touched.
+	 * Returns the deleted files (empty: nothing had that name in that scope).
 	 */
 	deleteCustomModule(moduleId: string, workspaceUri?: URI): Promise<URI[]>;
+	/** CI-124: the folders {@link deleteCustomModule} looks in for this scope. */
+	templateDeleteDirs(workspaceUri?: URI): URI[];
+	/** CI-124: every template file named `<moduleId>.yaml`/`.yml`: the global folder and every known workspace's copies. */
+	findCustomModuleFiles(moduleId: string): Promise<URI[]>;
 
 	getCategories(): Promise<string[]>;
 	addCategory(category: string): Promise<void>;

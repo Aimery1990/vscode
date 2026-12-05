@@ -581,51 +581,52 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		if (isBuiltInTemplateId(moduleId)) {
 			throw new Error(getBuiltInTemplateDeleteMessage(moduleId));
 		}
-		const targetUri = await this._resolveTargetWorkspaceUri(workspaceUri);
-		const globalDir = this.getGlobalEntityTypeDir();
-		const targetIdLower = moduleId.toLowerCase();
-
-		const candidateDirs: URI[] = [globalDir];
-		if (targetUri) {
-			candidateDirs.push(
-				URI.joinPath(targetUri, '.agents', 'entity_type'),
-				URI.joinPath(targetUri, '.agents', 'entity_types'),
-				URI.joinPath(dirname(targetUri), '.agents', 'entity_type')
-			);
+		// CI-124: one scope only. No workspace: the global template; a workspace: that workspace's own copy. Other
+		// workspaces' copies (the backup of their tickets) and ticket folders are never touched.
+		const files = await this._templateFilesIn(this.templateDeleteDirs(workspaceUri), moduleId);
+		const deleted: URI[] = [];
+		for (const file of files) {
+			await this.fileService.del(file);
+			deleted.push(file);
 		}
+		this._onDidChangeModules.fire();
+		return deleted;
+	}
+
+	templateDeleteDirs(workspaceUri?: URI): URI[] {
+		return workspaceUri
+			? [URI.joinPath(workspaceUri, '.agents', 'entity_type'), URI.joinPath(workspaceUri, '.agents', 'entity_types')]
+			: [this.getGlobalEntityTypeDir()];
+	}
+
+	async findCustomModuleFiles(moduleId: string): Promise<URI[]> {
+		const dirs: URI[] = [this.getGlobalEntityTypeDir()];
 		try {
-			const allWorkspaces = await this.workspacesExplorerService.getWorkspaces();
-			for (const ws of allWorkspaces) {
-				candidateDirs.push(
-					URI.joinPath(ws.uri, '.agents', 'entity_type'),
-					URI.joinPath(ws.uri, '.agents', 'entity_types')
-				);
+			for (const ws of await this.workspacesExplorerService.getWorkspaces()) {
+				dirs.push(URI.joinPath(ws.uri, '.agents', 'entity_type'), URI.joinPath(ws.uri, '.agents', 'entity_types'));
 			}
 		} catch { }
+		return this._templateFilesIn(dirs, moduleId);
+	}
 
-		// ANYAG-0354: the deleted files, so a caller can tell that nothing had the name
-		const deleted = new Map<string, URI>();
-		for (const dir of candidateDirs) {
+	/** The template files named `<moduleId>.yaml`/`.yml` (case-insensitive) directly in these folders, each once. */
+	private async _templateFilesIn(dirs: URI[], moduleId: string): Promise<URI[]> {
+		const idLower = moduleId.toLowerCase();
+		const found = new Map<string, URI>();
+		for (const dir of dirs) {
 			try {
-				if (await this.fileService.exists(dir)) {
-					const stat = await this.fileService.resolve(dir);
-					if (stat.children) {
-						for (const child of stat.children) {
-							if (!child.isDirectory && (child.name.endsWith('.yaml') || child.name.endsWith('.yml'))) {
-								const fileBase = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
-								if (fileBase === targetIdLower && !deleted.has(child.resource.toString())) {
-									await this.fileService.del(child.resource);
-									deleted.set(child.resource.toString(), child.resource);
-								}
-							}
-						}
+				if (!await this.fileService.exists(dir)) {
+					continue;
+				}
+				const stat = await this.fileService.resolve(dir);
+				for (const child of stat.children ?? []) {
+					if (!child.isDirectory && /\.ya?ml$/i.test(child.name) && child.name.replace(/\.ya?ml$/i, '').toLowerCase() === idLower) {
+						found.set(child.resource.toString(), child.resource);
 					}
 				}
 			} catch { }
 		}
-
-		this._onDidChangeModules.fire();
-		return [...deleted.values()];
+		return [...found.values()];
 	}
 
 	async getCategories(): Promise<string[]> {

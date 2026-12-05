@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../../base/common/buffer.js';
+import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule, IStatusDefinition } from '../../entityPersistence/common/entityPersistence.js';
@@ -477,6 +478,23 @@ export function setTemplateSource(template: object, source: ITemplateSource): vo
 export function templateSourceOf(template: object): ITemplateSource | undefined {
 	const v = Reflect.get(template, TEMPLATE_SOURCE_KEY);
 	return v && typeof v === 'object' ? v as ITemplateSource : undefined;
+}
+
+/**
+ * CI-124: the scope a UI delete of this loaded template acts on: for a workspace copy
+ * (`<workspace>/.agents/entity_type(s)/<id>.yaml`) that workspace's folder, else undefined (the global template).
+ */
+export function templateDeleteWorkspaceOf(template: object | undefined): URI | undefined {
+	const source = template ? templateSourceOf(template) : undefined;
+	return source?.kind === 'workspace' ? dirname(dirname(dirname(source.uri))) : undefined;
+}
+
+/** CI-124: the confirm-dialog text of a UI template delete in that scope. */
+export function templateDeleteConfirmDetail(moduleId: string, workspaceUri: URI | undefined): string {
+	const what = workspaceUri
+		? `This deletes only this workspace's copy of the template (${moduleId}.yaml in ${workspaceUri.fsPath}/.agents/entity_type). The global template is kept.`
+		: `This deletes only the global template (${moduleId}.yaml). The copies of this template saved in workspaces are kept.`;
+	return `${what} Other workspaces' copies and all existing tickets of this type (with their template snapshots) are kept and keep their data.`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

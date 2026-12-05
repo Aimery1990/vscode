@@ -24,6 +24,7 @@ import { IEntityPersistenceService, ICustomModule, ICustomField, IGitRunResult, 
 import { getPathForFile } from '../../../../platform/dnd/browser/dnd.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ICustomModulesService } from '../common/customModules.js';
+import { templateDeleteConfirmDetail, templateDeleteWorkspaceOf } from '../common/templateVersions.js';
 import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -1253,9 +1254,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				this.notificationService.error(getBuiltInTemplateDeleteMessage(activeMod.name || activeMod.id));
 				return;
 			}
+			// CI-124: delete the template the designer shows (the global template, or the workspace copy it loaded when there
+			// is no global one), nothing else
+			const scopeWorkspace = templateDeleteWorkspaceOf(allWorkspaceModules.find(m => m.id.toLowerCase() === activeMod.id.toLowerCase()));
 			const res = await this.dialogService.confirm({
 				message: `Delete module "${activeMod.name}"?`,
-				detail: `This will permanently remove the schema YAML file (${activeMod.id}.yaml). Existing tickets of this type will preserve their data.`,
+				detail: templateDeleteConfirmDetail(activeMod.id, scopeWorkspace),
 				primaryButton: 'Delete'
 			});
 			if (res.confirmed) {
@@ -1263,7 +1267,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					if (this.input instanceof CustomModuleSchemaEditorInput) {
 						this.input.draftModule = undefined;
 					}
-					await this.customModulesService.deleteCustomModule(activeMod.id, input.workspaceUri);
+					await this.customModulesService.deleteCustomModule(activeMod.id, scopeWorkspace);
 					this.notificationService.info(`Module "${activeMod.name}" has been deleted.`);
 					this.group.closeEditor(this.input!);
 				} catch (e) {

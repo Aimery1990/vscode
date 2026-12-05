@@ -8,7 +8,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { ICustomModulesService } from '../../common/customModules.js';
-import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
+import { IWorkspaceItem, IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { STATUS_CATEGORIES } from '../../../workspacesExplorer/common/workspaceLifecycle.js';
 import { CustomFieldType, ICustomField, ICustomModule, IActionButton, IStatusDefinition, DEFAULT_STATUS_DEFINITIONS, normalizeFieldType } from '../../../entityPersistence/common/entityPersistence.js';
 import { resolveDefaultModel } from '../../../agentsManager/common/agentsManager.js';
@@ -125,6 +125,37 @@ export function hideSecretValuesForAi(fields: readonly ICustomField[]): ICustomF
 /** Secret settings that must be variable references, generated from the registry. */
 function describeSecretProps(): string {
 	return `${getSecretPropNames().join(', ')}, and every browser credentials value`;
+}
+
+/**
+ * CI-124: the workspace a deleting tool acts on. 'current' (and its aliases) = the current workspace; otherwise an exact
+ * code, ID or name (any case). An unknown value is an error listing the known workspaces (no fallback).
+ */
+async function resolveWorkspaceStrict(workspacesExplorerService: IWorkspacesExplorerService, workspaceId: string): Promise<{ ok: true; uri: URI; label: string } | { ok: false; error: string }> {
+	let workspaces: IWorkspaceItem[] = [];
+	try {
+		workspaces = await workspacesExplorerService.getWorkspaces() ?? [];
+	} catch { }
+	const wanted = workspaceId.trim().toLowerCase();
+	const labelOf = (w: IWorkspaceItem) => w.code || w.name || w.id || w.uri.fsPath;
+	if (['current', 'active', 'default', '/', '.'].includes(wanted)) {
+		const current = workspaces.find(w => w.isCurrent) || workspaces[0];
+		if (current) {
+			return { ok: true, uri: current.uri, label: labelOf(current) };
+		}
+	}
+	for (const w of workspaces) {
+		if (!w.code) {
+			try {
+				w.code = await workspacesExplorerService.resolveEntityCode(w.uri);
+			} catch { }
+		}
+		if ([w.code, w.id, w.name].some(v => typeof v === 'string' && v.toLowerCase() === wanted)) {
+			return { ok: true, uri: w.uri, label: labelOf(w) };
+		}
+	}
+	const known = workspaces.map(w => [w.code, w.name].filter(Boolean).join(' / ') || w.uri.fsPath);
+	return { ok: false, error: `Unknown workspace_id '${workspaceId.trim()}'. Nothing was deleted. Known workspaces: ${known.length ? known.join('; ') : '(none)'}. Omit workspace_id to delete the global template.` };
 }
 
 async function resolveWorkspaceUri(workspacesExplorerService: IWorkspacesExplorerService, workspaceId?: string): Promise<URI | undefined> {
@@ -1116,7 +1147,7 @@ export class DeleteCustomModuleTool implements IToolImpl {
 			toolReferenceName: 'deleteCustomModule',
 			displayName: localize('customModules.tool.delete.displayName', "Delete Custom Module"),
 			userDescription: localize('customModules.tool.delete.userDescription', "Delete a custom module schema YAML file"),
-			modelDescription: 'Permanently delete a Custom Module definition from AnyAgent. It deletes every template file named <module_id>.yaml or .yml (case-insensitive file name) in the global templates folder, in the .agents/entity_type and .agents/entity_types folders of EVERY workspace, and in the .agents/entity_type folder above the workspace (workspace_id, or the current workspace): workspace_id does not limit the deletion to one workspace. Returns the deleted files, e.g. {"status": "success", "deleted_module_id": "expense", "deleted_files": ["/Users/me/.anyagent/entity_type/expense.yaml", "/Users/me/Demo-Workspace/.agents/entity_type/expense.yaml"], "message": "Custom module \'expense\' has been deleted (2 files)."}; when no file has that name it is an error and nothing is deleted. Existing tickets of this type will preserve their data. The templates of the built-in ticket types (built_in: true in listCustomModules: Job, Task, Project, Case, AI Agent, Issue, Analysis, Note) cannot be deleted; edit or disable them instead.',
+			modelDescription: 'Permanently delete a Custom Module (ticket template) file from ONE scope. Without workspace_id it deletes only the global template: the file <module_id>.yaml or .yml (case-insensitive file name) in the global templates folder. With workspace_id it deletes only that workspace\'s own copy: <module_id>.yaml / .yml in that workspace\'s .agents/entity_type and .agents/entity_types folders. It never deletes the copies of other workspaces (each workspace\'s copy is the backup its tickets use) and never touches ticket folders or the template snapshots in them: existing tickets keep their data. Returns the deleted files, e.g. {"status": "success", "scope": "global", "deleted_module_id": "expense", "deleted_files": ["/Users/me/.anyagent/entity_type/expense.yaml"], "kept_copies": ["/Users/me/Demo-Workspace/.agents/entity_type/expense.yaml"], "message": "Custom module \'expense\' has been deleted from the global templates (1 file). Also exists in: /Users/me/Demo-Workspace/.agents/entity_type/expense.yaml (not deleted)."}. It is an error (nothing deleted) when no such file is in that scope (the error says where it looked and where other copies exist), or when workspace_id names no known workspace (the error lists the known workspaces). The templates of the built-in ticket types (built_in: true in listCustomModules: Job, Task, Project, Case, AI Agent, Issue, Analysis, Note) cannot be deleted; edit or disable them instead.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.trash,
@@ -1129,7 +1160,7 @@ export class DeleteCustomModuleTool implements IToolImpl {
 					},
 					workspace_id: {
 						type: 'string',
-						description: 'Optional workspace code, ID or name (exact, any case; an unknown value silently means the current workspace). It does NOT limit the deletion: the template files <module_id>.yaml / .yml are deleted from the global templates folder AND from .agents/entity_type and .agents/entity_types of EVERY workspace, whatever workspace_id says. workspace_id only adds one more folder to the search: .agents/entity_type in the folder that contains that workspace.'
+						description: 'Optional workspace code, ID or name (exact, any case; \'current\' = the current workspace). Omitted: only the global template is deleted. Given: only this workspace\'s own copy (.agents/entity_type and .agents/entity_types of this workspace) is deleted; the global template and other workspaces\' copies are kept. An unknown value is an error that lists the known workspaces (it never falls back to the current workspace).'
 					}
 				},
 				required: ['module_id']
@@ -1149,19 +1180,35 @@ export class DeleteCustomModuleTool implements IToolImpl {
 			if (isBuiltInTemplateId(cleanId)) {
 				return toolError(`Refused: ${getBuiltInTemplateDeleteMessage(cleanId)}`);
 			}
-			const workspaceUri = await resolveWorkspaceUri(this.workspacesExplorerService, params.workspace_id);
+			// CI-124: no workspace_id = the global template only; a workspace_id = only that workspace's copy (an unknown one is an error)
+			let workspaceUri: URI | undefined;
+			let scopeLabel = 'the global templates';
+			if (params.workspace_id !== undefined && params.workspace_id !== null && String(params.workspace_id).trim()) {
+				const resolved = await resolveWorkspaceStrict(this.workspacesExplorerService, String(params.workspace_id));
+				if (!resolved.ok) {
+					return toolError(resolved.error);
+				}
+				workspaceUri = resolved.uri;
+				scopeLabel = `workspace '${resolved.label}'`;
+			}
 
 			const deleted = await this.customModulesService.deleteCustomModule(cleanId, workspaceUri);
+			const deletedKeys = new Set(deleted.map(u => u.toString()));
+			const kept = (await this.customModulesService.findCustomModuleFiles(cleanId)).filter(u => !deletedKeys.has(u.toString())).map(u => u.fsPath);
+			const keptNote = kept.length ? ` Also exists in: ${kept.join(', ')} (not deleted).` : '';
 			// ANYAG-0354: a template that does not exist is an error, not a success
 			if (!deleted || deleted.length === 0) {
-				return toolError(`Custom module '${cleanId}' was not found: no template file named '${cleanId}.yaml' exists. Nothing was deleted. Use listCustomModules to see the existing templates.`);
+				const lookedIn = this.customModulesService.templateDeleteDirs(workspaceUri).map(u => u.fsPath).join(', ');
+				return toolError(`Custom module '${cleanId}' was not found in ${scopeLabel}: no template file named '${cleanId}.yaml' exists in ${lookedIn}. Nothing was deleted.${keptNote} Use listCustomModules to see the existing templates.`);
 			}
 
 			return toolResult({
 				status: 'success',
+				scope: workspaceUri ? 'workspace' : 'global',
 				deleted_module_id: cleanId,
 				deleted_files: deleted.map(u => u.fsPath),
-				message: `Custom module '${cleanId}' has been deleted (${deleted.length} file${deleted.length === 1 ? '' : 's'}).`
+				kept_copies: kept,
+				message: `Custom module '${cleanId}' has been deleted from ${scopeLabel} (${deleted.length} file${deleted.length === 1 ? '' : 's'}).${keptNote}`
 			}, `Custom Module '${cleanId}' was successfully deleted.`);
 		} catch (err) {
 			return toolError(`Failed to delete custom module: ${(err as Error).message || err}`);

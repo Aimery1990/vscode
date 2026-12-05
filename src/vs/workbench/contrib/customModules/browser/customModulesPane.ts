@@ -23,6 +23,7 @@ import { ICustomModule, resolveCustomModuleIcon } from '../../entityPersistence/
 import { ICustomModulesService } from '../common/customModules.js';
 import { sortByComponentLabel } from '../common/componentSort.js';
 import { BUILT_IN_TEMPLATE_CATEGORY, BUILT_IN_TEMPLATE_IDS, isBuiltInTemplate } from '../common/builtInTemplates.js';
+import { templateDeleteConfirmDetail, templateDeleteWorkspaceOf } from '../common/templateVersions.js';
 
 export const CustomModulesViewPaneId = 'workbench.view.customModules.pane';
 
@@ -250,13 +251,15 @@ export class CustomModulesPane extends ViewPane {
 				];
 				if (!builtIn) {
 					menuActions.push(new Action('customModules.deleteModule', 'Delete Module', undefined, true, async () => {
+						// CI-124: delete what this card shows (a workspace copy, else the global template), nothing else
+						const scopeWorkspace = templateDeleteWorkspaceOf(m);
 						const res = await this.dialogService.confirm({
 							message: `Delete module "${m.name}"?`,
-							detail: `This will remove the YAML schema file (${m.id}.yaml). Existing entities of this type will preserve their data.`,
+							detail: templateDeleteConfirmDetail(m.id, scopeWorkspace),
 							primaryButton: 'Delete'
 						});
 						if (res.confirmed) {
-							await this.customModulesService.deleteCustomModule(m.id);
+							await this.customModulesService.deleteCustomModule(m.id, scopeWorkspace);
 						}
 					}));
 				}
