@@ -22,7 +22,7 @@ import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
 import { checkCustomFieldValue, checkQueryTreeMaxDepth, ICreateTicketToolOptions, selectTableRows, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
-import { CreateTicketTool } from '../../browser/tools/ticketTools.js';
+import { CreateTicketTool, DeleteTicketTool } from '../../browser/tools/ticketTools.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 
@@ -371,5 +371,12 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		const res = await engine.updateTicket({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0011/PRM-0005', updates: { '/Status': 'Done' }, worklog_record: worklog });
 		assert.strictEqual(res.ticket_path, '/PRM-0011/PRM-0005');
 		assert.strictEqual(readTicketStatus(await read('PRM-0011/PRM-0005')), 'Done');
+	});
+
+	test('ANYAG-0398: deleteTicket: parent_path is an error and nothing is removed', async () => {
+		const before = await read('PRM-0011/PRM-0005');
+		await rejects(engine.deleteTicket({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0005', parent_path: '/PRM-0011', worklog_record: worklog } as Parameters<TicketDataEngine['deleteTicket']>[0]), PARENT_PATH_REMOVED);
+		assert.strictEqual(await read('PRM-0011/PRM-0005'), before);
+		assert.strictEqual((new DeleteTicketTool(engine).getToolData().inputSchema as { properties: Record<string, unknown> }).properties.parent_path, undefined);
 	});
 });

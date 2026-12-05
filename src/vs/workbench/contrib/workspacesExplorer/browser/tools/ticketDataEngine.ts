@@ -109,8 +109,8 @@ export interface ITicketWriteMode {
 
 export interface IDeleteTicketToolOptions {
 	workspace_id: string;
+	/** Ticket ID or Ticket Path (CI-126: no parent_path). */
 	ticket_id: string;
-	parent_path?: string;
 	move_to_trash?: boolean;
 	worklog_record: IWorklogRecord;
 }
@@ -1464,10 +1464,11 @@ export class TicketDataEngine {
 	 * workspace and the deletion is recorded on each of them before anything is trashed. `ticket_id` may be a path.
 	 */
 	public async deleteTicket(options: IDeleteTicketToolOptions) {
+		assertNoParentPath(options);
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 
-		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id, options.parent_path);
+		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id);
 		if (!paths) { throw new Error(`Ticket '${options.ticket_id}' not found in workspace '${options.workspace_id}'.`); }
 		if (isEqual(paths.folderUri, wsUri)) {
 			throw new Error(`'${options.ticket_id}' is the workspace root ticket; it cannot be deleted with ${DELETE_TICKET_TOOL_NAME}.`);

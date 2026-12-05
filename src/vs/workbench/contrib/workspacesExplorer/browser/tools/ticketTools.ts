@@ -315,11 +315,7 @@ export class DeleteTicketTool implements IToolImpl {
 					},
 					ticket_id: {
 						type: 'string',
-						description: 'The target ticket ID to remove (e.g. \'FNDJ1-0004\'), or relative path (e.g. \'/FNDJ1-0006/FNDJ1-0001\').'
-					},
-					parent_path: {
-						type: 'string',
-						description: 'Optional parent path (e.g. \'/FNDJ1-0006\' or \'/\') to explicitly disambiguate sub-tickets with identical or relative IDs.'
+						description: 'The ticket to remove: its ID (e.g. \'FNDJ1-0004\') or its Ticket Path (e.g. \'FNDJ1-0006/FNDJ1-0001\'; use it when the same ID exists in more than one folder).'
 					},
 					move_to_trash: {
 						type: 'boolean',
