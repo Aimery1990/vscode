@@ -56,8 +56,8 @@ import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../common/templateStatuses.js';
 import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
 import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
-import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOn, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
-import { editRelationIds, parseTicketIdList } from '../common/ticketRelations.js';
+import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOnEntries, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
+import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
 import { TicketRelationOps } from './ticketRelationOps.js';
 import { readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { getTicketDependencyUpdater, invalidateTicketDependencyIndex, ITicketCompletionState } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
@@ -69,7 +69,7 @@ import { decodeTicketDescription, formatTicketDescriptionValue, readTicketBlockV
 import { checkTicketAttachments, readTicketAttachmentManifest, withTicketAttachmentChange } from './ticketAttachmentIntegrity.js';
 import { attachmentTamperTooltip, IAttachmentManifest } from '../common/ticketAttachmentIntegrity.js';
 import { clampFocusSelection, findFocusRestoreIndex, focusKindOf, focusOrdinalOf, IEditableFocusKey, IFocusTargetInfo, isStrayKeyboardClick, TICKET_PAGE_DESTRUCTIVE_BUTTON_SELECTOR, wasFocusedByTab } from '../common/ticketPageFocus.js';
-import { TicketMentionController } from './ticketMentionChips.js';
+import { NO_TICKET_MENTIONS_ATTRIBUTE, TicketMentionController } from './ticketMentionChips.js';
 import { readTicketFileResolved } from './ticketFieldFiles.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
@@ -6578,7 +6578,10 @@ export class EntityDetailEditor extends EditorPane {
 	 * controller); the edit button opens a small editor for the list and the "Update status from dependencies" switch.
 	 */
 	private _buildDependsOnSidebarRow(data: IParsedTicketData): HTMLElement {
-		const ids = parseDependsOn(data.metadata?.[DEPENDS_ON_FIELD_KEY]);
+		// CI-130 / UI-97: an entry marked (Invalid) (its ticket was deleted) is shown greyed, not clickable, and is no dependency
+		const entries = parseDependsOnEntries(data.metadata?.[DEPENDS_ON_FIELD_KEY]);
+		const ids = entries.filter(e => !e.invalid).map(e => e.id);
+		const invalidIds = entries.filter(e => e.invalid).map(e => e.id);
 		const follow = !['off', 'false', 'no', '0'].includes((data.metadata?.[FOLLOW_DEPENDENCIES_FIELD_KEY] || '').trim().toLowerCase());
 		const editBtn = $<HTMLButtonElement>('button.ticket-depends-on-edit-btn', { type: 'button', title: 'Edit Depends On', 'aria-label': 'Edit Depends On', style: 'background: transparent; border: none; cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; justify-content: center; padding: 2px; border-radius: 4px;' },
 			$('span' + ThemeIcon.asCSSSelector(Codicon.edit), { style: 'font-size: 12px; pointer-events: none;' })
@@ -6586,11 +6589,14 @@ export class EntityDetailEditor extends EditorPane {
 		editBtn.onclick = (e) => {
 			e.preventDefault();
 			e.stopPropagation();
-			this._showDependsOnEditor(editBtn, ids, follow);
+			this._showDependsOnEditor(editBtn, entries, follow);
 		};
-		const value = ids.length === 0
+		const value = entries.length === 0
 			? $('span', { style: `font-size: 0.82em; opacity: 0.6; font-style: italic; ${THEMED_DESCRIPTION_COLOR}` }, 'None')
-			: $('span.ticket-depends-on-ids', { style: 'font-size: 0.85em; line-height: 1.9;' }, ids.join(', '));
+			: $('span', { style: 'display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;' },
+				...(ids.length > 0 ? [$('span.ticket-depends-on-ids', { style: 'font-size: 0.85em; line-height: 1.9;' }, ids.join(', '))] : []),
+				...invalidIds.map(id => this._renderInvalidRelationEntry(id, 'Depends On'))
+			);
 		return $('div.sidebar-row.ticket-depends-on-row', undefined,
 			$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
 				$('span.sidebar-label', { title: 'This ticket\'s status follows the tickets it depends on and its own run: Done when its last run passed and every ticket it depends on is Done; Blocked if either failed' }, 'DEPENDS ON'),
@@ -6755,14 +6761,17 @@ export class EntityDetailEditor extends EditorPane {
 	/** The Depends On editor under `anchor`: an ID list and the follow switch; Save writes ticket.md (CI-50: User). */
 	private _closeDependsOnEditor: (() => void) | undefined;
 
-	private _showDependsOnEditor(anchor: HTMLElement, ids: readonly string[], follow: boolean): void {
+	private _showDependsOnEditor(anchor: HTMLElement, entries: readonly ITicketRelationEntry[], follow: boolean): void {
+		// CI-130: the box shows every entry, invalid ones with their (Invalid) marker, so saving never drops the marker
+		const ids = entries.filter(e => !e.invalid).map(e => e.id);
+		const text = entries.map(formatRelationEntry).join(', ');
 		const doc = mainWindow.document;
 		this._closeDependsOnEditor?.();
 		const rect = anchor.getBoundingClientRect();
 		const width = 280;
 		const left = Math.max(8, Math.min(Math.round(rect.right - width), mainWindow.innerWidth - width - 8));
-		const input = $<HTMLInputElement>('input.anyag-themed-input', { type: 'text', value: ids.join(', '), placeholder: 'e.g. ANYAG-0120, ANYAG-0122', 'aria-label': 'Ticket IDs this ticket depends on', style: `width: 100%; box-sizing: border-box; padding: 4px 6px; border-radius: 4px; font-size: 12px; ${THEMED_INPUT_COLORS}` });
-		input.value = ids.join(', ');
+		const input = $<HTMLInputElement>('input.anyag-themed-input', { type: 'text', value: text, placeholder: 'e.g. ANYAG-0120, ANYAG-0122', 'aria-label': 'Ticket IDs this ticket depends on', style: `width: 100%; box-sizing: border-box; padding: 4px 6px; border-radius: 4px; font-size: 12px; ${THEMED_INPUT_COLORS}` });
+		input.value = text;
 		const followBox = $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': 'Update status from dependencies' });
 		followBox.checked = follow;
 		const iconButton = (icon: ThemeIcon, title: string, primary: boolean) => $<HTMLButtonElement>(`button.${primary ? 'anyag-btn-primary' : 'anyag-btn-secondary'}`, { type: 'button', title, 'aria-label': title, style: `display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; border-radius: 4px; cursor: pointer; ${primary ? THEMED_PRIMARY_BUTTON_COLORS : THEMED_SECONDARY_BUTTON_COLORS}` },
@@ -6791,7 +6800,8 @@ export class EntityDetailEditor extends EditorPane {
 		};
 		const save = async () => {
 			const ownId = (this._lastParsedData?.ticketId || '').toUpperCase();
-			const next = parseDependsOn(input.value).filter(id => id !== ownId);
+			const nextEntries = parseDependsOnEntries(input.value).filter(e => e.id !== ownId);
+			const next = nextEntries.filter(e => !e.invalid).map(e => e.id);
 			close();
 			const target = this._ticketFileUri;
 			if (!target) {
@@ -6814,8 +6824,8 @@ export class EntityDetailEditor extends EditorPane {
 			}
 			try {
 				const content = await this._safeReadFile(target);
-				let updated = setDependsOnLine(content, next);
-				if (next.length > 0 || readTopLevelMetadata(content, FOLLOW_DEPENDENCIES_FIELD_KEY) !== undefined || !followBox.checked) {
+				let updated = setDependsOnLine(content, nextEntries.map(formatRelationEntry));
+				if (nextEntries.length > 0 || readTopLevelMetadata(content, FOLLOW_DEPENDENCIES_FIELD_KEY) !== undefined || !followBox.checked) {
 					updated = setFollowDependenciesLine(updated, followBox.checked);
 				}
 				if (updated !== content) {
@@ -9761,15 +9771,29 @@ export class EntityDetailEditor extends EditorPane {
 		};
 	}
 
-	private _renderTicketChips(raw: string | undefined, allTickets: ILinkableTicket[] = []): HTMLElement[] {
+	/**
+	 * CI-130 / UI-97: an invalid relation entry (its ticket was deleted or removed): the ID as plain greyed text, never a
+	 * link or a mention chip, followed by a small "Invalid" label.
+	 */
+	private _renderInvalidRelationEntry(id: string, field: string): HTMLElement {
+		return $('span.ticket-relation-invalid', { [NO_TICKET_MENTIONS_ATTRIBUTE]: '', 'data-invalid-ticket-id': textOf(id), title: textOf(`${field}: ${id} is invalid (the ticket was deleted or removed). It is no relation any more and is kept only so you can see what was linked.`), style: 'display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-family: monospace; padding: 2px 0; color: var(--vscode-disabledForeground); cursor: default; user-select: text;' },
+			$('span', undefined, textOf(id)),
+			$('span.ticket-relation-invalid-label', { style: 'font-family: var(--vscode-font-family); font-size: 9px; font-weight: 600; letter-spacing: 0.3px; padding: 0 4px; border-radius: 3px; border: 1px solid var(--vscode-disabledForeground); color: var(--vscode-descriptionForeground);' }, 'Invalid')
+		);
+	}
+
+	private _renderTicketChips(raw: string | undefined, allTickets: ILinkableTicket[] = [], field = 'Link To'): HTMLElement[] {
 		if (!raw || raw === 'None' || raw === 'Unassigned') {
 			return [$('span', { style: 'opacity:0.4; font-size: 0.88em;' }, 'None')];
 		}
-		const ids = raw.split(/[,;\n]+/).map(s => s.trim()).filter(s => s && s !== 'None' && s !== 'Unassigned');
-		if (ids.length === 0) {
+		const entries = parseTicketRelationEntries(raw);
+		if (entries.length === 0) {
 			return [$('span', { style: 'opacity:0.4; font-size: 0.88em;' }, 'None')];
 		}
-		return ids.map(id => {
+		return entries.map(({ id, invalid }) => {
+			if (invalid) {
+				return this._renderInvalidRelationEntry(id, field);
+			}
 			const matched = allTickets.find(t => t.id === id || t.code === id);
 			const typeLower = (matched?.type || 'task').toLowerCase();
 			const colorInfo = this._getTypeColorInfo(typeLower);
@@ -26204,7 +26228,7 @@ ${interpolatedPrompt}`;
 							$('span.sidebar-label', undefined, 'LINKED BY')
 						),
 						$('div.sidebar-value', { style: 'display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;' },
-							...this._renderTicketChips(data.linkedBy, allTickets)
+							...this._renderTicketChips(data.linkedBy, allTickets, 'Linked By')
 
 						)
 					),
