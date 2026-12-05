@@ -172,7 +172,7 @@ export class CreateTicketTool implements IToolImpl {
 			toolReferenceName: 'createTicket',
 			displayName: localize('ticket.tool.create.displayName', "Create Ticket"),
 			userDescription: localize('ticket.tool.create.userDescription', "Create a new ticket and initialize standard 4-MD files"),
-			modelDescription: 'Create a new ticket under a workspace or parent ticket. Automatically initializes all 4 MD files (.agents/README.md, ticket.md, instruction.md, worklog.md), sets status (defaulting to the initial status of the ticket type\'s template, e.g. Todo; a status not in the template is kept with a status_warning), and writes the mandatory initial record to worklog.md.',
+			modelDescription: 'Create a new ticket under a workspace or parent ticket. Automatically initializes all 4 MD files (.agents/README.md, ticket.md, instruction.md, worklog.md), sets status (defaulting to the initial status of the ticket type\'s template, e.g. Todo; a status not in the template is kept with a status_warning), and writes the mandatory initial record to worklog.md. A template deleted from the global templates: if this workspace still has its own copy, the ticket is created from that copy and the result has a template_warning saying so; if the workspace has no copy either, it is an error naming the deleted template and listing the available templates, and nothing is created.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.plus,

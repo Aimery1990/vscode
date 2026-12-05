@@ -13,6 +13,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { ISqliteTableOperationResult, ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { findTemplateField, getTemplateFields, parseTemplateYaml } from '../../../customModules/common/templateYaml.js';
 import { isSnapshotTicketType, moduleFromSnapshot, readTemplateSnapshot } from '../../../customModules/common/templateSnapshot.js';
+import { deletedTemplateStatus, listAvailableTemplateLabels } from '../../../customModules/common/deletedTemplates.js';
 import { getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
 import { isBuiltInTemplate } from '../../../customModules/common/builtInTemplates.js';
 import { DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../../common/templateStatuses.js';
@@ -1228,6 +1229,22 @@ export class TicketDataEngine {
 			}
 		}
 
+		// CI-124-T: a template deleted from the global templates. This workspace still has its own copy: created from the
+		// copy, with a template_warning. No copy either (deleted): refused, nothing created.
+		let templateWarning: string | undefined;
+		if (!isFreestyleTicketType(options.ticket_type)) {
+			const globalDir = getAnyAgentGlobalFolders(this.storageService, this.pathService.userHome({ preferLocal: true })).entityType;
+			const deleted = await deletedTemplateStatus(this.fileService, globalDir, parentFolderUri, options.ticket_type);
+			if (deleted?.kind === 'deleted') {
+				const label = deleted.entry.name && deleted.entry.name !== deleted.entry.id ? `'${deleted.entry.name}' (id '${deleted.entry.id}')` : `'${deleted.entry.id}'`;
+				const available = await listAvailableTemplateLabels(this.fileService, globalDir, parentFolderUri);
+				throw new Error(`Nothing was created: template ${label} was deleted from the global templates (${deleted.entry.deletedAt}) and workspace '${options.workspace_id}' has no copy of it. Available templates: ${available.length ? available.join(', ') : 'none'}.`);
+			}
+			if (deleted?.kind === 'globalDeleted') {
+				templateWarning = `Template '${deleted.entry.name || deleted.entry.id}' was deleted from the global templates (${deleted.entry.deletedAt}); this ticket was created from this workspace's copy (${deleted.workspaceCopy?.fsPath}).`;
+			}
+		}
+
 		// ANYAG-0367: custom_values keys must name cards of the new ticket's template; values are checked like updateTicket's
 		// (before anything is created or a ticket number is taken)
 		const isSubWorkflow = isSubWorkflowTicketType(options.ticket_type);
@@ -1300,6 +1317,7 @@ export class TicketDataEngine {
 			labels,
 			...(statusCheck?.warning ? { status_warning: statusCheck.warning } : {}),
 			...(linkWarning ? { link_warning: linkWarning } : {}),
+			...(templateWarning ? { template_warning: templateWarning } : {}),
 			...(newCustomFields.length > 0 ? { new_custom_fields: newCustomFields, new_custom_fields_note: `Stored under key(s) its template does not define (no template found for type '${options.ticket_type}', or a built-in type): ${newCustomFields.map(k => `'${k}'`).join(', ')}.` } : {}),
 			...(textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
 			...this._undefinedLabelsWarning(labels, workspaceLabels)
