@@ -23,7 +23,12 @@ export interface ICustomModulesService {
 	getGlobalEntityTypeDir(): URI;
 	/** CI-87: `autoSave` (the designer persisting each edit) keeps the version; other saves make a new version on a real change. */
 	saveCustomModules(modules: ICustomModule[], workspaceUri?: URI, options?: { autoSave?: boolean }): Promise<void>;
-	deleteCustomModule(moduleId: string, workspaceUri?: URI): Promise<void>;
+	/**
+	 * Deletes every template YAML named `<moduleId>.yaml`/`.yml` (case-insensitive) in the global folder, in the target
+	 * workspace's `.agents/entity_type(s)` and its parent's `.agents/entity_type`, and in every known workspace's
+	 * `.agents/entity_type(s)`. Returns the deleted files (empty: nothing had that name).
+	 */
+	deleteCustomModule(moduleId: string, workspaceUri?: URI): Promise<URI[]>;
 
 	getCategories(): Promise<string[]>;
 	addCategory(category: string): Promise<void>;

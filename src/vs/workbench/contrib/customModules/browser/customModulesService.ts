@@ -574,7 +574,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		}
 	}
 
-	async deleteCustomModule(moduleId: string, workspaceUri?: URI): Promise<void> {
+	async deleteCustomModule(moduleId: string, workspaceUri?: URI): Promise<URI[]> {
 		// UI-40: no template change before the signed-in account is confirmed (callers get the error)
 		assertAnyAgentWriteAllowed();
 		// CI-112: the template of a built-in ticket type cannot be deleted (callers, incl. the AI tools, get the error)
@@ -603,6 +603,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 			}
 		} catch { }
 
+		// ANYAG-0354: the deleted files, so a caller can tell that nothing had the name
+		const deleted = new Map<string, URI>();
 		for (const dir of candidateDirs) {
 			try {
 				if (await this.fileService.exists(dir)) {
@@ -611,8 +613,9 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 						for (const child of stat.children) {
 							if (!child.isDirectory && (child.name.endsWith('.yaml') || child.name.endsWith('.yml'))) {
 								const fileBase = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
-								if (fileBase === targetIdLower) {
+								if (fileBase === targetIdLower && !deleted.has(child.resource.toString())) {
 									await this.fileService.del(child.resource);
+									deleted.set(child.resource.toString(), child.resource);
 								}
 							}
 						}
@@ -622,6 +625,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		}
 
 		this._onDidChangeModules.fire();
+		return [...deleted.values()];
 	}
 
 	async getCategories(): Promise<string[]> {

@@ -928,7 +928,7 @@ export class DeleteCustomModuleTool implements IToolImpl {
 			toolReferenceName: 'deleteCustomModule',
 			displayName: localize('customModules.tool.delete.displayName', "Delete Custom Module"),
 			userDescription: localize('customModules.tool.delete.userDescription', "Delete a custom module schema YAML file"),
-			modelDescription: 'Permanently delete a Custom Module definition from AnyAgent. This removes the schema YAML file. Existing tickets of this type will preserve their data. The templates of the built-in ticket types (built_in: true in listCustomModules: Job, Task, Project, Case, AI Agent, Issue, Analysis, Note) cannot be deleted; edit or disable them instead.',
+			modelDescription: 'Permanently delete a Custom Module definition from AnyAgent. It deletes every template file named <module_id>.yaml or .yml (case-insensitive file name) in the global templates folder, in the .agents/entity_type and .agents/entity_types folders of EVERY workspace, and in the .agents/entity_type folder above the workspace (workspace_id, or the current workspace): workspace_id does not limit the deletion to one workspace. Returns the deleted files; when no file has that name it is an error and nothing is deleted. Existing tickets of this type will preserve their data. The templates of the built-in ticket types (built_in: true in listCustomModules: Job, Task, Project, Case, AI Agent, Issue, Analysis, Note) cannot be deleted; edit or disable them instead.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.trash,
@@ -941,7 +941,7 @@ export class DeleteCustomModuleTool implements IToolImpl {
 					},
 					workspace_id: {
 						type: 'string',
-						description: 'Optional workspace identifier or name.'
+						description: 'Optional workspace identifier or name. It does not scope the deletion: same-named template files in the global folder and in every workspace are deleted too.'
 					}
 				},
 				required: ['module_id']
@@ -963,12 +963,17 @@ export class DeleteCustomModuleTool implements IToolImpl {
 			}
 			const workspaceUri = await resolveWorkspaceUri(this.workspacesExplorerService, params.workspace_id);
 
-			await this.customModulesService.deleteCustomModule(cleanId, workspaceUri);
+			const deleted = await this.customModulesService.deleteCustomModule(cleanId, workspaceUri);
+			// ANYAG-0354: a template that does not exist is an error, not a success
+			if (!deleted || deleted.length === 0) {
+				return toolError(`Custom module '${cleanId}' was not found: no template file named '${cleanId}.yaml' exists. Nothing was deleted. Use listCustomModules to see the existing templates.`);
+			}
 
 			return toolResult({
 				status: 'success',
 				deleted_module_id: cleanId,
-				message: `Custom module '${cleanId}' has been deleted.`
+				deleted_files: deleted.map(u => u.fsPath),
+				message: `Custom module '${cleanId}' has been deleted (${deleted.length} file${deleted.length === 1 ? '' : 's'}).`
 			}, `Custom Module '${cleanId}' was successfully deleted.`);
 		} catch (err) {
 			return toolError(`Failed to delete custom module: ${(err as Error).message || err}`);

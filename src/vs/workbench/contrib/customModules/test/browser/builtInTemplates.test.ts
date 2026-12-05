@@ -192,4 +192,31 @@ suite('built-in ticket type templates (CI-112)', () => {
 		await svc.setModuleCategory('job', 'Work');
 		assert.strictEqual((await read(URI.joinPath(globalDir, 'job.yaml'))).category, undefined, 'a built-in template is not moved');
 	});
+	test('ANYAG-0354: deleting a template that does not exist is a tool error; a real delete lists the deleted files (global and every workspace)', async () => {
+		await svc.getCustomModules(ws, { preferGlobal: true });
+		const otherWs = URI.file('/other');
+		const svcTwo = disposables.add(new CustomModulesService(
+			fileService, { get: () => undefined } as unknown as IStorageService, { userHome: URI.file('/home/u') } as unknown as INativeEnvironmentService,
+			{ info: () => { }, warn: () => { }, error: () => { } } as unknown as INotificationService,
+			{ getWorkspaces: async () => [{ uri: ws, name: 'ws' }, { uri: otherWs, name: 'other' }] } as unknown as IWorkspacesExplorerService,
+			{} as IInstantiationService, {} as IEditorService, {} as IQuickInputService
+		));
+		const yaml = VSBuffer.fromString('id: mine\nname: Mine\n');
+		await fileService.writeFile(URI.joinPath(globalDir, 'mine.yaml'), yaml);
+		await fileService.writeFile(URI.joinPath(otherWs, '.agents', 'entity_type', 'Mine.yml'), yaml);
+		const tool = new DeleteCustomModuleTool(svcTwo, { getWorkspaces: async () => [{ uri: ws, name: 'ws' }, { uri: otherWs, name: 'other' }] } as unknown as IWorkspacesExplorerService);
+		const invoke = (moduleId: string) => tool.invoke({ parameters: { module_id: moduleId, workspace_id: 'ws' } } as unknown as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+
+		const missing = await invoke('no_such_template');
+		assert.match(String(missing.toolResultError), /Custom module 'no_such_template' was not found: no template file named 'no_such_template.yaml' exists\. Nothing was deleted/);
+
+		const ok = await invoke('mine');
+		assert.strictEqual(ok.toolResultError, undefined);
+		const result = JSON.parse(String((ok.content[0] as { value: string }).value));
+		assert.deepStrictEqual(result.deleted_files.sort(), [URI.joinPath(globalDir, 'mine.yaml').fsPath, URI.joinPath(otherWs, '.agents', 'entity_type', 'Mine.yml').fsPath].sort(), 'workspace_id does not scope the deletion');
+		assert.ok(!(await fileService.exists(URI.joinPath(globalDir, 'mine.yaml'))));
+		const again = await invoke('mine');
+		assert.match(String(again.toolResultError), /was not found/);
+		assert.match(tool.getToolData().modelDescription, /workspace_id does not limit the deletion to one workspace/);
+	});
 });
