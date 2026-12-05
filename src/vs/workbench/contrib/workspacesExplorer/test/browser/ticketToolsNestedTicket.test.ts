@@ -17,7 +17,7 @@ import { IPathService } from '../../../../services/path/common/pathService.js';
 import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
-import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
+import { readTicketStatus, setTicketLabelsLine, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
 import { isExactTicketIdRef, normalizeTicketUpdatePath, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
 import { GetTicketDataTool, UpdateTicketTool } from '../../browser/tools/ticketTools.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
@@ -163,5 +163,15 @@ suite('AI ticket tools act on the exact nested ticket (CI-53)', () => {
 		const field = await get.invoke({ parameters: { workspace_id: 'ANYAG-0000', ticket_id: 'ANYAG-0003', field_path: '/Attributes/Status' } } as unknown as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
 		assert.strictEqual(field.toolResultMessage, 'Retrieved /Attributes/Status of ticket ANYAG-0003 (/ANYAG-0001/ANYAG-0003)');
 		assert.strictEqual(JSON.parse(String(field.content[0].value)).value, 'In Progress');
+	});
+	test('ANYAG-0342: queryWorkspaceTree with query and label applies both filters (AND)', async () => {
+		await fileService.writeFile(md(child), VSBuffer.fromString(setTicketLabelsLine(await read(child), ['bug'])));
+		const ids = (res: { matching_tickets: { ticket_id: string }[] }) => res.matching_tickets.map(t => t.ticket_id).sort();
+		assert.deepStrictEqual(ids(await engine.queryWorkspaceTree({ workspace_id: 'ANYAG-0000', query: 'anyag' })), ['ANYAG-0001', 'ANYAG-0003']);
+		assert.deepStrictEqual(ids(await engine.queryWorkspaceTree({ workspace_id: 'ANYAG-0000', label: 'bug' })), ['ANYAG-0003']);
+		const both = await engine.queryWorkspaceTree({ workspace_id: 'ANYAG-0000', query: 'anyag', label: 'BUG' });
+		assert.deepStrictEqual(ids(both), ['ANYAG-0003'], 'the label filter is kept when query is given');
+		assert.strictEqual(both.total_matching, 1);
+		assert.deepStrictEqual(ids(await engine.queryWorkspaceTree({ workspace_id: 'ANYAG-0000', query: '0001', label: 'bug' })), [], 'ANYAG-0001 matches the query but not the label');
 	});
 });

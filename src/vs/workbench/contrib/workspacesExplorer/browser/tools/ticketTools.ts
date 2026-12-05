@@ -592,7 +592,7 @@ export class QueryWorkspaceTreeTool implements IToolImpl {
 					},
 					label: {
 						type: 'string',
-						description: 'Optional label name: only tickets carrying this label (case-insensitive) are returned in matching_tickets.'
+						description: 'Optional label name: only tickets carrying this label (case-insensitive) are returned in matching_tickets. Given together with query, a ticket must match both.'
 					},
 					max_depth: {
 						type: 'number',

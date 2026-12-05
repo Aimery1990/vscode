@@ -980,7 +980,8 @@ export class TicketDataEngine {
 			matches = withLabels.filter(x => x.ok).map(x => x.t);
 		}
 		if (query) {
-			matches = allTickets.filter(t =>
+			// ANYAG-0342: query and label together narrow the matches (AND)
+			matches = matches.filter(t =>
 				t.ticketId.toLowerCase().includes(query) ||
 				t.ticketType.toLowerCase().includes(query) ||
 				t.title.toLowerCase().includes(query) ||
