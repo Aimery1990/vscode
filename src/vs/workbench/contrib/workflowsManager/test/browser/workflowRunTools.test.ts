@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionRun } from '../../common/workflowExecutionModel.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
-import { ExecuteWorkflowTool, ExecuteWorkflowToolId, normalizeWorkflowUri } from '../../browser/tools/workflowTools.js';
+import { ExecuteWorkflowTool, ExecuteWorkflowToolId, GetWorkflowStateTool, GetWorkflowStateToolId, normalizeWorkflowUri } from '../../browser/tools/workflowTools.js';
 
 /*
  * ANYAG-0373: executeWorkflow accepts a file:// URI or an absolute path (never a name), checks the mode, returns at the
@@ -41,11 +41,12 @@ function setup(runs: IWorkflowExecutionRun[] = [], active?: IWorkflowExecutionRu
 			return { ...run('run_new', uri, 'running', 100), mode: options.mode };
 		}
 	} as unknown as IWorkflowExecutionService;
-	const call = (tool: ExecuteWorkflowTool, toolId: string, parameters: Record<string, unknown>): Promise<IToolResult> =>
+	const call = (tool: ExecuteWorkflowTool | GetWorkflowStateTool, toolId: string, parameters: Record<string, unknown>): Promise<IToolResult> =>
 		tool.invoke({ callId: 'c', toolId, parameters, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
 	return {
-		executed,
-		execute: (p: Record<string, unknown>) => call(new ExecuteWorkflowTool(service), ExecuteWorkflowToolId, p)
+		executed, loaded,
+		execute: (p: Record<string, unknown>) => call(new ExecuteWorkflowTool(service), ExecuteWorkflowToolId, p),
+		state: (p: Record<string, unknown>) => call(new GetWorkflowStateTool(service), GetWorkflowStateToolId, p)
 	};
 }
 
@@ -95,5 +96,28 @@ suite('ANYAG-0373 / ANYAG-0374 executeWorkflow and getWorkflowState', () => {
 		assert.strictEqual(out.runId, 'run_old');
 		assert.strictEqual(out.startedNewRun, false);
 		assert.match(String(res.toolResultMessage), /already running .* no new run was started/);
+	});
+
+	test('getWorkflowState: run_id wins; unknown run_id or a run of another workflow is an error', async () => {
+		const a = run('run_a', WF, 'completed', 10);
+		const b = run('run_b', 'file:///tmp/demo-ws/DEMO-0006', 'running', 20);
+		const { state } = setup([a, b], b);
+		assert.strictEqual(json(await state({ run_id: 'run_a' })).runId, 'run_a');
+		assert.strictEqual(json(await state({ run_id: 'run_a', workflow_uri: '/tmp/demo-ws/DEMO-0005' })).runId, 'run_a');
+		assert.match(String((await state({ run_id: 'run_b', workflow_uri: WF })).toolResultError), /run_id 'run_b' belongs to workflow 'file:\/\/\/tmp\/demo-ws\/DEMO-0006', not to 'file:\/\/\/tmp\/demo-ws\/DEMO-0005'/);
+		assert.match(String((await state({ run_id: 'run_x', workflow_uri: WF })).toolResultError), /No workflow run with run_id 'run_x'/);
+		assert.match(String((await state({})).toolResultError), /Give 'run_id' .* or 'workflow_uri'/);
+	});
+
+	test('getWorkflowState with workflow_uri only: the latest run whatever its status, loading saved runs first', async () => {
+		const older = run('run_1', WF, 'failed', 10);
+		const newer = run('run_2', WF, 'completed', 20);
+		const { state, loaded } = setup([], undefined, [older, newer]);
+		const out = json(await state({ workflow_uri: '/tmp/demo-ws/DEMO-0005' }));
+		assert.deepStrictEqual(loaded, [WF]);
+		assert.strictEqual(out.runId, 'run_2');
+		assert.strictEqual(out.status, 'completed');
+		const none = setup();
+		assert.match(String((await none.state({ workflow_uri: WF })).toolResultError), /has no run yet/);
 	});
 });

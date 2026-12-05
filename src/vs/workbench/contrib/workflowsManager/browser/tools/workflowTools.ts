@@ -8,6 +8,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
+import { IWorkflowExecutionRun } from '../../common/workflowExecutionModel.js';
 import { ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
 import { describeRunWithChildrenSummary, IRunWithChildrenSummary } from '../../common/ticketRunWithChildren.js';
 import { countStepOutcomes, describeStepCounts, stepSkipReason } from '../../common/stepOutcome.js';
@@ -192,7 +193,10 @@ export class GetWorkflowStateTool implements IToolImpl {
 			toolReferenceName: 'getWorkflowState',
 			displayName: localize('workflow.tool.state.displayName', "Get Workflow State"),
 			userDescription: localize('workflow.tool.state.userDescription', "Get execution state, current node, logs, and human approval prompts of a workflow"),
-			modelDescription: 'Retrieve current running status, node outputs, visited nodes, executed tickets, logs, and any waiting human approval prompt for a given run ID or workflow URI.',
+			modelDescription: 'Retrieve the status, current node, node states, visited nodes, the last 15 log lines and the variables of ONE workflow run. Give run_id (from anyagent_execute_workflow) or workflow_uri, or both. '
+				+ 'run_id given: exactly that run; an unknown run_id is an error (it never falls back to another run). Both given: the run must belong to that workflow, otherwise it is an error. '
+				+ 'Only workflow_uri: the workflow\'s latest run (the one its editor shows: the most recently started run, also after an app restart), whatever its status (running, paused, waiting_human, completed, failed or stopped); no run at all is an error. '
+				+ `workflow_uri accepts ${WORKFLOW_URI_FORMS}, like anyagent_execute_workflow.`,
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.info,
@@ -201,11 +205,11 @@ export class GetWorkflowStateTool implements IToolImpl {
 				properties: {
 					run_id: {
 						type: 'string',
-						description: 'The specific workflow run ID.'
+						description: 'The run ID returned by anyagent_execute_workflow (e.g. \'run_1764950000000_ab12c\'). Takes precedence: exactly this run is returned.'
 					},
 					workflow_uri: {
 						type: 'string',
-						description: 'Optional workflow URI to fetch the active or most recent run.'
+						description: 'The workflow (file:// URI or absolute path). Alone: its latest run. With run_id: a check that the run belongs to this workflow (a mismatch is an error).'
 					}
 				}
 			}
@@ -221,21 +225,55 @@ export class GetWorkflowStateTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { run_id, workflow_uri } = invocation.parameters;
-			let run = run_id ? this.executionService.getRun(run_id) : undefined;
-			if (!run && workflow_uri) {
-				run = this.executionService.getActiveRun(workflow_uri);
+			const { run_id, workflow_uri } = invocation.parameters || {};
+			const runId = typeof run_id === 'string' ? run_id.trim() : '';
+			const hasUri = typeof workflow_uri === 'string' && workflow_uri.trim() !== '';
+			if (!runId && !hasUri) {
+				return toolError('Give \'run_id\' (from anyagent_execute_workflow) or \'workflow_uri\'.');
+			}
+			let workflowKey: string | undefined;
+			if (hasUri) {
+				const target = normalizeWorkflowUri(workflow_uri);
+				if (!target.ok) {
+					return toolError(target.error);
+				}
+				workflowKey = target.uri;
+				// runs of an earlier app session are on disk until the workflow is opened or run
+				if (this.executionService.getRunsForWorkflow(workflowKey).length === 0) {
+					try {
+						await this.executionService.loadRunsForWorkflow(workflowKey);
+					} catch {
+						// no saved runs
+					}
+				}
 			}
 
-			if (!run) {
-				return toolError(`No active or existing workflow run found for parameters: ${JSON.stringify(invocation.parameters)}`);
+			let run: IWorkflowExecutionRun | undefined;
+			if (runId) {
+				// ANYAG-0374: run_id wins; an unknown run_id never falls back to another run
+				run = this.executionService.getRun(runId);
+				if (!run) {
+					return toolError(`No workflow run with run_id '${runId}'.${workflowKey ? '' : ' Pass workflow_uri as well to load the saved runs of that workflow, or pass only workflow_uri for its latest run.'}`);
+				}
+				if (workflowKey && run.workflowUri !== workflowKey) {
+					return toolError(`run_id '${runId}' belongs to workflow '${run.workflowUri}', not to '${workflowKey}'. Pass only run_id, or the matching workflow_uri.`);
+				}
+			} else {
+				run = this.executionService.getActiveRun(workflowKey!) ?? this.executionService.getRunsForWorkflow(workflowKey!)[0];
+				if (!run || !run.runId) {
+					return toolError(`Workflow '${workflowKey}' has no run yet. Start one with anyagent_execute_workflow.`);
+				}
 			}
 
 			return toolResult({
 				runId: run.runId,
+				workflowUri: run.workflowUri,
 				workflowName: run.workflowName,
 				status: run.status,
 				mode: run.mode,
+				startedAt: run.startedAt,
+				...(run.completedAt ? { completedAt: run.completedAt } : {}),
+				...(run.error ? { error: run.error } : {}),
 				currentNodeId: run.currentNodeId,
 				visitedNodeIds: run.visitedNodeIds,
 				nodeStates: run.nodeStates,
