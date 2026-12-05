@@ -79,19 +79,45 @@ suite('ANYAG-0375 / 0376 / 0377 ticket read tools', () => {
 
 	test('GET_OUTPUTS: arguments naming different tickets are an error; the same ticket twice is fine', async () => {
 		const asked: unknown[] = [];
+		const OTHER = { ...TICKET, ticketId: 'DEMO-0004', entityUri: 'file:///tmp/ws/DEMO-0004' };
 		const runtime = {
-			getTicket: async (_ws: string, t: unknown) => { asked.push(t); return TICKET; },
+			getTicket: async (_ws: string, t: unknown) => {
+				asked.push(t);
+				const id = typeof t === 'object' ? (t as { ticketId: string }).ticketId : String(t);
+				return /0004/.test(id) ? OTHER : /0003/.test(id) ? TICKET : { success: false, error: `Ticket '${id}' not found in workspace '/tmp/ws'.` };
+			},
 			getOutputs: async (_ws: string, t: unknown) => { asked.push(t); return { total: 42 }; }
 		} as unknown as ITicketWorkflowRuntimeService;
 		const tool = new GetOutputsTool(runtime);
 		const conflict = await call(tool, GetOutputsToolId, { ticket_id: 'DEMO-0003', ticket: { ticketId: 'DEMO-0004' } });
-		assert.match(String(conflict.toolResultError), /name different tickets \(ticket_id: 'demo-0003', ticket: 'demo-0004'\)/);
-		assert.strictEqual(asked.length, 0);
+		assert.strictEqual(conflict.toolResultError, 'The ticket arguments name different tickets: ticket_id \'demo-0003\' -> file:///tmp/ws/DEMO-0001/DEMO-0003, ticket \'demo-0004\' -> file:///tmp/ws/DEMO-0004. Give only one of ticket_id / ticket.');
+		assert.ok(!asked.includes(TICKET.entityUri), 'no outputs read');
+		asked.length = 0;
 		const handle = { ticketId: 'DEMO-0003', entityUri: TICKET.entityUri };
 		const ok = await call(tool, GetOutputsToolId, { workspace_uri: '/tmp/ws', ticket_id: 'demo-0003', ticket: handle, ticket_id_or_path: 'DEMO-0003' });
 		assert.deepStrictEqual(json(ok), { total: 42 });
-		// the ticket object is used, and the outputs are read from exactly the folder that was found
+		// same text: resolved once, the ticket object is used, the outputs are read from exactly the folder that was found
 		assert.deepStrictEqual(asked, [handle, TICKET.entityUri]);
+	});
+
+	test('ANYAG-0385 GET_OUTPUTS: a string ticket and ticket_id with different texts agree when they find the same folder', async () => {
+		const asked: unknown[] = [];
+		const runtime = {
+			getTicket: async (_ws: string, t: unknown) => {
+				asked.push(t);
+				return t === 'NOPE-1' ? { success: false, error: 'Ticket \'NOPE-1\' not found in workspace \'/tmp/ws\'.' } : TICKET;
+			},
+			getOutputs: async (_ws: string, t: unknown) => { asked.push(t); return { total: 42 }; }
+		} as unknown as ITicketWorkflowRuntimeService;
+		const tool = new GetOutputsTool(runtime);
+		// an ID and a path of the same ticket
+		const ok = await call(tool, GetOutputsToolId, { workspace_uri: '/tmp/ws', ticket_id: 'DEMO-0003', ticket: ' DEMO-0001/DEMO-0003 ' });
+		assert.deepStrictEqual(json(ok), { total: 42 });
+		assert.deepStrictEqual(asked, ['DEMO-0003', ' DEMO-0001/DEMO-0003 ', TICKET.entityUri], 'each resolved once, outputs read from the folder found');
+		// one of them is not found
+		const bad = await call(tool, GetOutputsToolId, { workspace_uri: '/tmp/ws', ticket_id: 'DEMO-0003', ticket: 'NOPE-1' });
+		assert.strictEqual(bad.toolResultError, 'The ticket arguments name different tickets: ticket_id \'demo-0003\' -> file:///tmp/ws/DEMO-0001/DEMO-0003, ticket \'nope-1\' -> not found (Ticket \'NOPE-1\' not found in workspace \'/tmp/ws\'.). Give only one of ticket_id / ticket.');
+		assert.match(String(tool.getToolData().modelDescription), /must find the same folder/);
 	});
 
 	test('GET_OUTPUTS: a ticket that is not found is an error, not null', async () => {

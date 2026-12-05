@@ -9,7 +9,7 @@ import { localize } from '../../../../../nls.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
 import { IWorkflowExecutionRun } from '../../common/workflowExecutionModel.js';
-import { ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
+import { ITicketGetResult, ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
 import { describeRunWithChildrenSummary, IRunWithChildrenSummary } from '../../common/ticketRunWithChildren.js';
 import { countStepOutcomes, describeStepCounts, stepSkipReason } from '../../common/stepOutcome.js';
 
@@ -1041,7 +1041,8 @@ export class GetOutputsTool implements IToolImpl {
 			displayName: localize('workflow.tool.getOutputs.displayName', "Get Outputs"),
 			userDescription: localize('workflow.tool.getOutputs.userDescription', "Retrieve only the structured Output component fields of a ticket"),
 			modelDescription: 'Retrieve the OUTPUT component dictionary {label: value} of ONE ticket. Returns null if the ticket template has no OUTPUT component; an output item without a value is null. A ticket that cannot be found is an error (never null). '
-				+ 'Name the ticket with ticket_id (a string) or ticket (a ticket object returned by another tool, e.g. GET_TICKETS / CREATE_TICKETS, or a string); ticket_id_or_path is accepted as a third spelling. Give one of them; when several are given they must name the same ticket (same ID), otherwise it is an error. '
+				+ 'Name the ticket with ticket_id (a string) or ticket (a ticket object returned by another tool, e.g. GET_TICKETS / CREATE_TICKETS, or a string); ticket_id_or_path is accepted as a third spelling. Give one of them. '
+				+ 'When several are given they must name the same ticket: each is first compared as text (a string as a whole, trimmed, any case: an ID, a path and a title are not told apart; a ticket object by its ticketId, else ticket_id / id / ticketName / ticket_name / entityUri). Equal texts: the same ticket. Different texts: each is found like GET_TICKET and they must find the same folder (e.g. ticket_id "DEMO-0003" and ticket "/ws/DEMO-0001/DEMO-0003" agree); different folders, or one not found, is an error listing what each found ("The ticket arguments name different tickets: ticket_id \'demo-0003\' -> file:///.../DEMO-0003, ticket \'demo-0004\' -> file:///.../DEMO-0004. ..."), and nothing is read. When they agree, the ticket object is used (its entityUri); without one, the first of ticket_id, ticket, ticket_id_or_path. '
 				+ 'The ticket is found like GET_TICKET finds it. workspace_uri (recommended) is searched first and wins over same-ID tickets elsewhere; without it every open workspace is searched, and an ID held by tickets in several workspaces is an "Ambiguous ticket" error (pass workspace_uri, or the absolute folder path).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
@@ -1058,7 +1059,7 @@ export class GetOutputsTool implements IToolImpl {
 						description: 'Ticket ID, folder name, relative path or absolute folder path (e.g. \'DEMO-0003\'). Give this or ticket.'
 					},
 					ticket: {
-						description: 'A ticket object returned by another tool (its ticketId / entityUri are used) or a ticket ID string. Give this or ticket_id; both must name the same ticket.'
+						description: 'A ticket object returned by another tool (its ticketId / entityUri are used) or a string (ticket ID, folder name, relative or absolute path, matched like ticket_id). Give this or ticket_id; when both are given they must find the same ticket folder.'
 					}
 				}
 			}
@@ -1082,15 +1083,25 @@ export class GetOutputsTool implements IToolImpl {
 			if (given.length === 0) {
 				return toolError('Either \'ticket_id\' or \'ticket\' is required.');
 			}
-			// ANYAG-0377: several ticket arguments must name the same ticket
-			const identities = new Set(given.map(([, v]) => ticketArgumentIdentity(v)));
-			if (identities.size > 1) {
-				return toolError(`The ticket arguments name different tickets (${given.map(([k, v]) => `${k}: '${ticketArgumentIdentity(v)}'`).join(', ')}). Give only one of ticket_id / ticket.`);
+			// ANYAG-0377 / ANYAG-0385: several ticket arguments must name the same ticket. Same text (trimmed, any case): fine.
+			// Different texts (e.g. an ID and a path, or an ID and a ticket object): each is resolved like GET_TICKET and
+			// they must find the same folder.
+			const ws = workspace_uri || '';
+			let target = (given.find(([, v]) => typeof v === 'object') ?? given[0])[1];
+			let ticketRes: ITicketGetResult | undefined;
+			if (new Set(given.map(([, v]) => ticketArgumentIdentity(v))).size > 1) {
+				const resolved = await Promise.all(given.map(async ([k, v]) => ({ k, v, res: await this.ticketRuntimeService.getTicket(ws, v) })));
+				const folders = new Set(resolved.map(r => r.res.success ? r.res.entityUri : `?${r.k}`));
+				if (folders.size > 1) {
+					const where = resolved.map(r => `${r.k} '${ticketArgumentIdentity(r.v)}' -> ${r.res.success ? r.res.entityUri : `not found (${r.res.error || 'no such ticket'})`}`).join(', ');
+					return toolError(`The ticket arguments name different tickets: ${where}. Give only one of ticket_id / ticket.`);
+				}
+				const chosen = resolved.find(r => r.v === target) ?? resolved[0];
+				target = chosen.v;
+				ticketRes = chosen.res;
 			}
 			// a ticket object carries its folder (entityUri): it is used when given
-			const target = (given.find(([, v]) => typeof v === 'object') ?? given[0])[1];
-			const ws = workspace_uri || '';
-			const ticketRes = await this.ticketRuntimeService.getTicket(ws, target);
+			ticketRes ??= await this.ticketRuntimeService.getTicket(ws, target);
 			let outputs: Record<string, unknown> | null;
 			if (ticketRes.success) {
 				// exactly the ticket found above
