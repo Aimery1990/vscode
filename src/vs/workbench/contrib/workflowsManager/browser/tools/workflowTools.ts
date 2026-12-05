@@ -602,19 +602,22 @@ export class GetTicketsTool implements IToolImpl {
 			toolReferenceName: 'GET_TICKETS',
 			displayName: localize('workflow.tool.getTickets.displayName', "Get Tickets"),
 			userDescription: localize('workflow.tool.getTickets.userDescription', "Search tickets by type, status, title, or folder"),
-			modelDescription: 'Search for SEVERAL tickets at once. Filters (ticket_type, status, title, path) are combined with AND; at least one filter is required, otherwise it is an error (limit and field are not filters). Returns a list of {ticketId, ticketName, ticketType, title, status, priority, entityUri, customMetadata} (or, when `field` is set, the list of that field\'s values). Use GET_TICKET to read one known ticket in full.',
+			modelDescription: 'Search for SEVERAL tickets at once. Filters (ticket_type, status, title, path) are combined with AND; at least one filter is required, otherwise it is an error (limit and field are not filters). '
+				+ 'The search covers every ticket known in the open workspaces: workspace_uri does NOT limit it (it is only the base of a relative path); to stay in one workspace pass path = that workspace folder (or a folder inside it). '
+				+ 'Returns a list of {ticketId, ticketName, ticketType, title, status, priority, entityUri, customMetadata} (subWorkflow too for a Sub-Workflow ticket). '
+				+ 'With field: a list of {ticketId, entityUri, field, value, found}, one per ticket in the same order, so each value maps back to its ticket; field is a top-level name (ticketId, ticketName, ticketType, title, status, priority, entityUri, customMetadata) or a card label in customMetadata (exact name first, then any case); a ticket without that field has value null and found false. Use GET_TICKET to read one known ticket in full.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.search,
 			inputSchema: {
 				type: 'object',
 				properties: {
-					workspace_uri: { type: 'string', description: 'The root workspace URI or path. Relative `path` filters are resolved against it.' },
+					workspace_uri: { type: 'string', description: 'The workspace folder (absolute path or file:// URI). Relative `path` filters are resolved against it. It does not limit the search to that workspace (use path for that).' },
 					ticket_type: { type: 'string', description: 'Ticket template (type) id, exact match, case-insensitive.' },
 					status: { type: 'string', description: 'Ticket status, exact match, case-insensitive (e.g. "Todo", "Done").' },
 					title: { type: 'string', description: 'Substring of the ticket title or folder name, case-insensitive.' },
-					path: { type: 'string', description: 'Only tickets inside this folder (absolute, or relative to workspace_uri).' },
-					field: { type: 'string', description: 'Return only this field\'s value for each ticket instead of the whole ticket.' },
+					path: { type: 'string', description: 'Only tickets inside this folder (absolute, or relative to workspace_uri), the folder\'s own ticket included.' },
+					field: { type: 'string', description: 'Return only this field for each ticket, as {ticketId, entityUri, field, value, found}: e.g. \'status\' or a card label such as \'Amount\'. Missing on a ticket: value null, found false.' },
 					limit: { type: 'number', description: 'Maximum number of tickets to return. Default: no limit.' }
 				},
 				required: ['workspace_uri']
@@ -645,9 +648,18 @@ export class GetTicketsTool implements IToolImpl {
 				return toolError('Give at least one filter (ticket_type, status, title, or path); limit and field alone are not filters.');
 			}
 			if (limit) { query.limit = limit; }
-			if (field) { query.field = field; }
-			const res = await this.ticketRuntimeService.getTickets(workspace_uri, query, field || undefined);
-			const list = Array.isArray(res) ? res : [];
+			const res = await this.ticketRuntimeService.getTickets(workspace_uri, query);
+			const list = (Array.isArray(res) ? res : []) as Record<string, unknown>[];
+			const fieldName = typeof field === 'string' ? field.trim() : '';
+			if (fieldName) {
+				// ANYAG-0376: each value keeps its ticket's identity; a missing field is null + found: false
+				const values = list.map(ticket => {
+					const picked = pickTicketField(ticket, fieldName);
+					return { ticketId: ticket.ticketId, entityUri: ticket.entityUri, field: picked.found ? picked.key : fieldName, value: picked.found ? (picked.value ?? null) : null, found: picked.found };
+				});
+				const missing = values.filter(v => !v.found).length;
+				return toolResult(values, `Found ${values.length} ticket(s)${missing > 0 ? `; ${missing} of them have no field '${fieldName}' (value null)` : ''}`);
+			}
 			return toolResult(list, `Found ${list.length} ticket(s)`);
 		} catch (err) {
 			return toolError(err.message || String(err));

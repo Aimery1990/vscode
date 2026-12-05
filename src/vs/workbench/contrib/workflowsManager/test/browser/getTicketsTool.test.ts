@@ -35,7 +35,8 @@ suite('ANYAG-0362 GET_TICKETS: limit and field are not filters', () => {
 		const { calls, invoke, tool } = setup();
 		const res = await invoke({ workspace_uri: '/ws', status: 'Done', limit: 5, field: 'Title' });
 		assert.strictEqual(res.toolResultError, undefined);
-		assert.deepStrictEqual(calls, [{ query: { status: 'Done', limit: 5, field: 'Title' }, field: 'Title' }]);
+		// ANYAG-0376: the tool picks the field itself, so each value keeps its ticket's identity
+		assert.deepStrictEqual(calls, [{ query: { status: 'Done', limit: 5 }, field: undefined }]);
 		assert.match(tool.getToolData().modelDescription, /at least one filter is required, otherwise it is an error \(limit and field are not filters\)/);
 	});
 });

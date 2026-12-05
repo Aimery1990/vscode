@@ -19,14 +19,14 @@ import { IBaseEntitySnapshot, IEntityPersistenceService } from '../../../entityP
 import { ITerminalService } from '../../../terminal/browser/terminal.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { ITicketWorkflowRuntimeService, TicketWorkflowRuntime } from '../../browser/ticketWorkflowRuntime.js';
-import { GetTicketTool, GetTicketToolId, pickTicketField } from '../../browser/tools/workflowTools.js';
+import { GetTicketTool, GetTicketToolId, GetTicketsTool, GetTicketsToolId, pickTicketField } from '../../browser/tools/workflowTools.js';
 
 /*
  * ANYAG-0375 GET_TICKET field and same-ID tickets, ANYAG-0376 GET_TICKETS field keeps each ticket's identity,
  * ANYAG-0377 GET_OUTPUTS: conflicting ticket arguments and a ticket that is not found are errors.
  */
 
-type Tool = GetTicketTool;
+type Tool = GetTicketTool | GetTicketsTool;
 function call(tool: Tool, toolId: string, parameters: Record<string, unknown>): Promise<IToolResult> {
 	return tool.invoke({ callId: 'c', toolId, parameters, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
 }
@@ -60,6 +60,21 @@ suite('ANYAG-0375 / 0376 / 0377 ticket read tools', () => {
 		const bad = await call(tool, GetTicketToolId, { workspace_uri: '/tmp/ws', ticket_id_or_path: 'DEMO-0003', field: 'Reviewer' });
 		assert.match(String(bad.toolResultError), /Ticket 'DEMO-0003' has no field 'Reviewer'\. Its fields: .*status.*Amount/);
 		assert.ok(tool.getToolData().inputSchema?.properties?.field);
+	});
+
+	test('GET_TICKETS field: one {ticketId, entityUri, field, value, found} per ticket; missing is null + found false', async () => {
+		const runtime = {
+			getTickets: async () => [
+				{ ticketId: 'DEMO-0003', entityUri: 'file:///tmp/ws/DEMO-0003', status: 'Todo', customMetadata: { 'Amount': '42' } },
+				{ ticketId: 'DEMO-0004', entityUri: 'file:///tmp/ws/DEMO-0004', status: 'Done', customMetadata: {} }
+			]
+		} as unknown as ITicketWorkflowRuntimeService;
+		const res = await call(new GetTicketsTool(runtime), GetTicketsToolId, { workspace_uri: '/tmp/ws', status: 'todo', field: 'amount' });
+		assert.deepStrictEqual(json(res), [
+			{ ticketId: 'DEMO-0003', entityUri: 'file:///tmp/ws/DEMO-0003', field: 'Amount', value: '42', found: true },
+			{ ticketId: 'DEMO-0004', entityUri: 'file:///tmp/ws/DEMO-0004', field: 'amount', value: null, found: false }
+		]);
+		assert.match(String(res.toolResultMessage), /1 of them have no field 'amount'/);
 	});
 });
 
