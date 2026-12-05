@@ -817,7 +817,7 @@ function templateTypeMatches(mod: ICustomModule, target: string): boolean {
 	return norm(mod.id) === norm(target) || norm(mod.name || '') === norm(target);
 }
 
-async function readTemplateFile(fileService: IFileService, uri: URI): Promise<ICustomModule | undefined> {
+export async function readTemplateFile(fileService: IFileService, uri: URI): Promise<ICustomModule | undefined> {
 	try {
 		const mod = parseTemplateYaml((await fileService.readFile(uri)).value.toString()) as ICustomModule | undefined;
 		return mod && typeof mod === 'object' && typeof mod.id === 'string' ? mod : undefined;

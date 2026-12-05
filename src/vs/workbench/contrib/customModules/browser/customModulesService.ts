@@ -27,6 +27,7 @@ import { clashesWithBuiltInTicketType, getTemplateNameClashError, getTemplateNam
 import { ICustomModulesService } from '../common/customModules.js';
 import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.js';
 import { getAnyAgentGlobalFolders } from '../common/anyagentGlobalPaths.js';
+import { recordDeletedGlobalTemplates } from '../common/deletedTemplates.js';
 import { globalTemplateHistoryDir, ITemplateSavePlan, prepareTemplateSave, savedVersionHashOf, setTemplateSource, templateContentHash, templateHistoryDir, templateSourceOf } from '../common/templateVersions.js';
 import { templateVersionOf } from '../common/templateSnapshot.js';
 import { assertAnyAgentWriteAllowed, isAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
@@ -585,9 +586,23 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		// workspaces' copies (the backup of their tickets) and ticket folders are never touched.
 		const files = await this._templateFilesIn(this.templateDeleteDirs(workspaceUri), moduleId);
 		const deleted: URI[] = [];
+		const records: { id: string; name?: string }[] = [];
 		for (const file of files) {
+			let mod: ICustomModule | null = null;
+			try {
+				mod = await this._readYamlFile<ICustomModule>(file);
+			} catch { }
 			await this.fileService.del(file);
 			deleted.push(file);
+			records.push({ id: typeof mod?.id === 'string' && mod.id.trim() ? mod.id : moduleId, name: typeof mod?.name === 'string' ? mod.name : undefined });
+		}
+		// UI-95 / CI-124-T: remember the global deletion (the new-ticket picker marks the workspace copies still in use)
+		if (!workspaceUri && records.length > 0) {
+			try {
+				await recordDeletedGlobalTemplates(this.fileService, this.getGlobalEntityTypeDir(), [records[0]]);
+			} catch (e) {
+				console.error('Failed to record the deleted global template:', e);
+			}
 		}
 		this._onDidChangeModules.fire();
 		return deleted;
