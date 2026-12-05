@@ -202,11 +202,13 @@ function dateHelp(title: string, format: string, example: string, isRange: boole
 		headline: `How RUN_TICKETS Handles ${title}`,
 		steps: [
 			{ step: '1. Read value', detail: 'Uses the run input override if given, otherwise the saved ticket value, otherwise the default value.' },
-			{ step: '2. Pass-through', detail: 'The string is NOT reformatted or validated; {variables} inside it are interpolated, then it is stored in the context under the field label.' }
+			isRange
+				? { step: '2. Split', detail: '{variables} inside it are interpolated, then it is split at "~" into {start, end} (each side trimmed, not validated) and stored in the context under the field label.' }
+				: { step: '2. Pass-through', detail: 'The string is NOT reformatted or validated; {variables} inside it are interpolated, then it is stored in the context under the field label.' }
 		],
 		variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
 		downstreamPassing: isRange
-			? 'Downstream steps receive the whole "start ~ end" string. In Python, split it with value.split("~") and strip each side.'
+			? 'Downstream steps receive an object {start, end} (each side trimmed; in {var} text it is written as JSON). In Python read value["start"] and value["end"]; the stored ticket value stays "start ~ end".'
 			: 'Downstream steps receive the string as-is. Parse it in Python (e.g. datetime.fromisoformat) before comparing.',
 		syntaxExamples: ['{output_var}', 'TICKET_CONTEXT["<Title>"]'],
 		tips: isRange
@@ -230,6 +232,8 @@ function builtinHelp(title: string, summary: string, designerConfig: IComponentH
 }
 
 const PASS_THROUGH_RUNTIME = 'Value = run input override, else the saved ticket value, else defaultContent; {variables} inside it are interpolated; the value is NOT trimmed, reformatted or validated.';
+/** Range inputs: same value lookup, then the output is converted to {start, end} (componentOutput.ts rangeOutput). */
+const RANGE_RUNTIME = 'Value = run input override, else the saved ticket value, else defaultContent; {variables} inside it are interpolated; the output is the object {start, end} split at "~" (each side trimmed, not validated); the stored ticket value stays "start ~ end".';
 
 /**
  * All component specs, keyed by type, in toolbox order. `satisfies` checks every spec; `as const` keeps the property
@@ -512,16 +516,16 @@ export const COMPONENT_SPECS = {
 		ai: 'exposed',
 		purpose: 'Records voice clips and keeps their (editable) transcript.',
 		description: 'Records voice clips via microphone with automatic Speech-to-Text transcription and editable text. Automatically surfaces a top-right speaker playback icon when placed in a Workflow Flowchart Node. Recording is done by a person; the AI normally only reads the transcript.',
-		runtime: 'Publishes the combined transcript of all clips (the edited transcript when present). With voiceRunInFlow the node also plays the clips during a workflow run.',
+		runtime: 'Only with voiceRunInFlow on: plays the clips and publishes the combined transcript of all clips (the edited transcript when present). Off (the default): the card is a note only and is skipped by the run (a ticket run publishes nothing; a workflow node outputs empty text).',
 		props: [
-			{ name: 'voiceRunInFlow', kind: 'boolean', default: false, description: 'Play the recordings when the workflow runs this node.' },
+			{ name: 'voiceRunInFlow', kind: 'boolean', default: false, description: 'Run this card: play the recordings and publish the transcript. Off: the run skips the card.' },
 			{ name: 'voiceAutoTranscribe', kind: 'boolean', default: true, description: 'Transcribe each new clip automatically.' },
 			{ name: 'voicePlaybackRate', kind: 'number', role: 'editor', default: 1, description: 'Playback speed of the clips.' },
 			{ name: 'voiceClips', kind: 'objectArray', role: 'state', description: 'Recorded clips (audio + transcript).' },
 			{ name: 'voiceTranscript', kind: 'string', role: 'state', description: 'Combined / edited transcript.' }
 		],
 		outputs: [
-			{ name: '{var}', type: 'string', when: 'both', description: 'combined (edited) transcript of all clips' },
+			{ name: '{var}', type: 'string', when: 'both', description: 'combined (edited) transcript of all clips; only when voiceRunInFlow is on' },
 			{ name: '{Label}', type: 'string', when: 'both', description: 'same text in Python, by the card title' }
 		],
 		example: {
@@ -542,7 +546,7 @@ export const COMPONENT_SPECS = {
 			headline: 'How Workflows & Tickets Use Voice Note',
 			steps: [
 				{ step: '1. Transcript Aggregation', detail: 'Collects transcripts from all recorded clips inside the Voice Note component.' },
-				{ step: '2. Context Export', detail: 'The combined transcript text is the card\'s output, so downstream AI Prompt or Python steps can reference your spoken notes.' }
+				{ step: '2. Context Export', detail: 'With "Show & Play in Flow" (voiceRunInFlow) on, the clips are played and the combined transcript text is the card\'s output, so downstream AI Prompt or Python steps can reference your spoken notes. Off (the default), the run skips the card and publishes no transcript.' }
 			],
 			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
 			downstreamPassing: 'Downstream AI Prompt, Python, or Display steps can reference the transcribed notes directly.',
@@ -565,18 +569,18 @@ export const COMPONENT_SPECS = {
 		ai: 'exposed',
 		purpose: 'Opens a URL and extracts the readable page text.',
 		description: 'Opens defaultUrl and extracts the readable page text (retries, then falls back to a plain HTTP GET). The URL supports {variable} references. credentials is the Credentials table (shown as "Credentials" in the card and settings): a list of {key, value} pairs (a ticket may keep its own table; older username / password login rows load as rows of it): write {key} in the URL and the run replaces it with the URL-encoded value (it wins over a context variable with the same name); a variable not referenced in the URL is not used (never sent as a header or anywhere else). A value is plain text (e.g. region=us), a {variable}, or a credential {{credential:Title/item}}; credential, {variable} and secret-looking values are shown as •••• in logs, outputs and the stored URL. Secret values written by the AI must be references like {{credential:Title/item}} or {SITE_API_KEY}, not the secret itself.',
-		runtime: 'Uses the template\'s (or the node\'s) credentials, never a list stored on the ticket. Replaces {name} credentials and {variables} in the URL. Without header credentials it extracts the page with the built-in web content extractor and falls back to a plain HTTP GET with tags stripped; with header credentials it uses the plain HTTP GET only (the extractor cannot send request headers). Retries browserMaxRetries times, browserRetryDelayMs apart, and publishes the page text and the masked URL.',
+		runtime: 'Ticket run: uses the ticket\'s own Credentials table (ticket value variables) when it has one, otherwise the template\'s credentials with the ticket\'s login credential references (ticket value loginCredentials) replacing or adding rows of the same name; an older credentials list stored on the ticket is ignored. Workflow node: the node\'s credentials. Replaces {name} credentials and {variables} in the URL; a credential not referenced in the URL is not used (no request headers are sent). When the resolved URL carries no secret value it extracts the page with the built-in web content extractor and falls back to a plain HTTP GET with tags stripped; when it carries a secret it uses only the plain HTTP GET, uncached. Retries browserMaxRetries times, browserRetryDelayMs apart, and publishes the page text and the masked URL.',
 		props: [
 			{ name: 'defaultUrl', kind: 'string', required: true, ticketValue: true, description: 'URL to open. Supports {variable} and {credential} references.' },
 			{ name: 'browserMaxRetries', kind: 'number', default: 3, description: 'Retries after a failed fetch (0 - 10).' },
 			{ name: 'browserRetryDelayMs', kind: 'number', default: 1000, description: 'Delay between retries in ms.' },
-			{ name: 'credentials', kind: 'credentialArray', secret: true, description: '[{key, value}] pairs set in the template. A {key} in the URL is replaced with the value; the others are sent as request headers named after the key. Values are secrets: use a credential reference {{credential:Title/item}} (Settings → Credentials) or a {variable}.' },
+			{ name: 'credentials', kind: 'credentialArray', secret: true, description: '[{key, value}] pairs set in the template (a ticket may keep its own table). A {key} in the URL is replaced with the URL-encoded value; a pair not referenced in the URL is not used (never sent as a request header). Secret values: use a credential reference {{credential:Title/item}} (Settings \u2192 Credentials) or a {variable}.' },
 			{ name: 'lastResolvedUrl', kind: 'string', role: 'state', description: 'Masked URL of the last run.' }
 		],
 		outputs: [
 			{ name: '{var}', type: 'string', when: 'both', description: 'extracted readable page text' },
 			{ name: '{Label}', type: 'string', when: 'both', description: 'same text in Python, by the card title' },
-			{ name: '{var}_url', type: 'string', when: 'both', description: 'URL with credential values shown as ***', example: '"https://site/api?key=***"', internal: true },
+			{ name: '{var}_url', type: 'string', when: 'both', description: 'URL with secret values shown as \u2022\u2022\u2022\u2022', example: '"https://site/api?key=\u2022\u2022\u2022\u2022"', internal: true },
 			{ name: '{var}_resolved_url', type: 'string', when: 'both', description: 'same masked URL (older name)', internal: true },
 			{ name: '{Label}_url', type: 'string', when: 'both', description: 'masked URL under the raw label (also {Label}_resolved_url)', internal: true }
 		],
@@ -584,18 +588,18 @@ export const COMPONENT_SPECS = {
 			id: 'web_browser',
 			label: 'Browser',
 			type: 'browser',
-			defaultUrl: 'https://example.com/api?user={user}',
+			defaultUrl: 'https://example.com/api?user={user}&key={api_key}',
 			credentials: [
 				{ id: 'cred_1', key: 'user', value: '{SITE_USER}' },
-				{ id: 'cred_2', key: 'Authorization', value: 'Bearer {SITE_API_TOKEN}' }
+				{ id: 'cred_2', key: 'api_key', value: '{SITE_API_KEY}' }
 			]
 		},
 		notes: [
 			'There are no CSS selectors or scraping modes: the whole readable text is returned.',
-			'Credentials come from the template only. Ticket users see the names with the values masked and cannot change them; credential lists stored on older tickets are ignored.',
-			'Prefer header credentials (Authorization, Cookie, API-key headers) to tokens in the URL: URLs end up in browser history, server and proxy logs.',
-			'With header credentials the page is fetched with a plain HTTP GET (no JavaScript rendering, no integrated-browser cookies), because the built-in extractor cannot send request headers.',
-			'Only credential values are masked; secrets typed directly into the URL are not.'
+			'A ticket run uses the ticket\'s own Credentials table when the ticket has one (it replaces the template\'s); otherwise the template\'s table plus the ticket\'s login credential references. A credentials list stored on older tickets is ignored.',
+			'Credentials are only placed into the URL ({name}); nothing is sent as a request header. For sites that need an Authorization / Cookie / API-key header use the API Request (http_request) component.',
+			'When the resolved URL carries a secret value the page is fetched with a plain HTTP GET (no JavaScript rendering, no integrated-browser cookies, no cache) instead of the built-in extractor.',
+			'Only credential, {variable} and secret-looking values are masked; secrets typed directly into the URL are not.'
 		],
 		help: {
 			badge: 'Web Application & Navigation',
@@ -607,9 +611,9 @@ export const COMPONENT_SPECS = {
 			],
 			headline: 'How RUN_TICKETS Executes Browser Primitive',
 			steps: [
-				{ step: '1. URL Resolution', detail: 'Uses the template\'s credentials. Replaces each {name} of a credential with its URL-encoded value (a credential wins over a variable with the same name), then replaces other {variable} references with Inputs or earlier outputs. Unknown {x} stay as written. Credentials not referenced in the URL become request headers named after them.' },
-				{ step: '2. Fetch with Retries', detail: 'Without header credentials, extracts the page with the built-in web content extractor and, if it fails, falls back to a plain HTTP GET with tags stripped. With header credentials, uses the plain HTTP GET with those headers directly (the extractor cannot send headers). Failed attempts are retried with the configured delay.' },
-				{ step: '3. Secret Masking', detail: 'Credential values are shown as *** in the stored URL, run details (header names only), logs and error messages. The fetched page text itself is not changed.' },
+				{ step: '1. URL Resolution', detail: 'Uses the ticket\'s own Credentials table when it has one, otherwise the template\'s (in a workflow node: the node\'s). Replaces each {name} of a credential with its URL-encoded value (a credential wins over a variable with the same name), then replaces other {variable} references with Inputs or earlier outputs. Unknown {x} stay as written. Credentials not referenced in the URL are not used (never sent as request headers).' },
+				{ step: '2. Fetch with Retries', detail: 'When the resolved URL carries no secret value, extracts the page with the built-in web content extractor and, if it fails, falls back to a plain HTTP GET with tags stripped. When it carries a secret, uses only the plain HTTP GET (uncached). Failed attempts are retried with the configured delay.' },
+				{ step: '3. Secret Masking', detail: 'Secret values are shown as \u2022\u2022\u2022\u2022 in the stored URL, run details, logs and error messages. The fetched page text itself is not changed.' },
 				{ step: '4. Output', detail: 'The page text is the card\'s output: {output_var} in the ticket or workflow, TICKET_CONTEXT["<Title>"] or output_var in Python.' }
 			],
 			variableResolution: '{output_var} in the ticket or workflow, TICKET_CONTEXT["<Title>"] or output_var in Python.',
@@ -1437,7 +1441,7 @@ export const COMPONENT_SPECS = {
 		ai: 'exposed',
 		purpose: 'Numeric value with optional unit, precision and range.',
 		description: 'Numeric quantities, amounts, measurements, percentages, or rates. Supports custom unit (e.g. $, kg, %, hours) and defaults to 2 decimal places; min / max are enforced and the value is rounded to precision when saved and when run.',
-		runtime: 'Value = run input override, else the saved ticket value, else defaultContent; after {variable} interpolation it is rounded to precision and checked against min / max (a non-number or out-of-range value fails the step).',
+		runtime: 'Value = run input override, else the saved ticket value, else defaultContent; in a ticket run, after {variable} interpolation it is rounded to precision and checked against min / max (a non-number or out-of-range value fails the step); a workflow node only converts defaultContent to a number (no rounding or min / max check).',
 		props: [
 			{ name: 'defaultContent', kind: 'string', ticketValue: true, description: 'Initial value.' },
 			{ name: 'unit', kind: 'string', role: 'structured', description: 'Unit shown next to the value (e.g. $, kg, %).' },
@@ -1522,8 +1526,8 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
 		purpose: 'Zero or more choices from a fixed list of options.',
-		description: 'Multi-choice tags or checkboxes. MUST supply options array of strings. The value is stored as a JSON array of the checked options and passed on as stored.',
-		runtime: PASS_THROUGH_RUNTIME,
+		description: 'Multi-choice tags or checkboxes. MUST supply options array of strings. The value is stored as a JSON array of the checked options and passed on as a list.',
+		runtime: 'Value = run input override, else the saved ticket value, else defaultContent; {variables} inside it are interpolated; the output is a list of the checked options (a JSON array, or "A, B" text split at commas; items trimmed, not checked against the options).',
 		props: [
 			{ name: 'options', kind: 'stringArray', role: 'structured', required: true, description: 'Choices.' },
 			{ name: 'defaultContent', kind: 'string', acceptsJson: true, ticketValue: true, description: 'Initially checked options (JSON array).' }
@@ -1541,12 +1545,12 @@ export const COMPONENT_SPECS = {
 			headline: 'How RUN_TICKETS Executes Multiselect',
 			steps: [
 				{ step: '1. Read value', detail: 'Reads the checked options as stored with the ticket (a JSON array).' },
-				{ step: '2. Context Assignment', detail: 'Stores the value as-is into contextVariables[FieldLabel].' }
+				{ step: '2. Context Assignment', detail: 'Converts it to a list of the checked options and stores the list into contextVariables[FieldLabel].' }
 			],
 			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
 			downstreamPassing: 'Useful for multi-tag categorization and filter matching.',
 			syntaxExamples: ['{output_var}', 'TICKET_CONTEXT["<Title>"]'],
-			tips: ['Parse the JSON array in Python (json.loads) when you need individual tags.']
+			tips: ['In Python the value is already a list (no json.loads needed); in {var} text it is written as a JSON list.']
 		},
 		templatePalette: { defaultName: 'Tags', defaultChoices: ['Tag A', 'Tag B', 'Tag C'] }
 	},
@@ -1559,8 +1563,8 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
 		purpose: 'A true / false flag.',
-		description: 'Boolean flag toggle (true/false). The value is passed on as stored ("true" / "false").',
-		runtime: PASS_THROUGH_RUNTIME,
+		description: 'Boolean flag toggle (true/false). Stored as "true" / "false"; passed on as a boolean.',
+		runtime: 'Value = run input override, else the saved ticket value, else defaultContent; {variables} inside it are interpolated; the output is a boolean ("true" / "yes" / "on" / "1", any case, give true; anything else false).',
 		props: [{ name: 'defaultContent', kind: 'string', enum: ['true', 'false'], default: 'false', ticketValue: true, description: 'Initial state.' }],
 		outputs: [
 			{ name: '{var}', type: 'boolean', when: 'both', description: 'true / false', example: 'true' },
@@ -1575,10 +1579,10 @@ export const COMPONENT_SPECS = {
 			headline: 'How RUN_TICKETS Executes Switch',
 			steps: [
 				{ step: '1. Read value', detail: 'Reads the stored state ("true" / "false"), else the default state.' },
-				{ step: '2. Context Registration', detail: 'Registers the value as stored into contextVariables (it is not converted to a boolean).' }
+				{ step: '2. Context Registration', detail: 'Converts it to a boolean (true / false) and registers it into contextVariables.' }
 			],
 			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
-			downstreamPassing: 'Directly drives workflow conditional links (e.g. if is_urgent == "true").',
+			downstreamPassing: 'Directly drives workflow conditional links (e.g. if is_urgent: ... in Python, where the value is True / False).',
 			syntaxExamples: ['{output_var}', 'TICKET_CONTEXT["<Title>"]'],
 			tips: ['Combine with workflow condition branches to selectively skip or trigger expensive steps.']
 		},
@@ -1625,7 +1629,7 @@ export const COMPONENT_SPECS = {
 		type: 'date_range', displayName: 'Date Range (Start ~ End)', icon: Codicon.calendar, category: 'input', usableIn: ['ticket', 'node'], ai: 'exposed',
 		purpose: 'A range of dates ("start ~ end").',
 		description: 'Range of dates. Value is one string "start ~ end" with each side "YYYY-MM-DD" (e.g. "2026-11-25 ~ 2026-11-30").',
-		runtime: PASS_THROUGH_RUNTIME, props: DATE_PROPS, outputs: [
+		runtime: RANGE_RUNTIME, props: DATE_PROPS, outputs: [
 			{ name: '{var}', type: 'object', when: 'both', description: '{start, end} (JSON object of date text)', example: '{"start": "2026-11-25", "end": "2026-11-30"}' },
 			{ name: '{Label}', type: 'object', when: 'both', description: 'same value in Python, by the card title' }
 		],
@@ -1637,7 +1641,7 @@ export const COMPONENT_SPECS = {
 		type: 'time_range', displayName: 'Time Range (Start ~ End)', icon: Codicon.watch, category: 'input', usableIn: ['ticket', 'node'], ai: 'exposed',
 		purpose: 'A range of times ("start ~ end").',
 		description: 'Range of times. Value is one string "start ~ end" with each side "HH:MM" (e.g. "09:00 ~ 18:00").',
-		runtime: PASS_THROUGH_RUNTIME, props: DATE_PROPS, outputs: [
+		runtime: RANGE_RUNTIME, props: DATE_PROPS, outputs: [
 			{ name: '{var}', type: 'object', when: 'both', description: '{start, end} (JSON object of time text)', example: '{"start": "09:00", "end": "18:00"}' },
 			{ name: '{Label}', type: 'object', when: 'both', description: 'same value in Python, by the card title' }
 		],
@@ -1649,7 +1653,7 @@ export const COMPONENT_SPECS = {
 		type: 'datetime_range', displayName: 'DateTime Range (Start ~ End)', icon: Codicon.history, category: 'input', usableIn: ['ticket', 'node'], ai: 'exposed',
 		purpose: 'A range of date-times ("start ~ end").',
 		description: 'Range of date-times. Value is one string "start ~ end" with each side "YYYY-MM-DDTHH:MM" (e.g. "2026-11-25T09:00 ~ 2026-11-25T18:00").',
-		runtime: PASS_THROUGH_RUNTIME, props: DATE_PROPS, outputs: [
+		runtime: RANGE_RUNTIME, props: DATE_PROPS, outputs: [
 			{ name: '{var}', type: 'object', when: 'both', description: '{start, end} (JSON object of date-time text)', example: '{"start": "2026-11-25T09:00", "end": "2026-11-25T18:00"}' },
 			{ name: '{Label}', type: 'object', when: 'both', description: 'same value in Python, by the card title' }
 		],
@@ -1846,7 +1850,7 @@ export const COMPONENT_SPECS = {
 			sshCommands: ['nvidia-smi', 'df -h'],
 			sshOutputLines: 50
 		},
-		notes: ['Runs remote commands: ask the user before running it.', 'Not offered in the template toolbox yet; it can be added by the AI or in workflow nodes.'],
+		notes: ['Runs remote commands: ask the user before running it.', 'Offered in the template / Freestyle toolbox and in the workflow Node Components palette.'],
 		help: {
 			badge: 'Execution & Automation',
 			summary: 'Connects to remote Linux servers via SSH using IP/Host, Port, Username, and Password. On the card: a Connection section, a collapsible Terminal panel and a collapsible Commands panel (quick commands, command rows, "+ {Field}" insert chips); outputs a standard JSON object.',

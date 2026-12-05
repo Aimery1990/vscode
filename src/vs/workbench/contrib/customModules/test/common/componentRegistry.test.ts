@@ -145,6 +145,27 @@ suite('componentRegistry', () => {
 		assert.strictEqual(getComponentConfig(field, 'http_request')?.httpUrl, 'https://x');
 		assert.strictEqual(getComponentConfig(field, 'ssh'), undefined);
 	});
+
+	test('ANYAG-0407 / CI-129: runtime texts match the code', () => {
+		const allText = (type: keyof typeof COMPONENT_SPECS) => JSON.stringify(getComponentSpec(type));
+		// Browser: the ticket's own Credentials table is used; no credential is ever sent as a request header
+		const browser = getComponentSpec('browser')!;
+		assert.ok(!/never a list stored on the ticket/.test(browser.runtime));
+		assert.ok(/ticket's own Credentials table/.test(browser.runtime) && /loginCredentials/.test(browser.runtime));
+		assert.ok(!/sent as request headers named|become request headers|with header credentials/i.test(allText('browser')));
+		// SSH is in both toolboxes; no note says otherwise
+		assert.ok(TEMPLATE_PALETTE_ORDER.includes('ssh') && NODE_PALETTE_ORDER.includes('ssh'));
+		assert.ok(!/not offered in the template toolbox/i.test(allText('ssh')));
+		// Range inputs: later steps get {start, end}, not the "start ~ end" string
+		for (const type of ['date_range', 'time_range', 'datetime_range'] as const) {
+			const spec = getComponentSpec(type)!;
+			assert.ok(!/receive the whole "start ~ end" string/.test(spec.help.downstreamPassing), type);
+			assert.ok(spec.help.downstreamPassing.includes('{start, end}') && spec.runtime.includes('{start, end}'), type);
+		}
+		// Switch / multiselect: converted to boolean / list
+		assert.ok(!/not converted to a boolean|passed on as stored/.test(allText('switch')));
+		assert.ok(!/Parse the JSON array|passed on as stored|as-is/.test(allText('multiselect')));
+	});
 });
 
 suite('validateComponentConfig', () => {
