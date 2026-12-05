@@ -131,7 +131,7 @@ function describeSecretProps(): string {
  * CI-124: the workspace a deleting tool acts on. 'current' (and its aliases) = the current workspace; otherwise an exact
  * code, ID or name (any case). An unknown value is an error listing the known workspaces (no fallback).
  */
-async function resolveWorkspaceStrict(workspacesExplorerService: IWorkspacesExplorerService, workspaceId: string): Promise<{ ok: true; uri: URI; label: string } | { ok: false; error: string }> {
+async function resolveWorkspaceStrict(workspacesExplorerService: IWorkspacesExplorerService, workspaceId: string, onUnknown = 'Nothing was deleted. ', hint = ' Omit workspace_id to delete the global template.'): Promise<{ ok: true; uri: URI; label: string } | { ok: false; error: string }> {
 	let workspaces: IWorkspaceItem[] = [];
 	try {
 		workspaces = await workspacesExplorerService.getWorkspaces() ?? [];
@@ -155,8 +155,22 @@ async function resolveWorkspaceStrict(workspacesExplorerService: IWorkspacesExpl
 		}
 	}
 	const known = workspaces.map(w => [w.code, w.name].filter(Boolean).join(' / ') || w.uri.fsPath);
-	return { ok: false, error: `Unknown workspace_id '${workspaceId.trim()}'. Nothing was deleted. Known workspaces: ${known.length ? known.join('; ') : '(none)'}. Omit workspace_id to delete the global template.` };
+	return { ok: false, error: `Unknown workspace_id '${workspaceId.trim()}'. ${onUnknown}Known workspaces: ${known.length ? known.join('; ') : '(none)'}.${hint}` };
 }
+
+/**
+ * CI-125: the workspace of the template tools other than delete. Omitted (or empty): the current workspace, as before;
+ * given: it must name a known workspace (else an error listing them, never a silent fallback).
+ */
+async function resolveTemplateToolWorkspace(workspacesExplorerService: IWorkspacesExplorerService, workspaceId: unknown, onUnknown: string): Promise<{ ok: true; uri: URI | undefined } | { ok: false; error: string }> {
+	if (workspaceId === undefined || workspaceId === null || !String(workspaceId).trim()) {
+		return { ok: true, uri: await resolveWorkspaceUri(workspacesExplorerService, undefined) };
+	}
+	const strict = await resolveWorkspaceStrict(workspacesExplorerService, String(workspaceId), onUnknown, ' Omit workspace_id to use the current workspace.');
+	return strict.ok ? { ok: true, uri: strict.uri } : strict;
+}
+
+const TEMPLATE_TOOL_WORKSPACE_RULE = 'Omitted: the current workspace. Given: an exact workspace code, ID or name (any case; \'current\' = the current workspace); an unknown value is an error that lists the known workspaces (it never falls back to the current workspace).';
 
 async function resolveWorkspaceUri(workspacesExplorerService: IWorkspacesExplorerService, workspaceId?: string): Promise<URI | undefined> {
 	try {
@@ -215,7 +229,7 @@ export class ListCustomModulesTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'Optional workspace identifier or name to scope lookup.'
+						description: `Optional workspace whose templates are listed (its own copies win over the global templates). ${TEMPLATE_TOOL_WORKSPACE_RULE}`
 					}
 				}
 			}
@@ -225,7 +239,12 @@ export class ListCustomModulesTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		try {
 			const params = (invocation.parameters || {}) as { workspace_id?: string };
-			const workspaceUri = await resolveWorkspaceUri(this.workspacesExplorerService, params.workspace_id);
+			// CI-125: an unknown workspace_id is an error
+			const ws = await resolveTemplateToolWorkspace(this.workspacesExplorerService, params.workspace_id, '');
+			if (!ws.ok) {
+				return toolError(ws.error);
+			}
+			const workspaceUri = ws.uri;
 
 			const [modules, compositeComponents] = await Promise.all([
 				this.customModulesService.getCustomModules(workspaceUri),
