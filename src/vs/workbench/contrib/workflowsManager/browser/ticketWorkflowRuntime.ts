@@ -1235,13 +1235,51 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 			// 1. Search in cached snapshots first
 			const allSnapshots = this.entityPersistenceService.getAllSnapshots();
-			let matched = needle ? allSnapshots.find(s => s.ticketId?.toLowerCase() === needle) : undefined;
-			if (!matched && directEntityUri) {
+			// ANYAG-0375: a ticket ID held by several tickets is never resolved to the first one found: the one inside
+			// workspaceUri wins; otherwise it is an error listing their paths
+			let matched: IBaseEntitySnapshot | undefined;
+			if (directEntityUri) {
+				// a ticket handle with an existing entityUri names exactly that folder
 				const directStr = directEntityUri.toString().toLowerCase();
 				matched = allSnapshots.find(s => s.entityUri?.toLowerCase() === directStr);
+			} else if (needle) {
+				const byFolder = new Map<string, IBaseEntitySnapshot>();
+				for (const s of allSnapshots) {
+					if (s.ticketId?.toLowerCase() === needle) {
+						const folderKey = String(s.entityUri || '').replace(/\/(\.agents\/)?ticket\.md$/i, '').replace(/\/+$/, '').toLowerCase();
+						if (!byFolder.has(folderKey)) {
+							byFolder.set(folderKey, s);
+						}
+					}
+				}
+				const sameId = [...byFolder.values()];
+				if (sameId.length > 1) {
+					const wsKey = wsUri.toString().replace(/\/+$/, '').toLowerCase();
+					const inWorkspace = sameId.filter(s => (s.belongsToWorkspaceUri || '').replace(/\/+$/, '').toLowerCase() === wsKey || String(s.entityUri || '').toLowerCase().startsWith(wsKey + '/'));
+					if (inWorkspace.length === 1) {
+						matched = inWorkspace[0];
+					} else {
+						const paths = (inWorkspace.length > 1 ? inWorkspace : sameId).map(s => { try { return URI.parse(s.entityUri).fsPath; } catch { return s.entityUri; } });
+						return {
+							success: false,
+							ticketId: rawIdentifier,
+							ticketName: '',
+							ticketType: '',
+							entityUri: '',
+							title: '',
+							description: '',
+							status: '',
+							priority: '',
+							customMetadata: {},
+							error: `Ambiguous ticket: ${paths.length} tickets have the ID '${rawIdentifier}' (${paths.join(', ')}). Pass the absolute folder path (or file:// URI) of the one you mean instead of the ID.`
+						};
+					}
+				} else {
+					matched = sameId[0];
+				}
 			}
 
-			if (!matched && needle) {
+			if (!matched && needle && !directEntityUri) {
 				const isMatch = (s: IBaseEntitySnapshot) =>
 					s.ticketId?.toLowerCase() === needle ||
 					s.entityName.toLowerCase() === needle ||

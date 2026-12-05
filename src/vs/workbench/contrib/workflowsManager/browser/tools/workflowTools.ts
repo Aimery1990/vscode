@@ -484,6 +484,36 @@ export class CreateTicketTool implements IToolImpl {
 	}
 }
 
+/** ANYAG-0375: the top-level fields of a GET_TICKET result that `field` can name. */
+export const GET_TICKET_TOP_LEVEL_FIELDS = ['ticketId', 'ticketName', 'ticketType', 'entityUri', 'title', 'description', 'status', 'priority', 'customMetadata', 'outputs', 'subWorkflow'] as const;
+
+/**
+ * ANYAG-0375 / ANYAG-0376: one field of a ticket: a top-level field (see GET_TICKET_TOP_LEVEL_FIELDS), else an Output item
+ * (`outputs`), else a card value by its label (`customMetadata`); exact name first, then any case.
+ */
+export function pickTicketField(ticket: Record<string, unknown>, field: string): { readonly found: true; readonly key: string; readonly value: unknown } | { readonly found: false; readonly available: string[] } {
+	const asRecord = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
+	const sources: Record<string, unknown>[] = [
+		Object.fromEntries(GET_TICKET_TOP_LEVEL_FIELDS.filter(k => ticket[k] !== undefined).map(k => [k, ticket[k]])),
+		asRecord(ticket.outputs),
+		asRecord(ticket.customMetadata)
+	];
+	const name = field.trim();
+	for (const source of sources) {
+		if (Object.prototype.hasOwnProperty.call(source, name)) {
+			return { found: true, key: name, value: source[name] };
+		}
+	}
+	const lower = name.toLowerCase();
+	for (const source of sources) {
+		const key = Object.keys(source).find(k => k.toLowerCase() === lower);
+		if (key !== undefined) {
+			return { found: true, key, value: source[key] };
+		}
+	}
+	return { found: false, available: [...new Set(sources.flatMap(source => Object.keys(source)))] };
+}
+
 // -------------------------------------------------------------
 // 6. anyagent_get_ticket
 // -------------------------------------------------------------
@@ -498,7 +528,9 @@ export class GetTicketTool implements IToolImpl {
 			toolReferenceName: 'GET_TICKET',
 			displayName: localize('workflow.tool.getTicket.displayName', "Get Ticket"),
 			userDescription: localize('workflow.tool.getTicket.userDescription', "Retrieve ticket details, fields, custom metadata, and output"),
-			modelDescription: 'Fetch ONE ticket by id, name, or path: current field values, customMetadata, execution outputs, and schema configuration. To search for several tickets by type / status / title / folder, use GET_TICKETS.',
+			modelDescription: 'Fetch ONE ticket: {success, ticketId, ticketName, ticketType, entityUri, title, description, status, priority, customMetadata (each card value by its label), outputs, subWorkflow (Sub-Workflow tickets only)}. To search for several tickets by type / status / title / folder, use GET_TICKETS. '
+				+ 'ticket_id_or_path is matched in this order: (1) the ticket ID (e.g. "DEMO-0003", any case) in any open workspace; when several tickets have that ID, the one inside workspace_uri, otherwise an "Ambiguous ticket" error listing their folders; (2) the folder name, title, or the end of the folder path (e.g. "DEMO-0001/DEMO-0003"), preferring tickets inside workspace_uri; several matches without an exact ID / folder name match are an "Ambiguous ticket" error; (3) an absolute folder path or file:// URI (always unambiguous: use it to pick one of several same-named tickets); (4) a path relative to workspace_uri (then to the workspace root and up to 3 parent folders, then every open workspace). Not found is an error. '
+				+ `field (optional) returns only one value instead of the whole ticket: a top-level field (${GET_TICKET_TOP_LEVEL_FIELDS.join(', ')}), else an Output item by its label, else a card value by its label (exact name first, then any case); the result is {ticketId, entityUri, field, value}. A field the ticket does not have is an error that lists the fields it has.`,
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.info,
@@ -507,11 +539,15 @@ export class GetTicketTool implements IToolImpl {
 				properties: {
 					workspace_uri: {
 						type: 'string',
-						description: 'The root workspace URI or path.'
+						description: 'The workspace folder (absolute path or file:// URI). Relative ticket paths are resolved against it first, and a ticket inside it wins over a same-ID / same-name ticket elsewhere.'
 					},
 					ticket_id_or_path: {
 						type: 'string',
-						description: 'Ticket identifier, ticket code, folder name, or relative path.'
+						description: 'Ticket ID (e.g. \'DEMO-0003\'), folder name, title, folder path ending (e.g. \'DEMO-0001/DEMO-0003\'), path relative to workspace_uri, or absolute folder path / file:// URI (use this to choose between same-named tickets).'
+					},
+					field: {
+						type: 'string',
+						description: `Optional: return only this field, e.g. 'status', 'title' or a card label such as 'Amount'. Top-level fields: ${GET_TICKET_TOP_LEVEL_FIELDS.join(', ')}; otherwise an Output item or a card label. Unknown: an error listing the fields.`
 					}
 				},
 				required: ['workspace_uri', 'ticket_id_or_path']
@@ -529,13 +565,21 @@ export class GetTicketTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { workspace_uri, ticket_id_or_path } = invocation.parameters;
+			const { workspace_uri, ticket_id_or_path, field } = invocation.parameters || {};
 			if (!workspace_uri || !ticket_id_or_path) {
 				return toolError('\'workspace_uri\' and \'ticket_id_or_path\' are required.');
 			}
 			const res = await this.ticketRuntimeService.getTicket(workspace_uri, ticket_id_or_path);
 			if (!res.success) {
 				return toolError(res.error || `Ticket '${ticket_id_or_path}' not found.`);
+			}
+			if (typeof field === 'string' && field.trim()) {
+				// ANYAG-0375: one field; an unknown field is an error, never a silent null
+				const picked = pickTicketField(res as unknown as Record<string, unknown>, field);
+				if (!picked.found) {
+					return toolError(`Ticket '${res.ticketId}' has no field '${field.trim()}'. Its fields: ${picked.available.join(', ')}.`);
+				}
+				return toolResult({ ticketId: res.ticketId, entityUri: res.entityUri, field: picked.key, value: picked.value ?? null }, `Retrieved field '${picked.key}' of ticket '${res.ticketId}'`);
 			}
 			return toolResult(res, `Retrieved ticket '${res.ticketId}' (Type: ${res.ticketType}, Status: ${res.status})`);
 		} catch (err) {

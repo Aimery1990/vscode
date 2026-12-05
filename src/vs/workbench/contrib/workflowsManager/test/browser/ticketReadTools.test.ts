@@ -1,0 +1,114 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
+import { ICustomModulesService } from '../../../customModules/common/customModules.js';
+import { IBaseEntitySnapshot, IEntityPersistenceService } from '../../../entityPersistence/common/entityPersistence.js';
+import { ITerminalService } from '../../../terminal/browser/terminal.js';
+import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
+import { ITicketWorkflowRuntimeService, TicketWorkflowRuntime } from '../../browser/ticketWorkflowRuntime.js';
+import { GetTicketTool, GetTicketToolId, pickTicketField } from '../../browser/tools/workflowTools.js';
+
+/*
+ * ANYAG-0375 GET_TICKET field and same-ID tickets, ANYAG-0376 GET_TICKETS field keeps each ticket's identity,
+ * ANYAG-0377 GET_OUTPUTS: conflicting ticket arguments and a ticket that is not found are errors.
+ */
+
+type Tool = GetTicketTool;
+function call(tool: Tool, toolId: string, parameters: Record<string, unknown>): Promise<IToolResult> {
+	return tool.invoke({ callId: 'c', toolId, parameters, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+}
+function json(result: IToolResult) {
+	const part = result.content[0];
+	return JSON.parse(part && part.kind === 'text' ? part.value : '{}');
+}
+
+const TICKET = {
+	success: true, ticketId: 'DEMO-0003', ticketName: 'DEMO-0003', ticketType: 'expense', entityUri: 'file:///tmp/ws/DEMO-0001/DEMO-0003',
+	title: 'Taxi', description: '', status: 'Todo', priority: 'Medium', customMetadata: { 'Amount': '42' }, outputs: { total: 42 }
+};
+
+suite('ANYAG-0375 / 0376 / 0377 ticket read tools', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('pickTicketField: top-level, then Output item, then card label; exact first, then any case', () => {
+		assert.deepStrictEqual(pickTicketField(TICKET, 'status'), { found: true, key: 'status', value: 'Todo' });
+		assert.deepStrictEqual(pickTicketField(TICKET, 'total'), { found: true, key: 'total', value: 42 });
+		assert.deepStrictEqual(pickTicketField(TICKET, 'amount'), { found: true, key: 'Amount', value: '42' });
+		const missing = pickTicketField(TICKET, 'Reviewer');
+		assert.strictEqual(missing.found, false);
+		assert.ok(!missing.found && missing.available.includes('Amount') && missing.available.includes('status'));
+	});
+
+	test('GET_TICKET field: the value with the ticket identity; an unknown field is an error listing the fields', async () => {
+		const runtime = { getTicket: async () => TICKET } as unknown as ITicketWorkflowRuntimeService;
+		const tool = new GetTicketTool(runtime);
+		assert.deepStrictEqual(json(await call(tool, GetTicketToolId, { workspace_uri: '/tmp/ws', ticket_id_or_path: 'DEMO-0003', field: 'Amount' })),
+			{ ticketId: 'DEMO-0003', entityUri: 'file:///tmp/ws/DEMO-0001/DEMO-0003', field: 'Amount', value: '42' });
+		const bad = await call(tool, GetTicketToolId, { workspace_uri: '/tmp/ws', ticket_id_or_path: 'DEMO-0003', field: 'Reviewer' });
+		assert.match(String(bad.toolResultError), /Ticket 'DEMO-0003' has no field 'Reviewer'\. Its fields: .*status.*Amount/);
+		assert.ok(tool.getToolData().inputSchema?.properties?.field);
+	});
+});
+
+suite('ANYAG-0375 getTicket: a ticket ID held by several tickets', () => {
+	const disposables = new DisposableStore();
+	let fileService: FileService;
+	let snapshots: IBaseEntitySnapshot[];
+	let runtime: TicketWorkflowRuntime;
+	const WS_A = URI.file('/tmp/ws-a');
+	const WS_B = URI.file('/tmp/ws-b');
+
+	async function ticket(folder: URI, id: string, title: string): Promise<void> {
+		await fileService.writeFile(URI.joinPath(folder, '.agents', 'ticket.md'), VSBuffer.fromString(`# ${id}\n\n- **Ticket ID**: ${id}\n- **Ticket Type**: task\n- **Title**: ${title}\n- **Status**: Todo\n`));
+		snapshots.push({ entityUri: folder.toString(), entityName: id, ticketId: id, title, entityType: 'task', belongsToWorkspaceUri: (folder.path.startsWith(WS_A.path) ? WS_A : WS_B).toString() } as IBaseEntitySnapshot);
+	}
+
+	setup(async () => {
+		fileService = disposables.add(new FileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+		snapshots = [];
+		const entity = { getAllSnapshots: () => snapshots, getSnapshot: () => undefined } as unknown as IEntityPersistenceService;
+		const customModules = { getCustomModules: async () => [] } as unknown as ICustomModulesService;
+		const explorer = {
+			findWorkspaceRootUri: async (u: URI) => u.path.startsWith(WS_A.path) ? WS_A : WS_B,
+			getWorkspaces: async () => [{ uri: WS_A }, { uri: WS_B }],
+			scanWorkspaceChildren: async () => [],
+			getMetadataSnapshot: () => undefined
+		} as unknown as IWorkspacesExplorerService;
+		runtime = new TicketWorkflowRuntime(entity, customModules, fileService, {} as IInstantiationService, new NullLogService(), explorer, {} as ITerminalService);
+		await ticket(URI.joinPath(WS_A, 'X-0001'), 'X-0001', 'In A');
+		await ticket(URI.joinPath(WS_B, 'X-0001'), 'X-0001', 'In B');
+	});
+	teardown(() => disposables.clear());
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the one inside workspace_uri wins', async () => {
+		const a = await runtime.getTicket(WS_A, 'X-0001');
+		assert.strictEqual(a.success, true, a.error);
+		assert.strictEqual(a.entityUri, URI.joinPath(WS_A, 'X-0001').toString());
+		const b = await runtime.getTicket(WS_B.fsPath, 'x-0001');
+		assert.strictEqual(b.entityUri, URI.joinPath(WS_B, 'X-0001').toString());
+	});
+
+	test('outside both workspaces (or without a workspace) it is an error listing both folders; an absolute path picks one', async () => {
+		const res = await runtime.getTicket('', 'X-0001');
+		assert.strictEqual(res.success, false);
+		assert.match(String(res.error), /Ambiguous ticket: 2 tickets have the ID 'X-0001' \(\/tmp\/ws-a\/X-0001, \/tmp\/ws-b\/X-0001\)\. Pass the absolute folder path/);
+		const exact = await runtime.getTicket('', '/tmp/ws-b/X-0001');
+		assert.strictEqual(exact.success, true, exact.error);
+		assert.strictEqual(exact.entityUri, URI.joinPath(WS_B, 'X-0001').toString());
+	});
+});
