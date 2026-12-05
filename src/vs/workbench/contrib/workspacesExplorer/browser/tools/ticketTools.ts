@@ -82,7 +82,7 @@ export class GetTicketDataTool implements IToolImpl {
 			toolReferenceName: 'getTicketData',
 			displayName: localize('ticket.tool.get.displayName', "Get Ticket Data"),
 			userDescription: localize('ticket.tool.get.userDescription', "Get ticket field values and schema metadata"),
-			modelDescription: 'Retrieve actual values, field types, allowed scopes, and dynamically discovered direct children sub-tickets of a ticket. If field_path is omitted, returns the entire ticket values (including its labels) alongside its children list, complete YAML type schema definition, the ticket\'s status flow (status_flow: its template\'s statuses with their categories; a template without statuses uses the system default), and the workspace label definitions (workspace_labels). Values only show the current state: to learn what changed, when and by whom (User / AI Agent / Workflow), call anyagent_get_ticket_history (getTicketHistory).',
+			modelDescription: 'Retrieve actual values, field types, allowed scopes, and dynamically discovered direct children sub-tickets of a ticket. If field_path is omitted, returns the entire ticket values (including its labels) alongside its children list, complete YAML type schema definition, the ticket\'s status flow (status_flow: its template\'s statuses with their categories; a template without statuses uses the system default), and the workspace label definitions (workspace_labels). links has link_to, linked_by, depends_on (the IDs this ticket depends on, comma separated, or \'None\') and update_status_from_dependencies (true / false). Values only show the current state: to learn what changed, when and by whom (User / AI Agent / Workflow), call anyagent_get_ticket_history (getTicketHistory).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.search,
@@ -103,7 +103,7 @@ export class GetTicketDataTool implements IToolImpl {
 					},
 					field_path: {
 						type: 'string',
-						description: 'Optional target path (e.g. \'/Status\', \'/Attributes/Priority\', \'/Custom/education/LU Edu/degree\', \'/Custom/education\').'
+						description: 'Optional target path (e.g. \'/Status\', \'/Attributes/Priority\', \'/Link To\', \'/Linked By\', \'/Depends On\', \'/Update Status From Dependencies\', \'/Custom/education/LU Edu/degree\', \'/Custom/education\'). A field the ticket does not have is an error listing the readable fields.'
 					}
 				},
 				required: ['workspace_id', 'ticket_id']

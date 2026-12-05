@@ -35,6 +35,7 @@ import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanv
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { computeTicketPath, parentTicketPathOf, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
 import { TicketRelationOps } from '../ticketRelationOps.js';
+import { readDependsOn, readFollowDependencies } from '../../common/ticketDependencies.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
 type IJsonObject = { [key: string]: unknown };
@@ -1058,7 +1059,7 @@ export class TicketDataEngine {
 		const value = this._extractFieldByPath(fullData, fieldPath);
 		if (value === undefined) {
 			const custom = Object.keys((fullData.self_defined_data as IJsonObject | undefined) || {});
-			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Path, /Link To, /Linked By${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
+			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Path, /Link To, /Linked By, /Depends On, /Update Status From Dependencies${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
 		}
 		return value;
 	}
@@ -1132,7 +1133,10 @@ export class TicketDataEngine {
 			self_defined_data: mergedSelfDefinedData,
 			links: {
 				link_to: parsedTicket.linkTo || 'None',
-				linked_by: parsedTicket.linkedBy || 'None'
+				linked_by: parsedTicket.linkedBy || 'None',
+				// ANYAG-0365: the tickets this one depends on, and whether its status follows their run outcomes
+				depends_on: readDependsOn(ticketContent).join(', ') || 'None',
+				update_status_from_dependencies: readFollowDependencies(ticketContent)
 			},
 			attachments: parsedTicket.attachments,
 			prompts: {
@@ -2058,7 +2062,7 @@ export class TicketDataEngine {
 			const hit = Object.keys(o).find(k => norm(k) === want);
 			if (hit !== undefined) { return o[hit]; }
 			const links = o['links'];
-			if ((want === 'link_to' || want === 'linked_by') && links && typeof links === 'object') {
+			if ((want === 'link_to' || want === 'linked_by' || want === 'depends_on' || want === 'update_status_from_dependencies') && links && typeof links === 'object') {
 				return (links as IJsonObject)[want];
 			}
 			return undefined;

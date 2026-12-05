@@ -1,0 +1,128 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
+import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
+import { stringifyYaml } from '../../../customModules/common/templateYaml.js';
+import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
+import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
+import { setTicketStatusLine } from '../../common/workspaceLifecycle.js';
+import { TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
+import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
+import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
+
+/** A ticket.md shaped like the real ones. */
+function ticketMd(id: string, type: string, values: Record<string, string>, extra: string[] = []): string {
+	return [
+		`# ${id}`, '', '## Overview', '',
+		'- **Workspace ID**: PRM-0000',
+		`- **Ticket ID**: ${id}`,
+		`- **Ticket Type**: ${type}`, '',
+		'### Profile Data', '- **Created By**: User', '- **Last Updated At**: 2026-12-01 09:00', '- **Last Updated By**: User', '',
+		'### Self Defined Data (If any)',
+		'- **Self Defined Data Value**:',
+		...Object.entries(values).map(([k, v]) => `  - **${k}**: ${v}`),
+		'',
+		'- **Current AI Agent**: None',
+		'- **Status**: Todo',
+		'- **Priority**: Medium', '',
+		'### Link', '- **Link To**: None', '- **Linked By**: None',
+		...extra, ''
+	].join('\n');
+}
+
+const FIELDS: ICustomField[] = [
+	{ id: 'notes', label: 'Notes', type: 'textarea' },
+	{ id: 'score', label: 'Score', type: 'number', min: 0, max: 10 },
+	{ id: 'level', label: 'Level', type: 'select', options: ['Low', 'High'] },
+	{ id: 'tags', label: 'Tags', type: 'multiselect', options: ['A', 'B'] },
+	{ id: 'active', label: 'Active', type: 'switch' },
+	{ id: 'due', label: 'Due', type: 'date' },
+	{ id: 'window', label: 'Window', type: 'date_range' },
+	{ id: 'items', label: 'Items', type: 'dynamic_list' }
+];
+
+suite('AI ticket tools: parameters say what they do, wrong input is an error (CI-120, ANYAG-0365..0370)', () => {
+	const disposables = new DisposableStore();
+	let fileService: FileService;
+	let engine: TicketDataEngine;
+	let created: { customMetadata?: Record<string, string> }[];
+	const ws = URI.file('/ws');
+	const folder = (path: string) => URI.joinPath(ws, ...path.split('/'));
+	const md = (path: string) => URI.joinPath(folder(path), '.agents', 'ticket.md');
+	const read = async (path: string) => (await fileService.readFile(md(path))).value.toString();
+	const write = (uri: URI, text: string) => fileService.writeFile(uri, VSBuffer.fromString(text));
+	const rejects = async (p: Promise<unknown>, ...res: RegExp[]) => {
+		await assert.rejects(p, (e: Error) => { for (const re of res) { assert.match(e.message, re); } return true; });
+	};
+
+	setup(async () => {
+		created = [];
+		fileService = disposables.add(new FileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+		await write(URI.joinPath(ws, '.agents', 'ticket.md'), '# WS\n\n## Overview\n\n- **Workspace ID**: PRM-0000\n- **Ticket ID**: PRM-0000\n- **Ticket Type**: workspace\n- **Status**: Todo\n');
+		await write(URI.joinPath(ws, '.agents', 'entity_type', 'prm.yaml'), stringifyYaml({ id: 'prm', name: 'Prm', fields: FIELDS }));
+		await write(md('PRM-0001'), ticketMd('PRM-0001', 'prm', { Notes: 'first', Items: '[{"name":"a"}]' }));
+		// a Freestyle ticket (its own structure) and a ticket of a type without any template
+		await write(URI.joinPath(folder('PRM-0003'), '.agents', 'freestyle_schema.json'), JSON.stringify({ id: 'freestyle', name: 'Freestyle', fields: [{ id: 'title', label: 'Title', type: 'text' }] }));
+		await write(md('PRM-0003'), ticketMd('PRM-0003', 'freestyle', { Title: 'F' }));
+		await write(md('PRM-0004'), ticketMd('PRM-0004', 'notemplate', { Old: 'x' }));
+		// PRM-0006 depends on PRM-0001 and PRM-0004, its switch off
+		await write(md('PRM-0006'), ticketMd('PRM-0006', 'prm', {}, ['- **Depends On**: PRM-0001, PRM-0004', '- **Update Status From Dependencies**: Off']));
+		// one ticket ID in two folders
+		await write(md('PRM-0010'), ticketMd('PRM-0010', 'notemplate', {}));
+		await write(md('PRM-0010/PRM-0005'), ticketMd('PRM-0005', 'notemplate', {}));
+		await write(md('PRM-0011'), ticketMd('PRM-0011', 'notemplate', {}));
+		await write(md('PRM-0011/PRM-0005'), ticketMd('PRM-0005', 'notemplate', {}));
+		const wsService = {
+			getWorkspaces: async () => [{ name: 'Params', code: 'PRM', uri: ws, isCurrent: true }],
+			resolveEntityCode: async () => 'PRM',
+			scanWorkspaceChildren: async () => [],
+			getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO,
+			getWorkspaceLabels: async () => [],
+			refreshCaches: () => { },
+			generateNextSequentialName: async () => ({ name: 'PRM-0020', code: 'PRM' }),
+			createResourceUnderWorkspace: async (o: { customMetadata?: Record<string, string> }) => { created.push(o); return { uri: folder('PRM-0020') }; },
+			setEntityStatus: async (f: URI, status: string, actor: TicketChangeActorInput) => {
+				const uri = URI.joinPath(f, '.agents', 'ticket.md');
+				const text = (await fileService.readFile(uri)).value.toString();
+				await writeTicketFile(fileService, uri, setTicketStatusLine(text, status) ?? text, actor);
+			}
+		} as unknown as IWorkspacesExplorerService;
+		engine = new TicketDataEngine(
+			fileService, wsService, { getAgents: async () => [] } as unknown as IAgentsManagerService, {} as IInstantiationService,
+			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
+		);
+	});
+	teardown(async () => {
+		await flushTicketChangeRecorder();
+		disposables.clear();
+	});
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	// ---------------- ANYAG-0365 getTicketData ----------------
+
+	test('ANYAG-0365: getTicketData returns Depends On (links and field_path)', async () => {
+		assert.ok((await read('PRM-0006')).includes('- **Depends On**: PRM-0001, PRM-0004'));
+		const full = await engine.getTicketDataForTool('PRM-0000', 'PRM-0006');
+		assert.deepStrictEqual(full.links, { link_to: 'None', linked_by: 'None', depends_on: 'PRM-0001, PRM-0004', update_status_from_dependencies: false });
+		assert.strictEqual((await engine.getTicketDataForTool('PRM-0000', 'PRM-0006', '/Depends On')).value, 'PRM-0001, PRM-0004');
+		assert.strictEqual((await engine.getTicketDataForTool('PRM-0000', 'PRM-0006', '/Update Status From Dependencies')).value, false);
+		const none = await engine.getTicketDataForTool('PRM-0000', 'PRM-0001');
+		assert.deepStrictEqual(none.links, { link_to: 'None', linked_by: 'None', depends_on: 'None', update_status_from_dependencies: true }, 'no line: None, switch on');
+		await rejects(engine.getTicketDataForTool('PRM-0000', 'PRM-0001', '/Nope'), /Readable fields: .*\/Depends On/);
+	});
+});
