@@ -33,6 +33,7 @@ import { IStorageService } from '../../../../../platform/storage/common/storage.
 import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode, getRetiredGlobalWorkspaceMessage } from '../../../customModules/common/anyagentGlobalPaths.js';
 import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { normalizeItemLinesValue } from '../../common/textItems.js';
+import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { computeTicketPath, parentTicketPathOf, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
@@ -2827,22 +2828,27 @@ function optionValueOf(opt: unknown): string {
 
 const DATE_FORMS: Record<'date' | 'time' | 'datetime', string> = { date: 'YYYY-MM-DD (e.g. 2026-12-05)', time: 'HH:MM or HH:MM:SS, 24-hour (e.g. 09:30)', datetime: 'YYYY-MM-DDTHH:MM or YYYY-MM-DD HH:MM (e.g. 2026-12-05T09:30)' };
 
-/**
- * ANYAG-0367 / ANYAG-0368: checks (and normalizes) a value an AI tool writes to an input card, so the card can show it:
- * number (range / precision), switch ('true' / 'false'), select (one option), multiselect (options, stored as a JSON
- * list), date / time / datetime and their ranges ('start ~ end'). Throws with the accepted form. Other card types are
- * returned unchanged. Empty values (clearing) and `{variable}` placeholders are accepted as they are.
- */
 /** CI-121: card types whose value is prose the user reads in a text box (AI input gets one list item per line). */
 export function isProseCardType(type: unknown): boolean {
 	return type === 'text' || type === 'textarea';
 }
 
+/**
+ * ANYAG-0367 / ANYAG-0368: checks (and normalizes) a value an AI tool writes to an input card, so the card can show it:
+ * number (range / precision), switch ('true' / 'false'), select (one option), multiselect (options, stored as a JSON
+ * list), date / time / datetime and their ranges ('start ~ end'). Throws with the accepted form. ANYAG-0384: a runnable card's JSON
+ * (prompt, python, shell, http_request, browser, check, git, ssh, tts, media_player, voice_note) is checked by
+ * checkRunnableCardValue. Other card types are returned unchanged. Empty values (clearing) and `{variable}` placeholders are accepted as they are.
+ */
 export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' | 'type' | 'options' | 'min' | 'max' | 'precision'>, value: unknown): unknown {
 	if (value === null || value === undefined) {
 		return value;
 	}
 	const name = `Card '${field.label || field.id}' (${field.type})`;
+	// ANYAG-0384: a runnable card's JSON (unknown keys / wrong types used to be stored and ignored)
+	if (isRunnableCardValueType(field.type)) {
+		return checkRunnableCardValue(String(field.type), value, name);
+	}
 	const isText = typeof value === 'string';
 	const text = isText ? value.trim() : '';
 	if (isText && (text === '' || /\{[^{}]+\}/.test(text))) {

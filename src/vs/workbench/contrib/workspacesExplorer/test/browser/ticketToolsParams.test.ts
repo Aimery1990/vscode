@@ -53,7 +53,9 @@ const FIELDS: ICustomField[] = [
 	{ id: 'active', label: 'Active', type: 'switch' },
 	{ id: 'due', label: 'Due', type: 'date' },
 	{ id: 'window', label: 'Window', type: 'date_range' },
-	{ id: 'items', label: 'Items', type: 'dynamic_list' }
+	{ id: 'items', label: 'Items', type: 'dynamic_list' },
+	{ id: 'build', label: 'Build', type: 'git', gitCommand: 'status' },
+	{ id: 'api', label: 'Api', type: 'http_request' }
 ];
 
 const worklog = { user_request: 'r', update_summary: 's', update_details: 'd', update_conclusion: 'c' };
@@ -259,7 +261,23 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		assert.strictEqual(checkCustomFieldValue(due, null), null);
 		assert.strictEqual(checkCustomFieldValue({ id: 't', label: 'T', type: 'time_range' }, '09:00 ~ 18:00'), '09:00 ~ 18:00');
 		assert.throws(() => checkCustomFieldValue({ id: 't', label: 'T', type: 'datetime_range' }, '2026-12-01'), /takes one text 'start ~ end'/);
-		assert.deepStrictEqual(checkCustomFieldValue({ id: 'p', label: 'P', type: 'prompt' }, { userPrompt: 'x' }), { userPrompt: 'x' }, 'other types unchanged');
+		assert.deepStrictEqual(checkCustomFieldValue({ id: 'p', label: 'P', type: 'prompt' }, { userPrompt: 'x' }), { userPrompt: 'x' }, 'a valid runnable card value is unchanged');
+		assert.deepStrictEqual(checkCustomFieldValue({ id: 'l', label: 'L', type: 'dynamic_list' }, [{ a: 1 }]), [{ a: 1 }], 'other types unchanged');
+	});
+
+	test('ANYAG-0384: a runnable card JSON with an unknown key or a wrong type is an error; nothing is written', async () => {
+		const before = await read('PRM-0001');
+		await rejects(update('PRM-0001', { '/Status': 'In Progress', '/Custom/Build': { gitCommand: 'add', gitRepoPath: '/repo', gitPath: 'a.txt' } }),
+			/Nothing was changed on ticket PRM-0001: '\/Custom\/Build': Card 'Build' \(git\): unknown key\(s\) 'gitPath'/, /Keys: gitCommand \(status \| clone/, /gitPaths \(text\)/);
+		await rejects(update('PRM-0001', { '/Custom/Build': { gitCommand: 'add', gitPaths: ['a.txt', 'b.txt'] } }), /'gitPaths' must be text/);
+		await rejects(update('PRM-0001', { '/Custom/Api': '{"httpUrl":"https://x.test","httpAuthType":"oauth"}' }), /'httpAuthType' must be one of none \| bearer \| api_key \| basic \| custom/);
+		await rejects(update('PRM-0001', { '/Custom/Api': { httpUrl: 'https://x.test', httpAuthType: 'bearer', httpAuthToken: 'sk-123' } }), /'httpAuthToken' must be a credential reference/);
+		await rejects(update('PRM-0001', { '/Custom/Api': 'https://x.test' }), /takes a JSON object, not plain text/);
+		assert.strictEqual(await read('PRM-0001'), before);
+		await update('PRM-0001', { '/Custom/Build': { gitCommand: 'add', gitRepoPath: '/repo', gitPaths: 'a.txt "my file.txt"' } });
+		await update('PRM-0001', { '/Custom/Api': { httpMethod: 'POST', httpUrl: 'https://x.test', httpHeaders: [{ key: 'X-A', value: '1', enabled: true }], httpAuthType: 'bearer', httpAuthToken: '{{credential:Api/token}}', httpBodyType: 'json', httpBodyContent: '{"a":1}' } });
+		const text = await read('PRM-0001');
+		assert.ok(text.includes('"gitPaths":"a.txt \\"my file.txt\\""') && text.includes('"httpAuthToken":"{{credential:Api/token}}"'), text);
 	});
 
 	// ---------------- ANYAG-0369 manageLinks ----------------
