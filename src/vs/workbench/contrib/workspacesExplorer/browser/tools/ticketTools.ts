@@ -571,7 +571,7 @@ export class QueryWorkspaceTreeTool implements IToolImpl {
 			toolReferenceName: 'queryWorkspaceTree',
 			displayName: localize('ticket.tool.tree.displayName', "Query Workspace Tree"),
 			userDescription: localize('ticket.tool.tree.userDescription', "Explore and search hierarchical tickets and jobs under a workspace"),
-			modelDescription: 'Explore and search the hierarchical ticket/job tree under a workspace. Use this tool when you need to inspect deep sub-tickets, find a ticket by keyword/type, or get an updated tree representation under a specific job or workspace.',
+			modelDescription: 'Explore and search the hierarchical ticket/job tree under a workspace. Use this tool when you need to inspect deep sub-tickets, find a ticket by keyword/type, or get an updated tree representation under a specific job or workspace. matching_tickets (at most 30; total_matching is the real count) searches every ticket below the base, up to 7 folder levels deep, and gives each ticket\'s ticket_path; tree_view is limited by max_depth.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.listTree,
@@ -584,7 +584,7 @@ export class QueryWorkspaceTreeTool implements IToolImpl {
 					},
 					parent_ticket_id: {
 						type: 'string',
-						description: 'Optional parent ticket ID (e.g. \'NEOWO-0001\') to inspect a specific sub-tree, or \'/\' for workspace root.'
+						description: 'Optional base of the search and tree: a ticket ID (e.g. \'NEOWO-0001\'), a Ticket Path (e.g. \'NEOWO-0001/NEOWO-0004\') or \'/\' (default) for the whole workspace. A ticket ID used by more than one folder is an error listing their Ticket Paths: pass the path then. The result names the base in base_ticket_path.'
 					},
 					query: {
 						type: 'string',
@@ -596,7 +596,9 @@ export class QueryWorkspaceTreeTool implements IToolImpl {
 					},
 					max_depth: {
 						type: 'number',
-						description: 'Maximum depth to inspect (default: 3).'
+						minimum: 1,
+						maximum: 10,
+						description: 'How many levels tree_view lists below the base (default 3): a whole number from 1 to 10; 1 lists only the direct children. A ticket on the last level that has children shows \'(N sub-items)\'. 0, negative, fractional or larger values are an error. It does not limit matching_tickets.'
 					}
 				},
 				required: ['workspace_id']

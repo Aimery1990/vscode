@@ -874,7 +874,11 @@ export class TicketDataEngine {
 	 * Builds an ultra-compact, token-dense ASCII skeleton tree of the workspace tickets.
 	 * Compresses hierarchical information by 95% compared to raw JSON.
 	 */
-	public async buildCompactWorkspaceTree(workspaceUri: URI, activeTicketId?: string, maxDepth: number = 2): Promise<string> {
+	/**
+	 * `strictDepth` (ANYAG-0366, queryWorkspaceTree): exactly `maxDepth` levels are listed; a ticket on the last level
+	 * that has children shows `(N sub-items)` instead. Without it, small branches are expanded up to two levels deeper.
+	 */
+	public async buildCompactWorkspaceTree(workspaceUri: URI, activeTicketId?: string, maxDepth: number = 2, strictDepth = false): Promise<string> {
 		// UI-73: a short text tag instead of an emoji (this text is shown in the chat)
 		const typeEmoji = (type: string): string => `[${(type || 'ticket').toLowerCase()}]`;
 
@@ -925,7 +929,7 @@ export class TicketDataEngine {
 				const focusBadge = isFocus ? ' [CURRENT FOCUS]' : '';
 
 				const grandChildren = await getDirectSubTickets(item.paths.folderUri);
-				const shouldExpand = (depth < maxDepth) || isFocus || (grandChildren.length <= 5 && depth <= maxDepth + 1);
+				const shouldExpand = strictDepth ? depth < maxDepth : ((depth < maxDepth) || isFocus || (grandChildren.length <= 5 && depth <= maxDepth + 1));
 
 				if (grandChildren.length > 0 && !shouldExpand) {
 					lines.push(`${prefix}${pointer}${emoji} ${item.paths.ticketId} [${item.paths.ticketType}] ${item.title} (Status: ${item.status}, ${grandChildren.length} sub-items)${focusBadge}`);
@@ -951,12 +955,21 @@ export class TicketDataEngine {
 	 * Query workspace tree on-demand
 	 */
 	public async queryWorkspaceTree(options: IQueryWorkspaceTreeToolOptions) {
+		// ANYAG-0366: max_depth is a whole number from 1 to QUERY_TREE_MAX_DEPTH (default 3); anything else is an error
+		const maxDepth = checkQueryTreeMaxDepth(options.max_depth);
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.parent_ticket_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 
 		let baseUri = wsUri;
-		const targetParentId = options.parent_ticket_id;
+		const targetParentId = (options.parent_ticket_id || '').trim();
 		if (targetParentId && targetParentId !== '/' && targetParentId !== 'root' && targetParentId !== '.') {
+			// ANYAG-0366: a bare ticket ID used by more than one folder is ambiguous: the error lists their Ticket Paths
+			if (!/[/\\]/.test(targetParentId)) {
+				const same = (await this.relationOps.scanWorkspaceTickets(wsUri)).filter(t => t.id.trim().toLowerCase() === targetParentId.toLowerCase());
+				if (same.length > 1) {
+					throw new Error(`Parent ticket '${targetParentId}' is ambiguous: ${same.length} folders of workspace '${options.workspace_id}' use this ticket ID (${same.map(t => `'${t.ticketPath}'`).join(', ')}). Pass the Ticket Path as parent_ticket_id, e.g. '${same[0].ticketPath}'.`);
+				}
+			}
 			const resolved = await this.resolveTicketPaths(wsUri, targetParentId);
 			if (resolved) {
 				baseUri = resolved.folderUri;
@@ -965,7 +978,6 @@ export class TicketDataEngine {
 			}
 		}
 
-		const maxDepth = options.max_depth || 3;
 		const query = (options.query || '').trim().toLowerCase();
 
 		const allTickets = await this._collectAllWorkspaceTickets(baseUri);
@@ -990,17 +1002,21 @@ export class TicketDataEngine {
 			);
 		}
 
-		const treeView = await this.buildCompactWorkspaceTree(baseUri, undefined, maxDepth);
+		const treeView = await this.buildCompactWorkspaceTree(baseUri, undefined, maxDepth, true);
 
 		return {
 			workspace_id: options.workspace_id,
 			base_ticket_or_folder: targetParentId || '/',
+			// ANYAG-0366: the exact folder the tree starts at, and the depth used
+			base_ticket_path: this._ticketPathOf(wsUri, baseUri),
+			max_depth: maxDepth,
 			...(labelFilter ? { label_filter: labelFilter } : {}),
 			total_matching: matches.length,
 			matching_tickets: matches.slice(0, 30).map(t => ({
 				ticket_id: t.ticketId,
 				ticket_type: t.ticketType,
 				title: t.title,
+				ticket_path: this._ticketPathOf(wsUri, t.paths.folderUri),
 				...(labelFilter ? { labels: labelsByTicket.get(t.paths.ticketMdUri.toString()) || [] } : {}),
 				folder_path: t.paths.folderUri.fsPath
 			})),
@@ -2570,4 +2586,19 @@ export function checkTicketStatus(info: ITicketStatusInfo, status: string): { re
 		status: wanted,
 		warning: `'${wanted}' is not a status of this ticket's ${info.source === 'template' ? 'template' : 'lifecycle (the system default; its template defines no statuses)'}. It was set anyway; valid statuses: ${info.statuses.join(', ')}.`
 	};
+}
+
+/** ANYAG-0366: the largest max_depth anyagent_query_workspace_tree accepts. */
+export const QUERY_TREE_MAX_DEPTH = 10;
+
+/** ANYAG-0366: max_depth of anyagent_query_workspace_tree: omitted -> 3; a whole number 1..10, anything else an error. */
+export function checkQueryTreeMaxDepth(value: unknown): number {
+	if (value === undefined || value === null) {
+		return 3;
+	}
+	const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+	if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > QUERY_TREE_MAX_DEPTH) {
+		throw new Error(`Invalid max_depth ${JSON.stringify(value)}: use a whole number from 1 to ${QUERY_TREE_MAX_DEPTH} (default 3). 1 lists only the direct children of the base ticket.`);
+	}
+	return n;
 }

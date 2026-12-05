@@ -20,7 +20,7 @@ import { stringifyYaml } from '../../../customModules/common/templateYaml.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { setTicketStatusLine } from '../../common/workspaceLifecycle.js';
-import { TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
+import { checkQueryTreeMaxDepth, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 
@@ -124,5 +124,36 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		const none = await engine.getTicketDataForTool('PRM-0000', 'PRM-0001');
 		assert.deepStrictEqual(none.links, { link_to: 'None', linked_by: 'None', depends_on: 'None', update_status_from_dependencies: true }, 'no line: None, switch on');
 		await rejects(engine.getTicketDataForTool('PRM-0000', 'PRM-0001', '/Nope'), /Readable fields: .*\/Depends On/);
+	});
+
+	// ---------------- ANYAG-0366 queryWorkspaceTree ----------------
+
+	test('ANYAG-0366: max_depth is a whole number 1..10 (default 3); anything else is an error', async () => {
+		assert.strictEqual(checkQueryTreeMaxDepth(undefined), 3);
+		assert.strictEqual(checkQueryTreeMaxDepth(1), 1);
+		assert.strictEqual(checkQueryTreeMaxDepth(10), 10);
+		assert.strictEqual(checkQueryTreeMaxDepth('2'), 2);
+		for (const bad of [0, -1, 1.5, 11, 'abc', true]) {
+			assert.throws(() => checkQueryTreeMaxDepth(bad), /Invalid max_depth .*whole number from 1 to 10 \(default 3\)/, String(bad));
+		}
+		await rejects(engine.queryWorkspaceTree({ workspace_id: 'PRM-0000', max_depth: 0 }), /Invalid max_depth 0/);
+	});
+
+	test('ANYAG-0366: tree_view lists exactly max_depth levels; deeper tickets are counted, not listed', async () => {
+		const one = await engine.queryWorkspaceTree({ workspace_id: 'PRM-0000', max_depth: 1 });
+		assert.ok(one.tree_view.includes('PRM-0010') && one.tree_view.includes('(Status: Todo, 1 sub-items)'), one.tree_view);
+		assert.ok(!one.tree_view.includes('PRM-0005'), 'level 2 is not listed with max_depth 1');
+		assert.strictEqual(one.max_depth, 1);
+		const two = await engine.queryWorkspaceTree({ workspace_id: 'PRM-0000', max_depth: 2 });
+		assert.ok(two.tree_view.includes('PRM-0005'));
+		assert.ok(one.matching_tickets.some(t => t.ticket_id === 'PRM-0005'), 'matching_tickets is not limited by max_depth');
+	});
+
+	test('ANYAG-0366: a parent_ticket_id used by two folders is an error listing the paths; the path works', async () => {
+		await rejects(engine.queryWorkspaceTree({ workspace_id: 'PRM-0000', parent_ticket_id: 'PRM-0005' }), /Parent ticket 'PRM-0005' is ambiguous: 2 folders/, /'PRM-0010\/PRM-0005'/, /'PRM-0011\/PRM-0005'/);
+		const res = await engine.queryWorkspaceTree({ workspace_id: 'PRM-0000', parent_ticket_id: 'PRM-0011/PRM-0005' });
+		assert.strictEqual(res.base_ticket_path, '/PRM-0011/PRM-0005');
+		const all = await engine.queryWorkspaceTree({ workspace_id: 'PRM-0000', query: '0005' });
+		assert.deepStrictEqual(all.matching_tickets.map(t => t.ticket_path).sort(), ['/PRM-0010/PRM-0005', '/PRM-0011/PRM-0005'], 'each match names its folder');
 	});
 });
