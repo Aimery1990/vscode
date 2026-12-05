@@ -20,8 +20,8 @@ import { stringifyYaml } from '../../../customModules/common/templateYaml.js';
 import { buildSubWorkflowDraftFromInput } from '../../../workflowsManager/common/subWorkflowTicket.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
-import { setTicketStatusLine } from '../../common/workspaceLifecycle.js';
-import { checkQueryTreeMaxDepth, ICreateTicketToolOptions, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
+import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
+import { checkCustomFieldValue, checkQueryTreeMaxDepth, ICreateTicketToolOptions, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 
@@ -205,5 +205,60 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		assert.strictEqual(res.error, undefined);
 		assert.deepStrictEqual(res.draft?.nodeIds, ['start', 'hello', 'end']);
 		assert.strictEqual(res.draft?.outputs[0].varName, 'greeting');
+	});
+
+	// ---------------- ANYAG-0368 updateTicket ----------------
+
+	const update = (ticket_id: string, updates: Record<string, unknown>) => engine.updateTicket({ workspace_id: 'PRM-0000', ticket_id, updates, worklog_record: worklog });
+
+	test('ANYAG-0368: an unknown card is an error listing the ticket\'s cards; nothing (not even the status) is written', async () => {
+		const before = await read('PRM-0001');
+		await rejects(update('PRM-0001', { '/Status': 'In Progress', '/Custom/Nope': 'x' }), /Nothing was changed on ticket PRM-0001: '\/Custom\/Nope' names no card of this ticket/, /'Score' \(id score, number\)/, /anyagent_generate_custom_module/);
+		assert.strictEqual(await read('PRM-0001'), before);
+		assert.strictEqual(readTicketStatus(await read('PRM-0001')), 'Todo');
+	});
+
+	test('ANYAG-0368: Freestyle: an unknown card is an error saying no AI tool adds its cards', async () => {
+		await rejects(update('PRM-0003', { '/Custom/Budget': '5' }), /names no card of this ticket/, /Freestyle ticket's cards are defined in its own structure/);
+	});
+
+	test('ANYAG-0368: a ticket without a template stores a new key and says so', async () => {
+		const res = await update('PRM-0004', { '/Custom/New Key': 'v' });
+		assert.deepStrictEqual(res.new_custom_fields, ['New Key']);
+		assert.ok((await read('PRM-0004')).includes('  - **New Key**: v'));
+		const again = await update('PRM-0004', { '/Custom/Old': 'y' });
+		assert.strictEqual(again.new_custom_fields, undefined, 'an existing stored key is no new field');
+	});
+
+	test('ANYAG-0368: input card values are checked (id or title) and normalized', async () => {
+		await update('PRM-0001', { '/Custom/active': 'TRUE', '/Custom/Tags': 'A, b', '/Custom/Due': '2026-02-28' });
+		const text = await read('PRM-0001');
+		assert.ok(text.includes('  - **Active**: true') && text.includes('  - **Tags**: ["A","B"]') && text.includes('  - **Due**: 2026-02-28'), text);
+		await rejects(update('PRM-0001', { '/Custom/Active': 'yes' }), /Card 'Active' \(switch\) takes true or false/);
+		await rejects(update('PRM-0001', { '/Custom/Due': '2026-02-30' }), /Card 'Due' \(date\) takes YYYY-MM-DD/);
+		await rejects(update('PRM-0001', { '/Custom/Tags': ['C'] }), /'C' is not an option\. Options: 'A', 'B'/);
+	});
+
+	test('ANYAG-0368: a list path that finds nothing is an error; add to a JSON list works', async () => {
+		const before = await read('PRM-0001');
+		await rejects(update('PRM-0001', { '/Custom/Items/zzz/name': 'b' }), /no entry 'zzz' with a sub-field 'name' in 'Items'/);
+		await rejects(update('PRM-0001', { '/Custom/Items/zzz': null }), /no entry 'zzz' in 'Items'/);
+		await rejects(update('PRM-0001', { '/Custom/Items/remove': 'zzz' }), /'Items' has no item named "zzz"/);
+		await rejects(update('PRM-0001', { '/Custom/Items/zzz': { name: 'b' } }), /is not a path form this tool writes/);
+		assert.strictEqual(await read('PRM-0001'), before);
+		await update('PRM-0001', { '/Custom/Items/add': { name: 'b' } });
+		assert.ok((await read('PRM-0001')).includes('  - **Items**: [{"name":"a"},{"name":"b"}]'));
+		await update('PRM-0001', { '/Custom/Items/remove': 'a' });
+		assert.ok((await read('PRM-0001')).includes('  - **Items**: [{"name":"b"}]'));
+	});
+
+	test('ANYAG-0368: checkCustomFieldValue accepts empty values and {variable} placeholders as they are', () => {
+		const due = FIELDS.find(f => f.id === 'due')!;
+		assert.strictEqual(checkCustomFieldValue(due, ''), '');
+		assert.strictEqual(checkCustomFieldValue(due, '{start_date}'), '{start_date}');
+		assert.strictEqual(checkCustomFieldValue(due, null), null);
+		assert.strictEqual(checkCustomFieldValue({ id: 't', label: 'T', type: 'time_range' }, '09:00 ~ 18:00'), '09:00 ~ 18:00');
+		assert.throws(() => checkCustomFieldValue({ id: 't', label: 'T', type: 'datetime_range' }, '2026-12-01'), /takes one text 'start ~ end'/);
+		assert.deepStrictEqual(checkCustomFieldValue({ id: 'p', label: 'P', type: 'prompt' }, { userPrompt: 'x' }), { userPrompt: 'x' }, 'other types unchanged');
 	});
 });

@@ -1492,6 +1492,10 @@ export class TicketDataEngine {
 		let readmeContent = await this._safeRead(paths.readmeMdUri);
 		let instructionContent = await this._safeRead(paths.instructionMdUri);
 
+		// ANYAG-0368: every /Custom/ path is checked before anything is written: its card must exist, input card values
+		// must be valid for the card, and a list / entry path must find what it changes
+		const newCustomFields = await this._checkCustomUpdates(paths, wsUri, ticketContent, updates);
+
 		let ticketModified = false;
 		let readmeModified = false;
 		let instructionModified = false;
@@ -1608,7 +1612,7 @@ export class TicketDataEngine {
 			// 7. Dynamic Custom Cards & Attributes (/Custom/...)
 			else if (path.startsWith('/Custom/') || path.startsWith('Custom/')) {
 				let cleanPath = path.replace(/^\/?Custom\//, '');
-				let customVal = rawVal;
+				const customVal = rawVal;
 				if (!cleanPath.includes('/')) {
 					schemaFields ??= getTemplateFields(await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType));
 					const fieldDef = findTemplateField(schemaFields, cleanPath);
@@ -1617,14 +1621,6 @@ export class TicketDataEngine {
 						// (A label containing '/' cannot be written as a flat key by _applyCustomUpdate, so keep the given key then.)
 						if (typeof fieldDef.label === 'string' && fieldDef.label.trim() && !fieldDef.label.includes('/')) {
 							cleanPath = fieldDef.label;
-						}
-						// Enforce a number component's range / precision (same rules as the ticket UI)
-						if (fieldDef.type === 'number') {
-							const numCheck = normalizeNumberFieldValue({ label: fieldDef.label, min: fieldDef.min, max: fieldDef.max, precision: fieldDef.precision }, customVal);
-							if (!numCheck.ok) {
-								throw new Error(numCheck.error);
-							}
-							customVal = numCheck.value;
 						}
 					}
 				}
@@ -1762,6 +1758,10 @@ export class TicketDataEngine {
 				'worklog.md'
 			].filter(Boolean),
 			applied_updates: updates,
+			...(newCustomFields.length > 0 ? {
+				new_custom_fields: newCustomFields,
+				new_custom_fields_note: `Value(s) stored under new key(s) ${newCustomFields.map(k => `'${k}'`).join(', ')}: this ticket's template does not define such a card${paths.ticketType ? ` (type '${paths.ticketType}')` : ''}. They are shown as extra cards only on a ticket without a template or of a built-in type; runs see them as {key}.`
+			} : {}),
 			...(independent !== undefined ? { independent_from_parent: independent } : {}),
 			...(statusWarning ? { status_warning: statusWarning } : {}),
 			...(newLabels !== undefined ? { labels: newLabels, ...this._undefinedLabelsWarning(newLabels, await this.workspacesExplorerService.getWorkspaceLabels(paths.folderUri)) } : {}),
@@ -1770,6 +1770,76 @@ export class TicketDataEngine {
 				warning: `Attachment file(s) not found in the ticket's attachments/ folder and NOT linked: ${missingAttachments.join(', ')}. Ask the user to add the file(s) to the ticket (e.g. by uploading them in the ticket view); do not guess other locations.`
 			} : {})
 		};
+	}
+
+	/**
+	 * ANYAG-0368: checks the `/Custom/...` paths of an update before anything is written (normalizing input card values
+	 * in `updates`). A path whose card the ticket does not have is an error listing the ticket's cards (title, id,
+	 * type), except on a ticket without a template (or of a built-in type, whose page shows extra values as cards):
+	 * there the value is stored under the new key and the key is returned. A list / entry path that finds nothing to
+	 * change is an error too. Throws; nothing has been written then.
+	 */
+	private async _checkCustomUpdates(paths: ITicketResolvedPaths, wsUri: URI | undefined, ticketContent: string, updates: Record<string, unknown>): Promise<string[]> {
+		const customPaths = Object.keys(updates).filter(p => /^\/?Custom\//.test(p.trim()));
+		if (customPaths.length === 0) {
+			return [];
+		}
+		const schema = await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType);
+		const fields = getTemplateFields(schema);
+		const stored = this._parseTicketMd(ticketContent).selfDefinedData;
+		const storedKeys = Object.keys(stored);
+		const freestyle = isFreestyleTicketType(paths.ticketType);
+		const extraKeysAllowed = !schema || (!freestyle && isBuiltInTemplate(schema as { id?: string }));
+		const unknown: string[] = [];
+		const problems: string[] = [];
+		const newKeys: string[] = [];
+		let probe = ticketContent;
+		for (const rawPath of customPaths) {
+			const rest = rawPath.trim().replace(/^\/?Custom\//, '');
+			const whole = fields.length > 0 ? findTemplateField(fields, rest) : undefined;
+			const segs = whole ? [rest] : rest.split('/').filter(Boolean);
+			const key = segs[0];
+			if (!key) {
+				unknown.push(rawPath);
+				continue;
+			}
+			const fieldDef = whole ?? (fields.length > 0 ? findTemplateField(fields, key) : undefined);
+			const storedKey = storedKeys.find(k => k === key) ?? storedKeys.find(k => k.toLowerCase() === key.toLowerCase());
+			if (!fieldDef && storedKey === undefined) {
+				if (!extraKeysAllowed) {
+					unknown.push(rawPath);
+					continue;
+				}
+				if (!newKeys.includes(key)) {
+					newKeys.push(key);
+				}
+			}
+			if (segs.length === 1 && fieldDef) {
+				try {
+					updates[rawPath] = checkCustomFieldValue(fieldDef, updates[rawPath]);
+				} catch (err) {
+					problems.push(`'${rawPath}': ${errorMessageOf(err)}`);
+				}
+			}
+			if (segs.length > 1) {
+				const storageKey = fieldDef && typeof fieldDef.label === 'string' && fieldDef.label.trim() && !fieldDef.label.includes('/') ? fieldDef.label : (storedKey ?? key);
+				const report: { problem?: string } = {};
+				probe = this._applyCustomUpdate(probe, [storageKey, ...segs.slice(1)].join('/'), updates[rawPath], report);
+				if (report.problem) {
+					problems.push(`'${rawPath}': ${report.problem}`);
+				}
+			}
+		}
+		if (unknown.length > 0) {
+			const where = freestyle
+				? 'This Freestyle ticket\'s cards are defined in its own structure; no AI tool adds a card to it (the user adds cards on the ticket page).'
+				: `Add the card to the template '${paths.ticketType}' first (anyagent_generate_custom_module), or use one of the cards above.`;
+			throw new Error(`Nothing was changed on ticket ${paths.ticketId}: ${unknown.map(u => `'${u}'`).join(', ')} ${unknown.length === 1 ? 'names no card' : 'name no cards'} of this ticket. Its cards: ${describeTemplateCards(fields)}${storedKeys.length > 0 ? `; stored values: ${storedKeys.map(k => `'${k}'`).join(', ')}` : ''}. Address a card by its title or id. ${where}`);
+		}
+		if (problems.length > 0) {
+			throw new Error(`Nothing was changed on ticket ${paths.ticketId}: ${problems.join(' ')}`);
+		}
+		return newKeys;
 	}
 
 	/**
@@ -1992,7 +2062,12 @@ export class TicketDataEngine {
 		};
 	}
 
-	private _applyCustomUpdate(content: string, path: string, val: unknown): string {
+	/**
+	 * Applies one `/Custom/...` update to ticket.md text. ANYAG-0368: `report.problem` is set when a list / card path
+	 * found nothing to change (an entry, sub-field or item that does not exist, or a path form this tool does not write),
+	 * so the caller can fail instead of reporting a success that changed nothing.
+	 */
+	private _applyCustomUpdate(content: string, path: string, val: unknown, report?: { problem?: string }): string {
 		const parts = path.split('/').filter(Boolean);
 		if (parts.length === 0) { return content; }
 
@@ -2072,6 +2147,8 @@ export class TicketDataEngine {
 					content = content.replace(/(^-\s*\*\*Self Defined Data Value\**:)/m, (_m, p1) => `${p1}\n  - **${listKey}**: ${newCardBlock}`);
 				} else if (/### Self Defined Data Value/m.test(content)) {
 					content = content.replace(/(### Self Defined Data Value:?\n)/m, (_m, p1) => `${p1}  - **${listKey}**: ${newCardBlock}`);
+				} else if (report) {
+					report.problem = `ticket.md has no Self Defined Data Value section to add '${listKey}' to`;
 				}
 			}
 			return content;
@@ -2082,18 +2159,24 @@ export class TicketDataEngine {
 			const listKey = parts[0];
 			const propRegex = new RegExp(`^(\\s*-\\s*\\*\\*${escapeRegExpCharacters(listKey)}\\*\\*:)(.*)$`, 'm');
 			const propMatch = content.match(propRegex);
+			let removed = false;
 			if (propMatch && propMatch[2].trim().startsWith('[')) {
 				try {
 					let arr = JSON.parse(propMatch[2].trim());
 					if (Array.isArray(arr)) {
 						const targetName = typeof val === 'object' && val ? itemIdentity(val) : String(val);
+						const before = arr.length;
 						arr = arr.filter(item => {
 							const itemName = typeof item === 'object' && item ? (item.name || item.key || item.title) : String(item);
 							return itemName !== targetName;
 						});
+						removed = arr.length !== before;
 						content = content.replace(propRegex, () => `  - **${listKey}**: ${JSON.stringify(arr)}`);
 					}
 				} catch { }
+			}
+			if (!removed && report) {
+				report.problem = `'${listKey}' has no item named ${JSON.stringify(typeof val === 'object' && val ? itemIdentity(val) : val)} (remove works on a JSON list value, matching an item's name / key / title)`;
 			}
 			return content;
 		}
@@ -2104,6 +2187,8 @@ export class TicketDataEngine {
 			const attrRegex = new RegExp(`(  - \\*\\*${escapeRegExpCharacters(cardKey)}\\*\\*:[\\s\\S]*?    - \\*\\*${escapeRegExpCharacters(attr)}\\*\\*:).*$`, 'm');
 			if (attrRegex.test(content)) {
 				content = content.replace(attrRegex, (_m, p1) => `${p1} ${val}`);
+			} else if (report) {
+				report.problem = `no entry '${cardKey}' with a sub-field '${attr}' in '${parts[0]}' (this path only edits an entry stored as an indented Markdown block; a Container stored as a JSON list must be written whole: '/Custom/${parts[0]}': [ ...all entries... ])`;
 			}
 			return content;
 		}
@@ -2112,8 +2197,11 @@ export class TicketDataEngine {
 		if (parts.length === 2 && (val === null || val === undefined)) {
 			const [, cardKey] = parts;
 			const cardRegex = new RegExp(`\\n?    - \\*\\*${escapeRegExpCharacters(cardKey)}\\*\\*:[\\s\\S]*?(?=(\\n    - \\*\\*|\\n  - \\*\\*|\\n###|$))`, 'g');
-			content = content.replace(cardRegex, '');
-			return content;
+			const next = content.replace(cardRegex, '');
+			if (next === content && report) {
+				report.problem = `no entry '${cardKey}' in '${parts[0]}' (this path only deletes an entry stored as an indented Markdown block; a Container stored as a JSON list must be written whole: '/Custom/${parts[0]}': [ ...remaining entries... ])`;
+			}
+			return next;
 		}
 
 		// 5. /Custom/<key>: val -> Flat custom property or full array update
@@ -2137,6 +2225,9 @@ export class TicketDataEngine {
 			return content;
 		}
 
+		if (report) {
+			report.problem = `'/Custom/${path}' is not a path form this tool writes. Use '/Custom/<card>' (whole value), '/Custom/<list>/add', '/Custom/<list>/remove', '/Custom/<list>/<entry>' with null, or '/Custom/<list>/<entry>/<sub-field>'`;
+		}
 		return content;
 	}
 
