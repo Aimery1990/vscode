@@ -22,6 +22,7 @@ import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
 import { checkCustomFieldValue, checkQueryTreeMaxDepth, ICreateTicketToolOptions, selectTableRows, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
+import { CreateTicketTool } from '../../browser/tools/ticketTools.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 
@@ -164,7 +165,7 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 
 	// ---------------- ANYAG-0367 createTicket ----------------
 
-	const create = (extra: Partial<ICreateTicketToolOptions>) => engine.createTicket({ workspace_id: 'PRM-0000', parent_path: '/', ticket_type: 'prm', title: 'New', worklog_record: worklog, ...extra });
+	const create = (extra: Partial<ICreateTicketToolOptions>) => engine.createTicket({ workspace_id: 'PRM-0000', parent_ticket: '/', ticket_type: 'prm', title: 'New', worklog_record: worklog, ...extra });
 
 	test('ANYAG-0367: custom_values keys must be cards of the template; nothing is created otherwise', async () => {
 		await rejects(create({ custom_values: { Notes: 'ok', Nope: 1 } }), /Nothing was created: custom_values 'Nope' names no card of template 'prm'/, /'Notes' \(id notes, textarea\)/);
@@ -343,5 +344,20 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		await rejects(engine.getTicketHistory({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0005', parent_path: '/PRM-0011' } as Parameters<TicketDataEngine['getTicketHistory']>[0]), PARENT_PATH_REMOVED);
 		const res = await engine.getTicketHistory({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0011/PRM-0005' });
 		assert.deepStrictEqual([res.ticket_id, res.ticket_path], ['PRM-0005', '/PRM-0011/PRM-0005']);
+	});
+
+	test('ANYAG-0396: createTicket takes parent_ticket (ID or Ticket Path, \'/\' for the root); parent_path is an error naming parent_ticket', async () => {
+		const opts = { workspace_id: 'PRM-0000', ticket_type: 'notemplate', title: 'New', worklog_record: worklog };
+		await rejects(engine.createTicket({ ...opts, parent_path: '/' } as unknown as ICreateTicketToolOptions), /^parent_path was renamed: pass parent_ticket, the ID or Ticket Path of the ticket to create under/);
+		await rejects(engine.createTicket({ ...opts } as unknown as ICreateTicketToolOptions), /'parent_ticket' is required/);
+		await rejects(engine.createTicket({ ...opts, parent_ticket: 'PRM-0005' }), /Nothing was created: parent_ticket 'PRM-0005' is ambiguous: 2 folders .*'PRM-0010\/PRM-0005', 'PRM-0011\/PRM-0005'/);
+		await rejects(engine.createTicket({ ...opts, parent_ticket: 'PRM-0999' }), /Parent ticket 'PRM-0999' was not found/);
+		assert.strictEqual(created.length, 0, 'nothing created on any error');
+		await engine.createTicket({ ...opts, parent_ticket: 'PRM-0011/PRM-0005' });
+		await engine.createTicket({ ...opts, parent_ticket: 'PRM-0001' });
+		await engine.createTicket({ ...opts, parent_ticket: '/' });
+		assert.deepStrictEqual((created as Array<{ targetParentUri: URI }>).map(c => c.targetParentUri.path), ['/ws/PRM-0011/PRM-0005', '/ws/PRM-0001', '/ws']);
+		const schema = new CreateTicketTool(engine).getToolData().inputSchema as { properties: Record<string, unknown>; required: string[] };
+		assert.deepStrictEqual([schema.properties.parent_path, schema.required.includes('parent_ticket')], [undefined, true]);
 	});
 });

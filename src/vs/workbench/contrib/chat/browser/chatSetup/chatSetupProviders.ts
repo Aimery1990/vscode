@@ -406,7 +406,7 @@ export class SetupAgent extends Disposable implements IChatAgentImplementation {
 						toolId: 'anyagent_create_ticket',
 						parameters: {
 							workspace_id: targetWorkspaceId,
-							parent_path: '/',
+							parent_ticket: '/',
 							ticket_type: ticketType,
 							title: title,
 							description: `Created via Any Agent Chat: ${title}`,

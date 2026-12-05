@@ -173,7 +173,7 @@ export class CreateTicketTool implements IToolImpl {
 			toolReferenceName: 'createTicket',
 			displayName: localize('ticket.tool.create.displayName', "Create Ticket"),
 			userDescription: localize('ticket.tool.create.userDescription', "Create a new ticket and initialize standard 4-MD files"),
-			modelDescription: 'Create a new ticket under a workspace or parent ticket. Automatically initializes all 4 MD files (.agents/README.md, ticket.md, instruction.md, worklog.md), sets status (defaulting to the initial status of the ticket type\'s template, e.g. Todo; a status not in the template is kept with a status_warning), and writes the mandatory initial record to worklog.md. A template deleted from the global templates: if this workspace still has its own copy, the ticket is created from that copy and the result has a template_warning saying so; if the workspace has no copy either, it is an error naming the deleted template and listing the available templates, and nothing is created.',
+			modelDescription: 'Create a new ticket inside a parent ticket (parent_ticket: its ID or Ticket Path, or \'/\' for the workspace root); the new ticket folder is created in the parent\'s folder, which is what makes it a child (nothing else records the relation). Automatically initializes all 4 MD files (.agents/README.md, ticket.md, instruction.md, worklog.md), sets status (defaulting to the initial status of the ticket type\'s template, e.g. Todo; a status not in the template is kept with a status_warning), and writes the mandatory initial record to worklog.md. A template deleted from the global templates: if this workspace still has its own copy, the ticket is created from that copy and the result has a template_warning saying so; if the workspace has no copy either, it is an error naming the deleted template and listing the available templates, and nothing is created.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.plus,
@@ -184,13 +184,13 @@ export class CreateTicketTool implements IToolImpl {
 						type: 'string',
 						description: 'The root workspace ID (e.g. \'FNDJ1-0000\').'
 					},
-					parent_path: {
+					parent_ticket: {
 						type: 'string',
-						description: 'Relative parent path from workspace root: \'/\' for top-level child, or \'/FNDJ1-0001\' for sub-tickets.'
+						description: 'Where to create the ticket: the ID (e.g. \'FNDJ1-0001\') or Ticket Path (e.g. \'FNDJ1-0001/FNDJ1-0004\'; required when the same ID exists in more than one folder) of the ticket to create under, or \'/\' for the workspace root. Replaces the former parent_path (passing parent_path is an error).'
 					},
 					ticket_type: {
 						type: 'string',
-						description: 'Entity type matching an existing type definition (e.g. \'job\', \'task\', \'note\', \'resume\', \'education\'). Freestyle tickets cannot be created by tools (only manually in the UI). \'sub_workflow\' creates a reusable sub-workflow: parent_path must be a workflow ticket (or inside one); pass its definition in sub_workflow_definition.'
+						description: 'Entity type matching an existing type definition (e.g. \'job\', \'task\', \'note\', \'resume\', \'education\'). Freestyle tickets cannot be created by tools (only manually in the UI). \'sub_workflow\' creates a reusable sub-workflow: parent_ticket must be a workflow ticket (or inside one); pass its definition in sub_workflow_definition.'
 					},
 					title: {
 						type: 'string',
@@ -263,7 +263,7 @@ export class CreateTicketTool implements IToolImpl {
 						required: ['user_request', 'update_summary', 'update_details', 'update_conclusion']
 					}
 				},
-				required: ['workspace_id', 'parent_path', 'ticket_type', 'title', 'worklog_record']
+				required: ['workspace_id', 'parent_ticket', 'ticket_type', 'title', 'worklog_record']
 			}
 		};
 	}

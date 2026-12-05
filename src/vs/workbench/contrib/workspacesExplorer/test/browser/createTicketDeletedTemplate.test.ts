@@ -38,7 +38,7 @@ suite('CI-124-T createTicket and deleted templates', () => {
 	const ws = URI.file('/ws');
 	const globalDir = getAnyAgentGlobalFolders({ get: () => undefined } as unknown as IStorageService, URI.file('/home/u')).entityType;
 	const write = (uri: URI, text: string) => fileService.writeFile(uri, VSBuffer.fromString(text));
-	const invoke = async (ticketType: string): Promise<IToolResult> => new CreateTicketTool(engine).invoke({ parameters: { workspace_id: 'DEL-0000', parent_path: '/', ticket_type: ticketType, title: 'T', worklog_record: { user_request: 'r', update_summary: 's', update_details: 'd', update_conclusion: 'c' } } } as unknown as IToolInvocation, () => Promise.resolve(0), { report: () => { } }, CancellationToken.None);
+	const invoke = async (ticketType: string): Promise<IToolResult> => new CreateTicketTool(engine).invoke({ parameters: { workspace_id: 'DEL-0000', parent_ticket: '/', ticket_type: ticketType, title: 'T', worklog_record: { user_request: 'r', update_summary: 's', update_details: 'd', update_conclusion: 'c' } } } as unknown as IToolInvocation, () => Promise.resolve(0), { report: () => { } }, CancellationToken.None);
 	const json = (res: IToolResult) => JSON.parse(String((res.content[0] as { value: string }).value));
 
 	setup(async () => {

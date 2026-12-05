@@ -79,7 +79,8 @@ export interface IWorklogRecord {
 
 export interface ICreateTicketToolOptions {
 	workspace_id: string;
-	parent_path: string;
+	/** CI-126: the ID or Ticket Path of the ticket to create under; `/` for the workspace root (was `parent_path`). */
+	parent_ticket: string;
 	ticket_type: string;
 	title: string;
 	description?: string;
@@ -269,6 +270,9 @@ const PROSE_UPDATE_PATHS: ReadonlySet<string> = new Set([
 ]);
 
 /** The supported spelling of an update path (exact first, then case-insensitive), or undefined for an unknown path. */
+/** CI-126: createTicket's `parent_path` was renamed (an error, not a hidden alias). */
+export const PARENT_PATH_RENAMED_MESSAGE = 'parent_path was renamed: pass parent_ticket, the ID or Ticket Path of the ticket to create under (e.g. \'DEMO-0001\' or \'DEMO-0001/DEMO-0003\'), or \'/\' for the workspace root.';
+
 /** CI-126: `/Parent Path` (any spelling) is no longer a readable field: the parent is the containing folder. */
 function isRemovedParentPathField(fieldPath: string): boolean {
 	return /^\/?(attributes\/)?parent[\s_-]*path\/?$/i.test(fieldPath.trim());
@@ -1219,6 +1223,13 @@ export class TicketDataEngine {
 				ticket_prompt: normalizeItemLinesValue(options.ticket_prompt, 'ticket_prompt', textNormalized)
 			};
 		}
+		// CI-126: parent_path was renamed to parent_ticket (no hidden alias)
+		if ((options as { parent_path?: unknown }).parent_path !== undefined && (options as { parent_path?: unknown }).parent_path !== null) {
+			throw new Error(PARENT_PATH_RENAMED_MESSAGE);
+		}
+		if (typeof options.parent_ticket !== 'string' || !options.parent_ticket.trim()) {
+			throw new Error('\'parent_ticket\' is required: the ID or Ticket Path of the ticket to create under (e.g. \'DEMO-0001\' or \'DEMO-0001/DEMO-0003\'), or \'/\' for the workspace root.');
+		}
 		// Freestyle tickets can only be created manually in the UI (create dialog), never by AI tools
 		const reservedTypeError = getProgrammaticTicketTypeError(options.ticket_type);
 		if (reservedTypeError) {
@@ -1227,17 +1238,25 @@ export class TicketDataEngine {
 		const wsUri = await this.findWorkspaceUri(options.workspace_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 
-		// 1. Determine parent folder URI
+		// 1. Determine parent folder URI (CI-126: parent_ticket, the ticket folder the new ticket is created in)
 		let parentFolderUri = wsUri;
-		if (options.parent_path && options.parent_path !== '/' && options.parent_path !== 'root' && options.parent_path !== '.') {
-			const resolvedParent = await this.resolveTicketPaths(wsUri, options.parent_path);
+		const parentTicket = options.parent_ticket.trim();
+		if (parentTicket !== '/' && parentTicket !== 'root' && parentTicket !== '.') {
+			// a bare ticket ID used by more than one folder is ambiguous: the error lists their Ticket Paths
+			if (!/[/\\]/.test(parentTicket)) {
+				const same = (await this.relationOps.scanWorkspaceTickets(wsUri)).filter(t => t.id.trim().toLowerCase() === parentTicket.toLowerCase());
+				if (same.length > 1) {
+					throw new Error(`Nothing was created: parent_ticket '${parentTicket}' is ambiguous: ${same.length} folders of workspace '${options.workspace_id}' use this ticket ID (${same.map(t => `'${t.ticketPath}'`).join(', ')}). Pass the Ticket Path as parent_ticket, e.g. '${same[0].ticketPath}'.`);
+				}
+			}
+			const resolvedParent = await this.resolveTicketPaths(wsUri, parentTicket);
 			if (resolvedParent) {
 				parentFolderUri = resolvedParent.folderUri;
 			} else {
 				// SAFETY: DO NOT create an arbitrary folder on disk!
 				const allTickets = await this._collectAllWorkspaceTickets(wsUri);
 				const ticketSummary = allTickets.map(t => `${t.ticketId} (Type: ${t.ticketType}, Title: "${t.title}")`).join(', ');
-				throw new Error(`Parent ticket '${options.parent_path}' was not found in workspace '${options.workspace_id}'. Existing tickets in this workspace are: [${ticketSummary || 'none'}]. Please specify an existing ticket ID (such as 'NEOWO-0001') or '/' for workspace root.`);
+				throw new Error(`Parent ticket '${parentTicket}' was not found in workspace '${options.workspace_id}'. Existing tickets in this workspace are: [${ticketSummary || 'none'}]. Pass an existing ticket ID or Ticket Path (such as 'NEOWO-0001' or 'NEOWO-0001/NEOWO-0004') as parent_ticket, or '/' for the workspace root.`);
 			}
 		}
 

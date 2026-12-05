@@ -304,7 +304,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 		const description = note.content.trim();
 		const res = await this.ticketEngine.createTicket({
 			workspace_id: root.fsPath,
-			parent_path: rel ? `/${rel}` : '/',
+			parent_ticket: rel || '/',
 			ticket_type: ticketType,
 			title,
 			description,

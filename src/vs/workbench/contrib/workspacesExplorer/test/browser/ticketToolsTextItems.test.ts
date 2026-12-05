@@ -101,7 +101,7 @@ suite('AI ticket tools: one list item per line in prose inputs (CI-121, ANYAG-03
 
 	test('ANYAG-0379: createTicket normalizes description, ticket_prompt and text / textarea values; reports them', async () => {
 		const res = resultJson(await new CreateTicketTool(engine).invoke(invocation({
-			workspace_id: 'TXT-0000', parent_path: '/', ticket_type: 'txt', title: 'T',
+			workspace_id: 'TXT-0000', parent_ticket: '/', ticket_type: 'txt', title: 'T',
 			description: 'Steps:<br>1. Open<br>2. Save',
 			ticket_prompt: '要求：1. 简洁 2. 准确',
 			custom_values: { notes: '1) a 2) b', Summary: '1、甲；2、乙', code: 'print("1. a 2. b<br>")', level: '1. a 2. b' },
@@ -119,11 +119,11 @@ suite('AI ticket tools: one list item per line in prose inputs (CI-121, ANYAG-03
 
 	test('ANYAG-0379: clean input reports nothing; a non-AI caller of the engine is never normalized', async () => {
 		const clean = resultJson(await new CreateTicketTool(engine).invoke(invocation({
-			workspace_id: 'TXT-0000', parent_path: '/', ticket_type: 'txt', title: 'T', description: 'Line 1\nLine 2', worklog_record: worklog
+			workspace_id: 'TXT-0000', parent_ticket: '/', ticket_type: 'txt', title: 'T', description: 'Line 1\nLine 2', worklog_record: worklog
 		}), () => Promise.resolve(0), { report: () => { } }, CancellationToken.None));
 		assert.strictEqual(clean.text_normalized, undefined);
 		assert.strictEqual(created[0].description, 'Line 1\nLine 2');
-		const res = await engine.createTicket({ workspace_id: 'TXT-0000', parent_path: '/', ticket_type: 'txt', title: 'Q', description: 'a<br>b 1. x 2. y', worklog_record: worklog });
+		const res = await engine.createTicket({ workspace_id: 'TXT-0000', parent_ticket: '/', ticket_type: 'txt', title: 'Q', description: 'a<br>b 1. x 2. y', worklog_record: worklog });
 		assert.strictEqual(created[1].description, 'a<br>b 1. x 2. y');
 		assert.strictEqual((res as { text_normalized?: unknown }).text_normalized, undefined);
 	});
@@ -207,7 +207,7 @@ suite('AI ticket tools: one list item per line in prose inputs (CI-121, ANYAG-03
 		assert.deepStrictEqual(records, [normalizedWorklog]);
 		assert.deepStrictEqual(res.text_normalized, ['/Description', ...worklogNotes]);
 		const created = resultJson(await new CreateTicketTool(engine).invoke(invocation({
-			workspace_id: 'TXT-0000', parent_path: '/', ticket_type: 'txt', title: 'T', worklog_record: messyWorklog
+			workspace_id: 'TXT-0000', parent_ticket: '/', ticket_type: 'txt', title: 'T', worklog_record: messyWorklog
 		}), () => Promise.resolve(0), { report: () => { } }, CancellationToken.None));
 		assert.deepStrictEqual(created.text_normalized, worklogNotes);
 	});
