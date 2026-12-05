@@ -175,4 +175,25 @@ suite('CI-74 anyagent_run_ticket', () => {
 		assert.strictEqual(single.length, 3, 'true: no extra single run of the ticket');
 		assert.strictEqual((JSON.parse(textOf(res)) as IRunWithChildrenSummary).rootId, 'ANYAG-0202');
 	});
+
+	test('ANYAG-0349: include_children passes input_params to the runner (for the named ticket); the description says every descendant runs', async () => {
+		const folder = URI.file('/ws/ANYAG-0201');
+		const runnerCalls: unknown[] = [];
+		const resolver: IRunTicketTargetResolver = {
+			findWorkspaceUri: async () => URI.file('/ws'),
+			resolveTicketPaths: async () => ({ folderUri: folder, ticketId: 'ANYAG-0201' })
+		};
+		const runtime = { runTicket: async () => { throw new Error('the single run must not be used'); } } as unknown as ITicketWorkflowRuntimeService;
+		const tool = new RunTicketTool(runtime, resolver, async args => {
+			runnerCalls.push(args);
+			return { rootId: 'ANYAG-0201', runBy: 'AI Agent', plan: [], items: [], skipped: [], succeeded: [], failed: [], waiting: [], cancelled: [] };
+		});
+		const description = tool.getToolData().modelDescription;
+		assert.doesNotMatch(description, /with runnable cards runs/);
+		assert.match(description, /every descendant ticket runs/);
+		assert.match(description, /input_params apply only to the named ticket/);
+		const res = await tool.invoke({ callId: 'c', toolId: RunTicketToolId, parameters: { workspace_id: 'ANYAG', ticket_id: 'ANYAG-0201', include_children: true, input_params: { x: 1 }, agent_name: 'Claude' }, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+		assert.strictEqual(res.toolResultError, undefined);
+		assert.deepStrictEqual(runnerCalls, [{ workspaceUri: URI.file('/ws'), folder, runByName: 'Claude', inputParams: { x: 1 } }]);
+	});
 });

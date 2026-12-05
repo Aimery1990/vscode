@@ -288,4 +288,18 @@ suite('CI-75 / UI-52 completion rule — updater, "After a run" precedence, Run 
 		assert.deepStrictEqual(ran, ['C-1']);
 		assert.deepStrictEqual(summary.cancelled, ['C-2', 'P-1']);
 	});
+	test('ANYAG-0349: Run Ticket and Its Children passes rootInputParams to the named ticket\'s run only', async () => {
+		await write('P-1', ticketMd('P-1', 'In Progress', 'plain'));
+		await write('P-1/C-1', ticketMd('C-1', 'Todo', 'plain'));
+		const params: { [id: string]: unknown } = {};
+		const runtime = {
+			runTicket: async (options: ITicketRunOptions) => {
+				const id = options.ticketIdOrPath.split('/').pop()!;
+				params[id] = options.inputParams;
+				return { success: true, ticketId: id, ticketName: id, ticketType: 'plain', entityUri: '', status: 'success', output: undefined, stepResults: [], contextVariables: {}, durationMs: 1 } satisfies ITicketRunResult;
+			}
+		} as unknown as ITicketWorkflowRuntimeService;
+		await runTicketWithChildren(runtime, deps, { workspaceUri: root, folder: folder('P-1'), runBy: 'AI Agent', rootInputParams: { x: 1 } });
+		assert.deepStrictEqual(params, { 'C-1': undefined, 'P-1': { x: 1 } });
+	});
 });

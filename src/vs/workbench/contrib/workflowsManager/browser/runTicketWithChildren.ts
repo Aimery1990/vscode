@@ -185,6 +185,8 @@ export interface IRunWithChildrenArgs {
 	readonly folder: URI;
 	readonly runBy: TicketRunBy;
 	readonly runByName?: string;
+	/** ANYAG-0349: values for the named (root) ticket's variables, for its run only; the other tickets get none. */
+	readonly rootInputParams?: Record<string, unknown>;
 	/** Before each run: index (1-based), total and the ticket ID. */
 	readonly onProgress?: (index: number, total: number, id: string) => void;
 	/** After each planned entry ends (index 0-based in the plan): its outcome (UI-48: the tab's live rows). */
@@ -247,6 +249,7 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 			ticketIdOrPath: entry.folder,
 			runBy: args.runBy,
 			runByName: args.runByName,
+			...(entry.isRoot && args.rootInputParams ? { inputParams: args.rootInputParams } : {}),
 			runBatchId: batchId,
 			runBatchRootId: rootId,
 			isCancelled: args.isCancelled,

@@ -54,7 +54,7 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 			workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
 			customModulesService: accessor.get(ICustomModulesService),
 			logService: accessor.get(ILogService)
-		}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName })));
+		}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams })));
 		const getCatalogTool = new GetPrimitivesCatalogTool(ticketRuntimeService);
 		const getTicketsTool = new GetTicketsTool(ticketRuntimeService);
 
