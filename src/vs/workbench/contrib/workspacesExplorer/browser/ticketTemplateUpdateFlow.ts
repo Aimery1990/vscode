@@ -97,7 +97,13 @@ export async function runTemplateUpdateFlow(deps: ITemplateUpdateFlowDeps, targe
 			const { result: go } = await deps.dialogService.prompt<boolean>({
 				type: 'info',
 				message: `${verb} ${who}${!isBatch && from !== undefined ? ` from ${versionLabel(from)}` : ''} to "${name}" ${to}`,
-				detail: `${safe.length} new component${safe.length === 1 ? '' : 's'} (${safe.map(s => `"${s.label}"`).join(', ')}) will be added automatically; an archived value is restored when the ticket has one.${questions.length ? `\n${questions.length} change${questions.length === 1 ? '' : 's'} need${questions.length === 1 ? 's' : ''} your choice next.` : ''}`,
+				// UI-94: the components are a list, one per line
+				detail: [
+					`${safe.length} new component${safe.length === 1 ? '' : 's'} will be added automatically:`,
+					...safe.map(s => `- "${s.label}"`),
+					'An archived value is restored when the ticket has one.',
+					...(questions.length ? [`${questions.length} change${questions.length === 1 ? '' : 's'} need${questions.length === 1 ? 's' : ''} your choice next.`] : [])
+				].join('\n'),
 				buttons: [{ label: 'Apply All Safe Changes', run: () => true }],
 				cancelButton: { label: 'Cancel', run: () => false }
 			});
@@ -131,11 +137,13 @@ export async function runTemplateUpdateFlow(deps: ITemplateUpdateFlowDeps, targe
 	const excluded = plan.incompatible.map(i => targets[i]);
 	const compatible = targets.filter((_, i) => !plan.incompatible.includes(i));
 	const count = (kind: string | undefined, d: TemplateStepDecision) => plan.steps.filter(s => (!kind || s.kind === kind) && decisions.get(s.key) === d).length;
-	const summary = [
+	const summaryItems = [
 		`Added: ${safe.length}`, `Replaced: ${count('modified', 'apply')}`, `Kept current: ${count('modified', 'skip')}`,
 		`Hide (archived): ${count('deleted', 'hide')}`, `Keep as Legacy: ${count('deleted', 'legacy')}`, `Skip: ${count('deleted', 'skip')}`
-	].join(' · ');
-	const notes: string[] = [summary];
+	];
+	// the notification is one line; the dialog shows one count per line (UI-94)
+	const summary = summaryItems.join(' · ');
+	const notes: string[] = [summaryItems.join('\n')];
 	if (excluded.length > 0) {
 		notes.push(`These ${excluded.length} tickets can't be updated together and were left unchanged: ${excluded.map(t => t.ticketId).join(', ')}. Update them one by one from their ticket page.`);
 	}
