@@ -38,7 +38,7 @@ import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { computeTicketPath, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
+import { assertNoParentPath, computeTicketPath, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
 import { TicketRelationOps } from '../ticketRelationOps.js';
 import { readDependsOn, readFollowDependencies } from '../../common/ticketDependencies.js';
 import { parseMultiselectValue, splitRangeValue, toNativeDateValue } from '../../../customModules/common/inputComponentDisplay.js';
@@ -152,8 +152,8 @@ export interface IMoveTicketToolOptions {
 
 export interface IGetTicketHistoryToolOptions {
 	workspace_id: string;
+	/** Ticket ID or Ticket Path (CI-126: no parent_path). */
 	ticket_id: string;
-	parent_path?: string;
 	/** Only changes at or after this time (ISO date / date time). */
 	since?: string;
 	/** Only changes of this field (id such as `status` / `custom:Notes`, or label such as `Status` / `Notes`). */
@@ -1999,9 +1999,10 @@ export class TicketDataEngine {
 	 * anyagent_get_ticket_history: the field change records (CI-50) of a ticket, newest first, parsed from its work log.
 	 */
 	public async getTicketHistory(options: IGetTicketHistoryToolOptions) {
+		assertNoParentPath(options);
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
-		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id, options.parent_path);
+		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id);
 		if (!paths) { throw new Error(`Ticket '${options.ticket_id}' not found.`); }
 
 		const limit = Math.max(1, Math.min(500, Math.floor(Number(options.limit) || 50)));
@@ -2059,6 +2060,8 @@ export class TicketDataEngine {
 
 		return {
 			ticket_id: paths.ticketId,
+			// CI-126: the exact ticket that answered (a ticket ID may exist in more than one folder)
+			ticket_path: this._ticketPathOf(wsUri, paths.folderUri),
 			workspace_id: paths.workspaceId,
 			returned: changes.length,
 			limit,

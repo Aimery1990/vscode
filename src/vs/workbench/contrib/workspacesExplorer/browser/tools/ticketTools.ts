@@ -830,11 +830,7 @@ export class GetTicketHistoryTool implements IToolImpl {
 					},
 					ticket_id: {
 						type: 'string',
-						description: 'The target ticket ID (e.g. \'FNDJ1-0001\') or relative path (e.g. \'/FNDJ1-0006/FNDJ1-0001\').'
-					},
-					parent_path: {
-						type: 'string',
-						description: 'Optional parent path to disambiguate sub-tickets with identical or relative IDs.'
+						description: 'The target ticket: its ID (e.g. \'FNDJ1-0001\') or its Ticket Path (e.g. \'FNDJ1-0006/FNDJ1-0001\'; use it when the same ID exists in more than one folder).'
 					},
 					since: {
 						type: 'string',

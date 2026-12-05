@@ -334,4 +334,14 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		const del = await engine.operateTicketTable({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0030', table_field: 'Jobs', operation: 'delete_rows', match_column: 'status', match_value: 'New' });
 		assert.deepStrictEqual(del.rows, [{ id: 1, status: 'Done' }, { id: 2, status: 'Applied' }]);
 	});
+
+	// ---------------- CI-126: parent_path removed (a ticket is named by its ID or Ticket Path) ----------------
+
+	const PARENT_PATH_REMOVED = /^parent_path was removed: pass the Ticket Path as ticket_id, e\.g\. 'DEMO-0001\/DEMO-0003'/;
+
+	test('ANYAG-0395: getTicketHistory: parent_path is an error; the Ticket Path names the exact ticket', async () => {
+		await rejects(engine.getTicketHistory({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0005', parent_path: '/PRM-0011' } as Parameters<TicketDataEngine['getTicketHistory']>[0]), PARENT_PATH_REMOVED);
+		const res = await engine.getTicketHistory({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0011/PRM-0005' });
+		assert.deepStrictEqual([res.ticket_id, res.ticket_path], ['PRM-0005', '/PRM-0011/PRM-0005']);
+	});
 });
