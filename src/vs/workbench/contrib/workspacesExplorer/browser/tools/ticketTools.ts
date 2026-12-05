@@ -8,7 +8,7 @@ import { localize } from '../../../../../nls.js';
 import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { ITicketDeleteResult } from '../ticketRelationOps.js';
-import { ITEM_LINES_RULE } from '../../common/textItems.js';
+import { ITEM_LINES_RULE, normalizeWorklogRecordText } from '../../common/textItems.js';
 import { ICreateTicketToolOptions, IDeleteTicketToolOptions, IGetTicketHistoryToolOptions, IManageLinksToolOptions, IMoveTicketToolOptions, IOperateTicketTableToolOptions, IQueryWorkspaceTreeToolOptions, IUpdateTicketToolOptions, TicketDataEngine } from './ticketDataEngine.js';
 
 export const GetTicketDataToolId = 'anyagent_get_ticket_data';
@@ -55,6 +55,27 @@ function describeDeleteFailures(res: ITicketDeleteResult): string {
 	for (const f of res.records_failed) { parts.push(`no change record on ${f.ticket_id} (${f.error})`); }
 	for (const f of res.status_failed) { parts.push(`status of ${f.ticket_id} not set (${f.error})`); }
 	return parts.join('; ') || 'unknown error';
+}
+
+/**
+ * CI-121: the tool parameters with the prose of their worklog_record (user_request, update_summary, update_details,
+ * update_conclusion) normalized to one list item per line; the changed fields are pushed to `changed`.
+ */
+function withNormalizedWorklog<T>(parameters: unknown, changed: string[]): T {
+	const params = parameters as { worklog_record?: unknown } | undefined;
+	if (!params || typeof params !== 'object' || !params.worklog_record) {
+		return parameters as T;
+	}
+	const normalized: { worklog_record?: unknown } = { ...params, worklog_record: normalizeWorklogRecordText(params.worklog_record, changed) };
+	return normalized as T;
+}
+
+/** CI-121: the result with the normalized inputs added to its `text_normalized` list (visible to the AI). */
+function withTextNormalized<R extends object>(res: R, changed: readonly string[]): R {
+	if (changed.length === 0) {
+		return res;
+	}
+	return { ...res, text_normalized: [...((res as { text_normalized?: string[] }).text_normalized ?? []), ...changed] };
 }
 
 function toolError(errorMessage: string): IToolResult {
@@ -219,7 +240,7 @@ export class CreateTicketTool implements IToolImpl {
 					},
 					worklog_record: {
 						type: 'object',
-						description: 'Mandatory initial execution log written to worklog.md.',
+						description: `Mandatory initial execution log written to worklog.md. Its text fields: ${ITEM_LINES_RULE}`,
 						properties: {
 							user_request: { type: 'string', description: 'Polished and clear user requirement in fluent language.' },
 							update_summary: { type: 'string', description: '1-sentence summary of ticket creation.' },
@@ -255,7 +276,8 @@ export class CreateTicketTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const res = await this.ticketEngine.createTicket(invocation.parameters as ICreateTicketToolOptions, { normalizeAiText: true });
+			const worklogNormalized: string[] = [];
+			const res = withTextNormalized(await this.ticketEngine.createTicket(withNormalizedWorklog<ICreateTicketToolOptions>(invocation.parameters, worklogNormalized), { normalizeAiText: true }), worklogNormalized);
 			return toolResult(res, `Ticket '${res.ticket_id}' (${res.title}) created successfully.`);
 		} catch (err) {
 			return toolError(errorText(err));
@@ -303,7 +325,7 @@ export class DeleteTicketTool implements IToolImpl {
 					},
 					worklog_record: {
 						type: 'object',
-						description: 'Mandatory execution log appended to worklog.md of the removed ticket (the children get an automatic change record).',
+						description: `Mandatory execution log appended to worklog.md of the removed ticket (the children get an automatic change record). Its text fields: ${ITEM_LINES_RULE}`,
 						properties: {
 							user_request: { type: 'string', description: 'User requirement explaining why the ticket is being removed.' },
 							update_summary: { type: 'string', description: '1-sentence summary of removal.' },
@@ -339,7 +361,8 @@ export class DeleteTicketTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const res = await this.ticketEngine.deleteTicket(invocation.parameters as IDeleteTicketToolOptions);
+			const worklogNormalized: string[] = [];
+			const res = withTextNormalized(await this.ticketEngine.deleteTicket(withNormalizedWorklog<IDeleteTicketToolOptions>(invocation.parameters, worklogNormalized)), worklogNormalized);
 			const children = res.cascaded_child_tickets.length > 0 ? ` with ${res.cascaded_child_tickets.length} child ticket(s)` : '';
 			const refs = `references removed from ${res.references_cleaned.length} other ticket(s)`;
 			if (!res.success) {
@@ -405,7 +428,7 @@ export class UpdateTicketTool implements IToolImpl {
 					},
 					worklog_record: {
 						type: 'object',
-						description: 'Mandatory execution log to append to worklog.md.',
+						description: `Mandatory execution log to append to worklog.md. Its text fields: ${ITEM_LINES_RULE}`,
 						properties: {
 							user_request: { type: 'string', description: 'Polished, fluent user requirement in clean language.' },
 							update_summary: { type: 'string', description: '1-sentence concise summary of modifications.' },
@@ -441,7 +464,8 @@ export class UpdateTicketTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const res = await this.ticketEngine.updateTicket(invocation.parameters as IUpdateTicketToolOptions, { normalizeAiText: true });
+			const worklogNormalized: string[] = [];
+			const res = withTextNormalized(await this.ticketEngine.updateTicket(withNormalizedWorklog<IUpdateTicketToolOptions>(invocation.parameters, worklogNormalized), { normalizeAiText: true }), worklogNormalized);
 			const missing = res.missing_attachments;
 			// CI-53: the confirmation names the exact ticket that was changed and the status change
 			const where = `Ticket '${res.ticket_id}' (${res.ticket_path})`;
@@ -507,7 +531,7 @@ export class ManageLinksTool implements IToolImpl {
 					},
 					worklog_record: {
 						type: 'object',
-						description: 'Mandatory transaction execution log broadcasted to worklog.md of all involved tickets.',
+						description: `Mandatory transaction execution log broadcasted to worklog.md of all involved tickets. Its text fields: ${ITEM_LINES_RULE}`,
 						properties: {
 							user_request: { type: 'string', description: 'Polished, clear user requirement explaining why links are being modified.' },
 							update_summary: { type: 'string', description: '1-sentence concise summary of link additions/removals.' },
@@ -543,7 +567,8 @@ export class ManageLinksTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const res = await this.ticketEngine.manageLinks(invocation.parameters as IManageLinksToolOptions);
+			const worklogNormalized: string[] = [];
+			const res = withTextNormalized(await this.ticketEngine.manageLinks(withNormalizedWorklog<IManageLinksToolOptions>(invocation.parameters, worklogNormalized)), worklogNormalized);
 			if (!res.success) {
 				return toolFailure(res, `Links partly written: ${res.failed.map(f => `${f.ticket_id} (${f.error})`).join('; ')}`);
 			}
@@ -739,7 +764,7 @@ export class OperateTicketTableTool implements IToolImpl {
 					},
 					worklog_record: {
 						type: 'object',
-						description: 'Optional worklog entry to record in the ticket\'s worklog.md.',
+						description: `Optional worklog entry to record in the ticket's worklog.md. Its text fields: ${ITEM_LINES_RULE}`,
 						properties: {
 							user_request: { type: 'string' },
 							update_summary: { type: 'string' },
@@ -766,7 +791,8 @@ export class OperateTicketTableTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const res = await this.ticketEngine.operateTicketTable(invocation.parameters as IOperateTicketTableToolOptions);
+			const worklogNormalized: string[] = [];
+			const res = withTextNormalized(await this.ticketEngine.operateTicketTable(withNormalizedWorklog<IOperateTicketTableToolOptions>(invocation.parameters, worklogNormalized)), worklogNormalized);
 			return toolResult(res, res.summary || `Table '${res.table_field}' operation '${res.operation}' completed.`);
 		} catch (err) {
 			return toolError(errorText(err));
@@ -856,7 +882,7 @@ export class GetTicketHistoryTool implements IToolImpl {
 function worklogRecordSchema(description: string): IJSONSchema {
 	return {
 		type: 'object',
-		description,
+		description: `${description} Its text fields: ${ITEM_LINES_RULE}`,
 		properties: {
 			user_request: { type: 'string', description: 'The user requirement behind this change.' },
 			update_summary: { type: 'string', description: '1-sentence summary.' },
@@ -910,7 +936,8 @@ export class MoveTicketTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const res = await this.ticketEngine.moveTicket(invocation.parameters as IMoveTicketToolOptions);
+			const worklogNormalized: string[] = [];
+			const res = withTextNormalized(await this.ticketEngine.moveTicket(withNormalizedWorklog<IMoveTicketToolOptions>(invocation.parameters, worklogNormalized)), worklogNormalized);
 			if (!res.success) {
 				return toolFailure(res, `Ticket '${res.ticket_id}' moved to ${res.to}, but: ${res.failed.map(f => `${f.ticket_id} (${f.error})`).join('; ')}`);
 			}

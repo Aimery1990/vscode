@@ -21,8 +21,8 @@ import { ICustomField } from '../../../entityPersistence/common/entityPersistenc
 import { stringifyYaml } from '../../../customModules/common/templateYaml.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
-import { TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
-import { CreateTicketTool, UpdateTicketTool } from '../../browser/tools/ticketTools.js';
+import { IWorklogRecord, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
+import { CreateTicketTool, DeleteTicketTool, ManageLinksTool, MoveTicketTool, OperateTicketTableTool, UpdateTicketTool } from '../../browser/tools/ticketTools.js';
 import { flushTicketChangeRecorder } from '../../browser/ticketChangeRecorder.js';
 
 const FIELDS: ICustomField[] = [
@@ -182,5 +182,64 @@ suite('AI ticket tools: one list item per line in prose inputs (CI-121, ANYAG-03
 		assert.strictEqual(await read(), 'short');
 		const text = await agentsFile('instruction.md');
 		assert.ok(text.includes('- **Ticket Prompt**: short\n\n---') && !text.includes('3. c'), text);
+	});
+
+	// ---------------- ANYAG-0382 worklog_record ----------------
+
+	const messyWorklog = { user_request: '需求：1. 改描述 2. 改提示', update_summary: 'One sentence.', update_details: '- a<br>- b', update_conclusion: 'Done', commit: { repo: 'r', commit_id: 'abc' } };
+	const normalizedWorklog = { user_request: '需求：\n1. 改描述\n2. 改提示', update_summary: 'One sentence.', update_details: '- a\n- b', update_conclusion: 'Done', commit: { repo: 'r', commit_id: 'abc' } };
+	const worklogNotes = ['worklog_record.user_request', 'worklog_record.update_details'];
+
+	test('ANYAG-0382: every worklog_record schema states the rule', () => {
+		const stub = {} as TicketDataEngine;
+		for (const tool of [new CreateTicketTool(stub), new UpdateTicketTool(stub), new DeleteTicketTool(stub), new ManageLinksTool(stub), new MoveTicketTool(stub), new OperateTicketTableTool(stub)]) {
+			const data = tool.getToolData();
+			assert.match(String(data.inputSchema!.properties!.worklog_record.description), /Its text fields: Multi-item text: one item per line/, data.id);
+		}
+	});
+
+	test('ANYAG-0382: createTicket / updateTicket write the normalized record and report it after their own fields', async () => {
+		const records: IWorklogRecord[] = [];
+		engine.appendWorklog = async (_uri: URI, record: IWorklogRecord) => { records.push(record); };
+		const res = resultJson(await updateTool().invoke(invocation({
+			workspace_id: 'TXT-0000', ticket_id: 'TXT-0001', updates: { '/Description': 'a<br>b' }, worklog_record: messyWorklog
+		}), () => Promise.resolve(0), { report: () => { } }, CancellationToken.None));
+		assert.deepStrictEqual(records, [normalizedWorklog]);
+		assert.deepStrictEqual(res.text_normalized, ['/Description', ...worklogNotes]);
+		const created = resultJson(await new CreateTicketTool(engine).invoke(invocation({
+			workspace_id: 'TXT-0000', parent_path: '/', ticket_type: 'txt', title: 'T', worklog_record: messyWorklog
+		}), () => Promise.resolve(0), { report: () => { } }, CancellationToken.None));
+		assert.deepStrictEqual(created.text_normalized, worklogNotes);
+	});
+
+	test('ANYAG-0382: deleteTicket / manageLinks / moveTicket / operateTicketTable pass the normalized record on', async () => {
+		const got: Record<string, { worklog_record?: unknown }> = {};
+		const stub = {
+			deleteTicket: async (o: { worklog_record?: unknown }) => { got.delete = o; return { success: true, ticket_id: 'TXT-0001', cascaded_child_tickets: [], references_cleaned: [], status_set_to: 'Removed' }; },
+			manageLinks: async (o: { worklog_record?: unknown }) => { got.links = o; return { success: true, link_type: 'link', action: 'add_links', changes: [], synchronized_tickets_count: 0 }; },
+			moveTicket: async (o: { worklog_record?: unknown }) => { got.move = o; return { success: true, ticket_id: 'TXT-0001', from: '/a', to: '/b', ticket_paths_updated: [], failed: [] }; },
+			operateTicketTable: async (o: { worklog_record?: unknown }) => { got.table = o; return { summary: 'ok' }; }
+		} as unknown as TicketDataEngine;
+		const run = async (tool: { invoke: CreateTicketTool['invoke'] }, params: Record<string, unknown>) =>
+			resultJson(await tool.invoke(invocation({ ...params, worklog_record: messyWorklog }), () => Promise.resolve(0), { report: () => { } }, CancellationToken.None));
+		const results = [
+			await run(new DeleteTicketTool(stub), { workspace_id: 'TXT-0000', ticket_id: 'TXT-0001' }),
+			await run(new ManageLinksTool(stub), { workspace_id: 'TXT-0000', source_ticket_ids: ['TXT-0001'], action: 'add_links', target_ticket_ids: ['TXT-0002'] }),
+			await run(new MoveTicketTool(stub), { workspace_id: 'TXT-0000', ticket_id: 'TXT-0001', target_parent_id: '/' }),
+			await run(new OperateTicketTableTool(stub), { workspace_id: 'TXT-0000', ticket_id: 'TXT-0001', table_field: 't', operation: 'query' })
+		];
+		for (const key of ['delete', 'links', 'move', 'table']) {
+			assert.deepStrictEqual(got[key].worklog_record, normalizedWorklog, key);
+		}
+		for (const res of results) {
+			assert.deepStrictEqual(res.text_normalized, worklogNotes);
+		}
+		assert.strictEqual(messyWorklog.update_details, '- a<br>- b', 'the caller\'s object is not changed');
+	});
+
+	test('ANYAG-0382: a clean worklog_record adds no text_normalized', async () => {
+		const stub = { moveTicket: async () => ({ success: true, ticket_id: 'X', from: '/a', to: '/b', ticket_paths_updated: [], failed: [] }) } as unknown as TicketDataEngine;
+		const res = resultJson(await new MoveTicketTool(stub).invoke(invocation({ workspace_id: 'W', ticket_id: 'X', target_parent_id: '/', worklog_record: worklog }), () => Promise.resolve(0), { report: () => { } }, CancellationToken.None));
+		assert.strictEqual(res.text_normalized, undefined);
 	});
 });
