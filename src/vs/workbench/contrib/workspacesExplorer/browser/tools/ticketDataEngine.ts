@@ -2485,60 +2485,64 @@ export class TicketDataEngine {
 			nextRows.forEach(r => ensureColumnsForRow(r));
 			rows = nextRows.map(r => ({ ...r }));
 			operationSummary = `Set ${rows.length} row(s) in table '${canonicalKey}'.`;
-		} else if (op === 'update_rows') {
-			const incoming = Array.isArray(options.rows) ? options.rows : [];
-			const pkCols = columns.filter(c => c.primaryKey).map(c => c.name);
-			let updatedCount = 0;
-			if (options.match_column && options.match_value !== undefined && incoming.length > 0) {
-				const patch = incoming[0];
-				ensureColumnsForRow(patch);
-				rows = rows.map(r => {
-					if (r && String(r[options.match_column!]) === String(options.match_value)) {
-						updatedCount++;
-						return { ...r, ...patch };
+		} else if (op === 'update_rows' || op === 'delete_rows') {
+			// ANYAG-0370: one way to pick rows per call: row_indices, or match_column + match_value; update_rows without
+			// either matches by the primary key column(s) (upsert). Conflicting, incomplete or out-of-range selectors and
+			// selectors that match no row are errors; nothing is written then.
+			const sel = selectTableRows(options, columns, rows, canonicalKey);
+			if (op === 'update_rows') {
+				const incoming = Array.isArray(options.rows) ? options.rows.filter(r => r && typeof r === 'object') : [];
+				if (incoming.length === 0) {
+					throw new Error(`'rows' is required for 'update_rows': the new cell values, e.g. [{ "status": "Applied" }].`);
+				}
+				let updatedCount = 0;
+				let insertedCount = 0;
+				if (sel.kind === 'match') {
+					if (incoming.length !== 1) {
+						throw new Error(`With match_column + match_value, 'update_rows' takes exactly one object in 'rows' (the cells to set on every matching row); got ${incoming.length}.`);
 					}
-					return r;
-				});
-			} else if (pkCols.length > 0 && incoming.length > 0) {
-				for (const item of incoming) {
-					if (!item || typeof item !== 'object') { continue; }
-					ensureColumnsForRow(item);
-					const hasAllPkValues = pkCols.every(pk => item[pk] !== undefined);
-					if (hasAllPkValues) {
-						const existingIdx = rows.findIndex(r => r && pkCols.every(pk => String(r[pk]) === String(item[pk])));
+					ensureColumnsForRow(incoming[0]);
+					for (const idx of sel.indices) {
+						rows[idx] = { ...rows[idx], ...incoming[0] };
+						updatedCount++;
+					}
+				} else if (sel.kind === 'indices') {
+					if (incoming.length !== 1 && incoming.length !== sel.indices.length) {
+						throw new Error(`With row_indices, 'rows' must hold one object (applied to every listed row) or one object per index (${sel.indices.length}); got ${incoming.length}.`);
+					}
+					sel.indices.forEach((rIdx, i) => {
+						const patch = incoming.length === 1 ? incoming[0] : incoming[i];
+						ensureColumnsForRow(patch);
+						rows[rIdx] = { ...rows[rIdx], ...patch };
+						updatedCount++;
+					});
+				} else {
+					const pkCols = columns.filter(c => c.primaryKey).map(c => c.name);
+					if (pkCols.length === 0) {
+						throw new Error(`'update_rows' on table '${canonicalKey}' needs row_indices, or match_column + match_value: the table has no primary key column to match rows by (columns: ${columns.map(c => c.name).join(', ')}).`);
+					}
+					for (const item of incoming) {
+						ensureColumnsForRow(item);
+						const hasAllPkValues = pkCols.every(pk => item[pk] !== undefined && item[pk] !== null && item[pk] !== '');
+						const existingIdx = hasAllPkValues ? rows.findIndex(r => r && pkCols.every(pk => String(r[pk]) === String(item[pk]))) : -1;
 						if (existingIdx >= 0) {
 							rows[existingIdx] = { ...rows[existingIdx], ...item };
 							updatedCount++;
 						} else {
 							rows.push({ ...item });
-							updatedCount++;
+							insertedCount++;
 						}
-					} else {
-						rows.push({ ...item });
-						updatedCount++;
 					}
 				}
-			} else if (Array.isArray(options.row_indices) && incoming.length > 0) {
-				options.row_indices.forEach((rIdx, i) => {
-					const patch = incoming[i] || incoming[0];
-					if (rIdx >= 0 && rIdx < rows.length && patch) {
-						ensureColumnsForRow(patch);
-						rows[rIdx] = { ...rows[rIdx], ...patch };
-						updatedCount++;
-					}
-				});
+				operationSummary = `Updated ${updatedCount} row(s)${insertedCount > 0 ? ` and inserted ${insertedCount} new row(s) (primary key not found)` : ''} in table '${canonicalKey}'.`;
+			} else {
+				if (sel.kind === 'primary_key') {
+					throw new Error(`'delete_rows' needs row_indices (zero-based, e.g. [0, 2]) or match_column + match_value; to remove every row use 'clear_rows'.`);
+				}
+				const drop = new Set(sel.indices);
+				rows = rows.filter((_, idx) => !drop.has(idx));
+				operationSummary = `Deleted ${drop.size} row(s) from table '${canonicalKey}' (remaining: ${rows.length}).`;
 			}
-			operationSummary = `Updated ${updatedCount} row(s) in table '${canonicalKey}'.`;
-		} else if (op === 'delete_rows') {
-			const beforeLen = rows.length;
-			if (Array.isArray(options.row_indices) && options.row_indices.length > 0) {
-				const idxSet = new Set(options.row_indices);
-				rows = rows.filter((_, idx) => !idxSet.has(idx));
-			} else if (options.match_column && options.match_value !== undefined) {
-				rows = rows.filter(r => !r || String(r[options.match_column!]) !== String(options.match_value));
-			}
-			const deletedCount = beforeLen - rows.length;
-			operationSummary = `Deleted ${deletedCount} row(s) from table '${canonicalKey}' (remaining: ${rows.length}).`;
 		} else if (op === 'clear_rows') {
 			rows = [];
 			operationSummary = `Cleared all rows from table '${canonicalKey}'.`;
@@ -2885,4 +2889,46 @@ export function describeTemplateCards(fields: readonly ICustomField[]): string {
 
 function errorMessageOf(err: unknown): string {
 	return (err as { message?: unknown } | undefined)?.message ? String((err as Error).message) : String(err);
+}
+
+/**
+ * ANYAG-0370: the rows an update_rows / delete_rows call picks. Exactly one selector per call: `row_indices`
+ * (zero-based, each 0..rows-1) or `match_column` + `match_value` (an existing column; the cell compared as text with
+ * the value; at least one row must match); none: `primary_key` (update_rows matches by the primary key columns).
+ * Throws on a conflict, an incomplete pair, an unknown column, an index out of range or no matching row.
+ */
+export function selectTableRows(options: Pick<IOperateTicketTableToolOptions, 'row_indices' | 'match_column' | 'match_value'>, columns: readonly { name: string }[], rows: readonly Record<string, unknown>[], table: string): { kind: 'indices' | 'match'; indices: number[] } | { kind: 'primary_key'; indices: [] } {
+	const hasIndices = Array.isArray(options.row_indices) && options.row_indices.length > 0;
+	const column = typeof options.match_column === 'string' ? options.match_column.trim() : '';
+	const hasValue = options.match_value !== undefined && options.match_value !== null;
+	if (column && !hasValue) {
+		throw new Error(`match_column '${column}' needs match_value (the cell value to find).`);
+	}
+	if (!column && hasValue) {
+		throw new Error(`match_value needs match_column (the column to compare it with).`);
+	}
+	if (hasIndices && column) {
+		throw new Error(`Pass either row_indices or match_column + match_value, not both: they could pick different rows.`);
+	}
+	if (hasIndices) {
+		const bad = options.row_indices!.filter(i => typeof i !== 'number' || !Number.isInteger(i) || i < 0 || i >= rows.length);
+		if (bad.length > 0) {
+			throw new Error(`row_indices ${JSON.stringify(bad)} ${rows.length === 0 ? `do not exist: table '${table}' has no rows` : `out of range: table '${table}' has ${rows.length} row(s), indices 0 to ${rows.length - 1} (zero-based)`}.`);
+		}
+		return { kind: 'indices', indices: [...new Set(options.row_indices!)] };
+	}
+	if (column) {
+		const known = columns.map(c => c.name);
+		const actual = known.find(n => n === column) ?? known.find(n => n.toLowerCase() === column.toLowerCase());
+		if (actual === undefined) {
+			throw new Error(`match_column '${column}' is not a column of table '${table}'. Columns: ${known.join(', ') || '(none)'}.`);
+		}
+		const wanted = String(options.match_value);
+		const indices = rows.map((r, i) => (r && String(r[actual]) === wanted ? i : -1)).filter(i => i >= 0);
+		if (indices.length === 0) {
+			throw new Error(`No row of table '${table}' has ${actual} = ${JSON.stringify(options.match_value)} (compared as text); nothing was changed.`);
+		}
+		return { kind: 'match', indices };
+	}
+	return { kind: 'primary_key', indices: [] };
 }

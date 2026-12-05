@@ -639,7 +639,7 @@ export class OperateTicketTableTool implements IToolImpl {
 			toolReferenceName: 'operateTicketTable',
 			displayName: localize('ticket.tool.table.displayName', "Operate Ticket Data Table & SQLite"),
 			userDescription: localize('ticket.tool.table.userDescription', "Inspect, define columns, insert/update/delete rows, and sync or query SQLite for a ticket's Data Table primitive"),
-			modelDescription: 'Perform structured data and SQLite database operations on a ticket\'s Data Table (\'table\') primitive. Supports reading table schema & rows (\'get_table\'), defining column headers & SQLite data types (\'define_columns\' with TEXT, VARCHAR(255), INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, BLOB), inserting rows (\'insert_rows\'), updating/upserting rows (\'update_rows\'), replacing all rows (\'set_rows\'), deleting rows (\'delete_rows\', \'clear_rows\'), binding a new or existing SQLite file (\'bind_sqlite\'), storing/updating/loading/deleting table data in SQLite (\'save_to_sqlite\', \'update_in_sqlite\', \'load_from_sqlite\', \'delete_from_sqlite\'), and running custom SQL queries (\'sql_query\'). A ticket can have several Data Table cards: \'table_field\' names the one to work on, by its card title or card id (case-insensitive). If no Data Table card of the ticket matches, every operation (\'get_table\' included) fails with an error listing the ticket\'s Data Tables (title and id) and nothing is written; two cards with the same title must be addressed by id.',
+			modelDescription: 'Perform structured data and SQLite database operations on a ticket\'s Data Table (\'table\') primitive. Supports reading table schema & rows (\'get_table\'), defining column headers & SQLite data types (\'define_columns\' with TEXT, VARCHAR(255), INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, BLOB), inserting rows (\'insert_rows\'), updating/upserting rows (\'update_rows\'), replacing all rows (\'set_rows\'), deleting rows (\'delete_rows\', \'clear_rows\'), binding a new or existing SQLite file (\'bind_sqlite\'), storing/updating/loading/deleting table data in SQLite (\'save_to_sqlite\', \'update_in_sqlite\', \'load_from_sqlite\', \'delete_from_sqlite\'), and running custom SQL queries (\'sql_query\'). A ticket can have several Data Table cards: \'table_field\' names the one to work on, by its card title or card id (case-insensitive). If no Data Table card of the ticket matches, every operation (\'get_table\' included) fails with an error listing the ticket\'s Data Tables (title and id) and nothing is written; two cards with the same title must be addressed by id. Picking rows (update_rows / delete_rows): one selector per call: row_indices (zero-based) OR match_column + match_value; giving both, only one of the pair, an unknown column, an index out of range, or a match with no row is an error and nothing is written. update_rows with neither matches by the primary key column(s): an existing key updates that row, a new key appends a row (upsert); a table without a primary key column then is an error. A relative db_path is relative to the ticket folder. sql_query on a table without a SQLite file runs on a temporary in-memory copy of the table\'s rows (named db_table_name) and changes nothing; its result is in sqlite_result (queryColumns, queryRows, rowCount, affectedRows, statements).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.table,
@@ -709,20 +709,20 @@ export class OperateTicketTableTool implements IToolImpl {
 					},
 					match_column: {
 						type: 'string',
-						description: 'Optional column name to match when updating or deleting specific rows (e.g. \'id\').'
+						description: 'update_rows / delete_rows: pick every row whose cell in this column equals match_value (compared as text, e.g. \'id\'). Must be an existing column; needs match_value; cannot be combined with row_indices. update_rows then takes exactly one object in rows (the cells to set on each matching row). No matching row is an error.'
 					},
 					match_value: {
 						type: ['string', 'number', 'boolean'],
-						description: 'Optional cell value to match against match_column when updating or deleting rows.'
+						description: 'The cell value match_column must have (compared as text: 2 matches \'2\'). Needs match_column.'
 					},
 					row_indices: {
 						type: 'array',
 						items: { type: 'number' },
-						description: 'Optional zero-based row indices for \'update_rows\' or \'delete_rows\'.'
+						description: 'update_rows / delete_rows: zero-based row numbers (e.g. [0, 2]); each must exist (0 to row_count - 1). Cannot be combined with match_column. update_rows takes one object in rows (applied to every listed row) or one object per index, in the same order.'
 					},
 					db_path: {
 						type: 'string',
-						description: 'Optional SQLite database file path (.sqlite / .db) to create or bind (relative to workspace/ticket or absolute path). \'bind_sqlite\' needs it unless the table already has a SQLite file; without one it is an error and nothing is written.'
+						description: 'Optional SQLite database file (.sqlite / .db) to create or bind: an absolute path, a file:// URI, or a path relative to the TICKET folder (e.g. \'data/jobs.db\' -> <ticket folder>/data/jobs.db); missing folders are created. Stored in the table value as given. \'bind_sqlite\' needs it unless the table already has a SQLite file; without one it is an error and nothing is written.'
 					},
 					db_table_name: {
 						type: 'string',
@@ -734,7 +734,7 @@ export class OperateTicketTableTool implements IToolImpl {
 					},
 					sql_query: {
 						type: 'string',
-						description: 'Raw SQL query to execute when operation is \'sql_query\'.'
+						description: 'SQL to run when operation is \'sql_query\' (several statements separated by \';\' are allowed; a ```sql fence is stripped). Runs on the bound SQLite file; without one, on a temporary in-memory copy of the table. The ticket\'s table is not changed; read the result in sqlite_result.queryRows.'
 					},
 					worklog_record: {
 						type: 'object',

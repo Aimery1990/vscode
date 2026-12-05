@@ -21,7 +21,7 @@ import { buildSubWorkflowDraftFromInput } from '../../../workflowsManager/common
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
-import { checkCustomFieldValue, checkQueryTreeMaxDepth, ICreateTicketToolOptions, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
+import { checkCustomFieldValue, checkQueryTreeMaxDepth, ICreateTicketToolOptions, selectTableRows, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 
@@ -277,5 +277,43 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		await flushTicketChangeRecorder();
 		assert.ok(await fileService.exists(URI.joinPath(folder('PRM-0011/PRM-0005'), '.agents', 'Worklogs')), 'the work log record is on the named folder');
 		assert.ok(!(await fileService.exists(URI.joinPath(folder('PRM-0010/PRM-0005'), '.agents', 'Worklogs'))), 'no work log record on the other folder');
+	});
+
+	// ---------------- ANYAG-0370 operateTicketTable ----------------
+
+	test('ANYAG-0370: selectTableRows: one selector per call; wrong ones are errors', () => {
+		const cols = [{ name: 'id' }, { name: 'status' }];
+		const rows = [{ id: 1, status: 'New' }, { id: 2, status: 'New' }, { id: 3, status: 'Done' }];
+		assert.deepStrictEqual(selectTableRows({ row_indices: [0, 2, 2] }, cols, rows, 'T'), { kind: 'indices', indices: [0, 2] });
+		assert.deepStrictEqual(selectTableRows({ match_column: 'STATUS', match_value: 'New' }, cols, rows, 'T'), { kind: 'match', indices: [0, 1] });
+		assert.deepStrictEqual(selectTableRows({ match_column: 'id', match_value: 2 }, cols, rows, 'T'), { kind: 'match', indices: [1] }, 'compared as text');
+		assert.deepStrictEqual(selectTableRows({}, cols, rows, 'T'), { kind: 'primary_key', indices: [] });
+		assert.throws(() => selectTableRows({ row_indices: [0], match_column: 'id', match_value: 1 }, cols, rows, 'T'), /either row_indices or match_column \+ match_value, not both/);
+		assert.throws(() => selectTableRows({ match_column: 'id' }, cols, rows, 'T'), /needs match_value/);
+		assert.throws(() => selectTableRows({ match_value: 1 }, cols, rows, 'T'), /match_value needs match_column/);
+		assert.throws(() => selectTableRows({ row_indices: [3, -1, 0.5] }, cols, rows, 'T'), /row_indices \[3,-1,0\.5\] out of range: table 'T' has 3 row\(s\), indices 0 to 2/);
+		assert.throws(() => selectTableRows({ match_column: 'nope', match_value: 1 }, cols, rows, 'T'), /'nope' is not a column of table 'T'\. Columns: id, status/);
+		assert.throws(() => selectTableRows({ match_column: 'id', match_value: 9 }, cols, rows, 'T'), /No row of table 'T' has id = 9/);
+	});
+
+	test('ANYAG-0370: update_rows / delete_rows write nothing on a wrong selector; upsert reports inserted rows', async () => {
+		await write(URI.joinPath(ws, '.agents', 'entity_type', 'tbl.yaml'), stringifyYaml({ id: 'tbl', name: 'Tbl', fields: [{ id: 'jobs', label: 'Jobs', type: 'table' }] }));
+		const value = JSON.stringify({ columns: [{ id: 'c1', name: 'id', label: 'id', dataType: 'INTEGER', primaryKey: true }, { id: 'c2', name: 'status', label: 'status', dataType: 'TEXT' }], rows: [{ id: 1, status: 'New' }, { id: 2, status: 'New' }], dbEngine: 'none', dbPath: '', tableName: 'jobs', autoSyncDb: false, lastSynced: '' });
+		await write(md('PRM-0030'), ticketMd('PRM-0030', 'tbl', { Jobs: value }));
+		const op = (extra: object) => engine.operateTicketTable({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0030', table_field: 'Jobs', operation: 'update_rows', ...extra });
+		const before = await read('PRM-0030');
+		await rejects(op({ rows: [{ status: 'X' }], row_indices: [0], match_column: 'id', match_value: 1 }), /not both/);
+		await rejects(op({ rows: [{ status: 'X' }], row_indices: [5] }), /out of range/);
+		await rejects(op({ rows: [{ status: 'X' }, { status: 'Y' }], match_column: 'status', match_value: 'New' }), /exactly one object in 'rows'/);
+		await rejects(op({ row_indices: [0] }), /'rows' is required for 'update_rows'/);
+		await rejects(engine.operateTicketTable({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0030', table_field: 'Jobs', operation: 'delete_rows' }), /'delete_rows' needs row_indices .* or match_column \+ match_value/);
+		assert.strictEqual(await read('PRM-0030'), before);
+		// the primary key wins only when no selector is given: row_indices now work on a table with a primary key
+		const byIndex = await op({ rows: [{ status: 'Applied' }], row_indices: [1] });
+		assert.deepStrictEqual(byIndex.rows, [{ id: 1, status: 'New' }, { id: 2, status: 'Applied' }]);
+		const upsert = await op({ rows: [{ id: 1, status: 'Done' }, { id: 7, status: 'New' }] });
+		assert.strictEqual(upsert.summary, 'Updated 1 row(s) and inserted 1 new row(s) (primary key not found) in table \'Jobs\'.');
+		const del = await engine.operateTicketTable({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0030', table_field: 'Jobs', operation: 'delete_rows', match_column: 'status', match_value: 'New' });
+		assert.deepStrictEqual(del.rows, [{ id: 1, status: 'Done' }, { id: 2, status: 'Applied' }]);
 	});
 });
