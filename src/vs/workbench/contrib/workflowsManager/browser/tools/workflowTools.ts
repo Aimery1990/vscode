@@ -466,7 +466,7 @@ export class GetTicketsTool implements IToolImpl {
 			toolReferenceName: 'GET_TICKETS',
 			displayName: localize('workflow.tool.getTickets.displayName', "Get Tickets"),
 			userDescription: localize('workflow.tool.getTickets.userDescription', "Search tickets by type, status, title, or folder"),
-			modelDescription: 'Search for SEVERAL tickets at once. Filters are combined with AND; every filter is optional but at least one should be given. Returns a list of {ticketId, ticketName, ticketType, title, status, priority, entityUri, customMetadata} (or, when `field` is set, the list of that field\'s values). Use GET_TICKET to read one known ticket in full.',
+			modelDescription: 'Search for SEVERAL tickets at once. Filters (ticket_type, status, title, path) are combined with AND; at least one filter is required, otherwise it is an error (limit and field are not filters). Returns a list of {ticketId, ticketName, ticketType, title, status, priority, entityUri, customMetadata} (or, when `field` is set, the list of that field\'s values). Use GET_TICKET to read one known ticket in full.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.search,
@@ -504,10 +504,11 @@ export class GetTicketsTool implements IToolImpl {
 			if (status) { query.status = status; }
 			if (title) { query.title = title; }
 			if (path) { query.path = path; }
-			if (limit) { query.limit = limit; }
-			if (Object.keys(query).length === 0 && !field) {
-				return toolError('Give at least one filter (ticket_type, status, title, or path).');
+			// ANYAG-0362: limit and field shape the result, they are not filters
+			if (Object.keys(query).length === 0) {
+				return toolError('Give at least one filter (ticket_type, status, title, or path); limit and field alone are not filters.');
 			}
+			if (limit) { query.limit = limit; }
 			if (field) { query.field = field; }
 			const res = await this.ticketRuntimeService.getTickets(workspace_uri, query, field || undefined);
 			const list = Array.isArray(res) ? res : [];
