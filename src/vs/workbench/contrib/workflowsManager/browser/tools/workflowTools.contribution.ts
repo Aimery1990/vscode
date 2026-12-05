@@ -47,7 +47,7 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 		const createTicketTool = new CreateTicketTool(ticketRuntimeService);
 		const getTicketTool = new GetTicketTool(ticketRuntimeService);
 		const getOutputsTool = new GetOutputsTool(ticketRuntimeService);
-		// CI-74: workspace_id / ticket_id / parent_path are resolved like the other anyagent_* tools (TicketDataEngine)
+		// CI-74: workspace_id / ticket_id (ID or Ticket Path, CI-126) are resolved like the other anyagent_* tools (TicketDataEngine)
 		// CI-75: include_children runs the descendants first (post-order), then the ticket, as the AI Agent
 		const runTicketTool = new RunTicketTool(ticketRuntimeService, instantiationService.createInstance(TicketDataEngine), args => instantiationService.invokeFunction(accessor => runTicketWithChildren(ticketRuntimeService, {
 			fileService: accessor.get(IFileService),

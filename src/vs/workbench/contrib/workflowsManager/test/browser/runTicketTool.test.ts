@@ -94,7 +94,7 @@ suite('CI-74 anyagent_run_ticket', () => {
 		assert.strictEqual(ticketRunOriginOf({}), undefined);
 	});
 
-	test('the tool resolves workspace_id / ticket_id / parent_path, runs the resolved folder as AI Agent, no confirmation', async () => {
+	test('the tool resolves workspace_id / ticket_id (ID or Ticket Path), runs the resolved folder as AI Agent, no confirmation; parent_path is an error (CI-126)', async () => {
 		const folder = URI.file('/ws/ANYAG-0201/ANYAG-0202');
 		const calls: ITicketRunOptions[] = [];
 		const resolverCalls: unknown[] = [];
@@ -104,7 +104,7 @@ suite('CI-74 anyagent_run_ticket', () => {
 		} as unknown as ITicketWorkflowRuntimeService;
 		const resolver: IRunTicketTargetResolver = {
 			findWorkspaceUri: async (ws, ticket) => { resolverCalls.push(['ws', ws, ticket]); return ws === 'ANYAG' ? URI.file('/ws') : undefined; },
-			resolveTicketPaths: async (_ws, ticket, parent) => { resolverCalls.push(['ticket', ticket, parent]); return ticket === 'ANYAG-0202' ? { folderUri: folder, ticketId: 'ANYAG-0202' } : undefined; }
+			resolveTicketPaths: async (_ws, ticket) => { resolverCalls.push(['ticket', ticket]); return ticket === 'ANYAG-0201/ANYAG-0202' ? { folderUri: folder, ticketId: 'ANYAG-0202' } : undefined; }
 		};
 		const tool = new RunTicketTool(runtime, resolver);
 		const data = tool.getToolData();
@@ -117,9 +117,13 @@ suite('CI-74 anyagent_run_ticket', () => {
 		assert.strictEqual(prepared?.confirmationMessages, undefined, 'like the other anyagent_* tools: no confirmation');
 
 		const invoke = (parameters: Record<string, unknown>) => tool.invoke({ callId: 'c', toolId: RunTicketToolId, parameters, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
-		const ok = await invoke({ workspace_id: 'ANYAG', ticket_id: 'ANYAG-0202', parent_path: '/ANYAG-0201', agent_name: 'Claude', input_params: { x: 1 } });
+		const oldParam = await invoke({ workspace_id: 'ANYAG', ticket_id: 'ANYAG-0202', parent_path: '/ANYAG-0201' });
+		assert.strictEqual(oldParam.toolResultError, 'parent_path was removed: pass the Ticket Path as ticket_id, e.g. \'DEMO-0001/DEMO-0003\' (a ticket\'s parent is the folder that contains it).');
+		assert.deepStrictEqual([resolverCalls, calls.length], [[], 0], 'nothing resolved or run');
+		assert.strictEqual((data.inputSchema as { properties: Record<string, unknown> }).properties.parent_path, undefined);
+		const ok = await invoke({ workspace_id: 'ANYAG', ticket_id: 'ANYAG-0201/ANYAG-0202', agent_name: 'Claude', input_params: { x: 1 } });
 		assert.strictEqual(ok.toolResultError, undefined);
-		assert.deepStrictEqual(resolverCalls, [['ws', 'ANYAG', 'ANYAG-0202'], ['ticket', 'ANYAG-0202', '/ANYAG-0201']]);
+		assert.deepStrictEqual(resolverCalls, [['ws', 'ANYAG', 'ANYAG-0201/ANYAG-0202'], ['ticket', 'ANYAG-0201/ANYAG-0202']]);
 		assert.strictEqual(calls.length, 1);
 		assert.strictEqual(calls[0].ticketIdOrPath, folder.toString());
 		assert.strictEqual(calls[0].runBy, 'AI Agent');

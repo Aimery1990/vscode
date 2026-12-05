@@ -12,6 +12,7 @@ import { IWorkflowExecutionRun } from '../../common/workflowExecutionModel.js';
 import { ITicketGetResult, ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
 import { describeRunWithChildrenSummary, IRunWithChildrenSummary } from '../../common/ticketRunWithChildren.js';
 import { countStepOutcomes, describeStepCounts, stepSkipReason } from '../../common/stepOutcome.js';
+import { removedParentPathError } from '../../../workspacesExplorer/common/ticketRelations.js';
 
 export const ExecuteWorkflowToolId = 'anyagent_execute_workflow';
 export const GetWorkflowStateToolId = 'anyagent_get_workflow_state';
@@ -674,7 +675,7 @@ export class GetTicketsTool implements IToolImpl {
 /** Finds the workspace and the ticket folder the same way as the other anyagent_* tools (TicketDataEngine). */
 export interface IRunTicketTargetResolver {
 	findWorkspaceUri(workspaceId?: string, ticketId?: string): Promise<URI | undefined>;
-	resolveTicketPaths(workspaceUri: URI, ticketIdOrPath: string, parentPath?: string): Promise<{ readonly folderUri: URI; readonly ticketId: string } | undefined>;
+	resolveTicketPaths(workspaceUri: URI, ticketIdOrPath: string): Promise<{ readonly folderUri: URI; readonly ticketId: string } | undefined>;
 }
 
 /** Longest text kept for a step's output / error in the tool result. */
@@ -888,11 +889,7 @@ export class RunTicketTool implements IToolImpl {
 					},
 					ticket_id: {
 						type: 'string',
-						description: 'The ticket to run: its ID (e.g. \'ANYAG-0202\') or relative path (e.g. \'/ANYAG-0001/ANYAG-0202\').'
-					},
-					parent_path: {
-						type: 'string',
-						description: 'Optional parent path (e.g. \'/ANYAG-0201\') to disambiguate sub-tickets with identical IDs.'
+						description: 'The ticket to run: its ID (e.g. \'ANYAG-0202\') or its Ticket Path (e.g. \'ANYAG-0201/ANYAG-0202\'; use it when the same ID exists in more than one folder).'
 					},
 					input_params: {
 						type: 'object',
@@ -922,7 +919,12 @@ export class RunTicketTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { workspace_id, ticket_id, parent_path, input_params, agent_name, include_children } = invocation.parameters || {};
+			const { workspace_id, ticket_id, input_params, agent_name, include_children } = invocation.parameters || {};
+			// CI-126: no parent_path: a ticket is named by its ID or Ticket Path
+			const parentPathError = removedParentPathError(invocation.parameters);
+			if (parentPathError) {
+				return toolError(parentPathError);
+			}
 			if (!workspace_id || !ticket_id) {
 				return toolError('\'workspace_id\' and \'ticket_id\' are required.');
 			}
@@ -930,7 +932,7 @@ export class RunTicketTool implements IToolImpl {
 			if (!wsUri) {
 				return toolError(`Workspace '${workspace_id}' not found.`);
 			}
-			const paths = await this.resolver.resolveTicketPaths(wsUri, String(ticket_id), parent_path ? String(parent_path) : undefined);
+			const paths = await this.resolver.resolveTicketPaths(wsUri, String(ticket_id));
 			if (!paths) {
 				return toolError(`Ticket '${ticket_id}' not found in workspace '${workspace_id}'.`);
 			}
