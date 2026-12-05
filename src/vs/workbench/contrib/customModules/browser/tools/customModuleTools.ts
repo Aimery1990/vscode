@@ -634,7 +634,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					},
 					workspace_id: {
 						type: 'string',
-						description: 'Target workspace ID or name if scoping to a specific workspace.'
+						description: `Optional workspace (used for storage_scope 'workspace' and to find an existing template). ${TEMPLATE_TOOL_WORKSPACE_RULE}`
 					},
 					auto_open: {
 						type: 'boolean',
@@ -659,7 +659,12 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				return toolError(`Invalid module_id '${params.module_id}'. Must contain valid letters or numbers.`);
 			}
 
-			const workspaceUri = await resolveWorkspaceUri(this.workspacesExplorerService, params.workspace_id);
+			// CI-125: an unknown workspace_id is an error (nothing is written)
+			const ws = await resolveTemplateToolWorkspace(this.workspacesExplorerService, params.workspace_id, 'Nothing was created or changed. ');
+			if (!ws.ok) {
+				return toolError(ws.error);
+			}
+			const workspaceUri = ws.uri;
 
 			// CRITICAL: getCustomModules first so we can preserve existing module properties & fields when updating
 			const existingModules = await this.customModulesService.getCustomModules(workspaceUri, { preferGlobal: true });
