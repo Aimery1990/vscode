@@ -65,6 +65,7 @@ import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTi
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
 import { buildTableSqlWorkLog, effectiveTableColumns, ISqlStatementRecord, ISqlTableColumn, planTableHeaderUpdate, TableSqlActor } from '../../customModules/common/tableSqlLog.js';
+import { effectiveTableAutoWriteDb, ITableDbWriteChoice, keptTableValueOf, planSqlStatementDbWrite, TABLE_DB_WRITE_BUTTON, TABLE_DB_WRITE_BUTTONS, tableDbWriteWaitingPrompt } from '../../customModules/common/tableDbWrite.js';
 import { buildCheckTicketValue, effectiveCheckConfig, normalizeCheckTicketValue, pickCheckConfig, runCheckCard } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
@@ -3049,6 +3050,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							let dbTableName = field.tableDbTableName || defaultTableSlug;
 							let autoSyncDb = Boolean(field.tableAutoSyncDb);
 							let sqlQuery = field.tableSqlQuery || '';
+							// CI-123: the ticket's own "Write changes to the database automatically" wins over the template's
+							let ticketAutoWriteDb: boolean | undefined;
+							let keptTableValue: Record<string, unknown> = {};
 
 							const rawTableMeta = customMetadata[fieldLabel];
 							if (rawTableMeta) {
@@ -3075,8 +3079,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									}
 									if (parsedObj.autoSyncDb !== undefined) { autoSyncDb = Boolean(parsedObj.autoSyncDb); }
 									if (typeof parsedObj.sqlQuery === 'string' && parsedObj.sqlQuery.trim() !== '') { sqlQuery = parsedObj.sqlQuery; }
+									if (typeof parsedObj.autoWriteDb === 'boolean') { ticketAutoWriteDb = parsedObj.autoWriteDb; }
+									keptTableValue = keptTableValueOf(parsedObj);
 								}
 							}
+							const autoWriteDb = effectiveTableAutoWriteDb(field.tableAutoWriteDb, ticketAutoWriteDb);
+							let dbWriteChoice: ITableDbWriteChoice | undefined;
 
 							const rawDbTableName = dbTableName.trim();
 							const isParamTableExpr = /\{[^{}]+\}/.test(rawDbTableName);
@@ -3178,80 +3186,134 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									.replace(/^```(?:sql|sqlite|sqlite3)?\s*\n?/i, '')
 									.replace(/\n?```\s*$/i, '')
 									.trim();
-								const sqlStartMs = Date.now();
-								sqlRes = await this.executeSqliteTableOperation({
-									workspaceUri: wsUri,
-									ticketUri,
-									dbPath: resolvedDbPath,
-									tableName: resolvedTableName,
-									action: 'query',
-									columns: tableColumns,
-									rows: tableRows,
-									sqlQuery: cleanedInterpolatedSql || interpolatedSql,
-									sqlLog: { ticketUri, actor: 'Workflow', component: fieldLabel, action: 'Workflow run (SQL statement)' }
-								});
-								const elapsedSec = ((Date.now() - sqlStartMs) / 1000).toFixed(1);
-								if (sqlRes.success) {
-									// Never overwrite tableColumns with arbitrary query result columns (e.g. PRAGMA or partial SELECT).
-									// Always synchronize tableColumns from the actual SQLite table schema (sqlRes.columns / sqlRes.tableExists).
-									if (sqlRes.tableExists === false) {
-										tableColumns = [];
-									} else if (Array.isArray(sqlRes.columns) && sqlRes.columns.length > 0) {
-										tableColumns = sqlRes.columns;
+								// CI-123: SQL that changes the database waits for the user when "Write changes to the database
+								// automatically" is off: the run pauses at this card (Write to Database / Don't Write)
+								const dbWritePlan = dbEngine === 'sqlite' && resolvedDbPath ? planSqlStatementDbWrite(cleanedInterpolatedSql || interpolatedSql, resolvedTableName, resolvedDbPath) : undefined;
+								if (dbWritePlan && !autoWriteDb) {
+									const decisions = this._getHumanDecisionService();
+									if (!decisions) {
+										throw new Error(`'${fieldLabel}' needs your confirmation to write to the database, but the decision service is not available.`);
 									}
-									if (sqlRes.isSelectQuery && !sqlRes.isPragmaQuery && Array.isArray(sqlRes.queryRows)) {
-										tableRows = sqlRes.queryRows;
-									} else if (!sqlRes.isPragmaQuery && Array.isArray(sqlRes.rows)) {
-										tableRows = sqlRes.rows;
-									} else if (sqlRes.isPragmaQuery) {
-										tableRows = [];
+									const waitingPrompt = tableDbWriteWaitingPrompt(dbWritePlan.summary);
+									try { options.onStepMessage?.({ fieldId: field.id, fieldLabel, fieldType, message: waitingPrompt }); } catch { }
+									if (activityRunId) {
+										activity?.waitRun(activityRunId, fieldLabel);
 									}
-									sqliteSyncResult = sqlRes;
-									const summaryLines: string[] = [
-										`Status: SUCCESS (${elapsedSec}s)`,
-										`Database: ${resolvedDbPath || ':memory:'}`,
-										`Target Table: ${resolvedTableName}${rawDbTableName && rawDbTableName !== resolvedTableName ? ` (resolved from ${rawDbTableName})` : ''}`,
-										`Result: ${sqlRes.message || 'SQL statement executed successfully.'}`,
-										'',
-										'--- [Resolved SQL Statement] ---',
-										cleanedInterpolatedSql || interpolatedSql
-									];
-									if (sqlRes.isSelectQuery && Array.isArray(sqlRes.queryRows)) {
-										if (!sqlRes.isPragmaQuery && sqlRes.queryRows.length > 10) {
-											const previewSlice = sqlRes.queryRows.slice(0, 10);
-											const omittedCount = sqlRes.queryRows.length - previewSlice.length;
-											summaryLines.push('', `--- [Query Rows Preview (Showing first ${previewSlice.length} of ${sqlRes.queryRows.length} row(s))] ---`);
-											summaryLines.push(JSON.stringify(previewSlice, null, 2));
-											summaryLines.push(`... (${omittedCount} more row(s) omitted in text preview; all ${sqlRes.queryRows.length} rows are preserved in runtime data)`);
-										} else {
-											summaryLines.push('', `--- [Query Rows Preview (${sqlRes.queryRows.length} row(s))] ---`);
-											summaryLines.push(JSON.stringify(sqlRes.queryRows, null, 2));
-										}
+									const dbDecision = await decisions.request({
+										fieldId: field.id,
+										fieldLabel,
+										buttons: TABLE_DB_WRITE_BUTTONS,
+										ticketUri: ticketResult.entityUri,
+										ticketId: ticketResult.ticketId,
+										ticketTitle: ticketResult.title,
+										workflowRunId: options.humanDecisionContext?.workflowRunId,
+										workflowNodeId: options.humanDecisionContext?.workflowNodeId,
+										workflowNodeLabel: options.humanDecisionContext?.workflowNodeLabel,
+										waitingPrompt,
+										detailLines: dbWritePlan.statements
+									}, isCancelled, this._stopRunAtGate(options.humanDecisionContext));
+									if (activityRunId) {
+										activity?.resumeRun(activityRunId);
 									}
-									sqlOutputText = summaryLines.join('\n');
-								} else {
+									if (!dbDecision) {
+										stoppedByUser = true;
+										throw new Error(`Stopped: the run was stopped while '${fieldLabel}' was waiting for the database confirmation.`);
+									}
+									dbWriteChoice = {
+										choice: dbDecision.buttonId === TABLE_DB_WRITE_BUTTON.id ? 'written' : 'skipped_by_user',
+										by: dbDecision.by,
+										at: dbDecision.at,
+										summary: dbWritePlan.summary,
+										statements: dbWritePlan.statements
+									};
+								}
+								if (dbWriteChoice?.choice === 'skipped_by_user') {
 									sqlOutputText = [
-										`Status: FAILED (${elapsedSec}s)`,
-										`Database: ${resolvedDbPath || ':memory:'}`,
+										`Status: NOT WRITTEN (Don't Write chosen by ${dbWriteChoice.by} at ${dbWriteChoice.at})`,
+										`Database: ${resolvedDbPath}`,
 										`Target Table: ${resolvedTableName}`,
-										`SQL Error: ${sqlRes.error || 'Execution failed'}`,
+										`Skipped: ${dbWriteChoice.summary}`,
 										'',
-										'--- [Resolved SQL Statement] ---',
+										'--- [Resolved SQL Statement (not run)] ---',
 										cleanedInterpolatedSql || interpolatedSql
 									].join('\n');
-									const errTablePayload = {
+								} else {
+									const sqlStartMs = Date.now();
+									sqlRes = await this.executeSqliteTableOperation({
+										workspaceUri: wsUri,
+										ticketUri,
+										dbPath: resolvedDbPath,
+										tableName: resolvedTableName,
+										action: 'query',
 										columns: tableColumns,
 										rows: tableRows,
-										dbEngine,
-										dbPath,
-										tableName: dbTableName,
-										autoSyncDb,
-										sqlQuery,
-										sqlOutput: sqlOutputText,
-										output: sqlOutputText
-									};
-									customMetadata[fieldLabel] = JSON.stringify(errTablePayload);
-									throw new Error(sqlRes.error || 'SQL statement execution failed');
+										sqlQuery: cleanedInterpolatedSql || interpolatedSql,
+										sqlLog: { ticketUri, actor: 'Workflow', component: fieldLabel, action: 'Workflow run (SQL statement)' }
+									});
+									const elapsedSec = ((Date.now() - sqlStartMs) / 1000).toFixed(1);
+									if (sqlRes.success) {
+										// Never overwrite tableColumns with arbitrary query result columns (e.g. PRAGMA or partial SELECT).
+										// Always synchronize tableColumns from the actual SQLite table schema (sqlRes.columns / sqlRes.tableExists).
+										if (sqlRes.tableExists === false) {
+											tableColumns = [];
+										} else if (Array.isArray(sqlRes.columns) && sqlRes.columns.length > 0) {
+											tableColumns = sqlRes.columns;
+										}
+										if (sqlRes.isSelectQuery && !sqlRes.isPragmaQuery && Array.isArray(sqlRes.queryRows)) {
+											tableRows = sqlRes.queryRows;
+										} else if (!sqlRes.isPragmaQuery && Array.isArray(sqlRes.rows)) {
+											tableRows = sqlRes.rows;
+										} else if (sqlRes.isPragmaQuery) {
+											tableRows = [];
+										}
+										sqliteSyncResult = sqlRes;
+										const summaryLines: string[] = [
+											`Status: SUCCESS (${elapsedSec}s)`,
+											`Database: ${resolvedDbPath || ':memory:'}`,
+											`Target Table: ${resolvedTableName}${rawDbTableName && rawDbTableName !== resolvedTableName ? ` (resolved from ${rawDbTableName})` : ''}`,
+											`Result: ${sqlRes.message || 'SQL statement executed successfully.'}`,
+											'',
+											'--- [Resolved SQL Statement] ---',
+											cleanedInterpolatedSql || interpolatedSql
+										];
+										if (sqlRes.isSelectQuery && Array.isArray(sqlRes.queryRows)) {
+											if (!sqlRes.isPragmaQuery && sqlRes.queryRows.length > 10) {
+												const previewSlice = sqlRes.queryRows.slice(0, 10);
+												const omittedCount = sqlRes.queryRows.length - previewSlice.length;
+												summaryLines.push('', `--- [Query Rows Preview (Showing first ${previewSlice.length} of ${sqlRes.queryRows.length} row(s))] ---`);
+												summaryLines.push(JSON.stringify(previewSlice, null, 2));
+												summaryLines.push(`... (${omittedCount} more row(s) omitted in text preview; all ${sqlRes.queryRows.length} rows are preserved in runtime data)`);
+											} else {
+												summaryLines.push('', `--- [Query Rows Preview (${sqlRes.queryRows.length} row(s))] ---`);
+												summaryLines.push(JSON.stringify(sqlRes.queryRows, null, 2));
+											}
+										}
+										sqlOutputText = summaryLines.join('\n');
+									} else {
+										sqlOutputText = [
+											`Status: FAILED (${elapsedSec}s)`,
+											`Database: ${resolvedDbPath || ':memory:'}`,
+											`Target Table: ${resolvedTableName}`,
+											`SQL Error: ${sqlRes.error || 'Execution failed'}`,
+											'',
+											'--- [Resolved SQL Statement] ---',
+											cleanedInterpolatedSql || interpolatedSql
+										].join('\n');
+										const errTablePayload = {
+											...keptTableValue,
+											columns: tableColumns,
+											rows: tableRows,
+											dbEngine,
+											dbPath,
+											tableName: dbTableName,
+											autoSyncDb,
+											sqlQuery,
+											sqlOutput: sqlOutputText,
+											output: sqlOutputText
+										};
+										customMetadata[fieldLabel] = JSON.stringify(errTablePayload);
+										throw new Error(sqlRes.error || 'SQL statement execution failed');
+									}
 								}
 							} else if (sqliteSyncResult) {
 								sqlOutputText = sqliteSyncResult.message || JSON.stringify(sqliteSyncResult.rows || []);
@@ -3261,6 +3323,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							}
 
 							const tablePayload = {
+								...keptTableValue,
+								...(dbWriteChoice ? { lastDbWrite: dbWriteChoice } : {}),
 								columns: tableColumns,
 								rows: tableRows,
 								queryColumns: (sqliteSyncResult?.isSelectQuery && !sqliteSyncResult?.isPragmaQuery && Array.isArray(sqliteSyncResult?.queryColumns))
@@ -3318,6 +3382,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								tableName: dbTableName,
 								sqlQuery: sqlQuery ? (cleanedInterpolatedSql || interpolatedSql || sqlQuery) : undefined,
 								sqlOutput: sqlOutputText,
+								autoWriteDb,
+								databaseWrite: dbWriteChoice ? dbWriteChoice.choice : undefined,
+								databaseWriteDecision: dbWriteChoice,
 								error: (sqlRes && !sqlRes.success) ? (sqlRes.error || 'SQL statement execution failed') : undefined,
 								sqliteSync: sqliteSyncResult ? {
 									success: sqliteSyncResult.success,
@@ -4216,17 +4283,49 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const dbPath = this._interpolateVariables(field.tableDbPath || '', contextVariables).trim();
 					const tblName = this._interpolateVariables(field.tableDbTableName || this._cleanKey(fieldLabel) || 'node_table', contextVariables).trim();
 					const sqlQuery = this._interpolateVariables(field.tableSqlQuery || '', contextVariables).trim();
-					const sqlRes = await this.executeSqliteTableOperation({
-						workspaceUri: wsUri,
-						ticketUri: workUri,
-						dbPath,
-						tableName: tblName,
-						action: sqlQuery ? 'query' : 'load',
-						columns: field.tableColumns || [],
-						rows: field.tableRows || [],
-						sqlQuery: sqlQuery || undefined,
-						sqlLog: { ticketUri: workUri, actor: 'Workflow', component: fieldLabel, action: 'Workflow node run (SQL statement)' }
-					});
+					// CI-123: SQL that changes the database waits for the user when "Write changes to the database
+					// automatically" is off (the workflow waits at this node like an Action Buttons gate)
+					const nodeDbWritePlan = sqlQuery && dbPath && (field.tableDbEngine || 'sqlite') === 'sqlite' ? planSqlStatementDbWrite(sqlQuery, tblName, dbPath) : undefined;
+					let nodeDbWriteChoice: ITableDbWriteChoice | undefined;
+					if (nodeDbWritePlan && !effectiveTableAutoWriteDb(field.tableAutoWriteDb)) {
+						const decisions = this._getHumanDecisionService();
+						if (!decisions) {
+							throw new Error(`'${fieldLabel}' needs your confirmation to write to the database, but the decision service is not available.`);
+						}
+						const nodeDbDecision = await decisions.request({
+							fieldId: field.id,
+							fieldLabel,
+							buttons: TABLE_DB_WRITE_BUTTONS,
+							workflowRunId: humanDecisionContext?.workflowRunId,
+							workflowNodeId: humanDecisionContext?.workflowNodeId,
+							workflowNodeLabel: humanDecisionContext?.workflowNodeLabel,
+							waitingPrompt: tableDbWriteWaitingPrompt(nodeDbWritePlan.summary),
+							detailLines: nodeDbWritePlan.statements
+						}, () => this._cancelEpoch !== startEpoch, this._stopRunAtGate(humanDecisionContext));
+						if (!nodeDbDecision) {
+							throw new Error(`Stopped: the run was stopped while '${fieldLabel}' was waiting for the database confirmation.`);
+						}
+						nodeDbWriteChoice = {
+							choice: nodeDbDecision.buttonId === TABLE_DB_WRITE_BUTTON.id ? 'written' : 'skipped_by_user',
+							by: nodeDbDecision.by,
+							at: nodeDbDecision.at,
+							summary: nodeDbWritePlan.summary,
+							statements: nodeDbWritePlan.statements
+						};
+					}
+					const sqlRes: ISqliteTableOperationResult = nodeDbWriteChoice?.choice === 'skipped_by_user'
+						? { success: true, dbPath, tableName: tblName, action: 'query', rows: [], message: `Not written to the database: Don't Write chosen by ${nodeDbWriteChoice.by} at ${nodeDbWriteChoice.at} (${nodeDbWriteChoice.summary}).` }
+						: await this.executeSqliteTableOperation({
+							workspaceUri: wsUri,
+							ticketUri: workUri,
+							dbPath,
+							tableName: tblName,
+							action: sqlQuery ? 'query' : 'load',
+							columns: field.tableColumns || [],
+							rows: field.tableRows || [],
+							sqlQuery: sqlQuery || undefined,
+							sqlLog: { ticketUri: workUri, actor: 'Workflow', component: fieldLabel, action: 'Workflow node run (SQL statement)' }
+						});
 					stepOutput = sqlRes.isSelectQuery && Array.isArray(sqlRes.queryRows) ? sqlRes.queryRows : (sqlRes.rows || []);
 					if (sqlRes.isSelectQuery && Array.isArray(sqlRes.queryRows)) {
 						field.lastQueryRows = sqlRes.queryRows;
@@ -4301,7 +4400,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					contextVariables[`${nodeCleanLabel}_columns`] = nodeTableColumns;
 					contextVariables[`${nodeCleanLabel}_db_path`] = dbPath;
 					contextVariables[`${nodeCleanLabel}_table_name`] = tblName;
-					stepDetails = { dbPath, tableName: tblName, sqlQuery, rowCount: Array.isArray(stepOutput) ? stepOutput.length : 0 };
+					stepDetails = { dbPath, tableName: tblName, sqlQuery, rowCount: Array.isArray(stepOutput) ? stepOutput.length : 0, ...(nodeDbWriteChoice ? { databaseWrite: nodeDbWriteChoice.choice, databaseWriteDecision: nodeDbWriteChoice } : {}) };
 					if (!sqlRes.success) {
 						field.lastExecutionStatus = 'failed';
 						field.lastExecutionDurationMs = Date.now() - stepStart;

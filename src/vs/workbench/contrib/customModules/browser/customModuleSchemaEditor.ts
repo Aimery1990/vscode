@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { effectiveTableAutoWriteDb, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL } from '../common/tableDbWrite.js';
 import { BUILT_IN_TEMPLATE_CATEGORY, getBuiltInTemplateDeleteMessage, isBuiltInTemplate } from '../common/builtInTemplates.js';
 import { buildTicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
 import { $, addDisposableListener, append, clearNode, Dimension, getActiveDocument, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
@@ -12190,6 +12191,19 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					append(autoSyncLabel, $('span', {}, 'Create empty table if missing'));
 					autoSyncLabel.title = 'When the workflow runs and the target table does not exist yet, create it (empty) from this card\'s columns. Never writes any rows.';
 
+					// CI-123: whether changes of the rows go to the database at once, or wait for the user's confirmation
+					const autoWriteLabel = append(dbHeaderRow, $('label.table-auto-write-db', {
+						style: 'display: inline-flex; align-items: center; gap: 5px; font-size: 11px; cursor: pointer; color: #cbd5e1;'
+					}));
+					const autoWriteCheck = append(autoWriteLabel, $('input', { type: 'checkbox' })) as HTMLInputElement;
+					autoWriteCheck.checked = effectiveTableAutoWriteDb(field.tableAutoWriteDb);
+					autoWriteCheck.onchange = () => {
+						field.tableAutoWriteDb = autoWriteCheck.checked;
+						this._syncDraft();
+					};
+					append(autoWriteLabel, $('span', {}, TABLE_AUTO_WRITE_DB_LABEL));
+					autoWriteLabel.title = TABLE_AUTO_WRITE_DB_HINT;
+
 					// Step 1: DB Engine + SQLite File Path + Select / Create New SQLite File
 					const dbPathRow = append(dbSection, $('div', {
 						style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;'
@@ -18000,6 +18014,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 				lines.push(`- **SQLite File Path**: \`${f.tableDbPath || '(default workspace database)'}\``);
 				lines.push(`- **Target Table Name / Parameter**: \`${f.tableDbTableName || '(not set)'}\``);
 				lines.push(`- **Create Empty Table If Missing**: \`${!!f.tableAutoSyncDb}\``);
+				lines.push(`- **Write Changes To The Database Automatically**: \`${effectiveTableAutoWriteDb(f.tableAutoWriteDb)}\``);
 				const cols = f.tableColumns || [];
 				lines.push(`- **Table Columns Schema (${cols.length} columns)**:`);
 				if (cols.length > 0) {

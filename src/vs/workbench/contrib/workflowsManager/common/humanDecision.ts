@@ -48,6 +48,8 @@ export interface IHumanDecisionRequest {
 	readonly workflowNodeLabel?: string;
 	/** The component's Waiting Prompt, already resolved (default {@link DEFAULT_WAITING_PROMPT}). */
 	readonly waitingPrompt?: string;
+	/** CI-123: lines shown with the waiting text on the card (a Data Table: the SQL statements a write would run). */
+	readonly detailLines?: readonly string[];
 }
 
 export interface IPendingHumanDecision extends IHumanDecisionRequest {

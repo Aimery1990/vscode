@@ -1015,7 +1015,8 @@ export const COMPONENT_SPECS = {
 			{ name: 'tableDbTableName', kind: 'string', role: 'structured', description: 'SQLite table name. Default: from the component id.' },
 			{ name: 'tableSqlQuery', kind: 'string', description: 'SQL query run at run time.' },
 			{ name: 'tableDbEngine', kind: 'string', role: 'editor', enum: ['sqlite'], default: 'sqlite', description: 'Database engine.' },
-			{ name: 'tableAutoSyncDb', kind: 'boolean', role: 'editor', default: false, description: 'Write rows to SQLite automatically.' },
+			{ name: 'tableAutoSyncDb', kind: 'boolean', role: 'editor', default: false, description: 'Create empty table if missing: when a run finds no table in the SQLite file, create it (empty) from the columns. Never writes rows.' },
+			{ name: 'tableAutoWriteDb', kind: 'boolean', default: true, ticketValue: true, description: 'Write changes to the database automatically (the checkbox on the card). true: every change of the rows by a run or by AI (insert, update, delete, clear, set rows, SQL that changes data, new columns) is written to the bound SQLite file at once. false: nothing is written until the user decides: a run pauses at the card with Write to Database / Don\'t Write; an AI change stays on the ticket\'s table and waits on the card with the same buttons.' },
 			{ name: 'tablePageSize', kind: 'number', role: 'editor', default: 10, description: 'Rows per page on the card.' },
 			{ name: 'debugSqlOutput', kind: 'string', role: 'state', description: 'Summary of the last SQL run.' }
 		],

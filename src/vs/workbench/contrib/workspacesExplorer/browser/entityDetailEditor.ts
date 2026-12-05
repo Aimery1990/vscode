@@ -134,6 +134,7 @@ import { createPythonTimeLimitRow, pythonTimeLimitRowValue } from '../../customM
 import { PYTHON_TIME_LIMIT_KEY, parsePythonTimeLimitSec, pickPythonTimeLimitSetting } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from '../../customModules/browser/shellComponentView.js';
 import { IHumanDecisionService, IPendingHumanDecision, buildHumanDecision, parseButtonGroupValue } from '../../workflowsManager/common/humanDecision.js';
+import { confirmedTableDbWriteOperation, effectiveTableAutoWriteDb, IPendingTableDbWrite, isTableDbWriteDecision, ITableDbWriteChoice, keptTableValueOf, parsePendingTableDbWrites, rowsAfterConfirmedWrite, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, TABLE_DB_SKIP_BUTTON, TABLE_DB_WRITE_BUTTON } from '../../customModules/common/tableDbWrite.js';
 import { getPathForFile } from '../../../../platform/dnd/browser/dnd.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
@@ -546,6 +547,11 @@ interface IStoredPrimitiveValue {
 	dbPath?: string;
 	tableName?: string;
 	autoSyncDb?: boolean;
+	/** CI-123: the ticket's own "Write changes to the database automatically" (absent: the template's). */
+	autoWriteDb?: boolean;
+	/** CI-123: AI changes waiting for Write to Database / Don't Write. */
+	pendingDbWrites?: unknown[];
+	lastDbWrite?: ITableDbWriteChoice;
 	sqlQuery?: string;
 	sqlOutput?: string;
 	debugSqlOutput?: string;
@@ -15707,12 +15713,36 @@ ${rawErr}
 		dbPath: string;
 		tableName: string;
 		autoSyncDb?: boolean;
+		autoWriteDb?: boolean;
+		pendingDbWrites?: IPendingTableDbWrite[];
+		lastDbWrite?: ITableDbWriteChoice;
 		sqlQuery?: string;
 		sqlOutput?: string;
 		output?: string;
 		pageSize?: number;
 		lastSynced?: string;
-	}): Promise<void> {
+	}, resolvedPendingIds?: ReadonlySet<string>): Promise<void> {
+		// CI-123: a run or AI may have written this table value since the card was drawn: keep its newer database
+		// choice and the writes it left waiting (except the ones the person decided on this card)
+		if (this._ticketFileUri && !this._isPreviewMode) {
+			let fileObj: Record<string, unknown> | undefined;
+			try {
+				const raw = parseTicketMdValues(await this._safeReadFile(this._ticketFileUri)).custom[fieldKey];
+				const parsedFile: unknown = raw && raw.trim().startsWith('{') ? JSON.parse(raw) : undefined;
+				fileObj = parsedFile && typeof parsedFile === 'object' ? parsedFile as Record<string, unknown> : undefined;
+			} catch { }
+			if (fileObj) {
+				const fileLast = fileObj.lastDbWrite as ITableDbWriteChoice | undefined;
+				if (fileLast && typeof fileLast.at === 'string' && (!payload.lastDbWrite || fileLast.at > payload.lastDbWrite.at)) {
+					payload = { ...payload, lastDbWrite: fileLast };
+				}
+				const ours = payload.pendingDbWrites ?? [];
+				const theirs = parsePendingTableDbWrites(fileObj.pendingDbWrites).filter(p => !resolvedPendingIds?.has(p.id) && !ours.some(o => o.id === p.id));
+				if (theirs.length > 0) {
+					payload = { ...payload, pendingDbWrites: [...ours, ...theirs] };
+				}
+			}
+		}
 		const serialized = JSON.stringify(payload);
 		card.setAttribute('data-table-json', serialized);
 		const aiBtn = partsOf(card).aiEditBtn as HTMLElement | null;
@@ -15781,6 +15811,14 @@ ${rawErr}
 			let currentPage = 1;
 			let totalDbRowCount: number | undefined = undefined;
 			let lastSynced: string = String(parsed.lastSynced || '');
+			// CI-123: "Write changes to the database automatically" (the ticket's own value wins over the template's) and the
+			// AI changes that wait for Write to Database / Don't Write
+			const tableFieldId = card.getAttribute('data-field-id') || '';
+			const tableSchemaField = this._lastCustomModule?.fields?.find(f => f.type === 'table' && ((tableFieldId && f.id === tableFieldId) || f.label === fieldKey));
+			let ticketAutoWriteDb: boolean | undefined = typeof parsed.autoWriteDb === 'boolean' ? parsed.autoWriteDb : undefined;
+			let pendingDbWrites: IPendingTableDbWrite[] = parsePendingTableDbWrites(parsed.pendingDbWrites);
+			let lastDbWrite: ITableDbWriteChoice | undefined = parsed.lastDbWrite;
+			const resolvedPendingIds = new Set<string>();
 
 			const mountEl = partsOf(card).tableCardMount as HTMLElement | null;
 			const headerStatsBadge = partsOf(card).tableHeaderStatsBadge as HTMLElement | null;
@@ -15799,12 +15837,15 @@ ${rawErr}
 					dbPath,
 					tableName,
 					autoSyncDb,
+					autoWriteDb: ticketAutoWriteDb,
+					pendingDbWrites: pendingDbWrites.length > 0 ? pendingDbWrites : undefined,
+					lastDbWrite,
 					sqlQuery,
 					sqlOutput,
 					output: sqlOutput || JSON.stringify(rows),
 					pageSize,
 					lastSynced
-				}).catch(() => { });
+				}, resolvedPendingIds).catch(() => { });
 			};
 
 			// Create the 4 section containers in top-to-bottom visual order:
@@ -16477,6 +16518,113 @@ ${rawErr}
 			autoSyncWrap.title = 'When the workflow runs and the target table does not exist yet, create it (empty) from this card\'s columns. Never writes any rows.';
 			autoSyncWrap.appendChild(autoSyncText);
 			dbTopRow.appendChild(autoSyncWrap);
+
+			// CI-123: whether changes of the rows go to the database at once or wait for the user
+			const autoWriteWrap = document.createElement('label');
+			autoWriteWrap.className = 'table-auto-write-db';
+			autoWriteWrap.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; font-size: 11px; cursor: pointer; color: #cbd5e1;';
+			autoWriteWrap.title = TABLE_AUTO_WRITE_DB_HINT;
+			const autoWriteInput = document.createElement('input');
+			autoWriteInput.type = 'checkbox';
+			autoWriteInput.checked = effectiveTableAutoWriteDb(tableSchemaField?.tableAutoWriteDb, ticketAutoWriteDb);
+			autoWriteInput.onchange = () => {
+				ticketAutoWriteDb = autoWriteInput.checked;
+				persistNow();
+			};
+			autoWriteWrap.appendChild(autoWriteInput);
+			const autoWriteText = document.createElement('span');
+			autoWriteText.textContent = TABLE_AUTO_WRITE_DB_LABEL;
+			autoWriteWrap.appendChild(autoWriteText);
+			dbTopRow.appendChild(autoWriteWrap);
+
+			// CI-123: AI changes that were not written to the database yet: Write to Database / Don't Write
+			let pendingBanner: HTMLElement | undefined;
+			const pendingButtonStyle = (rgb: string, fg: string) => `display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; font-size: 11.5px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(${rgb}, 0.6); background: rgba(${rgb}, 0.14); color: ${fg}; cursor: pointer;`;
+			const renderPendingDbWrites = () => {
+				pendingBanner?.remove();
+				pendingBanner = undefined;
+				if (pendingDbWrites.length === 0) {
+					return;
+				}
+				const writeBtn = $<HTMLButtonElement>('button.table-db-write-confirm', { type: 'button', title: 'Write these changes to the SQLite database now', style: pendingButtonStyle('16, 185, 129', '#34d399') },
+					$('span.codicon.codicon-database', { style: 'font-size: 12px;' }), TABLE_DB_WRITE_BUTTON.label);
+				const skipBtn = $<HTMLButtonElement>('button.table-db-write-skip', { type: 'button', title: 'Keep the changes on this ticket\'s table only; the database stays as it is', style: pendingButtonStyle('148, 163, 184', '#cbd5e1') },
+					$('span.codicon.codicon-close', { style: 'font-size: 12px;' }), TABLE_DB_SKIP_BUTTON.label);
+				const list = $('div', { style: 'display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; font-weight: 500; color: #fde68a;' },
+					...pendingDbWrites.map(pw => $('div.table-db-pending-item', undefined, `${pw.summary} (${pw.by}, ${new Date(pw.at).toLocaleString()})`)));
+				const allStatements = pendingDbWrites.flatMap(pw => pw.statements);
+				pendingBanner = $('div.table-db-pending-banner', { style: 'display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; background: rgba(251, 191, 36, 0.14); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.45);' },
+					$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
+						$('span.codicon.codicon-bell', { style: 'font-size: 13px;' }),
+						$('span', undefined, `Not written to the database yet: ${pendingDbWrites.length} change(s) wait for your confirmation`)),
+					list,
+					this._tableDbStatementsBlock(allStatements),
+					$('div', { style: 'font-weight: 500;' }, 'Write these changes to the database?'),
+					$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, writeBtn, skipBtn));
+				mountEl.insertBefore(pendingBanner, mountEl.firstChild);
+				skipBtn.onclick = e => {
+					e.preventDefault();
+					lastDbWrite = { choice: 'skipped_by_user', by: 'User', at: new Date().toISOString(), summary: pendingDbWrites.map(pw => pw.summary).join('; '), statements: pendingDbWrites.flatMap(pw => pw.statements) };
+					pendingDbWrites.forEach(pw => resolvedPendingIds.add(pw.id));
+					pendingDbWrites = [];
+					persistNow();
+					renderPendingDbWrites();
+					this._notificationService.info(`'${fieldKey}': the changes stay on this ticket's table only; the database was not written.`);
+				};
+				writeBtn.onclick = async e => {
+					e.preventDefault();
+					const runtime = this._instantiationService.invokeFunction(accessor => {
+						try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+					});
+					if (!runtime) {
+						this._notificationService.error('The SQLite runner is not available; nothing was written.');
+						return;
+					}
+					writeBtn.disabled = true;
+					skipBtn.disabled = true;
+					const wsRoot = this._entityUri ? await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri) : undefined;
+					const written: string[] = [];
+					const writtenStatements: string[] = [];
+					let failure: string | undefined;
+					for (const pw of [...pendingDbWrites]) {
+						// exactly the statements shown above
+						const confirmed = confirmedTableDbWriteOperation(pw);
+						const res = await runtime.executeSqliteTableOperation({
+							workspaceUri: wsRoot || this._entityUri,
+							ticketUri: this._entityUri,
+							dbPath: pw.dbPath,
+							tableName: pw.tableName,
+							action: confirmed.action,
+							columns: (pw.columns as ITableColumnDefinition[] | undefined) ?? columns,
+							ddlStatements: confirmed.ddlStatements,
+							sqlQuery: confirmed.sqlQuery,
+							sqlLog: sqlLogFor(`Write to Database (confirmed: ${pw.summary})`)
+						});
+						if (!res.success) {
+							failure = `${pw.summary}: ${res.error || 'failed'}`;
+							break;
+						}
+						rows = rowsAfterConfirmedWrite(pw.op, rows, res.rows);
+						pendingDbWrites = pendingDbWrites.filter(p => p.id !== pw.id);
+						resolvedPendingIds.add(pw.id);
+						written.push(pw.summary);
+						writtenStatements.push(...pw.statements);
+						lastSynced = new Date().toISOString();
+					}
+					lastDbWrite = failure
+						? { choice: 'failed', by: 'User', at: new Date().toISOString(), summary: written.join('; '), statements: writtenStatements, error: failure }
+						: { choice: 'written', by: 'User', at: new Date().toISOString(), summary: written.join('; '), statements: writtenStatements };
+					persistNow();
+					renderGrid();
+					renderPendingDbWrites();
+					if (failure) {
+						this._notificationService.error(`'${fieldKey}': writing to the database failed (${failure}).`);
+					} else {
+						this._notificationService.info(`'${fieldKey}': ${written.length} change(s) written to the database.`);
+					}
+				};
+			};
+			renderPendingDbWrites();
 
 			// Step 1: DB Engine + SQLite File Path + Select / Create New SQLite
 			const dbPathRow = document.createElement('div');
@@ -18452,14 +18600,25 @@ ${rawErr}
 
 	private readonly _decisionBanners = new WeakMap<HTMLElement, HTMLElement>();
 
+	/** CI-123: the SQL statements a Data Table write would run: a count, then one statement per line (scrolls when long). */
+	private _tableDbStatementsBlock(statements: readonly string[]): HTMLElement {
+		return $('div.table-db-statements-block', { style: 'display: flex; flex-direction: column; gap: 4px;' },
+			$('div.table-db-statements-count', { style: 'font-size: 11.5px; font-weight: 600;' }, `${statements.length} SQL statement(s) will be executed:`),
+			$('div.table-db-statements', { style: 'max-height: 180px; overflow: auto; padding: 6px 8px; border-radius: 4px; background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.1); color: #e2e8f0; font-family: var(--monaco-monospace-font, monospace); font-size: 11px; font-weight: 400; line-height: 1.5; white-space: pre;' },
+				...statements.map(st => $('div.table-db-statement', undefined, `${st.replace(/\s*\n\s*/g, ' ').replace(/;\s*$/, '')};`))));
+	}
+
 	/** Highlights the button group cards a run is waiting at: "Waiting for your decision" (CI-25). */
 	private _syncButtonGroupDecisionState(): void {
 		if (!this._container) {
 			return;
 		}
-		const cards = (this._pageParts.sectionCards ?? []).filter(card => card.classList.contains('action-button-group-card'));
+		// CI-123: a run also waits at a Data Table card whose database write needs the user's confirmation
+		const cards = (this._pageParts.sectionCards ?? []).filter(card => card.classList.contains('action-button-group-card') || card.classList.contains('table-primitive-card'));
 		for (const card of cards) {
-			const pending = this._pendingDecisionForCard(card);
+			const found = this._pendingDecisionForCard(card);
+			const isTableCard = card.classList.contains('table-primitive-card');
+			const pending = found && isTableDbWriteDecision(found.buttons) === isTableCard ? found : undefined;
 			card.classList.toggle('human-decision-waiting', !!pending);
 			card.style.boxShadow = pending ? '0 0 0 2px #fbbf24' : '';
 			let banner = this._decisionBanners.get(card);
@@ -18480,11 +18639,36 @@ ${rawErr}
 					e.stopPropagation();
 					this._humanDecisionService.stopRun(decisionId);
 				};
-				banner = $('div.human-decision-banner', { 'data-decision-id': decisionId, style: 'display: flex; align-items: center; gap: 6px; margin: 4px 0 2px; padding: 5px 10px; border-radius: 5px; font-size: 12px; font-weight: 600; background: rgba(251, 191, 36, 0.14); color: #fbbf24;' },
-					$('span.codicon.codicon-bell', { style: 'font-size: 13px;' }),
-					$('span', { title: 'Click one of the buttons below to continue the run' }, pending.waitingText),
-					stopBtn
-				);
+				// CI-123: on a Data Table card the banner carries the two choices itself
+				const choiceButtons = isTableCard ? pending.buttons.map(b => {
+					const isWrite = b.id === TABLE_DB_WRITE_BUTTON.id;
+					const btn = $<HTMLButtonElement>(`button.${isWrite ? 'table-db-run-write' : 'table-db-run-skip'}`, {
+						type: 'button',
+						title: isWrite ? 'Write the change to the SQLite database and continue the run' : 'Do not write to the database; the run continues',
+						style: `display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 11.5px; font-weight: 600; border-radius: 4px; border: 1px solid ${isWrite ? 'rgba(16, 185, 129, 0.6)' : 'rgba(148, 163, 184, 0.6)'}; background: ${isWrite ? 'rgba(16, 185, 129, 0.14)' : 'rgba(148, 163, 184, 0.14)'}; color: ${isWrite ? '#34d399' : '#cbd5e1'}; cursor: pointer;`
+					}, $(`span.codicon.${isWrite ? 'codicon-database' : 'codicon-close'}`, { style: 'font-size: 12px;' }), b.label);
+					btn.onclick = e => {
+						e.preventDefault();
+						e.stopPropagation();
+						this._humanDecisionService.resolve(decisionId, { buttonId: b.id }, 'User');
+					};
+					return btn;
+				}) : [];
+				banner = isTableCard
+					? $('div.human-decision-banner.table-db-run-banner', { 'data-decision-id': decisionId, style: 'display: flex; flex-direction: column; gap: 6px; margin: 4px 0 2px; padding: 8px 10px; border-radius: 5px; font-size: 12px; font-weight: 600; background: rgba(251, 191, 36, 0.14); color: #fbbf24;' },
+						$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
+							$('span.codicon.codicon-bell', { style: 'font-size: 13px;' }),
+							$('span', { title: 'Choose Write to Database or Don\'t Write to continue the run' }, pending.waitingText)),
+						this._tableDbStatementsBlock(pending.detailLines ?? []),
+						$('div', { style: 'font-weight: 500;' }, 'Write these changes to the database?'),
+						$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
+							...choiceButtons,
+							stopBtn))
+					: $('div.human-decision-banner', { 'data-decision-id': decisionId, style: 'display: flex; align-items: center; gap: 6px; margin: 4px 0 2px; padding: 5px 10px; border-radius: 5px; font-size: 12px; font-weight: 600; background: rgba(251, 191, 36, 0.14); color: #fbbf24;' },
+						$('span.codicon.codicon-bell', { style: 'font-size: 13px;' }),
+						$('span', { title: 'Click one of the buttons below to continue the run' }, pending.waitingText),
+						stopBtn
+					);
 				const title = partsOf(card).sectionTitle;
 				card.insertBefore(banner, title?.nextSibling ?? card.firstChild);
 				this._decisionBanners.set(card, banner);
@@ -24746,6 +24930,7 @@ ${interpolatedPrompt}`;
 					let sqlOutput: string = String(fieldItem.debugSqlOutput || '');
 					let pageSize: number = fieldItem.tablePageSize && fieldItem.tablePageSize > 0 ? fieldItem.tablePageSize : 10;
 					let lastSynced: string = '';
+					let tableKept: Record<string, unknown> = {};
 
 					if (v) {
 						if (typeof v === 'string') {
@@ -24763,6 +24948,7 @@ ${interpolatedPrompt}`;
 									if (pObj.sqlOutput !== undefined) { sqlOutput = String(pObj.sqlOutput); }
 									if (Number(pObj.pageSize) > 0) { pageSize = Number(pObj.pageSize); }
 									if (pObj.lastSynced) { lastSynced = String(pObj.lastSynced); }
+									tableKept = keptTableValueOf(pObj);
 								} catch { }
 							} else if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
 								try {
@@ -24782,6 +24968,7 @@ ${interpolatedPrompt}`;
 							if (stored.sqlOutput !== undefined) { sqlOutput = String(stored.sqlOutput); }
 							if (Number(stored.pageSize) > 0) { pageSize = Number(stored.pageSize); }
 							if (stored.lastSynced) { lastSynced = String(stored.lastSynced); }
+							tableKept = keptTableValueOf(stored as Record<string, unknown>);
 						}
 					}
 
@@ -24828,6 +25015,7 @@ ${interpolatedPrompt}`;
 					});
 
 					const tablePayloadStr = JSON.stringify({
+						...tableKept,
 						columns: tableColumns,
 						rows: tableRows,
 						dbEngine,
@@ -25480,7 +25668,7 @@ ${interpolatedPrompt}`;
 
 		return [
 			$('style', undefined,
-				`\n\t\t\t\t.entity-detail-editor,\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tbox-sizing: border-box;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .codicon,\n\t\t\t\t.entity-detail-editor .python-code-display,\n\t\t\t\t.entity-detail-editor .python-code-display *,\n\t\t\t\t.entity-detail-editor .python-line-numbers-gutter {\n\t\t\t\t\tuser-select: none !important;\n\t\t\t\t\t-webkit-user-select: none !important;\n\t\t\t\t\tpointer-events: none !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor input,\n\t\t\t\t.entity-detail-editor textarea,\n\t\t\t\t.entity-detail-editor .python-code-textarea,\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .desc-content-box *,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display *,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display *,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .browser-content-display *,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-output-display *,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .python-result-display *,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor .sql-output-box *,\n\t\t\t\t.entity-detail-editor .output-item-display,\n\t\t\t\t.entity-detail-editor .output-item-display *,\n\t\t\t\t.entity-detail-editor .result-display-box,\n\t\t\t\t.entity-detail-editor .result-display-box *,\n\t\t\t\t.entity-detail-editor .instruction-item,\n\t\t\t\t.entity-detail-editor .instruction-item *,\n\t\t\t\t.entity-detail-editor #work-logs-container,\n\t\t\t\t.entity-detail-editor #work-logs-container *,\n\t\t\t\t.entity-detail-editor .ticket-title,\n\t\t\t\t.entity-detail-editor .sidebar-value,\n\t\t\t\t.entity-detail-editor pre,\n\t\t\t\t.entity-detail-editor pre *,\n\t\t\t\t.entity-detail-editor code,\n\t\t\t\t.entity-detail-editor code * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor pre {\n\t\t\t\t\tcursor: text;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container {\n\t\t\t\t\tdisplay: grid;\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr) 320px;\n\t\t\t\t\tgap: 28px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed {\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr);\n\t\t\t\t\tgap: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed .sidebar {\n\t\t\t\t\tdisplay: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\twidth: 22px;\n\t\t\t\t\theight: 22px;\n\t\t\t\t\tpadding: 0;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.04);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.1);\n\t\t\t\t\tcolor: var(--vscode-descriptionForeground, rgba(255, 255, 255, 0.65));\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: all 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn:hover {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.15);\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.45);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .main-content {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 20px;\n\t\t\t\t\tmin-width: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar {\n\t\t\t\t\tbackground: rgba(255,255,255,0.02);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.06);\n\t\t\t\t\tborder-radius: 10px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\theight: fit-content;\n\t\t\t\t\tposition: sticky;\n\t\t\t\t\ttop: 0px;\n\t\t\t\t\tbackdrop-filter: blur(8px);\n\t\t\t\t\tbox-shadow: 0 4px 16px rgba(0,0,0,0.15);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 6px;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\tmargin-bottom: 6px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tflex-wrap: wrap;\n\t\t\t\t}\n\t\t\t\t/* UI-69: dim the breadcrumb text, not the template version controls at its end */\n\t\t\t\t.entity-detail-editor .header-breadcrumb > :not(.ticket-template-version-controls) {\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb .breadcrumb-item[data-uri]:hover {\n\t\t\t\t\topacity: 1;\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-title-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 12px;\n\t\t\t\t\tmargin-bottom: 8px;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-title {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tfont-size: 1.65em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #fff);\n\t\t\t\t\tline-height: 1.25;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .badge {\n\t\t\t\t\tdisplay: inline-block;\n\t\t\t\t\tpadding: 2px 8px;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tfont-size: 0.72em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary {\n\t\t\t\t\tbackground: var(--vscode-button-background);\n\t\t\t\t\tcolor: var(--vscode-button-foreground);\n\t\t\t\t\tborder: none;\n\t\t\t\t\tpadding: 6px 14px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary:hover {\n\t\t\t\t\tbackground: var(--vscode-button-hoverBackground);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary {\n\t\t\t\t\tbackground: rgba(255,255,255,0.06);\n\t\t\t\t\tcolor: var(--vscode-foreground);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.1);\n\t\t\t\t\tpadding: 5px 12px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tfont-size: 0.82em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary:hover {\n\t\t\t\t\tbackground: rgba(255,255,255,0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field {\n\t\t\t\t\tbackground: var(--vscode-input-background, #1e1e1e);\n\t\t\t\t\tcolor: var(--vscode-input-foreground, #eee);\n\t\t\t\t\tborder: 1px solid var(--vscode-input-border, rgba(255,255,255,0.12));\n\t\t\t\t\tpadding: 10px 14px;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tfont-family: inherit;\n\t\t\t\t\tfont-size: 0.95em;\n\t\t\t\t\tline-height: 1.6;\n\t\t\t\t\tresize: vertical;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field:focus {\n\t\t\t\t\toutline: 1px solid var(--vscode-focusBorder, #007acc);\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #007acc);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .python-code-textarea::selection {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.28) !important;\n\t\t\t\t\tcolor: transparent !important;\n\t\t\t\t\t-webkit-text-fill-color: transparent !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card {\n\t\t\t\t\tbackground: rgba(255,255,255,0.015);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.05);\n\t\t\t\t\tborder-radius: 8px;\n\t\t\t\t\tpadding: 18px 22px;\n\t\t\t\t\ttransition: border-color 0.25s ease, box-shadow 0.25s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running {\n\t\t\t\t\tborder-color: #38bdf8 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #38bdf8, 0 0 24px rgba(56, 189, 248, 0.45) !important;\n\t\t\t\t\tanimation: ticket-card-pulse 1.4s infinite ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t\tz-index: 5;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-success {\n\t\t\t\t\tborder-color: rgba(34, 197, 94, 0.65) !important;\n\t\t\t\t\tbox-shadow: 0 0 0 1px rgba(34, 197, 94, 0.4), 0 0 14px rgba(34, 197, 94, 0.2) !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-failed {\n\t\t\t\t\tborder-color: #ef4444 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #ef4444, 0 0 18px rgba(239, 68, 68, 0.5) !important;\n\t\t\t\t\tanimation: ticket-card-shake 0.4s ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-pulse {\n\t\t\t\t\t0% { transform: scale(1); }\n\t\t\t\t\t50% { transform: scale(1.006); }\n\t\t\t\t\t100% { transform: scale(1); }\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-shake {\n\t\t\t\t\t0%, 100% { transform: translateX(0); }\n\t\t\t\t\t20%, 60% { transform: translateX(-4px); }\n\t\t\t\t\t40%, 80% { transform: translateX(4px); }\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 5px;\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tpadding: 2.5px 9px;\n\t\t\t\t\tborder-radius: 12px;\n\t\t\t\t\tletter-spacing: 0.02em;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\ttransition: all 0.2s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.running {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.18);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\tborder: 1px solid rgba(56, 189, 248, 0.45);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.success {\n\t\t\t\t\tbackground: rgba(34, 197, 94, 0.16);\n\t\t\t\t\tcolor: #4ade80;\n\t\t\t\t\tborder: 1px solid rgba(34, 197, 94, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.failed {\n\t\t\t\t\tbackground: rgba(239, 68, 68, 0.18);\n\t\t\t\t\tcolor: #f87171;\n\t\t\t\t\tborder: 1px solid rgba(239, 68, 68, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.ignored {\n\t\t\t\t\tbackground: rgba(245, 158, 11, 0.14);\n\t\t\t\t\tcolor: #fbbf24;\n\t\t\t\t\tborder: 1px solid rgba(245, 158, 11, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.skipped {\n\t\t\t\t\tbackground: rgba(148, 163, 184, 0.12);\n\t\t\t\t\tcolor: #94a3b8;\n\t\t\t\t\tborder: 1px solid rgba(148, 163, 184, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-ignored {\n\t\t\t\t\tborder-color: rgba(245, 158, 11, 0.55) !important;\n\t\t\t\t\tborder-style: dashed !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-title {\n\t\t\t\t\tfont-size: 1.05em;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tmargin: 0 0 14px 0;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #eee);\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\talign-items: center;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box {\n\t\t\t\t\tpadding: 14px 16px;\n\t\t\t\t\tbackground: rgba(0,0,0,0.18);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tfont-size: 0.93em;\n\t\t\t\t\tline-height: 1.65;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tmax-height: 240px;\n\t\t\t\t\toverflow-y: auto;\n\t\t\t\t\toverflow-x: hidden;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.ticket-type-badge-trigger:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t\tfilter: brightness(1.2);\n\t\t\t\t\ttransform: scale(1.02);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone {\n\t\t\t\t\tborder: 2px dashed rgba(255,255,255,0.12);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\ttext-align: center;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: border 0.2s, background 0.2s;\n\t\t\t\t\tbackground: rgba(255,255,255,0.005);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone:hover, .entity-detail-editor .dropzone.dragover {\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #38bdf8);\n\t\t\t\t\tbackground: rgba(56,189,248,0.04);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tmargin-bottom: 14px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tpadding-bottom: 8px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-label {\n\t\t\t\t\tfont-size: 0.75em;\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-value {\n\t\t\t\t\tfont-size: 0.9em;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground);\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\tbackground: transparent;\n\t\t\t\t\tcolor: var(--vscode-icon-foreground, rgba(255, 255, 255, 0.45));\n\t\t\t\t\tborder: 1px solid transparent;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tpadding: 3px 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: opacity 0.3s ease 0.35s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\tline-height: 1;\n\t\t\t\t\topacity: 0;\n\t\t\t\t\tpointer-events: none;\n\t\t\t\t}\n\t\t\t\t/* Container-level hover reveals all editable sparkle buttons within */\n\t\t\t\t.entity-detail-editor .header-title-row:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .section-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .sidebar:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .dynamic-sub-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .custom-property-card:hover .ai-edit-btn {\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tpointer-events: auto;\n\t\t\t\t\ttransition: opacity 0.15s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn:hover {\n\t\t\t\t\topacity: 1 !important;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #ffffff) !important;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.08) !important;\n\t\t\t\t\tborder-color: rgba(255, 255, 255, 0.18) !important;\n\t\t\t\t\tbox-shadow: none !important;\n\t\t\t\t\ttransform: none !important;\n\t\t\t\t\ttransition: opacity 0.1s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading {\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading:hover {\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline dotted rgba(56, 189, 248, 0.5);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view),\n\t\t\t\t.entity-detail-editor .instruction-prompt-content,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val {\n\t\t\t\t\ttransition: border-color 0.15s ease, background 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode:hover,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view):hover,\n\t\t\t\t.entity-detail-editor .instruction-prompt-content:hover,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val:hover {\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.4) !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-switch-view:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-select-view:hover {\n\t\t\t\t\tbackground: rgba(59, 130, 246, 0.08);\n\t\t\t\t}\n\t\t\t\t/* Keep button labels on one line; rows wrap instead when the editor is narrow (e.g. a side split) */\n\t\t\t\t.entity-detail-editor button.btn-primary,\n\t\t\t\t.entity-detail-editor button.btn-secondary {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-code {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tpadding: 10px 12px;\n\t\t\t\t\tmax-height: 320px;\n\t\t\t\t\toverflow: auto;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tbackground: rgba(0, 0, 0, 0.25);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.08);\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\tline-height: 1.5;\n\t\t\t\t\twhite-space: pre;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table {\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tborder-collapse: collapse;\n\t\t\t\t\tfont-size: 12px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td {\n\t\t\t\t\tpadding: 5px 8px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t\tvertical-align: top;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td:first-child {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #cbd5e1;\n\t\t\t\t\twidth: 1%;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item {\n\t\t\t\t\tpadding: 10px 0;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item:last-child {\n\t\t\t\t\tborder-bottom: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-title {\n\t\t\t\t\tfont-size: 12.5px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub {\n\t\t\t\t\tmargin-top: 2px;\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-box {\n\t\t\t\t\tmargin-top: 6px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-head {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\tmargin-bottom: 4px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t\tcolor: #a78bfa;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tpadding: 1px 8px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-transform: none;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.06);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.16);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn:hover {\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn .codicon {\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor pre.wf-value-pre {\n\t\t\t\t\twhite-space: pre-wrap;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t\tmax-height: 280px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-empty {\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.45;\n\t\t\t\t\tfont-style: italic;\n\t\t\t\t}\n\t\t\t\t/* Briefly highlights the component revealed from the Workflow Outline */\n\t\t\t\t.entity-detail-editor .wf-outline-reveal-flash {\n\t\t\t\t\toutline: 2px solid #38bdf8 !important;\n\t\t\t\t\toutline-offset: 2px;\n\t\t\t\t\ttransition: outline-color 0.6s ease;\n\t\t\t\t}\n\t\t\t` + '\n' + TICKET_PAGE_LIGHT_THEME_CSS + '\n' + TEMPLATE_VERSION_HINT_CSS
+				`\n\t\t\t\t.entity-detail-editor,\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tbox-sizing: border-box;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .codicon,\n\t\t\t\t.entity-detail-editor .python-code-display,\n\t\t\t\t.entity-detail-editor .python-code-display *,\n\t\t\t\t.entity-detail-editor .python-line-numbers-gutter {\n\t\t\t\t\tuser-select: none !important;\n\t\t\t\t\t-webkit-user-select: none !important;\n\t\t\t\t\tpointer-events: none !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor input,\n\t\t\t\t.entity-detail-editor textarea,\n\t\t\t\t.entity-detail-editor .python-code-textarea,\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .desc-content-box *,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display *,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display *,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .browser-content-display *,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-output-display *,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .python-result-display *,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor .sql-output-box *,\n\t\t\t\t.entity-detail-editor .output-item-display,\n\t\t\t\t.entity-detail-editor .output-item-display *,\n\t\t\t\t.entity-detail-editor .result-display-box,\n\t\t\t\t.entity-detail-editor .result-display-box *,\n\t\t\t\t.entity-detail-editor .instruction-item,\n\t\t\t\t.entity-detail-editor .instruction-item *,\n\t\t\t\t.entity-detail-editor #work-logs-container,\n\t\t\t\t.entity-detail-editor #work-logs-container *,\n\t\t\t\t.entity-detail-editor .ticket-title,\n\t\t\t\t.entity-detail-editor .sidebar-value,\n\t\t\t\t.entity-detail-editor pre,\n\t\t\t\t.entity-detail-editor pre *,\n\t\t\t\t.entity-detail-editor code,\n\t\t\t\t.entity-detail-editor code * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor pre {\n\t\t\t\t\tcursor: text;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container {\n\t\t\t\t\tdisplay: grid;\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr) 320px;\n\t\t\t\t\tgap: 28px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed {\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr);\n\t\t\t\t\tgap: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed .sidebar {\n\t\t\t\t\tdisplay: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\twidth: 22px;\n\t\t\t\t\theight: 22px;\n\t\t\t\t\tpadding: 0;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.04);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.1);\n\t\t\t\t\tcolor: var(--vscode-descriptionForeground, rgba(255, 255, 255, 0.65));\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: all 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn:hover {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.15);\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.45);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .main-content {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 20px;\n\t\t\t\t\tmin-width: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar {\n\t\t\t\t\tbackground: rgba(255,255,255,0.02);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.06);\n\t\t\t\t\tborder-radius: 10px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\theight: fit-content;\n\t\t\t\t\tposition: sticky;\n\t\t\t\t\ttop: 0px;\n\t\t\t\t\tbackdrop-filter: blur(8px);\n\t\t\t\t\tbox-shadow: 0 4px 16px rgba(0,0,0,0.15);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 6px;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\tmargin-bottom: 6px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tflex-wrap: wrap;\n\t\t\t\t}\n\t\t\t\t/* UI-69: dim the breadcrumb text, not the template version controls at its end */\n\t\t\t\t.entity-detail-editor .header-breadcrumb > :not(.ticket-template-version-controls) {\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb .breadcrumb-item[data-uri]:hover {\n\t\t\t\t\topacity: 1;\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-title-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 12px;\n\t\t\t\t\tmargin-bottom: 8px;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-title {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tfont-size: 1.65em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #fff);\n\t\t\t\t\tline-height: 1.25;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .badge {\n\t\t\t\t\tdisplay: inline-block;\n\t\t\t\t\tpadding: 2px 8px;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tfont-size: 0.72em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary {\n\t\t\t\t\tbackground: var(--vscode-button-background);\n\t\t\t\t\tcolor: var(--vscode-button-foreground);\n\t\t\t\t\tborder: none;\n\t\t\t\t\tpadding: 6px 14px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary:hover {\n\t\t\t\t\tbackground: var(--vscode-button-hoverBackground);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary {\n\t\t\t\t\tbackground: rgba(255,255,255,0.06);\n\t\t\t\t\tcolor: var(--vscode-foreground);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.1);\n\t\t\t\t\tpadding: 5px 12px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tfont-size: 0.82em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary:hover {\n\t\t\t\t\tbackground: rgba(255,255,255,0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field {\n\t\t\t\t\tbackground: var(--vscode-input-background, #1e1e1e);\n\t\t\t\t\tcolor: var(--vscode-input-foreground, #eee);\n\t\t\t\t\tborder: 1px solid var(--vscode-input-border, rgba(255,255,255,0.12));\n\t\t\t\t\tpadding: 10px 14px;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tfont-family: inherit;\n\t\t\t\t\tfont-size: 0.95em;\n\t\t\t\t\tline-height: 1.6;\n\t\t\t\t\tresize: vertical;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field:focus {\n\t\t\t\t\toutline: 1px solid var(--vscode-focusBorder, #007acc);\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #007acc);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .python-code-textarea::selection {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.28) !important;\n\t\t\t\t\tcolor: transparent !important;\n\t\t\t\t\t-webkit-text-fill-color: transparent !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card {\n\t\t\t\t\tbackground: rgba(255,255,255,0.015);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.05);\n\t\t\t\t\tborder-radius: 8px;\n\t\t\t\t\tpadding: 18px 22px;\n\t\t\t\t\ttransition: border-color 0.25s ease, box-shadow 0.25s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running {\n\t\t\t\t\tborder-color: #38bdf8 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #38bdf8, 0 0 24px rgba(56, 189, 248, 0.45) !important;\n\t\t\t\t\tanimation: ticket-card-pulse 1.4s infinite ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t\tz-index: 5;\n\t\t\t\t}\n\t\t\t\t/* CI-123: a card waiting for a person's choice holds still, so its buttons are easy to click */\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running.human-decision-waiting {\n\t\t\t\t\tanimation: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-success {\n\t\t\t\t\tborder-color: rgba(34, 197, 94, 0.65) !important;\n\t\t\t\t\tbox-shadow: 0 0 0 1px rgba(34, 197, 94, 0.4), 0 0 14px rgba(34, 197, 94, 0.2) !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-failed {\n\t\t\t\t\tborder-color: #ef4444 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #ef4444, 0 0 18px rgba(239, 68, 68, 0.5) !important;\n\t\t\t\t\tanimation: ticket-card-shake 0.4s ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-pulse {\n\t\t\t\t\t0% { transform: scale(1); }\n\t\t\t\t\t50% { transform: scale(1.006); }\n\t\t\t\t\t100% { transform: scale(1); }\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-shake {\n\t\t\t\t\t0%, 100% { transform: translateX(0); }\n\t\t\t\t\t20%, 60% { transform: translateX(-4px); }\n\t\t\t\t\t40%, 80% { transform: translateX(4px); }\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 5px;\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tpadding: 2.5px 9px;\n\t\t\t\t\tborder-radius: 12px;\n\t\t\t\t\tletter-spacing: 0.02em;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\ttransition: all 0.2s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.running {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.18);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\tborder: 1px solid rgba(56, 189, 248, 0.45);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.success {\n\t\t\t\t\tbackground: rgba(34, 197, 94, 0.16);\n\t\t\t\t\tcolor: #4ade80;\n\t\t\t\t\tborder: 1px solid rgba(34, 197, 94, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.failed {\n\t\t\t\t\tbackground: rgba(239, 68, 68, 0.18);\n\t\t\t\t\tcolor: #f87171;\n\t\t\t\t\tborder: 1px solid rgba(239, 68, 68, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.ignored {\n\t\t\t\t\tbackground: rgba(245, 158, 11, 0.14);\n\t\t\t\t\tcolor: #fbbf24;\n\t\t\t\t\tborder: 1px solid rgba(245, 158, 11, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.skipped {\n\t\t\t\t\tbackground: rgba(148, 163, 184, 0.12);\n\t\t\t\t\tcolor: #94a3b8;\n\t\t\t\t\tborder: 1px solid rgba(148, 163, 184, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-ignored {\n\t\t\t\t\tborder-color: rgba(245, 158, 11, 0.55) !important;\n\t\t\t\t\tborder-style: dashed !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-title {\n\t\t\t\t\tfont-size: 1.05em;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tmargin: 0 0 14px 0;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #eee);\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\talign-items: center;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box {\n\t\t\t\t\tpadding: 14px 16px;\n\t\t\t\t\tbackground: rgba(0,0,0,0.18);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tfont-size: 0.93em;\n\t\t\t\t\tline-height: 1.65;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tmax-height: 240px;\n\t\t\t\t\toverflow-y: auto;\n\t\t\t\t\toverflow-x: hidden;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.ticket-type-badge-trigger:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t\tfilter: brightness(1.2);\n\t\t\t\t\ttransform: scale(1.02);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone {\n\t\t\t\t\tborder: 2px dashed rgba(255,255,255,0.12);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\ttext-align: center;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: border 0.2s, background 0.2s;\n\t\t\t\t\tbackground: rgba(255,255,255,0.005);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone:hover, .entity-detail-editor .dropzone.dragover {\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #38bdf8);\n\t\t\t\t\tbackground: rgba(56,189,248,0.04);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tmargin-bottom: 14px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tpadding-bottom: 8px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-label {\n\t\t\t\t\tfont-size: 0.75em;\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-value {\n\t\t\t\t\tfont-size: 0.9em;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground);\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\tbackground: transparent;\n\t\t\t\t\tcolor: var(--vscode-icon-foreground, rgba(255, 255, 255, 0.45));\n\t\t\t\t\tborder: 1px solid transparent;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tpadding: 3px 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: opacity 0.3s ease 0.35s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\tline-height: 1;\n\t\t\t\t\topacity: 0;\n\t\t\t\t\tpointer-events: none;\n\t\t\t\t}\n\t\t\t\t/* Container-level hover reveals all editable sparkle buttons within */\n\t\t\t\t.entity-detail-editor .header-title-row:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .section-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .sidebar:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .dynamic-sub-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .custom-property-card:hover .ai-edit-btn {\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tpointer-events: auto;\n\t\t\t\t\ttransition: opacity 0.15s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn:hover {\n\t\t\t\t\topacity: 1 !important;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #ffffff) !important;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.08) !important;\n\t\t\t\t\tborder-color: rgba(255, 255, 255, 0.18) !important;\n\t\t\t\t\tbox-shadow: none !important;\n\t\t\t\t\ttransform: none !important;\n\t\t\t\t\ttransition: opacity 0.1s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading {\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading:hover {\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline dotted rgba(56, 189, 248, 0.5);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view),\n\t\t\t\t.entity-detail-editor .instruction-prompt-content,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val {\n\t\t\t\t\ttransition: border-color 0.15s ease, background 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode:hover,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view):hover,\n\t\t\t\t.entity-detail-editor .instruction-prompt-content:hover,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val:hover {\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.4) !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-switch-view:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-select-view:hover {\n\t\t\t\t\tbackground: rgba(59, 130, 246, 0.08);\n\t\t\t\t}\n\t\t\t\t/* Keep button labels on one line; rows wrap instead when the editor is narrow (e.g. a side split) */\n\t\t\t\t.entity-detail-editor button.btn-primary,\n\t\t\t\t.entity-detail-editor button.btn-secondary {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-code {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tpadding: 10px 12px;\n\t\t\t\t\tmax-height: 320px;\n\t\t\t\t\toverflow: auto;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tbackground: rgba(0, 0, 0, 0.25);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.08);\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\tline-height: 1.5;\n\t\t\t\t\twhite-space: pre;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table {\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tborder-collapse: collapse;\n\t\t\t\t\tfont-size: 12px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td {\n\t\t\t\t\tpadding: 5px 8px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t\tvertical-align: top;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td:first-child {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #cbd5e1;\n\t\t\t\t\twidth: 1%;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item {\n\t\t\t\t\tpadding: 10px 0;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item:last-child {\n\t\t\t\t\tborder-bottom: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-title {\n\t\t\t\t\tfont-size: 12.5px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub {\n\t\t\t\t\tmargin-top: 2px;\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-box {\n\t\t\t\t\tmargin-top: 6px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-head {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\tmargin-bottom: 4px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t\tcolor: #a78bfa;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tpadding: 1px 8px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-transform: none;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.06);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.16);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn:hover {\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn .codicon {\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor pre.wf-value-pre {\n\t\t\t\t\twhite-space: pre-wrap;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t\tmax-height: 280px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-empty {\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.45;\n\t\t\t\t\tfont-style: italic;\n\t\t\t\t}\n\t\t\t\t/* Briefly highlights the component revealed from the Workflow Outline */\n\t\t\t\t.entity-detail-editor .wf-outline-reveal-flash {\n\t\t\t\t\toutline: 2px solid #38bdf8 !important;\n\t\t\t\t\toutline-offset: 2px;\n\t\t\t\t\ttransition: outline-color 0.6s ease;\n\t\t\t\t}\n\t\t\t` + '\n' + TICKET_PAGE_LIGHT_THEME_CSS + '\n' + TEMPLATE_VERSION_HINT_CSS
 			),
 			...(wfNode ? [
 				$('div', { style: 'display: flex; align-items: center; gap: 10px; padding: 10px 16px; margin-bottom: 18px; border-radius: 8px; background: linear-gradient(90deg, rgba(45, 212, 191, 0.14) 0%, rgba(56, 189, 248, 0.08) 100%); border: 1px solid rgba(45, 212, 191, 0.35);' },

@@ -826,6 +826,8 @@ export interface ICustomField {
 	tableDbPath?: string;
 	tableDbTableName?: string;
 	tableAutoSyncDb?: boolean;
+	/** CI-123: write every change of the rows (run or AI) to the bound SQLite file at once; off: a person confirms each write. Absent: on. */
+	tableAutoWriteDb?: boolean;
 	tableSqlQuery?: string;
 	tablePageSize?: number;
 	debugSqlOutput?: string;
