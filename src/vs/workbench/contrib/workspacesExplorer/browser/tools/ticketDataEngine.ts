@@ -199,8 +199,8 @@ export const OPERATE_TICKET_TABLE_OPERATIONS = [
 
 export interface IOperateTicketTableToolOptions {
 	workspace_id: string;
+	/** Ticket ID or Ticket Path (CI-126: no parent_path). */
 	ticket_id: string;
-	parent_path?: string;
 	table_field: string;
 	operation: typeof OPERATE_TICKET_TABLE_OPERATIONS[number];
 	columns?: Array<{
@@ -516,22 +516,12 @@ export class TicketDataEngine {
 	}
 
 	/**
-	 * Find ticket folder by ticket_id or path under workspace
+	 * Find ticket folder by ticket ID or Ticket Path under workspace (CI-126: no parent path; a Ticket Path such as
+	 * 'A-0001/A-0003' names the exact folder)
 	 */
-	public async resolveTicketPaths(workspaceUri: URI, ticketIdOrPath: string, parentPath?: string): Promise<ITicketResolvedPaths | undefined> {
+	public async resolveTicketPaths(workspaceUri: URI, ticketIdOrPath: string): Promise<ITicketResolvedPaths | undefined> {
 		if (!ticketIdOrPath) {
 			return undefined;
-		}
-
-		// 1. If explicit parent_path is provided, resolve directly under that parent
-		if (parentPath && parentPath !== '/' && parentPath !== 'root') {
-			const parentRel = parentPath.startsWith('/') ? parentPath.slice(1) : parentPath;
-			const cleanTicketId = ticketIdOrPath.startsWith('/') ? ticketIdOrPath.slice(1) : ticketIdOrPath;
-			const targetUnderParentUri = URI.joinPath(workspaceUri, parentRel, cleanTicketId);
-			if (await this.fileService.exists(targetUnderParentUri)) {
-				const paths = await this._checkFolderForTicketPaths(targetUnderParentUri);
-				if (paths) { return paths; }
-			}
 		}
 
 		// 2. If ticketIdOrPath contains slashes (e.g. '/FNDJ1-0006/FNDJ1-0001' or 'FNDJ1-0006/FNDJ1-0001')
@@ -548,15 +538,6 @@ export class TicketDataEngine {
 		const wsTicketPaths = await this._checkFolderForTicketPaths(workspaceUri);
 		if (wsTicketPaths && (wsTicketPaths.ticketId === ticketIdOrPath || ticketIdOrPath === 'root' || ticketIdOrPath === '/' || wsTicketPaths.workspaceId === ticketIdOrPath)) {
 			return wsTicketPaths;
-		}
-
-		// 4. If parent_path is explicitly '/' or root, check direct folder at workspace root
-		if (parentPath === '/' || parentPath === 'root') {
-			const directUri = URI.joinPath(workspaceUri, ticketIdOrPath);
-			if (await this.fileService.exists(directUri)) {
-				const paths = await this._checkFolderForTicketPaths(directUri);
-				if (paths) { return paths; }
-			}
 		}
 
 		// 5. Direct folder check at root
@@ -2425,12 +2406,13 @@ export class TicketDataEngine {
 	 * Structured AI interface for Data Table primitives & SQLite persistence
 	 */
 	public async operateTicketTable(options: IOperateTicketTableToolOptions) {
+		assertNoParentPath(options);
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
 		if (!wsUri) {
 			throw new Error(`Workspace '${options.workspace_id}' not found.`);
 		}
 
-		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id, options.parent_path);
+		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id);
 		if (!paths) {
 			throw new Error(`Ticket '${options.ticket_id}' not found in workspace '${options.workspace_id}'.`);
 		}

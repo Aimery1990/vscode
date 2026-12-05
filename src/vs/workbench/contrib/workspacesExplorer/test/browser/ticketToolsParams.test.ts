@@ -22,7 +22,7 @@ import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
 import { checkCustomFieldValue, checkQueryTreeMaxDepth, ICreateTicketToolOptions, selectTableRows, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
-import { CreateTicketTool, DeleteTicketTool } from '../../browser/tools/ticketTools.js';
+import { CreateTicketTool, DeleteTicketTool, OperateTicketTableTool } from '../../browser/tools/ticketTools.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 
@@ -378,5 +378,12 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		await rejects(engine.deleteTicket({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0005', parent_path: '/PRM-0011', worklog_record: worklog } as Parameters<TicketDataEngine['deleteTicket']>[0]), PARENT_PATH_REMOVED);
 		assert.strictEqual(await read('PRM-0011/PRM-0005'), before);
 		assert.strictEqual((new DeleteTicketTool(engine).getToolData().inputSchema as { properties: Record<string, unknown> }).properties.parent_path, undefined);
+	});
+
+	test('ANYAG-0400: operateTicketTable: parent_path is an error; the Ticket Path names the exact ticket', async () => {
+		await rejects(engine.operateTicketTable({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0005', parent_path: '/PRM-0011', table_field: 'Jobs', operation: 'get_table' } as Parameters<TicketDataEngine['operateTicketTable']>[0]), PARENT_PATH_REMOVED);
+		// the path resolves the exact folder: PRM-0011/PRM-0005 has no Data Table, so the error is about the table, not the ticket
+		await rejects(engine.operateTicketTable({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0011/PRM-0005', table_field: 'Jobs', operation: 'get_table' }), /Jobs/);
+		assert.strictEqual((new OperateTicketTableTool(engine).getToolData().inputSchema as { properties: Record<string, unknown> }).properties.parent_path, undefined);
 	});
 });

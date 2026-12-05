@@ -672,11 +672,7 @@ export class OperateTicketTableTool implements IToolImpl {
 					},
 					ticket_id: {
 						type: 'string',
-						description: 'The target ticket ID (e.g. \'FNDJ1-0001\').'
-					},
-					parent_path: {
-						type: 'string',
-						description: 'Optional parent path (e.g. \'/FNDJ1-0006\' or \'/\').'
+						description: 'The ticket holding the Data Table: its ID (e.g. \'FNDJ1-0001\') or its Ticket Path (e.g. \'FNDJ1-0006/FNDJ1-0001\'; use it when the same ID exists in more than one folder).'
 					},
 					table_field: {
 						type: 'string',
