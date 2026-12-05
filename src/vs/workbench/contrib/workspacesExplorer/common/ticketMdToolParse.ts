@@ -4,7 +4,10 @@
 
 import { readTicketLabels } from './workspaceLifecycle.js';
 
-/** Top-level keys of ticket.md that never belong to Profile Data. */
+/**
+ * Top-level keys of ticket.md that never belong to Profile Data. `Parent Path` is a legacy line of old tickets (kept in
+ * the files, never read: CI-126, the parent is the folder that contains the ticket); listed so it ends Profile Data.
+ */
 const TOP_LEVEL_KEYS = new Set(['Current AI Agent', 'Status', 'Priority', 'Labels', 'Parent Path', 'Ticket Path', 'Ego MDs Paths']);
 
 /** A ticket.md as the AI ticket tools read it (anyagent_get_ticket_data and the other TicketDataEngine paths). */
@@ -16,8 +19,6 @@ export interface IParsedTicketMd {
 	priority?: string;
 	labels: string[];
 	currentAiAgent?: string;
-	/** A legacy `Parent Path` line (read only; CI-118: the parent is the folder that contains the ticket). */
-	parentPath?: string;
 	/** CI-118: the recorded `Ticket Path` (the folder wins when they differ). */
 	ticketPath?: string;
 	linkTo?: string;
@@ -77,8 +78,6 @@ export function parseTicketMdForTools(content: string): IParsedTicketMd {
 				result.priority = v;
 			} else if (k === 'Current AI Agent') {
 				result.currentAiAgent = v;
-			} else if (k === 'Parent Path') {
-				result.parentPath = v;
 			} else if (k === 'Ticket Path') {
 				result.ticketPath = v;
 			} else if (k === 'Link To') {

@@ -44,9 +44,10 @@ ${IND}- [ticket.md](.agents/ticket.md)
 suite('AI tools read a ticket\'s status, priority and custom fields (CI-49)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('status / priority / agent / parent come from the top-level lines after Self Defined Data, not from the custom fields', () => {
+	test('status / priority / agent come from the top-level lines after Self Defined Data, not from the custom fields; a legacy Parent Path line is not read (CI-126)', () => {
 		const p = parseTicketMdForTools(TICKET_MD);
-		assert.deepStrictEqual([p.status, p.priority, p.currentAiAgent, p.parentPath, p.linkTo, p.linkedBy], ['Blocked', 'High', 'Coder', '/ANYAG-0040', 'ANYAG-0001', 'None']);
+		assert.deepStrictEqual([p.status, p.priority, p.currentAiAgent, p.linkTo, p.linkedBy], ['Blocked', 'High', 'Coder', 'ANYAG-0001', 'None']);
+		assert.ok(!JSON.stringify(p).includes('/ANYAG-0040'), 'the legacy Parent Path value is in no parsed field (not even Profile Data)');
 		assert.deepStrictEqual(p.selfDefinedData, { Notes: 'my note', Amount: '42' }, 'only the indented values are custom fields');
 		assert.deepStrictEqual(p.labels, ['Dev', 'Verify']);
 		assert.deepStrictEqual(p.profileData, { 'Created By': 'User', 'Created At': '2026-11-27 12:16', 'Last Updated By': 'User' });

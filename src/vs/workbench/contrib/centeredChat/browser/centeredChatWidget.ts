@@ -182,7 +182,6 @@ export interface ICenteredChatOpenContext {
 	prompt?: string;
 	workspaceId?: string;
 	ticketId?: string;
-	parentPath?: string;
 	field?: string;
 	label?: string;
 	fieldType?: string;
@@ -241,7 +240,6 @@ interface IOpenAIResponsesResult {
 export interface IContextLocator {
 	workspaceId?: string;
 	ticketId?: string;
-	parentPath?: string;
 	field?: string;
 	label?: string;
 	fieldType?: string;
@@ -2197,7 +2195,6 @@ export class CenteredChatWidget extends Disposable {
 					this.setContextLocator({
 						workspaceId: initialContext.workspaceId,
 						ticketId: initialContext.ticketId,
-						parentPath: initialContext.parentPath,
 						field: initialContext.field,
 						label: initialContext.label,
 						fieldType: initialContext.fieldType,
@@ -2474,7 +2471,6 @@ export class CenteredChatWidget extends Disposable {
 				this.setContextLocator({
 					workspaceId: initialContext.workspaceId,
 					ticketId: initialContext.ticketId,
-					parentPath: initialContext.parentPath,
 					field: initialContext.field,
 					label: initialContext.label,
 					fieldType: initialContext.fieldType,
@@ -2557,7 +2553,6 @@ export class CenteredChatWidget extends Disposable {
 					this.setContextLocator({
 						workspaceId: initialContext.workspaceId,
 						ticketId: initialContext.ticketId,
-						parentPath: initialContext.parentPath,
 						field: initialContext.field,
 						label: initialContext.label,
 						fieldType: initialContext.fieldType,
@@ -3269,10 +3264,10 @@ AVAILABLE ANYAGENT TOOLS:
 - anyagent_list_workspaces: List the workspaces in the user's Workspaces pane with name, code, workspace_id and folder path.
 - anyagent_create_workspace: Create a new workspace (name, parent folder, optional code and description); it appears in the Workspaces pane right away. Then create its tickets with anyagent_create_ticket.
 - anyagent_add_existing_workspace: Add a workspace folder that already exists on disk to the Workspaces pane (its files are not changed); returns the outcome and the reason when refused.
-- anyagent_get_ticket_data: Query current ticket values, metadata, field types, allowed workspace statuses, and dynamic list of direct children sub-tickets under it.
+- anyagent_get_ticket_data: Query current ticket values, metadata, field types, allowed workspace statuses, its parent (parent_ticket_path / parent_ticket_id) and its direct children sub-tickets; parent and children come from the folders (nothing stores them).
 - anyagent_get_ticket_history: Read the automatically recorded field change history of a ticket (who changed which field when, old -> new). Use it to learn what the user or a workflow changed since you last worked on the ticket.
-- anyagent_query_workspace_tree: Explore and search the hierarchical ticket/job tree of a workspace on-demand with optional parent ticket filter and keyword query.
-- anyagent_create_ticket: Create a new sub-entity (job, task, note, resume, workflow, custom types).
+- anyagent_query_workspace_tree: Explore and search the hierarchical ticket/job tree of a workspace on-demand, optionally only below one ticket (parent_ticket_id: the ticket whose folder is searched) and with a keyword query.
+- anyagent_create_ticket: Create a new ticket (job, task, note, resume, workflow, custom types) inside a parent ticket: parent_ticket is the ID or Ticket Path of the ticket to create under, or '/' for the workspace root.
 - anyagent_delete_ticket: Mark a ticket and its sub-tickets as Removed (or move them to the OS Trash) after removing their IDs from Link To / Linked By / Depends On of the other tickets.
 - anyagent_update_ticket: Update standard attributes (/Title, /Status, /Description, /Custom/...), or custom card items. independent_from_parent: true marks a ticket (e.g. a test fixture) as not counting toward its parent's completion.
 - anyagent_run_ticket: Run one ticket exactly like its Run button (same last run record, same Check judging, same "After a run" status change). Only when the user asks to run it; returns success, the failed step and reason, each Check, the ignored failures and each step's output; a step with status "skipped" (reason "disabled") did NOT run, so never say it ran or executed normally. include_children: true runs its descendant tickets first (deepest first), then the ticket, and returns each one's outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket's final Status.
@@ -3300,11 +3295,11 @@ Whenever performing any mutating tool call (create, update, delete, manage_links
   "update_conclusion": "<short final verdict e.g. Successfully updated link to FNDJ1-0004>"
 }
 
-SUB-TICKET PATH DISAMBIGUATION:
-When operating on a sub-ticket (e.g. deleting or updating a child returned in a parent's 'children' list), you MUST pass either:
-- The sub-ticket's full path as 'ticket_id' (e.g. ticket_id: "/FNDJ1-0006/FNDJ1-0001"), or
-- The 'parent_path' parameter (e.g. parent_path: "/FNDJ1-0006", ticket_id: "FNDJ1-0001").
-This guarantees that you operate on the intended child ticket without accidentally targeting top-level tickets.
+TICKET IDS AND TICKET PATHS:
+A ticket is named by its ticket ID (e.g. "FNDJ1-0001") or by its Ticket Path (its folder path from the workspace root, e.g. "FNDJ1-0006/FNDJ1-0001"). A ticket's parent is the ticket folder that contains it; nothing else records parent / child relations, and the tools have no 'parent_path' parameter.
+- When the same ticket ID exists in more than one folder (a tool error lists their Ticket Paths), or when you act on a child from a parent's 'children' list, pass the Ticket Path as 'ticket_id' (e.g. ticket_id: "FNDJ1-0006/FNDJ1-0001").
+- To create a ticket, pass the ID or Ticket Path of the ticket to create under as 'parent_ticket' of anyagent_create_ticket ('/' for the workspace root).
+- To give a ticket a new parent, use anyagent_move_ticket (target_parent_id); Ticket Path, Parent Path and Sub Tickets are never written with anyagent_update_ticket.
 
 When user input looks like:
 [Workspace: WSP | Ticket: TICKET_ID | Target: /Attributes/Link To | Proposed Value: TARGET_ID]
@@ -3327,8 +3322,7 @@ When the user request includes 'Action: "Move Ticket to OS Trash"' or 'Action: "
 1. You MUST invoke 'anyagent_delete_ticket' IMMEDIATELY without asking the user for confirmation or clarification.
 2. In your call to 'anyagent_delete_ticket':
    - 'workspace_id': Use the workspace name or code from the tag (e.g. 'neoWorkspace' or 'NEOWO').
-   - 'ticket_id': Use the ticket ID or folder name from the tag (e.g. 'NEOWO-0017' or 'x6'), or the ticket's Ticket Path (e.g. 'NEOWO-0004/NEOWO-0006/NEOWO-0017') to disambiguate nested sub-tickets.
-   - 'parent_path': Optional. The folder path of the ticket's parent (e.g. '/NEOWO-0004/NEOWO-0006'); a ticket's parent is always the ticket folder that contains it (tickets record their own 'Ticket Path', not their children).
+   - 'ticket_id': Use the ticket ID or folder name from the tag (e.g. 'NEOWO-0017' or 'x6'), or the ticket's Ticket Path (e.g. 'NEOWO-0004/NEOWO-0006/NEOWO-0017') when the same ID exists in more than one folder.
    - 'move_to_trash': Set to true if Action is "Move Ticket to OS Trash" or user requested moving to trash.
    - 'worklog_record': Provide a standard worklog record describing the deletion.
 3. Sub-tickets deep in the hierarchy may not be visible in collapsed top-level tree summaries. NEVER reject a valid delete/trash request claiming a ticket is missing without executing 'anyagent_delete_ticket' first!
@@ -3404,12 +3398,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 1. Workspace Resolution: When calling tools such as 'anyagent_get_ticket_data', 'anyagent_create_ticket', 'anyagent_update_ticket', or 'anyagent_delete_ticket', specify a valid 'workspace_id' matching one of the accessible workspaces above (its Name or Code). There are no global workspaces: every workflow, agent and ticket lives inside one of these workspaces.
 2. Parent Ticket Resolution: When a user asks to perform CRUD (create, update, delete, view, link) under or on an existing entity:
    - Match against the hierarchical tree above! For example, "job 0001", "job 1", or "0001" corresponds to the job ticket whose ID ends with "-0001" (e.g. "NEOWO-0001").
-   - Set 'parent_path' to the exact Ticket ID (e.g. "NEOWO-0001" or "/NEOWO-0001/NEOWO-0004").
+   - When creating, set 'parent_ticket' to the exact Ticket ID or Ticket Path of the ticket to create under (e.g. "NEOWO-0001" or "NEOWO-0001/NEOWO-0004").
    - NEVER pass an arbitrary folder string like "/job 0001"!
-   - If creating at the workspace root, pass "/".
+   - If creating at the workspace root, pass "/" as 'parent_ticket'.
 3. On-Demand Tree Exploration: If a branch is deep or collapsed, or if you need to find a ticket by keyword/content, invoke 'anyagent_query_workspace_tree' to search and retrieve the updated sub-tree before acting.
 4. Non-existent Entities: If the user refers to a workspace or parent ticket that genuinely does not exist in the list above, STOP and ask the user to clarify, rather than inventing fake folders or creating in the wrong place.
-5. Reading or changing an existing ticket: use the ticket's own ID (or its full path such as "/NEOWO-0001/NEOWO-0004") as 'ticket_id'. 'parent_path' is only for creating a ticket or for disambiguating, never a replacement for the ticket itself.`;
+5. Reading or changing an existing ticket: use the ticket's own ID as 'ticket_id', or its Ticket Path (e.g. "NEOWO-0001/NEOWO-0004") when the same ID exists in more than one folder. There is no 'parent_path' parameter: a ticket's parent is the folder that contains it.`;
 			}
 		} catch (err) {
 			console.warn('Failed to retrieve dynamic workspaces for system prompt:', err);

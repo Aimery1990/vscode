@@ -604,7 +604,7 @@ export class QueryWorkspaceTreeTool implements IToolImpl {
 					},
 					parent_ticket_id: {
 						type: 'string',
-						description: 'Optional base of the search and tree: a ticket ID (e.g. \'NEOWO-0001\'), a Ticket Path (e.g. \'NEOWO-0001/NEOWO-0004\') or \'/\' (default) for the whole workspace. A ticket ID used by more than one folder is an error listing their Ticket Paths: pass the path then. The result names the base in base_ticket_path.'
+						description: 'Optional base of the search and tree: a ticket ID (e.g. \'NEOWO-0001\'), a Ticket Path (e.g. \'NEOWO-0001/NEOWO-0004\') or \'/\' (default) for the whole workspace. Only the tickets inside that ticket\'s folder are searched (a ticket\'s parent is the ticket folder that contains it; nothing else records parent / child relations). A ticket ID used by more than one folder is an error listing their Ticket Paths: pass the path then. The result names the base in base_ticket_path.'
 					},
 					query: {
 						type: 'string',
@@ -903,7 +903,7 @@ export class MoveTicketTool implements IToolImpl {
 				properties: {
 					workspace_id: { type: 'string', description: 'The workspace (ID, code or name, e.g. \'FNDJ1-0000\').' },
 					ticket_id: { type: 'string', description: 'The ticket to move: ticket ID (e.g. \'FNDJ1-0004\') or Ticket Path (e.g. \'FNDJ1-0001/FNDJ1-0004\').' },
-					target_parent_id: { type: 'string', description: 'The new parent: a ticket ID or Ticket Path of the same workspace, or \'/\' for the workspace root.' },
+					target_parent_id: { type: 'string', description: 'The new parent: a ticket ID or Ticket Path of the same workspace, or \'/\' for the workspace root. The ticket folder is moved into that ticket\'s folder (the containing folder is the parent).' },
 					worklog_record: worklogRecordSchema('Optional execution log appended to worklog.md of the moved ticket.')
 				},
 				required: ['workspace_id', 'ticket_id', 'target_parent_id']
