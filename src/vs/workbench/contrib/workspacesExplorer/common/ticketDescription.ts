@@ -123,3 +123,60 @@ export function replaceTicketReadmeDescription(content: string, description: str
 	lines.splice(span.start, span.end - span.start, `- **Description**: ${formatTicketDescriptionValue(description)}`);
 	return { content: lines.join(eol), found: true };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// UI-94: multi-line instruction.md values (Ticket Prompt, Ticket Type Prompt)
+// ---------------------------------------------------------------------------------------------------------------
+
+function escapeKeyForRegExp(key: string): string {
+	return key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** `[start, end)` of a top `- **Key**: value` line plus its continuation lines (trailing blank lines excluded). */
+function locateBlockValue(lines: readonly string[], key: string): { start: number; end: number; value: string } | undefined {
+	const re = new RegExp(`^\\s*-\\s*\\*\\*${escapeKeyForRegExp(key)}\\*\\*:[ \\t]?(.*)$`, 'i');
+	for (let i = 0; i < lines.length; i++) {
+		const m = lines[i].match(re);
+		if (!m) {
+			continue;
+		}
+		let j = i + 1;
+		while (j < lines.length && !ANY_KEY_LINE_RE.test(lines[j]) && !/^#{1,6}\s/.test(lines[j]) && !lines[j].startsWith('---')) {
+			j++;
+		}
+		let end = j;
+		while (end > i + 1 && lines[end - 1].trim() === '') {
+			end--;
+		}
+		return { start: i, end, value: [m[1], ...lines.slice(i + 1, end)].join('\n').trim() };
+	}
+	return undefined;
+}
+
+/**
+ * The value of a top `- **Key**: value` line of a ticket file together with its continuation lines (lines up to the
+ * next `- **Key**:` line, heading or `---`), as a multi-line Ticket Prompt is stored in instruction.md, with its real
+ * line breaks. `undefined` when the file has no such line.
+ */
+export function readTicketBlockValue(content: string | undefined, key: string): string | undefined {
+	return locateBlockValue((content || '').split(/\r?\n/), key)?.value;
+}
+
+/**
+ * Replaces the value of a top `- **Key**:` line and its continuation lines with `value` (each line of the value on
+ * its own line of the file; an empty value leaves the key line empty). `found` is false (content unchanged) when the file
+ * has no such line.
+ */
+export function replaceTicketBlockValue(content: string, key: string, value: string | undefined | null): { content: string; found: boolean } {
+	const eol = content.includes('\r\n') ? '\r\n' : '\n';
+	const lines = content.split(/\r?\n/);
+	const span = locateBlockValue(lines, key);
+	if (!span) {
+		return { content, found: false };
+	}
+	const text = String(value ?? '').replace(/\r\n?/g, '\n').split('\n').map(l => l.replace(/\s+$/, '')).join('\n').trim();
+	const valueLines = text.split('\n');
+	const keyText = lines[span.start].match(/\*\*([^*]+)\*\*/)?.[1] ?? key;
+	lines.splice(span.start, span.end - span.start, `- **${keyText}**: ${valueLines[0]}`, ...valueLines.slice(1));
+	return { content: lines.join(eol), found: true };
+}

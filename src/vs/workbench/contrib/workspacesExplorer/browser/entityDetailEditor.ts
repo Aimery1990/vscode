@@ -65,7 +65,7 @@ import { AFTER_A_RUN_RULE_NOTE, CompletionPanelSection, describeCompletionPanel 
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import { buildPriorityOptions, getPriorityColor, groupStatusOptions, ITemplateStatusLike } from '../common/ticketStatusPicker.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
-import { decodeTicketDescription, formatTicketDescriptionValue, readTicketReadmeDescription, replaceTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
+import { decodeTicketDescription, formatTicketDescriptionValue, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
 import { checkTicketAttachments, readTicketAttachmentManifest, withTicketAttachmentChange } from './ticketAttachmentIntegrity.js';
 import { attachmentTamperTooltip, IAttachmentManifest } from '../common/ticketAttachmentIntegrity.js';
 import { clampFocusSelection, findFocusRestoreIndex, focusKindOf, focusOrdinalOf, IEditableFocusKey, IFocusTargetInfo, isStrayKeyboardClick, TICKET_PAGE_DESTRUCTIVE_BUTTON_SELECTOR, wasFocusedByTab } from '../common/ticketPageFocus.js';
@@ -7229,14 +7229,8 @@ export class EntityDetailEditor extends EditorPane {
 				instTicketId = tidMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
 				continue;
 			}
-			const tpMatch = line.match(/^\s*-\s*\*\*Ticket Type Prompt\*\*:\s*(.*)$/i);
-			if (tpMatch) {
-				typePrompt = tpMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-				continue;
-			}
-			const tickpMatch = line.match(/^\s*-\s*\*\*Ticket Prompt\*\*:\s*(.*)$/i);
-			if (tickpMatch) {
-				ticketPrompt = tickpMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
+			// UI-94: a prompt keeps its continuation lines (one item per line), read below with readTicketBlockValue
+			if (/^\s*-\s*\*\*Ticket (?:Type )?Prompt\*\*:/i.test(line)) {
 				continue;
 			}
 			const gitRepoMatch = line.match(/^\s*-\s*(?:\*\*)?(?:Git\s+Repository(?:\s+URL)?|Git\s+Remote\s+URL|Git\s+Repo)(?:\*\*)?\s*[:\uFF1A]\s*(.*)$/i);
@@ -7261,6 +7255,9 @@ export class EntityDetailEditor extends EditorPane {
 				instNotesLines.push(line);
 			}
 		}
+
+		typePrompt = (readTicketBlockValue(instructionContent, 'Ticket Type Prompt') ?? '').replace(/^[`'"]+|[`'"]+$/g, '');
+		ticketPrompt = (readTicketBlockValue(instructionContent, 'Ticket Prompt') ?? '').replace(/^[`'"]+|[`'"]+$/g, '');
 
 		const rawFolderId = this._entityUri ? basename(this._entityUri) : '';
 		const ticketId = metadata['Ticket ID'] || instTicketId || readmeTicketId || (rawFolderId && !rawFolderId.includes(' ') ? rawFolderId : '') || this._entityName || '';
@@ -9405,30 +9402,13 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	private _updateInstructionContent(content: string, updates: { [key: string]: string }): string {
-		const lines = content.split(/\r?\n/);
-		const newLines: string[] = [];
-		let inMeta = true;
-
-		for (let i = 0; i < lines.length; i++) {
-			const line = lines[i];
-			if (line.startsWith('---') || (line.startsWith('## ') && !line.startsWith('## Overview'))) {
-				inMeta = false;
+		// UI-94: a prompt is written with one line per line of its value, replacing its old continuation lines
+		for (const key of ['Ticket Prompt', 'Ticket Type Prompt']) {
+			if (updates[key] !== undefined) {
+				content = replaceTicketBlockValue(content, key, updates[key]).content;
 			}
-
-			if (inMeta) {
-				const tpMatch = line.match(/^\s*-\s*\*\*Ticket Prompt\*\*:\s*(.*)$/i);
-				if (tpMatch && updates['Ticket Prompt'] !== undefined) {
-					newLines.push(`- **Ticket Prompt**: ${updates['Ticket Prompt']}`);
-					continue;
-				}
-				const ttpMatch = line.match(/^\s*-\s*\*\*Ticket Type Prompt\*\*:\s*(.*)$/i);
-				if (ttpMatch && updates['Ticket Type Prompt'] !== undefined) {
-					newLines.push(`- **Ticket Type Prompt**: ${updates['Ticket Type Prompt']}`);
-					continue;
-				}
-			}
-			newLines.push(line);
 		}
+		const newLines = content.split(/\r?\n/);
 
 		if (updates['System Prompt'] !== undefined || updates['Instruction Notes'] !== undefined) {
 			const notes = updates['System Prompt'] !== undefined ? updates['System Prompt'] : updates['Instruction Notes'];

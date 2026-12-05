@@ -5,8 +5,8 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	decodeTicketDescription, encodeTicketDescription, formatTicketDescriptionValue, readTicketReadmeDescription,
-	replaceTicketReadmeDescription, ticketDescriptionOneLine
+	decodeTicketDescription, encodeTicketDescription, formatTicketDescriptionValue, readTicketBlockValue, readTicketReadmeDescription,
+	replaceTicketBlockValue, replaceTicketReadmeDescription, ticketDescriptionOneLine
 } from '../../common/ticketDescription.js';
 
 const README = '# T-1\n\n- **Workspace ID**: WS-0000\n- **Ticket ID**: T-1\n- **Title**: First\n- **Description**: None\n- **Parent Path**: .\n- **Ego MDs Paths**:\n  - [README.md](T-1/.agents/README.md)\n';
@@ -98,5 +98,37 @@ suite('ticketDescription (UI-46)', () => {
 		const r = replaceTicketReadmeDescription(crlf, 'a\nb');
 		assert.ok(r.content.includes('- **Description**: a<br>b\r\n- **Parent Path**: .\r\n'));
 		assert.strictEqual(readTicketReadmeDescription(r.content), 'a\nb');
+	});
+});
+
+const INSTRUCTION = '# Instruction - T-1\n\n## Overview\n\n- **Ticket ID**: T-1\n- **Ticket Type Prompt**: Type rules.\n- **Ticket Prompt**: None\n- **Parent Path**: .\n\n---\n\nNotes\n';
+
+suite('ticket block values: multi-line prompts (UI-94)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a multi-line prompt is written one item per line and read back whole', () => {
+		const prompt = 'Do this:\n1. Read the page\n2. Fill the form\n3. Save';
+		const r = replaceTicketBlockValue(INSTRUCTION, 'Ticket Prompt', prompt);
+		assert.ok(r.found);
+		assert.ok(r.content.includes('- **Ticket Prompt**: Do this:\n1. Read the page\n2. Fill the form\n3. Save\n- **Parent Path**: .\n'), r.content);
+		assert.strictEqual(readTicketBlockValue(r.content, 'Ticket Prompt'), prompt);
+		assert.strictEqual(readTicketBlockValue(r.content, 'Ticket Type Prompt'), 'Type rules.');
+		assert.ok(r.content.endsWith('---\n\nNotes\n'));
+	});
+
+	test('rewriting replaces the old continuation lines instead of leaving them behind', () => {
+		const first = replaceTicketBlockValue(INSTRUCTION, 'Ticket Prompt', 'a\nb\nc').content;
+		const second = replaceTicketBlockValue(first, 'Ticket Prompt', 'x').content;
+		assert.strictEqual(second, INSTRUCTION.replace('- **Ticket Prompt**: None', '- **Ticket Prompt**: x'));
+		assert.strictEqual(replaceTicketBlockValue(first, 'Ticket Prompt', '').content, INSTRUCTION.replace('- **Ticket Prompt**: None', '- **Ticket Prompt**: '));
+	});
+
+	test('the last key before a section break keeps the blank line before it; a missing key is reported', () => {
+		const last = '- **Ticket Prompt**: old\n\n---\nNotes';
+		assert.strictEqual(replaceTicketBlockValue(last, 'Ticket Prompt', '1. a\n2. b').content, '- **Ticket Prompt**: 1. a\n2. b\n\n---\nNotes');
+		assert.deepStrictEqual(replaceTicketBlockValue('# x\n', 'Ticket Prompt', 'v'), { content: '# x\n', found: false });
+		assert.strictEqual(readTicketBlockValue('# x\n', 'Ticket Prompt'), undefined);
+		const crlf = INSTRUCTION.replace(/\n/g, '\r\n');
+		assert.ok(replaceTicketBlockValue(crlf, 'Ticket Prompt', 'a\nb').content.includes('- **Ticket Prompt**: a\r\nb\r\n- **Parent Path**'));
 	});
 });
