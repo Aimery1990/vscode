@@ -933,7 +933,7 @@ export class DeleteCustomModuleTool implements IToolImpl {
 			toolReferenceName: 'deleteCustomModule',
 			displayName: localize('customModules.tool.delete.displayName', "Delete Custom Module"),
 			userDescription: localize('customModules.tool.delete.userDescription', "Delete a custom module schema YAML file"),
-			modelDescription: 'Permanently delete a Custom Module definition from AnyAgent. It deletes every template file named <module_id>.yaml or .yml (case-insensitive file name) in the global templates folder, in the .agents/entity_type and .agents/entity_types folders of EVERY workspace, and in the .agents/entity_type folder above the workspace (workspace_id, or the current workspace): workspace_id does not limit the deletion to one workspace. Returns the deleted files; when no file has that name it is an error and nothing is deleted. Existing tickets of this type will preserve their data. The templates of the built-in ticket types (built_in: true in listCustomModules: Job, Task, Project, Case, AI Agent, Issue, Analysis, Note) cannot be deleted; edit or disable them instead.',
+			modelDescription: 'Permanently delete a Custom Module definition from AnyAgent. It deletes every template file named <module_id>.yaml or .yml (case-insensitive file name) in the global templates folder, in the .agents/entity_type and .agents/entity_types folders of EVERY workspace, and in the .agents/entity_type folder above the workspace (workspace_id, or the current workspace): workspace_id does not limit the deletion to one workspace. Returns the deleted files, e.g. {"status": "success", "deleted_module_id": "expense", "deleted_files": ["/Users/me/.anyagent/entity_type/expense.yaml", "/Users/me/Demo-Workspace/.agents/entity_type/expense.yaml"], "message": "Custom module \'expense\' has been deleted (2 files)."}; when no file has that name it is an error and nothing is deleted. Existing tickets of this type will preserve their data. The templates of the built-in ticket types (built_in: true in listCustomModules: Job, Task, Project, Case, AI Agent, Issue, Analysis, Note) cannot be deleted; edit or disable them instead.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.trash,
@@ -946,7 +946,7 @@ export class DeleteCustomModuleTool implements IToolImpl {
 					},
 					workspace_id: {
 						type: 'string',
-						description: 'Optional workspace identifier or name. It does not scope the deletion: same-named template files in the global folder and in every workspace are deleted too.'
+						description: 'Optional workspace code, ID or name (exact, any case; an unknown value silently means the current workspace). It does NOT limit the deletion: the template files <module_id>.yaml / .yml are deleted from the global templates folder AND from .agents/entity_type and .agents/entity_types of EVERY workspace, whatever workspace_id says. workspace_id only adds one more folder to the search: .agents/entity_type in the folder that contains that workspace.'
 					}
 				},
 				required: ['module_id']
