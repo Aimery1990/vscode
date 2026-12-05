@@ -50,6 +50,38 @@ function toolError(errorMessage: string): IToolResult {
 	};
 }
 
+/** ANYAG-0373: the execution modes of anyagent_execute_workflow. */
+export const WORKFLOW_RUN_MODES = ['standard', 'daemon', 'step'] as const;
+
+const WORKFLOW_URI_FORMS = 'a file:// URI (e.g. \'file:///Users/me/Demo-Workspace/DEMO-0005\') or an absolute path (e.g. \'/Users/me/Demo-Workspace/DEMO-0005\') of the workflow ticket folder, or of its .agents/workflow_flowchart.json, or of a .json / .workflow flowchart file';
+
+/**
+ * ANYAG-0373: the run key of a workflow_uri: a file:// URI or absolute path becomes the folder's file URI (the key the
+ * workflow editor uses, so runs started here and in the editor are the same runs); `<folder>/.agents/workflow_flowchart.json`
+ * becomes `<folder>`; another scheme (e.g. vscode-userdata:) is kept. A name or a relative path is an error.
+ */
+export function normalizeWorkflowUri(raw: unknown): { readonly ok: true; readonly uri: string } | { readonly ok: false; readonly error: string } {
+	const text = typeof raw === 'string' ? raw.trim() : '';
+	if (!text) {
+		return { ok: false, error: `'workflow_uri' is required: ${WORKFLOW_URI_FORMS}.` };
+	}
+	let uri: URI;
+	if (text.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(text)) {
+		uri = URI.file(text);
+	} else if (/^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(text)) {
+		try {
+			uri = URI.parse(text, true);
+		} catch (err) {
+			return { ok: false, error: `Invalid workflow_uri '${text}': ${err instanceof Error ? err.message : String(err)}. Use ${WORKFLOW_URI_FORMS}.` };
+		}
+	} else {
+		return { ok: false, error: `Unsupported workflow_uri '${text}': workflow names and workspace-relative paths are not accepted. Use ${WORKFLOW_URI_FORMS}.` };
+	}
+	let path = uri.path.replace(/\/+$/, '') || '/';
+	path = path.replace(/\/\.agents\/workflow_flowchart\.json$/, '');
+	return { ok: true, uri: uri.with({ path }).toString() };
+}
+
 // -------------------------------------------------------------
 // 1. anyagent_execute_workflow
 // -------------------------------------------------------------
@@ -64,7 +96,11 @@ export class ExecuteWorkflowTool implements IToolImpl {
 			toolReferenceName: 'executeWorkflow',
 			displayName: localize('workflow.tool.execute.displayName', "Execute Workflow"),
 			userDescription: localize('workflow.tool.execute.userDescription', "Start running an AnyAgent flowchart workflow"),
-			modelDescription: 'Execute a visual flowchart workflow DAG from start to finish. Sequentially executes nodes, imported tickets, and embedded agents, while handling conditions, sub-workflows, and human-in-the-loop steps. Supports standard, daemon, and step modes.',
+			modelDescription: 'Start a run of a visual flowchart workflow (from its Start / entry node, like the Run button of the workflow editor). '
+				+ `workflow_uri: ${WORKFLOW_URI_FORMS}; a workflow name or a workspace-relative path is an error (find the folder with GET_TICKETS ticket_type "workflow" and use its entityUri). `
+				+ 'It RETURNS AS SOON AS THE RUN HAS STARTED, in every mode; it never waits for the end. The returned status is normally "running"; poll anyagent_get_workflow_state with the returned runId for progress and the final status (completed, failed, stopped, waiting_human, paused). '
+				+ 'Modes: standard = run once from start to end; daemon = run the whole flow again every 10 seconds until anyagent_stop_workflow; step = pause (status "paused") before each node, continue with anyagent_resume_workflow_step. Any other mode is an error. '
+				+ 'If the workflow already has a run that is running or waiting for a person, NO new run starts: that run is returned with startedNewRun: false (mode and initial_inputs are not applied).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.play,
@@ -73,16 +109,16 @@ export class ExecuteWorkflowTool implements IToolImpl {
 				properties: {
 					workflow_uri: {
 						type: 'string',
-						description: 'The workflow URI or workflow name to execute (e.g. \'vscode-userdata:/.../MyWorkflow.workflow\' or \'MyWorkflow\').'
+						description: `The workflow to run: ${WORKFLOW_URI_FORMS}. Not a name, not a relative path.`
 					},
 					mode: {
 						type: 'string',
-						enum: ['standard', 'daemon', 'step'],
-						description: 'Execution mode: \'standard\' runs one-shot from start to finish; \'daemon\' runs as a continuous long-running background service; \'step\' pauses at each node for single-stepping.'
+						enum: [...WORKFLOW_RUN_MODES],
+						description: 'Execution mode (default standard): \'standard\' runs once from start to finish; \'daemon\' repeats the whole flow every 10 s until stopped; \'step\' pauses before each node (resume with anyagent_resume_workflow_step). Any other value is an error.'
 					},
 					initial_inputs: {
 						type: 'object',
-						description: 'Optional key-value context variables passed to the entry node.'
+						description: 'Optional key-value variables set before the first node runs (e.g. the workflow\'s Inputs).'
 					}
 				},
 				required: ['workflow_uri']
@@ -100,24 +136,42 @@ export class ExecuteWorkflowTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { workflow_uri, mode, initial_inputs } = invocation.parameters;
-			if (!workflow_uri) {
-				return toolError('\'workflow_uri\' is required.');
+			const { workflow_uri, mode, initial_inputs } = invocation.parameters || {};
+			const target = normalizeWorkflowUri(workflow_uri);
+			if (!target.ok) {
+				return toolError(target.error);
 			}
-			const run = await this.executionService.executeWorkflow(workflow_uri, {
-				mode: mode || 'standard',
-				initialInputs: initial_inputs
+			// ANYAG-0373: an unknown mode is an error (it used to be passed on unchecked)
+			const runMode = mode === undefined || mode === null || mode === '' ? 'standard' : String(mode).trim().toLowerCase();
+			if (!(WORKFLOW_RUN_MODES as readonly string[]).includes(runMode)) {
+				return toolError(`Unknown mode '${String(mode)}': use one of ${WORKFLOW_RUN_MODES.join(', ')}. Nothing was started.`);
+			}
+			if (initial_inputs !== undefined && initial_inputs !== null && (typeof initial_inputs !== 'object' || Array.isArray(initial_inputs))) {
+				return toolError('\'initial_inputs\' must be an object of variables, e.g. {"city": "Boston"}. Nothing was started.');
+			}
+			const before = this.executionService.getActiveRun(target.uri);
+			const run = await this.executionService.executeWorkflow(target.uri, {
+				mode: runMode as typeof WORKFLOW_RUN_MODES[number],
+				initialInputs: initial_inputs ?? undefined
 			});
+			const startedNewRun = !(before && before.runId === run.runId);
 
 			return toolResult({
 				runId: run.runId,
+				workflowUri: target.uri,
 				workflowName: run.workflowName,
 				status: run.status,
 				mode: run.mode,
+				startedNewRun,
 				startedAt: run.startedAt,
 				visitedNodeIds: run.visitedNodeIds,
-				contextVariables: run.contextVariables
-			}, `Workflow '${run.workflowName}' started with Run ID: ${run.runId} (Status: ${run.status})`);
+				contextVariables: run.contextVariables,
+				note: startedNewRun
+					? 'The run has started and goes on in the background; call anyagent_get_workflow_state with this runId for its progress and final status.'
+					: `The workflow already had a run in progress (status ${run.status}); no new run was started, and mode / initial_inputs were not applied. Stop it with anyagent_stop_workflow first to start a new one.`
+			}, startedNewRun
+				? `Workflow '${run.workflowName}' started with Run ID: ${run.runId} (Status: ${run.status})`
+				: `Workflow '${run.workflowName}' is already running (Run ID: ${run.runId}, Status: ${run.status}); no new run was started`);
 		} catch (err) {
 			return toolError(err.message || String(err));
 		}
