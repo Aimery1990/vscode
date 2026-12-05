@@ -149,10 +149,12 @@ suite('AI ticket tools act on the exact nested ticket (CI-53)', () => {
 		assert.deepStrictEqual([res.ticket_id, res.ticket_path, res.status_change], ['ANYAG-0003', '/ANYAG-0001/ANYAG-0003', { from: 'Done', to: 'In Progress' }]);
 	});
 
-	test('the same via the full path, and via parent_path', async () => {
+	test('the same via the full path (with or without the leading slash); parent_path is an error (CI-126)', async () => {
 		await engine.updateTicket({ workspace_id: 'ANYAG-0000', ticket_id: '/ANYAG-0001/ANYAG-0003', updates: { '/Status': 'Blocked' }, worklog_record: worklog });
 		assert.strictEqual(readTicketStatus(await read(child)), 'Blocked');
-		await engine.updateTicket({ workspace_id: 'ANYAG-0000', ticket_id: 'ANYAG-0003', parent_path: '/ANYAG-0001', updates: { '/Status': 'Todo' }, worklog_record: worklog });
+		await engine.updateTicket({ workspace_id: 'ANYAG-0000', ticket_id: 'ANYAG-0001/ANYAG-0003', updates: { '/Status': 'Todo' }, worklog_record: worklog });
+		assert.strictEqual(readTicketStatus(await read(child)), 'Todo');
+		await assert.rejects(engine.updateTicket({ workspace_id: 'ANYAG-0000', ticket_id: 'ANYAG-0003', parent_path: '/ANYAG-0001', updates: { '/Status': 'Done' }, worklog_record: worklog } as Parameters<TicketDataEngine['updateTicket']>[0]), /^Error: parent_path was removed: pass the Ticket Path as ticket_id/);
 		assert.strictEqual(readTicketStatus(await read(child)), 'Todo');
 		assert.strictEqual(readTicketStatus(await read(parent)), 'In Progress');
 	});

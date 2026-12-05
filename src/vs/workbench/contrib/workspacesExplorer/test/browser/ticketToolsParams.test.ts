@@ -360,4 +360,16 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		const schema = new CreateTicketTool(engine).getToolData().inputSchema as { properties: Record<string, unknown>; required: string[] };
 		assert.deepStrictEqual([schema.properties.parent_path, schema.required.includes('parent_ticket')], [undefined, true]);
 	});
+
+	test('ANYAG-0397: updateTicket: parent_path is an error; updates cannot write Ticket Path / Parent Path / Sub Tickets (use moveTicket)', async () => {
+		const before = await read('PRM-0011/PRM-0005');
+		await rejects(engine.updateTicket({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0005', parent_path: '/PRM-0011', updates: { '/Status': 'Done' }, worklog_record: worklog } as Parameters<TicketDataEngine['updateTicket']>[0]), PARENT_PATH_REMOVED);
+		for (const p of ['/Ticket Path', 'Parent Path', '/Attributes/Parent Path', '/Sub Tickets', 'ticket_path', '/Parent Ticket ID']) {
+			await rejects(engine.updateTicket({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0011/PRM-0005', updates: { [p]: 'PRM-0010', '/Status': 'Done' }, worklog_record: worklog }), new RegExp(`^Nothing was changed: '${p.replace(/\//g, '\\/')}' cannot be written\\. .*use anyagent_move_ticket \\(moveTicket\\)`));
+		}
+		assert.strictEqual(await read('PRM-0011/PRM-0005'), before, 'nothing written');
+		const res = await engine.updateTicket({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0011/PRM-0005', updates: { '/Status': 'Done' }, worklog_record: worklog });
+		assert.strictEqual(res.ticket_path, '/PRM-0011/PRM-0005');
+		assert.strictEqual(readTicketStatus(await read('PRM-0011/PRM-0005')), 'Done');
+	});
 });

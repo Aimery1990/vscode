@@ -120,8 +120,8 @@ const DELETE_TICKET_TOOL_NAME = 'anyagent_delete_ticket';
 
 export interface IUpdateTicketToolOptions {
 	workspace_id: string;
+	/** Ticket ID or Ticket Path (CI-126: no parent_path). */
 	ticket_id: string;
-	parent_path?: string;
 	updates?: Record<string, unknown>;
 	/** Replaces the ticket's labels (array of label names; [] clears them). */
 	labels?: string[];
@@ -270,6 +270,14 @@ const PROSE_UPDATE_PATHS: ReadonlySet<string> = new Set([
 ]);
 
 /** The supported spelling of an update path (exact first, then case-insensitive), or undefined for an unknown path. */
+/**
+ * CI-126: an update path naming the ticket's place (Ticket Path) or a parent / child record (Parent Path, Sub Tickets,
+ * Parent Ticket ...): never written by updateTicket (the folder is the truth; moveTicket moves a ticket).
+ */
+export function isTicketPlaceUpdatePath(rawPath: string): boolean {
+	return /^\/?(attributes\/)?(ticket[\s_-]*path|parent[\s_-]*(path|ticket([\s_-]*(id|path))?)|sub[\s_-]*tickets?|children)\/?$/i.test(rawPath.trim());
+}
+
 /** CI-126: createTicket's `parent_path` was renamed (an error, not a hidden alias). */
 export const PARENT_PATH_RENAMED_MESSAGE = 'parent_path was renamed: pass parent_ticket, the ID or Ticket Path of the ticket to create under (e.g. \'DEMO-0001\' or \'DEMO-0001/DEMO-0003\'), or \'/\' for the workspace root.';
 
@@ -1527,8 +1535,14 @@ export class TicketDataEngine {
 	}
 
 	public async updateTicket(options: IUpdateTicketToolOptions, mode: ITicketWriteMode = {}) {
+		assertNoParentPath(options);
+		// CI-126: the place of a ticket (Ticket Path) and its parent / children are its folder: not writable here
+		const placePaths = Object.keys(options.updates || {}).filter(isTicketPlaceUpdatePath);
+		if (placePaths.length > 0) {
+			throw new Error(`Nothing was changed: ${placePaths.map(p => `'${p}'`).join(', ')} cannot be written. A ticket's parent is the folder that contains it and its children are the ticket folders inside it; to give a ticket a new parent (which rewrites its Ticket Path), use anyagent_move_ticket (moveTicket) with target_parent_id.`);
+		}
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
-		let paths = wsUri ? await this.resolveTicketPaths(wsUri, options.ticket_id, options.parent_path) : undefined;
+		let paths = wsUri ? await this.resolveTicketPaths(wsUri, options.ticket_id) : undefined;
 
 		if (!paths && this.agentsManagerService) {
 			try {
