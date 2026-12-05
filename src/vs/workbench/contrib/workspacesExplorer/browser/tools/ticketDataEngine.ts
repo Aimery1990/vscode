@@ -163,25 +163,29 @@ export interface IQueryWorkspaceTreeToolOptions {
 	max_depth?: number;
 }
 
+/** The operations of anyagent_operate_ticket_table; any other value is an error. */
+export const OPERATE_TICKET_TABLE_OPERATIONS = [
+	'get_table',
+	'define_columns',
+	'insert_rows',
+	'update_rows',
+	'set_rows',
+	'delete_rows',
+	'clear_rows',
+	'bind_sqlite',
+	'save_to_sqlite',
+	'update_in_sqlite',
+	'load_from_sqlite',
+	'delete_from_sqlite',
+	'sql_query'
+] as const;
+
 export interface IOperateTicketTableToolOptions {
 	workspace_id: string;
 	ticket_id: string;
 	parent_path?: string;
 	table_field: string;
-	operation:
-	| 'get_table'
-	| 'define_columns'
-	| 'insert_rows'
-	| 'update_rows'
-	| 'set_rows'
-	| 'delete_rows'
-	| 'clear_rows'
-	| 'bind_sqlite'
-	| 'save_to_sqlite'
-	| 'update_in_sqlite'
-	| 'load_from_sqlite'
-	| 'delete_from_sqlite'
-	| 'sql_query';
+	operation: typeof OPERATE_TICKET_TABLE_OPERATIONS[number];
 	columns?: Array<{
 		name: string;
 		dataType?: string;
@@ -2142,6 +2146,10 @@ export class TicketDataEngine {
 		if (!requestedField) {
 			throw new Error(`'table_field' is required.`);
 		}
+		// CI-119: an unknown or missing operation fails before anything is read or written
+		if (!(OPERATE_TICKET_TABLE_OPERATIONS as readonly unknown[]).includes(options.operation)) {
+			throw new Error(`${options.operation ? `Unknown operation '${options.operation}'` : `'operation' is required`}. Valid operations: ${OPERATE_TICKET_TABLE_OPERATIONS.map(o => `'${o}'`).join(', ')}.`);
+		}
 
 		// CI-119: table_field must name one of the ticket's real Data Table cards (by card title or id, case-insensitively);
 		// an unknown or ambiguous name fails here, before anything is read or written
@@ -2348,6 +2356,10 @@ export class TicketDataEngine {
 			rows = [];
 			operationSummary = `Cleared all rows from table '${canonicalKey}'.`;
 		} else if (op === 'bind_sqlite') {
+			// CI-119: binding needs a SQLite file (db_path, or one the table already has); nothing is written without it
+			if (!dbPath.trim()) {
+				throw new Error(`'db_path' is required for operation 'bind_sqlite': table '${canonicalKey}' has no SQLite file yet.`);
+			}
 			dbEngine = 'sqlite';
 			operationSummary = `Bound table '${canonicalKey}' to SQLite file '${dbPath}' (table: '${tableName}').`;
 		}

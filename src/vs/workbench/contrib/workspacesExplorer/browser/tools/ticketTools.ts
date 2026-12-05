@@ -677,7 +677,7 @@ export class OperateTicketTableTool implements IToolImpl {
 							'delete_from_sqlite',
 							'sql_query'
 						],
-						description: 'Operation to perform on the table and/or bound SQLite database.'
+						description: 'Operation to perform on the table and/or bound SQLite database. Any other value is an error (listing the valid operations) and nothing is written.'
 					},
 					columns: {
 						type: 'array',
@@ -720,7 +720,7 @@ export class OperateTicketTableTool implements IToolImpl {
 					},
 					db_path: {
 						type: 'string',
-						description: 'Optional SQLite database file path (.sqlite / .db) to create or bind (relative to workspace/ticket or absolute path).'
+						description: 'Optional SQLite database file path (.sqlite / .db) to create or bind (relative to workspace/ticket or absolute path). \'bind_sqlite\' needs it unless the table already has a SQLite file; without one it is an error and nothing is written.'
 					},
 					db_table_name: {
 						type: 'string',

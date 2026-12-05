@@ -148,6 +148,21 @@ suite('anyagent_operate_ticket_table: table_field picks a real Data Table card (
 		assert.strictEqual(await read('TBL-0004'), before);
 	});
 
+	test('unknown or missing operation: error listing the valid operations, nothing written', async () => {
+		const before = await read('TBL-0001');
+		await rejects(op('TBL-0001', 'Jobs', 'drop_table' as IOperateTicketTableToolOptions['operation']),
+			/^Unknown operation 'drop_table'\. Valid operations: 'get_table', 'define_columns', .*'sql_query'\.$/);
+		await rejects(op('TBL-0001', 'Jobs', undefined as unknown as IOperateTicketTableToolOptions['operation']), /^'operation' is required\. Valid operations: 'get_table'/);
+		assert.strictEqual(await read('TBL-0001'), before);
+	});
+
+	test('bind_sqlite without a SQLite file: error, nothing written', async () => {
+		const before = await read('TBL-0001');
+		await rejects(op('TBL-0001', 'Jobs', 'bind_sqlite'), /'db_path' is required for operation 'bind_sqlite': table 'Jobs' has no SQLite file yet/);
+		await rejects(op('TBL-0001', 'Jobs', 'bind_sqlite', { db_path: '   ' }), /'db_path' is required/);
+		assert.strictEqual(await read('TBL-0001'), before);
+	});
+
 	test('two cards with the same title: the title is ambiguous, the id works', async () => {
 		await rejects(op('TBL-0005', 'Data', 'get_table'), /ambiguous.*'Data' \(id tab_a\), 'Data' \(id tab_b\).*card id/);
 		assert.strictEqual((await op('TBL-0005', 'tab_b', 'get_table')).table_field, 'Data');
