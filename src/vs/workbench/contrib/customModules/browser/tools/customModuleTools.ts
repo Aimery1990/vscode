@@ -1105,7 +1105,7 @@ export class ToggleCustomModuleStatusTool implements IToolImpl {
 					},
 					workspace_id: {
 						type: 'string',
-						description: 'Optional workspace identifier or name.'
+						description: `Optional workspace whose template is enabled / disabled. ${TEMPLATE_TOOL_WORKSPACE_RULE}`
 					}
 				},
 				required: ['module_id', 'action']
@@ -1126,7 +1126,12 @@ export class ToggleCustomModuleStatusTool implements IToolImpl {
 			}
 
 			const cleanId = params.module_id.trim().toLowerCase();
-			const workspaceUri = await resolveWorkspaceUri(this.workspacesExplorerService, params.workspace_id);
+			// CI-125: an unknown workspace_id is an error
+			const ws = await resolveTemplateToolWorkspace(this.workspacesExplorerService, params.workspace_id, 'Nothing was changed. ');
+			if (!ws.ok) {
+				return toolError(ws.error);
+			}
+			const workspaceUri = ws.uri;
 			const modules = await this.customModulesService.getCustomModules(workspaceUri);
 
 			const targetMod = modules.find(m => m.id.toLowerCase() === cleanId);

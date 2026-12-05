@@ -10,7 +10,7 @@ import { IToolImpl, IToolInvocation, IToolResult } from '../../../chat/common/to
 import { ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { ICustomModulesService } from '../../common/customModules.js';
-import { GenerateCustomModuleTool, ListCustomModulesTool } from '../../browser/tools/customModuleTools.js';
+import { GenerateCustomModuleTool, ListCustomModulesTool, ToggleCustomModuleStatusTool } from '../../browser/tools/customModuleTools.js';
 
 /*
  * CI-125: the template tools take workspace_id strictly. Omitted: the current workspace (as before); an exact code, ID
@@ -61,6 +61,19 @@ suite('CI-125 template tools: an unknown workspace_id is an error', () => {
 		assert.strictEqual((await run(tool, { module_id: 'expense', auto_open: false, workspace_id: 'Beta', fields: [{ id: 'title', label: 'Title', type: 'text' }] })).toolResultError, undefined);
 		assert.strictEqual((await run(tool, { module_id: 'expense', auto_open: false, fields: [{ id: 'title', label: 'Title', type: 'text' }] })).toolResultError, undefined);
 		assert.deepStrictEqual(s.writes, [beta.path, alpha.path]);
+		assert.match(descOf(tool), rule);
+	});
+
+	test('ANYAG-0393 toggleCustomModuleStatus: unknown workspace_id is an error and nothing is changed', async () => {
+		const s = services();
+		const tool = new ToggleCustomModuleStatusTool(s.modules, explorer);
+		const bad = await run(tool, { module_id: 'expense', action: 'disable', workspace_id: 'gamma' });
+		assert.match(String(bad.toolResultError), unknownError);
+		assert.match(String(bad.toolResultError), /Nothing was changed\./);
+		assert.deepStrictEqual([s.reads, s.writes], [[], []]);
+		assert.strictEqual((await run(tool, { module_id: 'expense', action: 'disable', workspace_id: 'ALP' })).toolResultError, undefined);
+		assert.strictEqual((await run(tool, { module_id: 'expense', action: 'enable' })).toolResultError, undefined);
+		assert.deepStrictEqual(s.reads, [alpha.path, alpha.path]);
 		assert.match(descOf(tool), rule);
 	});
 });
