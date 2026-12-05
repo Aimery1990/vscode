@@ -529,7 +529,7 @@ export class GetTicketTool implements IToolImpl {
 			displayName: localize('workflow.tool.getTicket.displayName', "Get Ticket"),
 			userDescription: localize('workflow.tool.getTicket.userDescription', "Retrieve ticket details, fields, custom metadata, and output"),
 			modelDescription: 'Fetch ONE ticket: {success, ticketId, ticketName, ticketType, entityUri, title, description, status, priority, customMetadata (each card value by its label), outputs, subWorkflow (Sub-Workflow tickets only)}. To search for several tickets by type / status / title / folder, use GET_TICKETS. '
-				+ 'ticket_id_or_path is matched in this order: (1) the ticket ID (e.g. "DEMO-0003", any case) in any open workspace; when several tickets have that ID, the one inside workspace_uri, otherwise an "Ambiguous ticket" error listing their folders; (2) the folder name, title, or the end of the folder path (e.g. "DEMO-0001/DEMO-0003"), preferring tickets inside workspace_uri; several matches without an exact ID / folder name match are an "Ambiguous ticket" error; (3) an absolute folder path or file:// URI (always unambiguous: use it to pick one of several same-named tickets); (4) a path relative to workspace_uri (then to the workspace root and up to 3 parent folders, then every open workspace). Not found is an error. '
+				+ 'ticket_id_or_path is matched in this order: (1) the ticket ID (e.g. "DEMO-0003", any case) among the tickets of the open workspaces; when several tickets have that ID, the one inside workspace_uri, otherwise an "Ambiguous ticket" error listing their folders; (2) the folder name, title, file:// URI or end of the folder path (e.g. "DEMO-0001/DEMO-0003"), matched in every open workspace, not only workspace_uri; several matches are an "Ambiguous ticket" error unless one of them has exactly that ID / folder name (then the first such one); (3) an existing absolute folder path or file:// URI (use it to pick one of several same-named tickets); (4) <folder>/<ticket_id_or_path> for folder = workspace_uri, then its workspace root, up to 3 parent folders, then every open workspace; (5) a folder name, ID or title among the sub-folders of those folders. Not found is an error. '
 				+ `field (optional) returns only one value instead of the whole ticket: a top-level field (${GET_TICKET_TOP_LEVEL_FIELDS.join(', ')}), else an Output item by its label, else a card value by its label (exact name first, then any case); the result is {ticketId, entityUri, field, value}. A field the ticket does not have is an error that lists the fields it has.`,
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
@@ -539,7 +539,7 @@ export class GetTicketTool implements IToolImpl {
 				properties: {
 					workspace_uri: {
 						type: 'string',
-						description: 'The workspace folder (absolute path or file:// URI). Relative ticket paths are resolved against it first, and a ticket inside it wins over a same-ID / same-name ticket elsewhere.'
+						description: 'The workspace folder (absolute path or file:// URI). A ticket inside it wins over other tickets with the same ID; a relative path that matches no known ticket is joined to it first.'
 					},
 					ticket_id_or_path: {
 						type: 'string',
