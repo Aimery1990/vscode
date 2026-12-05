@@ -141,4 +141,20 @@ suite('ANYAG-0371 generateCustomModule: ignored inputs are visible, the result n
 		const res = await invoke(tool, { module_id: 'trip', module_name: 'Trip', auto_open: false, fields: [{ id: 'city', label: 'City', type: 'text' }] });
 		assert.deepStrictEqual(json(res).changes.cards.added, ['Title (title, text)', 'City (city, text)']);
 	});
+
+	test('CI-123b: a new Data Table card is saved with tableAutoWriteDb false; a given value or an existing table keeps its value', async () => {
+		const { tool, saved } = createTool([{ ...savedTemplate(), fields: [...savedTemplate().fields!, { id: 'old_jobs', label: 'Old Jobs', type: 'table' }] }]);
+		await invoke(tool, {
+			module_id: 'expense', auto_open: false, fields: [
+				...savedTemplate().fields!.filter(f => f.id !== 'title'),
+				{ id: 'jobs', label: 'Jobs', type: 'table' },
+				{ id: 'auto_jobs', label: 'Auto Jobs', type: 'table', config: { tableAutoWriteDb: true } },
+				{ id: 'old_jobs', label: 'Old Jobs', type: 'table' }
+			]
+		});
+		const fields = saved[0][0].fields!;
+		assert.strictEqual(fields.find(f => f.id === 'jobs')?.tableAutoWriteDb, false);
+		assert.strictEqual(fields.find(f => f.id === 'auto_jobs')?.tableAutoWriteDb, true);
+		assert.strictEqual(fields.find(f => f.id === 'old_jobs')?.tableAutoWriteDb, undefined, 'an existing card is not rewritten');
+	});
 });

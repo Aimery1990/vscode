@@ -56,7 +56,7 @@ suite('anyagent_operate_ticket_table: Write changes to the database automaticall
 		const line = (await read(id)).split('\n').find(l => l.startsWith('  - **Jobs**:'));
 		return line ? JSON.parse(line.slice('  - **Jobs**:'.length).trim()) : undefined;
 	};
-	const ticket = async (id: string, template: 'auto' | 'confirm', extra: Record<string, unknown> = {}) =>
+	const ticket = async (id: string, template: 'auto' | 'confirm' | 'unset', extra: Record<string, unknown> = {}) =>
 		write(md(id), ticketMd(id, template, { Title: 'T', Jobs: tableValue(extra) }));
 
 	setup(async () => {
@@ -64,7 +64,8 @@ suite('anyagent_operate_ticket_table: Write changes to the database automaticall
 		fileService = disposables.add(new FileService(new NullLogService()));
 		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
 		await write(URI.joinPath(ws, '.agents', 'ticket.md'), '# WS\n\n## Overview\n\n- **Workspace ID**: DBW-0000\n- **Ticket ID**: DBW-0000\n- **Ticket Type**: workspace\n- **Status**: Todo\n');
-		await write(URI.joinPath(ws, '.agents', 'entity_type', 'auto.yaml'), stringifyYaml({ id: 'auto', name: 'Auto', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'table_1', label: 'Jobs', type: 'table' }] }));
+		await write(URI.joinPath(ws, '.agents', 'entity_type', 'auto.yaml'), stringifyYaml({ id: 'auto', name: 'Auto', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'table_1', label: 'Jobs', type: 'table', tableAutoWriteDb: true }] }));
+		await write(URI.joinPath(ws, '.agents', 'entity_type', 'unset.yaml'), stringifyYaml({ id: 'unset', name: 'Unset', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'table_1', label: 'Jobs', type: 'table' }] }));
 		await write(URI.joinPath(ws, '.agents', 'entity_type', 'confirm.yaml'), stringifyYaml({ id: 'confirm', name: 'Confirm', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'table_1', label: 'Jobs', type: 'table', tableAutoWriteDb: false }] }));
 		const wsService = {
 			getWorkspaces: async () => [{ name: 'Dbw', code: 'DBW', uri: ws, isCurrent: true }],
@@ -95,7 +96,16 @@ suite('anyagent_operate_ticket_table: Write changes to the database automaticall
 	});
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('checked (default): every change is written, delete_rows and clear_rows included', async () => {
+	test('CI-123b: neither the template nor the ticket sets it: unchecked, the write waits on the card', async () => {
+		await ticket('DBW-0009', 'unset');
+		const res = await op('DBW-0009', 'insert_rows', { rows: [{ id: 3, name: 'c' }] });
+		assert.deepStrictEqual([res.database_write, res.auto_write_db, res.pending_database_writes], ['pending_user_confirmation', false, 1]);
+		assert.deepStrictEqual(calls.map(c => c.action), ['inspect_schema'], 'nothing was written to the database');
+		await ticket('DBW-0010', 'unset', { autoWriteDb: true });
+		assert.strictEqual((await op('DBW-0010', 'clear_rows')).database_write, 'written', 'the ticket value still wins');
+	});
+
+	test('checked: every change is written, delete_rows and clear_rows included', async () => {
 		await ticket('DBW-0001', 'auto');
 		const ins = await op('DBW-0001', 'insert_rows', { rows: [{ id: 3, name: 'c' }] });
 		assert.deepStrictEqual([ins.database_write, ins.auto_write_db], ['written', true]);

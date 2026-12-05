@@ -222,6 +222,8 @@ export function createComponentField(item: IComponentPaletteItem, fields: readon
 			field.tableDbPath = '';
 			field.tableDbTableName = label.toLowerCase().replace(/[^a-z0-9_]/g, '_');
 			field.tableAutoSyncDb = false;
+			// CI-123b: saved unchecked on purpose, so the state is visible in the template
+			field.tableAutoWriteDb = false;
 			break;
 		}
 		case 'output':

@@ -529,7 +529,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								},
 								tableDbPath: {
 									type: 'string',
-									description: 'Optional SQLite database file path (.db / .sqlite) if type is \'table\'.'
+									description: 'Optional SQLite database file path (.db / .sqlite) if type is \'table\'. The table\'s tableAutoWriteDb ("Write changes to the database automatically", in config) defaults to false: a new Data Table card is saved unchecked, so every change asks the user before writing; set true only when the user asks for automatic writes.'
 								},
 								tableDbTableName: {
 									type: 'string',
@@ -861,6 +861,11 @@ export class GenerateCustomModuleTool implements IToolImpl {
 							return toolError(configError);
 						}
 						normalizeCardProseSettings(cleanField, merged, `fields[${idx}]`, textNormalized);
+					}
+
+					// CI-123b: a new Data Table card is saved with "Write changes to the database automatically" unchecked (visible state)
+					if (fieldType === 'table' && typeof cleanField.tableAutoWriteDb !== 'boolean' && (!existingFieldMatch || existingFieldMatch.type !== 'table')) {
+						cleanField.tableAutoWriteDb = false;
 					}
 
 					if (fieldType === 'parameters' && Array.isArray(f.parameters)) {

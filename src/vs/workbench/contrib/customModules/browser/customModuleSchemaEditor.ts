@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { effectiveTableAutoWriteDb, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL } from '../common/tableDbWrite.js';
+import { effectiveTableAutoWriteDb, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, tableAutoWriteDbStateText } from '../common/tableDbWrite.js';
 import { BUILT_IN_TEMPLATE_CATEGORY, getBuiltInTemplateDeleteMessage, isBuiltInTemplate } from '../common/builtInTemplates.js';
 import { buildTicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
 import { $, addDisposableListener, append, clearNode, Dimension, getActiveDocument, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
@@ -12197,12 +12197,20 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}));
 					const autoWriteCheck = append(autoWriteLabel, $('input', { type: 'checkbox' })) as HTMLInputElement;
 					autoWriteCheck.checked = effectiveTableAutoWriteDb(field.tableAutoWriteDb);
-					autoWriteCheck.onchange = () => {
-						field.tableAutoWriteDb = autoWriteCheck.checked;
-						this._syncDraft();
-					};
 					append(autoWriteLabel, $('span', {}, TABLE_AUTO_WRITE_DB_LABEL));
 					autoWriteLabel.title = TABLE_AUTO_WRITE_DB_HINT;
+					// CI-123b: a short state text, so the unchecked default is obvious
+					const autoWriteState = append(autoWriteLabel, $('span.table-auto-write-db-state', { style: 'font-size: 11px; margin-left: 4px;' }));
+					const paintAutoWriteState = () => {
+						autoWriteState.textContent = tableAutoWriteDbStateText(autoWriteCheck.checked);
+						autoWriteState.style.color = autoWriteCheck.checked ? 'var(--vscode-descriptionForeground)' : 'var(--vscode-editorWarning-foreground)';
+					};
+					paintAutoWriteState();
+					autoWriteCheck.onchange = () => {
+						field.tableAutoWriteDb = autoWriteCheck.checked;
+						paintAutoWriteState();
+						this._syncDraft();
+					};
 
 					// Step 1: DB Engine + SQLite File Path + Select / Create New SQLite File
 					const dbPathRow = append(dbSection, $('div', {

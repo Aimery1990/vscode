@@ -143,6 +143,8 @@ suite('componentPalette', () => {
 		assert.strictEqual(container.itemFields?.length, 2);
 		const otherContainer = createComponentField(findPaletteItem('dynamic_list')!, fields, context);
 		assert.notStrictEqual(container.itemFields, otherContainer.itemFields, 'nested defaults are not shared');
+		// CI-123b: a new Data Table is saved with "Write changes to the database automatically" unchecked
+		assert.strictEqual(createComponentField(findPaletteItem('table')!, fields, context).tableAutoWriteDb, false);
 	});
 
 	test('a reusable class becomes a Container bound to the class', () => {

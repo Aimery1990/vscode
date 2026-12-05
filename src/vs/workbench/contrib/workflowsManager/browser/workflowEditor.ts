@@ -21114,6 +21114,7 @@ export class WorkflowEditor extends EditorPane {
 			tableRows: compType === 'table' ? [] : undefined,
 			tableDbEngine: compType === 'table' ? 'sqlite' : undefined,
 			tableAutoSyncDb: compType === 'table' ? false : undefined,
+			tableAutoWriteDb: compType === 'table' ? false : undefined,
 			sshHost: compType === 'ssh' ? '' : undefined,
 			sshPort: compType === 'ssh' ? 22 : undefined,
 			sshUser: compType === 'ssh' ? 'root' : undefined,

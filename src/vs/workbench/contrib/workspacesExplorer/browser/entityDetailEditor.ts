@@ -134,7 +134,7 @@ import { createPythonTimeLimitRow, pythonTimeLimitRowValue } from '../../customM
 import { PYTHON_TIME_LIMIT_KEY, parsePythonTimeLimitSec, pickPythonTimeLimitSetting } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from '../../customModules/browser/shellComponentView.js';
 import { IHumanDecisionService, IPendingHumanDecision, buildHumanDecision, parseButtonGroupValue } from '../../workflowsManager/common/humanDecision.js';
-import { confirmedTableDbWriteOperation, effectiveTableAutoWriteDb, IPendingTableDbWrite, isTableDbWriteDecision, ITableDbWriteChoice, keptTableValueOf, parsePendingTableDbWrites, rowsAfterConfirmedWrite, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, TABLE_DB_SKIP_BUTTON, TABLE_DB_WRITE_BUTTON } from '../../customModules/common/tableDbWrite.js';
+import { confirmedTableDbWriteOperation, effectiveTableAutoWriteDb, IPendingTableDbWrite, isTableDbWriteDecision, ITableDbWriteChoice, keptTableValueOf, parsePendingTableDbWrites, rowsAfterConfirmedWrite, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, tableAutoWriteDbStateText, TABLE_DB_SKIP_BUTTON, TABLE_DB_WRITE_BUTTON } from '../../customModules/common/tableDbWrite.js';
 import { getPathForFile } from '../../../../platform/dnd/browser/dnd.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
@@ -16527,14 +16527,26 @@ ${rawErr}
 			const autoWriteInput = document.createElement('input');
 			autoWriteInput.type = 'checkbox';
 			autoWriteInput.checked = effectiveTableAutoWriteDb(tableSchemaField?.tableAutoWriteDb, ticketAutoWriteDb);
+			// CI-123b: a short state text, so the unchecked default is obvious
+			const autoWriteState = document.createElement('span');
+			autoWriteState.className = 'table-auto-write-db-state';
+			autoWriteState.style.fontSize = '11px';
+			autoWriteState.style.marginLeft = '4px';
+			const paintAutoWriteState = () => {
+				autoWriteState.textContent = tableAutoWriteDbStateText(autoWriteInput.checked);
+				autoWriteState.style.color = autoWriteInput.checked ? 'var(--vscode-descriptionForeground)' : 'var(--vscode-editorWarning-foreground)';
+			};
+			paintAutoWriteState();
 			autoWriteInput.onchange = () => {
 				ticketAutoWriteDb = autoWriteInput.checked;
+				paintAutoWriteState();
 				persistNow();
 			};
 			autoWriteWrap.appendChild(autoWriteInput);
 			const autoWriteText = document.createElement('span');
 			autoWriteText.textContent = TABLE_AUTO_WRITE_DB_LABEL;
 			autoWriteWrap.appendChild(autoWriteText);
+			autoWriteWrap.appendChild(autoWriteState);
 			dbTopRow.appendChild(autoWriteWrap);
 
 			// CI-123: AI changes that were not written to the database yet: Write to Database / Don't Write

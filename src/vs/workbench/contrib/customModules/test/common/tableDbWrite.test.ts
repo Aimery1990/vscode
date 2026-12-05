@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { getComponentProps } from '../../common/componentRegistry.js';
 import {
-	buildRowsWhereClause, buildRowWriteStatements, confirmedTableDbWriteOperation, createPendingTableDbWrite, sqlCellLiteral, decideTableDbWrite, effectiveTableAutoWriteDb, isTableDbWriteDecision, keptTableValueOf,
+	buildRowsWhereClause, buildRowWriteStatements, confirmedTableDbWriteOperation, createPendingTableDbWrite, sqlCellLiteral, decideTableDbWrite, effectiveTableAutoWriteDb, tableAutoWriteDbStateText, isTableDbWriteDecision, keptTableValueOf,
 	parsePendingTableDbWrites, planOperateTableDbWrite, planSqlStatementDbWrite, rowsAfterConfirmedWrite, TABLE_DB_WRITE_BUTTONS
 } from '../../common/tableDbWrite.js';
 
@@ -16,12 +16,15 @@ suite('Data Table: Write changes to the database automatically (CI-123)', () => 
 	const cols = [{ name: 'id', dataType: 'INTEGER', primaryKey: true }, { name: 'name', dataType: 'TEXT' }];
 	const base = { columns: cols, rows: [{ id: 1, name: 'a' }], tableName: 'jobs', dbPath: '/tmp/x/jobs.db' };
 
-	test('option: the ticket value wins, then the template, else on (tables keep writing as before)', () => {
-		assert.strictEqual(effectiveTableAutoWriteDb(undefined, undefined), true);
+	test('option: the ticket value wins, then the template, else off (CI-123b: every change asks first)', () => {
+		assert.strictEqual(effectiveTableAutoWriteDb(undefined, undefined), false);
+		assert.strictEqual(effectiveTableAutoWriteDb(true, undefined), true);
+		assert.strictEqual(effectiveTableAutoWriteDb(undefined, true), true);
 		assert.strictEqual(effectiveTableAutoWriteDb(false, undefined), false);
 		assert.strictEqual(effectiveTableAutoWriteDb(false, true), true);
 		assert.strictEqual(effectiveTableAutoWriteDb(true, false), false);
-		assert.strictEqual(effectiveTableAutoWriteDb('no', 'yes'), true, 'non-boolean values are ignored');
+		assert.strictEqual(effectiveTableAutoWriteDb('no', 'yes'), false, 'non-boolean values are ignored');
+		assert.strictEqual(tableAutoWriteDbStateText(false), 'Each change asks before writing to the database');
 	});
 
 	test('the option is an AI-writable (config) setting declared in the registry', () => {
@@ -29,7 +32,7 @@ suite('Data Table: Write changes to the database automatically (CI-123)', () => 
 		assert.ok(prop);
 		assert.strictEqual(prop.role ?? 'config', 'config');
 		assert.strictEqual(prop.kind, 'boolean');
-		assert.strictEqual(prop.default, true);
+		assert.strictEqual(prop.default, false);
 	});
 
 	test('which operations write: rows, columns, explicit SQLite ops, SQL that changes data; reads do not', () => {

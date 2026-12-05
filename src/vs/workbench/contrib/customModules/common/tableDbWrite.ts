@@ -14,14 +14,19 @@ import { effectiveTableColumns, ISqlTableColumn, normalizeTableColumnType, planT
  * This file is the pure part (option value, the write an operation needs, what to do with it, texts).
  */
 
-/** Value of the option when neither the template nor the ticket sets it: on (what tables did before CI-123). */
-export const TABLE_AUTO_WRITE_DB_DEFAULT = true;
+/** Value of the option when neither the template nor the ticket sets it: off, every change asks first (CI-123b). */
+export const TABLE_AUTO_WRITE_DB_DEFAULT = false;
 
 export const TABLE_AUTO_WRITE_DB_LABEL = 'Write changes to the database automatically';
 
-export const TABLE_AUTO_WRITE_DB_HINT = 'On: every change of the rows by a run or by AI (insert, update, delete, clear, set rows, SQL that changes data, new columns) is written to the bound SQLite file at once. Off: nothing is written until you decide. A run pauses at this card with "Write to Database" / "Don\'t Write"; a change by AI stays on this ticket\'s table and waits on this card with the same two buttons.';
+export const TABLE_AUTO_WRITE_DB_HINT = 'On: every change of the rows by a run or by AI (insert, update, delete, clear, set rows, SQL that changes data, new columns) is written to the bound SQLite file at once. Off (the default): nothing is written until you decide. A run pauses at this card with "Write to Database" / "Don\'t Write"; a change by AI stays on this ticket\'s table and waits on this card with the same two buttons.';
 
-/** The option in effect: the ticket's own value wins, then the template's, else on. */
+/** Short state text shown next to the checkbox, so the unchecked state is obvious (CI-123b). */
+export function tableAutoWriteDbStateText(autoWriteDb: boolean): string {
+	return autoWriteDb ? 'Each change is written to the database at once' : 'Each change asks before writing to the database';
+}
+
+/** The option in effect: the ticket's own value wins, then the template's, else off (CI-123b). */
 export function effectiveTableAutoWriteDb(templateValue: unknown, ticketValue?: unknown): boolean {
 	if (typeof ticketValue === 'boolean') {
 		return ticketValue;
