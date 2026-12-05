@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	buildDependentsIndex, evaluateDependencies, IOutcomeRecord, IPropagationStep, latestOutcome, parseDependsOn, parseDerivedOutcome, propagateDependencies,
+	buildDependentsIndex, evaluateDependencies, IOutcomeRecord, IPropagationStep, latestOutcome, parseDependsOn, parseDependsOnEntries, parseDerivedOutcome, propagateDependencies,
 	readDependsOn, readFollowDependencies, serializeDerivedOutcome, setDependsOnLine, setFollowDependenciesLine,
 	workflowRunOutcome
 } from '../../common/ticketDependencies.js';
@@ -34,6 +34,10 @@ suite('ticketDependencies (CI-59)', () => {
 		assert.deepStrictEqual(parseDependsOn('anyag-0120, ANYAG-0122 ANYAG-0120'), ['ANYAG-0120', 'ANYAG-0122']);
 		assert.deepStrictEqual(parseDependsOn('None'), []);
 		assert.deepStrictEqual(parseDependsOn(undefined), []);
+		// CI-130: an entry marked (Invalid) is no dependency
+		assert.deepStrictEqual(parseDependsOn('ANYAG-0120 (Invalid), anyag-0122'), ['ANYAG-0122']);
+		assert.deepStrictEqual(parseDependsOn('ANYAG-0120 (invalid)'), []);
+		assert.deepStrictEqual(parseDependsOnEntries('ANYAG-0120 (Invalid), anyag-0122'), [{ id: 'ANYAG-0120', invalid: true }, { id: 'ANYAG-0122', invalid: false }]);
 		assert.deepStrictEqual(readDependsOn(TICKET), []);
 		const withDeps = setDependsOnLine(TICKET, ['ANYAG-0120', 'ANYAG-0122']);
 		assert.ok(withDeps.includes('- **Linked By**: None\n- **Depends On**: ANYAG-0120, ANYAG-0122\n'));

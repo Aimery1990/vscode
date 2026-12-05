@@ -6,7 +6,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname, isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { computeTicketPath, editRelationIds, formatBatchMoveProblems, IBatchMoveItem, IBatchMoveProblem, planBatchTicketMove, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, normalizeTicketPath, planRelationFixes, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, removeIdsFromRelations, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
+import { computeTicketPath, editRelationIds, formatBatchMoveProblems, IBatchMoveItem, IBatchMoveProblem, planBatchTicketMove, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, markIdsInvalidInRelations, normalizeTicketPath, planRelationFixes, readInvalidRelationIds, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
 import { setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from '../common/ticketChangeLog.js';
@@ -93,11 +93,17 @@ export interface IWorkspaceTicket {
 	readonly content: string;
 }
 
-export interface ITicketReferenceCleanup {
+/** CI-130: one relation entry marked `(Invalid)` by a delete: on ticket `ticket_id`, field `field`, the entry naming `id`. */
+export interface ITicketReferenceInvalidation {
 	ticket_id: string;
 	ticket_path: string;
-	fields: TicketRelationField[];
-	removed_ids: string[];
+	field: TicketRelationField;
+	id: string;
+}
+
+/** CI-130: a relation entry that should have been marked `(Invalid)` but was not (its ticket.md could not be written). */
+export interface ITicketReferenceInvalidationFailure extends ITicketReferenceInvalidation {
+	error: string;
 }
 
 export interface ITicketReferenceFailure {
@@ -125,8 +131,14 @@ export interface ITicketDeleteResult {
 	mode: 'remove' | 'trash';
 	status_set_to?: string;
 	cascaded_child_tickets: string[];
-	references_cleaned: ITicketReferenceCleanup[];
-	references_failed: ITicketReferenceFailure[];
+	/**
+	 * CI-130: the relation entries marked `(Invalid)` (kept, not removed): on every other ticket, the entries naming the
+	 * deleted ticket or one of its children; in `remove` mode also the deleted tickets' own entries naming a surviving
+	 * ticket (their files stay).
+	 */
+	references_invalidated: ITicketReferenceInvalidation[];
+	/** CI-130: the entries that could not be marked (with the error), one per entry. */
+	references_failed: ITicketReferenceInvalidationFailure[];
 	/** IDs listed in the deleted tickets' own Link To / Linked By / Depends On that are no ticket of the workspace. */
 	unresolved_references: string[];
 	records_written: string[];
@@ -142,8 +154,12 @@ export interface ITicketLinkChange {
 	ticket_id: string;
 	ticket_path: string;
 	field: TicketRelationField;
+	/** Valid IDs only. */
 	before: string[];
 	after: string[];
+	/** CI-130: the invalid entries before / after, only when there were any. */
+	invalid_before?: string[];
+	invalid_after?: string[];
 }
 
 export interface IManageTicketLinksResult {
@@ -158,6 +174,11 @@ export interface IManageTicketLinksResult {
 	/** Tickets whose lists already were as requested. */
 	unchanged: string[];
 	failed: ITicketReferenceFailure[];
+	/**
+	 * CI-130: the invalid entries (`ID (Invalid)`: a deleted / removed ticket) left in the edited lists of the sources and
+	 * of the changed tickets, per ticket and field. They are no links: never part of `before` / `after`.
+	 */
+	invalid_links: { ticket_id: string; ticket_path: string; field: TicketRelationField; ids: string[] }[];
 }
 
 /** A ticket reference (ID or Ticket Path, e.g. `ANYAG-0001/ANYAG-0003`) that does not name exactly one ticket. */
@@ -322,37 +343,48 @@ export class TicketRelationOps {
 	}
 
 	/**
-	 * Removes the IDs `ids` from Link To / Linked By / Depends On of every ticket of `tickets` that is not in `skip`.
-	 * Each change is written (and recorded in that ticket's work log) as `actor`; failures are listed, never swallowed.
+	 * CI-130: marks the entries naming one of `ids` in Link To / Linked By / Depends On of every ticket of `tickets` that
+	 * is not in `skip` as `(Invalid)` (the entries stay, so a person still sees what was linked). Each ticket.md is
+	 * written once (atomically when the file system can), recorded as `actor`; entries already invalid stay as they are.
+	 * Every marked entry is listed in `invalidated`, every entry of a ticket that could not be written in `failed`.
 	 */
-	async removeReferences(tickets: readonly IWorkspaceTicket[], ids: readonly string[], skip: readonly IWorkspaceTicket[], actor: TicketChangeActorInput): Promise<{ cleaned: ITicketReferenceCleanup[]; failed: ITicketReferenceFailure[] }> {
-		const cleaned: ITicketReferenceCleanup[] = [];
-		const failed: ITicketReferenceFailure[] = [];
+	async invalidateReferences(tickets: readonly IWorkspaceTicket[], ids: readonly string[], skip: readonly IWorkspaceTicket[], actor: TicketChangeActorInput): Promise<{ invalidated: ITicketReferenceInvalidation[]; failed: ITicketReferenceInvalidationFailure[] }> {
+		const invalidated: ITicketReferenceInvalidation[] = [];
+		const failed: ITicketReferenceInvalidationFailure[] = [];
 		let dependsOnChanged = false;
 		for (const t of tickets) {
 			if (skip.some(s => isEqual(s.folderUri, t.folderUri))) {
 				continue;
 			}
-			const referenced = TICKET_RELATION_FIELDS.flatMap(f => readRelationIds(t.content, f)).filter(v => ids.some(id => sameTicketId(id, v)));
-			if (referenced.length === 0) {
-				continue;
-			}
-			try {
-				const current = await readTicketFileResolved(this.fileService, t.ticketMdUri);
-				const r = removeIdsFromRelations(current, ids);
-				if (r.fields.length > 0) {
-					await writeTicketFile(this.fileService, t.ticketMdUri, r.text, actor);
-					dependsOnChanged ||= r.fields.includes('Depends On');
-					cleaned.push({ ticket_id: t.id, ticket_path: t.ticketPath, fields: r.fields, removed_ids: [...new Set(referenced.map(v => v.toUpperCase()))] });
-				}
-			} catch (err) {
-				failed.push({ ticket_id: t.id, ticket_path: t.ticketPath, error: errorText(err) });
-			}
+			const r = await this._markInvalid(t, ids, actor);
+			invalidated.push(...r.invalidated);
+			failed.push(...r.failed);
+			dependsOnChanged ||= r.invalidated.some(i => i.field === 'Depends On');
 		}
 		if (dependsOnChanged) {
 			invalidateTicketDependencyIndex(this.fileService);
 		}
-		return { cleaned, failed };
+		return { invalidated, failed };
+	}
+
+	/** CI-130: marks the valid entries of one ticket naming `ids` as `(Invalid)` and writes the ticket.md (once). */
+	private async _markInvalid(t: IWorkspaceTicket, ids: readonly string[], actor: TicketChangeActorInput): Promise<{ invalidated: ITicketReferenceInvalidation[]; failed: ITicketReferenceInvalidationFailure[] }> {
+		const where = { ticket_id: t.id, ticket_path: t.ticketPath };
+		const planned = markIdsInvalidInRelations(t.content, ids).marked;
+		if (planned.length === 0) {
+			return { invalidated: [], failed: [] };
+		}
+		try {
+			const current = await readTicketFileResolved(this.fileService, t.ticketMdUri);
+			const r = markIdsInvalidInRelations(current, ids);
+			if (r.marked.length > 0) {
+				await writeTicketFile(this.fileService, t.ticketMdUri, r.text, actor);
+			}
+			return { invalidated: r.marked.map(m => ({ ...where, field: m.field, id: m.id })), failed: [] };
+		} catch (err) {
+			const error = errorText(err);
+			return { invalidated: [], failed: planned.map(m => ({ ...where, field: m.field, id: m.id, error })) };
+		}
 	}
 
 	/** Writes one change record (a work log entry) on a ticket. */
@@ -469,11 +501,16 @@ export class TicketRelationOps {
 			const r = editRelationIds(p.text, field, e);
 			p.text = r.text;
 			if (r.changed) {
-				const prev = p.changes.find(c => c.field === field);
-				if (prev) {
-					prev.after = r.after;
-				} else {
-					p.changes.push({ ticket_id: t.id, ticket_path: t.ticketPath, field, before: r.before, after: r.after });
+				let c = p.changes.find(x => x.field === field);
+				if (!c) {
+					c = { ticket_id: t.id, ticket_path: t.ticketPath, field, before: r.before, after: r.after, invalid_before: r.invalidBefore };
+					p.changes.push(c);
+				}
+				c.after = r.after;
+				c.invalid_after = r.invalidAfter;
+				if (c.invalid_before?.length === 0 && r.invalidAfter.length === 0) {
+					delete c.invalid_before;
+					delete c.invalid_after;
 				}
 			}
 			return r;
@@ -510,7 +547,7 @@ export class TicketRelationOps {
 		}
 
 		const result: IManageTicketLinksResult = {
-			success: true, action, link_type: linkType, sources: sources.map(s => s.id), source_paths: sources.map(s => s.ticketPath), targets: targetIds, changes: [], unchanged: [], failed: []
+			success: true, action, link_type: linkType, sources: sources.map(s => s.id), source_paths: sources.map(s => s.ticketPath), targets: targetIds, changes: [], unchanged: [], failed: [], invalid_links: []
 		};
 		for (const [t, p] of plans) {
 			const original = await readTicketFileResolved(this.fileService, t.ticketMdUri).catch(() => undefined);
@@ -525,6 +562,16 @@ export class TicketRelationOps {
 				result.changes.push(...p.changes);
 			} catch (err) {
 				result.failed.push({ ticket_id: t.id, ticket_path: t.ticketPath, error: errorText(err) });
+			}
+		}
+		// CI-130: the invalid entries left in the edited lists, shown apart from the links
+		const fields: TicketRelationField[] = linkType === 'depends_on' ? ['Depends On'] : ['Link To', 'Linked By'];
+		for (const [t, p] of plans) {
+			for (const field of fields) {
+				const ids = readInvalidRelationIds(p.text, field);
+				if (ids.length > 0) {
+					result.invalid_links.push({ ticket_id: t.id, ticket_path: t.ticketPath, field, ids });
+				}
 			}
 		}
 		if (linkType === 'depends_on') {
@@ -759,7 +806,7 @@ export class TicketRelationOps {
 				let text = before;
 				const changes: string[] = [];
 				for (const field of TICKET_RELATION_FIELDS) {
-					const r = editRelationIds(text, field, { add: fix.add[field] || [], remove: fix.remove[field] || [] });
+					const r = editRelationIds(text, field, { add: fix.add[field] || [], remove: fix.remove[field] || [], keepInvalid: true });
 					if (r.changed) {
 						text = r.text;
 						changes.push(`${field}: ${r.before.join(', ') || 'None'} -> ${r.after.join(', ') || 'None'}`);
@@ -788,10 +835,11 @@ export class TicketRelationOps {
 	}
 
 	/**
-	 * Deletes the ticket in `folderUri` with all its child tickets (CI-118): first removes the references to each of
-	 * them from Link To / Linked By / Depends On of every other ticket of the workspace and records the deletion on
-	 * each of them (not on the parent), then marks each one Removed (`remove`) or moves the folder to the OS trash
-	 * (`trash`). Nothing is swallowed: the result lists what was cleaned and what failed.
+	 * Deletes the ticket in `folderUri` with all its child tickets (CI-118): first marks the references to each of them
+	 * in Link To / Linked By / Depends On of every other ticket of the workspace `(Invalid)` (CI-130: kept, not removed;
+	 * in `remove` mode the deleted tickets' own entries naming surviving tickets too, as their files stay) and records
+	 * the deletion on each of them (not on the parent), then marks each one Removed (`remove`) or moves the folder to the
+	 * OS trash (`trash`). Nothing is swallowed: the result lists every entry marked and every entry that failed.
 	 */
 	async deleteTicketTree(folderUri: URI, options: ITicketDeleteOptions): Promise<ITicketDeleteResult> {
 		const workspaceRoot = options.workspaceRoot ?? await this.workspaceRootOf(folderUri);
@@ -811,23 +859,37 @@ export class TicketRelationOps {
 		const ids = subtree.map(t => t.id);
 		const result: ITicketDeleteResult = {
 			success: false, partial: false, ticket_id: target.id, ticket_path: target.ticketPath, mode: options.mode,
-			cascaded_child_tickets: children.map(c => c.id), references_cleaned: [], references_failed: [], unresolved_references: [],
+			cascaded_child_tickets: children.map(c => c.id), references_invalidated: [], references_failed: [], unresolved_references: [],
 			records_written: [], records_failed: [], status_failed: [], moved_to_os_trash: false, errors: []
 		};
 		const known = (id: string) => all.some(t => sameTicketId(t.id, id));
 		result.unresolved_references = [...new Set(subtree.flatMap(t => TICKET_RELATION_FIELDS.flatMap(f => readRelationIds(t.content, f))).filter(id => !known(id)).map(id => id.toUpperCase()))];
 
-		// 1. references in every other ticket of the workspace
-		const refs = await this.removeReferences(all, ids, subtree, options.actor);
-		result.references_cleaned = refs.cleaned;
+		// 1. CI-130: references in every other ticket of the workspace are marked Invalid (kept)
+		const refs = await this.invalidateReferences(all, ids, subtree, options.actor);
+		result.references_invalidated = refs.invalidated;
 		result.references_failed = refs.failed;
+		// in remove mode the files stay: their own entries naming a surviving ticket are marked Invalid too
+		if (options.mode === 'remove') {
+			const survivors = all.filter(t => !subtree.includes(t)).map(t => t.id).filter(id => !ids.some(d => sameTicketId(d, id)));
+			let dependsOnChanged = false;
+			for (const t of subtree) {
+				const own = await this._markInvalid(t, survivors, options.actor);
+				result.references_invalidated.push(...own.invalidated);
+				result.references_failed.push(...own.failed);
+				dependsOnChanged ||= own.invalidated.some(i => i.field === 'Depends On');
+			}
+			if (dependsOnChanged) {
+				invalidateTicketDependencyIndex(this.fileService);
+			}
+		}
 
 		// 2. a record on the ticket and on each child (before anything is trashed)
-		const cleanedIn = refs.cleaned.map(c => c.ticket_id);
+		const markedIn = [...new Set(refs.invalidated.map(c => c.ticket_id))];
 		for (const t of subtree) {
 			const what = options.mode === 'trash' ? 'Moved to the Trash' : 'Removed from the workspace';
 			const via = t === target ? '' : ` with its parent ticket ${target.id}`;
-			const links = cleanedIn.length > 0 ? `; references removed from ${cleanedIn.join(', ')}` : '';
+			const links = markedIn.length > 0 ? `; references marked Invalid in ${markedIn.join(', ')}` : '';
 			try {
 				await this.recordChange(t, options.actor, 'ticket_deleted', options.mode === 'trash' ? 'Deleted' : 'Removed', t.status || 'None', `${what}${via} (${options.source})${links}`);
 				result.records_written.push(t.id);
@@ -866,7 +928,7 @@ export class TicketRelationOps {
 		const failures = result.references_failed.length + result.records_failed.length + result.status_failed.length + result.errors.length;
 		const finished = options.mode === 'trash' ? result.moved_to_os_trash : result.status_failed.length < subtree.length;
 		result.success = failures === 0;
-		result.partial = failures > 0 && (finished || result.references_cleaned.length > 0 || result.records_written.length > 0);
+		result.partial = failures > 0 && (finished || result.references_invalidated.length > 0 || result.records_written.length > 0);
 		return result;
 	}
 }

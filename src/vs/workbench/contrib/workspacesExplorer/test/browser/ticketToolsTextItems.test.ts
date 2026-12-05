@@ -215,7 +215,7 @@ suite('AI ticket tools: one list item per line in prose inputs (CI-121, ANYAG-03
 	test('ANYAG-0382: deleteTicket / manageLinks / moveTicket / operateTicketTable pass the normalized record on', async () => {
 		const got: Record<string, { worklog_record?: unknown }> = {};
 		const stub = {
-			deleteTicket: async (o: { worklog_record?: unknown }) => { got.delete = o; return { success: true, ticket_id: 'TXT-0001', cascaded_child_tickets: [], references_cleaned: [], status_set_to: 'Removed' }; },
+			deleteTicket: async (o: { worklog_record?: unknown }) => { got.delete = o; return { success: true, ticket_id: 'TXT-0001', cascaded_child_tickets: [], references_invalidated: [], references_failed: [], status_set_to: 'Removed' }; },
 			manageLinks: async (o: { worklog_record?: unknown }) => { got.links = o; return { success: true, link_type: 'link', action: 'add_links', changes: [], synchronized_tickets_count: 0 }; },
 			moveTicket: async (o: { worklog_record?: unknown }) => { got.move = o; return { success: true, ticket_id: 'TXT-0001', from: '/a', to: '/b', ticket_paths_updated: [], failed: [] }; },
 			operateTicketTable: async (o: { worklog_record?: unknown }) => { got.table = o; return { summary: 'ok' }; }

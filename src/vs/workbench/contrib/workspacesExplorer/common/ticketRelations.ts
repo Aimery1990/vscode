@@ -151,36 +151,101 @@ export function sameTicketId(a: string, b: string): boolean {
 	return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
-/** The IDs of a relation value (`ANYAG-0001, ANYAG-0002`, `None`, ...), unique (case-insensitive), in order. */
-export function parseTicketIdList(value: string | undefined): string[] {
-	const out: string[] = [];
+// ---------------------------------------------------------------------------------------------------------------
+// Invalid entries (CI-130)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * CI-130: deleting or removing a ticket no longer drops its ID from the other tickets' relations: the entry stays and
+ * is marked invalid, so a person still sees which ticket was linked and how. Stored as the ID followed by this marker,
+ * e.g. `- **Depends On**: ANYAG-0002, ANYAG-0003 (Invalid)`. An invalid entry is no relation: it neither blocks nor
+ * triggers (Depends On), the relation check ignores it, and only a valid entry is a link a tool or the page follows.
+ */
+export const INVALID_RELATION_MARKER = '(Invalid)';
+
+/** One entry of a relation line: a ticket ID and whether it is marked {@link INVALID_RELATION_MARKER}. */
+export interface ITicketRelationEntry {
+	readonly id: string;
+	readonly invalid: boolean;
+}
+
+const INVALID_SUFFIX_RE = /\s*\(\s*invalid\s*\)\s*$/i;
+
+/** One raw entry (`ANYAG-0003`, `ANYAG-0003 (Invalid)`), undefined for an empty / `None` one. */
+export function parseRelationEntry(raw: string): ITicketRelationEntry | undefined {
+	const v = (raw || '').trim();
+	const invalid = INVALID_SUFFIX_RE.test(v);
+	const id = invalid ? v.replace(INVALID_SUFFIX_RE, '').trim() : v;
+	if (!id || /^(none|null|undefined|unassigned)$/i.test(id)) {
+		return undefined;
+	}
+	return { id, invalid };
+}
+
+/**
+ * Every entry of a relation value (`ANYAG-0001, ANYAG-0002 (Invalid)`, `None`, ...), one per ID (case-insensitive), in
+ * order. When an ID is listed both valid and invalid, the valid entry wins (in the place of the first one).
+ */
+export function parseTicketRelationEntries(value: string | undefined): ITicketRelationEntry[] {
+	const out: ITicketRelationEntry[] = [];
 	for (const raw of (value || '').split(/[,;\n]+/)) {
-		const v = raw.trim();
-		if (!v || /^(none|null|undefined|unassigned)$/i.test(v)) {
+		const e = parseRelationEntry(raw);
+		if (!e) {
 			continue;
 		}
-		if (!out.some(o => sameTicketId(o, v))) {
-			out.push(v);
+		const at = out.findIndex(o => sameTicketId(o.id, e.id));
+		if (at === -1) {
+			out.push(e);
+		} else if (out[at].invalid && !e.invalid) {
+			out[at] = { id: out[at].id, invalid: false };
 		}
 	}
 	return out;
+}
+
+/** The text of one entry: the ID, plus ` (Invalid)` when marked. */
+export function formatRelationEntry(entry: ITicketRelationEntry): string {
+	return entry.invalid ? `${entry.id} ${INVALID_RELATION_MARKER}` : entry.id;
+}
+
+/** The value of a relation line (`None` when empty). */
+export function formatRelationEntries(entries: readonly ITicketRelationEntry[]): string {
+	return entries.length > 0 ? entries.map(formatRelationEntry).join(', ') : 'None';
+}
+
+/** The VALID IDs of a relation value (`ANYAG-0001, ANYAG-0002`, `None`, ...), unique (case-insensitive), in order. Invalid entries are left out. */
+export function parseTicketIdList(value: string | undefined): string[] {
+	return parseTicketRelationEntries(value).filter(e => !e.invalid).map(e => e.id);
 }
 
 function relationLineRe(field: string): RegExp {
 	return new RegExp(`^-\\s*\\*\\*${field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\*\\*:\\s?(.*)$`);
 }
 
-/** The IDs of a top-level relation line of ticket.md (empty when the line is missing or `None`). */
-export function readRelationIds(ticketMd: string, field: TicketRelationField): string[] {
+function normalizeEntries(field: TicketRelationField, entries: readonly ITicketRelationEntry[]): ITicketRelationEntry[] {
+	return field === 'Depends On' ? entries.map(e => ({ id: e.id.toUpperCase(), invalid: e.invalid })) : [...entries];
+}
+
+/** Every entry (valid and invalid) of a top-level relation line of ticket.md (empty when the line is missing or `None`). */
+export function readRelationEntries(ticketMd: string, field: TicketRelationField): ITicketRelationEntry[] {
 	const re = relationLineRe(field);
 	for (const line of (ticketMd || '').split(/\r?\n/)) {
 		const m = line.match(re);
 		if (m) {
-			const ids = parseTicketIdList(m[1]);
-			return field === 'Depends On' ? ids.map(i => i.toUpperCase()) : ids;
+			return normalizeEntries(field, parseTicketRelationEntries(m[1]));
 		}
 	}
 	return [];
+}
+
+/** The VALID IDs of a top-level relation line of ticket.md (empty when the line is missing or `None`); invalid entries are left out. */
+export function readRelationIds(ticketMd: string, field: TicketRelationField): string[] {
+	return readRelationEntries(ticketMd, field).filter(e => !e.invalid).map(e => e.id);
+}
+
+/** The IDs of the invalid entries of a top-level relation line of ticket.md. */
+export function readInvalidRelationIds(ticketMd: string, field: TicketRelationField): string[] {
+	return readRelationEntries(ticketMd, field).filter(e => e.invalid).map(e => e.id);
 }
 
 /** Whether ticket.md has the top-level relation line at all. */
@@ -192,12 +257,13 @@ export function hasRelationLine(ticketMd: string, field: TicketRelationField): b
 /**
  * Writes a relation line (`None` when empty). An existing line is replaced; a missing one is added next to the other
  * relation lines (after Depends On / Linked By / Link To), else as a new `### Link` section before the Attachments /
- * Git sections, else at the end.
+ * Git sections, else at the end. Plain IDs are valid entries; pass entries to keep invalid ones.
  */
-export function setRelationLine(ticketMd: string, field: TicketRelationField, ids: readonly string[]): string {
+export function setRelationLine(ticketMd: string, field: TicketRelationField, ids: readonly (string | ITicketRelationEntry)[]): string {
 	const eol = ticketMd.includes('\r\n') ? '\r\n' : '\n';
 	const lines = ticketMd.split(/\r?\n/);
-	const line = `- **${field}**: ${ids.length > 0 ? ids.join(', ') : 'None'}`;
+	const entries = ids.map(i => typeof i === 'string' ? { id: i, invalid: false } : i);
+	const line = `- **${field}**: ${formatRelationEntries(entries)}`;
 	const re = relationLineRe(field);
 	const idx = lines.findIndex(l => re.test(l));
 	if (idx !== -1) {
@@ -227,29 +293,65 @@ export function setRelationLine(ticketMd: string, field: TicketRelationField, id
 	return `${trimmed}${eol}${eol}### Link${eol}${line}${eol}`;
 }
 
-/** Adds / removes IDs of one relation line; returns the new text and whether the list changed. */
-export function editRelationIds(ticketMd: string, field: TicketRelationField, edit: { add?: readonly string[]; remove?: readonly string[]; set?: readonly string[] }): { text: string; changed: boolean; before: string[]; after: string[] } {
-	const before = readRelationIds(ticketMd, field);
-	let after = edit.set ? parseTicketIdList(edit.set.join(',')) : [...before];
-	if (edit.remove && edit.remove.length > 0) {
-		after = after.filter(id => !edit.remove!.some(r => sameTicketId(r, id)));
-	}
-	for (const id of edit.add || []) {
-		if (!after.some(a => sameTicketId(a, id))) {
-			after.push(id);
-		}
-	}
-	if (field === 'Depends On') {
-		after = after.map(a => a.toUpperCase());
-	}
-	const changed = before.length !== after.length || before.some((b, i) => b !== after[i]);
-	if (!changed && hasRelationLine(ticketMd, field)) {
-		return { text: ticketMd, changed: false, before, after };
-	}
-	return { text: setRelationLine(ticketMd, field, after), changed, before, after };
+export interface IRelationEditResult {
+	text: string;
+	changed: boolean;
+	/** Valid IDs before / after. */
+	before: string[];
+	after: string[];
+	/** Invalid entries (IDs) before / after. */
+	invalidBefore: string[];
+	invalidAfter: string[];
 }
 
-/** Removes the IDs `ids` from every relation line of ticket.md; returns the new text and the fields that changed. */
+/**
+ * Adds / removes IDs of one relation line; returns the new text and whether the line changed. `before` / `after` are
+ * the valid IDs. CI-130: invalid entries are kept as they are, except that `add` of an ID with an invalid entry makes
+ * that entry valid again (in its place), `set` turns a listed invalid ID valid (other invalid entries stay), and
+ * `remove` also drops invalid entries of the IDs (unless `keepInvalid`).
+ */
+export function editRelationIds(ticketMd: string, field: TicketRelationField, edit: { add?: readonly string[]; remove?: readonly string[]; set?: readonly string[]; keepInvalid?: boolean }): IRelationEditResult {
+	const beforeEntries = readRelationEntries(ticketMd, field);
+	const before = beforeEntries.filter(e => !e.invalid).map(e => e.id);
+	const invalidBefore = beforeEntries.filter(e => e.invalid).map(e => e.id);
+	let entries: ITicketRelationEntry[];
+	if (edit.set) {
+		const wanted = parseTicketIdList(edit.set.join(','));
+		entries = [];
+		// the wanted IDs in their order; the invalid entries not named stay (after them, in their order)
+		for (const id of wanted) {
+			entries.push({ id, invalid: false });
+		}
+		for (const e of beforeEntries) {
+			if (e.invalid && !wanted.some(w => sameTicketId(w, e.id))) {
+				entries.push(e);
+			}
+		}
+	} else {
+		entries = [...beforeEntries];
+	}
+	if (edit.remove && edit.remove.length > 0) {
+		entries = entries.filter(e => !(edit.remove!.some(r => sameTicketId(r, e.id)) && (!e.invalid || !edit.keepInvalid)));
+	}
+	for (const id of edit.add || []) {
+		const at = entries.findIndex(e => sameTicketId(e.id, id));
+		if (at === -1) {
+			entries.push({ id, invalid: false });
+		} else if (entries[at].invalid) {
+			entries[at] = { id, invalid: false };
+		}
+	}
+	entries = normalizeEntries(field, entries);
+	const after = entries.filter(e => !e.invalid).map(e => e.id);
+	const invalidAfter = entries.filter(e => e.invalid).map(e => e.id);
+	const changed = formatRelationEntries(beforeEntries) !== formatRelationEntries(entries);
+	if (!changed && hasRelationLine(ticketMd, field)) {
+		return { text: ticketMd, changed: false, before, after, invalidBefore, invalidAfter };
+	}
+	return { text: setRelationLine(ticketMd, field, entries), changed, before, after, invalidBefore, invalidAfter };
+}
+
+/** Removes the IDs `ids` (valid and invalid entries) from every relation line of ticket.md; returns the new text and the fields that changed. */
 export function removeIdsFromRelations(ticketMd: string, ids: readonly string[]): { text: string; fields: TicketRelationField[] } {
 	let text = ticketMd;
 	const fields: TicketRelationField[] = [];
@@ -264,6 +366,38 @@ export function removeIdsFromRelations(ticketMd: string, ids: readonly string[])
 		}
 	}
 	return { text, fields };
+}
+
+/** One entry {@link markIdsInvalidInRelations} marked. */
+export interface IRelationEntryMark {
+	readonly field: TicketRelationField;
+	readonly id: string;
+}
+
+/**
+ * CI-130: marks the valid entries naming one of `ids` (case-insensitive) in every relation line of ticket.md as
+ * {@link INVALID_RELATION_MARKER}; the IDs and their order stay. Entries already invalid stay as they are (idempotent).
+ * Returns the new text and the entries marked (none: the text is unchanged).
+ */
+export function markIdsInvalidInRelations(ticketMd: string, ids: readonly string[]): { text: string; marked: IRelationEntryMark[] } {
+	let text = ticketMd;
+	const marked: IRelationEntryMark[] = [];
+	for (const field of TICKET_RELATION_FIELDS) {
+		const entries = readRelationEntries(text, field);
+		let hit = false;
+		const next = entries.map(e => {
+			if (!e.invalid && ids.some(id => sameTicketId(id, e.id))) {
+				hit = true;
+				marked.push({ field, id: e.id });
+				return { id: e.id, invalid: true };
+			}
+			return e;
+		});
+		if (hit) {
+			text = setRelationLine(text, field, next);
+		}
+	}
+	return { text, marked };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

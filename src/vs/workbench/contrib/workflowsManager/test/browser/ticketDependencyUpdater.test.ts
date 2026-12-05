@@ -154,4 +154,26 @@ suite('TicketDependencyUpdater — CI-72: field values are never judged', () => 
 		await change(updater, 'S-1/C-1', ticketMd('C-1', 'Stuck', 'Not Run', '', 'Bug'));
 		assert.ok((await read('S-1')).includes('- **Status**: Blocked\n'), 'Stuck is Blocked in the Bug template');
 	});
+
+	test('CI-130: a Depends On entry marked (Invalid) neither blocks nor triggers', async () => {
+		const run = (id: string, status: 'Completed' | 'Failed') => fileService.writeFile(URI.joinPath(folder(id), '.agents', 'last_run.json'), VSBuffer.fromString(JSON.stringify({ status, at: new Date().toISOString(), runBy: 'User' })));
+		await write('F-1', ticketMd('F-1', 'Blocked', 'Not Run'));
+		await write('G-1', ticketMd('G-1', 'Done', 'Not Run'));
+		await write('D-1', ticketMd('D-1', 'In Progress', 'Not Run', '- **Depends On**: F-1 (Invalid), G-1\n'));
+		await run('F-1', 'Failed');
+		await run('D-1', 'Completed');
+		const updater = createUpdater();
+		await updater.prime([root]);
+		// the failed outcome of the invalid dependency triggers nothing
+		await updater.onOutcome(folder('F-1'));
+		await updater.whenIdle();
+		assert.ok((await read('D-1')).includes('- **Status**: In Progress\n'), 'F-1 (Invalid) does not block D-1');
+		// the valid dependency decides alone
+		await run('G-1', 'Completed');
+		await updater.onOutcome(folder('G-1'));
+		await updater.whenIdle();
+		const d = await read('D-1');
+		assert.ok(d.includes('- **Status**: Done\n'), d);
+		assert.ok(d.includes('- **Depends On**: F-1 (Invalid), G-1\n'), 'the invalid entry stays');
+	});
 });

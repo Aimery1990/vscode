@@ -38,7 +38,7 @@ import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { assertNoParentPath, computeTicketPath, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
+import { assertNoParentPath, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
 import { TicketRelationOps } from '../ticketRelationOps.js';
 import { readDependsOn, readFollowDependencies } from '../../common/ticketDependencies.js';
 import { parseMultiselectValue, splitRangeValue, toNativeDateValue } from '../../../customModules/common/inputComponentDisplay.js';
@@ -49,6 +49,21 @@ type IJsonObject = { [key: string]: unknown };
 /** Parsed `ticket.md` sections. */
 /** `item.name || item.key || item.title` of a tool-provided JSON object. */
 /** CI-64: an Independent from Parent input (boolean, or a Yes / No / On / Off / true / false string). */
+/**
+ * CI-130: `invalid_relations` of getTicketData's links: per field, the entries marked `(Invalid)` (their ticket was
+ * deleted or removed). Only fields with such entries; nothing when there are none. They are never valid IDs.
+ */
+function invalidRelationsOf(ticketMd: string): { invalid_relations?: Partial<Record<TicketRelationField, string[]>> } {
+	const out: Partial<Record<TicketRelationField, string[]>> = {};
+	for (const field of TICKET_RELATION_FIELDS) {
+		const ids = readInvalidRelationIds(ticketMd, field);
+		if (ids.length > 0) {
+			out[field] = ids;
+		}
+	}
+	return Object.keys(out).length > 0 ? { invalid_relations: out } : {};
+}
+
 function coerceIndependentInput(value: unknown): boolean {
 	return typeof value === 'boolean' ? value : isIndependentValue(value === null || value === undefined ? '' : String(value));
 }
@@ -1175,10 +1190,12 @@ export class TicketDataEngine {
 			profile_data: parsedTicket.profileData,
 			self_defined_data: mergedSelfDefinedData,
 			links: {
-				link_to: parsedTicket.linkTo || 'None',
-				linked_by: parsedTicket.linkedBy || 'None',
+				// CI-130: valid IDs only; entries marked (Invalid) by a delete are listed apart in invalid_relations
+				link_to: parseTicketIdList(parsedTicket.linkTo).join(', ') || 'None',
+				linked_by: parseTicketIdList(parsedTicket.linkedBy).join(', ') || 'None',
 				// ANYAG-0365: the tickets this one depends on, and whether its status follows their run outcomes
 				depends_on: readDependsOn(ticketContent).join(', ') || 'None',
+				...invalidRelationsOf(ticketContent),
 				update_status_from_dependencies: readFollowDependencies(ticketContent)
 			},
 			attachments: parsedTicket.attachments,
@@ -1441,8 +1458,8 @@ export class TicketDataEngine {
 
 	/**
 	 * CI-118: removes (marks Removed) or trashes a ticket with all its child tickets through the shared relation logic:
-	 * the references to each of them are removed from Link To / Linked By / Depends On of every other ticket of the
-	 * workspace and the deletion is recorded on each of them before anything is trashed. `ticket_id` may be a path.
+	 * the references to each of them in Link To / Linked By / Depends On of every other ticket of the workspace are
+	 * marked `(Invalid)` (CI-130: kept, not removed) and the deletion is recorded on each of them before anything is trashed. `ticket_id` may be a path.
 	 */
 	public async deleteTicket(options: IDeleteTicketToolOptions) {
 		assertNoParentPath(options);
@@ -2336,7 +2353,7 @@ export class TicketDataEngine {
 			const hit = Object.keys(o).find(k => norm(k) === want);
 			if (hit !== undefined) { return o[hit]; }
 			const links = o['links'];
-			if ((want === 'link_to' || want === 'linked_by' || want === 'depends_on' || want === 'update_status_from_dependencies') && links && typeof links === 'object') {
+			if ((want === 'link_to' || want === 'linked_by' || want === 'depends_on' || want === 'invalid_relations' || want === 'update_status_from_dependencies') && links && typeof links === 'object') {
 				return (links as IJsonObject)[want];
 			}
 			return undefined;

@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	computeTicketPath, editRelationIds, findTicketRelationIssues, formatBatchMoveProblems, formatTicketRelationReport, IBatchMoveItem, planBatchTicketMove, ITicketRelationSnapshot, planRelationFixes, isSameOrDescendantTicketPath, normalizeTicketPath, parentTicketPathOf, parseTicketIdList, readRelationIds,
+	computeTicketPath, editRelationIds, findTicketRelationIssues, formatRelationEntries, markIdsInvalidInRelations, parseTicketRelationEntries, readInvalidRelationIds, readRelationEntries, formatBatchMoveProblems, formatTicketRelationReport, IBatchMoveItem, planBatchTicketMove, ITicketRelationSnapshot, planRelationFixes, isSameOrDescendantTicketPath, normalizeTicketPath, parentTicketPathOf, parseTicketIdList, readRelationIds,
 	readTicketPath, removeIdsFromRelations, setRelationLine, setTicketPathLine, ticketIdOfRef
 } from '../../common/ticketRelations.js';
 
@@ -105,6 +105,57 @@ suite('ticketRelations: Link To / Linked By / Depends On lines (CI-118a)', () =>
 		assert.strictEqual(same.text, s2.text);
 		const created = editRelationIds(TICKET, 'Depends On', { set: [] });
 		assert.ok(created.text.includes('- **Depends On**: None'));
+	});
+});
+
+suite('ticketRelations: invalid entries (CI-130)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('parse: the (Invalid) marker, case and spacing tolerant; valid wins over an invalid duplicate; parseTicketIdList is valid only', () => {
+		assert.deepStrictEqual(parseTicketRelationEntries('A-1, B-2 (Invalid); c-3 (invalid)\nD-4(INVALID), None'), [
+			{ id: 'A-1', invalid: false }, { id: 'B-2', invalid: true }, { id: 'c-3', invalid: true }, { id: 'D-4', invalid: true }
+		]);
+		assert.deepStrictEqual(parseTicketRelationEntries('B-2 (Invalid), b-2'), [{ id: 'B-2', invalid: false }]);
+		assert.deepStrictEqual(parseTicketIdList('A-1, B-2 (Invalid)'), ['A-1']);
+		assert.strictEqual(formatRelationEntries([{ id: 'A-1', invalid: false }, { id: 'B-2', invalid: true }]), 'A-1, B-2 (Invalid)');
+		assert.strictEqual(formatRelationEntries([]), 'None');
+	});
+
+	test('read: readRelationIds gives valid IDs only, readRelationEntries / readInvalidRelationIds the rest', () => {
+		const t = TICKET.replace('- **Linked By**: None', '- **Linked By**: ANYAG-0001, ANYAG-0002 (Invalid)') + '- **Depends On**: anyag-0003 (Invalid), ANYAG-0004\n';
+		assert.deepStrictEqual(readRelationIds(t, 'Linked By'), ['ANYAG-0001']);
+		assert.deepStrictEqual(readInvalidRelationIds(t, 'Linked By'), ['ANYAG-0002']);
+		assert.deepStrictEqual(readRelationEntries(t, 'Depends On'), [{ id: 'ANYAG-0003', invalid: true }, { id: 'ANYAG-0004', invalid: false }]);
+		assert.deepStrictEqual(readRelationIds(t, 'Depends On'), ['ANYAG-0004']);
+	});
+
+	test('markIdsInvalidInRelations: every field, ID and order kept, idempotent', () => {
+		let t = setRelationLine(TICKET, 'Link To', ['ANYAG-0001', 'ANYAG-0002']);
+		t = setRelationLine(t, 'Linked By', ['anyag-0002']);
+		t = setRelationLine(t, 'Depends On', ['ANYAG-0002', 'ANYAG-0005']);
+		const r = markIdsInvalidInRelations(t, ['ANYAG-0002']);
+		assert.deepStrictEqual(r.marked, [{ field: 'Link To', id: 'ANYAG-0002' }, { field: 'Linked By', id: 'anyag-0002' }, { field: 'Depends On', id: 'ANYAG-0002' }]);
+		assert.ok(r.text.includes('- **Link To**: ANYAG-0001, ANYAG-0002 (Invalid)'), r.text);
+		assert.ok(r.text.includes('- **Linked By**: anyag-0002 (Invalid)'));
+		assert.ok(r.text.includes('- **Depends On**: ANYAG-0002 (Invalid), ANYAG-0005'));
+		const again = markIdsInvalidInRelations(r.text, ['ANYAG-0002']);
+		assert.deepStrictEqual(again, { text: r.text, marked: [] }, 'already invalid: unchanged');
+		assert.deepStrictEqual(markIdsInvalidInRelations(TICKET, ['ANYAG-0002']), { text: TICKET, marked: [] });
+	});
+
+	test('editRelationIds keeps invalid entries: add revalidates in place, set keeps unnamed ones, remove drops them unless keepInvalid', () => {
+		const t = TICKET.replace('- **Link To**: None', '- **Link To**: A-1, B-2 (Invalid), C-3 (Invalid)');
+		const add = editRelationIds(t, 'Link To', { add: ['b-2', 'D-4'] });
+		assert.ok(add.text.includes('- **Link To**: A-1, b-2, C-3 (Invalid), D-4'), add.text);
+		assert.deepStrictEqual([add.before, add.after, add.invalidBefore, add.invalidAfter], [['A-1'], ['A-1', 'b-2', 'D-4'], ['B-2', 'C-3'], ['C-3']]);
+		const set = editRelationIds(t, 'Link To', { set: ['E-5'] });
+		assert.ok(set.text.includes('- **Link To**: E-5, B-2 (Invalid), C-3 (Invalid)'), set.text);
+		const rem = editRelationIds(t, 'Link To', { remove: ['B-2'] });
+		assert.ok(rem.text.includes('- **Link To**: A-1, C-3 (Invalid)'), rem.text);
+		assert.deepStrictEqual([rem.changed, rem.before, rem.after], [true, ['A-1'], ['A-1']]);
+		const kept = editRelationIds(t, 'Link To', { remove: ['B-2'], keepInvalid: true });
+		assert.deepStrictEqual([kept.changed, kept.text], [false, t]);
+		assert.deepStrictEqual(removeIdsFromRelations(t, ['C-3']).fields, ['Link To'], 'removeIdsFromRelations drops invalid entries too');
 	});
 });
 

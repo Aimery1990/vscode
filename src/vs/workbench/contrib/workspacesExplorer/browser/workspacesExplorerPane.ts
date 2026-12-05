@@ -949,7 +949,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	private _deleteFailureLines(res: ITicketDeleteResult): string[] {
 		return [
 			...res.errors,
-			...res.references_failed.map(f => `references in ${f.ticket_id} not removed (${f.error})`),
+			...res.references_failed.map(f => `${f.field} ${f.id} in ${f.ticket_id} not marked Invalid (${f.error})`),
 			...res.records_failed.map(f => `no record on ${f.ticket_id} (${f.error})`),
 			...res.status_failed.map(f => `status of ${f.ticket_id} not set (${f.error})`)
 		];
@@ -983,7 +983,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			message: topLevelItems.length === 1
 				? `Delete '${itemLabels[0]}'?`
 				: `Delete ${topLevelItems.length} selected items?`,
-			detail: `The following item(s) will be moved to Trash:\n\n${itemLabels.map(l => `• ${l}`).join('\n')}${hasTickets ? '\n\nTheir child tickets go with them. Their IDs are first removed from Link To, Linked By and Depends On of the other tickets.' : ''}`,
+			detail: `The following item(s) will be moved to Trash:\n\n${itemLabels.map(l => `• ${l}`).join('\n')}${hasTickets ? '\n\nTheir child tickets go with them. Their entries in Link To, Linked By and Depends On of the other tickets are first marked Invalid (kept, not removed).' : ''}`,
 			primaryButton: topLevelItems.length === 1 ? 'Delete' : `Delete ${topLevelItems.length} Items`,
 			cancelButton: 'Cancel'
 		});
@@ -996,15 +996,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 		await this._closeEditorsUnder(topLevelItems.map(it => it.uri));
 
 		let deletedCount = 0;
-		let cleanedTickets = 0;
+		let invalidatedEntries = 0;
 		const failures: string[] = [];
 		for (const item of topLevelItems) {
 			const label = item.ticketId || item.name;
 			if (this._isTicketItem(item)) {
-				// CI-118: the shared logic of anyagent_delete_ticket (references cleaned and records written first)
+				// CI-118: the shared logic of anyagent_delete_ticket (references marked Invalid and records written first)
 				try {
 					const res = await this._relationOps.deleteTicketTree(item.uri, { mode: 'trash', actor: 'User', source: 'Workspaces pane: Delete' });
-					cleanedTickets += res.references_cleaned.length;
+					invalidatedEntries += res.references_invalidated.length;
 					if (res.moved_to_os_trash) {
 						deletedCount++;
 					}
@@ -1018,17 +1018,17 @@ export class MainWorkspaceViewPane extends ViewPane {
 				continue;
 			}
 			if (item.type === 'folder') {
-				// a plain folder may hold tickets: their IDs leave the other tickets' relations first
+				// a plain folder may hold tickets: their entries in the other tickets' relations are marked Invalid first
 				try {
 					const root = await this._relationOps.workspaceRootOf(item.uri);
 					if (root) {
 						const all = await this._relationOps.scanWorkspaceTickets(root);
 						const inside = all.filter(t => this.uriIdentityService.extUri.isEqualOrParent(t.folderUri, item.uri));
 						if (inside.length > 0) {
-							const refs = await this._relationOps.removeReferences(all, inside.map(t => t.id), inside, 'User');
-							cleanedTickets += refs.cleaned.length;
+							const refs = await this._relationOps.invalidateReferences(all, inside.map(t => t.id), inside, 'User');
+							invalidatedEntries += refs.invalidated.length;
 							if (refs.failed.length > 0) {
-								failures.push(`${label}: ${refs.failed.map(f => `references in ${f.ticket_id} not removed (${f.error})`).join('; ')}`);
+								failures.push(`${label}: ${refs.failed.map(f => `${f.field} ${f.id} in ${f.ticket_id} not marked Invalid (${f.error})`).join('; ')}`);
 							}
 						}
 					}
@@ -1055,7 +1055,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (failures.length > 0) {
 			this.notificationService.error(`Delete: ${failures.join(' | ')}`);
 		}
-		this.notificationService.info(`Deleted ${deletedCount} item(s).${cleanedTickets > 0 ? ` References removed from ${cleanedTickets} other ticket(s).` : ''}`);
+		this.notificationService.info(`Deleted ${deletedCount} item(s).${invalidatedEntries > 0 ? ` ${invalidatedEntries} relation entr${invalidatedEntries === 1 ? 'y' : 'ies'} marked Invalid.` : ''}`);
 		await this.renderContent();
 	}
 
@@ -1090,10 +1090,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 			return;
 		}
 		// CI-118: the shared logic of anyagent_delete_ticket: each ticket and its children become Removed after their IDs
-		// left Link To / Linked By / Depends On of the other tickets; each one gets a record
+		// were marked Invalid in Link To / Linked By / Depends On of the other tickets (CI-130); each one gets a record
 		let updatedCount = 0;
 		let cascaded = 0;
-		let cleanedTickets = 0;
+		let invalidatedEntries = 0;
 		const failures: string[] = [];
 		for (const item of this._topLevelItems(items).filter(it => this._isTicketItem(it))) {
 			const label = item.ticketId || item.name;
@@ -1103,7 +1103,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					updatedCount++;
 				}
 				cascaded += res.cascaded_child_tickets.length;
-				cleanedTickets += res.references_cleaned.length;
+				invalidatedEntries += res.references_invalidated.length;
 				const lines = this._deleteFailureLines(res);
 				if (lines.length > 0) {
 					failures.push(`${label}: ${lines.join('; ')}`);
@@ -1116,7 +1116,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (failures.length > 0) {
 			this.notificationService.error(`Remove from Workspace: ${failures.join(' | ')}`);
 		}
-		this.notificationService.info(`Marked ${updatedCount} ticket(s) as Removed${cascaded > 0 ? ` (with ${cascaded} child ticket(s))` : ''}.${cleanedTickets > 0 ? ` References removed from ${cleanedTickets} other ticket(s).` : ''}`);
+		this.notificationService.info(`Marked ${updatedCount} ticket(s) as Removed${cascaded > 0 ? ` (with ${cascaded} child ticket(s))` : ''}.${invalidatedEntries > 0 ? ` ${invalidatedEntries} relation entr${invalidatedEntries === 1 ? 'y' : 'ies'} marked Invalid.` : ''}`);
 		await this.renderContent();
 	}
 

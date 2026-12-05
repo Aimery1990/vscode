@@ -5,7 +5,7 @@
 import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer, encodeHex } from '../../../../base/common/buffer.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
+import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
 import { ITicketFieldValue, replaceTicketFieldValues, ticketFieldSourceOf, TicketFieldSource } from '../common/ticketChangeLog.js';
 import { IVoiceNoteAudioPlan, VoiceNoteAudioPlanBuilder } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
 import { externalizeVoiceValueText, removeOrphanTicketVoiceFiles, ticketVoiceOwnerKey, voiceRefsDropped, writeTicketVoiceFiles } from '../common/ticketVoiceNotes.js';
@@ -376,7 +376,10 @@ export async function executeTicketFileWritePlan(fileService: IFileService, plan
 		}
 	}
 	for (const item of plan.items) {
-		await fileService.writeFile(item.uri, VSBuffer.fromString(item.finalContent));
+		// CI-130: ticket.md (relations, status, ...) is written atomically (temp file + rename) when the file system can,
+		// so a failed write never leaves a half-written ticket
+		const atomic = basename(item.uri).toLowerCase() === 'ticket.md' && fileService.hasCapability(item.uri, FileSystemProviderCapabilities.FileAtomicWrite);
+		await fileService.writeFile(item.uri, VSBuffer.fromString(item.finalContent), atomic ? { atomic: { postfix: '.vsctmp' } } : undefined);
 	}
 
 	// Remove current value files the written files referenced before and nothing references now.

@@ -21,7 +21,7 @@ import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLif
 import { TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
-import { readRelationIds, readTicketPath } from '../../common/ticketRelations.js';
+import { readInvalidRelationIds, readRelationEntries, readRelationIds, readTicketPath } from '../../common/ticketRelations.js';
 
 function ticketMd(id: string, rel: { linkTo?: string; linkedBy?: string; dependsOn?: string; status?: string; path?: string } = {}): string {
 	return [
@@ -95,7 +95,7 @@ suite('Ticket relations on disk (CI-118)', () => {
 		]);
 	});
 
-	test('delete (Removed): the ticket and its child leave every Link To / Linked By / Depends On; records on both, not on the parent', async () => {
+	test('delete (Removed, CI-130): entries naming the ticket and its child are marked Invalid on both sides, not removed; records on both, not on the parent', async () => {
 		const rootBefore = await read(ws);
 		const res = await engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: '/REL-0001', worklog_record: worklog });
 		assert.strictEqual(res.success, true, JSON.stringify(res));
@@ -103,10 +103,21 @@ suite('Ticket relations on disk (CI-118)', () => {
 		assert.deepStrictEqual(res.cascaded_child_tickets, ['REL-0011']);
 		assert.deepStrictEqual(res.unresolved_references, ['REL-0099']);
 		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Linked By'), []);
+		assert.deepStrictEqual(readInvalidRelationIds(await read(at('REL-0002')), 'Linked By'), ['REL-0001']);
 		assert.deepStrictEqual(readRelationIds(await read(at('REL-0003')), 'Linked By'), ['REL-0004']);
+		assert.ok((await read(at('REL-0003'))).includes('- **Linked By**: REL-0011 (Invalid), REL-0004'), 'ID and order kept');
 		const d = await read(at('REL-0004'));
 		assert.deepStrictEqual([readRelationIds(d, 'Link To'), readRelationIds(d, 'Depends On')], [['REL-0003'], []]);
-		assert.deepStrictEqual(res.references_cleaned.map(c => c.ticket_id).sort(), ['REL-0002', 'REL-0003', 'REL-0004']);
+		assert.ok(d.includes('- **Link To**: REL-0011 (Invalid), REL-0003') && d.includes('- **Depends On**: REL-0001 (Invalid)'), d);
+		// the deleted tickets' own entries naming surviving tickets are marked too (their files stay); REL-0099 is no ticket
+		const own = await read(at('REL-0001'));
+		assert.ok(own.includes('- **Link To**: REL-0002 (Invalid)') && own.includes('- **Depends On**: REL-0003 (Invalid)'), own);
+		assert.ok((await read(at('REL-0001', 'REL-0011'))).includes('- **Link To**: REL-0003 (Invalid), REL-0099'));
+		assert.deepStrictEqual(res.references_invalidated.map(c => `${c.ticket_id}|${c.field}|${c.id}`).sort(), [
+			'REL-0001|Depends On|REL-0003', 'REL-0001|Link To|REL-0002', 'REL-0002|Linked By|REL-0001', 'REL-0003|Linked By|REL-0011',
+			'REL-0004|Depends On|REL-0001', 'REL-0004|Link To|REL-0011', 'REL-0011|Link To|REL-0003'
+		]);
+		assert.deepStrictEqual(res.references_failed, []);
 		assert.strictEqual(readTicketStatus(await read(at('REL-0001'))), 'Removed');
 		assert.strictEqual(readTicketStatus(await read(at('REL-0001', 'REL-0011'))), 'Removed');
 		assert.strictEqual(await read(ws), rootBefore, 'the workspace root (parent) is not changed');
@@ -115,17 +126,71 @@ suite('Ticket relations on disk (CI-118)', () => {
 			const changes = await history(id);
 			assert.ok(changes.some(c => c.field === 'ticket_deleted' && /Removed from the workspace/.test(c.new || '')), `${id}: deletion recorded`);
 		}
-		assert.ok((await history('REL-0004')).some(c => c.field === 'depends_on'), 'the cleaned ticket records its Depends On change');
+		assert.ok((await history('REL-0004')).some(c => c.field === 'depends_on'), 'the marked ticket records its Depends On change');
+		// the check reports none of the invalid entries
+		const check = await engine.checkTicketRelations({ workspace_id: 'REL-0000' });
+		assert.deepStrictEqual(check.issues.filter(i => i.field !== 'Ticket Path' && i.value !== 'REL-0099').map(i => `${i.ticket_id}|${i.field}|${i.value}`), []);
+		const fix = await engine.relationOps.fixRelationIssues(ws, 'User');
+		assert.strictEqual(fix.success, true);
+		assert.deepStrictEqual(readInvalidRelationIds(await read(at('REL-0004')), 'Depends On'), ['REL-0001'], 'a fix never removes invalid entries');
+		// getTicketData: valid IDs only, invalid entries apart
+		const data = await engine.getTicketDataForTool('REL-0000', 'REL-0004') as { links: Record<string, unknown> };
+		assert.deepStrictEqual([data.links.link_to, data.links.depends_on, data.links.invalid_relations], ['REL-0003', 'None', { 'Link To': ['REL-0011'], 'Depends On': ['REL-0001'] }]);
+		// deleting again marks nothing new (already invalid entries stay as they are)
+		const again = await engine.relationOps.invalidateReferences(await engine.relationOps.scanWorkspaceTickets(ws), ['REL-0001', 'REL-0011'], [], 'User');
+		assert.deepStrictEqual([again.invalidated, again.failed], [[], []]);
 	});
 
-	test('delete (Trash) cleans and records first; a trash failure is an error, not a success', async () => {
+	test('delete (CI-130): a ticket that cannot be written is reported per entry; the others are marked; success false, partial true', async () => {
+		const real = fileService.writeFile.bind(fileService);
+		const failing = md(at('REL-0003')).path;
+		fileService.writeFile = ((uri: URI, ...rest: unknown[]) => uri.path === failing ? Promise.reject(new Error('disk full')) : (real as (...a: unknown[]) => ReturnType<typeof real>)(uri, ...rest)) as typeof fileService.writeFile;
+		try {
+			const before = await read(at('REL-0003'));
+			const res = await engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0001', worklog_record: worklog });
+			assert.deepStrictEqual([res.success, res.partial], [false, true]);
+			assert.deepStrictEqual(res.references_failed.map(f => `${f.ticket_id}|${f.ticket_path}|${f.field}|${f.id}|${f.error}`), ['REL-0003|REL-0003|Linked By|REL-0011|disk full']);
+			assert.ok(res.references_invalidated.some(c => c.ticket_id === 'REL-0002' && c.field === 'Linked By' && c.id === 'REL-0001'));
+			assert.ok(res.references_invalidated.some(c => c.ticket_id === 'REL-0004' && c.field === 'Depends On' && c.id === 'REL-0001'));
+			assert.ok(!res.references_invalidated.some(c => c.ticket_id === 'REL-0003'));
+			assert.strictEqual(await read(at('REL-0003')), before, 'the failed ticket is unchanged');
+		} finally {
+			fileService.writeFile = real;
+		}
+	});
+
+	test('links (CI-130): an invalid entry is no link; add revalidates only a live target, remove drops it, set keeps unnamed ones', async () => {
+		await write(at('REL-0006'), ticketMd('REL-0006', { linkTo: 'REL-0003 (Invalid), REL-0009 (Invalid)', dependsOn: 'REL-0002 (Invalid)' }));
+		await write(at('REL-0009'), ticketMd('REL-0009', { status: 'Removed' }));
+		await assert.rejects(links({ src: ['REL-0006'], tgt: ['REL-0009'], action: 'add_links' }), /REL-0009: target ticket is Removed/);
+		const add = await links({ src: ['REL-0006'], tgt: ['REL-0003'], action: 'add_links' });
+		assert.strictEqual(add.success, true);
+		assert.deepStrictEqual(readRelationEntries(await read(at('REL-0006')), 'Link To'), [{ id: 'REL-0003', invalid: false }, { id: 'REL-0009', invalid: true }], 'made valid in its place');
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0003')), 'Linked By'), ['REL-0011', 'REL-0004', 'REL-0006']);
+		const c = add.changes.find(x => x.ticket_id === 'REL-0006')!;
+		assert.deepStrictEqual([c.before, c.after, c.invalid_before, c.invalid_after], [[], ['REL-0003'], ['REL-0003', 'REL-0009'], ['REL-0009']]);
+		assert.deepStrictEqual(add.invalid_links.filter(l => l.ticket_id === 'REL-0006'), [{ ticket_id: 'REL-0006', ticket_path: 'REL-0006', field: 'Link To', ids: ['REL-0009'] }]);
+		const set = await links({ src: ['REL-0006'], tgt: ['REL-0002'], action: 'set_links' });
+		assert.deepStrictEqual(readRelationEntries(await read(at('REL-0006')), 'Link To'), [{ id: 'REL-0002', invalid: false }, { id: 'REL-0009', invalid: true }]);
+		assert.ok(set.invalid_links.some(l => l.ticket_id === 'REL-0006' && l.ids.includes('REL-0009')));
+		const rem = await links({ src: ['REL-0006'], tgt: ['REL-0009'], action: 'remove_links' });
+		assert.strictEqual(rem.success, true);
+		assert.deepStrictEqual(readRelationEntries(await read(at('REL-0006')), 'Link To'), [{ id: 'REL-0002', invalid: false }]);
+		const dep = await links({ src: ['REL-0006'], tgt: ['REL-0002'], action: 'add_links', type: 'depends_on' });
+		assert.deepStrictEqual(dep.changes.map(x => [x.field, x.before, x.after]), [['Depends On', [], ['REL-0002']]]);
+		assert.ok((await read(at('REL-0006'))).includes('- **Depends On**: REL-0002\n'));
+	});
+
+	test('delete (Trash) marks and records first; a trash failure is an error, not a success', async () => {
 		// the in-memory file system has no trash: the move fails after the cleanup
 		const res = await engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0001', move_to_trash: true, worklog_record: worklog });
 		assert.strictEqual(res.success, false);
 		assert.strictEqual(res.partial, true);
 		assert.strictEqual(res.moved_to_os_trash, false);
 		assert.ok(res.errors.some(e => /Could not move REL-0001 to the Trash/.test(e)), res.errors.join('|'));
-		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Linked By'), [], 'references were cleaned before the trash attempt');
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Linked By'), [], 'references were marked before the trash attempt');
+		assert.deepStrictEqual(readInvalidRelationIds(await read(at('REL-0002')), 'Linked By'), ['REL-0001']);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0001')), 'Link To'), ['REL-0002'], 'trash: only the surviving side is marked');
 		assert.deepStrictEqual(res.records_written, ['REL-0001', 'REL-0011']);
 	});
 

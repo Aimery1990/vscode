@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { readTopLevelMetadata } from './workspaceLifecycle.js';
+import { ITicketRelationEntry, parseRelationEntry } from './ticketRelations.js';
 
 /**
  * Depends On (CI-59): a ticket can declare the tickets it depends on (`- **Depends On**: ANYAG-0120, ANYAG-0122` in
@@ -27,19 +28,37 @@ export const MAX_DEPENDENCY_DEPTH = 8;
 
 const TICKET_ID_RE = /[A-Za-z][A-Za-z0-9]*-\d+/g;
 
-/** The ticket IDs of a Depends On value ("ANYAG-0120, ANYAG-0122", "None", ...): upper case, unique, in order. */
+/**
+ * The ticket IDs of a Depends On value ("ANYAG-0120, ANYAG-0122", "None", ...): upper case, unique, in order.
+ * CI-130: entries marked `(Invalid)` (a deleted / removed dependency) are no dependency: they are left out, so they
+ * neither block nor trigger anything (see {@link parseDependsOnEntries} for the whole list).
+ */
 export function parseDependsOn(value: string | undefined): string[] {
+	return parseDependsOnEntries(value).filter(e => !e.invalid).map(e => e.id);
+}
+
+/** CI-130: every entry of a Depends On value, valid and invalid, upper case, unique, in order (valid wins over invalid). */
+export function parseDependsOnEntries(value: string | undefined): ITicketRelationEntry[] {
 	if (!value || /^\s*none\s*$/i.test(value)) {
 		return [];
 	}
-	const ids: string[] = [];
-	for (const m of value.match(TICKET_ID_RE) ?? []) {
-		const id = m.toUpperCase();
-		if (!ids.includes(id)) {
-			ids.push(id);
+	const out: ITicketRelationEntry[] = [];
+	for (const raw of value.split(/[,;\n]+/)) {
+		const entry = parseRelationEntry(raw);
+		if (!entry) {
+			continue;
+		}
+		for (const m of entry.id.match(TICKET_ID_RE) ?? []) {
+			const id = m.toUpperCase();
+			const at = out.findIndex(o => o.id === id);
+			if (at === -1) {
+				out.push({ id, invalid: entry.invalid });
+			} else if (out[at].invalid && !entry.invalid) {
+				out[at] = { id, invalid: false };
+			}
 		}
 	}
-	return ids;
+	return out;
 }
 
 /** The Depends On IDs of a ticket.md text. */
