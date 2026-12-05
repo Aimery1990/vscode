@@ -10,6 +10,7 @@ import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, ITo
 import { ITicketDeleteResult } from '../ticketRelationOps.js';
 import { ITEM_LINES_RULE, normalizeWorklogRecordText } from '../../common/textItems.js';
 import { runnableCardValuesToolText } from '../../../customModules/common/ticketCardValues.js';
+import { removedParentPathError } from '../../common/ticketRelations.js';
 import { ICreateTicketToolOptions, IDeleteTicketToolOptions, IGetTicketHistoryToolOptions, IManageLinksToolOptions, IMoveTicketToolOptions, IOperateTicketTableToolOptions, IQueryWorkspaceTreeToolOptions, IUpdateTicketToolOptions, TicketDataEngine } from './ticketDataEngine.js';
 
 export const GetTicketDataToolId = 'anyagent_get_ticket_data';
@@ -105,7 +106,7 @@ export class GetTicketDataTool implements IToolImpl {
 			toolReferenceName: 'getTicketData',
 			displayName: localize('ticket.tool.get.displayName', "Get Ticket Data"),
 			userDescription: localize('ticket.tool.get.userDescription', "Get ticket field values and schema metadata"),
-			modelDescription: 'Retrieve actual values, field types, allowed scopes, and dynamically discovered direct children sub-tickets of a ticket. If field_path is omitted, returns the entire ticket values (including its labels) alongside its children list, complete YAML type schema definition, the ticket\'s status flow (status_flow: its template\'s statuses with their categories; a template without statuses uses the system default), and the workspace label definitions (workspace_labels). links has link_to, linked_by, depends_on (the IDs this ticket depends on, comma separated, or \'None\') and update_status_from_dependencies (true / false). Values only show the current state: to learn what changed, when and by whom (User / AI Agent / Workflow), call anyagent_get_ticket_history (getTicketHistory).',
+			modelDescription: 'Retrieve actual values, field types, allowed scopes, and dynamically discovered direct children sub-tickets of a ticket. If field_path is omitted, returns the entire ticket values (including its labels) alongside its children list (the ticket folders directly inside this one), its parent (parent_ticket_path and parent_ticket_id: the ticket folder that contains this one, \'/\' and the workspace root ticket for a top-level ticket, both null for the workspace root ticket itself; parent and children always come from the folders, nothing stores them), complete YAML type schema definition, the ticket\'s status flow (status_flow: its template\'s statuses with their categories; a template without statuses uses the system default), and the workspace label definitions (workspace_labels). links has link_to, linked_by, depends_on (the IDs this ticket depends on, comma separated, or \'None\') and update_status_from_dependencies (true / false). Values only show the current state: to learn what changed, when and by whom (User / AI Agent / Workflow), call anyagent_get_ticket_history (getTicketHistory).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.search,
@@ -118,15 +119,11 @@ export class GetTicketDataTool implements IToolImpl {
 					},
 					ticket_id: {
 						type: 'string',
-						description: 'The target ticket ID (e.g. \'FNDJ1-0001\'), relative path (e.g. \'/FNDJ1-0006/FNDJ1-0001\'), or root \'FNDJ1-0000\'.'
-					},
-					parent_path: {
-						type: 'string',
-						description: 'Optional parent path (e.g. \'/FNDJ1-0006\' or \'/\') to explicitly disambiguate sub-tickets with identical or relative IDs.'
+						description: 'The target ticket: its ID (e.g. \'FNDJ1-0001\'), its Ticket Path (e.g. \'FNDJ1-0006/FNDJ1-0001\'; use it when the same ID exists in more than one folder), or the root \'FNDJ1-0000\'.'
 					},
 					field_path: {
 						type: 'string',
-						description: 'Optional target path (e.g. \'/Status\', \'/Attributes/Priority\', \'/Link To\', \'/Linked By\', \'/Depends On\', \'/Update Status From Dependencies\', \'/Custom/education/LU Edu/degree\', \'/Custom/education\'). A field the ticket does not have is an error listing the readable fields.'
+						description: 'Optional target path (e.g. \'/Status\', \'/Attributes/Priority\', \'/Ticket Path\', \'/Parent Ticket Path\', \'/Parent Ticket ID\', \'/Link To\', \'/Linked By\', \'/Depends On\', \'/Update Status From Dependencies\', \'/Custom/education/LU Edu/degree\', \'/Custom/education\'). A field the ticket does not have is an error listing the readable fields.'
 					}
 				},
 				required: ['workspace_id', 'ticket_id']
@@ -144,12 +141,16 @@ export class GetTicketDataTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { workspace_id, ticket_id, field_path, parent_path } = invocation.parameters;
+			const { workspace_id, ticket_id, field_path } = invocation.parameters;
+			const parentPathError = removedParentPathError(invocation.parameters);
+			if (parentPathError) {
+				return toolError(parentPathError);
+			}
 			if (!workspace_id || !ticket_id) {
 				return toolError('\'workspace_id\' and \'ticket_id\' are required.');
 			}
 			// CI-53: the result names the exact ticket that answered (ticket_id + ticket_path), also for a field_path
-			const data = await this.ticketEngine.getTicketDataForTool(workspace_id, ticket_id, field_path, parent_path);
+			const data = await this.ticketEngine.getTicketDataForTool(workspace_id, ticket_id, field_path);
 			return toolResult(data, `Retrieved ${field_path ? `${field_path} of ` : 'data for '}ticket ${data.ticket_id} (${data.ticket_path})`);
 		} catch (err) {
 			return toolError(errorText(err));

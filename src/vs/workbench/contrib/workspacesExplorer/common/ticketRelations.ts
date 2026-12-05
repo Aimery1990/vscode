@@ -57,6 +57,29 @@ export function parentTicketPathOf(ticketPath: string): string | undefined {
 	return idx === -1 ? ROOT_TICKET_PATH : p.slice(0, idx);
 }
 
+/**
+ * CI-126: `parent_path` is no longer a lookup parameter of the ticket tools. A ticket is identified by its ID or its
+ * Ticket Path (e.g. `DEMO-0001/DEMO-0003`); its parent is simply the folder that contains it.
+ */
+export const REMOVED_PARENT_PATH_MESSAGE = 'parent_path was removed: pass the Ticket Path as ticket_id, e.g. \'DEMO-0001/DEMO-0003\' (a ticket\'s parent is the folder that contains it).';
+
+/** CI-126: the error for tool parameters that still carry the removed `parent_path`, undefined otherwise. */
+export function removedParentPathError(parameters: unknown): string | undefined {
+	if (!parameters || typeof parameters !== 'object') {
+		return undefined;
+	}
+	const value = (parameters as { parent_path?: unknown }).parent_path;
+	return value === undefined || value === null ? undefined : REMOVED_PARENT_PATH_MESSAGE;
+}
+
+/** Throws {@link REMOVED_PARENT_PATH_MESSAGE} when the parameters still carry `parent_path`. */
+export function assertNoParentPath(parameters: unknown): void {
+	const error = removedParentPathError(parameters);
+	if (error) {
+		throw new Error(error);
+	}
+}
+
 /** Whether the ticket at `candidate` is `ancestor` itself or lies below it (Ticket Paths). */
 export function isSameOrDescendantTicketPath(candidate: string, ancestor: string): boolean {
 	const c = normalizeTicketPath(candidate);

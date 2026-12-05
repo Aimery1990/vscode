@@ -103,12 +103,35 @@ suite('AI ticket tools act on the exact nested ticket (CI-53)', () => {
 
 	test('get-ticket on the nested ticket reports its own id, path and status (also for field_path /Attributes/Status)', async () => {
 		const full = await engine.getTicketDataForTool('ANYAG-0000', 'ANYAG-0003');
-		assert.deepStrictEqual([full.ticket_id, full.ticket_path, full.status, full.parent_path], ['ANYAG-0003', '/ANYAG-0001/ANYAG-0003', 'Done', 'ANYAG-0001']);
+		// CI-126: the parent is derived from the folder (parent_ticket_path / parent_ticket_id), never a stored line
+		assert.deepStrictEqual([full.ticket_id, full.ticket_path, full.status, full.parent_ticket_path, full.parent_ticket_id], ['ANYAG-0003', '/ANYAG-0001/ANYAG-0003', 'Done', '/ANYAG-0001', 'ANYAG-0001']);
+		assert.strictEqual(full.parent_path, undefined);
 		// '/Attributes/Status' is what the Status sparkle button sends as Target; it returned nothing before
 		const field = await engine.getTicketDataForTool('ANYAG-0000', 'ANYAG-0003', '/Attributes/Status');
 		assert.deepStrictEqual(field, { ticket_id: 'ANYAG-0003', ticket_path: '/ANYAG-0001/ANYAG-0003', field_path: '/Attributes/Status', value: 'Done' });
 		assert.strictEqual(await engine.getTicketData('ANYAG-0000', 'ANYAG-0003', '/Current AI Agent'), 'None');
 		assert.strictEqual(await engine.getTicketData('ANYAG-0000', 'ANYAG-0003', '/Custom/Status'), 'customDone');
+	});
+
+	test('CI-126: parent fields come from the folder: top-level ticket -> \'/\' + root ID, workspace root -> null; children from sub-folders', async () => {
+		// the legacy Parent Path line of ANYAG-0001 says '/'; make it wrong to prove it is not read
+		await fileService.writeFile(md(parent), VSBuffer.fromString(ticketMd('ANYAG-0001', 'In Progress', '/SOMEWHERE-ELSE')));
+		const top = await engine.getTicketDataForTool('ANYAG-0000', 'ANYAG-0001');
+		assert.deepStrictEqual([top.parent_ticket_path, top.parent_ticket_id], ['/', 'ANYAG-0000']);
+		assert.deepStrictEqual((top.children as Array<Record<string, unknown>>).map(c => [c.ticket_id, c.full_path, c.parent_path]), [['ANYAG-0003', '/ANYAG-0001/ANYAG-0003', undefined]]);
+		const root = await engine.getTicketDataForTool('ANYAG-0000', 'ANYAG-0000');
+		assert.deepStrictEqual([root.ticket_path, root.parent_ticket_path, root.parent_ticket_id], ['/', null, null]);
+		assert.deepStrictEqual(await engine.getTicketDataForTool('ANYAG-0000', 'ANYAG-0001/ANYAG-0003', '/Parent Ticket ID'), { ticket_id: 'ANYAG-0003', ticket_path: '/ANYAG-0001/ANYAG-0003', field_path: '/Parent Ticket ID', value: 'ANYAG-0001' });
+	});
+
+	test('CI-126: field_path /Parent Path is an error pointing to /Ticket Path; the tool rejects the removed parent_path parameter', async () => {
+		await assert.rejects(engine.getTicketDataForTool('ANYAG-0000', 'ANYAG-0003', '/Parent Path'), /Field '\/Parent Path' was removed: .*'\/Ticket Path'/);
+		await assert.rejects(engine.getTicketDataForTool('ANYAG-0000', 'ANYAG-0003', 'parent_path'), /was removed/);
+		const tool = new GetTicketDataTool(engine);
+		const res = await tool.invoke({ parameters: { workspace_id: 'ANYAG-0000', ticket_id: 'ANYAG-0003', parent_path: '/ANYAG-0001' } } as unknown as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+		assert.strictEqual(res.toolResultError, 'parent_path was removed: pass the Ticket Path as ticket_id, e.g. \'DEMO-0001/DEMO-0003\' (a ticket\'s parent is the folder that contains it).');
+		const schema = tool.getToolData().inputSchema as { properties: Record<string, unknown> };
+		assert.strictEqual(schema.properties.parent_path, undefined);
 	});
 
 	test('a field that does not exist is an error naming the ticket, not an empty result', async () => {

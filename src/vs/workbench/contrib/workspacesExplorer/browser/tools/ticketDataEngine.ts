@@ -38,7 +38,7 @@ import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { computeTicketPath, parentTicketPathOf, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
+import { computeTicketPath, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
 import { TicketRelationOps } from '../ticketRelationOps.js';
 import { readDependsOn, readFollowDependencies } from '../../common/ticketDependencies.js';
 import { parseMultiselectValue, splitRangeValue, toNativeDateValue } from '../../../customModules/common/inputComponentDisplay.js';
@@ -269,6 +269,11 @@ const PROSE_UPDATE_PATHS: ReadonlySet<string> = new Set([
 ]);
 
 /** The supported spelling of an update path (exact first, then case-insensitive), or undefined for an unknown path. */
+/** CI-126: `/Parent Path` (any spelling) is no longer a readable field: the parent is the containing folder. */
+function isRemovedParentPathField(fieldPath: string): boolean {
+	return /^\/?(attributes\/)?parent[\s_-]*path\/?$/i.test(fieldPath.trim());
+}
+
 export function normalizeTicketUpdatePath(rawPath: string): string | undefined {
 	const path = rawPath.trim();
 	if (path.startsWith('/Custom/') || path.startsWith('Custom/')) {
@@ -768,7 +773,6 @@ export class TicketDataEngine {
 		priority: string;
 		labels: string[];
 		created_at?: string;
-		parent_path: string;
 		relative_path: string;
 		full_path: string;
 	}>> {
@@ -780,7 +784,6 @@ export class TicketDataEngine {
 			priority: string;
 			labels: string[];
 			created_at?: string;
-			parent_path: string;
 			relative_path: string;
 			full_path: string;
 		}> = [];
@@ -794,7 +797,6 @@ export class TicketDataEngine {
 			const parentRelPath = folderFsPath.startsWith(wsFsPath)
 				? folderFsPath.slice(wsFsPath.length).replace(/^[/\\]+/, '')
 				: '';
-			const parentPathStr = parentRelPath ? `/${parentRelPath}` : '/';
 
 			for (const child of stat.children) {
 				if (!child.isDirectory || child.name.startsWith('.') || child.name.startsWith('~') || child.name === 'node_modules') {
@@ -817,7 +819,6 @@ export class TicketDataEngine {
 						priority: childParsedTicket.priority || 'Medium',
 						labels: childParsedTicket.labels,
 						created_at: childParsedTicket.profileData?.['Created At'] || '',
-						parent_path: parentPathStr,
 						relative_path: child.name,
 						full_path: fullPath
 					});
@@ -1050,8 +1051,8 @@ export class TicketDataEngine {
 	/**
 	 * 1. anyagent_get_ticket_data
 	 */
-	public async getTicketData(workspaceId: string, ticketId: string, fieldPath?: string, parentPath?: string): Promise<unknown> {
-		const fullData = await this._getFullTicketData(workspaceId, ticketId, parentPath);
+	public async getTicketData(workspaceId: string, ticketId: string, fieldPath?: string): Promise<unknown> {
+		const fullData = await this._getFullTicketData(workspaceId, ticketId);
 
 		if (!fieldPath || fieldPath === '/' || fieldPath === '') {
 			return fullData;
@@ -1066,8 +1067,11 @@ export class TicketDataEngine {
 	 * exact ticket it was read from ({ ticket_id, ticket_path, field_path, value }), so the reader always sees which
 	 * ticket answered. A field that does not exist is an error, not an empty result.
 	 */
-	public async getTicketDataForTool(workspaceId: string, ticketId: string, fieldPath?: string, parentPath?: string): Promise<IJsonObject> {
-		const fullData = await this._getFullTicketData(workspaceId, ticketId, parentPath);
+	public async getTicketDataForTool(workspaceId: string, ticketId: string, fieldPath?: string): Promise<IJsonObject> {
+		if (fieldPath && isRemovedParentPathField(fieldPath)) {
+			throw new Error(`Field '${fieldPath}' was removed: a ticket's parent is the folder that contains it. Read '/Ticket Path' (the ticket's own folder path) or '/Parent Ticket Path' / '/Parent Ticket ID' (derived from the folder).`);
+		}
+		const fullData = await this._getFullTicketData(workspaceId, ticketId);
 		const resolvedNote = this._resolvedTicketNote(ticketId, fullData.ticket_id, fullData.ticket_path);
 		if (!fieldPath || fieldPath === '/' || fieldPath === '') {
 			return resolvedNote ? { ...fullData, resolved_note: resolvedNote } : fullData;
@@ -1098,7 +1102,7 @@ export class TicketDataEngine {
 		const value = this._extractFieldByPath(fullData, fieldPath);
 		if (value === undefined) {
 			const custom = Object.keys((fullData.self_defined_data as IJsonObject | undefined) || {});
-			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Path, /Link To, /Linked By, /Depends On, /Update Status From Dependencies${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
+			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Ticket Path, /Parent Ticket ID, /Link To, /Linked By, /Depends On, /Update Status From Dependencies${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
 		}
 		return value;
 	}
@@ -1109,11 +1113,11 @@ export class TicketDataEngine {
 		return rel === undefined ? folderUri.fsPath : (rel ? `/${rel}` : '/');
 	}
 
-	private async _getFullTicketData(workspaceId: string, ticketId: string, parentPath?: string) {
+	private async _getFullTicketData(workspaceId: string, ticketId: string) {
 		const wsUri = await this.findWorkspaceUri(workspaceId, ticketId);
 		if (!wsUri) { throw new Error(`Workspace '${workspaceId}' not found.`); }
 
-		const paths = await this.resolveTicketPaths(wsUri, ticketId, parentPath);
+		const paths = await this.resolveTicketPaths(wsUri, ticketId);
 		if (!paths) { throw new Error(`Ticket '${ticketId}' not found in workspace '${workspaceId}'.`); }
 
 		// Read files
@@ -1127,6 +1131,13 @@ export class TicketDataEngine {
 
 		// Dynamically discover children under this ticket's directory (no static file modification)
 		const discoveredChildren = await this._discoverChildren(paths.folderUri, wsUri);
+
+		// CI-126: the parent is the ticket folder that contains this one (never a stored `Parent Path` line): its Ticket
+		// Path (`/` for a top-level ticket) and ticket ID; both null for the workspace root ticket
+		const isWorkspaceRoot = (computeTicketPath(wsUri.path, paths.folderUri.path) ?? ROOT_TICKET_PATH) === ROOT_TICKET_PATH;
+		const parentFolderUri = isWorkspaceRoot ? undefined : dirname(paths.folderUri);
+		const parentTicketPath = parentFolderUri ? this._ticketPathOf(wsUri, parentFolderUri) : null;
+		const parentTicketId = parentFolderUri ? (await this._checkFolderForTicketPaths(parentFolderUri))?.ticketId ?? null : null;
 
 		// Parse metadata
 		const parsedTicket = this._parseTicketMd(ticketContent);
@@ -1165,8 +1176,8 @@ export class TicketDataEngine {
 			priority: parsedTicket.priority || 'Medium',
 			labels: parsedTicket.labels,
 			current_ai_agent: parsedTicket.currentAiAgent || 'None',
-			// CI-118: the parent is the folder that contains the ticket (its Ticket Path, `/` for the workspace root)
-			parent_path: parentTicketPathOf(computeTicketPath(wsUri.path, paths.folderUri.path) ?? ROOT_TICKET_PATH) ?? ROOT_TICKET_PATH,
+			parent_ticket_path: parentTicketPath,
+			parent_ticket_id: parentTicketId,
 			children: discoveredChildren,
 			profile_data: parsedTicket.profileData,
 			self_defined_data: mergedSelfDefinedData,
