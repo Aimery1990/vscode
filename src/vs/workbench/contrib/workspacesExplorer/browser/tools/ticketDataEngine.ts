@@ -31,7 +31,7 @@ import { IParsedTicketMd, parseTicketMdForTools } from '../../common/ticketMdToo
 import { isIndependentValue, setIndependentFromParentLine } from '../../common/ticketFollowChildren.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode, getRetiredGlobalWorkspaceMessage } from '../../../customModules/common/anyagentGlobalPaths.js';
-import { decodeTicketDescription, readTicketReadmeDescription, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
+import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -256,6 +256,14 @@ const STANDARD_UPDATE_PATHS = [
 	'/Instructions/Ticket Type Prompt', '/Ticket Type Prompt',
 	'/Instructions/Instruction Notes', '/Instruction Notes', '/Instructions'
 ];
+
+/** CI-121: the standard update paths whose value is prose (AI input gets one list item per line). */
+const PROSE_UPDATE_PATHS: ReadonlySet<string> = new Set([
+	'/Description', 'Description', '/README/Description',
+	'/Instructions/Ticket Prompt', '/Ticket Prompt',
+	'/Instructions/Ticket Type Prompt', '/Ticket Type Prompt',
+	'/Instructions/Instruction Notes', '/Instruction Notes', '/Instructions'
+]);
 
 /** The supported spelling of an update path (exact first, then case-insensitive), or undefined for an unknown path. */
 export function normalizeTicketUpdatePath(rawPath: string): string | undefined {
@@ -1468,7 +1476,7 @@ export class TicketDataEngine {
 		return templateSnapshot ? moduleFromSnapshot(templateSnapshot, live) : live;
 	}
 
-	public async updateTicket(options: IUpdateTicketToolOptions) {
+	public async updateTicket(options: IUpdateTicketToolOptions, mode: ITicketWriteMode = {}) {
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
 		let paths = wsUri ? await this.resolveTicketPaths(wsUri, options.ticket_id, options.parent_path) : undefined;
 
@@ -1510,13 +1518,23 @@ export class TicketDataEngine {
 		}
 		const ticketPath = wsUri ? this._ticketPathOf(wsUri, paths.folderUri) : paths.folderUri.fsPath;
 
+		// CI-121: AI prose (Description, prompts, text / textarea cards) with one list item per line
+		const textNormalized: string[] | undefined = mode.normalizeAiText ? [] : undefined;
+		if (textNormalized) {
+			for (const p of Object.keys(updates)) {
+				if (PROSE_UPDATE_PATHS.has(p)) {
+					updates[p] = normalizeItemLinesValue(updates[p], p, textNormalized);
+				}
+			}
+		}
+
 		let ticketContent = await readTicketFileResolved(this.fileService, paths.ticketMdUri);
 		let readmeContent = await this._safeRead(paths.readmeMdUri);
 		let instructionContent = await this._safeRead(paths.instructionMdUri);
 
 		// ANYAG-0368: every /Custom/ path is checked before anything is written: its card must exist, input card values
 		// must be valid for the card, and a list / entry path must find what it changes
-		const newCustomFields = await this._checkCustomUpdates(paths, wsUri, ticketContent, updates);
+		const newCustomFields = await this._checkCustomUpdates(paths, wsUri, ticketContent, updates, textNormalized);
 
 		let ticketModified = false;
 		let readmeModified = false;
@@ -1610,13 +1628,12 @@ export class TicketDataEngine {
 			}
 			// 6. Prompts in instruction.md
 			else if (path === '/Instructions/Ticket Prompt' || path === '/Ticket Prompt') {
-				const pVal = rawVal || 'None';
-				instructionContent = instructionContent.replace(/^-\s*\*\*Ticket Prompt\*\*:\s*.*$/m, () => `- **Ticket Prompt**: ${pVal}`);
+				// CI-121: a multi-line prompt is kept as continuation lines (the old ones are replaced, not left behind)
+				instructionContent = replaceTicketBlockValue(instructionContent, 'Ticket Prompt', String(rawVal || 'None')).content;
 				instructionModified = true;
 			}
 			else if (path === '/Instructions/Ticket Type Prompt' || path === '/Ticket Type Prompt') {
-				const pVal = rawVal || 'None';
-				instructionContent = instructionContent.replace(/^-\s*\*\*Ticket Type Prompt\*\*:\s*.*$/m, () => `- **Ticket Type Prompt**: ${pVal}`);
+				instructionContent = replaceTicketBlockValue(instructionContent, 'Ticket Type Prompt', String(rawVal || 'None')).content;
 				instructionModified = true;
 			}
 			else if (path === '/Instructions/Instruction Notes' || path === '/Instruction Notes' || path === '/Instructions') {
@@ -1785,6 +1802,7 @@ export class TicketDataEngine {
 				new_custom_fields_note: `Value(s) stored under new key(s) ${newCustomFields.map(k => `'${k}'`).join(', ')}: this ticket's template does not define such a card${paths.ticketType ? ` (type '${paths.ticketType}')` : ''}. They are shown as extra cards only on a ticket without a template or of a built-in type; runs see them as {key}.`
 			} : {}),
 			...(independent !== undefined ? { independent_from_parent: independent } : {}),
+			...(textNormalized && textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
 			...(statusWarning ? { status_warning: statusWarning } : {}),
 			...(newLabels !== undefined ? { labels: newLabels, ...this._undefinedLabelsWarning(newLabels, await this.workspacesExplorerService.getWorkspaceLabels(paths.folderUri)) } : {}),
 			...(missingAttachments.length > 0 ? {
@@ -1799,9 +1817,10 @@ export class TicketDataEngine {
 	 * in `updates`). A path whose card the ticket does not have is an error listing the ticket's cards (title, id,
 	 * type), except on a ticket without a template (or of a built-in type, whose page shows extra values as cards):
 	 * there the value is stored under the new key and the key is returned. A list / entry path that finds nothing to
-	 * change is an error too. Throws; nothing has been written then.
+	 * change is an error too. Throws; nothing has been written then. CI-121: with `textNormalized`, a whole text /
+	 * textarea card value gets one list item per line (its path is pushed to it).
 	 */
-	private async _checkCustomUpdates(paths: ITicketResolvedPaths, wsUri: URI | undefined, ticketContent: string, updates: Record<string, unknown>): Promise<string[]> {
+	private async _checkCustomUpdates(paths: ITicketResolvedPaths, wsUri: URI | undefined, ticketContent: string, updates: Record<string, unknown>, textNormalized?: string[]): Promise<string[]> {
 		const customPaths = Object.keys(updates).filter(p => /^\/?Custom\//.test(p.trim()));
 		if (customPaths.length === 0) {
 			return [];
@@ -1838,7 +1857,8 @@ export class TicketDataEngine {
 			}
 			if (segs.length === 1 && fieldDef) {
 				try {
-					updates[rawPath] = checkCustomFieldValue(fieldDef, updates[rawPath]);
+					const checked = checkCustomFieldValue(fieldDef, updates[rawPath]);
+					updates[rawPath] = textNormalized && isProseCardType(fieldDef.type) ? normalizeItemLinesValue(checked, rawPath, textNormalized) : checked;
 				} catch (err) {
 					problems.push(`'${rawPath}': ${errorMessageOf(err)}`);
 				}
@@ -2077,11 +2097,12 @@ export class TicketDataEngine {
 	}
 
 	private _parseInstructionMd(content: string): { typePrompt?: string; ticketPrompt?: string } {
-		const typeMatch = content.match(/^-\s*\*\*Ticket Type Prompt\*\*:\s*(.+)$/m);
-		const ticketMatch = content.match(/^-\s*\*\*Ticket Prompt\*\*:\s*(.+)$/m);
+		// CI-121: a prompt may have continuation lines (one list item per line)
+		const typePrompt = readTicketBlockValue(content, 'Ticket Type Prompt');
+		const ticketPrompt = readTicketBlockValue(content, 'Ticket Prompt');
 		return {
-			typePrompt: typeMatch ? typeMatch[1].trim() : undefined,
-			ticketPrompt: ticketMatch ? ticketMatch[1].trim() : undefined
+			typePrompt: typePrompt || undefined,
+			ticketPrompt: ticketPrompt || undefined
 		};
 	}
 
