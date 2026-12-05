@@ -1019,6 +1019,16 @@ export class GetPrimitivesCatalogTool implements IToolImpl {
 // -------------------------------------------------------------
 // 9. GET_OUTPUTS
 // -------------------------------------------------------------
+
+/** ANYAG-0377: the identity of a ticket argument (string or ticket handle), for comparing ticket_id / ticket / ticket_id_or_path. */
+function ticketArgumentIdentity(value: unknown): string {
+	if (value && typeof value === 'object') {
+		const v = value as Record<string, unknown>;
+		return String(v.ticketId || v.ticket_id || v.id || v.ticketName || v.ticket_name || v.entityUri || '').trim().toLowerCase();
+	}
+	return String(value ?? '').trim().toLowerCase();
+}
+
 export class GetOutputsTool implements IToolImpl {
 	constructor(
 		private readonly ticketRuntimeService: ITicketWorkflowRuntimeService
@@ -1030,7 +1040,9 @@ export class GetOutputsTool implements IToolImpl {
 			toolReferenceName: 'GET_OUTPUTS',
 			displayName: localize('workflow.tool.getOutputs.displayName', "Get Outputs"),
 			userDescription: localize('workflow.tool.getOutputs.userDescription', "Retrieve only the structured Output component fields of a ticket"),
-			modelDescription: 'Retrieve the OUTPUT component dictionary of a ticket by ticket_id or ticket handle. Returns null if the ticket template has no OUTPUT component; if an individual output field has no value, its dictionary entry is null.',
+			modelDescription: 'Retrieve the OUTPUT component dictionary {label: value} of ONE ticket. Returns null if the ticket template has no OUTPUT component; an output item without a value is null. A ticket that cannot be found is an error (never null). '
+				+ 'Name the ticket with ticket_id (a string) or ticket (a ticket object returned by another tool, e.g. GET_TICKETS / CREATE_TICKETS, or a string); ticket_id_or_path is accepted as a third spelling. Give one of them; when several are given they must name the same ticket (same ID), otherwise it is an error. '
+				+ 'The ticket is found like GET_TICKET finds it. workspace_uri (recommended) is searched first and wins over same-ID tickets elsewhere; without it every open workspace is searched, and an ID held by tickets in several workspaces is an "Ambiguous ticket" error (pass workspace_uri, or the absolute folder path).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.output,
@@ -1039,14 +1051,14 @@ export class GetOutputsTool implements IToolImpl {
 				properties: {
 					workspace_uri: {
 						type: 'string',
-						description: 'Optional workspace URI or path.'
+						description: 'Recommended: the workspace folder (absolute path or file:// URI). Omitted: every open workspace is searched (an ID found in several of them is an error).'
 					},
 					ticket_id: {
 						type: 'string',
-						description: 'Ticket identifier, code, folder name, or relative path (e.g. \'FINDJ-0002\').'
+						description: 'Ticket ID, folder name, relative path or absolute folder path (e.g. \'DEMO-0003\'). Give this or ticket.'
 					},
 					ticket: {
-						description: 'Ticket handle object or ticket identifier.'
+						description: 'A ticket object returned by another tool (its ticketId / entityUri are used) or a ticket ID string. Give this or ticket_id; both must name the same ticket.'
 					}
 				}
 			}
@@ -1065,16 +1077,34 @@ export class GetOutputsTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
 			const { workspace_uri, ticket_id, ticket, ticket_id_or_path } = invocation.parameters || {};
-			const target = ticket_id ?? ticket ?? ticket_id_or_path;
-			if (!target) {
+			const given = ([['ticket_id', ticket_id], ['ticket', ticket], ['ticket_id_or_path', ticket_id_or_path]] as [string, unknown][])
+				.filter(([, v]) => v !== undefined && v !== null && v !== '');
+			if (given.length === 0) {
 				return toolError('Either \'ticket_id\' or \'ticket\' is required.');
 			}
-			const outputs = await this.ticketRuntimeService.getOutputs(workspace_uri || '', target);
+			// ANYAG-0377: several ticket arguments must name the same ticket
+			const identities = new Set(given.map(([, v]) => ticketArgumentIdentity(v)));
+			if (identities.size > 1) {
+				return toolError(`The ticket arguments name different tickets (${given.map(([k, v]) => `${k}: '${ticketArgumentIdentity(v)}'`).join(', ')}). Give only one of ticket_id / ticket.`);
+			}
+			// a ticket object carries its folder (entityUri): it is used when given
+			const target = (given.find(([, v]) => typeof v === 'object') ?? given[0])[1];
+			const ws = workspace_uri || '';
+			const ticketRes = await this.ticketRuntimeService.getTicket(ws, target);
+			let outputs: Record<string, unknown> | null;
+			if (ticketRes.success) {
+				// exactly the ticket found above
+				outputs = await this.ticketRuntimeService.getOutputs(ws, ticketRes.entityUri);
+			} else if (target && typeof target === 'object' && ((target as Record<string, unknown>).customMetadata || (target as Record<string, unknown>).fields)) {
+				// an in-memory ticket object (not saved as a folder): its own values
+				outputs = await this.ticketRuntimeService.getOutputs(ws, target);
+			} else {
+				// ANYAG-0377: a ticket that is not found is an error (it used to return null like "no OUTPUT component")
+				return toolError(ticketRes.error || `Ticket '${ticketArgumentIdentity(target)}' not found.`);
+			}
 			return toolResult(outputs, outputs === null ? `Ticket template has no OUTPUT component (returned None).` : `Retrieved ${Object.keys(outputs).length} output field(s).`);
 		} catch (err) {
 			return toolError(err.message || String(err));
 		}
 	}
 }
-
-

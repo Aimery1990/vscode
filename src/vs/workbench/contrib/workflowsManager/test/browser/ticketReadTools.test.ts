@@ -19,14 +19,14 @@ import { IBaseEntitySnapshot, IEntityPersistenceService } from '../../../entityP
 import { ITerminalService } from '../../../terminal/browser/terminal.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { ITicketWorkflowRuntimeService, TicketWorkflowRuntime } from '../../browser/ticketWorkflowRuntime.js';
-import { GetTicketTool, GetTicketToolId, GetTicketsTool, GetTicketsToolId, pickTicketField } from '../../browser/tools/workflowTools.js';
+import { GetOutputsTool, GetOutputsToolId, GetTicketTool, GetTicketToolId, GetTicketsTool, GetTicketsToolId, pickTicketField } from '../../browser/tools/workflowTools.js';
 
 /*
  * ANYAG-0375 GET_TICKET field and same-ID tickets, ANYAG-0376 GET_TICKETS field keeps each ticket's identity,
  * ANYAG-0377 GET_OUTPUTS: conflicting ticket arguments and a ticket that is not found are errors.
  */
 
-type Tool = GetTicketTool | GetTicketsTool;
+type Tool = GetTicketTool | GetTicketsTool | GetOutputsTool;
 function call(tool: Tool, toolId: string, parameters: Record<string, unknown>): Promise<IToolResult> {
 	return tool.invoke({ callId: 'c', toolId, parameters, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
 }
@@ -75,6 +75,32 @@ suite('ANYAG-0375 / 0376 / 0377 ticket read tools', () => {
 			{ ticketId: 'DEMO-0004', entityUri: 'file:///tmp/ws/DEMO-0004', field: 'amount', value: null, found: false }
 		]);
 		assert.match(String(res.toolResultMessage), /1 of them have no field 'amount'/);
+	});
+
+	test('GET_OUTPUTS: arguments naming different tickets are an error; the same ticket twice is fine', async () => {
+		const asked: unknown[] = [];
+		const runtime = {
+			getTicket: async (_ws: string, t: unknown) => { asked.push(t); return TICKET; },
+			getOutputs: async (_ws: string, t: unknown) => { asked.push(t); return { total: 42 }; }
+		} as unknown as ITicketWorkflowRuntimeService;
+		const tool = new GetOutputsTool(runtime);
+		const conflict = await call(tool, GetOutputsToolId, { ticket_id: 'DEMO-0003', ticket: { ticketId: 'DEMO-0004' } });
+		assert.match(String(conflict.toolResultError), /name different tickets \(ticket_id: 'demo-0003', ticket: 'demo-0004'\)/);
+		assert.strictEqual(asked.length, 0);
+		const handle = { ticketId: 'DEMO-0003', entityUri: TICKET.entityUri };
+		const ok = await call(tool, GetOutputsToolId, { workspace_uri: '/tmp/ws', ticket_id: 'demo-0003', ticket: handle, ticket_id_or_path: 'DEMO-0003' });
+		assert.deepStrictEqual(json(ok), { total: 42 });
+		// the ticket object is used, and the outputs are read from exactly the folder that was found
+		assert.deepStrictEqual(asked, [handle, TICKET.entityUri]);
+	});
+
+	test('GET_OUTPUTS: a ticket that is not found is an error, not null', async () => {
+		const runtime = {
+			getTicket: async () => ({ success: false, error: 'Ticket \'NOPE-1\' not found in workspace \'/tmp/ws\'.' }),
+			getOutputs: async () => null
+		} as unknown as ITicketWorkflowRuntimeService;
+		const res = await call(new GetOutputsTool(runtime), GetOutputsToolId, { workspace_uri: '/tmp/ws', ticket_id: 'NOPE-1' });
+		assert.match(String(res.toolResultError), /Ticket 'NOPE-1' not found/);
 	});
 });
 
