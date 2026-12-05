@@ -637,7 +637,7 @@ export class OperateTicketTableTool implements IToolImpl {
 			toolReferenceName: 'operateTicketTable',
 			displayName: localize('ticket.tool.table.displayName', "Operate Ticket Data Table & SQLite"),
 			userDescription: localize('ticket.tool.table.userDescription', "Inspect, define columns, insert/update/delete rows, and sync or query SQLite for a ticket's Data Table primitive"),
-			modelDescription: 'Perform structured data and SQLite database operations on a ticket\'s Data Table (\'table\') primitive. Supports reading table schema & rows (\'get_table\'), defining column headers & SQLite data types (\'define_columns\' with TEXT, VARCHAR(255), INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, BLOB), inserting rows (\'insert_rows\'), updating/upserting rows (\'update_rows\'), replacing all rows (\'set_rows\'), deleting rows (\'delete_rows\', \'clear_rows\'), binding a new or existing SQLite file (\'bind_sqlite\'), storing/updating/loading/deleting table data in SQLite (\'save_to_sqlite\', \'update_in_sqlite\', \'load_from_sqlite\', \'delete_from_sqlite\'), and running custom SQL queries (\'sql_query\').',
+			modelDescription: 'Perform structured data and SQLite database operations on a ticket\'s Data Table (\'table\') primitive. Supports reading table schema & rows (\'get_table\'), defining column headers & SQLite data types (\'define_columns\' with TEXT, VARCHAR(255), INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, BLOB), inserting rows (\'insert_rows\'), updating/upserting rows (\'update_rows\'), replacing all rows (\'set_rows\'), deleting rows (\'delete_rows\', \'clear_rows\'), binding a new or existing SQLite file (\'bind_sqlite\'), storing/updating/loading/deleting table data in SQLite (\'save_to_sqlite\', \'update_in_sqlite\', \'load_from_sqlite\', \'delete_from_sqlite\'), and running custom SQL queries (\'sql_query\'). A ticket can have several Data Table cards: \'table_field\' names the one to work on, by its card title or card id (case-insensitive). If no Data Table card of the ticket matches, every operation (\'get_table\' included) fails with an error listing the ticket\'s Data Tables (title and id) and nothing is written; two cards with the same title must be addressed by id.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.table,
@@ -658,7 +658,7 @@ export class OperateTicketTableTool implements IToolImpl {
 					},
 					table_field: {
 						type: 'string',
-						description: 'The label or ID of the Data Table primitive field in the ticket (e.g. \'Data Table 1\' or \'Job Postings\').'
+						description: 'Which Data Table card of the ticket to operate on: its card title or card id, case-insensitive (e.g. \'Job Postings\' or \'table_1\'). Must be a Data Table card the ticket has; an unknown name is an error that lists the available Data Tables, and nothing is written. When two cards share a title, pass the card id.'
 					},
 					operation: {
 						type: 'string',

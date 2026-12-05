@@ -2143,10 +2143,13 @@ export class TicketDataEngine {
 			throw new Error(`'table_field' is required.`);
 		}
 
-		// Match the template's table component (by label or id, case-insensitively); its value is stored under the label
-		const matchedSchemaField = findTemplateField(getTemplateFields(schema), requestedField, { type: 'table', ignoreCase: true });
+		// CI-119: table_field must name one of the ticket's real Data Table cards (by card title or id, case-insensitively);
+		// an unknown or ambiguous name fails here, before anything is read or written
+		const resolvedTable = resolveTicketTableField(getTemplateFields(schema), schema ? undefined : parsedTicket.selfDefinedData, requestedField, paths.ticketId);
+		const matchedSchemaField = resolvedTable.field;
+		// a template table's value is stored under its label
 		const matchedLabel = matchedSchemaField?.label && !matchedSchemaField.label.includes('/') ? matchedSchemaField.label : undefined;
-		const canonicalKey = matchedLabel || requestedField;
+		const canonicalKey = matchedLabel || resolvedTable.storedKey || requestedField;
 
 		let existingRaw: unknown = parsedTicket.selfDefinedData?.[canonicalKey] ?? parsedTicket.selfDefinedData?.[requestedField];
 		if (typeof existingRaw === 'string' && existingRaw.trim().startsWith('{')) {
@@ -2454,6 +2457,70 @@ export class TicketDataEngine {
 			sqlite_result: sqliteResult
 		};
 	}
+}
+
+interface IResolvedTicketTable {
+	/** The template (or Freestyle structure) Data Table component, when the ticket has one. */
+	readonly field?: ICustomField;
+	/** For a ticket without a template: the key its stored table value is saved under. */
+	readonly storedKey?: string;
+}
+
+/** A stored Self Defined Data value that is a Data Table (`{ columns, rows, ... }` JSON). */
+function isStoredTableValue(raw: string | undefined): boolean {
+	const text = (raw || '').trim();
+	if (!text.startsWith('{')) {
+		return false;
+	}
+	try {
+		const parsed = JSON.parse(text);
+		return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (Array.isArray(parsed.rows) || Array.isArray(parsed.columns));
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * CI-119: finds the Data Table card `requested` names among the ticket's real Data Table cards: the `table` components of
+ * its template / Freestyle structure, or (a ticket without any structure) the table values stored in it. Matches the card
+ * title (label), then the card id, case-insensitively; an exact-case match wins over others that differ only in case.
+ * Throws when nothing matches (listing the available tables) or when several cards match.
+ */
+export function resolveTicketTableField(templateFields: readonly ICustomField[], storedValues: Record<string, string> | undefined, requested: string, ticketId: string): IResolvedTicketTable {
+	const wanted = requested.trim();
+	const lower = wanted.toLowerCase();
+	const pick = <T>(items: readonly T[], key: (item: T) => string | undefined): T[] => {
+		const hits = items.filter(item => key(item)?.trim().toLowerCase() === lower);
+		const exact = hits.filter(item => key(item)?.trim() === wanted);
+		return exact.length === 1 ? exact : hits;
+	};
+	const tableFields = templateFields.filter(f => f.type === 'table');
+	if (tableFields.length > 0) {
+		const describe = (f: ICustomField) => `'${f.label || f.id}' (id ${f.id})`;
+		let hits = pick(tableFields, f => f.label);
+		if (hits.length === 0) {
+			hits = pick(tableFields, f => f.id);
+		}
+		if (hits.length === 1) {
+			return { field: hits[0] };
+		}
+		if (hits.length > 1) {
+			throw new Error(`Data Table '${wanted}' is ambiguous in ticket ${ticketId}: ${hits.map(describe).join(', ')} match. Pass the card id as 'table_field'.`);
+		}
+		throw new Error(`Data Table '${wanted}' not found in ticket ${ticketId}. Available Data Tables: ${tableFields.map(describe).join(', ')}.`);
+	}
+	const storedKeys = Object.keys(storedValues || {}).filter(k => isStoredTableValue(storedValues?.[k]));
+	if (storedKeys.length > 0) {
+		const hits = pick(storedKeys, k => k);
+		if (hits.length === 1) {
+			return { storedKey: hits[0] };
+		}
+		if (hits.length > 1) {
+			throw new Error(`Data Table '${wanted}' is ambiguous in ticket ${ticketId}: ${hits.map(k => `'${k}'`).join(', ')} match. Pass the exact card title as 'table_field'.`);
+		}
+		throw new Error(`Data Table '${wanted}' not found in ticket ${ticketId}. Available Data Tables: ${storedKeys.map(k => `'${k}'`).join(', ')}.`);
+	}
+	throw new Error(`Data Table '${wanted}' not found: ticket ${ticketId} has no Data Table card.`);
 }
 
 /** UI-46: the Description values of a history record with real line breaks instead of the stored `<br>` tokens. */

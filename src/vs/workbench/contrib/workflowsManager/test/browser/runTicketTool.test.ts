@@ -9,7 +9,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
 import { ITicketRunOptions, ITicketRunResult, ITicketWorkflowRuntimeService } from '../../browser/ticketWorkflowRuntime.js';
 import { ticketRunOriginOf } from '../../common/ticketRunContext.js';
-import { describeTicketRunForTool, IRunTicketTargetResolver, IRunTicketToolSummary, RUN_TICKET_TOOL_TEXT_LIMIT, RunTicketTool, RunTicketToolId, RunTicketToolReferenceName, summarizeTicketRunForTool } from '../../browser/tools/workflowTools.js';
+import { describeTicketRunForTool, IRunTicketTargetResolver, IRunTicketToolSummary, RUN_TICKET_TOOL_TEXT_LIMIT, RunTicketTool, RunTicketToolId, RunTicketToolReferenceName, RunTicketWithChildrenRunner, summarizeTicketRunForTool } from '../../browser/tools/workflowTools.js';
+import { IRunWithChildrenSummary, summarizeRunWithChildren } from '../../common/ticketRunWithChildren.js';
 
 function step(fieldLabel: string, fieldType: string, status: 'success' | 'failed' | 'skipped', extra: { output?: unknown; error?: string; failureIgnored?: boolean; skipReason?: string } = {}) {
 	return { fieldId: fieldLabel, fieldLabel, fieldType, status, durationMs: 5, ...extra };
@@ -136,5 +137,42 @@ suite('CI-74 anyagent_run_ticket', () => {
 		const missing = await invoke({ ticket_id: 'ANYAG-0202' });
 		assert.match(missing.toolResultError as string, /required/);
 		assert.strictEqual(calls.length, 1, 'nothing ran for the errors');
+	});
+
+	test('CI-119: include_children is optional; omitted / false runs only the ticket, true runs it with its children', async () => {
+		const folder = URI.file('/ws/ANYAG-0202');
+		const single: string[] = [];
+		const withChildren: { folder: string; runByName?: string }[] = [];
+		const runtime = {
+			runTicket: async (options: ITicketRunOptions) => { single.push(options.ticketIdOrPath); return runResult(true, []); },
+			getTicket: async () => ({ success: true, status: 'Done' })
+		} as unknown as ITicketWorkflowRuntimeService;
+		const resolver: IRunTicketTargetResolver = {
+			findWorkspaceUri: async () => URI.file('/ws'),
+			resolveTicketPaths: async () => ({ folderUri: folder, ticketId: 'ANYAG-0202' })
+		};
+		const runner: RunTicketWithChildrenRunner = async args => {
+			withChildren.push({ folder: args.folder.toString(), runByName: args.runByName });
+			return summarizeRunWithChildren('ANYAG-0202', 'AI Agent', [], [{ id: 'ANYAG-0203', outcome: 'succeeded', isRoot: false }, { id: 'ANYAG-0202', outcome: 'succeeded', isRoot: true }], [], 'Done');
+		};
+		const tool = new RunTicketTool(runtime, resolver, runner);
+		const schema = tool.getToolData().inputSchema as { required: string[]; properties: Record<string, { type: string }> };
+		assert.strictEqual(schema.properties.include_children.type, 'boolean');
+		assert.ok(!schema.required.includes('include_children'), 'include_children is optional');
+		const invoke = (parameters: Record<string, unknown>) => tool.invoke({ callId: 'c', toolId: RunTicketToolId, parameters, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+
+		for (const include_children of [undefined, false, 'false']) {
+			const res = await invoke({ workspace_id: 'ANYAG', ticket_id: 'ANYAG-0202', include_children });
+			assert.strictEqual(res.toolResultError, undefined);
+			assert.strictEqual((JSON.parse(textOf(res)) as IRunTicketToolSummary).ticketId, 'ANYAG-0202');
+		}
+		assert.deepStrictEqual(single, [folder.toString(), folder.toString(), folder.toString()], 'default / false: only the ticket itself ran');
+		assert.deepStrictEqual(withChildren, [], 'default / false: the children runner is never used');
+
+		const res = await invoke({ workspace_id: 'ANYAG', ticket_id: 'ANYAG-0202', include_children: true, agent_name: 'Claude' });
+		assert.strictEqual(res.toolResultError, undefined);
+		assert.deepStrictEqual(withChildren, [{ folder: folder.toString(), runByName: 'Claude' }], 'true: runs the ticket with its children');
+		assert.strictEqual(single.length, 3, 'true: no extra single run of the ticket');
+		assert.strictEqual((JSON.parse(textOf(res)) as IRunWithChildrenSummary).rootId, 'ANYAG-0202');
 	});
 });
