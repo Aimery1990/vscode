@@ -7,6 +7,12 @@ import { URI } from '../../../../base/common/uri.js';
 /** UI-36: reveal the ticket of the active editor in the Workspaces tree (like `explorer.autoReveal`). */
 export const WORKSPACES_AUTO_REVEAL_SETTING = 'anyagent.workspaces.autoReveal';
 export const REVEAL_ACTIVE_TICKET_COMMAND_ID = 'anyagent.workspaces.revealActiveTicket';
+/**
+ * UI-93: shows a ticket folder in the Workspaces tree (opens and focuses the view, expands its workspace card and every
+ * ancestor, selects and scrolls to its row). Arguments: the ticket folder URI (URI or string) and an optional label
+ * (e.g. the ticket ID) for the messages. Resolves to true when the row was revealed.
+ */
+export const REVEAL_TICKET_COMMAND_ID = 'anyagent.workspaces.revealTicket';
 
 /** File names that stand for their ticket folder when an editor points at them instead of the folder. */
 const TICKET_FILE_NAMES = new Set(['ticket.md', 'readme.md', 'workspace.md', 'workflow.json']);
@@ -86,4 +92,62 @@ export function computeTicketRevealPath(ticketUri: URI, workspaces: readonly URI
 /** The inline hint shown when the revealed ticket's row is hidden by the status filter (UI-15 / UI-16). */
 export function describeRevealHiddenByFilter(ticketLabel: string): string {
 	return `${ticketLabel} is hidden by the status filter`;
+}
+
+/** UI-93: why a ticket cannot be shown in the Workspaces tree, or where it is. */
+export type TicketRevealPlan =
+	| { readonly kind: 'missing'; readonly ticket: URI }
+	| { readonly kind: 'notListed'; readonly ticket: URI }
+	| { readonly kind: 'reveal'; readonly path: ITicketRevealPath };
+
+/**
+ * UI-93: what "Show in Workspace" does for a ticket folder: `missing` when the folder no longer exists (deleted or
+ * moved), `notListed` when no workspace of the Workspaces list contains it, else the reveal path.
+ */
+export function planTicketReveal(ticketUri: URI, folderExists: boolean, workspaces: readonly URI[]): TicketRevealPlan {
+	const ticket = ticketFolderOf(ticketUri);
+	if (!folderExists) {
+		return { kind: 'missing', ticket };
+	}
+	const path = computeTicketRevealPath(ticket, workspaces);
+	return path ? { kind: 'reveal', path } : { kind: 'notListed', ticket };
+}
+
+/**
+ * UI-93: where a ticket whose folder no longer exists went: the one other ticket with the same ID in the same workspace
+ * (IDs can repeat across workspaces, so only the workspace that held the old folder counts). Undefined when there is
+ * none, or more than one.
+ */
+export function findMovedTicket<T extends { readonly ticketId: string; readonly resource: URI; readonly workspaceResource: URI }>(entries: readonly T[], ticketId: string, oldTicketUri: URI): T | undefined {
+	const id = ticketId.trim().toLowerCase();
+	const old = ticketFolderOf(oldTicketUri);
+	const oldKey = old.toString().toLowerCase();
+	if (!id) {
+		return undefined;
+	}
+	const found = entries.filter(e => e.ticketId.toLowerCase() === id
+		&& e.resource.toString().toLowerCase() !== oldKey
+		&& computeTicketRevealPath(old, [e.workspaceResource]) !== undefined);
+	return found.length === 1 ? found[0] : undefined;
+}
+
+function displayPath(uri: URI): string {
+	return uri.scheme === 'file' ? uri.fsPath : uri.toString();
+}
+
+/**
+ * UI-93: the notification for a ticket "Show in Workspace" cannot show (`label` is e.g. the ticket ID); `movedTo` is
+ * the folder found by {@link findMovedTicket}.
+ */
+export function describeTicketRevealProblem(plan: TicketRevealPlan, label: string, movedTo?: URI): string | undefined {
+	switch (plan.kind) {
+		case 'missing':
+			return movedTo
+				? `${label} was moved: its folder ${displayPath(plan.ticket)} no longer exists. It is now at ${displayPath(movedTo)}.`
+				: `Cannot show ${label} in the Workspaces view: its folder no longer exists (${displayPath(plan.ticket)}). It was deleted or moved.`;
+		case 'notListed':
+			return `Cannot show ${label} in the Workspaces view: its workspace is not in the Workspaces list (${displayPath(plan.ticket)}). Add the workspace to the list to see it there.`;
+		default:
+			return undefined;
+	}
 }

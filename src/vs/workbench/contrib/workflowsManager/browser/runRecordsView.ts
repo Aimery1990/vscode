@@ -32,6 +32,7 @@ import { appendTicketIdChip, appendTicketRunningChip, appendTicketStatusChip, ap
 import { readTicketStatus } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { CanonicalStatusCategory, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { canonicalTreeKey } from '../../workspacesExplorer/common/ticketSearch.js';
+import { REVEAL_TICKET_COMMAND_ID } from '../../workspacesExplorer/common/ticketReveal.js';
 import { buildRecentTickets, describeRecentTime, describeRecentTimeTooltip, groupRecentTickets, IRecentTicket, IRecentTicketsResult, isLastRunFileRecord, RECENT_TICKETS_MAX_AGE_DAYS, RECENT_TICKETS_PAGE, recentTicketRunRecord } from '../common/recentTickets.js';
 import { ILiveTicketRun, ITicketRunActivityService, liveRunChipInput } from '../common/ticketRunActivity.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, formatAbsoluteRunTime, formatRelativeRunTime, formatRunDuration, groupRunHistory, IRunHistoryTicketGroup, IRunHistoryWorkspaceGroup, isRunInProgress, isRunInterrupted, ITicketRunRecord, RUN_DETAIL_TRUNCATION_TEXT, RUN_HISTORY_RETENTION_TEXT, RunHistoryFilter, runRecordDurationMs, TicketRunOutcome } from '../common/ticketRunHistory.js';
@@ -490,12 +491,19 @@ export class RunRecordsView extends ViewPane {
 			const uri = e.resource;
 			this.contextMenuService.showContextMenu({
 				getAnchor: () => ({ x: ev.clientX, y: ev.clientY }),
-				getActions: () => [
-					new Action('records.runTicket', 'Run Ticket', ThemeIcon.asClassName(Codicon.play), true, () => this._commandService.executeCommand(RUN_TICKET_COMMAND_ID, uri, e.ticketId)),
-					new Action('records.runTicketWithChildren', 'Run Ticket and Its Children', ThemeIcon.asClassName(Codicon.runAll), true, () => this._commandService.executeCommand(RUN_TICKET_WITH_CHILDREN_COMMAND_ID, uri, e.ticketId))
-				]
+				getActions: () => this._ticketRowActions(uri, e.ticketId)
 			});
 		};
+	}
+
+	/** The right-click menu of a ticket row (Recent and run history rows alike). */
+	private _ticketRowActions(uri: URI, ticketId: string): Action[] {
+		return [
+			new Action('records.runTicket', 'Run Ticket', ThemeIcon.asClassName(Codicon.play), true, () => this._commandService.executeCommand(RUN_TICKET_COMMAND_ID, uri, ticketId)),
+			new Action('records.runTicketWithChildren', 'Run Ticket and Its Children', ThemeIcon.asClassName(Codicon.runAll), true, () => this._commandService.executeCommand(RUN_TICKET_WITH_CHILDREN_COMMAND_ID, uri, ticketId)),
+			// UI-93: by the ticket folder of the record (IDs can repeat across workspaces)
+			new Action('records.showInWorkspace', 'Show in Workspace', ThemeIcon.asClassName(Codicon.target), true, () => this._commandService.executeCommand(REVEAL_TICKET_COMMAND_ID, uri, ticketId))
+		];
 	}
 
 	private _startTick(): void {
@@ -603,10 +611,7 @@ export class RunRecordsView extends ViewPane {
 			const uri = URI.parse(t.ticketPath);
 			this.contextMenuService.showContextMenu({
 				getAnchor: () => ({ x: e.clientX, y: e.clientY }),
-				getActions: () => [
-					new Action('records.runTicket', 'Run Ticket', ThemeIcon.asClassName(Codicon.play), true, () => this._commandService.executeCommand(RUN_TICKET_COMMAND_ID, uri, latest.ticketId)),
-					new Action('records.runTicketWithChildren', 'Run Ticket and Its Children', ThemeIcon.asClassName(Codicon.runAll), true, () => this._commandService.executeCommand(RUN_TICKET_WITH_CHILDREN_COMMAND_ID, uri, latest.ticketId))
-				]
+				getActions: () => this._ticketRowActions(uri, latest.ticketId)
 			});
 		};
 
@@ -634,6 +639,18 @@ export class RunRecordsView extends ViewPane {
 		const open = () => this._editorService.openEditor(new RunRecordEditorInput(r.id, `Run #${r.runNumber ?? '?'} of ${r.ticketId}`), { pinned: true });
 		row.onclick = e => { e.stopPropagation(); void open(); };
 		row.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); void open(); } };
+		if (child) {
+			// UI-93: a Sub-Workflow run row stands for another ticket: it can be shown in the Workspaces view too
+			row.oncontextmenu = e => {
+				e.preventDefault();
+				e.stopPropagation();
+				const uri = URI.parse(r.ticketPath);
+				this.contextMenuService.showContextMenu({
+					getAnchor: () => ({ x: e.clientX, y: e.clientY }),
+					getActions: () => [new Action('records.showInWorkspace', 'Show in Workspace', ThemeIcon.asClassName(Codicon.target), true, () => this._commandService.executeCommand(REVEAL_TICKET_COMMAND_ID, uri, r.ticketId))]
+				});
+			};
+		}
 	}
 
 	/** Outcome · Check result (tickets with Checks) · who · when (relative, absolute tooltip) · duration. */

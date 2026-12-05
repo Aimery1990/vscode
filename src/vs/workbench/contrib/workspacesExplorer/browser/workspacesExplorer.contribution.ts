@@ -6,12 +6,13 @@ import { localize, localize2 } from '../../../../nls.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { toAction } from '../../../../base/common/actions.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewsRegistry, ViewContainer, ViewContainerLocation, IViewDescriptor } from '../../../common/views.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
@@ -35,7 +36,7 @@ import { openSubWorkflowTicketCanvas } from '../../workflowsManager/browser/subW
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { ActiveEditorContext } from '../../../common/contextkeys.js';
 import { WorkflowEditor } from '../../workflowsManager/browser/workflowEditor.js';
-import { REVEAL_ACTIVE_TICKET_COMMAND_ID, WORKSPACES_AUTO_REVEAL_SETTING } from '../common/ticketReveal.js';
+import { describeTicketRevealProblem, findMovedTicket, planTicketReveal, REVEAL_ACTIVE_TICKET_COMMAND_ID, REVEAL_TICKET_COMMAND_ID, WORKSPACES_AUTO_REVEAL_SETTING } from '../common/ticketReveal.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 
 import {
@@ -462,6 +463,61 @@ registerAction2(class RevealActiveTicketAction extends Action2 {
 		if (!await pane.revealActiveTicket(true)) {
 			notificationService.info(localize('revealActiveTicketNone', "The active editor does not show a ticket of a workspace in the Workspaces tree."));
 		}
+	}
+});
+
+// UI-93: "Show in Workspace" (Records view and anywhere else): reveal a ticket folder in the Workspaces tree.
+CommandsRegistry.registerCommand({
+	id: REVEAL_TICKET_COMMAND_ID,
+	metadata: {
+		description: 'Show a ticket folder in the Workspaces view: expands its workspace card and ancestors, selects and scrolls to its row.',
+		args: [
+			{ name: 'ticketUri', description: 'The ticket folder (URI or URI string).' },
+			{ name: 'label', description: 'Optional: the ticket ID, used in messages and to find a moved ticket.' }
+		]
+	},
+	handler: async (accessor, ticketUri: URI | string, label?: string): Promise<boolean> => {
+		const viewsService = accessor.get(IViewsService);
+		const notificationService = accessor.get(INotificationService);
+		const fileService = accessor.get(IFileService);
+		const workspacesExplorerService = accessor.get(IWorkspacesExplorerService);
+		if (!ticketUri) {
+			return false;
+		}
+		const uri = typeof ticketUri === 'string' ? URI.parse(ticketUri) : URI.revive(ticketUri);
+		const name = label?.trim() || basename(uri);
+		const exists = await fileService.exists(uri).catch(() => false);
+		const workspaces = (await workspacesExplorerService.getWorkspaces()).filter(w => !w.isMissing).map(w => w.uri);
+		const plan = planTicketReveal(uri, exists, workspaces);
+		if (plan.kind !== 'reveal') {
+			const moved = plan.kind === 'missing' && label
+				? findMovedTicket((await workspacesExplorerService.getTicketSearchIndex().catch(() => undefined))?.entries ?? [], label, uri)
+				: undefined;
+			notificationService.notify({
+				severity: plan.kind === 'missing' ? Severity.Warning : Severity.Info,
+				message: describeTicketRevealProblem(plan, name, moved?.resource) ?? '',
+				actions: moved ? {
+					primary: [toAction({
+						id: 'anyagent.workspaces.revealMovedTicket', label: localize('revealMovedTicket', "Show Where It Is Now"), run: async () => {
+							const pane = await viewsService.openView(WORKSPACE_PANE_VIEW_ID, true);
+							if (pane instanceof MainWorkspaceViewPane) {
+								await pane.revealTicket(moved, false);
+							}
+						}
+					})]
+				} : undefined
+			});
+			return false;
+		}
+		const pane = await viewsService.openView(WORKSPACE_PANE_VIEW_ID, true);
+		if (!(pane instanceof MainWorkspaceViewPane)) {
+			return false;
+		}
+		const revealed = await pane.revealResource(plan.path.ticket);
+		if (!revealed) {
+			notificationService.info(localize('revealTicketFailed', "Could not show {0} in the Workspaces view.", name));
+		}
+		return revealed;
 	}
 });
 
