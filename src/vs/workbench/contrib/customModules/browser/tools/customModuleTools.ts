@@ -20,6 +20,7 @@ import { coerceComponentConfigValue, validateComponentConfig } from '../../commo
 import { CREDENTIAL_MASK, isPlaintextSecretValue } from '../../common/credentialVault.js';
 import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../../common/shellComponent.js';
 import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
+import { ITEM_LINES_RULE, normalizeItemLinesValue } from '../../../workspacesExplorer/common/textItems.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
 export const GenerateCustomModuleToolId = 'anyagent_generate_custom_module';
@@ -353,6 +354,31 @@ export function diffTemplateCards(before: readonly ICustomField[], after: readon
 	return changes;
 }
 
+/**
+ * CI-121: the card settings that are prose the user reads in a box (one list item per line); code, URLs and other
+ * settings are never normalized.
+ */
+const PROSE_CARD_SETTINGS: Readonly<Record<string, readonly string[]>> = {
+	text: ['defaultContent'],
+	textarea: ['defaultContent'],
+	prompt: ['defaultContent', 'defaultUserPrompt', 'defaultUserPrompts'],
+	tts: ['defaultContent']
+};
+
+/** CI-121: normalizes the prose settings of a card that this call sets (`given`); changed ones are pushed to `changed`. */
+export function normalizeCardProseSettings(field: ICustomField, given: Record<string, unknown>, where: string, changed: string[]): void {
+	const target = field as unknown as Record<string, unknown>;
+	for (const key of PROSE_CARD_SETTINGS[field.type] ?? []) {
+		if (given[key] === undefined) {
+			continue;
+		}
+		const value = target[key];
+		target[key] = Array.isArray(value)
+			? value.map((item, i) => normalizeItemLinesValue(item, `${where}.${key}[${i}]`, changed))
+			: normalizeItemLinesValue(value, `${where}.${key}`, changed);
+	}
+}
+
 export interface IGenerateCustomModuleParameters {
 	module_id: string;
 	module_name?: string;
@@ -407,11 +433,11 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					},
 					type_definition: {
 						type: 'string',
-						description: 'Business purpose and semantic definition of this entity type extracted from user description. Explains what this entity is, why it is used, and its role in business operations.'
+						description: `Business purpose and semantic definition of this entity type extracted from user description. Explains what this entity is, why it is used, and its role in business operations. ${ITEM_LINES_RULE}`
 					},
 					type_prompt: {
 						type: 'string',
-						description: 'AI system instruction / prompt specifically guiding AI agents on how to process, audit, validate, calculate, and route tickets of this module type.'
+						description: `AI system instruction / prompt specifically guiding AI agents on how to process, audit, validate, calculate, and route tickets of this module type. ${ITEM_LINES_RULE}`
 					},
 					storage_scope: {
 						type: 'string',
@@ -514,7 +540,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								},
 								config: {
 									type: 'object',
-									description: `Component settings, by type (all optional; omitted settings use the defaults): ${describeAiConfigProps()}. Every type also accepts outputVariableName, disabled and required; runnable cards (git, shell, python, http_request, prompt, tts, browser, table, ssh, create_tickets, run_tickets, sub_workflow, check ...) also accept ignoreError (true: a REPORTED error result of the card - non-zero exit code, HTTP 4xx / 5xx, a failed Check - does not stop the run or count against the ticket; the card shows 'Failed (ignored)' and its output variable holds the error output; crashes, exceptions, programs that cannot start, invalid settings and timeouts still fail the run). To test an expected failure, set ignoreError: true on that card and add a 'check' card after it (checkValue: '{its_variable}', checkCriteria: {conditions: [{op: 'contains', value: '<expected error text>', ignoreCase: true}]}). How later cards use a card's output: ${CARD_OUTPUT_RULES} Secrets (${describeSecretProps()}) MUST be a credential reference like {{credential:Title/item}} (list the titles / items with anyagent_list_credentials; you can never read the values) or a variable reference like {API_TOKEN}, never the plain value. Browser credentials are [{key, value}] pairs referenced in defaultUrl as {key}. Inputs use 'parameters', Output uses 'outputSpecs', table columns use 'tableColumns'.`,
+									description: `Component settings, by type (all optional; omitted settings use the defaults): ${describeAiConfigProps()}. Card texts the user reads (defaultContent of text / textarea / prompt / tts, defaultUserPrompt, defaultUserPrompts): ${ITEM_LINES_RULE} Every type also accepts outputVariableName, disabled and required; runnable cards (git, shell, python, http_request, prompt, tts, browser, table, ssh, create_tickets, run_tickets, sub_workflow, check ...) also accept ignoreError (true: a REPORTED error result of the card - non-zero exit code, HTTP 4xx / 5xx, a failed Check - does not stop the run or count against the ticket; the card shows 'Failed (ignored)' and its output variable holds the error output; crashes, exceptions, programs that cannot start, invalid settings and timeouts still fail the run). To test an expected failure, set ignoreError: true on that card and add a 'check' card after it (checkValue: '{its_variable}', checkCriteria: {conditions: [{op: 'contains', value: '<expected error text>', ignoreCase: true}]}). How later cards use a card's output: ${CARD_OUTPUT_RULES} Secrets (${describeSecretProps()}) MUST be a credential reference like {{credential:Title/item}} (list the titles / items with anyagent_list_credentials; you can never read the values) or a variable reference like {API_TOKEN}, never the plain value. Browser credentials are [{key, value}] pairs referenced in defaultUrl as {key}. Inputs use 'parameters', Output uses 'outputSpecs', table columns use 'tableColumns'.`,
 									additionalProperties: true
 								},
 								outputSpecs: {
@@ -616,6 +642,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			const nameNotes: string[] = [];
 			// ANYAG-0371: every input that was not applied, reported in the result
 			const ignored: string[] = [];
+			// CI-121: AI prose (type_definition, type_prompt, card texts) normalized to one list item per line
+			const textNormalized: string[] = [];
 			const fieldsKept = rawFields.length === 0 && !!existingMod && Array.isArray(existingMod.fields) && existingMod.fields.length > 0;
 
 			if (fieldsKept) {
@@ -777,6 +805,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						if (configError) {
 							return toolError(configError);
 						}
+						normalizeCardProseSettings(cleanField, merged, `fields[${idx}]`, textNormalized);
 					}
 
 					if (fieldType === 'parameters' && Array.isArray(f.parameters)) {
@@ -885,8 +914,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				name: (params.module_name || existingMod?.name || cleanId).trim(),
 				color: color,
 				storageScope: params.storage_scope ? (params.storage_scope === 'workspace' ? 'workspace' : 'global') : (existingMod?.storageScope || 'global'),
-				description: params.type_definition !== undefined ? String(params.type_definition).trim() : (existingMod?.description || ''),
-				prompt: params.type_prompt !== undefined ? String(params.type_prompt).trim() : (existingMod?.prompt || ''),
+				description: params.type_definition !== undefined ? normalizeItemLinesValue(String(params.type_definition).trim(), 'type_definition', textNormalized) : (existingMod?.description || ''),
+				prompt: params.type_prompt !== undefined ? normalizeItemLinesValue(String(params.type_prompt).trim(), 'type_prompt', textNormalized) : (existingMod?.prompt || ''),
 				updatedAt: Date.now(),
 				fields: finalFields,
 				statuses: cleanedStatuses
@@ -974,6 +1003,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				},
 				designer_opened: designerOpened,
 				total_custom_modules: updatedModules.length,
+				...(textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
 				...(nameNotes.length > 0 ? { notes: nameNotes } : {})
 			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s) (${cardSummary}${settingsChanged.length > 0 ? `; settings changed: ${settingsChanged.join(', ')}` : ''}).${allIgnored.length > 0 ? ` Not applied: ${allIgnored.join(' ')}` : ''}`);
 		} catch (err) {
