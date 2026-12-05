@@ -863,7 +863,7 @@ export class ToggleCustomModuleStatusTool implements IToolImpl {
 					action: {
 						type: 'string',
 						enum: ['disable', 'enable'],
-						description: 'Action to perform: \'disable\' (deactivate) or \'enable\' (activate).'
+						description: 'Action to perform: \'disable\' (deactivate) or \'enable\' (activate), case-insensitive. Any other value is an error and changes nothing.'
 					},
 					workspace_id: {
 						type: 'string',
@@ -877,9 +877,14 @@ export class ToggleCustomModuleStatusTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		try {
-			const params = (invocation.parameters || {}) as { module_id: string; action: 'disable' | 'enable'; workspace_id?: string };
+			const params = (invocation.parameters || {}) as { module_id: string; action: unknown; workspace_id?: string };
 			if (!params.module_id || !params.action) {
 				return toolError('Missing required parameters: \'module_id\' and \'action\' (\'disable\' | \'enable\') must be provided.');
+			}
+			// ANYAG-0353: only 'enable' or 'disable' (any case); anything else changes nothing
+			const action = typeof params.action === 'string' ? params.action.trim().toLowerCase() : '';
+			if (action !== 'enable' && action !== 'disable') {
+				return toolError(`Invalid action '${String(params.action)}': use 'enable' or 'disable'. Nothing was changed.`);
 			}
 
 			const cleanId = params.module_id.trim().toLowerCase();
@@ -891,7 +896,7 @@ export class ToggleCustomModuleStatusTool implements IToolImpl {
 				return toolError(`Custom Module '${params.module_id}' was not found in workspace.`);
 			}
 
-			targetMod.isDeprecated = (params.action === 'disable');
+			targetMod.isDeprecated = (action === 'disable');
 			targetMod.updatedAt = Date.now();
 			await this.customModulesService.saveCustomModules(modules, workspaceUri);
 

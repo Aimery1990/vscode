@@ -24,7 +24,7 @@ import { resolveTicketTypeVisual } from '../../../workspacesExplorer/browser/tic
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO } from '../../../workspacesExplorer/common/templateStatuses.js';
 import { CustomModulesService } from '../../browser/customModulesService.js';
-import { DeleteCustomModuleTool } from '../../browser/tools/customModuleTools.js';
+import { DeleteCustomModuleTool, ToggleCustomModuleStatusTool } from '../../browser/tools/customModuleTools.js';
 import {
 	BUILT_IN_TEMPLATE_CATEGORY, BUILT_IN_TEMPLATE_IDS, BUILT_IN_TYPE_DEFINITIONS, BUILT_IN_TYPE_PROMPTS, createBuiltInTemplate,
 	isBuiltInTemplateCategory, isBuiltInTemplateId, materializeBuiltInTemplates
@@ -218,5 +218,22 @@ suite('built-in ticket type templates (CI-112)', () => {
 		const again = await invoke('mine');
 		assert.match(String(again.toolResultError), /was not found/);
 		assert.match(tool.getToolData().modelDescription, /workspace_id does not limit the deletion to one workspace/);
+	});
+
+	test('ANYAG-0353: toggleCustomModuleStatus accepts enable/disable in any case; any other action is an error and changes nothing', async () => {
+		await svc.saveCustomModules([{ id: 'mine', name: 'Mine', color: '#06b6d4', storageScope: 'global', fields: [{ id: 'title', label: 'Title', type: 'text' }] }], ws);
+		const tool = new ToggleCustomModuleStatusTool(svc, { getWorkspaces: async () => [{ uri: ws, name: 'ws' }] } as unknown as IWorkspacesExplorerService);
+		const invoke = (action: unknown) => tool.invoke({ parameters: { module_id: 'mine', action } } as unknown as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+		const deprecated = async () => (await svc.getCustomModules(ws)).find(m => m.id === 'mine')?.isDeprecated === true;
+
+		assert.strictEqual((await invoke(' Disable ')).toolResultError, undefined);
+		assert.strictEqual(await deprecated(), true);
+		for (const bad of ['disabled', 'off', 'toggle', 42]) {
+			const res = await invoke(bad);
+			assert.match(String(res.toolResultError), /Invalid action .*: use 'enable' or 'disable'\. Nothing was changed\./, String(bad));
+			assert.strictEqual(await deprecated(), true, `'${bad}' did not enable`);
+		}
+		assert.strictEqual((await invoke('ENABLE')).toolResultError, undefined);
+		assert.strictEqual(await deprecated(), false);
 	});
 });
