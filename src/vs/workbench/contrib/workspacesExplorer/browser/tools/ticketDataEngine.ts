@@ -14,6 +14,7 @@ import { ISqliteTableOperationResult, ITicketWorkflowRuntimeService } from '../.
 import { findTemplateField, getTemplateFields, parseTemplateYaml } from '../../../customModules/common/templateYaml.js';
 import { isSnapshotTicketType, moduleFromSnapshot, readTemplateSnapshot } from '../../../customModules/common/templateSnapshot.js';
 import { getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
+import { isBuiltInTemplate } from '../../../customModules/common/builtInTemplates.js';
 import { DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../../common/templateStatuses.js';
 import { findStatusOption } from '../../common/ticketStatusPicker.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
@@ -36,6 +37,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { computeTicketPath, parentTicketPathOf, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
 import { TicketRelationOps } from '../ticketRelationOps.js';
 import { readDependsOn, readFollowDependencies } from '../../common/ticketDependencies.js';
+import { parseMultiselectValue, splitRangeValue, toNativeDateValue } from '../../../customModules/common/inputComponentDisplay.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
 type IJsonObject = { [key: string]: unknown };
@@ -1198,6 +1200,11 @@ export class TicketDataEngine {
 			}
 		}
 
+		// ANYAG-0367: custom_values keys must name cards of the new ticket's template; values are checked like updateTicket's
+		// (before anything is created or a ticket number is taken)
+		const isSubWorkflow = isSubWorkflowTicketType(options.ticket_type);
+		const { metadata: customMetadata, newKeys: newCustomFields } = await this._prepareCreateCustomValues(options, parentFolderUri, wsUri, isSubWorkflow);
+
 		// 2. Generate sequential name & code
 		const { name, code } = await this.workspacesExplorerService.generateNextSequentialName(parentFolderUri, options.ticket_type);
 
@@ -1219,7 +1226,6 @@ export class TicketDataEngine {
 		}
 
 		// 4. Create resource (a sub_workflow ticket must be inside a workflow folder; its definition is validated there)
-		const isSubWorkflow = isSubWorkflowTicketType(options.ticket_type);
 		const result = await this.workspacesExplorerService.createResourceUnderWorkspace({
 			workspaceUri: wsUri,
 			targetParentUri: parentFolderUri,
@@ -1233,7 +1239,7 @@ export class TicketDataEngine {
 			assignedAgentName: options.assigned_agent || 'None',
 			linkTo: 'None',
 			ticketPrompt: options.ticket_prompt,
-			customMetadata: (options.custom_values && !isSubWorkflow) ? this._flattenCustomValues(options.custom_values) : undefined,
+			customMetadata,
 			subWorkflowDefinition: isSubWorkflow ? (options.sub_workflow_definition ?? options.custom_values?.definition) : undefined
 		});
 
@@ -1266,8 +1272,76 @@ export class TicketDataEngine {
 			labels,
 			...(statusCheck?.warning ? { status_warning: statusCheck.warning } : {}),
 			...(linkWarning ? { link_warning: linkWarning } : {}),
+			...(newCustomFields.length > 0 ? { new_custom_fields: newCustomFields, new_custom_fields_note: `Stored under key(s) its template does not define (no template found for type '${options.ticket_type}', or a built-in type): ${newCustomFields.map(k => `'${k}'`).join(', ')}.` } : {}),
 			...this._undefinedLabelsWarning(labels, workspaceLabels)
 		};
+	}
+
+	/**
+	 * ANYAG-0367: the custom_values of a new ticket, checked before anything is created. Each key must be the title or id
+	 * of a card of the ticket type's template (stored under the card title); input card values are checked and
+	 * normalized like anyagent_update_ticket's; objects / arrays are stored as one-line JSON text. A type without a
+	 * template stores the keys as given. For 'sub_workflow' only `definition` is read (prefer sub_workflow_definition).
+	 */
+	private async _prepareCreateCustomValues(options: ICreateTicketToolOptions, parentFolderUri: URI, wsUri: URI, isSubWorkflow: boolean): Promise<{ metadata?: Record<string, string>; newKeys: string[] }> {
+		const raw = options.custom_values;
+		const newKeys: string[] = [];
+		if (raw === undefined || raw === null) {
+			return { newKeys };
+		}
+		if (typeof raw !== 'object' || Array.isArray(raw)) {
+			throw new Error(`Nothing was created: custom_values must be an object { "<card title or id>": value, ... }, got ${Array.isArray(raw) ? 'a list' : typeof raw}.`);
+		}
+		if (isSubWorkflow) {
+			const other = Object.keys(raw).filter(k => k !== 'definition');
+			if (other.length > 0) {
+				throw new Error(`Nothing was created: a 'sub_workflow' ticket takes no custom_values (${other.map(k => `'${k}'`).join(', ')}); pass its definition in sub_workflow_definition.`);
+			}
+			return { newKeys };
+		}
+		const schema = await this._readTicketSchema(parentFolderUri, wsUri, options.ticket_type, false);
+		const fields = getTemplateFields(schema);
+		const out: Record<string, unknown> = {};
+		if (!schema) {
+			Object.assign(out, raw);
+		} else {
+			const unknown: string[] = [];
+			const problems: string[] = [];
+			for (const [key, value] of Object.entries(raw)) {
+				const fieldDef = findTemplateField(fields, key) ?? findTemplateField(fields, key, { ignoreCase: true });
+				if (!fieldDef) {
+					if (isBuiltInTemplate(schema as { id?: string })) {
+						// CI-112: a built-in type's ticket page shows values its template does not define as extra cards
+						out[key] = value;
+						newKeys.push(key);
+					} else {
+						unknown.push(key);
+					}
+					continue;
+				}
+				try {
+					const storeKey = typeof fieldDef.label === 'string' && fieldDef.label.trim() ? fieldDef.label : key;
+					out[storeKey] = checkCustomFieldValue(fieldDef, value);
+				} catch (err) {
+					problems.push(`'${key}': ${errorMessageOf(err)}`);
+				}
+			}
+			if (unknown.length > 0) {
+				throw new Error(`Nothing was created: custom_values ${unknown.map(u => `'${u}'`).join(', ')} ${unknown.length === 1 ? 'names no card' : 'name no cards'} of template '${options.ticket_type}'. Its cards: ${describeTemplateCards(fields)}. Use a card title or id as the key.`);
+			}
+			if (problems.length > 0) {
+				throw new Error(`Nothing was created: ${problems.join(' ')}`);
+			}
+		}
+		for (const k of Object.keys(out)) {
+			if (out[k] === null || out[k] === undefined) {
+				delete out[k];
+			}
+		}
+		if (!schema) {
+			newKeys.push(...Object.keys(out));
+		}
+		return { metadata: Object.keys(out).length > 0 ? this._flattenCustomValues(out) : undefined, newKeys };
 	}
 
 	/** A note for labels the workspace does not define (they are still stored and shown with a neutral color). */
@@ -1346,7 +1420,7 @@ export class TicketDataEngine {
 	 * Reads the ticket's template (type) YAML: ticket folder, then workspace, then the global template folder.
 	 * A Freestyle ticket has no template: its own structure (`.agents/freestyle_schema.json`) is returned instead.
 	 */
-	private async _readTicketSchema(folderUri: URI, wsUri: URI | undefined, ticketType: string): Promise<object | null> {
+	private async _readTicketSchema(folderUri: URI, wsUri: URI | undefined, ticketType: string, useSnapshot = true): Promise<object | null> {
 		if (isFreestyleTicketType(ticketType)) {
 			return await readFreestyleSchema(this.fileService, folderUri) ?? null;
 		}
@@ -1368,7 +1442,7 @@ export class TicketDataEngine {
 			}
 		}
 		// CI-83: a ticket with a template snapshot is described by ITS structure
-		const templateSnapshot = isSnapshotTicketType(ticketType) ? await readTemplateSnapshot(this.fileService, folderUri) : undefined;
+		const templateSnapshot = useSnapshot && isSnapshotTicketType(ticketType) ? await readTemplateSnapshot(this.fileService, folderUri) : undefined;
 		return templateSnapshot ? moduleFromSnapshot(templateSnapshot, live) : live;
 	}
 
@@ -2601,4 +2675,122 @@ export function checkQueryTreeMaxDepth(value: unknown): number {
 		throw new Error(`Invalid max_depth ${JSON.stringify(value)}: use a whole number from 1 to ${QUERY_TREE_MAX_DEPTH} (default 3). 1 lists only the direct children of the base ticket.`);
 	}
 	return n;
+}
+
+/** A select / multiselect option's stored value (`{ value, label }` options store `value ?? label`). */
+function optionValueOf(opt: unknown): string {
+	if (opt && typeof opt === 'object') {
+		const o = opt as { value?: unknown; label?: unknown };
+		return String(o.value ?? o.label ?? '');
+	}
+	return String(opt ?? '');
+}
+
+const DATE_FORMS: Record<'date' | 'time' | 'datetime', string> = { date: 'YYYY-MM-DD (e.g. 2026-12-05)', time: 'HH:MM or HH:MM:SS, 24-hour (e.g. 09:30)', datetime: 'YYYY-MM-DDTHH:MM or YYYY-MM-DD HH:MM (e.g. 2026-12-05T09:30)' };
+
+/**
+ * ANYAG-0367 / ANYAG-0368: checks (and normalizes) a value an AI tool writes to an input card, so the card can show it:
+ * number (range / precision), switch ('true' / 'false'), select (one option), multiselect (options, stored as a JSON
+ * list), date / time / datetime and their ranges ('start ~ end'). Throws with the accepted form. Other card types are
+ * returned unchanged. Empty values (clearing) and `{variable}` placeholders are accepted as they are.
+ */
+export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' | 'type' | 'options' | 'min' | 'max' | 'precision'>, value: unknown): unknown {
+	if (value === null || value === undefined) {
+		return value;
+	}
+	const name = `Card '${field.label || field.id}' (${field.type})`;
+	const isText = typeof value === 'string';
+	const text = isText ? value.trim() : '';
+	if (isText && (text === '' || /\{[^{}]+\}/.test(text))) {
+		return value;
+	}
+	const options = (field.options || []).map(optionValueOf).filter(o => o !== '');
+	const type = String(field.type);
+	switch (type) {
+		case 'number': {
+			const numCheck = normalizeNumberFieldValue({ label: field.label, min: field.min, max: field.max, precision: field.precision }, value);
+			if (!numCheck.ok) {
+				throw new Error(numCheck.error);
+			}
+			return numCheck.value;
+		}
+		case 'switch':
+		case 'boolean': {
+			if (typeof value === 'boolean') {
+				return value ? 'true' : 'false';
+			}
+			if (isText && /^(true|false)$/i.test(text)) {
+				return text.toLowerCase();
+			}
+			throw new Error(`${name} takes true or false (a boolean or the text 'true' / 'false'), got ${JSON.stringify(value)}.`);
+		}
+		case 'select':
+		case 'single_select': {
+			if (!isText && typeof value !== 'number') {
+				throw new Error(`${name} takes one option as text. Options: ${options.map(o => `'${o}'`).join(', ') || '(none defined)'}.`);
+			}
+			const wanted = String(value).trim();
+			if (options.length === 0) {
+				return value;
+			}
+			const hit = options.find(o => o === wanted) ?? options.find(o => o.toLowerCase() === wanted.toLowerCase());
+			if (hit === undefined) {
+				throw new Error(`${name}: '${wanted}' is not one of its options: ${options.map(o => `'${o}'`).join(', ')}.`);
+			}
+			return hit;
+		}
+		case 'multiselect':
+		case 'tags': {
+			let list: string[];
+			if (Array.isArray(value)) {
+				list = value.map(v => String(v).trim());
+			} else if (isText) {
+				list = parseMultiselectValue(text);
+			} else {
+				throw new Error(`${name} takes a list of options, e.g. ["A", "B"].`);
+			}
+			if (options.length > 0) {
+				const bad = list.filter(v => !options.includes(v) && !options.some(o => o.toLowerCase() === v.toLowerCase()));
+				if (bad.length > 0) {
+					throw new Error(`${name}: ${bad.map(b => `'${b}'`).join(', ')} ${bad.length === 1 ? 'is not an option' : 'are not options'}. Options: ${options.map(o => `'${o}'`).join(', ')}.`);
+				}
+				list = list.map(v => options.find(o => o === v) ?? options.find(o => o.toLowerCase() === v.toLowerCase()) ?? v);
+			}
+			return list;
+		}
+		case 'date':
+		case 'time':
+		case 'datetime': {
+			const kind = type as 'date' | 'time' | 'datetime';
+			if (!isText || toNativeDateValue(kind, text) === undefined) {
+				throw new Error(`${name} takes ${DATE_FORMS[kind]}, got ${JSON.stringify(value)}.`);
+			}
+			return text;
+		}
+		case 'date_range':
+		case 'time_range':
+		case 'datetime_range': {
+			const kind = type === 'date_range' ? 'date' : type === 'time_range' ? 'time' : 'datetime';
+			const form = `one text 'start ~ end' where start and end are ${DATE_FORMS[kind]}, e.g. ${kind === 'date' ? `'2026-12-01 ~ 2026-12-05'` : kind === 'time' ? `'09:00 ~ 18:00'` : `'2026-12-01T09:00 ~ 2026-12-01T18:00'`}`;
+			if (!isText || !text.includes('~')) {
+				throw new Error(`${name} takes ${form}; got ${JSON.stringify(value)}.`);
+			}
+			const [start, end] = splitRangeValue(text);
+			if ([start, end].some(part => part !== '' && toNativeDateValue(kind, part) === undefined)) {
+				throw new Error(`${name} takes ${form}; got ${JSON.stringify(value)}.`);
+			}
+			return text;
+		}
+		default:
+			return value;
+	}
+}
+
+/** `'Label' (id x, type t)` for the cards of a template, for error messages. */
+export function describeTemplateCards(fields: readonly ICustomField[]): string {
+	return fields.length > 0 ? fields.map(f => `'${f.label || f.id}' (id ${f.id}, ${f.type})`).join(', ') : '(none)';
+}
+
+function errorMessageOf(err: unknown): string {
+	return (err as { message?: unknown } | undefined)?.message ? String((err as Error).message) : String(err);
 }

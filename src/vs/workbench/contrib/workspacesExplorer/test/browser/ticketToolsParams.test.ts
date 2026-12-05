@@ -17,10 +17,11 @@ import { IPathService } from '../../../../services/path/common/pathService.js';
 import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
 import { stringifyYaml } from '../../../customModules/common/templateYaml.js';
+import { buildSubWorkflowDraftFromInput } from '../../../workflowsManager/common/subWorkflowTicket.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { setTicketStatusLine } from '../../common/workspaceLifecycle.js';
-import { checkQueryTreeMaxDepth, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
+import { checkQueryTreeMaxDepth, ICreateTicketToolOptions, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 
@@ -54,6 +55,8 @@ const FIELDS: ICustomField[] = [
 	{ id: 'window', label: 'Window', type: 'date_range' },
 	{ id: 'items', label: 'Items', type: 'dynamic_list' }
 ];
+
+const worklog = { user_request: 'r', update_summary: 's', update_details: 'd', update_conclusion: 'c' };
 
 suite('AI ticket tools: parameters say what they do, wrong input is an error (CI-120, ANYAG-0365..0370)', () => {
 	const disposables = new DisposableStore();
@@ -155,5 +158,52 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		assert.strictEqual(res.base_ticket_path, '/PRM-0011/PRM-0005');
 		const all = await engine.queryWorkspaceTree({ workspace_id: 'PRM-0000', query: '0005' });
 		assert.deepStrictEqual(all.matching_tickets.map(t => t.ticket_path).sort(), ['/PRM-0010/PRM-0005', '/PRM-0011/PRM-0005'], 'each match names its folder');
+	});
+
+	// ---------------- ANYAG-0367 createTicket ----------------
+
+	const create = (extra: Partial<ICreateTicketToolOptions>) => engine.createTicket({ workspace_id: 'PRM-0000', parent_path: '/', ticket_type: 'prm', title: 'New', worklog_record: worklog, ...extra });
+
+	test('ANYAG-0367: custom_values keys must be cards of the template; nothing is created otherwise', async () => {
+		await rejects(create({ custom_values: { Notes: 'ok', Nope: 1 } }), /Nothing was created: custom_values 'Nope' names no card of template 'prm'/, /'Notes' \(id notes, textarea\)/);
+		assert.strictEqual(created.length, 0);
+		await rejects(create({ custom_values: ['x'] as unknown as Record<string, unknown> }), /custom_values must be an object/);
+		await rejects(create({ ticket_type: 'sub_workflow', custom_values: { Notes: 'x' } }), /'sub_workflow' ticket takes no custom_values \('Notes'\)/);
+		assert.strictEqual(created.length, 0);
+	});
+
+	test('ANYAG-0367: values are stored under the card title, checked and normalized per card type', async () => {
+		await create({ custom_values: { notes: 'line', score: 7, LEVEL: 'high', tags: ['a', 'B'], active: true, due: '2026-12-05', window: '2026-12-01 ~ 2026-12-05', items: [{ name: 'x' }] } });
+		assert.deepStrictEqual(created[0].customMetadata, {
+			Notes: 'line', Score: '7', Level: 'High', Tags: '["A","B"]', Active: 'true', Due: '2026-12-05', Window: '2026-12-01 ~ 2026-12-05', Items: '[{"name":"x"}]'
+		});
+		await rejects(create({ custom_values: { Window: { start: '2026-12-01', end: '2026-12-05' } } }), /Card 'Window' \(date_range\) takes one text 'start ~ end'/);
+		await rejects(create({ custom_values: { Score: 11 } }), /"Score" must be between 0 and 10/);
+		await rejects(create({ custom_values: { Level: 'Medium' } }), /'Medium' is not one of its options: 'Low', 'High'/);
+		assert.strictEqual(created.length, 1);
+	});
+
+	test('ANYAG-0367: a type without a template stores the keys as given and lists them', async () => {
+		const res = await create({ ticket_type: 'notemplate', custom_values: { Anything: 'v' } });
+		assert.deepStrictEqual(created[0].customMetadata, { Anything: 'v' });
+		assert.deepStrictEqual(res.new_custom_fields, ['Anything']);
+	});
+
+	test('ANYAG-0367: the documented sub_workflow_definition example is a valid definition', () => {
+		const example = {
+			name: 'Greet',
+			nodes: [
+				{ id: 'start', type: 'circle', label: 'Start', x: 40, y: 200, width: 64, height: 64 },
+				{ id: 'hello', type: 'round-rect', label: 'Hello', x: 160, y: 190, width: 200, height: 90, pipeline: [{ id: 'step_hello', type: 'component', label: 'Hello', component: { id: 'comp_hello', type: 'python', label: 'Hello', outputVariableName: 'greeting', pythonCode: 'OUTPUT = \'Hello \' + str(TICKET_CONTEXT.get(\'name\'))' } }] },
+				{ id: 'end', type: 'circle', label: 'End', x: 420, y: 200, width: 64, height: 64 }
+			],
+			links: [{ id: 'l1', from: 'start', to: 'hello' }, { id: 'l2', from: 'hello', to: 'end' }],
+			inputs: [{ name: 'name', label: 'Name', defaultValue: 'World' }],
+			outputs: [{ varName: 'greeting', label: 'Greeting', defaultFormat: 'text' }]
+		};
+		const res = buildSubWorkflowDraftFromInput(example, { name: 'Greet', sourceWorkflowUri: 'file:///ws/PRM-0040' });
+		assert.strictEqual(res.error, undefined);
+		assert.deepStrictEqual(res.draft?.nodeIds, ['start', 'hello', 'end']);
+		assert.strictEqual(res.draft?.outputs[0].varName, 'greeting');
 	});
 });
