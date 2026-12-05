@@ -399,3 +399,111 @@ export function formatTicketRelationReport(workspaceName: string, ticketsChecked
 	}
 	return `${issues.length} issue(s) in ${ticketsChecked} ticket(s) of ${workspaceName}:\n${lines.join('\n')}`;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Batch move (UI-92)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** One selected item of a batch move, as found on disk. */
+export interface IBatchMoveItem {
+	/** What the user selected (folder path or name), used in messages when there is no ticket ID. */
+	readonly ref: string;
+	readonly ticketId?: string;
+	/** Undefined: not a ticket of this workspace (see `problem`). */
+	readonly ticketPath?: string;
+	/** The folder name (what must be free under the target). */
+	readonly folderName: string;
+	readonly isWorkspaceRoot?: boolean;
+	/** A problem found while reading the item (another workspace, no ticket.md, ...). */
+	readonly problem?: string;
+}
+
+export interface IBatchMoveProblem {
+	/** Ticket ID, else the reference. */
+	readonly ticket: string;
+	readonly ticket_path: string;
+	readonly problem: string;
+}
+
+export interface IBatchMovePlan<T extends IBatchMoveItem = IBatchMoveItem> {
+	/** The top-most selected tickets, in selection order: the ones actually moved. */
+	readonly moves: T[];
+	/** Selected tickets inside another selected ticket: they travel with it (`under`: its ticket). */
+	readonly carried: { item: T; under: T }[];
+	/** Any problem refuses the whole batch. */
+	readonly problems: IBatchMoveProblem[];
+}
+
+/**
+ * UI-92: plans a batch move of the selected tickets under the ticket at `targetPath` (`/` for the workspace root,
+ * undefined when the target is missing). Only top-most tickets move (a selected descendant travels with its selected
+ * ancestor). Every item is validated: not a ticket / other workspace (`problem` given), the workspace root, the target
+ * inside a moved ticket, already directly under the target, a folder name taken under the target (`existingNames`) or
+ * shared by two moved tickets (names compared case-insensitively, like the macOS file system).
+ */
+export function planBatchTicketMove<T extends IBatchMoveItem>(items: readonly T[], targetPath: string | undefined, existingNames: readonly string[], targetLabel = targetPath ?? '(target)'): IBatchMovePlan<T> {
+	const problems: IBatchMoveProblem[] = [];
+	const label = (i: IBatchMoveItem) => i.ticketId || i.ref;
+	const add = (i: IBatchMoveItem, problem: string) => problems.push({ ticket: label(i), ticket_path: i.ticketPath ?? i.ref, problem });
+	if (items.length === 0) {
+		problems.push({ ticket: '(none)', ticket_path: '', problem: 'no ticket selected' });
+	}
+	if (targetPath === undefined) {
+		problems.push({ ticket: '(target)', ticket_path: targetLabel, problem: 'the target is not a ticket of this workspace (missing or no ticket.md)' });
+	}
+	const unique: T[] = [];
+	for (const item of items) {
+		if (item.problem) {
+			add(item, item.problem);
+		} else if (item.ticketPath === undefined) {
+			add(item, 'not a ticket of this workspace');
+		} else if (item.isWorkspaceRoot || normalizeTicketPath(item.ticketPath) === ROOT_TICKET_PATH) {
+			add(item, 'the workspace root ticket cannot be moved');
+		} else if (!unique.some(u => normalizeTicketPath(u.ticketPath) === normalizeTicketPath(item.ticketPath))) {
+			unique.push(item);
+		}
+	}
+	const moves: T[] = [];
+	const carried: { item: T; under: T }[] = [];
+	for (const item of unique) {
+		const ancestors = unique.filter(o => o !== item && normalizeTicketPath(o.ticketPath) !== normalizeTicketPath(item.ticketPath) && isSameOrDescendantTicketPath(item.ticketPath!, o.ticketPath!));
+		if (ancestors.length > 0) {
+			// the top-most selected ancestor carries it
+			ancestors.sort((a, b) => normalizeTicketPath(a.ticketPath).length - normalizeTicketPath(b.ticketPath).length);
+			carried.push({ item, under: ancestors[0] });
+		} else {
+			moves.push(item);
+		}
+	}
+	const target = targetPath === undefined ? undefined : normalizeTicketPath(targetPath);
+	const taken = new Set(existingNames.map(n => n.toLowerCase()));
+	for (const item of moves) {
+		const itemPath = normalizeTicketPath(item.ticketPath);
+		if (target === undefined) {
+			continue;
+		}
+		if (target !== ROOT_TICKET_PATH && isSameOrDescendantTicketPath(target, itemPath)) {
+			add(item, target === itemPath ? 'the target is this ticket itself' : `the target ${targetLabel} is inside this ticket`);
+			continue;
+		}
+		if (parentTicketPathOf(itemPath) === target) {
+			add(item, `already directly under ${targetLabel}`);
+			continue;
+		}
+		const name = item.folderName.toLowerCase();
+		if (taken.has(name)) {
+			add(item, `${targetLabel} already has a folder named '${item.folderName}'`);
+			continue;
+		}
+		const twins = moves.filter(o => o !== item && o.folderName.toLowerCase() === name);
+		if (twins.length > 0) {
+			add(item, `another selected ticket (${twins.map(label).join(', ')}) has the same folder name '${item.folderName}'`);
+		}
+	}
+	return { moves, carried, problems };
+}
+
+/** One line per problem: `ANYAG-0003 (ANYAG-0001/ANYAG-0003): already directly under ANYAG-0001`. */
+export function formatBatchMoveProblems(problems: readonly IBatchMoveProblem[]): string {
+	return problems.map(p => `${p.ticket}${p.ticket_path && p.ticket_path !== p.ticket ? ` (${p.ticket_path})` : ''}: ${p.problem}`).join('\n');
+}

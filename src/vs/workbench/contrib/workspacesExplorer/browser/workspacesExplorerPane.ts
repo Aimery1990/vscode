@@ -13,7 +13,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
-import { ITicketDeleteResult, TicketRelationOps } from './ticketRelationOps.js';
+import { ITicketDeleteResult, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
 import { formatTicketRelationReport } from '../common/ticketRelations.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -775,6 +775,103 @@ export class MainWorkspaceViewPane extends ViewPane {
 		this.workspacesExplorerService.refreshCaches(root);
 		this.selectedItemIds.clear();
 		this.selectedItemId = undefined;
+		await this.renderContent();
+	}
+
+	/**
+	 * UI-92: "Move Selected (N Tickets) to...": one target for all selected tickets (the workspace root or any ticket of
+	 * the same workspace except the selected tickets and their descendants). Plain files / folders in the selection
+	 * refuse the move. Everything is validated before anything moves (shared `TicketRelationOps.moveTickets`); each
+	 * ticket then moves with the single-move rules. A selected ticket inside another selected one travels with it.
+	 */
+	private async _moveSelectedTicketsTo(items: readonly IWorkspaceChildItem[]): Promise<void> {
+		const labelOf = (it: IWorkspaceChildItem) => it.ticketId || this.workspacesExplorerService.getMetadataSnapshot(it.uri)?.ticketId || it.code || it.name;
+		const nonTickets = items.filter(it => !this._isTicketItem(it));
+		if (nonTickets.length > 0) {
+			this.notificationService.error(`Nothing was moved: only tickets can be moved. Deselect these ${nonTickets.length} item(s) that are not tickets: ${nonTickets.map(it => it.name).join(', ')}`);
+			return;
+		}
+		const ops = this._relationOps;
+		const root = await ops.workspaceRootOf(items[0].uri);
+		if (!root) {
+			this.notificationService.error(`Nothing was moved: no workspace contains ${items[0].uri.fsPath}.`);
+			return;
+		}
+		const extUri = this.uriIdentityService.extUri;
+		const top = this._topLevelItems(items);
+		const all = await ops.scanWorkspaceTickets(root);
+		const parents = top.map(it => dirname(it.uri));
+		const commonParent = parents.every(p => extUri.isEqual(p, parents[0])) ? parents[0] : undefined;
+		interface IMovePick extends IQuickPickItem { readonly target: URI; readonly current: boolean }
+		const picks: IMovePick[] = all
+			.filter(t => !t.removed && !items.some(it => extUri.isEqualOrParent(t.folderUri, it.uri)))
+			.map(t => {
+				const current = !!commonParent && extUri.isEqual(t.folderUri, commonParent);
+				return {
+					label: t.isWorkspaceRoot ? 'Workspace root' : t.id,
+					description: `${t.isWorkspaceRoot ? basename(root) : t.title}${current ? ' (current parent)' : ''}`,
+					detail: `Ticket Path: ${t.ticketPath}`,
+					target: t.folderUri,
+					current
+				};
+			});
+		const n = top.length;
+		const quickInputService = this.instantiationService.invokeFunction(accessor => accessor.get(IQuickInputService));
+		const pick = await quickInputService.pick(picks, {
+			title: `Move ${n} selected ticket(s) to...`,
+			placeHolder: `New parent of ${top.map(labelOf).slice(0, 6).join(', ')}${n > 6 ? ', ...' : ''} (their child tickets move with them)`,
+			matchOnDescription: true,
+			matchOnDetail: true
+		});
+		if (!pick) {
+			return;
+		}
+		if (pick.current) {
+			this.notificationService.info(`The selected tickets are already directly under ${pick.label}.`);
+			return;
+		}
+		const targetName = pick.label === 'Workspace root' ? 'the workspace root' : pick.label;
+		let plan;
+		try {
+			plan = await ops.planMoveTickets(items.map(it => it.uri), pick.target, root);
+		} catch (err) {
+			this.notificationService.error(`Nothing was moved: ${err instanceof Error ? err.message : String(err)}`);
+			return;
+		}
+		if (plan.problems.length > 0) {
+			this.notificationService.error(`Nothing was moved to ${targetName}. ${plan.problems.map(p => `${p.ticket}: ${p.problem}`).join(' | ')}`);
+			return;
+		}
+		await this._closeEditorsUnder(plan.moves.map(m => m.folderUri));
+		let res;
+		try {
+			res = await ops.moveTickets(items.map(it => it.uri), pick.target, 'User', root);
+		} catch (err) {
+			this.notificationService.error(err instanceof TicketRelationValidationError
+				? `Nothing was moved to ${targetName}. ${err.problems.map(p => `${p.ref}: ${p.problem}`).join(' | ')}`
+				: `Nothing was moved: ${err instanceof Error ? err.message : String(err)}`);
+			await this.renderContent();
+			return;
+		}
+		const carried = res.carried.length > 0 ? ` (${res.carried.map(c => `${c.ticket_id} with ${c.with}`).join(', ')})` : '';
+		if (res.success) {
+			this.notificationService.info(`Moved ${res.moved.length} ticket(s) to ${targetName}${carried}.`);
+		} else {
+			const moved = res.moved.map(m => m.ticket_id);
+			this.notificationService.error(`Move stopped: ${res.error}. Moved: ${moved.length > 0 ? moved.join(', ') : 'none'}. Not moved: ${res.not_moved.length > 0 ? res.not_moved.map(m => m.ticket_id).join(', ') : 'none'}.`);
+		}
+		// keep the moved tickets selected and visible under the target
+		this.workspacesExplorerService.refreshCaches(root);
+		this.selectedItemIds.clear();
+		const movedUris = plan.moves.slice(0, res.moved.length).map(m => URI.joinPath(pick.target, basename(m.folderUri)));
+		for (const uri of movedUris) {
+			this.selectedItemIds.add(this.getCanonicalId(uri));
+		}
+		this.selectedItemId = movedUris.length > 0 ? this.getCanonicalId(movedUris[movedUris.length - 1]) : undefined;
+		this.lastSelectedAnchorId = this.selectedItemId;
+		if (!extUri.isEqual(pick.target, root)) {
+			this.expandedWorkspaces.add(this.getCanonicalId(pick.target));
+		}
 		await this.renderContent();
 	}
 
@@ -2843,14 +2940,17 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 				const childActions: IAction[] = [];
 
+				// UI-92: one item per batch action (Delete Selected, Move Selected, Remove Selected below, Clear Selection)
 				if (selectedChildren.length > 1) {
+					const moveSelected = new Action('batch_move_selected', `Move Selected (${selectedChildren.length} Tickets) to...`, ThemeIcon.asClassName(Codicon.move), true, async () => {
+						await this._moveSelectedTicketsTo(selectedChildren);
+					});
+					moveSelected.tooltip = 'Move the selected tickets (with their child tickets) under another ticket of this workspace or to the workspace root';
 					childActions.push(
 						new Action('batch_delete_selected', `Delete Selected (${selectedChildren.length} Items)...`, ThemeIcon.asClassName(Codicon.trash), true, async () => {
 							await this.deleteSelectedItems(selectedChildren);
 						}),
-						new Action('batch_mark_removed', `Mark Selected (${selectedChildren.length}) as Removed`, ThemeIcon.asClassName(Codicon.archive), true, async () => {
-							await this.markSelectedItemsRemoved(selectedChildren);
-						}),
+						moveSelected,
 						new Action('batch_clear_selection', `Clear Selection (${selectedChildren.length})`, ThemeIcon.asClassName(Codicon.clearAll), true, async () => {
 							this.selectedItemIds.clear();
 							this.updateSelectionVisuals();
@@ -2982,7 +3082,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							await this._restoreTickets(restoreTargets.length > 0 ? restoreTargets : [child]);
 						})
 					);
-				} else if (child.type !== 'file' && child.type !== 'folder') {
+				} else if (selectedChildren.length > 1 ? selectedChildren.some(c => this._isTicketItem(c) && !isRemovedTicket(c)) : (child.type !== 'file' && child.type !== 'folder')) {
 					childActions.push(
 						new Action('remove_child_from_ws', selectedChildren.length > 1 ? `Remove Selected (${selectedChildren.length} Tickets) from Workspace` : 'Remove from Workspace', ThemeIcon.asClassName(Codicon.close), true, async () => {
 							// UI-91: marks the ticket(s) Removed directly, not through Agent Central
@@ -3000,11 +3100,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 					childActions.push(moveTo);
 				}
 
-				childActions.push(
-					new Action('direct_delete_child', selectedChildren.length > 1 ? `Delete Selected (${selectedChildren.length} Items)...` : `Delete '${child.title || realTicketId}'...`, ThemeIcon.asClassName(Codicon.trash), true, async () => {
-						await this.deleteSelectedItems(selectedChildren.length > 1 ? selectedChildren : [child]);
-					})
-				);
+				// the multi-select menu has its one "Delete Selected" at the top (UI-92)
+				if (selectedChildren.length <= 1) {
+					childActions.push(
+						new Action('direct_delete_child', `Delete '${child.title || realTicketId}'...`, ThemeIcon.asClassName(Codicon.trash), true, async () => {
+							await this.deleteSelectedItems([child]);
+						})
+					);
+				}
 
 				const statusPriorityMenus = await this._createSetStatusPriorityMenus(child, selectedChildren);
 				if (statusPriorityMenus.length > 0) {

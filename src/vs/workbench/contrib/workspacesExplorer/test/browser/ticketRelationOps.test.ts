@@ -219,6 +219,70 @@ suite('Ticket relations on disk (CI-118)', () => {
 		assert.ok(await fileService.exists(at('REL-0001', 'REL-0011')), 'nothing moved');
 	});
 
+	test('batch move (UI-92): top-most tickets move with the single-move rules; links and deps intact; no relation issues', async () => {
+		// REL-0021 is a child of REL-0002: the batch has a selected parent and its child
+		await write(at('REL-0002', 'REL-0021'), ticketMd('REL-0021'));
+		await write(at('REL-0006'), ticketMd('REL-0006', { path: 'REL-0006' }));
+		const ops = engine.relationOps;
+		const relIssues = async () => (await ops.checkRelations(ws)).issues.filter(i => i.field !== 'Ticket Path').map(i => `${i.ticket_id}|${i.field}|${i.value}|${i.problem}`).sort();
+		const issuesBefore = await relIssues();
+		const res = await ops.moveTickets([at('REL-0001'), at('REL-0002'), at('REL-0002', 'REL-0021'), at('REL-0004')], at('REL-0006'), 'User', ws);
+		assert.strictEqual(res.success, true, JSON.stringify(res));
+		assert.deepStrictEqual(res.moved.map(m => `${m.ticket_id}:${m.from}->${m.to}`), ['REL-0001:REL-0001->REL-0006/REL-0001', 'REL-0002:REL-0002->REL-0006/REL-0002', 'REL-0004:REL-0004->REL-0006/REL-0004']);
+		assert.deepStrictEqual(res.carried, [{ ticket_id: 'REL-0021', with: 'REL-0002' }]);
+		assert.strictEqual(readTicketPath(await read(at('REL-0006', 'REL-0001', 'REL-0011'))), 'REL-0006/REL-0001/REL-0011');
+		assert.strictEqual(readTicketPath(await read(at('REL-0006', 'REL-0002', 'REL-0021'))), 'REL-0006/REL-0002/REL-0021');
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0006', 'REL-0004')), 'Depends On'), ['REL-0001']);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0006', 'REL-0002')), 'Linked By'), ['REL-0001']);
+		await flushTicketChangeRecorder();
+		for (const id of ['REL-0001', 'REL-0002', 'REL-0004']) {
+			assert.ok((await history(id)).some(c => c.field === 'ticket_moved' && c.old === id && c.new === `REL-0006/${id}`), `${id}: move record`);
+		}
+		// the fixture's own planted issues stay as they were; the move adds none and leaves no wrong Ticket Path
+		assert.deepStrictEqual(await relIssues(), issuesBefore);
+		assert.deepStrictEqual((await ops.checkRelations(ws)).issues.filter(i => i.problem === 'wrong_ticket_path'), []);
+	});
+
+	test('batch move (UI-92) refuses the whole batch on any problem and lists each ticket', async () => {
+		const ops = engine.relationOps;
+		await fileService.createFolder(URI.joinPath(at('REL-0003'), 'REL-0002'));
+		await fileService.writeFile(URI.joinPath(ws, 'notes.txt'), VSBuffer.fromString('x'));
+		await assert.rejects(ops.moveTickets([at('REL-0001'), at('REL-0002'), URI.joinPath(ws, 'notes.txt'), URI.file('/elsewhere/X-0001')], at('REL-0003'), 'User', ws), (err: Error) =>
+			/^Nothing was moved\./.test(err.message)
+			&& /REL-0002: REL-0003 already has a folder named 'REL-0002'/.test(err.message)
+			&& /notes\.txt: not a ticket \(no ticket\.md\)/.test(err.message)
+			&& /X-0001: in another workspace/.test(err.message));
+		await assert.rejects(ops.moveTickets([at('REL-0001'), at('REL-0002')], at('REL-0001', 'REL-0011'), 'User', ws), /REL-0001: the target REL-0011 is inside this ticket/);
+		await assert.rejects(ops.moveTickets([at('REL-0001')], at('REL-0777'), 'User', ws), /the target is not a ticket of this workspace/);
+		await assert.rejects(ops.moveTickets([at('REL-0001')], URI.file('/elsewhere'), 'User', ws), /the target is in another workspace/);
+		for (const id of ['REL-0001', 'REL-0002', 'REL-0004']) {
+			assert.ok(await fileService.exists(at(id, '.agents', 'ticket.md')), `${id} not moved`);
+		}
+		assert.strictEqual(readTicketPath(await read(at('REL-0001'))), undefined, 'nothing written');
+	});
+
+	test('batch move (UI-92) stops at the first failed move and reports moved / not moved', async () => {
+		const ops = engine.relationOps;
+		const real = ops.moveTicket.bind(ops);
+		let calls = 0;
+		ops.moveTicket = async (...args: Parameters<typeof real>) => {
+			if (++calls === 2) {
+				throw new Error('disk full');
+			}
+			return real(...args);
+		};
+		try {
+			const res = await ops.moveTickets([at('REL-0001'), at('REL-0002'), at('REL-0004')], at('REL-0003'), 'User', ws);
+			assert.strictEqual(res.success, false);
+			assert.deepStrictEqual(res.moved.map(m => m.ticket_id), ['REL-0001']);
+			assert.deepStrictEqual(res.not_moved.map(m => m.ticket_id), ['REL-0002', 'REL-0004']);
+			assert.strictEqual(res.error, 'REL-0002: disk full');
+			assert.ok(await fileService.exists(at('REL-0003', 'REL-0001')) && await fileService.exists(at('REL-0004')));
+		} finally {
+			ops.moveTicket = real;
+		}
+	});
+
 	test('check: planted dangling dependency, one-sided link and wrong Ticket Path are reported; fix repairs them', async () => {
 		await write(at('REL-0002'), ticketMd('REL-0002', { linkedBy: 'REL-0001', dependsOn: 'REL-0404', path: 'WRONG/REL-0002' }));
 		const report = await engine.checkTicketRelations({ workspace_id: 'REL-0000' });

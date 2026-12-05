@@ -6,7 +6,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname, isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { computeTicketPath, editRelationIds, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, normalizeTicketPath, planRelationFixes, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, removeIdsFromRelations, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
+import { computeTicketPath, editRelationIds, formatBatchMoveProblems, IBatchMoveItem, IBatchMoveProblem, planBatchTicketMove, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, normalizeTicketPath, planRelationFixes, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, removeIdsFromRelations, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
 import { setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from '../common/ticketChangeLog.js';
@@ -176,6 +176,39 @@ export interface ITicketMoveResult {
 	/** The moved ticket and its descendants whose Ticket Path was written. */
 	ticket_paths_updated: { ticket_id: string; from: string; to: string }[];
 	failed: ITicketReferenceFailure[];
+}
+
+/** UI-92: one selected item of a batch move, with what was read from disk. */
+export interface ITicketBatchMoveItem extends IBatchMoveItem {
+	readonly folderUri: URI;
+	readonly ticket?: IWorkspaceTicket;
+}
+
+/** UI-92: the validated plan of a batch move (see `planBatchTicketMove`). Nothing is moved when it has problems. */
+export interface ITicketBatchMovePlan {
+	readonly workspaceRoot: URI;
+	readonly targetParent: URI;
+	readonly target: IWorkspaceTicket | undefined;
+	/** `Workspace root` or the target's ticket ID. */
+	readonly targetLabel: string;
+	readonly moves: ITicketBatchMoveItem[];
+	readonly carried: { item: ITicketBatchMoveItem; under: ITicketBatchMoveItem }[];
+	readonly problems: IBatchMoveProblem[];
+}
+
+export interface ITicketBatchMoveResult {
+	/** Every planned ticket moved and every Ticket Path updated. */
+	success: boolean;
+	target: string;
+	target_label: string;
+	/** One single-move result per moved (top-most) ticket, in order. */
+	moved: ITicketMoveResult[];
+	/** Selected tickets that moved inside a moved ancestor. */
+	carried: { ticket_id: string; with: string }[];
+	/** Planned tickets that were not moved because an earlier move failed (the failing one first). */
+	not_moved: { ticket_id: string; ticket_path: string }[];
+	/** Why the batch stopped. */
+	error?: string;
 }
 
 export interface ITicketRelationReport {
@@ -553,6 +586,94 @@ export class TicketRelationOps {
 		}
 		this.workspacesExplorerService.refreshCaches(root);
 		result.success = result.failed.length === 0;
+		return result;
+	}
+
+	/**
+	 * UI-92: plans a batch move of the ticket folders `folderUris` into `targetParent` and validates every item (see
+	 * `planBatchTicketMove`; also: another workspace, no ticket.md). The workspace is the one of the first item unless
+	 * `workspaceRoot` is given. Read-only.
+	 */
+	async planMoveTickets(folderUris: readonly URI[], targetParent: URI, workspaceRoot?: URI): Promise<ITicketBatchMovePlan> {
+		const root = workspaceRoot ?? (folderUris.length > 0 ? await this.workspaceRootOf(folderUris[0]) : undefined);
+		if (!root) {
+			throw new Error(folderUris.length > 0 ? `No workspace contains ${folderUris[0].fsPath}.` : 'No ticket selected.');
+		}
+		const all = await this.scanWorkspaceTickets(root);
+		const items: ITicketBatchMoveItem[] = folderUris.map(uri => {
+			const base = { ref: uri.fsPath, folderUri: uri, folderName: basename(uri) };
+			if (!isEqualOrParent(uri, root)) {
+				return { ...base, problem: 'in another workspace: tickets can only be moved inside their own workspace' };
+			}
+			const ticket = all.find(t => isEqual(t.folderUri, uri));
+			if (!ticket) {
+				return { ...base, ref: computeTicketPath(root.path, uri.path) ?? uri.fsPath, problem: 'not a ticket (no ticket.md)' };
+			}
+			return { ...base, ticket, ticketId: ticket.id, ticketPath: ticket.ticketPath, isWorkspaceRoot: ticket.isWorkspaceRoot };
+		});
+		const inWorkspace = isEqualOrParent(targetParent, root);
+		const target = inWorkspace ? all.find(t => isEqual(t.folderUri, targetParent)) : undefined;
+		const targetLabel = target ? (target.isWorkspaceRoot ? 'the workspace root' : target.id) : targetParent.fsPath;
+		let existingNames: string[] = [];
+		if (target) {
+			try {
+				existingNames = ((await this.fileService.resolve(targetParent)).children || []).map(c => c.name);
+			} catch {
+				existingNames = [];
+			}
+		}
+		const plan = planBatchTicketMove(items, target?.ticketPath, existingNames, targetLabel);
+		const problems = [...plan.problems];
+		if (!inWorkspace) {
+			const i = problems.findIndex(p => p.ticket === '(target)');
+			const p = { ticket: '(target)', ticket_path: targetParent.fsPath, problem: 'the target is in another workspace: tickets can only be moved inside their own workspace' };
+			if (i === -1) {
+				problems.push(p);
+			} else {
+				problems[i] = p;
+			}
+		}
+		return { workspaceRoot: root, targetParent, target, targetLabel, moves: plan.moves, carried: plan.carried, problems };
+	}
+
+	/**
+	 * UI-92: moves several tickets into `targetParent`, each with the single-move rules of {@link moveTicket} (ID kept,
+	 * Ticket Paths of it and its descendants rewritten, a move record). Everything is validated first; on any problem
+	 * nothing moves and a {@link TicketRelationValidationError} lists each ticket and its reason. A selected ticket
+	 * inside another selected ticket travels with it. When a move fails, the batch stops: the result lists what moved
+	 * and what did not.
+	 */
+	async moveTickets(folderUris: readonly URI[], targetParent: URI, actor: TicketChangeActorInput, workspaceRoot?: URI): Promise<ITicketBatchMoveResult> {
+		const plan = await this.planMoveTickets(folderUris, targetParent, workspaceRoot);
+		if (plan.problems.length > 0) {
+			throw new TicketRelationValidationError(`Nothing was moved.\n${formatBatchMoveProblems(plan.problems)}`, plan.problems.map(p => ({ ref: p.ticket, problem: p.problem })));
+		}
+		const result: ITicketBatchMoveResult = {
+			success: true,
+			target: plan.target?.ticketPath ?? targetParent.fsPath,
+			target_label: plan.targetLabel,
+			moved: [],
+			carried: plan.carried.map(c => ({ ticket_id: c.item.ticketId || c.item.ref, with: c.under.ticketId || c.under.ref })),
+			not_moved: []
+		};
+		for (let i = 0; i < plan.moves.length; i++) {
+			const item = plan.moves[i];
+			try {
+				const res = await this.moveTicket(item.folderUri, targetParent, actor, plan.workspaceRoot);
+				result.moved.push(res);
+				if (!res.success) {
+					result.error = `${res.ticket_id} moved, but: ${res.failed.map(f => `${f.ticket_id}: ${f.error}`).join('; ')}`;
+					result.not_moved.push(...plan.moves.slice(i + 1).map(m => ({ ticket_id: m.ticketId || m.ref, ticket_path: m.ticketPath ?? m.ref })));
+					break;
+				}
+			} catch (err) {
+				result.error = `${item.ticketId || item.ref}: ${errorText(err)}`;
+				result.not_moved.push(...plan.moves.slice(i).map(m => ({ ticket_id: m.ticketId || m.ref, ticket_path: m.ticketPath ?? m.ref })));
+				break;
+			}
+		}
+		this.workspacesExplorerService.refreshCaches(plan.workspaceRoot);
+		result.success = result.error === undefined;
 		return result;
 	}
 

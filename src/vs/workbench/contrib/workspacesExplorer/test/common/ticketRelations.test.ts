@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	computeTicketPath, editRelationIds, findTicketRelationIssues, formatTicketRelationReport, ITicketRelationSnapshot, planRelationFixes, isSameOrDescendantTicketPath, normalizeTicketPath, parentTicketPathOf, parseTicketIdList, readRelationIds,
+	computeTicketPath, editRelationIds, findTicketRelationIssues, formatBatchMoveProblems, formatTicketRelationReport, IBatchMoveItem, planBatchTicketMove, ITicketRelationSnapshot, planRelationFixes, isSameOrDescendantTicketPath, normalizeTicketPath, parentTicketPathOf, parseTicketIdList, readRelationIds,
 	readTicketPath, removeIdsFromRelations, setRelationLine, setTicketPathLine, ticketIdOfRef
 } from '../../common/ticketRelations.js';
 
@@ -148,5 +148,71 @@ suite('ticketRelations: relation check (CI-118d)', () => {
 		assert.ok(text.startsWith('7 issue(s) in 9 ticket(s) of WS:\n'));
 		assert.ok(text.endsWith('...and 5 more'));
 		assert.strictEqual(formatTicketRelationReport('WS', 3, []), 'No relation issues in 3 ticket(s) of WS.');
+	});
+});
+
+suite('ticketRelations: batch move plan (UI-92)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const t = (ticketPath: string, extra: Partial<IBatchMoveItem> = {}): IBatchMoveItem => {
+		const name = ticketPath.split('/').pop()!;
+		return { ref: ticketPath, ticketId: name, ticketPath, folderName: name, ...extra };
+	};
+	const reasons = (plan: { problems: readonly { ticket: string; problem: string }[] }) => plan.problems.map(p => `${p.ticket}: ${p.problem}`);
+
+	test('valid batch: every ticket planned in order, no problems', () => {
+		const plan = planBatchTicketMove([t('A-0001'), t('A-0002'), t('A-0003')], 'A-0009', ['.agents', 'A-0010'], 'A-0009');
+		assert.deepStrictEqual(plan.moves.map(m => m.ticketId), ['A-0001', 'A-0002', 'A-0003']);
+		assert.deepStrictEqual(plan.problems, []);
+		assert.deepStrictEqual(plan.carried, []);
+	});
+
+	test('a selected descendant travels with its top-most selected ancestor; duplicates collapse', () => {
+		const plan = planBatchTicketMove([t('A-0001/A-0011/A-0111'), t('A-0001'), t('A-0001/A-0011'), t('A-0001'), t('A-0002')], '/', ['A-0003'], 'the workspace root');
+		assert.deepStrictEqual(plan.moves.map(m => m.ticketId), ['A-0001', 'A-0002']);
+		assert.deepStrictEqual(plan.carried.map(c => `${c.item.ticketId}>${c.under.ticketId}`), ['A-0111>A-0001', 'A-0011>A-0001']);
+		// the top-most ones are under the root already
+		assert.deepStrictEqual(reasons(plan), ['A-0001: already directly under the workspace root', 'A-0002: already directly under the workspace root']);
+		const plan2 = planBatchTicketMove([t('A-0001/A-0011'), t('A-0001'), t('A-0001/A-0011/A-0111'), t('A-0002')], 'A-0005', [], 'A-0005');
+		assert.deepStrictEqual(plan2.moves.map(m => m.ticketId), ['A-0001', 'A-0002']);
+		assert.deepStrictEqual(plan2.carried.map(c => `${c.item.ticketId}>${c.under.ticketId}`), ['A-0011>A-0001', 'A-0111>A-0001']);
+		assert.deepStrictEqual(plan2.problems, []);
+	});
+
+	test('target inside a selected ticket (or a selected ticket itself) refuses that ticket', () => {
+		const plan = planBatchTicketMove([t('A-0001'), t('A-0002')], 'A-0001/A-0011', [], 'A-0011');
+		assert.deepStrictEqual(reasons(plan), ['A-0001: the target A-0011 is inside this ticket']);
+		const self = planBatchTicketMove([t('A-0001'), t('A-0002')], 'A-0002', [], 'A-0002');
+		assert.deepStrictEqual(reasons(self), ['A-0002: the target is this ticket itself']);
+	});
+
+	test('name collisions: a folder under the target (case-insensitive) and two selected tickets with one folder name', () => {
+		const plan = planBatchTicketMove([t('A-0001'), t('A-0002/Notes'), t('A-0003/notes')], 'A-0009', ['a-0001'], 'A-0009');
+		assert.deepStrictEqual(reasons(plan), [
+			`A-0001: A-0009 already has a folder named 'A-0001'`,
+			`Notes: another selected ticket (notes) has the same folder name 'Notes'`,
+			`notes: another selected ticket (Notes) has the same folder name 'notes'`
+		]);
+	});
+
+	test('not a ticket, another workspace, the workspace root, a missing target, an empty selection', () => {
+		const plan = planBatchTicketMove([
+			{ ref: 'docs', folderName: 'docs' },
+			{ ref: '/other/B-0001', folderName: 'B-0001', problem: 'in another workspace' },
+			t('/', { ticketId: 'A-0000', isWorkspaceRoot: true }),
+			t('A-0001')
+		], undefined, [], 'A-0777');
+		assert.deepStrictEqual(reasons(plan), [
+			'(target): the target is not a ticket of this workspace (missing or no ticket.md)',
+			'docs: not a ticket of this workspace',
+			'/other/B-0001: in another workspace',
+			'A-0000: the workspace root ticket cannot be moved'
+		]);
+		assert.deepStrictEqual(reasons(planBatchTicketMove([], '/', [])), ['(none): no ticket selected']);
+	});
+
+	test('problems format one line per ticket with its path', () => {
+		const plan = planBatchTicketMove([t('A-0002/A-0021')], 'A-0002', [], 'A-0002');
+		assert.strictEqual(formatBatchMoveProblems(plan.problems), 'A-0021 (A-0002/A-0021): already directly under A-0002');
 	});
 });
