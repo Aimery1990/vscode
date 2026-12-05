@@ -14,6 +14,7 @@ import {
 	getSubWorkflowParentError,
 	buildSubWorkflowContract,
 	buildSubWorkflowLookup,
+	buildSubWorkflowTicketDescription,
 	buildSubWorkflowTicketIndex,
 	buildSubWorkflowTicketMetadata,
 	buildSubWorkflowTicketSummary,
@@ -143,6 +144,12 @@ suite('subWorkflowTicket', () => {
 		assert.strictEqual(buildSubWorkflowTicketMetadata(makeDef({ legacyId: 'subwf_1_a' }))['Legacy ID'], 'subwf_1_a');
 		assert.strictEqual(buildSubWorkflowTicketMetadata(makeDef({ inputs: [], outputs: [] }))['Inputs'], 'none');
 		assert.strictEqual(buildSubWorkflowTicketMetadata(makeDef({ name: 'two\nlines' }))['Sub-Workflow'], 'two lines');
+
+		assert.strictEqual(buildSubWorkflowTicketDescription(makeDef()), [
+			`Sub-Workflow 'Lead Search' encapsulated from workflow Find Leads (file:///ws/FINDJ-0003).`,
+			'Inputs: query (default: "AI"), limit.',
+			'Outputs: leads (json).'
+		].join('\n'), 'UI-94: source, inputs and outputs each on their own line');
 
 		const summary = buildSubWorkflowTicketSummary(makeDef());
 		assert.deepStrictEqual(summary, { name: 'Lead Search', inputs: 'query (default: "AI"), limit', outputs: 'leads (json)', sourceWorkflow: 'Find Leads (file:///ws/FINDJ-0003)' });

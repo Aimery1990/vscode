@@ -305,9 +305,13 @@ export function buildSubWorkflowTicketMetadata(def: ISubWorkflowDefinition): Rec
 	return meta;
 }
 
-/** One-line ticket description of a Sub-Workflow ticket. */
+/** Ticket description of a Sub-Workflow ticket: one line each for the source, the inputs and the outputs (UI-94). */
 export function buildSubWorkflowTicketDescription(def: ISubWorkflowDefinition): string {
-	return oneLine(`Sub-Workflow '${def.name}' encapsulated from workflow ${describeSubWorkflowSource(def)}. Inputs: ${summarizeSubWorkflowInputs(def)}. Outputs: ${summarizeSubWorkflowOutputs(def)}.`, 600);
+	return [
+		oneLine(`Sub-Workflow '${def.name}' encapsulated from workflow ${describeSubWorkflowSource(def)}.`, 600),
+		`Inputs: ${summarizeSubWorkflowInputs(def)}.`,
+		`Outputs: ${summarizeSubWorkflowOutputs(def)}.`
+	].join('\n');
 }
 
 /** The short summary added to GET_TICKETS result items. */
