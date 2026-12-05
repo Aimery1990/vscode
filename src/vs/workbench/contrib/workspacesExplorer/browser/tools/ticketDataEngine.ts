@@ -32,6 +32,7 @@ import { isIndependentValue, setIndependentFromParentLine } from '../../common/t
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode, getRetiredGlobalWorkspaceMessage } from '../../../customModules/common/anyagentGlobalPaths.js';
 import { decodeTicketDescription, readTicketReadmeDescription, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
+import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { computeTicketPath, parentTicketPathOf, ROOT_TICKET_PATH } from '../../common/ticketRelations.js';
@@ -91,6 +92,15 @@ export interface ICreateTicketToolOptions {
 	/** ticket_type "sub_workflow" only: optional definition (object or JSON text: name, nodes, links, inputs, outputs). */
 	sub_workflow_definition?: unknown;
 	worklog_record: IWorklogRecord;
+}
+
+/** How the engine treats a create / update call (not tool parameters). */
+export interface ITicketWriteMode {
+	/**
+	 * CI-121: the input comes from an AI tool: its prose (Description, prompts, text / textarea card values) gets one list
+	 * item per line ({@link normalizeItemLinesValue}); the result lists the normalized inputs in `text_normalized`.
+	 */
+	readonly normalizeAiText?: boolean;
 }
 
 export interface IDeleteTicketToolOptions {
@@ -1177,7 +1187,16 @@ export class TicketDataEngine {
 	/**
 	 * 2. anyagent_create_ticket
 	 */
-	public async createTicket(options: ICreateTicketToolOptions) {
+	public async createTicket(options: ICreateTicketToolOptions, mode: ITicketWriteMode = {}) {
+		// CI-121: AI prose with one list item per line (literal <br> / inline numbered lists repaired)
+		const textNormalized: string[] = [];
+		if (mode.normalizeAiText) {
+			options = {
+				...options,
+				description: normalizeItemLinesValue(options.description, 'description', textNormalized),
+				ticket_prompt: normalizeItemLinesValue(options.ticket_prompt, 'ticket_prompt', textNormalized)
+			};
+		}
 		// Freestyle tickets can only be created manually in the UI (create dialog), never by AI tools
 		const reservedTypeError = getProgrammaticTicketTypeError(options.ticket_type);
 		if (reservedTypeError) {
@@ -1203,7 +1222,7 @@ export class TicketDataEngine {
 		// ANYAG-0367: custom_values keys must name cards of the new ticket's template; values are checked like updateTicket's
 		// (before anything is created or a ticket number is taken)
 		const isSubWorkflow = isSubWorkflowTicketType(options.ticket_type);
-		const { metadata: customMetadata, newKeys: newCustomFields } = await this._prepareCreateCustomValues(options, parentFolderUri, wsUri, isSubWorkflow);
+		const { metadata: customMetadata, newKeys: newCustomFields } = await this._prepareCreateCustomValues(options, parentFolderUri, wsUri, isSubWorkflow, mode.normalizeAiText ? textNormalized : undefined);
 
 		// 2. Generate sequential name & code
 		const { name, code } = await this.workspacesExplorerService.generateNextSequentialName(parentFolderUri, options.ticket_type);
@@ -1273,6 +1292,7 @@ export class TicketDataEngine {
 			...(statusCheck?.warning ? { status_warning: statusCheck.warning } : {}),
 			...(linkWarning ? { link_warning: linkWarning } : {}),
 			...(newCustomFields.length > 0 ? { new_custom_fields: newCustomFields, new_custom_fields_note: `Stored under key(s) its template does not define (no template found for type '${options.ticket_type}', or a built-in type): ${newCustomFields.map(k => `'${k}'`).join(', ')}.` } : {}),
+			...(textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
 			...this._undefinedLabelsWarning(labels, workspaceLabels)
 		};
 	}
@@ -1282,8 +1302,9 @@ export class TicketDataEngine {
 	 * of a card of the ticket type's template (stored under the card title); input card values are checked and
 	 * normalized like anyagent_update_ticket's; objects / arrays are stored as one-line JSON text. A type without a
 	 * template stores the keys as given. For 'sub_workflow' only `definition` is read (prefer sub_workflow_definition).
+	 * CI-121: with `textNormalized`, text / textarea card values get one list item per line (the keys are pushed to it).
 	 */
-	private async _prepareCreateCustomValues(options: ICreateTicketToolOptions, parentFolderUri: URI, wsUri: URI, isSubWorkflow: boolean): Promise<{ metadata?: Record<string, string>; newKeys: string[] }> {
+	private async _prepareCreateCustomValues(options: ICreateTicketToolOptions, parentFolderUri: URI, wsUri: URI, isSubWorkflow: boolean, textNormalized?: string[]): Promise<{ metadata?: Record<string, string>; newKeys: string[] }> {
 		const raw = options.custom_values;
 		const newKeys: string[] = [];
 		if (raw === undefined || raw === null) {
@@ -1321,7 +1342,8 @@ export class TicketDataEngine {
 				}
 				try {
 					const storeKey = typeof fieldDef.label === 'string' && fieldDef.label.trim() ? fieldDef.label : key;
-					out[storeKey] = checkCustomFieldValue(fieldDef, value);
+					const checked = checkCustomFieldValue(fieldDef, value);
+					out[storeKey] = textNormalized && isProseCardType(fieldDef.type) ? normalizeItemLinesValue(checked, `custom_values.${key}`, textNormalized) : checked;
 				} catch (err) {
 					problems.push(`'${key}': ${errorMessageOf(err)}`);
 				}
@@ -2790,6 +2812,11 @@ const DATE_FORMS: Record<'date' | 'time' | 'datetime', string> = { date: 'YYYY-M
  * list), date / time / datetime and their ranges ('start ~ end'). Throws with the accepted form. Other card types are
  * returned unchanged. Empty values (clearing) and `{variable}` placeholders are accepted as they are.
  */
+/** CI-121: card types whose value is prose the user reads in a text box (AI input gets one list item per line). */
+export function isProseCardType(type: unknown): boolean {
+	return type === 'text' || type === 'textarea';
+}
+
 export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' | 'type' | 'options' | 'min' | 'max' | 'precision'>, value: unknown): unknown {
 	if (value === null || value === undefined) {
 		return value;

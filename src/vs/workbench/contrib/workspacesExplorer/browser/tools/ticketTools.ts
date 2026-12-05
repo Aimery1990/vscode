@@ -8,6 +8,7 @@ import { localize } from '../../../../../nls.js';
 import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { ITicketDeleteResult } from '../ticketRelationOps.js';
+import { ITEM_LINES_RULE } from '../../common/textItems.js';
 import { ICreateTicketToolOptions, IDeleteTicketToolOptions, IGetTicketHistoryToolOptions, IManageLinksToolOptions, IMoveTicketToolOptions, IOperateTicketTableToolOptions, IQueryWorkspaceTreeToolOptions, IUpdateTicketToolOptions, TicketDataEngine } from './ticketDataEngine.js';
 
 export const GetTicketDataToolId = 'anyagent_get_ticket_data';
@@ -178,7 +179,7 @@ export class CreateTicketTool implements IToolImpl {
 					},
 					description: {
 						type: 'string',
-						description: 'Optional detailed description text. Multi-line text is supported: use real line breaks (\\n), e.g. one numbered item per line.'
+						description: `Optional detailed description text. ${ITEM_LINES_RULE}`
 					},
 					status: {
 						type: 'string',
@@ -197,7 +198,7 @@ export class CreateTicketTool implements IToolImpl {
 					},
 					ticket_prompt: {
 						type: 'string',
-						description: 'Optional custom prompt tailored specifically for this ticket instance.'
+						description: `Optional custom prompt tailored specifically for this ticket instance. ${ITEM_LINES_RULE}`
 					},
 					assigned_agent: {
 						type: 'string',
@@ -214,7 +215,7 @@ export class CreateTicketTool implements IToolImpl {
 					},
 					custom_values: {
 						type: 'object',
-						description: 'Initial card values: { "<card title or id>": value }. Each key must be a card of the ticket type\'s template (stored under the card title); an unknown key is an error listing the template\'s cards (title, id, type) and nothing is created. Exceptions: a type with no template found stores the keys as given, and a built-in type (job, task, note, ...) stores unknown keys as extra values; both are listed in new_custom_fields. Values per card type: text / textarea: string; number: number or numeric text (template min / max / precision enforced); select: one option (text); multiselect: list of options, e.g. ["A", "B"] (stored as a JSON list); switch: true / false; date: \'YYYY-MM-DD\'; time: \'HH:MM\'; datetime: \'YYYY-MM-DDTHH:MM\'; date_range / time_range / datetime_range: one text \'start ~ end\' (an object {start, end} is an error). A wrong value is an error naming the accepted form. Any other card (table, attachment, prompt, python, check, dynamic_list, ...): an object or list is stored as one-line JSON text, anything else as text, unchecked (anyagent_update_ticket\'s description lists each card\'s JSON). A {variable} placeholder is accepted as it is. Not used for \'sub_workflow\' (any key but \'definition\' is an error).'
+						description: `Initial card values: { "<card title or id>": value }. Each key must be a card of the ticket type's template (stored under the card title); an unknown key is an error listing the template's cards (title, id, type) and nothing is created. Exceptions: a type with no template found stores the keys as given, and a built-in type (job, task, note, ...) stores unknown keys as extra values; both are listed in new_custom_fields. Values per card type: text / textarea: string (${ITEM_LINES_RULE}); number: number or numeric text (template min / max / precision enforced); select: one option (text); multiselect: list of options, e.g. ["A", "B"] (stored as a JSON list); switch: true / false; date: 'YYYY-MM-DD'; time: 'HH:MM'; datetime: 'YYYY-MM-DDTHH:MM'; date_range / time_range / datetime_range: one text 'start ~ end' (an object {start, end} is an error). A wrong value is an error naming the accepted form. Any other card (table, attachment, prompt, python, check, dynamic_list, ...): an object or list is stored as one-line JSON text, anything else as text, unchecked (anyagent_update_ticket's description lists each card's JSON). A {variable} placeholder is accepted as it is. Not used for 'sub_workflow' (any key but 'definition' is an error).`
 					},
 					worklog_record: {
 						type: 'object',
@@ -254,7 +255,7 @@ export class CreateTicketTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const res = await this.ticketEngine.createTicket(invocation.parameters as ICreateTicketToolOptions);
+			const res = await this.ticketEngine.createTicket(invocation.parameters as ICreateTicketToolOptions, { normalizeAiText: true });
 			return toolResult(res, `Ticket '${res.ticket_id}' (${res.title}) created successfully.`);
 		} catch (err) {
 			return toolError(errorText(err));
