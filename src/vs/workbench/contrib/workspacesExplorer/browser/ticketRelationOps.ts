@@ -151,6 +151,8 @@ export interface IManageTicketLinksResult {
 	action: TicketLinkAction;
 	link_type: 'link' | 'depends_on';
 	sources: string[];
+	/** ANYAG-0369: the Ticket Paths of `sources` (same order): the exact tickets, also when an ID is used twice. */
+	source_paths: string[];
 	targets: string[];
 	changes: ITicketLinkChange[];
 	/** Tickets whose lists already were as requested. */
@@ -363,6 +365,18 @@ export class TicketRelationOps {
 		}], actor, now);
 	}
 
+	/**
+	 * ANYAG-0369: why a reference names no single ticket: 'missing', or the Ticket Paths of the folders sharing the ID
+	 * (a bare ID used by more than one folder must be given as a Ticket Path).
+	 */
+	describeUnresolved(tickets: readonly IWorkspaceTicket[], ref: string, role: 'source' | 'target'): string {
+		const same = tickets.filter(t => sameTicketId(t.id, ref.trim().split(/[/\\]/).filter(Boolean).pop() || ref));
+		if (/[/\\]/.test(ref) || same.length < 2) {
+			return `${role} ticket not found in this workspace`;
+		}
+		return `${role} ticket ID is used by ${same.length} folders (${same.map(t => `'${t.ticketPath}'`).join(', ')}): pass the Ticket Path instead of the ID`;
+	}
+
 	/** The ticket a reference names: its ID (case-insensitive) or its Ticket Path; undefined when none or ambiguous. */
 	findTicket(tickets: readonly IWorkspaceTicket[], ref: string): IWorkspaceTicket | undefined {
 		const r = (ref || '').trim();
@@ -397,7 +411,7 @@ export class TicketRelationOps {
 		for (const ref of sourceRefs.filter(r => typeof r === 'string' && r.trim())) {
 			const t = this.findTicket(all, ref);
 			if (!t) {
-				problems.push({ ref, problem: 'source ticket not found in this workspace' });
+				problems.push({ ref, problem: this.describeUnresolved(all, ref, 'source') });
 			} else if (action !== 'remove_links' && t.removed) {
 				problems.push({ ref, problem: `source ticket is ${t.status}` });
 			} else if (!sources.includes(t)) {
@@ -424,7 +438,7 @@ export class TicketRelationOps {
 				continue;
 			}
 			if (!t) {
-				problems.push({ ref, problem: 'target ticket not found in this workspace' });
+				problems.push({ ref, problem: this.describeUnresolved(all, ref, 'target') });
 			} else if (t.removed) {
 				problems.push({ ref, problem: `target ticket is ${t.status}` });
 			} else if (t.isWorkspaceRoot) {
@@ -496,7 +510,7 @@ export class TicketRelationOps {
 		}
 
 		const result: IManageTicketLinksResult = {
-			success: true, action, link_type: linkType, sources: sources.map(s => s.id), targets: targetIds, changes: [], unchanged: [], failed: []
+			success: true, action, link_type: linkType, sources: sources.map(s => s.id), source_paths: sources.map(s => s.ticketPath), targets: targetIds, changes: [], unchanged: [], failed: []
 		};
 		for (const [t, p] of plans) {
 			const original = await readTicketFileResolved(this.fileService, t.ticketMdUri).catch(() => undefined);

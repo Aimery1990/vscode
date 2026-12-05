@@ -1858,14 +1858,15 @@ export class TicketDataEngine {
 		// the AI's work log record on every ticket that changed
 		const worklogFailed: string[] = [];
 		if (options.worklog_record) {
-			const ids = [...new Set([...res.sources, ...res.changes.map(c => c.ticket_id)])];
-			for (const id of ids) {
-				const p = await this.resolveTicketPaths(wsUri, id);
+			// ANYAG-0369: by Ticket Path (exact folder), so a ticket ID used twice never gets the record on the wrong ticket
+			const ticketPaths = [...new Set([...res.source_paths, ...res.changes.map(c => c.ticket_path)])];
+			for (const ticketPath of ticketPaths) {
+				const p = await this._checkFolderForTicketPaths(ticketPath === '/' ? wsUri : URI.joinPath(wsUri, ticketPath));
 				if (!p) { continue; }
 				try {
 					await this.appendWorklog(p.worklogMdUri, options.worklog_record);
 				} catch (err) {
-					worklogFailed.push(`${id}: ${(err as Error)?.message || err}`);
+					worklogFailed.push(`${ticketPath}: ${(err as Error)?.message || err}`);
 				}
 			}
 		}

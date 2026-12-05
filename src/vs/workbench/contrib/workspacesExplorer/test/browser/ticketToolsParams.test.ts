@@ -261,4 +261,21 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		assert.throws(() => checkCustomFieldValue({ id: 't', label: 'T', type: 'datetime_range' }, '2026-12-01'), /takes one text 'start ~ end'/);
 		assert.deepStrictEqual(checkCustomFieldValue({ id: 'p', label: 'P', type: 'prompt' }, { userPrompt: 'x' }), { userPrompt: 'x' }, 'other types unchanged');
 	});
+
+	// ---------------- ANYAG-0369 manageLinks ----------------
+
+	test('ANYAG-0369: a ticket ID used by two folders must be named by its Ticket Path', async () => {
+		await rejects(engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0005'], target_ticket_ids: ['PRM-0001'], action: 'add_links', worklog_record: worklog }),
+			/Nothing was changed\. PRM-0005: source ticket ID is used by 2 folders \('PRM-0010\/PRM-0005', 'PRM-0011\/PRM-0005'\): pass the Ticket Path/);
+		await rejects(engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['PRM-0005'], action: 'add_links', link_type: 'depends_on', worklog_record: worklog }),
+			/PRM-0005: target ticket ID is used by 2 folders/);
+		const before = await read('PRM-0010/PRM-0005');
+		const res = await engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0011/PRM-0005'], target_ticket_ids: ['PRM-0001'], action: 'add_links', link_type: 'depends_on', worklog_record: worklog });
+		assert.deepStrictEqual([res.sources, res.source_paths], [['PRM-0005'], ['PRM-0011/PRM-0005']]);
+		assert.ok((await read('PRM-0011/PRM-0005')).includes('- **Depends On**: PRM-0001'));
+		assert.strictEqual(await read('PRM-0010/PRM-0005'), before, 'the other folder with the same ID is untouched');
+		await flushTicketChangeRecorder();
+		assert.ok(await fileService.exists(URI.joinPath(folder('PRM-0011/PRM-0005'), '.agents', 'Worklogs')), 'the work log record is on the named folder');
+		assert.ok(!(await fileService.exists(URI.joinPath(folder('PRM-0010/PRM-0005'), '.agents', 'Worklogs'))), 'no work log record on the other folder');
+	});
 });

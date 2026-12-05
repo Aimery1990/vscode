@@ -469,7 +469,7 @@ export class ManageLinksTool implements IToolImpl {
 			toolReferenceName: 'manageLinks',
 			displayName: localize('ticket.tool.links.displayName', "Manage Ticket Links"),
 			userDescription: localize('ticket.tool.links.userDescription', "Add, remove or set Link To / Depends On between tickets of one workspace"),
-			modelDescription: 'Edit the links between tickets of one workspace (1-to-N, N-to-1, N-to-M). link_type \'link\' (default): the sources\' Link To list; both sides are kept consistent: an added target gets the source in its Linked By, a target removed by remove_links or left out by set_links loses it. link_type \'depends_on\': the sources\' Depends On list only (one side; a ticket\'s status then follows the run outcomes of the tickets it depends on: all succeeded -> its "on successful run" status, default Done; any failed -> its "on failed run" status, default Blocked). Tickets are named by ticket ID or Ticket Path. Everything is checked first: every source must exist; for add_links / set_links every target must exist, not be Removed and not be the source; on any problem NOTHING is written and the error lists the bad IDs. remove_links accepts targets that no longer exist (to clean dangling links). Missing Link To / Linked By / Depends On lines are created. Each changed ticket gets a change record (Link To, Linked By and Depends On are in the ticket history) and the worklog_record. The result lists every change (ticket, field, before, after); success is false when a write failed.',
+			modelDescription: 'Edit the links between tickets of one workspace (1-to-N, N-to-1, N-to-M). link_type \'link\' (default): the sources\' Link To list; both sides are kept consistent: an added target gets the source in its Linked By, a target removed by remove_links or left out by set_links loses it. link_type \'depends_on\': the sources\' Depends On list only (one side). With "Update Status From Dependencies" on (default), a source ticket\'s status is re-evaluated when a ticket it depends on gets a new run outcome, and when its own run ends; editing Depends On or changing a dependency\'s status by hand re-evaluates nothing. A dependency counts by its latest run outcome (its own run, or the outcome its own rule gave it), not by its status. Rule: any dependency failed, or the ticket\'s own last run failed -> its "on unsuccessful run" status (default Blocked); its own last run passed AND every dependency succeeded (and, with Follow Children, every counted child is Done) -> its "on successful run" status (default Done); otherwise (a dependency never ran or still waits, an ID no ticket has, or its own run never ran / was stopped) -> no change, except that a Blocked set automatically is cleared to In Progress. A Removed / Archived ticket or the workspace root never changes this way, a target status in the Todo category is never set, and a dependency that anyagent_delete_ticket removes is taken out of every Depends On list. Tickets are named by ticket ID or Ticket Path; Link To / Linked By / Depends On store ticket IDs only, so a ticket ID used by more than one folder must be named by its Ticket Path (e.g. \'FNDJ1-0001/FNDJ1-0004\'): a bare ambiguous ID is an error listing the paths. Everything is checked first: every source must exist; for add_links / set_links every target must exist, not be Removed and not be the source; on any problem NOTHING is written and the error lists the bad IDs. remove_links accepts targets that no longer exist (to clean dangling links). Missing Link To / Linked By / Depends On lines are created. Each changed ticket gets a change record (Link To, Linked By and Depends On are in the ticket history) and the worklog_record. The result lists every change (ticket, field, before, after); success is false when a write failed.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.link,
@@ -483,7 +483,7 @@ export class ManageLinksTool implements IToolImpl {
 					source_ticket_ids: {
 						type: 'array',
 						items: { type: 'string' },
-						description: 'Source ticket IDs or Ticket Paths whose Link To / Depends On is edited (e.g. [\'FNDJ1-0001\']).'
+						description: 'Source ticket IDs or Ticket Paths whose Link To / Depends On is edited (e.g. [\'FNDJ1-0001\'] or [\'FNDJ1-0001/FNDJ1-0004\']). A ticket ID used by more than one folder must be given as its Ticket Path (the error lists the paths).'
 					},
 					link_type: {
 						type: 'string',
@@ -492,7 +492,7 @@ export class ManageLinksTool implements IToolImpl {
 					},
 					update_status_from_dependencies: {
 						type: 'boolean',
-						description: 'Only with link_type \'depends_on\': whether the source tickets\' status follows their dependencies (default on).'
+						description: 'Only with link_type \'depends_on\': sets the source tickets\' "Update Status From Dependencies" switch (stored as On / Off in ticket.md; a ticket without the line counts as On). Omit it to keep the switch as it is.'
 					},
 					action: {
 						type: 'string',
@@ -502,7 +502,7 @@ export class ManageLinksTool implements IToolImpl {
 					target_ticket_ids: {
 						type: 'array',
 						items: { type: 'string' },
-						description: 'Target ticket IDs or Ticket Paths (e.g. [\'FNDJ1-0002\', \'FNDJ1-0003\']).'
+						description: 'Target ticket IDs or Ticket Paths (e.g. [\'FNDJ1-0002\', \'FNDJ1-0003\']). For add_links / set_links a ticket ID used by more than one folder must be given as its Ticket Path; remove_links removes the ID itself, so a bare ID is enough.'
 					},
 					worklog_record: {
 						type: 'object',
