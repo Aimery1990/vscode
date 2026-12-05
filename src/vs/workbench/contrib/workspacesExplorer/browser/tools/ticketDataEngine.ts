@@ -10,7 +10,8 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceChildItem, IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
-import { ISqliteTableOperationResult, ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { ISqliteTableOperationOptions, ISqliteTableOperationResult, ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { createPendingTableDbWrite, decideTableDbWrite, effectiveTableAutoWriteDb, IPendingTableDbWrite, isExplicitTableDbOperation, parsePendingTableDbWrites, pendingTableDbWriteMessage, planOperateTableDbWrite, rowsAfterConfirmedWrite, TableDbWriteState } from '../../../customModules/common/tableDbWrite.js';
 import { findTemplateField, getTemplateFields, parseTemplateYaml } from '../../../customModules/common/templateYaml.js';
 import { isSnapshotTicketType, moduleFromSnapshot, readTemplateSnapshot } from '../../../customModules/common/templateSnapshot.js';
 import { deletedTemplateStatus, listAvailableTemplateLabels } from '../../../customModules/common/deletedTemplates.js';
@@ -2430,6 +2431,11 @@ export class TicketDataEngine {
 		let tableName = canonicalKey.toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'ticket_table';
 		let autoSyncDb = Boolean(matchedSchemaField?.tableAutoSyncDb);
 		let lastSynced = '';
+		// CI-123: "Write changes to the database automatically" (the ticket's own value wins over the template's) and the
+		// writes that wait on the card for the user
+		let ticketAutoWriteDb: boolean | undefined;
+		let pendingDbWrites: IPendingTableDbWrite[] = [];
+		const keptTableValue: IJsonObject = {};
 
 		if (existingRaw && typeof existingRaw === 'object' && !Array.isArray(existingRaw)) {
 			const existingObj = existingRaw as IJsonObject;
@@ -2440,6 +2446,12 @@ export class TicketDataEngine {
 			if (existingObj.tableName !== undefined) { tableName = String(existingObj.tableName); }
 			if (existingObj.autoSyncDb !== undefined) { autoSyncDb = Boolean(existingObj.autoSyncDb); }
 			if (existingObj.lastSynced) { lastSynced = String(existingObj.lastSynced); }
+			if (typeof existingObj.autoWriteDb === 'boolean') { ticketAutoWriteDb = existingObj.autoWriteDb; }
+			pendingDbWrites = parsePendingTableDbWrites(existingObj.pendingDbWrites);
+			// kept as they are: the SQL statement, the page size, the ticket's own option and the last database choice
+			for (const key of ['sqlQuery', 'pageSize', 'autoWriteDb', 'lastDbWrite']) {
+				if (existingObj[key] !== undefined) { keptTableValue[key] = existingObj[key]; }
+			}
 		} else if (Array.isArray(existingRaw)) {
 			rows = existingRaw;
 		}
@@ -2473,6 +2485,7 @@ export class TicketDataEngine {
 			autoSyncDb = Boolean(options.auto_sync_db);
 		}
 
+		const autoWriteDb = effectiveTableAutoWriteDb(matchedSchemaField?.tableAutoWriteDb, ticketAutoWriteDb);
 		const op = options.operation;
 		if (op === 'get_table') {
 			return {
@@ -2485,6 +2498,9 @@ export class TicketDataEngine {
 				db_path: dbPath,
 				db_table_name: tableName,
 				auto_sync_db: autoSyncDb,
+				auto_write_db: autoWriteDb,
+				pending_database_writes: pendingDbWrites.length,
+				pending_database_write_list: pendingDbWrites.map(p => ({ summary: p.summary, at: p.at, by: p.by, statements: p.statements })),
 				last_synced: lastSynced
 			};
 		}
@@ -2507,6 +2523,8 @@ export class TicketDataEngine {
 
 		let operationSummary = '';
 		let sqliteResult: ISqliteTableOperationResult | undefined = undefined;
+		const insertedRows: Record<string, unknown>[] = [];
+		let deletedRows: Record<string, unknown>[] = [];
 
 		if (op === 'define_columns') {
 			if (!Array.isArray(options.columns) || options.columns.length === 0) {
@@ -2528,6 +2546,7 @@ export class TicketDataEngine {
 				if (r && typeof r === 'object') {
 					ensureColumnsForRow(r);
 					rows.push({ ...r });
+					insertedRows.push({ ...r });
 				}
 			});
 			operationSummary = `Inserted ${toInsert.length} row(s) into table '${canonicalKey}' (total: ${rows.length}).`;
@@ -2602,10 +2621,12 @@ export class TicketDataEngine {
 					throw new Error(`'delete_rows' needs row_indices (zero-based, e.g. [0, 2]) or match_column + match_value; to remove every row use 'clear_rows'.`);
 				}
 				const drop = new Set(sel.indices);
+				deletedRows = rows.filter((_, idx) => drop.has(idx));
 				rows = rows.filter((_, idx) => !drop.has(idx));
 				operationSummary = `Deleted ${drop.size} row(s) from table '${canonicalKey}' (remaining: ${rows.length}).`;
 			}
 		} else if (op === 'clear_rows') {
+			deletedRows = rows;
 			rows = [];
 			operationSummary = `Cleared all rows from table '${canonicalKey}'.`;
 		} else if (op === 'bind_sqlite') {
@@ -2617,12 +2638,43 @@ export class TicketDataEngine {
 			operationSummary = `Bound table '${canonicalKey}' to SQLite file '${dbPath}' (table: '${tableName}').`;
 		}
 
-		// Execute SQLite operation if requested. Edits of a table bound to SQLite always go to the database too
-		// (unless the caller explicitly passes sync_sqlite: false); there is no separate switch for this any more.
-		const isExplicitSqliteOp = op === 'save_to_sqlite' || op === 'update_in_sqlite' || op === 'load_from_sqlite' || op === 'delete_from_sqlite' || op === 'sql_query';
-		const shouldAutoSync = options.sync_sqlite !== false && dbEngine === 'sqlite' && Boolean(dbPath.trim()) && ['define_columns', 'insert_rows', 'set_rows', 'update_rows', 'bind_sqlite'].includes(op);
+		// CI-123: what the operation means for the bound database. Reads run as before. A change (rows, columns, SQL that
+		// changes data, the explicit SQLite operations) is written at once when "Write changes to the database
+		// automatically" is on; when it is off, only the ticket's table changes and the write waits on the card for the
+		// user (Write to Database / Don't Write). delete_rows and clear_rows are written too (they never were before).
+		const isExplicitSqliteOp = isExplicitTableDbOperation(op);
+		const isBoundSqlite = dbEngine === 'sqlite' && Boolean(dbPath.trim());
+		const dbPlan = planOperateTableDbWrite({ op, columns, rows, insertedRows, deletedRows, sqlQuery: options.sql_query, tableName, dbPath });
+		const dbDecision = decideTableDbWrite({ op, plan: dbPlan, autoWriteDb, bound: isBoundSqlite, syncDisabled: options.sync_sqlite === false });
+		let databaseWrite: TableDbWriteState = dbDecision.state;
+		let databaseWriteMessage = '';
+		let databaseWriteStatements: string[] | undefined;
+		if (dbDecision.mode === 'pending' && dbPlan) {
+			// the exact statements the user confirms: inspect the table (read-only) so a missing table is created and
+			// column changes are the real ALTER / CREATE statements
+			let databaseColumns: ISqliteTableOperationResult['columns'] | undefined;
+			const inspectRuntime = this.instantiationService.invokeFunction(accessor => {
+				try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+			});
+			if (inspectRuntime) {
+				const inspect = await inspectRuntime.executeSqliteTableOperation({ workspaceUri: wsUri, workingDirUri: paths.folderUri, dbPath, tableName, action: 'inspect_schema' });
+				if (inspect.success) {
+					databaseColumns = inspect.tableExists && Array.isArray(inspect.columns) ? inspect.columns : [];
+				}
+			}
+			const pendingPlan = databaseColumns ? planOperateTableDbWrite({ op, columns, rows, insertedRows, deletedRows, sqlQuery: options.sql_query, tableName, dbPath, databaseColumns }) : dbPlan;
+			if (pendingPlan && pendingPlan.statements.length > 0) {
+				pendingDbWrites = [...pendingDbWrites, createPendingTableDbWrite(pendingPlan, { by: 'AI Agent', dbPath, tableName })];
+				databaseWriteStatements = pendingPlan.statements;
+				databaseWriteMessage = pendingTableDbWriteMessage(canonicalKey, pendingPlan.summary, pendingPlan.statements.length);
+			} else {
+				databaseWrite = 'not_needed';
+			}
+		}
+		const runBindInspect = op === 'bind_sqlite' && options.sync_sqlite !== false && isBoundSqlite;
+		const runSqliteNow = dbDecision.mode === 'write' && (isExplicitSqliteOp || Boolean(dbPlan) || runBindInspect);
 
-		if (isExplicitSqliteOp || shouldAutoSync) {
+		if (runSqliteNow) {
 			const runtime = this.instantiationService.invokeFunction(accessor => {
 				try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
 			});
@@ -2630,27 +2682,12 @@ export class TicketDataEngine {
 				if (isExplicitSqliteOp) {
 					throw new Error('TicketWorkflowRuntimeService is unavailable for SQLite execution.');
 				}
+				databaseWrite = 'failed';
+				databaseWriteMessage = 'The SQLite runner is not available; the database was not written.';
 			} else {
-				let sqliteAction: 'save' | 'update' | 'insert' | 'update_header' | 'inspect_schema' | 'load' | 'delete_data' | 'query' = 'update';
-				let rowsForSqlite = rows;
-				if (op === 'save_to_sqlite' || op === 'set_rows') {
-					sqliteAction = 'save';
-				} else if (op === 'insert_rows') {
-					sqliteAction = 'insert';
-					rowsForSqlite = Array.isArray(options.rows) ? options.rows.filter(r => r && typeof r === 'object') : [];
-				} else if (op === 'define_columns') {
-					sqliteAction = 'update_header';
-				} else if (op === 'bind_sqlite') {
-					sqliteAction = 'inspect_schema';
-				} else if (op === 'update_in_sqlite' || op === 'update_rows') {
-					sqliteAction = 'update';
-				} else if (op === 'load_from_sqlite') {
-					sqliteAction = 'load';
-				} else if (op === 'delete_from_sqlite') {
-					sqliteAction = 'delete_data';
-				} else if (op === 'sql_query') {
-					sqliteAction = 'query';
-				}
+				const sqliteAction: ISqliteTableOperationOptions['action'] = dbPlan
+					? dbPlan.action
+					: (op === 'load_from_sqlite' ? 'load' : op === 'bind_sqlite' ? 'inspect_schema' : 'query');
 
 				const sqRes = await runtime.executeSqliteTableOperation({
 					workspaceUri: wsUri,
@@ -2659,7 +2696,8 @@ export class TicketDataEngine {
 					tableName,
 					action: sqliteAction,
 					columns,
-					rows: rowsForSqlite,
+					rows: dbPlan?.rows ?? rows,
+					whereClause: dbPlan?.whereClause,
 					sqlQuery: options.sql_query,
 					// CI-54: the statements go into the ticket's work log
 					sqlLog: { ticketUri: paths.folderUri, actor: 'AI Agent', component: canonicalKey, action: `AI tool anyagent_operate_ticket_table (${op})` }
@@ -2669,7 +2707,12 @@ export class TicketDataEngine {
 				if (!sqRes.success && isExplicitSqliteOp) {
 					throw new Error(sqRes.error || `SQLite operation '${op}' failed.`);
 				}
-				if (sqRes.success) {
+				if (!sqRes.success) {
+					if (dbPlan) {
+						databaseWrite = 'failed';
+						databaseWriteMessage = sqRes.error || 'Writing to the database failed.';
+					}
+				} else {
 					if (op === 'load_from_sqlite') {
 						if (Array.isArray(sqRes.columns) && sqRes.columns.length > 0) {
 							columns = sqRes.columns;
@@ -2677,10 +2720,8 @@ export class TicketDataEngine {
 						if (Array.isArray(sqRes.rows)) {
 							rows = sqRes.rows;
 						}
-					} else if (op === 'delete_from_sqlite') {
-						rows = [];
-					} else if (Array.isArray(sqRes.rows) && (op === 'save_to_sqlite' || op === 'update_in_sqlite')) {
-						rows = sqRes.rows;
+					} else {
+						rows = rowsAfterConfirmedWrite(op, rows, sqRes.rows);
 					}
 					lastSynced = new Date().toISOString();
 					if (!operationSummary) {
@@ -2689,15 +2730,21 @@ export class TicketDataEngine {
 				}
 			}
 		}
+		if (dbDecision.mode === 'pending' && !operationSummary) {
+			operationSummary = `Database write of '${op}' waits for the user's confirmation on table '${canonicalKey}'.`;
+		}
 
-		const updatedTablePayload = {
+		// CI-123: the SQL statement, page size, the ticket's own option and the last database choice are kept
+		const updatedTablePayload: IJsonObject = {
+			...keptTableValue,
 			columns,
 			rows,
 			dbEngine,
 			dbPath,
 			tableName,
 			autoSyncDb,
-			lastSynced
+			lastSynced,
+			pendingDbWrites: pendingDbWrites.length > 0 ? pendingDbWrites : undefined
 		};
 
 		ticketContent = this._applyCustomUpdate(ticketContent, canonicalKey, updatedTablePayload);
@@ -2719,6 +2766,11 @@ export class TicketDataEngine {
 			db_engine: dbEngine,
 			db_path: dbPath,
 			db_table_name: tableName,
+			auto_write_db: autoWriteDb,
+			database_write: databaseWrite,
+			database_write_message: databaseWriteMessage || undefined,
+			database_write_statements: databaseWriteStatements,
+			pending_database_writes: pendingDbWrites.length,
 			sqlite_result: sqliteResult
 		};
 	}
