@@ -291,6 +291,68 @@ export interface IGenerateCustomModuleFieldParameter {
 	[configKey: string]: unknown;
 }
 
+/** ANYAG-0371: the field keys generateCustomModule reads for a type, besides the type's `config` settings. */
+function handledFieldKeys(type: string): string[] {
+	const keys = ['id', 'label', 'type', 'config'];
+	switch (type) {
+		case 'select': case 'multiselect': keys.push('options'); break;
+		case 'dynamic_list': keys.push('itemFields', 'componentRef'); break;
+		case 'button_group': keys.push('buttons'); break;
+		case 'number': keys.push('unit', 'precision', 'min', 'max', 'step'); break;
+		case 'table': keys.push('tableColumns', 'tableDbPath', 'tableDbTableName', 'tableRows'); break;
+		case 'parameters': keys.push('parameters'); break;
+		case 'output': keys.push('outputSpecs'); break;
+	}
+	return keys;
+}
+
+/** ANYAG-0371: one line naming the keys of a field that generateCustomModule did not apply, or undefined. */
+export function describeIgnoredFieldKeys(field: Record<string, unknown>, type: string, where: string): string | undefined {
+	const configProps = getAiConfigProps(type).map(prop => prop.name);
+	const handled = new Set<string>([...handledFieldKeys(type), ...configProps]);
+	const ignored = Object.keys(field).filter(key => !handled.has(key) && field[key] !== undefined);
+	if (ignored.length === 0) {
+		return undefined;
+	}
+	return `${where}: ignored ${ignored.map(k => `'${k}'`).join(', ')} (not used for type ${type}; the keys it uses: ${[...handledFieldKeys(type), ...configProps.filter(p => !handledFieldKeys(type).includes(p))].join(', ')}).`;
+}
+
+/** ANYAG-0371: `label (id, type)` of a card, for the change report. */
+function describeCard(field: ICustomField): string {
+	return `${field.label || field.id} (${field.id}, ${field.type})`;
+}
+
+/** ANYAG-0371: what a generateCustomModule call changed in the card list, compared by card id. */
+export interface ICardChanges {
+	readonly added: string[];
+	readonly changed: string[];
+	readonly removed: string[];
+	readonly unchanged: string[];
+}
+
+export function diffTemplateCards(before: readonly ICustomField[], after: readonly ICustomField[]): ICardChanges {
+	const byId = (fields: readonly ICustomField[]) => new Map(fields.map(f => [(f.id || '').toLowerCase(), f]));
+	const old = byId(before);
+	const next = byId(after);
+	const changes: ICardChanges = { added: [], changed: [], removed: [], unchanged: [] };
+	for (const [id, field] of next) {
+		const prev = old.get(id);
+		if (!prev) {
+			changes.added.push(describeCard(field));
+		} else if (JSON.stringify(prev) !== JSON.stringify(field)) {
+			changes.changed.push(describeCard(field));
+		} else {
+			changes.unchanged.push(describeCard(field));
+		}
+	}
+	for (const [id, field] of old) {
+		if (!next.has(id)) {
+			changes.removed.push(describeCard(field));
+		}
+	}
+	return changes;
+}
+
 export interface IGenerateCustomModuleParameters {
 	module_id: string;
 	module_name?: string;
@@ -319,7 +381,12 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			toolReferenceName: 'generateCustomModule',
 			displayName: localize('customModules.tool.generate.displayName', "Generate Custom Module"),
 			userDescription: localize('customModules.tool.generate.userDescription', "Create or synthesize a custom module schema with Type Definition, Type Prompt, and fields"),
-			modelDescription: 'Synthesize and register a new Custom Module (entity type schema) or update an existing module in AnyAgent. Extracts Type Definition (business purpose) and Type Prompt (system instructions for AI processing tickets of this type) from user voice/text description, structures appropriate fields using Base Primitives and Reusable Classes, writes YAML definition, and opens Schema Designer for interactive visual review.',
+			modelDescription: 'Create a new Custom Module (ticket template) or update an existing one (same module_id, case-insensitive). Writes the template YAML; a new template opens in the Schema Designer (auto_open). '
+				+ 'UPDATE RULES: only the parameters you send change; omitted ones keep their saved value. `fields` REPLACES THE WHOLE CARD LIST: every existing card you do not list is REMOVED from the template, so to add or change one card send ALL cards you want to keep (read them with listCustomModules first). Omit `fields` (or send []) to keep every card. '
+				+ 'A listed card with the id of an existing card (or, when no id matches, its label) modifies that card: it keeps its saved settings and its saved label (labels of existing cards never change; renaming is not possible), and only the settings you send change. A card with a new id is added with the label you give. The Title card is always first and cannot be changed (a Title card you send is ignored). '
+				+ 'ERRORS (nothing is saved): a card without id, label or type; an unknown type; two cards with the same id; an unknown or invalid `config` setting; a plain-text secret; an unknown status category; an invalid storage_scope. '
+				+ 'The result reports exactly what happened: changes.settings_changed (template settings), changes.cards {added, changed, removed, unchanged} (each "Label (id, type)"), and changes.ignored (inputs that were NOT applied: keys a card type does not use, a Title card, a kept label, an invalid color). '
+				+ 'Example (add a Shell card to an existing template whose only card besides Title is Notes): {"module_id": "expense", "fields": [{"id": "notes", "label": "Notes", "type": "textarea"}, {"id": "list_files", "label": "List Files", "type": "shell", "config": {"shellScript": "ls -la", "shellTimeoutSec": 60, "outputVariableName": "files"}}]}.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.extensions,
@@ -349,21 +416,21 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					storage_scope: {
 						type: 'string',
 						enum: ['global', 'workspace'],
-						description: 'Storage scope: \'global\' applies across all workspaces, \'workspace\' stores within current workspace. Defaults to \'global\'.'
+						description: 'Storage scope: \'global\' applies across all workspaces, \'workspace\' stores within current workspace. Default: the saved value, \'global\' for a new template. Any other value is an error.'
 					},
 					fields: {
 						type: 'array',
-						description: 'Array of fields composing this entity type.',
+						description: 'The COMPLETE card list of the template (the Title card is added automatically). It REPLACES the saved list: an existing card that is not listed is removed. Omit it to keep all cards. Each card: {id, label, type} plus the settings of its type, in `config` or directly on the card; keys the type does not use are reported in changes.ignored.',
 						items: {
 							type: 'object',
 							properties: {
 								id: {
 									type: 'string',
-									description: 'Field identifier (e.g. \'total_amount\', \'category\', \'expense_items\', \'receipts\').'
+									description: 'Required. Card identifier (e.g. \'total_amount\'); characters other than letters, digits, _ and - become _. The id of an existing card modifies that card; a new id adds a card. A card without id, label or type is an error.'
 								},
 								label: {
 									type: 'string',
-									description: 'Display label for the field (e.g. \'Total Amount\', \'Expense Category\', \'Line Items\', \'Receipts\'). The label is the key of the field\'s value in every ticket: a field that already exists in the template (same id) keeps its saved label and output variable, whatever is sent here. Only new fields (new ids) take the label given.'
+									description: 'Display label for the field (e.g. \'Total Amount\', \'Expense Category\', \'Line Items\', \'Receipts\'). The label is the key of the field\'s value in every ticket: a field that already exists in the template (same id) keeps its saved label and output variable, whatever is sent here. Only new fields (new ids) take the label given; a label that could not be applied is listed in changes.ignored.'
 								},
 								type: {
 									type: 'string',
@@ -482,7 +549,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								category: {
 									type: 'string',
 									enum: [...STATUS_CATEGORIES],
-									description: 'Canonical lifecycle bucket to map this custom status into'
+									description: 'Canonical lifecycle bucket to map this custom status into (any case). Any other value is an error and nothing is saved.'
 								},
 								description: { type: 'string', description: 'Optional description of what this stage represents' }
 							},
@@ -535,25 +602,53 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				return toolError(reservedNameError);
 			}
 
+			// ANYAG-0371: an invalid storage_scope / fields value is an error (nothing saved), not a silent default
+			if (params.storage_scope !== undefined && params.storage_scope !== 'global' && params.storage_scope !== 'workspace') {
+				return toolError(`Invalid storage_scope '${String(params.storage_scope)}': use 'global' or 'workspace'. Nothing was saved.`);
+			}
+			if (params.fields !== undefined && params.fields !== null && !Array.isArray(params.fields)) {
+				return toolError('\'fields\' must be an array of cards ([{id, label, type, ...}]). Nothing was saved.');
+			}
+
 			// Clean and validate fields if provided
 			const rawFields = Array.isArray(params.fields) ? params.fields : [];
 			let finalFields: ICustomField[];
 			const nameNotes: string[] = [];
+			// ANYAG-0371: every input that was not applied, reported in the result
+			const ignored: string[] = [];
+			const fieldsKept = rawFields.length === 0 && !!existingMod && Array.isArray(existingMod.fields) && existingMod.fields.length > 0;
 
-			if (rawFields.length === 0 && existingMod && Array.isArray(existingMod.fields) && existingMod.fields.length > 0) {
+			if (fieldsKept) {
 				// Preserve existing fields verbatim (including Python scripts, Prompt configs, SQLite tables, etc.)
-				finalFields = JSON.parse(JSON.stringify(existingMod.fields));
+				finalFields = JSON.parse(JSON.stringify(existingMod!.fields));
+				if (Array.isArray(params.fields)) {
+					ignored.push('fields: an empty list keeps every existing card (it never removes all cards).');
+				}
 			} else {
 				let cleanedFields: ICustomField[] = [];
 
 				for (let idx = 0; idx < rawFields.length; idx++) {
 					const f = rawFields[idx];
-					if (!f || !f.id || !f.label || !f.type) {
-						continue;
+					// ANYAG-0371: a card without id, label or type is an error (it used to be skipped silently)
+					const missing = !f || typeof f !== 'object' ? ['id', 'label', 'type'] : (['id', 'label', 'type'] as const).filter(k => typeof f[k] !== 'string' || !String(f[k]).trim());
+					if (missing.length > 0) {
+						return toolError(`fields[${idx}]${f && typeof f === 'object' && (f.label || f.id) ? ` ('${f.label || f.id}')` : ''} is missing ${missing.map(k => `'${k}'`).join(', ')}: every card needs id, label and type (e.g. {"id": "amount", "label": "Amount", "type": "number"}). Nothing was saved.`);
 					}
 					const fieldType = normalizeFieldType(f.type.toLowerCase()) as CustomFieldType;
 					if (!AI_FIELD_TYPES.has(fieldType)) {
 						return toolError(`Field '${f.id}' has invalid type '${f.type}'. Allowed types: ${aiFieldTypes().join(', ')}`);
+					}
+					const where = `fields[${idx}] '${f.label.trim()}'`;
+					if (f.id.trim().toLowerCase() === 'title' || f.label.trim().toLowerCase() === 'title') {
+						ignored.push(`${where}: ignored; the Title card is always the first card and cannot be changed.`);
+						continue;
+					}
+					const ignoredKeys = describeIgnoredFieldKeys(f, fieldType, where);
+					if (ignoredKeys) {
+						ignored.push(ignoredKeys);
+					}
+					if (f.config !== undefined && f.config !== null && (typeof f.config !== 'object' || Array.isArray(f.config))) {
+						return toolError(`${where}: 'config' must be an object of settings, e.g. {"shellScript": "ls"}. Nothing was saved.`);
 					}
 
 					const fieldId = f.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -580,6 +675,9 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						if (Array.isArray(f.itemFields) && f.itemFields.length > 0) {
 							cleanField.itemFields = f.itemFields.map((sub: ICustomField, sIdx: number) => {
 								const subType = normalizeFieldType(sub.type ? sub.type.toLowerCase() : 'text') as CustomFieldType;
+								if (!AI_FIELD_TYPES.has(subType)) {
+									ignored.push(`${where}.itemFields[${sIdx}]: type '${sub.type}' is not a component type; saved as 'text'.`);
+								}
 								const subClean: ICustomField = {
 									id: (sub.id || `sub_${sIdx + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_'),
 									label: (sub.label || `Item ${sIdx + 1}`).trim(),
@@ -602,12 +700,18 @@ export class GenerateCustomModuleTool implements IToolImpl {
 
 					if (fieldType === 'button_group') {
 						if (Array.isArray(f.buttons) && f.buttons.length > 0) {
-							cleanField.buttons = f.buttons.map((b: IActionButton, bIdx: number) => ({
-								id: (b.id || `btn_${bIdx + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_'),
-								label: (b.label || `Action ${bIdx + 1}`).trim(),
-								color: b.color && /^#[0-9a-fA-F]{3,8}$/.test(b.color.trim()) ? b.color.trim() : '#3b82f6',
-								targetStatus: b.targetStatus ? String(b.targetStatus).trim() : undefined
-							}));
+							cleanField.buttons = f.buttons.map((b: IActionButton, bIdx: number) => {
+								const validColor = !!b.color && /^#[0-9a-fA-F]{3,8}$/.test(b.color.trim());
+								if (b.color && !validColor) {
+									ignored.push(`${where}.buttons[${bIdx}]: color '${b.color}' is not a hex color like #3b82f6; saved as #3b82f6.`);
+								}
+								return {
+									id: (b.id || `btn_${bIdx + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_'),
+									label: (b.label || `Action ${bIdx + 1}`).trim(),
+									color: validColor ? b.color!.trim() : '#3b82f6',
+									targetStatus: b.targetStatus ? String(b.targetStatus).trim() : undefined
+								};
+							});
 						} else if (!cleanField.buttons || cleanField.buttons.length === 0) {
 							cleanField.buttons = [
 								{ id: 'btn_approve', label: 'Approve', color: '#10b981', targetStatus: 'Done' },
@@ -709,6 +813,10 @@ export class GenerateCustomModuleTool implements IToolImpl {
 							});
 					}
 
+					const duplicate = cleanedFields.find(c => c.id.toLowerCase() === cleanField.id.toLowerCase());
+					if (duplicate) {
+						return toolError(`${where} has the same id '${cleanField.id}' as card '${duplicate.label}': each card needs its own id. Nothing was saved.`);
+					}
 					cleanedFields.push(cleanField);
 				}
 
@@ -735,22 +843,36 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				];
 			}
 
-			const color = params.color && /^#[0-9a-fA-F]{3,8}$/.test(params.color.trim())
-				? params.color.trim()
+			const colorValid = !!params.color && /^#[0-9a-fA-F]{3,8}$/.test(String(params.color).trim());
+			const color = colorValid
+				? params.color!.trim()
 				: (existingMod?.color || '#10b981');
+			if (params.color !== undefined && !colorValid) {
+				ignored.push(`color '${String(params.color)}' is not a hex color like #10b981; kept ${color}.`);
+			}
 
 			let cleanedStatuses: IStatusDefinition[] | undefined;
 			if (Array.isArray(params.statuses) && params.statuses.length > 0) {
-				cleanedStatuses = params.statuses.map((st: IStatusDefinition, sIdx: number) => {
-					const cat = (STATUS_CATEGORIES as readonly string[]).includes(st.category) ? st.category : 'Todo';
-					return {
+				cleanedStatuses = [];
+				for (let sIdx = 0; sIdx < params.statuses.length; sIdx++) {
+					const st: Partial<IStatusDefinition> = params.statuses[sIdx] || {};
+					// ANYAG-0371: an unknown category is an error (it used to become Todo silently); any case is accepted
+					const cat = STATUS_CATEGORIES.find(c => c.toLowerCase() === String(st.category ?? '').trim().toLowerCase());
+					if (!cat) {
+						return toolError(`statuses[${sIdx}] '${st.label || st.id || ''}': category '${st.category ?? ''}' is not valid. Use one of: ${STATUS_CATEGORIES.join(', ')}. Nothing was saved.`);
+					}
+					const statusColorValid = !!st.color && /^#[0-9a-fA-F]{3,8}$/.test(String(st.color).trim());
+					if (st.color && !statusColorValid) {
+						ignored.push(`statuses[${sIdx}] '${st.label || st.id}': color '${st.color}' is not a hex color; saved as #818cf8.`);
+					}
+					cleanedStatuses.push({
 						id: (st.id || `status_${sIdx + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_'),
 						label: (st.label || st.id || `Status ${sIdx + 1}`).trim(),
-						color: st.color && /^#[0-9a-fA-F]{3,8}$/.test(st.color.trim()) ? st.color.trim() : '#818cf8',
+						color: statusColorValid ? st.color!.trim() : '#818cf8',
 						category: cat,
 						description: st.description ? String(st.description).trim() : undefined
-					};
-				});
+					});
+				}
 			} else if (existingMod && Array.isArray(existingMod.statuses) && existingMod.statuses.length > 0) {
 				cleanedStatuses = JSON.parse(JSON.stringify(existingMod.statuses));
 			} else {
@@ -806,9 +928,40 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				}
 			}
 
+			// ANYAG-0371: exactly what changed: template settings, cards added / changed / removed, inputs not applied
+			const cards = diffTemplateCards(existingMod?.fields ?? [], newModule.fields ?? []);
+			const settingsChanged: string[] = [];
+			if (existingMod) {
+				const pairs: [string, unknown, unknown][] = [
+					['module_name', existingMod.name, newModule.name],
+					['color', existingMod.color, newModule.color],
+					['storage_scope', existingMod.storageScope || 'global', newModule.storageScope],
+					['type_definition', existingMod.description || '', newModule.description],
+					['type_prompt', existingMod.prompt || '', newModule.prompt],
+					['statuses', existingMod.statuses ?? DEFAULT_STATUS_DEFINITIONS, newModule.statuses]
+				];
+				for (const [name, before, after] of pairs) {
+					if (JSON.stringify(before) !== JSON.stringify(after)) {
+						settingsChanged.push(name);
+					}
+				}
+			}
+			const allIgnored = [...ignored, ...nameNotes];
+			const changes = {
+				settings_changed: settingsChanged,
+				cards: fieldsKept
+					? 'unchanged (fields not sent: every card kept as it was)'
+					: { added: cards.added, changed: cards.changed, removed: cards.removed, unchanged: cards.unchanged },
+				ignored: allIgnored
+			};
+			const cardSummary = typeof changes.cards === 'string'
+				? 'cards unchanged'
+				: `cards: ${cards.added.length} added, ${cards.changed.length} changed, ${cards.removed.length} removed`;
+
 			return toolResult({
 				status: 'success',
 				action: replaced ? 'updated' : 'created',
+				changes,
 				module: {
 					id: newModule.id,
 					name: newModule.name,
@@ -822,7 +975,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				designer_opened: designerOpened,
 				total_custom_modules: updatedModules.length,
 				...(nameNotes.length > 0 ? { notes: nameNotes } : {})
-			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s). Type Definition and Type Prompt are configured.${nameNotes.length > 0 ? ` ${nameNotes.join(' ')}` : ''}`);
+			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s) (${cardSummary}${settingsChanged.length > 0 ? `; settings changed: ${settingsChanged.join(', ')}` : ''}).${allIgnored.length > 0 ? ` Not applied: ${allIgnored.join(' ')}` : ''}`);
 		} catch (err) {
 			return toolError(`Failed to generate custom module: ${(err as Error).message || err}`);
 		}
