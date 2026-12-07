@@ -6,15 +6,18 @@ import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname, isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { computeTicketPath, editRelationIds, formatBatchMoveProblems, IBatchMoveItem, IBatchMoveProblem, planBatchTicketMove, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, markIdsInvalidInRelations, normalizeTicketPath, planRelationFixes, readInvalidRelationIds, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, sameTicketId, ticketIdOfRef, parseTicketRelationEntries, readRelationEntries, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
+import { computeTicketPath, editRelationIds, formatBatchMoveProblems, IBatchMoveItem, IBatchMoveProblem, planBatchTicketMove, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, markIdsInvalidInRelations, normalizeTicketPath, planRelationFixes, readInvalidRelationIds, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, sameTicketId, ticketIdOfRef, parseTicketRelationEntries, readRelationEntries, TICKET_RELATION_FIELDS, TicketRelationField, formatRelationEntry } from '../common/ticketRelations.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from '../common/ticketChangeLog.js';
 import { readTicketStatus } from '../common/workspaceLifecycle.js';
 import { flattenTicketSubtree } from '../common/ticketSearch.js';
-import { ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
+import { ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
 import { parseTicketTimestamp } from '../common/ticketRecency.js';
-import { setRunAfterDependenciesLine } from '../common/ticketAutoRun.js';
+import { readRunAfterChildren, setRunAfterDependenciesLine } from '../common/ticketAutoRun.js';
+import { readIndependentFromParent } from '../common/ticketFollowChildren.js';
+import { findWaitCycles, findWaitPath, IWaitEdge, mutualLinkProblem, NOTHING_CHANGED_SUFFIX, SELF_DEPENDS_ON_MESSAGE, SELF_LINK_TO_MESSAGE, waitCycleIssueMessage, waitCycleProblem } from '../common/ticketWaitGraph.js';
 import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder.js';
+import { parseDependsOnEntries, setDependsOnLine } from '../common/ticketDependencies.js';
 import { readTicketFileResolved, ticketConfigDirOf } from './ticketFieldFiles.js';
 import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 
@@ -98,6 +101,21 @@ interface IIndexedTickets {
 /** UI-105b: thrown inside a link change on the index fast path when the index cannot answer; the change is redone on a full scan. */
 class IndexMiss extends Error { }
 
+/** CI-135: how the wait graph finds tickets: from scanned lists, or (UI-105b) from the ticket index. */
+interface ITicketLookup {
+	/** The workspace roots to look in (the current one first). */
+	readonly roots: readonly URI[];
+	/** Every ticket of the workspace `root` with the ID `id` (case-insensitive). */
+	withId(root: URI, id: string): Promise<IWorkspaceTicket[]>;
+	/** The direct child tickets of `t` (also those inside plain folders below it). */
+	childrenOf(t: IWorkspaceTicket): Promise<IWorkspaceTicket[]>;
+}
+
+/** CI-135: a ticket's key in the wait graph (its folder). */
+function waitKey(t: Pick<IWorkspaceTicket, 'folderUri'>): string {
+	return t.folderUri.path;
+}
+
 /** UI-105b: `run`s go through at most `slots` at a time, in order. Only leaf IO goes through it (no nesting). */
 function ioLimiter(slots: number): <T>(run: () => Promise<T>) => Promise<T> {
 	let inUse = 0;
@@ -139,6 +157,8 @@ export interface IWorkspaceTicket {
 	readonly status: string;
 	/** The status is in the Removed category of the ticket's template. */
 	readonly removed: boolean;
+	/** CI-135: the status is in the Archived category (such a child does not count for its parent's run). */
+	readonly archived?: boolean;
 	readonly isWorkspaceRoot: boolean;
 	/** The raw ticket.md text at scan time. */
 	readonly content: string;
@@ -284,12 +304,27 @@ export interface IManageTicketLinksResult {
 	run_after_dependencies_changed?: string[];
 }
 
+export interface IManageLinksOptions {
+	/** CI-132: link_type depends_on: sets the sources' Run After Dependencies switch. */
+	readonly runAfterDependencies?: boolean;
+	/** CI-135: only check the change (every rule of a real change); nothing is read beyond that and nothing is written. */
+	readonly validateOnly?: boolean;
+}
+
 /** A ticket reference (ID or Ticket Path, e.g. `ANYAG-0001/ANYAG-0003`) that does not name exactly one ticket. */
 export class TicketRelationValidationError extends Error {
 	constructor(message: string, readonly problems: readonly { ref: string; problem: string }[]) {
 		super(message);
 		this.name = 'TicketRelationValidationError';
 	}
+}
+
+/**
+ * UI-107: a validation error as a ticket page editor shows it: a full sentence (the ticket itself, tickets waiting for
+ * each other, two tickets linking both ways) as it is; a list of bad entries as `Link To was not saved. X: problem.`
+ */
+export function relationEditorError(field: string, err: TicketRelationValidationError): string {
+	return /^Nothing was changed\./.test(err.message) ? `${field} was not saved. ${err.message.replace(/^Nothing was changed\.\s*/, '')}` : err.message;
 }
 
 /** UI-98: what a Link To / Linked By edit of the ticket page changed. */
@@ -405,22 +440,22 @@ export class TicketRelationOps {
 	 * ticket.md). `children`, the folder's listing, says which ticket.md exists (without it both are tried).
 	 */
 	private _ticketFolderReader(workspaceRoot: URI, io: <T>(run: () => Promise<T>) => Promise<T>): (folder: URI, children?: readonly IScanChild[]) => Promise<IScannedTicket | undefined> {
-		const removedByType = new Map<string, Promise<(status: string) => boolean>>();
-		const isRemoved = async (folder: URI, type: string, status: string): Promise<boolean> => {
+		const categoryByType = new Map<string, Promise<(status: string) => string | undefined>>();
+		const categoryOf = async (folder: URI, type: string, status: string): Promise<string | undefined> => {
 			const key = type.toLowerCase();
-			let fn = removedByType.get(key);
+			let fn = categoryByType.get(key);
 			if (!fn) {
 				fn = (async () => {
 					try {
 						const info = await this.workspacesExplorerService.getStatusInfoForTicket(folder, type);
-						return (s: string) => info.getCategory(s) === 'Removed';
+						return (s: string) => info.getCategory(s);
 					} catch {
-						return (s: string) => /^removed$/i.test(s.trim());
+						return (s: string) => /^removed$/i.test(s.trim()) ? 'Removed' : /^archived$/i.test(s.trim()) ? 'Archived' : undefined;
 					}
 				})();
-				removedByType.set(key, fn);
+				categoryByType.set(key, fn);
 			}
-			return !!status && (await fn)(status);
+			return status ? (await fn)(status) : undefined;
 		};
 		const read = (uri: URI) => io(() => readText(this.fileService, uri));
 		return async (folder, children) => {
@@ -438,6 +473,7 @@ export class TicketRelationOps {
 			const type = (content.match(/^-\s*\*\*(?:Ticket Type|Entity Type)\*\*:\s*(.+)$/m)?.[1] || 'task').trim();
 			const status = readTicketStatus(content) || '';
 			const isRoot = isEqual(folder, workspaceRoot);
+			const category = isRoot ? undefined : await categoryOf(folder, type, status);
 			return {
 				id: id && id !== 'None' ? id : (folder.path.split('/').filter(Boolean).pop() || ''),
 				title: (content.match(/^#\s+(.+)$/m)?.[1] || '').trim(),
@@ -446,7 +482,8 @@ export class TicketRelationOps {
 				ticketPath: computeTicketPath(workspaceRoot.path, folder.path) ?? folder.path,
 				type,
 				status,
-				removed: !isRoot && await isRemoved(folder, type, status),
+				removed: category === 'Removed',
+				...(category === 'Archived' ? { archived: true } : {}),
 				isWorkspaceRoot: isRoot,
 				content,
 				workspaceRoot
@@ -712,6 +749,279 @@ export class TicketRelationOps {
 		return () => cached ??= this.scanOtherWorkspaceTickets(workspaceRoot);
 	}
 
+	// -----------------------------------------------------------------------------------------------------------
+	// CI-135: the wait graph (see `common/ticketWaitGraph.ts`)
+	// -----------------------------------------------------------------------------------------------------------
+
+	/** CI-135: the workspace roots a wait graph looks in: `workspaceRoot` first, then the managed workspaces. */
+	private async _lookupRoots(workspaceRoot: URI): Promise<URI[]> {
+		return [workspaceRoot, ...(await this._managedWorkspaceRoots()).map(m => m.root).filter(r => !isEqual(r, workspaceRoot))];
+	}
+
+	/**
+	 * CI-135: a {@link ITicketLookup} over scanned ticket lists (`ticketsOf` a root, read once each). A ticket's parent
+	 * is the nearest folder above it that is a ticket of the same workspace.
+	 */
+	private _listLookup(roots: readonly URI[], ticketsOf: (root: URI) => Promise<readonly IWorkspaceTicket[]>): ITicketLookup {
+		const byRoot = new Map<string, Promise<{ byId: Map<string, IWorkspaceTicket[]>; children: Map<string, IWorkspaceTicket[]> }>>();
+		const indexOf = (root: URI) => {
+			const k = root.toString();
+			let p = byRoot.get(k);
+			if (!p) {
+				p = ticketsOf(root).then(list => {
+					const byId = new Map<string, IWorkspaceTicket[]>();
+					const byFolder = new Map<string, IWorkspaceTicket>();
+					for (const t of list) {
+						const id = t.id.trim().toLowerCase();
+						byId.set(id, [...(byId.get(id) ?? []), t]);
+						byFolder.set(t.folderUri.path, t);
+					}
+					const children = new Map<string, IWorkspaceTicket[]>();
+					for (const t of list) {
+						if (t.isWorkspaceRoot) {
+							continue;
+						}
+						for (let at = dirname(t.folderUri); at.path.length >= root.path.length && at.path !== dirname(at).path; at = dirname(at)) {
+							const parent = byFolder.get(at.path);
+							if (parent) {
+								const key = waitKey(parent);
+								children.set(key, [...(children.get(key) ?? []), t]);
+								break;
+							}
+						}
+					}
+					return { byId, children };
+				});
+				byRoot.set(k, p);
+			}
+			return p;
+		};
+		return {
+			roots,
+			withId: async (root, id) => (await indexOf(root)).byId.get(id.trim().toLowerCase()) ?? [],
+			childrenOf: async t => (await indexOf(t.workspaceRoot)).children.get(waitKey(t)) ?? []
+		};
+	}
+
+	/**
+	 * CI-135 (UI-105b speed): a {@link ITicketLookup} over the Workspaces tree's cached ticket index: only the ticket.md
+	 * files of the tickets asked for are read (each once), and each must still carry its indexed ID. Throws
+	 * {@link IndexMiss} when an index is missing, capped or behind the disk (the caller then uses full scans).
+	 */
+	private _indexLookup(roots: readonly URI[]): ITicketLookup {
+		const io = ioLimiter(SCAN_CONCURRENCY);
+		interface IRootIndex {
+			readonly byId: Map<string, URI[]>;
+			readonly idOf: Map<string, string>;
+			readonly children: Map<string, URI[]>;
+			readonly read: (folder: URI) => Promise<IWorkspaceTicket>;
+		}
+		const indexes = new Map<string, Promise<IRootIndex>>();
+		const indexOf = (root: URI): Promise<IRootIndex> => {
+			const k = root.toString();
+			let p = indexes.get(k);
+			if (!p) {
+				p = (async () => {
+					let summary: ITicketSubtreeSummary;
+					try {
+						summary = await this.workspacesExplorerService.getTicketSubtreeSummary(root);
+					} catch {
+						throw new IndexMiss();
+					}
+					if (!summary || summary.truncated) {
+						throw new IndexMiss();
+					}
+					const byId = new Map<string, URI[]>();
+					const idOf = new Map<string, string>();
+					const children = new Map<string, URI[]>();
+					/** The direct child tickets under a ticket: its child nodes and those inside plain folders below it. */
+					const direct = (nodes: readonly ITicketSubtreeNode[], folders: readonly ITicketSubtreeFolder[] | undefined): ITicketSubtreeNode[] =>
+						[...nodes.filter(n => !!n.resource), ...(folders ?? []).flatMap(f => direct(f.children, f.folders))];
+					const walk = (owner: URI, nodes: readonly ITicketSubtreeNode[], folders: readonly ITicketSubtreeFolder[] | undefined) => {
+						const kids = direct(nodes, folders);
+						children.set(owner.path, kids.map(n => n.resource!));
+						for (const n of kids) {
+							const id = n.ticketId || n.resource!.path.split('/').filter(Boolean).pop() || '';
+							idOf.set(n.resource!.path, id);
+							byId.set(id.toLowerCase(), [...(byId.get(id.toLowerCase()) ?? []), n.resource!]);
+							walk(n.resource!, n.children, n.folders);
+						}
+					};
+					walk(root, summary.children, summary.folders);
+					const reader = this._ticketFolderReader(root, io);
+					const rootTicket = reader(root);
+					const reads = new Map<string, Promise<IWorkspaceTicket>>();
+					const read = (folder: URI) => {
+						let r = reads.get(folder.path);
+						if (!r) {
+							r = (async () => {
+								const [own, rt] = await Promise.all([reader(folder), rootTicket]);
+								if (!own || !sameTicketId(own.id, idOf.get(folder.path) ?? '')) {
+									throw new IndexMiss(); // the index is behind the disk
+								}
+								return { ...own, workspaceId: rt ? rt.id : basename(root) };
+							})();
+							reads.set(folder.path, r);
+						}
+						return r;
+					};
+					return { byId, idOf, children, read };
+				})();
+				indexes.set(k, p);
+			}
+			return p;
+		};
+		return {
+			roots,
+			withId: async (root, id) => {
+				const ix = await indexOf(root);
+				return Promise.all((ix.byId.get(id.trim().toLowerCase()) ?? []).map(f => ix.read(f)));
+			},
+			childrenOf: async t => {
+				const ix = await indexOf(t.workspaceRoot);
+				return Promise.all((ix.children.get(t.folderUri.path) ?? []).map(f => ix.read(f)));
+			}
+		};
+	}
+
+	/**
+	 * CI-135: the ticket a stored Depends On ID of `from` names (as {@link resolveRelationRef} decides for a bare ID: the
+	 * one ticket of `from`'s workspace with it, else the one ticket of the other workspaces with it); undefined: none.
+	 */
+	private async _resolveWaitId(from: IWorkspaceTicket, id: string, lookup: ITicketLookup): Promise<IWorkspaceTicket | undefined> {
+		const local = await lookup.withId(from.workspaceRoot, id);
+		if (local.length > 0) {
+			return local.length === 1 ? local[0] : undefined;
+		}
+		const elsewhere = (await Promise.all(lookup.roots.filter(r => !isEqual(r, from.workspaceRoot)).map(r => lookup.withId(r, id)))).flat();
+		return elsewhere.length === 1 ? elsewhere[0] : undefined;
+	}
+
+	/**
+	 * CI-135: the tickets `t` waits for: the tickets its valid Depends On entries name (`deps` instead when given), and
+	 * its counted children (not Independent from Parent, not Removed / Archived) when it runs after its children
+	 * (Follow Children and Run After Children on). A Removed ticket or a workspace root waits for none, and none waits
+	 * for them.
+	 */
+	private async _waitEdgesOf(t: IWorkspaceTicket, lookup: ITicketLookup, deps?: readonly IWorkspaceTicket[]): Promise<{ to: IWorkspaceTicket; viaChildren: boolean }[]> {
+		if (t.removed || t.isWorkspaceRoot) {
+			return [];
+		}
+		const out: { to: IWorkspaceTicket; viaChildren: boolean }[] = [];
+		const targets = deps ?? await Promise.all(readRelationIds(t.content, 'Depends On').map(id => this._resolveWaitId(t, id, lookup)));
+		for (const d of targets) {
+			if (d && !d.removed && !d.isWorkspaceRoot && !out.some(o => waitKey(o.to) === waitKey(d))) {
+				out.push({ to: d, viaChildren: false });
+			}
+		}
+		if (readRunAfterChildren(t.content)) {
+			for (const c of await lookup.childrenOf(t)) {
+				if (!c.removed && !c.archived && !readIndependentFromParent(c.content)) {
+					out.push({ to: c, viaChildren: true });
+				}
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * CI-135: the loops new Depends On entries would close: for each source and each target it does not depend on yet,
+	 * the path from the target back to the source (the sources' new entries count). One problem per loop found.
+	 */
+	private async _dependsOnLoops(sources: readonly IWorkspaceTicket[], targets: readonly IWorkspaceTicket[], action: TicketLinkAction, lookup: ITicketLookup): Promise<{ ref: string; problem: string }[]> {
+		const tickets = new Map<string, IWorkspaceTicket>();
+		const sourceKeys = new Set(sources.map(waitKey));
+		const edgesOf = async (key: string): Promise<IWaitEdge[]> => {
+			const t = tickets.get(key);
+			if (!t) {
+				return [];
+			}
+			let edges = await this._waitEdgesOf(t, lookup);
+			if (sourceKeys.has(key)) {
+				// a source's new list: the targets (set), or its entries and the targets (add)
+				const own = action === 'set_links' ? edges.filter(e => e.viaChildren) : edges;
+				edges = [...own, ...targets.filter(x => !own.some(e => waitKey(e.to) === waitKey(x))).map(x => ({ to: x, viaChildren: false }))];
+			}
+			for (const e of edges) {
+				if (!tickets.has(waitKey(e.to))) {
+					tickets.set(waitKey(e.to), e.to);
+				}
+			}
+			return edges.map(e => ({ to: waitKey(e.to), viaChildren: e.viaChildren }));
+		};
+		const problems: { ref: string; problem: string }[] = [];
+		for (const s of sources) {
+			tickets.set(waitKey(s), s);
+			const had = readRelationIds(s.content, 'Depends On');
+			for (const t of targets) {
+				if (had.some(h => sameTicketId(h, t.id))) {
+					continue; // not new: an old loop is only reported by the relation check
+				}
+				tickets.set(waitKey(t), tickets.get(waitKey(t)) ?? t);
+				const path = await findWaitPath(waitKey(t), waitKey(s), edgesOf);
+				if (path) {
+					const ids = [s.id, ...path.keys.map(k => tickets.get(k)?.id ?? k)];
+					problems.push({ ref: t.id, problem: waitCycleProblem(ids, [false, ...path.viaChildren]) });
+				}
+			}
+		}
+		return problems;
+	}
+
+	/**
+	 * CI-135: the tickets that wait for the ticket in `folder`, directly or through others (in every managed
+	 * workspace): picking one of them for its Depends On would make tickets wait for each other. Removed tickets and
+	 * workspace roots are left out. Reads every managed workspace (for the picker, not for a save).
+	 */
+	async ticketsWaitingFor(folder: URI): Promise<IWorkspaceTicket[]> {
+		const root = await this.workspaceRootOf(folder);
+		if (!root) {
+			return [];
+		}
+		const workspaces = await this.listRelationWorkspaces(root);
+		const lists = new Map(workspaces.map(w => [w.root.toString(), w.tickets]));
+		const lookup = this._listLookup(workspaces.map(w => w.root), async r => lists.get(r.toString()) ?? []);
+		const all = workspaces.flatMap(w => w.tickets);
+		const self = all.find(t => isEqual(t.folderUri, folder));
+		if (!self) {
+			return [];
+		}
+		const waiters = new Map<string, IWorkspaceTicket[]>();
+		await Promise.all(all.map(async t => {
+			for (const e of await this._waitEdgesOf(t, lookup)) {
+				const k = waitKey(e.to);
+				waiters.set(k, [...(waiters.get(k) ?? []), t]);
+			}
+		}));
+		const found = new Map<string, IWorkspaceTicket>();
+		const queue = [self];
+		while (queue.length > 0) {
+			for (const w of waiters.get(waitKey(queue.shift()!)) ?? []) {
+				if (!found.has(waitKey(w)) && waitKey(w) !== waitKey(self)) {
+					found.set(waitKey(w), w);
+					queue.push(w);
+				}
+			}
+		}
+		return [...found.values()].filter(t => !t.removed && !t.isWorkspaceRoot);
+	}
+
+	/**
+	 * CI-135: the tickets that already link to the ticket in `folder` (in its Linked By, with Link To naming it): adding
+	 * one of them to its Link To would make the two link to each other.
+	 */
+	async ticketsLinkingTo(folder: URI): Promise<IWorkspaceTicket[]> {
+		const root = await this.workspaceRootOf(folder);
+		const text = await readText(this.fileService, URI.joinPath(folder, '.agents', 'ticket.md')) ?? await readText(this.fileService, URI.joinPath(folder, 'ticket.md'));
+		if (!root || text === undefined) {
+			return [];
+		}
+		const ownId = (text.match(/^-\s*\*\*Ticket ID\*\*:\s*(.+)$/m)?.[1] || '').trim();
+		const ids = readRelationIds(text, 'Linked By');
+		const resolved = ids.length > 0 && ownId ? await this.resolveRelationRefs(root, ids) : [];
+		return resolved.flatMap(r => r.ticket && !r.ticket.removed && !r.ticket.isWorkspaceRoot && readRelationIds(r.ticket.content, 'Link To').some(x => sameTicketId(x, ownId)) ? [r.ticket] : []);
+	}
+
 	/** UI-102: the root ticket ID of a ticket's workspace when it is not `workspaceRoot`, for result entries. */
 	private _foreign(t: IWorkspaceTicket, workspaceRoot: URI): { workspace_id?: string } {
 		return isEqual(t.workspaceRoot, workspaceRoot) ? {} : { workspace_id: t.workspaceId };
@@ -809,7 +1119,7 @@ export class TicketRelationOps {
 	 * recorded as `actor`. UI-102: a target may be a ticket of another managed workspace (see {@link resolveRelationRef});
 	 * its Linked By is written in its own workspace folder. CI-131: Depends On changes no status. CI-132: `options.runAfterDependencies` sets the sources' Run After Dependencies switch.
 	 */
-	async manageLinks(workspaceRoot: URI, sourceRefs: readonly string[], targetRefs: readonly string[], action: TicketLinkAction, linkType: 'link' | 'depends_on', actor: TicketChangeActorInput, options?: { readonly runAfterDependencies?: boolean }): Promise<IManageTicketLinksResult> {
+	async manageLinks(workspaceRoot: URI, sourceRefs: readonly string[], targetRefs: readonly string[], action: TicketLinkAction, linkType: 'link' | 'depends_on', actor: TicketChangeActorInput, options?: IManageLinksOptions): Promise<IManageTicketLinksResult> {
 		// UI-105b: first from the ticket index (only the tickets named are read); when it cannot answer, from a full scan
 		const indexed = ['add_links', 'remove_links', 'set_links'].includes(action) ? await this._indexedTickets(workspaceRoot, sourceRefs, targetRefs) : undefined;
 		if (indexed) {
@@ -829,7 +1139,7 @@ export class TicketRelationOps {
 	 * reference must name exactly one ticket the index covers, else {@link IndexMiss} is thrown before anything is
 	 * written (a failure or a reference outside the index is decided on the full scan).
 	 */
-	private async _manageLinks(workspaceRoot: URI, sourceRefs: readonly string[], targetRefs: readonly string[], action: TicketLinkAction, linkType: 'link' | 'depends_on', actor: TicketChangeActorInput, options?: { readonly runAfterDependencies?: boolean }, indexed?: IIndexedTickets): Promise<IManageTicketLinksResult> {
+	private async _manageLinks(workspaceRoot: URI, sourceRefs: readonly string[], targetRefs: readonly string[], action: TicketLinkAction, linkType: 'link' | 'depends_on', actor: TicketChangeActorInput, options?: IManageLinksOptions, indexed?: IIndexedTickets): Promise<IManageTicketLinksResult> {
 		if (!['add_links', 'remove_links', 'set_links'].includes(action)) {
 			throw new TicketRelationValidationError(`Unknown action '${action}': use add_links, remove_links or set_links.`, []);
 		}
@@ -895,6 +1205,22 @@ export class TicketRelationOps {
 		}
 		if (problems.length > 0) {
 			throw new TicketRelationValidationError(`Nothing was changed. ${problems.map(p => `${p.ref}: ${p.problem}`).join('; ')}.`, problems);
+		}
+		// CI-135: no loop of tickets waiting for each other, no two tickets linking to each other (new entries only)
+		if (action !== 'remove_links' && targets.length > 0) {
+			const loops = linkType === 'depends_on'
+				? await this._dependsOnLoops(sources, targets, action, indexed ? this._indexLookup(await this._lookupRoots(workspaceRoot)) : this._listLookup(await this._lookupRoots(workspaceRoot), async r => isEqual(r, workspaceRoot) ? all : (await others()).filter(t => isEqual(t.workspaceRoot, r))))
+				: sources.flatMap(s => targets
+					.filter(t => !readRelationIds(s.content, 'Link To').some(x => sameTicketId(x, t.id)) && readRelationIds(t.content, 'Link To').some(x => sameTicketId(x, s.id)))
+					.map(t => ({ ref: t.id, problem: mutualLinkProblem(s.id, t.id, readRelationIds(s.content, 'Linked By').some(x => sameTicketId(x, t.id))) })));
+			if (loops.length > 0) {
+				throw new TicketRelationValidationError(`${loops.map(p => p.problem).join('; ')}${NOTHING_CHANGED_SUFFIX}`, loops);
+			}
+		}
+		if (options?.validateOnly) {
+			return {
+				success: true, action, link_type: linkType, sources: sources.map(s => s.id), source_paths: sources.map(s => s.ticketPath), targets: targetIds, changes: [], unchanged: [], failed: [], invalid_links: []
+			};
 		}
 		// the ticket a stored ID names, seen from this workspace (UI-102: also another workspace's)
 		const ticketOfId = async (id: string) => (await resolveRef(id)).ticket;
@@ -1026,7 +1352,30 @@ export class TicketRelationOps {
 	 * Link To).
 	 */
 	async editTicketLinkTo(workspaceRoot: URI, ticketFolder: URI, nextValue: string, actor: TicketChangeActorInput): Promise<IEditTicketRelationListResult> {
-		// UI-105b: only this ticket is read (a folder the scan would not reach is checked on a full scan)
+		const own = await this._pageTicket(workspaceRoot, ticketFolder);
+		const before = readRelationEntries(await readTicketFileResolved(this.fileService, own.ticketMdUri), 'Link To');
+		const next = parseTicketRelationEntries(nextValue);
+		const added = next.filter(n => !n.invalid && !before.some(b => !b.invalid && sameTicketId(b.id, ticketIdOfRef(n.id)))).map(n => n.id);
+		const removed = before.filter(b => !next.some(n => sameTicketId(ticketIdOfRef(n.id), b.id))).map(b => b.id);
+		// CI-135: the ticket's own ID (or its Ticket Path) is said plainly, not dropped
+		if (added.some(ref => /[/\\]/.test(ref) ? normalizeTicketPath(ref) === own.ticketPath : sameTicketId(ref, own.id))) {
+			throw new TicketRelationValidationError(SELF_LINK_TO_MESSAGE, [{ ref: own.id, problem: SELF_LINK_TO_MESSAGE }]);
+		}
+		const result: IEditTicketRelationListResult = { added: [], removed: [], failed: [] };
+		if (added.length > 0) {
+			result.failed.push(...(await this.manageLinks(workspaceRoot, [own.ticketPath], added, 'add_links', 'link', actor)).failed);
+			result.added.push(...added.map(ticketIdOfRef));
+		}
+		if (removed.length > 0) {
+			result.failed.push(...(await this.manageLinks(workspaceRoot, [own.ticketPath], removed, 'remove_links', 'link', actor)).failed);
+			result.removed.push(...removed);
+		}
+		return result;
+	}
+
+	/** UI-98 / CI-135: the ticket of a ticket page (only its own ticket.md is read; a folder the scan would not reach is checked on a full scan). */
+	private async _pageTicket(workspaceRoot: URI, ticketFolder: URI): Promise<IWorkspaceTicket> {
+		// UI-105b: only this ticket is read
 		let own: IScannedTicket | undefined;
 		const rel = isEqualOrParent(ticketFolder, workspaceRoot) ? (computeTicketPath(workspaceRoot.path, ticketFolder.path) ?? '') : undefined;
 		const reachable = rel !== undefined && rel !== ROOT_TICKET_PATH && rel.split('/').length <= MAX_SCAN_DEPTH && !rel.split('/').some(seg => SKIPPED_FOLDER_RE.test(seg));
@@ -1039,20 +1388,35 @@ export class TicketRelationOps {
 		if (!own) {
 			throw new TicketRelationValidationError('Nothing was changed. This ticket is not part of the workspace.', []);
 		}
-		const before = readRelationEntries(await readTicketFileResolved(this.fileService, own.ticketMdUri), 'Link To');
-		const next = parseTicketRelationEntries(nextValue);
-		const added = next.filter(n => !n.invalid && !before.some(b => !b.invalid && sameTicketId(b.id, ticketIdOfRef(n.id)))).map(n => n.id);
-		const removed = before.filter(b => !next.some(n => sameTicketId(ticketIdOfRef(n.id), b.id))).map(b => b.id);
-		const result: IEditTicketRelationListResult = { added: [], removed: [], failed: [] };
+		return { ...own, workspaceId: (own as Partial<IWorkspaceTicket>).workspaceId ?? '' };
+	}
+
+	/**
+	 * CI-135 (UI-107): a person's edit of one ticket's Depends On list (the ticket page editor). The entries added are
+	 * checked with the rules of the AI tool ({@link manageLinks}, nothing written there): they must exist, not be
+	 * Removed or a workspace root, and must not make tickets wait for each other; the ticket's own ID is refused in
+	 * plain words. On a problem nothing is written and a {@link TicketRelationValidationError} is thrown. The list is
+	 * then written as typed (order kept; invalid entries keep their marker), recorded as `actor`.
+	 */
+	async editTicketDependsOn(workspaceRoot: URI, ticketFolder: URI, nextValue: string, actor: TicketChangeActorInput): Promise<{ added: string[]; removed: string[] }> {
+		const own = await this._pageTicket(workspaceRoot, ticketFolder);
+		const next = parseDependsOnEntries(nextValue);
+		if (next.some(e => !e.invalid && sameTicketId(e.id, own.id))) {
+			throw new TicketRelationValidationError(SELF_DEPENDS_ON_MESSAGE, [{ ref: own.id, problem: SELF_DEPENDS_ON_MESSAGE }]);
+		}
+		const content = await readTicketFileResolved(this.fileService, own.ticketMdUri);
+		const before = readRelationIds(content, 'Depends On');
+		const added = next.filter(e => !e.invalid && !before.some(b => sameTicketId(b, e.id))).map(e => e.id);
+		const removed = before.filter(b => !next.some(e => !e.invalid && sameTicketId(e.id, b)));
 		if (added.length > 0) {
-			result.failed.push(...(await this.manageLinks(workspaceRoot, [own.ticketPath], added, 'add_links', 'link', actor)).failed);
-			result.added.push(...added.map(ticketIdOfRef));
+			await this.manageLinks(workspaceRoot, [own.ticketPath], added, 'add_links', 'depends_on', actor, { validateOnly: true });
 		}
-		if (removed.length > 0) {
-			result.failed.push(...(await this.manageLinks(workspaceRoot, [own.ticketPath], removed, 'remove_links', 'link', actor)).failed);
-			result.removed.push(...removed);
+		const updated = setDependsOnLine(content, next.map(formatRelationEntry));
+		if (updated !== content) {
+			await writeTicketFile(this.fileService, own.ticketMdUri, updated, actor);
+			invalidateTicketDependencyIndex(this.fileService);
 		}
-		return result;
+		return { added, removed };
 	}
 
 	/**
@@ -1269,8 +1633,38 @@ export class TicketRelationOps {
 	 */
 	async checkRelations(workspaceRoot: URI): Promise<ITicketRelationReport> {
 		const all = await this.scanWorkspaceTickets(workspaceRoot);
-		const issues = findTicketRelationIssues(this._snapshots(all), this._snapshots(await this._externalFor(workspaceRoot, all), true));
+		const external = await this._externalFor(workspaceRoot, all);
+		const issues = [...findTicketRelationIssues(this._snapshots(all), this._snapshots(external, true)), ...await this._waitCycleIssues(workspaceRoot, all, external)];
 		return { workspace: workspaceRoot.fsPath, tickets_checked: all.length, issue_count: issues.length, fixable_count: issues.filter(i => i.fixable).length, issues };
+	}
+
+	/**
+	 * CI-135: the loops of tickets waiting for each other that pass through a ticket of this workspace (`all`), one
+	 * issue per loop, on the loop's first ticket of this workspace. `external`: the other workspaces' tickets read for
+	 * the check (a loop across workspaces goes through an entry naming one of them).
+	 */
+	private async _waitCycleIssues(workspaceRoot: URI, all: readonly IWorkspaceTicket[], external: readonly IWorkspaceTicket[]): Promise<ITicketRelationIssue[]> {
+		const roots = [workspaceRoot, ...new Map(external.map(t => [t.workspaceRoot.toString(), t.workspaceRoot])).values()].filter((r, i, list) => list.findIndex(x => isEqual(x, r)) === i);
+		const lookup = this._listLookup(roots, async r => isEqual(r, workspaceRoot) ? all : external.filter(t => isEqual(t.workspaceRoot, r)));
+		const nodes = [...all, ...external];
+		const byKey = new Map(nodes.map(t => [waitKey(t), t]));
+		const edges = new Map<string, IWaitEdge[]>();
+		await Promise.all(nodes.map(async t => edges.set(waitKey(t), (await this._waitEdgesOf(t, lookup)).map(e => ({ to: waitKey(e.to), viaChildren: e.viaChildren })))));
+		const local = new Set(all.map(waitKey));
+		const issues: ITicketRelationIssue[] = [];
+		for (const loop of findWaitCycles(nodes.map(waitKey), k => edges.get(k) ?? [])) {
+			const open = loop.keys.slice(0, -1);
+			const at = open.findIndex(k => local.has(k));
+			if (at === -1) {
+				continue;
+			}
+			const keys = [...open.slice(at), ...open.slice(0, at)];
+			const via = [...loop.viaChildren.slice(at), ...loop.viaChildren.slice(0, at)];
+			const ids = [...keys, keys[0]].map(k => byKey.get(k)?.id ?? k);
+			const first = byKey.get(keys[0])!;
+			issues.push({ ticket_id: first.id, ticket_path: first.ticketPath, field: 'Depends On', value: ids[1], problem: 'dependency_cycle', message: waitCycleIssueMessage(ids, via), fixable: false });
+		}
+		return issues;
 	}
 
 	/**
@@ -1283,7 +1677,7 @@ export class TicketRelationOps {
 		const snapshots = this._snapshots(all);
 		const externalSnapshots = this._snapshots(external, true);
 		const issues = findTicketRelationIssues(snapshots, externalSnapshots);
-		const result: ITicketRelationFixResult = { success: true, fixed: [], failed: [], not_fixed: issues.filter(i => !i.fixable) };
+		const result: ITicketRelationFixResult = { success: true, fixed: [], failed: [], not_fixed: [...issues.filter(i => !i.fixable), ...await this._waitCycleIssues(workspaceRoot, all, external)] };
 		let dependsOnChanged = false;
 		const touchedRoots: URI[] = [workspaceRoot];
 		for (const fix of planRelationFixes(issues, snapshots, externalSnapshots)) {

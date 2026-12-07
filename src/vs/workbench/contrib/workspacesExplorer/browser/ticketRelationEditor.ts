@@ -10,6 +10,7 @@ import { isEqual } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { parseTicketRelationEntries, sameTicketId, ticketIdOfRef } from '../common/ticketRelations.js';
+import { hiddenPickTicketsLine } from '../common/ticketWaitGraph.js';
 import { ensureThemedControlRules, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
 
 /*
@@ -35,6 +36,8 @@ export interface ITicketPickCandidate {
 	readonly otherWorkspace?: boolean;
 	/** UI-105: Last Updated At (else Created At), epoch ms; undefined when unknown. */
 	readonly updated?: number;
+	/** CI-135: the ticket's folder (to leave out the tickets the picker must not offer). */
+	readonly folderUri?: URI;
 }
 
 /** The fields of a scanned ticket the picker needs (see `IWorkspaceTicket`, `IRelationPickTicket`). */
@@ -71,7 +74,7 @@ export function ticketPickCandidates(tickets: readonly ITicketPickSource[], self
 		.filter(t => !t.isWorkspaceRoot && !t.removed && !(self && isEqual(t.folderUri, self)) && !!t.id)
 		.map(t => {
 			const shared = !!counts && (counts.get(t.id.trim().toLowerCase()) ?? 0) > 1;
-			return { id: t.id, ref: shared ? t.ticketPath : t.id, title: t.title, type: t.type, ticketPath: t.ticketPath, ...(t.updated !== undefined ? { updated: t.updated } : {}) };
+			return { id: t.id, ref: shared ? t.ticketPath : t.id, title: t.title, type: t.type, ticketPath: t.ticketPath, folderUri: t.folderUri, ...(t.updated !== undefined ? { updated: t.updated } : {}) };
 		});
 }
 
@@ -108,7 +111,7 @@ export function otherWorkspacePickCandidates(local: readonly ITicketPickSource[]
 			if (localIds.has(k) || (elsewhere.get(k) ?? 0) > 1) {
 				continue;
 			}
-			out.push({ id: t.id, ref: t.id, title: t.title, type: t.type, ticketPath: t.ticketPath, group, otherWorkspace: true, ...(t.updated !== undefined ? { updated: t.updated } : {}) });
+			out.push({ id: t.id, ref: t.id, title: t.title, type: t.type, ticketPath: t.ticketPath, folderUri: t.folderUri, group, otherWorkspace: true, ...(t.updated !== undefined ? { updated: t.updated } : {}) });
 		}
 	}
 	return out;
@@ -217,6 +220,11 @@ export interface ITicketPickSetup {
 	readonly pathForSharedIds: boolean;
 	readonly current: ITicketPickWorkspaceRef | undefined;
 	readonly others: readonly ITicketPickWorkspaceRef[];
+	/**
+	 * CI-135: tickets the picker does not offer (picking them would make tickets wait for each other, or link both
+	 * ways); a line under the list says how many and why. Loaded next to the tickets; until it arrives none is hidden.
+	 */
+	readonly hidden?: { readonly kind: 'cycle' | 'mutual'; load(): Promise<readonly URI[]> };
 }
 
 /** UI-105: how many of the current workspace's tickets the picker lists before a search (the most recently updated). */
@@ -310,6 +318,10 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 	const othersFailed: string[] = [];
 	const partial: string[] = [];
 	let others: ITicketPickCandidate[] = [];
+	// CI-135: the tickets not offered (their folder paths) and the line saying why
+	let hiddenPaths = new Set<string>();
+	let hiddenLine = '';
+	const offered = (c: ITicketPickCandidate) => !c.folderUri || !hiddenPaths.has(c.folderUri.path);
 	const rebuildOthers = () => {
 		const s = setup;
 		if (!s) {
@@ -349,13 +361,13 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 		items = [];
 		const query = search.value.trim();
 		const limit = query ? TICKET_PICK_MATCH_COUNT : TICKET_PICK_RECENT_COUNT;
-		const mine = filterTicketPickCandidates(local, query, input.value, limit);
+		const mine = filterTicketPickCandidates(local.filter(offered), query, input.value, limit);
 		const shown = [...mine.shown];
 		let more = mine.more;
 		if (othersState !== 'idle') {
 			// each other workspace lists up to `limit` of its own tickets / matches
 			for (const group of [...new Set(others.map(c => c.group ?? ''))]) {
-				const r = filterTicketPickCandidates(others.filter(c => (c.group ?? '') === group), query, input.value, limit);
+				const r = filterTicketPickCandidates(others.filter(c => (c.group ?? '') === group && offered(c)), query, input.value, limit);
 				shown.push(...r.shown);
 				more += r.more;
 			}
@@ -403,6 +415,9 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 				lines.push(query ? `${more} more: refine the search.` : `Showing the ${TICKET_PICK_RECENT_COUNT} most recently updated tickets. Search to find others.`);
 			}
 		}
+		if (hiddenLine) {
+			lines.push(hiddenLine);
+		}
 		if (othersPending) {
 			const done = othersLoaded.filter(Boolean).length;
 			lines.push(`Loading tickets of other workspaces (${done} of ${setup?.others.length ?? 0} done)...`);
@@ -427,6 +442,14 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 		}
 		const s = setup;
 		render();
+		if (s.hidden) {
+			const kind = s.hidden.kind;
+			void s.hidden.load().then(folders => {
+				hiddenPaths = new Set(folders.map(f => f.path));
+				hiddenLine = hiddenPickTicketsLine(hiddenPaths.size, kind);
+				render();
+			}, () => { /* nothing hidden: a save still checks every entry */ });
+		}
 		if (!s.current) {
 			localSources = [];
 		} else {

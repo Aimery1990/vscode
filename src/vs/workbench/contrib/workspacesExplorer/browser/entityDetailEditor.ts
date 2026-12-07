@@ -56,9 +56,9 @@ import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../common/templateStatuses.js';
 import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
 import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_MENU_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
-import { DEPENDS_ON_FIELD_KEY, parseDependsOnEntries, setDependsOnLine } from '../common/ticketDependencies.js';
+import { DEPENDS_ON_FIELD_KEY, parseDependsOnEntries } from '../common/ticketDependencies.js';
 import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
-import { IWorkspaceTicket, RelationRefResolution, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
+import { IWorkspaceTicket, RelationRefResolution, relationEditorError, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
 import { buildTicketRelationChips, markTicketRelationChipOtherWorkspace, TICKET_RELATION_CHIP_CSS } from './ticketRelationChips.js';
 import { AGENT_MODEL_FIELD_KEY, AGENT_PROVIDER_FIELD_KEY, AGENT_ROLE_FIELD_KEY, AGENT_SYSTEM_PROMPT_KEY, AgentProfileField, AgentProfileValidationError, inferProviderIdOfModel, readAgentProfileFiles } from '../common/agentProfile.js';
 import { agentModelChoices, writeAgentProfileField } from './agentProfileOps.js';
@@ -6774,21 +6774,26 @@ export class EntityDetailEditor extends EditorPane {
 	 * of every managed workspace, this ticket's workspace first. UI-105: the workspaces come without their tickets; the
 	 * picker loads them from the Workspaces tree's cached ticket index, the other workspaces only when needed.
 	 */
-	private async _relationPickSetup(pathForSharedIds: boolean): Promise<ITicketPickSetup> {
+	private async _relationPickSetup(pathForSharedIds: boolean, field: 'Depends On' | 'Link To'): Promise<ITicketPickSetup> {
 		const folder = this._entityUri;
 		const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
 		const workspaces = folder && root ? await this._relationOps.listPickWorkspaces(root) : [];
-		return { self: folder, pathForSharedIds, current: workspaces.find(w => w.isCurrent), others: workspaces.filter(w => !w.isCurrent) };
+		// CI-135: the tickets picking would make wait for each other (Depends On) or link both ways (Link To) are not offered
+		const hidden = folder ? {
+			kind: field === 'Depends On' ? 'cycle' as const : 'mutual' as const,
+			load: async () => (await (field === 'Depends On' ? this._relationOps.ticketsWaitingFor(folder) : this._relationOps.ticketsLinkingTo(folder))).map(t => t.folderUri)
+		} : undefined;
+		return { self: folder, pathForSharedIds, current: workspaces.find(w => w.isCurrent), others: workspaces.filter(w => !w.isCurrent), hidden };
 	}
 
 	/**
 	 * The Depends On editor under `anchor`: an ID list and the ticket picker (UI-99, UI-102: also tickets of other
-	 * workspaces); Save writes ticket.md (CI-50: User). A missing or Removed ticket is reported in the editor and nothing
-	 * is saved (CI-118). CI-131: no status switch (Depends On never changes the status).
+	 * workspaces); Save writes ticket.md (CI-50: User). A missing or Removed ticket, the ticket itself or an entry that
+	 * would make tickets wait for each other is reported in the editor and nothing is saved (CI-118, CI-135: the checks
+	 * of the AI tool, `TicketRelationOps.editTicketDependsOn`). CI-131: no status switch (Depends On never changes the status).
 	 */
 	private _showDependsOnEditor(anchor: HTMLElement, entries: readonly ITicketRelationEntry[]): void {
 		// CI-130: the box shows every entry, invalid ones with their (Invalid) marker, so saving never drops the marker
-		const ids = entries.filter(e => !e.invalid).map(e => e.id);
 		this._openSidebarPopover(() => showTicketRelationEditor({
 			anchor,
 			field: 'Depends On',
@@ -6797,40 +6802,20 @@ export class EntityDetailEditor extends EditorPane {
 			placeholder: 'e.g. ANYAG-0120, ANYAG-0122',
 			inputLabel: 'Ticket IDs this ticket depends on',
 			hint: DEPENDS_ON_PANEL_TEXT,
-			loadPicker: () => this._relationPickSetup(false),
+			loadPicker: () => this._relationPickSetup(false, 'Depends On'),
 			save: async text => {
-				const target = this._ticketFileUri;
-				if (!target) {
-					return 'This ticket has no ticket.md: nothing was saved.';
+				const folder = this._entityUri;
+				const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
+				if (!folder || !root || !this._ticketFileUri) {
+					return 'Depends On was not saved: this ticket is in no workspace.';
 				}
-				const ownId = (this._lastParsedData?.ticketId || '').toUpperCase();
-				const nextEntries = parseDependsOnEntries(text).filter(e => e.id !== ownId);
-				const next = nextEntries.filter(e => !e.invalid).map(e => e.id);
-				// CI-118: a dependency must be an existing, active ticket (UI-102: of any managed workspace); nothing is saved otherwise
-				const previous = new Set(ids.map(d => d.toUpperCase()));
-				const bad: string[] = [];
-				const resolve = this._relationTargetResolver(next.filter(d => !previous.has(d)));
-				for (const id of next.filter(d => !previous.has(d))) {
-					const found = await resolve(id);
-					if (!found.ticket) {
-						bad.push(`${id} (${found.problem})`);
-					} else if (found.ticket.removed) {
-						bad.push(`${id} (Removed)`);
-					} else if (found.ticket.isWorkspaceRoot) {
-						bad.push(`${id} (a workspace root)`);
-					}
-				}
-				if (bad.length > 0) {
-					return `Depends On was not saved: ${bad.join(', ')}.`;
-				}
+				// CI-135: the rules of the AI tool (missing / Removed / root targets, the ticket itself, tickets waiting for each other)
 				try {
-					const content = await this._safeReadFile(target);
-					const updated = setDependsOnLine(content, nextEntries.map(formatRelationEntry));
-					if (updated !== content) {
-						await writeTicketFile(this._fileService, target, updated, 'User');
-						invalidateTicketDependencyIndex(this._fileService);
-					}
+					await this._relationOps.editTicketDependsOn(root, folder, text, 'User');
 				} catch (err) {
+					if (err instanceof TicketRelationValidationError) {
+						return relationEditorError('Depends On', err);
+					}
 					return `Failed to save Depends On: ${(err as Error | undefined)?.message || err}`;
 				}
 				void this._resolvePathsAndLoadData();
@@ -6869,7 +6854,7 @@ export class EntityDetailEditor extends EditorPane {
 			placeholder: 'e.g. ANYAG-0120, ANYAG-0122',
 			inputLabel: 'Ticket IDs this ticket links to',
 			hint: 'Each linked ticket lists this one in its Linked By.',
-			loadPicker: () => this._relationPickSetup(true),
+			loadPicker: () => this._relationPickSetup(true, 'Link To'),
 			save: async text => {
 				const folder = this._entityUri;
 				const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
@@ -6883,7 +6868,7 @@ export class EntityDetailEditor extends EditorPane {
 					}
 				} catch (err) {
 					if (err instanceof TicketRelationValidationError) {
-						return `Link To was not saved. ${err.message.replace(/^Nothing was changed\.\s*/, '')}`;
+						return relationEditorError('Link To', err);
 					}
 					return `Failed to save Link To: ${(err as Error | undefined)?.message || err}`;
 				}

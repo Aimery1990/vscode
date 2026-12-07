@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { mutualLinkIssueMessage } from './ticketWaitGraph.js';
+
 /*
  * Ticket paths and ticket relations (CI-118): pure logic shared by the AI ticket tools and the Workspaces UI.
  *
@@ -442,7 +444,11 @@ export type TicketRelationProblem =
 	| 'one_sided'
 	| 'missing_ticket_path'
 	| 'wrong_ticket_path'
-	| 'duplicate_ticket_id';
+	| 'duplicate_ticket_id'
+	/** CI-135: tickets that wait for each other (Depends On, or a parent that runs after its children); not fixable automatically. */
+	| 'dependency_cycle'
+	/** CI-135: two tickets whose Link To name each other; not fixable automatically (a person decides which link goes). */
+	| 'mutual_link';
 
 export interface ITicketRelationIssue {
 	readonly ticket_id: string;
@@ -508,6 +514,16 @@ export function findTicketRelationIssues(tickets: readonly ITicketRelationSnapsh
 		check('Link To', t.linkTo, { field: 'Linked By', of: o => o.linkedBy });
 		check('Linked By', t.linkedBy, { field: 'Link To', of: o => o.linkTo });
 		check('Depends On', t.dependsOn);
+		// CI-135: two tickets linking to each other, reported once (on the first of the two)
+		for (const v of t.linkTo) {
+			const other = find(v);
+			if (other && other !== t && !other.removed && other.linkTo.some(x => sameTicketId(x, t.id))) {
+				const at = tickets.indexOf(other);
+				if (at === -1 || at > tickets.indexOf(t)) {
+					issues.push({ ...where, field: 'Link To', value: v, problem: 'mutual_link', message: mutualLinkIssueMessage(t.id, other.id), fixable: false });
+				}
+			}
+		}
 	}
 	return issues;
 }

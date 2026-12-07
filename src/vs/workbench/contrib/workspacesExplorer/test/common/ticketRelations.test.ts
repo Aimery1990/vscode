@@ -4,6 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { findWaitCycles, findWaitPath, hiddenPickTicketsLine, IWaitEdge, mutualLinkProblem, waitCycleProblem } from '../../common/ticketWaitGraph.js';
 import {
 	computeTicketPath, editRelationIds, findTicketRelationIssues, formatRelationEntries, markIdsInvalidInRelations, parseTicketRelationEntries, readInvalidRelationIds, readRelationEntries, formatBatchMoveProblems, formatTicketRelationReport, IBatchMoveItem, planBatchTicketMove, ITicketRelationSnapshot, planRelationFixes, isSameOrDescendantTicketPath, normalizeTicketPath, parentTicketPathOf, parseTicketIdList, readRelationIds,
 	readTicketPath, removeIdsFromRelations, setRelationLine, setTicketPathLine, ticketIdOfRef
@@ -277,5 +278,31 @@ suite('ticketRelations: batch move plan (UI-92)', () => {
 		assert.match(findTicketRelationIssues(local)[0].message, /which is no ticket of any workspace/);
 		const fixes = planRelationFixes(issues, local, external);
 		assert.deepStrictEqual(fixes, [{ ticket_id: 'B-0002', ticket_path: 'B-0002', workspace: 'ws-b', add: { 'Linked By': ['A-0001'] }, remove: {} }]);
+	});
+
+	test('CI-135: loops of tickets waiting for each other: each once, closed, with the children edges said plainly', () => {
+		const edges: Record<string, IWaitEdge[]> = {
+			a: [{ to: 'b', viaChildren: false }], b: [{ to: 'c', viaChildren: false }], c: [{ to: 'a', viaChildren: true }, { to: 'd', viaChildren: false }],
+			d: [], e: [{ to: 'e', viaChildren: false }]
+		};
+		const loops = findWaitCycles(['b', 'a', 'c', 'd', 'e'], k => edges[k] ?? []);
+		assert.deepStrictEqual(loops.map(l => [l.keys.join(''), l.viaChildren]), [['bcab', [false, true, false]], ['ee', [false]]]);
+		assert.strictEqual(waitCycleProblem(['A', 'B', 'A'], [false, true]), 'A would depend on itself through A → B → A (B runs after its children finish, and A is one of them)');
+		assert.strictEqual(mutualLinkProblem('S', 'T', true), 'T already links to S (it is in S\'s Linked By); two tickets link only one way');
+		assert.deepStrictEqual([hiddenPickTicketsLine(0, 'cycle'), hiddenPickTicketsLine(1, 'cycle'), hiddenPickTicketsLine(3, 'mutual')], ['', '1 ticket is not shown: picking it would make tickets wait for each other.', '3 tickets are not shown: they already link to this ticket.']);
+	});
+
+	test('CI-135: findWaitPath gives the shortest path, or none', async () => {
+		const edges: Record<string, IWaitEdge[]> = { a: [{ to: 'b', viaChildren: false }, { to: 'c', viaChildren: false }], b: [{ to: 'd', viaChildren: false }], c: [{ to: 'd', viaChildren: true }], d: [] };
+		const path = await findWaitPath('a', 'd', async k => edges[k] ?? []);
+		assert.deepStrictEqual(path, { keys: ['a', 'b', 'd'], viaChildren: [false, false] });
+		assert.strictEqual(await findWaitPath('d', 'a', async k => edges[k] ?? []), undefined);
+	});
+
+	test('CI-135: two tickets linking to each other are reported once, not fixable', () => {
+		const snap = (id: string, linkTo: string[], linkedBy: string[]) => ({ id, ticketPath: id, recordedPath: id, removed: false, isWorkspaceRoot: false, linkTo, linkedBy, dependsOn: [] });
+		const issues = findTicketRelationIssues([snap('A-0001', ['A-0002'], ['A-0002']), snap('A-0002', ['A-0001'], ['A-0001'])]);
+		assert.deepStrictEqual(issues.map(i => [i.ticket_id, i.problem, i.value, i.fixable]), [['A-0001', 'mutual_link', 'A-0002', false]]);
+		assert.deepStrictEqual(planRelationFixes(issues, []), []);
 	});
 });

@@ -877,7 +877,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 	/**
 	 * CI-118: "Check Ticket Relations" on a workspace card: the read-only check (dangling / Removed / one-sided links and
-	 * dependencies, missing or wrong Ticket Paths) shown in a dialog; Fix runs only after a second confirmation.
+	 * dependencies, missing or wrong Ticket Paths; CI-135: tickets waiting for each other, two-way links) shown in a
+	 * dialog; Fix runs only after a second confirmation.
 	 */
 	private async _checkTicketRelations(ws: IWorkspaceItem): Promise<void> {
 		const root = ws.uri.path.endsWith('.code-workspace') ? dirname(ws.uri) : ws.uri;
@@ -914,7 +915,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const confirm = await this.dialogService.confirm({
 			type: 'warning',
 			message: `Fix ${report.fixable_count} relation issue(s) in '${ws.name}'?`,
-			detail: 'Links and dependencies to missing or Removed tickets are removed, a missing Linked By is added to the linked ticket, a Linked By without the matching Link To is removed, and Ticket Paths are written from the folders. Each change is recorded in the ticket\'s history. Duplicate Ticket IDs are not changed.',
+			detail: 'Links and dependencies to missing or Removed tickets are removed, a missing Linked By is added to the linked ticket, a Linked By without the matching Link To is removed, and Ticket Paths are written from the folders. Each change is recorded in the ticket\'s history. Duplicate Ticket IDs, tickets that wait for each other and two tickets linking to each other are not changed: you decide which entry to remove.',
 			primaryButton: 'Fix',
 			cancelButton: 'Cancel'
 		});

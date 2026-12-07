@@ -162,6 +162,36 @@ suite('Ticket relation editor picker (UI-99)', () => {
 			assert.deepStrictEqual(ids(el), ['OTH-1']);
 		});
 
+		test('CI-135: tickets that would make tickets wait for each other are not offered; a line says how many and why', async () => {
+			let release!: () => void;
+			const el = open(async () => ({
+				self: URI.file('/cur/CUR-1'), pathForSharedIds: false,
+				current: { name: 'Current', code: 'CUR', loadTickets: async () => ({ tickets: [src('CUR-2', 'cur', 3), src('CUR-3', 'cur', 2), src('CUR-4', 'cur', 1)] }) },
+				others: [{ name: 'Other', code: 'OTH', loadTickets: async () => ({ tickets: [src('OTH-1', 'oth', 1), src('OTH-2', 'oth', 2)] }) }],
+				hidden: { kind: 'cycle', load: () => new Promise<readonly URI[]>(resolve => { release = () => resolve([URI.file('/cur/CUR-3'), URI.file('/oth/OTH-2')]); }) }
+			}));
+			await ticks();
+			assert.deepStrictEqual(ids(el), ['CUR-2', 'CUR-3', 'CUR-4'], 'listed at once; nothing hidden before the list of hidden tickets arrives');
+			release();
+			await ticks();
+			assert.deepStrictEqual(ids(el), ['CUR-2', 'CUR-4']);
+			assert.ok(statusOf(el).includes('2 tickets are not shown: picking them would make tickets wait for each other.'), statusOf(el));
+			othersBtn(el).click();
+			await ticks();
+			assert.deepStrictEqual(ids(el), ['CUR-2', 'CUR-4', 'OTH-1']);
+			popover!.close();
+			const el2 = open(async () => ({
+				self: URI.file('/cur/CUR-1'), pathForSharedIds: false,
+				current: { name: 'Current', code: 'CUR', loadTickets: async () => ({ tickets: [src('CUR-2', 'cur', 3), src('CUR-3', 'cur', 2)] }) },
+				others: [],
+				hidden: { kind: 'mutual', load: async () => [URI.file('/cur/CUR-2')] }
+			}));
+			await ticks();
+			await ticks();
+			assert.deepStrictEqual(ids(el2), ['CUR-3']);
+			assert.ok(statusOf(el2).includes('1 ticket is not shown: it already links to this ticket.'), statusOf(el2));
+		});
+
 		test('errors are plain messages, never an endless Loading', async () => {
 			let el = open(async () => { throw new Error('disk gone'); });
 			await ticks();

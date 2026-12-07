@@ -387,7 +387,7 @@ suite('Ticket relations on disk (CI-118)', () => {
 		const before = await Promise.all(['REL-0001', 'REL-0002', 'REL-0003'].map(id => read(at(id))));
 		const cases: [string, RegExp][] = [
 			['REL-0002, REL-0003, REL-0777', /REL-0777: target ticket not found/],
-			['REL-0002, REL-0001', /cannot link to itself/],
+			['REL-0002, REL-0001', /: A ticket can't link to itself\.$/],
 			['REL-0002, REL-0000', /workspace root/],
 			['REL-0002, REL-0005', /REL-0005: target ticket is Removed/]
 		];
@@ -395,6 +395,88 @@ suite('Ticket relations on disk (CI-118)', () => {
 			await assert.rejects(engine.relationOps.editTicketLinkTo(ws, at('REL-0001'), text, 'User'), problem);
 		}
 		assert.deepStrictEqual(await Promise.all(['REL-0001', 'REL-0002', 'REL-0003'].map(id => read(at(id)))), before);
+	});
+
+	// CI-135: REL-0004 -> REL-0001 -> REL-0003 (Depends On); REL-0001 runs after its child REL-0011 (Follow Children on by default)
+	test('CI-135: a Depends On that closes a loop is refused with the path (2 and 3 tickets); nothing is written', async () => {
+		const before = await Promise.all(['REL-0001', 'REL-0003', 'REL-0004'].map(id => read(at(id))));
+		await assert.rejects(links({ src: ['REL-0003'], tgt: ['REL-0001'], action: 'add_links', type: 'depends_on' }), (err: Error) =>
+			err.message === 'REL-0003 would depend on itself through REL-0003 → REL-0001 → REL-0003; nothing was changed.');
+		await assert.rejects(links({ src: ['REL-0003'], tgt: ['REL-0002', 'REL-0004'], action: 'set_links', type: 'depends_on' }), (err: Error) =>
+			err.message === 'REL-0003 would depend on itself through REL-0003 → REL-0004 → REL-0001 → REL-0003; nothing was changed.');
+		assert.deepStrictEqual(await Promise.all(['REL-0001', 'REL-0003', 'REL-0004'].map(id => read(at(id)))), before);
+		// a loop-free entry still works; an entry already there is not checked again
+		const ok = await links({ src: ['REL-0003'], tgt: ['REL-0002'], action: 'add_links', type: 'depends_on' });
+		assert.strictEqual(ok.success, true);
+	});
+
+	test('CI-135: a child depending on a parent that runs after its children is a loop; with the switch off, or an independent child, it is not', async () => {
+		await assert.rejects(links({ src: ['REL-0001/REL-0011'], tgt: ['REL-0001'], action: 'add_links', type: 'depends_on' }), (err: Error) =>
+			err.message === 'REL-0011 would depend on itself through REL-0011 → REL-0001 → REL-0011 (REL-0001 runs after its children finish, and REL-0011 is one of them); nothing was changed.');
+		// a grandchild depending on its grandparent: the parent waits for it, the grandparent for the parent
+		await write(at('REL-0001', 'REL-0011', 'REL-0012'), ticketMd('REL-0012'));
+		await assert.rejects(links({ src: ['REL-0012'], tgt: ['REL-0001'], action: 'add_links', type: 'depends_on' }), /REL-0012 → REL-0001 → REL-0011 → REL-0012 \(REL-0001 runs after its children finish, and REL-0011 is one of them; REL-0011 runs after its children finish, and REL-0012 is one of them\)/);
+		// the parent depending on its own child is no loop (it already waits for it)
+		assert.strictEqual((await links({ src: ['REL-0001'], tgt: ['REL-0011'], action: 'add_links', type: 'depends_on' })).success, true);
+		await links({ src: ['REL-0001'], tgt: ['REL-0011'], action: 'remove_links', type: 'depends_on' });
+		await write(at('REL-0001'), (await read(at('REL-0001'))).replace('- **Depends On**: REL-0003', '- **Depends On**: REL-0003\n- **Run After Children**: Off'));
+		assert.strictEqual((await links({ src: ['REL-0012'], tgt: ['REL-0001'], action: 'add_links', type: 'depends_on' })).success, true, 'REL-0001 does not wait for its children');
+		await write(at('REL-0001'), (await read(at('REL-0001'))).replace('- **Run After Children**: Off', '- **Follow Children**: On'));
+		await write(at('REL-0001', 'REL-0011'), (await read(at('REL-0001', 'REL-0011'))) + '- **Independent from Parent**: Yes\n');
+		assert.strictEqual((await links({ src: ['REL-0001/REL-0011'], tgt: ['REL-0001'], action: 'add_links', type: 'depends_on' })).success, true, 'an independent child does not count');
+	});
+
+	test('CI-135: invalid entries are no edges; a Link To back to a ticket that links here is refused', async () => {
+		await write(at('REL-0001'), ticketMd('REL-0001', { linkTo: 'REL-0002', dependsOn: 'REL-0003 (Invalid)' }));
+		assert.strictEqual((await links({ src: ['REL-0003'], tgt: ['REL-0001'], action: 'add_links', type: 'depends_on' })).success, true);
+		const before = await Promise.all(['REL-0001', 'REL-0002'].map(id => read(at(id))));
+		await assert.rejects(links({ src: ['REL-0002'], tgt: ['REL-0001'], action: 'add_links' }), (err: Error) =>
+			err.message === 'REL-0001 already links to REL-0002 (it is in REL-0002\'s Linked By); two tickets link only one way; nothing was changed.');
+		await assert.rejects(links({ src: ['REL-0002'], tgt: ['REL-0003', 'REL-0001'], action: 'set_links' }), /REL-0001 already links to REL-0002/);
+		assert.deepStrictEqual(await Promise.all(['REL-0001', 'REL-0002'].map(id => read(at(id)))), before);
+		await assert.rejects(links({ src: ['REL-0002'], tgt: ['REL-0002'], action: 'add_links' }), /REL-0002: a ticket cannot link to itself/);
+	});
+
+	test('CI-135: the check reports each loop once with its path and two tickets linking to each other; neither is fixed automatically', async () => {
+		await write(at('REL-0003'), ticketMd('REL-0003', { linkedBy: 'REL-0011, REL-0004', dependsOn: 'REL-0004' }));
+		await write(at('REL-0002'), ticketMd('REL-0002', { linkedBy: 'REL-0001', linkTo: 'REL-0001' }));
+		await write(at('REL-0001'), ticketMd('REL-0001', { linkTo: 'REL-0002', linkedBy: 'REL-0002', dependsOn: 'REL-0003' }));
+		await write(at('REL-0001', 'REL-0011'), ticketMd('REL-0011', { linkTo: 'REL-0003', dependsOn: 'REL-0002 (Invalid)' }));
+		const report = await engine.checkTicketRelations({ workspace_id: 'REL-0000' });
+		const cycles = report.issues.filter(i => i.problem === 'dependency_cycle');
+		assert.deepStrictEqual(cycles.map(i => [i.ticket_id, i.field, i.value, i.fixable]), [['REL-0001', 'Depends On', 'REL-0003', false]]);
+		assert.strictEqual(cycles[0].message, 'These tickets wait for each other: REL-0001 → REL-0003 → REL-0004 → REL-0001. None of them can run after the others; remove one Depends On entry to break the loop');
+		const mutual = report.issues.filter(i => i.problem === 'mutual_link');
+		assert.deepStrictEqual(mutual.map(i => [i.ticket_id, i.value, i.fixable]), [['REL-0001', 'REL-0002', false]]);
+		assert.match(mutual[0].message, /REL-0001 and REL-0002 link to each other/);
+		const fix = await engine.relationOps.fixRelationIssues(ws, 'User');
+		assert.ok(fix.not_fixed.some(i => i.problem === 'dependency_cycle') && fix.not_fixed.some(i => i.problem === 'mutual_link'));
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0003')), 'Depends On'), ['REL-0004'], 'nothing removed');
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Link To'), ['REL-0001']);
+	});
+
+	test('CI-135 (UI-107): the page editors say plainly when the own ID is typed; Depends On uses the tool rules and keeps the typed order', async () => {
+		await assert.rejects(engine.relationOps.editTicketDependsOn(ws, at('REL-0002'), 'REL-0003, rel-0002', 'User'), (err: Error) => err.message === 'A ticket can\'t depend on itself.');
+		await assert.rejects(engine.relationOps.editTicketLinkTo(ws, at('REL-0002'), 'REL-0002', 'User'), (err: Error) => err.message === 'A ticket can\'t link to itself.');
+		const before = await read(at('REL-0003'));
+		await assert.rejects(engine.relationOps.editTicketDependsOn(ws, at('REL-0003'), 'REL-0002, REL-0004', 'User'), (err: Error) =>
+			err.message === 'REL-0003 would depend on itself through REL-0003 → REL-0004 → REL-0001 → REL-0003; nothing was changed.');
+		await assert.rejects(engine.relationOps.editTicketDependsOn(ws, at('REL-0003'), 'REL-0777', 'User'), /Nothing was changed\. REL-0777: target ticket not found/);
+		assert.strictEqual(await read(at('REL-0003')), before);
+		await assert.rejects(engine.relationOps.editTicketLinkTo(ws, at('REL-0002'), 'REL-0001', 'User'), /REL-0001 already links to REL-0002/);
+		await write(at('REL-0002'), ticketMd('REL-0002', { linkedBy: 'REL-0001', dependsOn: 'REL-0009 (Invalid)' }));
+		const r = await engine.relationOps.editTicketDependsOn(ws, at('REL-0002'), 'REL-0004, REL-0009 (Invalid), REL-0003', 'User');
+		assert.deepStrictEqual(r, { added: ['REL-0004', 'REL-0003'], removed: [] });
+		assert.ok((await read(at('REL-0002'))).includes('- **Depends On**: REL-0004, REL-0009 (Invalid), REL-0003'));
+	});
+
+	test('CI-135: the pickers leave out the tickets that wait for this one (directly, through others, or as a parent) and those that link to it', async () => {
+		const ids = async (p: Promise<{ id: string }[]>) => (await p).map(t => t.id).sort();
+		assert.deepStrictEqual(await ids(engine.relationOps.ticketsWaitingFor(at('REL-0003'))), ['REL-0001', 'REL-0004']);
+		assert.deepStrictEqual(await ids(engine.relationOps.ticketsWaitingFor(at('REL-0001', 'REL-0011'))), ['REL-0001', 'REL-0004']);
+		assert.deepStrictEqual(await ids(engine.relationOps.ticketsWaitingFor(at('REL-0002'))), []);
+		assert.deepStrictEqual(await ids(engine.relationOps.ticketsLinkingTo(at('REL-0002'))), ['REL-0001']);
+		assert.deepStrictEqual(await ids(engine.relationOps.ticketsLinkingTo(at('REL-0003'))), ['REL-0004', 'REL-0011']);
 	});
 
 	test('UI-105b: link changes read only the named tickets through the ticket index; a stale or missing index entry falls back to a full scan', async () => {
@@ -453,6 +535,48 @@ suite('Ticket relations on disk (CI-118)', () => {
 		edit = id => id === 'REL-0003' ? '' : undefined;
 		const r4 = await ops.manageLinks(ws, ['REL-0002'], ['REL-0003'], 'add_links', 'link', 'User');
 		assert.deepStrictEqual([r4.success, readRelationIds(await read(at('REL-0003')), 'Linked By'), scans], [true, ['REL-0011', 'REL-0004', 'REL-0002'], 3]);
+	});
+
+	test('CI-135: a loop across workspaces is refused, on the ticket index and on a full scan, and reported by the check', async () => {
+		const other = URI.file('/other');
+		await fileService.writeFile(URI.joinPath(other, '.agents', 'ticket.md'), VSBuffer.fromString('# Other Space\n\n- **Ticket ID**: OTH-0000\n- **Ticket Type**: workspace\n'));
+		await fileService.writeFile(URI.joinPath(other, 'OTH-0001', '.agents', 'ticket.md'), VSBuffer.fromString(ticketMd('OTH-0001', { dependsOn: 'REL-0004' })));
+		const scanner = new TicketRelationOps(fileService, { getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO } as unknown as IWorkspacesExplorerService);
+		const indexOf = async (root: URI) => {
+			const nodes = new Map<string, { resource: URI; ticketId: string; title: string; type: string; removed: boolean; children: unknown[] }>();
+			const top: unknown[] = [];
+			for (const t of await scanner.scanWorkspaceTickets(root)) {
+				if (!t.isWorkspaceRoot) {
+					const n = { resource: t.folderUri, ticketId: t.id, title: t.title, type: t.type, removed: t.removed, children: [] };
+					nodes.set(t.folderUri.path, n);
+					(nodes.get(t.folderUri.path.slice(0, t.folderUri.path.lastIndexOf('/')))?.children ?? top).push(n);
+				}
+			}
+			return { truncated: false, children: top };
+		};
+		let scans = 0;
+		for (const indexed of [true, false]) {
+			const service = {
+				getWorkspaces: async () => [{ name: 'Rel', code: 'REL', uri: ws }, { name: 'Other', code: 'OTH', uri: other }],
+				getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO,
+				getTicketSubtreeSummary: indexed ? indexOf : async () => { throw new Error('no index'); },
+				refreshCaches: () => { }
+			} as unknown as IWorkspacesExplorerService;
+			const ops = new TicketRelationOps(fileService, service);
+			const scan0 = ops.scanWorkspaceTickets.bind(ops);
+			ops.scanWorkspaceTickets = async (root: URI) => { scans++; return scan0(root); };
+			scans = 0;
+			await assert.rejects(ops.manageLinks(ws, ['REL-0003'], ['OTH-0001'], 'add_links', 'depends_on', 'User'), (err: Error) =>
+				err.message === 'REL-0003 would depend on itself through REL-0003 → OTH-0001 → REL-0004 → REL-0001 → REL-0003; nothing was changed.' || assert.fail(err.message));
+			await assert.rejects(ops.manageLinks(ws, ['REL-0004'], ['OTH-0001'], 'add_links', 'depends_on', 'User'), /REL-0004 would depend on itself through REL-0004 → OTH-0001 → REL-0004;/);
+			assert.strictEqual(scans > 0, !indexed, indexed ? 'the index answers: no full scan' : 'no index: full scans');
+		}
+		assert.deepStrictEqual([readRelationIds(await read(at('REL-0003')), 'Depends On'), readRelationIds(await read(at('REL-0004')), 'Depends On')], [[], ['REL-0001']], 'nothing written');
+		// planted: the check finds the loop through the other workspace
+		await write(at('REL-0004'), ticketMd('REL-0004', { linkTo: 'REL-0011, REL-0003', dependsOn: 'REL-0001, OTH-0001' }));
+		const ops = new TicketRelationOps(fileService, { getWorkspaces: async () => [{ name: 'Rel', code: 'REL', uri: ws }, { name: 'Other', code: 'OTH', uri: other }], getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO } as unknown as IWorkspacesExplorerService);
+		const report = await ops.checkRelations(ws);
+		assert.deepStrictEqual(report.issues.filter(i => i.problem === 'dependency_cycle').map(i => [i.ticket_id, i.message.split(':')[1].split('.')[0].trim()]), [['REL-0004', 'REL-0004 → OTH-0001 → REL-0004']]);
 	});
 
 	test('UI-105: the picker workspaces come without their tickets (current first); loadTickets reads the cached ticket index, not every ticket.md', async () => {
