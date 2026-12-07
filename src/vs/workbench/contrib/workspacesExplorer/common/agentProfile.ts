@@ -17,7 +17,7 @@
  * The System Prompt keeps one line per line of its value (one numbered item per line), like the Ticket Prompt.
  */
 
-import { readTicketBlockValue, replaceTicketBlockValue } from './ticketDescription.js';
+import { readTicketBlockValue, replaceTicketBlockValue, replaceTicketReadmeDescription } from './ticketDescription.js';
 import { readTopLevelMetadata } from './workspaceLifecycle.js';
 
 export const AGENT_MODEL_FIELD_KEY = 'AI Model';
@@ -251,4 +251,84 @@ export function applyAgentProfileUpdate(i: IAgentProfileUpdateInput): IAgentProf
 	}
 	const prompt = normalizeSystemPrompt(i.value);
 	return { ticketMd: i.ticketMd, instructionMd: setAgentSystemPrompt(i.instructionMd, prompt), registry: { systemPrompt: prompt } };
+}
+
+/**
+ * UI-101: what an edit of the registered agent (the Agents view's edit dialog, `IAgentsManagerService.updateAgent`)
+ * changes in the agent's files. Only the given fields are written; every other line (Status, Priority, relations,
+ * Ticket Path, custom values, ...) is kept.
+ */
+export interface IAgentRegistryEdit {
+	/** README.md `- **Title**:`. */
+	readonly title?: string;
+	/** The dialog's "Role & Description": README.md `- **Description**:`, and ticket.md `- **Agent Role**:` when that line exists (and the value is one valid role line). */
+	readonly role?: string;
+	/** instruction.md System Prompt block. */
+	readonly systemPrompt?: string;
+	/** ticket.md `- **AI Model**:` + `- **AI Provider**:`. */
+	readonly model?: { readonly modelId: string; readonly providerId: string };
+}
+
+export interface IAgentTicketFiles {
+	readonly ticketMd: string;
+	readonly instructionMd: string;
+	readonly readmeMd: string;
+}
+
+/** UI-101: applies an {@link IAgentRegistryEdit} to an agent's files with the line setters (nothing else changes). */
+export function applyAgentRegistryEdit(files: IAgentTicketFiles, edit: IAgentRegistryEdit): IAgentTicketFiles {
+	let { ticketMd, instructionMd, readmeMd } = files;
+	const title = edit.title?.replace(/[\r\n]+/g, ' ').trim();
+	if (title) {
+		readmeMd = setAgentProfileLine(readmeMd, 'Title', title, ['Ticket Type']);
+	}
+	if (edit.role !== undefined) {
+		const described = replaceTicketReadmeDescription(readmeMd, edit.role);
+		readmeMd = described.found ? described.content : setAgentProfileLine(readmeMd, 'Description', edit.role, ['Title', 'Ticket Type']);
+		if (readTopLevelMetadata(ticketMd, AGENT_ROLE_FIELD_KEY) !== undefined) {
+			const r = checkAgentRole(edit.role);
+			if (typeof r !== 'string') {
+				ticketMd = setAgentProfileLine(ticketMd, AGENT_ROLE_FIELD_KEY, r.role);
+			}
+		}
+	}
+	if (edit.systemPrompt !== undefined) {
+		instructionMd = setAgentSystemPrompt(instructionMd, edit.systemPrompt);
+	}
+	if (edit.model?.modelId) {
+		ticketMd = setAgentProfileLine(ticketMd, AGENT_MODEL_FIELD_KEY, edit.model.modelId, ['Current AI Agent']);
+		if (edit.model.providerId) {
+			ticketMd = setAgentProfileLine(ticketMd, AGENT_PROVIDER_FIELD_KEY, edit.model.providerId, [AGENT_MODEL_FIELD_KEY]);
+		}
+	}
+	return { ticketMd, instructionMd, readmeMd };
+}
+
+/**
+ * UI-101: the {@link IAgentRegistryEdit} between two versions of a registered agent: only the fields that changed
+ * (a status-only update writes nothing).
+ */
+export function agentRegistryEditOf(before: IAgentRegistryFields, after: IAgentRegistryFields): IAgentRegistryEdit {
+	const titleOf = (a: IAgentRegistryFields) => (a.title || a.name || '').trim();
+	const same = (x: string | undefined, y: string | undefined) => (x ?? '').trim() === (y ?? '').trim();
+	const modelChanged = !!after.model?.modelId && (after.model.modelId !== before.model?.modelId || after.model.providerId !== before.model?.providerId);
+	return {
+		...(titleOf(after) && titleOf(after) !== titleOf(before) ? { title: titleOf(after) } : {}),
+		...(after.role !== undefined && !same(after.role, before.role) ? { role: after.role } : {}),
+		...(after.systemPrompt !== undefined && !same(after.systemPrompt, before.systemPrompt) ? { systemPrompt: after.systemPrompt } : {}),
+		...(modelChanged && after.model ? { model: { modelId: after.model.modelId, providerId: after.model.providerId } } : {}),
+	};
+}
+
+/** The fields of a registered agent (`IAgentItem`) that {@link agentRegistryEditOf} compares. */
+export interface IAgentRegistryFields {
+	readonly name?: string;
+	readonly title?: string;
+	readonly role?: string;
+	readonly systemPrompt?: string;
+	readonly model?: { readonly modelId: string; readonly providerId: string };
+}
+
+export function isEmptyAgentRegistryEdit(edit: IAgentRegistryEdit): boolean {
+	return edit.title === undefined && edit.role === undefined && edit.systemPrompt === undefined && edit.model === undefined;
 }

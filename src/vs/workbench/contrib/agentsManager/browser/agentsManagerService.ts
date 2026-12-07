@@ -14,6 +14,8 @@ import { IAgentItem, IAgentProfilePatch, IAgentsManagerService, AgentScopeType, 
 import { IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
+import { agentRegistryEditOf } from '../../workspacesExplorer/common/agentProfile.js';
+import { writeAgentRegistryEdit } from '../../workspacesExplorer/browser/agentProfileOps.js';
 
 const STORAGE_KEY = 'workbench.agentsManager.agents';
 
@@ -29,6 +31,7 @@ export class AgentsManagerService extends Disposable implements IAgentsManagerSe
 	private _agents: IAgentItem[] = [];
 
 	private activeUserEmail: string = '';
+	private _userResolved = false;
 	private readonly activeUserInitPromise: Promise<void>;
 
 	constructor(
@@ -111,7 +114,10 @@ export class AgentsManagerService extends Disposable implements IAgentsManagerSe
 				newUserIdentifier = (match ? match[1] : label).trim().toLowerCase();
 			}
 
-			if (newUserIdentifier !== this.activeUserEmail) {
+			// UI-101: the first pass always loads (signed out, '' equals the initial value and the stored agents were never
+			// read; the Agents view stayed empty), like the credential service
+			if (newUserIdentifier !== this.activeUserEmail || !this._userResolved) {
+				this._userResolved = true;
 				this.activeUserEmail = newUserIdentifier;
 				this._loadAgents();
 				this._onDidChangeAgents.fire();
@@ -287,6 +293,7 @@ export class AgentsManagerService extends Disposable implements IAgentsManagerSe
 	async updateAgent(updated: IAgentItem): Promise<void> {
 		const idx = this._agents.findIndex(a => a.id === updated.id);
 		if (idx !== -1) {
+			const before = this._enrichAgent(this._agents[idx]);
 			const folderBasename = updated.folderPath ? updated.folderPath.split(/[\\/]/).filter(Boolean).pop() : undefined;
 			const resolvedTicketId = updated.ticketId || this._agents[idx].ticketId || folderBasename || updated.name;
 			const resolvedTitle = updated.title || updated.name;
@@ -302,23 +309,30 @@ export class AgentsManagerService extends Disposable implements IAgentsManagerSe
 			if (updated.folderPath) {
 				try {
 					const folderUri = URI.file(updated.folderPath);
-					await this.entityPersistenceService.writeEntity4MDFiles({
-						entityUri: folderUri.toString(),
-						entityName: resolvedTicketId,
-						title: resolvedTitle,
-						entityType: 'agent',
-						ownerAccount: this.activeUserEmail || 'unauthenticated',
-						description: updated.role,
-						systemPrompt: updated.systemPrompt,
-						role: updated.role,
-						modelName: updated.model?.modelId || resolveDefaultModelId(updated.model?.providerId, 'gemini-2.5-flash'),
-						avatarIcon: updated.avatarIcon,
-						scopeType: updated.scopeType,
-						scopeId: updated.scopeId,
-						scopeName: updated.scopeName
-					}, folderUri, false);
+					// UI-101: only the fields that changed are written, line by line; every other line of the agent's
+					// files is kept (regenerating the files lost AI Model / AI Provider / Agent Role, relations, Status, ...)
+					const edit = agentRegistryEditOf(before, { ...updated, title: resolvedTitle });
+					const patched = await writeAgentRegistryEdit(this.fileService, folderUri, edit, 'User');
+					if (!patched) {
+						// No ticket files yet: create them
+						await this.entityPersistenceService.writeEntity4MDFiles({
+							entityUri: folderUri.toString(),
+							entityName: resolvedTicketId,
+							title: resolvedTitle,
+							entityType: 'agent',
+							ownerAccount: this.activeUserEmail || 'unauthenticated',
+							description: updated.role,
+							systemPrompt: updated.systemPrompt,
+							role: updated.role,
+							modelName: updated.model?.modelId || resolveDefaultModelId(updated.model?.providerId, 'gemini-2.5-flash'),
+							avatarIcon: updated.avatarIcon,
+							scopeType: updated.scopeType,
+							scopeId: updated.scopeId,
+							scopeName: updated.scopeName
+						}, folderUri, false);
+					}
 				} catch (err) {
-					console.error('Failed to update agent 4-MD files via persistence engine', err);
+					console.error('Failed to update agent 4-MD files', err);
 				}
 			}
 

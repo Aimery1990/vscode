@@ -15151,6 +15151,22 @@ ${rawErr}
 			dropHintSub.appendChild(filePathSubText);
 			dropZone.appendChild(dropHintSub);
 
+			// UI-101: the media file path is typed by hand too (Enter or "Use path"), or picked with "Browse..."
+			const pathInput = $<HTMLInputElement>('input.input-field.media-player-path-input', { type: 'text', 'data-field-key': fieldKey, 'aria-label': 'Media file path', placeholder: 'Type a file path (absolute, or relative to the ticket folder)', spellcheck: 'false', style: 'flex: 1; min-width: 160px; box-sizing: border-box; font-size: 11.5px; font-family: var(--vscode-editor-font-family, monospace); padding: 4px 8px; border-radius: 4px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, rgba(127,127,127,0.35));' });
+			pathInput.value = savedFilePath;
+			const usePathBtn = accButton('Use path', 'secondary', { small: true, className: 'media-player-use-path-btn', attrs: { 'data-field-key': fieldKey, title: 'Load the media file at the typed path and save it to this card' } });
+			const browseBtn = accButton('Browse...', 'secondary', { small: true, className: 'media-player-browse-btn', attrs: { 'data-field-key': fieldKey, title: 'Choose a media file on your computer' } });
+			const pathRow = $('div.media-player-path-row', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' },
+				$('span', { style: 'font-size: 11px; opacity: 0.8;' }, 'Path'),
+				pathInput, usePathBtn, browseBtn
+			);
+			if (this._isPreviewMode) {
+				pathInput.readOnly = true;
+				usePathBtn.disabled = true;
+				browseBtn.disabled = true;
+			}
+			dropZone.appendChild(pathRow);
+
 			const pickerBtnGroup = document.createElement('div');
 			pickerBtnGroup.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-shrink: 0;';
 			topPickerRow.appendChild(pickerBtnGroup);
@@ -15464,6 +15480,9 @@ ${rawErr}
 			};
 
 			const updateBadges = (fileName: string, filePath: string, kind: 'audio' | 'video', ext: string) => {
+				if (pathInput.ownerDocument.activeElement !== pathInput) {
+					pathInput.value = filePath;
+				}
 				if (fileName || filePath) {
 					const disp = fileName || (filePath.split(/[\\/]/).pop() || filePath);
 					fileNameLabel.textContent = disp;
@@ -15543,37 +15562,47 @@ ${rawErr}
 				cardSubtitlesPanel?.onMediaChanged();
 			};
 
-			const loadCardFromLocalPath = async (localPath: string, displayFileName?: string, persistToTicket: boolean = true) => {
+			/** A media path: absolute, a file:// URI, or relative to the ticket folder. */
+			const mediaUriOf = (cleanPath: string): URI => {
+				if (cleanPath.startsWith('file://')) {
+					return URI.parse(cleanPath);
+				}
+				if (cleanPath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(cleanPath)) {
+					return URI.file(cleanPath);
+				}
+				return this._entityUri ? URI.joinPath(this._entityUri, cleanPath) : URI.file(cleanPath);
+			};
+			/** UI-101: `storedPath` is what gets saved (a typed relative path stays relative, as the AI tool stores it). Returns whether the file was loaded. */
+			const loadCardFromLocalPath = async (localPath: string, displayFileName?: string, persistToTicket: boolean = true, storedPath?: string): Promise<boolean> => {
 				const cleanPath = (localPath || '').trim();
-				if (!cleanPath) { return; }
+				if (!cleanPath) { return false; }
 				const resolvedName = displayFileName || cleanPath.split(/[\\/]/).pop() || cleanPath;
 				const info = detectMediaFileInfo(resolvedName || cleanPath, card.getAttribute('data-media-mime') || '');
 				updateBadges(resolvedName, cleanPath, info.kind, info.ext);
 				try {
-					let fileUri: URI;
-					if (cleanPath.startsWith('file://')) {
-						fileUri = URI.parse(cleanPath);
-					} else if ((cleanPath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(cleanPath))) {
-						fileUri = URI.file(cleanPath);
-					} else if (this._entityUri) {
-						fileUri = URI.joinPath(this._entityUri, cleanPath);
-					} else {
-						fileUri = URI.file(cleanPath);
-					}
+					const fileUri = mediaUriOf(cleanPath);
 					if (!(await this._fileService.exists(fileUri))) {
 						showErr(`Media file not found at "${cleanPath}". Please re-select the local file.`);
-						return;
+						return false;
 					}
 					const content = await this._fileService.readFile(fileUri);
 					const rawBytes = content.value.buffer;
 					const safeBytes = new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
 					const blob = new Blob([safeBytes.slice(0)], { type: info.mimeType });
 					mountBlob(blob, resolvedName, fileUri.fsPath, info.mimeType);
+					if (storedPath) {
+						card.setAttribute('data-media-path', storedPath);
+						if (pathInput.ownerDocument.activeElement !== pathInput) {
+							pathInput.value = storedPath;
+						}
+					}
 					if (persistToTicket) {
 						await this._saveMediaPlayerDataFromCard(card, fieldKey);
 					}
+					return true;
 				} catch (err) {
 					showErr(`Failed to read local media file "${resolvedName}": ${(err as Error | undefined)?.message || err}`);
+					return false;
 				}
 			};
 
@@ -15738,8 +15767,7 @@ ${rawErr}
 				muteBtn.style.color = nextMuted ? '#f87171' : '#cbd5e1';
 			};
 
-			selectFileBtn.onclick = async (e: MouseEvent) => {
-				e.stopPropagation();
+			const browseForMediaFile = async () => {
 				try {
 					const picked = await this._fileDialogService.showOpenDialog({
 						canSelectFiles: true,
@@ -15761,6 +15789,58 @@ ${rawErr}
 					hiddenFileInput.click();
 				}
 			};
+			selectFileBtn.onclick = (e: MouseEvent) => {
+				e.stopPropagation();
+				void browseForMediaFile();
+			};
+			browseBtn.onclick = (e: MouseEvent) => {
+				e.preventDefault();
+				e.stopPropagation();
+				void browseForMediaFile();
+			};
+
+			// UI-101: a typed path: empty clears the card; a file that is missing or not audio / video is an error (nothing saved)
+			const applyTypedPath = async () => {
+				const typed = pathInput.value.trim();
+				if (typed === (card.getAttribute('data-media-path') || '')) {
+					return;
+				}
+				if (!typed) {
+					await clearCardMediaFile();
+					return;
+				}
+				const typedName = typed.split(/[\\/]/).pop() || typed;
+				if (!detectMediaFileInfo(typedName, '').isRecognizedMedia) {
+					showErr(`Unsupported file "${typedName}": type the path of an audio or video file (MP3, MP4, WAV, M4A, AAC, OGG, FLAC, WebM, MOV, etc.).`);
+					return;
+				}
+				// checked before anything changes on the card (a missing file leaves the card as it is)
+				if (!(await this._fileService.exists(mediaUriOf(typed)).catch(() => false))) {
+					showErr(`Media file not found at "${typed}". Type an absolute path, or a path relative to the ticket folder.`);
+					return;
+				}
+				hideErr();
+				await loadCardFromLocalPath(typed, typedName, true, typed);
+			};
+			usePathBtn.onclick = (e: MouseEvent) => {
+				e.preventDefault();
+				e.stopPropagation();
+				void applyTypedPath();
+			};
+			pathInput.onclick = e => e.stopPropagation();
+			pathInput.onkeydown = (e: KeyboardEvent) => {
+				// typing stays in the box; shortcuts with a modifier (Cmd+Shift+P, ...) still reach the workbench
+				if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+					e.stopPropagation();
+				}
+				if (e.key === 'Enter') {
+					e.preventDefault();
+					void applyTypedPath();
+				} else if (e.key === 'Escape') {
+					pathInput.value = card.getAttribute('data-media-path') || '';
+					hideErr();
+				}
+			};
 
 			hiddenFileInput.onchange = async () => {
 				const file = hiddenFileInput.files?.[0];
@@ -15771,6 +15851,10 @@ ${rawErr}
 
 			clearFileBtn.onclick = async (e: MouseEvent) => {
 				e.stopPropagation();
+				await clearCardMediaFile();
+			};
+			// UI-101: shared by "Clear" and an emptied path box (a code click on a destructive button is ignored by the page)
+			const clearCardMediaFile = async (): Promise<void> => {
 				cleanupCardMedia();
 				hideErr();
 				card.setAttribute('data-media-path', '');
@@ -15877,7 +15961,7 @@ ${rawErr}
 			}
 
 			if (savedFilePath) {
-				await loadCardFromLocalPath(savedFilePath, savedFileName, false);
+				await loadCardFromLocalPath(savedFilePath, savedFileName, false, savedFilePath);
 			}
 		}
 	}
@@ -22772,6 +22856,23 @@ ${interpolatedPrompt}`;
 		return Array.from(holder.childNodes);
 	}
 
+	/**
+	 * UI-101: a prompt shown one item per line: each non-empty line is one block (inline markdown kept), with no blank
+	 * line or paragraph gap between them (`_renderMarkdown` leaves line-break text nodes and paragraph margins).
+	 */
+	private _renderPromptLines(text: string): Node[] {
+		const lines = text.replace(/\r\n?/g, '\n').split('\n').filter(l => l.trim() !== '');
+		return lines.map(line => {
+			const row = $('div.agent-system-prompt-line', { style: 'margin: 0; line-height: 1.6; white-space: pre-wrap;' }, ...this._renderMarkdown(line.replace(/\s+$/, '')));
+			for (const child of Array.from(row.children) as HTMLElement[]) {
+				child.style.marginTop = '0';
+				child.style.marginBottom = '0';
+				child.style.lineHeight = '1.6';
+			}
+			return row;
+		});
+	}
+
 	private _markdownToHtml(md: string): string {
 
 		if (!md) {
@@ -26029,8 +26130,12 @@ ${interpolatedPrompt}`;
 		const typePromptDisplay = (data.typePrompt && data.typePrompt !== 'None') ? data.typePrompt : '';
 
 		const isAgent = (data.ticketType || '').toLowerCase() === 'agent';
-		/** Status / Priority can be picked by hand on tickets (UI-18); agents and workspaces keep the read-only values. */
-		const canEditStatusPriority = !isAgent && !this._isPreviewMode && !!this._entityUri && (data.ticketType || '').toLowerCase() !== 'workspace';
+		/**
+		 * Status / Priority can be picked by hand on tickets (UI-18). UI-101: the workspace root ticket too: the AI tool
+		 * (anyagent_update_ticket /Attributes/Status, /Attributes/Priority) sets them on it, so the sparkle and the hand
+		 * pickers go together. An agent's Status is its run state (read-only).
+		 */
+		const canEditStatusPriority = !isAgent && !this._isPreviewMode && !!this._entityUri;
 		/** UI-100: an agent's Priority (it has the AI sparkle) is picked by hand too; its Status is its run state (read-only). */
 		const canEditPriority = canEditStatusPriority || (isAgent && !this._isPreviewMode && !!this._entityUri);
 		const canEditRelations = !isAgent && !this._isPreviewMode && !!this._entityUri;
@@ -26306,8 +26411,9 @@ ${interpolatedPrompt}`;
 											))
 										),
 										// UI-100: click to edit by hand (one item per line); the sparkle still asks the AI
-										$(canEditAgentProfile ? 'div.instruction-prompt-content.agent-system-prompt-content' : 'div.agent-system-prompt-content', { ...(canEditAgentProfile ? { 'data-prompt-key': 'System Prompt', 'data-current-prompt': agentSystemPrompt, title: 'Click to edit the System Prompt manually' } : {}), style: `font-size: 0.9em; opacity: 0.95; line-height: 1.6; font-family: var(--vscode-editor-font-family, monospace); white-space: pre-wrap; word-break: break-word;${canEditAgentProfile ? ' cursor: pointer;' : ''}` },
-											...(agentSystemPrompt ? this._renderMarkdown(agentSystemPrompt) : [$('span', { style: 'opacity: 0.45; font-style: italic;' }, canEditAgentProfile ? 'No System Prompt. Click to edit manually.' : 'No System Prompt.')])
+										// UI-101: one line per item, no blank line between them (the stored text is not changed)
+										$(canEditAgentProfile ? 'div.instruction-prompt-content.agent-system-prompt-content' : 'div.agent-system-prompt-content', { ...(canEditAgentProfile ? { 'data-prompt-key': 'System Prompt', 'data-current-prompt': agentSystemPrompt, title: 'Click to edit the System Prompt manually' } : {}), style: `font-size: 0.9em; opacity: 0.95; line-height: 1.6; font-family: var(--vscode-editor-font-family, monospace); word-break: break-word;${canEditAgentProfile ? ' cursor: pointer;' : ''}` },
+											...(agentSystemPrompt ? this._renderPromptLines(agentSystemPrompt) : [$('span', { style: 'opacity: 0.45; font-style: italic;' }, canEditAgentProfile ? 'No System Prompt. Click to edit manually.' : 'No System Prompt.')])
 										)
 									)
 								] : []),

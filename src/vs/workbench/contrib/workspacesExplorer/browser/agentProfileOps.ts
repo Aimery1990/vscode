@@ -5,7 +5,7 @@
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IAgentCredentialService, IAgentsManagerService, getGlobalDefaultModel, isNonChatModelId } from '../../agentsManager/common/agentsManager.js';
-import { AgentProfileField, AgentProfileValidationError, applyAgentProfileUpdate, IAgentModelChoice, IAgentProfileUpdateResult } from '../common/agentProfile.js';
+import { AgentProfileField, AgentProfileValidationError, applyAgentProfileUpdate, applyAgentRegistryEdit, IAgentModelChoice, IAgentProfileUpdateResult, IAgentRegistryEdit, isEmptyAgentRegistryEdit } from '../common/agentProfile.js';
 import { TicketChangeActorInput } from '../common/ticketChangeLog.js';
 import { readTopLevelMetadata } from '../common/workspaceLifecycle.js';
 import { writeTicketFiles } from './ticketChangeRecorder.js';
@@ -103,4 +103,36 @@ export async function writeAgentProfileField(o: IWriteAgentProfileFieldOptions):
 	}
 	await syncAgentRegistry(o.agents, o.folder, result.registry);
 	return result;
+}
+
+/**
+ * UI-101: writes an edit of the registered agent (the Agents view's edit dialog) into the agent's files with the line
+ * setters, so only the edited fields change (it used to regenerate ticket.md / instruction.md / README.md, which lost
+ * AI Model, AI Provider, Agent Role, relations, Status, custom values, ...). Returns false when the folder has no
+ * `.agents/ticket.md` (nothing written).
+ */
+export async function writeAgentRegistryEdit(fileService: IFileService, folder: URI, edit: IAgentRegistryEdit, actor: TicketChangeActorInput): Promise<boolean> {
+	const dir = URI.joinPath(folder, '.agents');
+	const ticketMdUri = URI.joinPath(dir, 'ticket.md');
+	const ticketMd = await readTicketFileResolvedIfExists(fileService, ticketMdUri);
+	if (ticketMd === undefined) {
+		return false;
+	}
+	if (isEmptyAgentRegistryEdit(edit)) {
+		return true;
+	}
+	const instructionMdUri = URI.joinPath(dir, 'instruction.md');
+	const readmeMdUri = URI.joinPath(dir, 'README.md');
+	const instructionMd = (await readTicketFileResolvedIfExists(fileService, instructionMdUri)) ?? '';
+	const readmeMd = (await readTicketFileResolvedIfExists(fileService, readmeMdUri)) ?? '';
+	const next = applyAgentRegistryEdit({ ticketMd, instructionMd, readmeMd }, edit);
+	const writes = [
+		...(next.ticketMd !== ticketMd ? [{ uri: ticketMdUri, content: next.ticketMd }] : []),
+		...(next.instructionMd !== instructionMd ? [{ uri: instructionMdUri, content: next.instructionMd }] : []),
+		...(next.readmeMd !== readmeMd ? [{ uri: readmeMdUri, content: next.readmeMd }] : []),
+	];
+	if (writes.length > 0) {
+		await writeTicketFiles(fileService, writes, actor);
+	}
+	return true;
 }

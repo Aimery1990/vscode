@@ -12,12 +12,17 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { Event } from '../../../../../base/common/event.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { IEntityPersistenceService } from '../../../entityPersistence/common/entityPersistence.js';
+import { IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
+import { AgentsManagerService } from '../../../agentsManager/browser/agentsManagerService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { IAgentCredentialService, IAgentProfilePatch, IAgentsManagerService, isNonChatModelId } from '../../../agentsManager/common/agentsManager.js';
+import { IAgentCredentialService, IAgentItem, IAgentProfilePatch, IAgentsManagerService, isNonChatModelId } from '../../../agentsManager/common/agentsManager.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
-import { agentProfileFieldOfPath, AgentProfileValidationError, applyAgentProfileUpdate, checkAgentModel, checkAgentRole, IAgentModelChoice, readAgentProfileFiles, setAgentSystemPrompt } from '../../common/agentProfile.js';
+import { agentProfileFieldOfPath, AgentProfileValidationError, agentRegistryEditOf, applyAgentProfileUpdate, applyAgentRegistryEdit, checkAgentModel, checkAgentRole, IAgentModelChoice, readAgentProfileFiles, setAgentSystemPrompt } from '../../common/agentProfile.js';
 import { extractTicketFields } from '../../common/ticketChangeLog.js';
 import { TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
 import { agentModelChoices, writeAgentProfileField } from '../../browser/agentProfileOps.js';
@@ -33,6 +38,17 @@ const CHOICES: IAgentModelChoice[] = [
 	{ modelId: 'gemini-2.5-flash', providerId: 'gemini', credentialId: 'c-g', source: 'G (gemini)' },
 	{ modelId: 'qwen-max', providerId: 'aliyun', credentialId: 'c-a', source: 'A (aliyun)' }
 ];
+
+/** UI-101: an agent ticket.md with every line a dialog save must keep. */
+const FULL_AGENT_TICKET_MD = [
+	'# AGT-0001', '', '## Overview', '', '- **Workspace ID**: AGT-0000', '- **Ticket ID**: AGT-0001', '- **Ticket Path**: AGT-0001', '- **Ticket Type**: agent', '- **Type Definition**: Agent', '',
+	'### Profile Data', '- **Created By**: User', '- **Created At**: 2026-12-01 09:00', '- **Last Updated At**: 2026-12-01 09:00', '- **Last Updated By**: User', '',
+	'### Self Defined Data (If any)', '- **Self Defined Data Structure**: .agents/entity_type/agent.yaml', '- **Self Defined Data Value**:', '  - **Notes**: keep me', '',
+	'- **Current AI Agent**: None', '- **AI Model**: gemini-2.5-flash', '- **AI Provider**: gemini', '- **Agent Role**: Reviewer', '- **Status**: busy', '- **Priority**: High', '- **Labels**: core', '- **Depends On**: AGT-0002', '- **Independent from Parent**: Yes', '',
+	'### Link', '- **Link To**: AGT-0002', '- **Linked By**: AGT-0003', ''
+].join('\n');
+/** The lines of FULL_AGENT_TICKET_MD that no dialog save may change (the dialog does not edit them). */
+const KEPT_AGENT_LINES = ['- **Ticket Path**: AGT-0001', '- **Type Definition**: Agent', '  - **Notes**: keep me', '- **Status**: busy', '- **Priority**: High', '- **Labels**: core', '- **Depends On**: AGT-0002', '- **Independent from Parent**: Yes', '- **Link To**: AGT-0002', '- **Linked By**: AGT-0003', '- **Created At**: 2026-12-01 09:00'];
 
 suite('Agent profile fields: AI Model, Agent Role, System Prompt (UI-100, ANYAG-0415)', () => {
 
@@ -97,6 +113,24 @@ suite('Agent profile fields: AI Model, Agent Role, System Prompt (UI-100, ANYAG-
 		} as unknown as IAgentCredentialService;
 		assert.deepStrictEqual((await agentModelChoices(creds)).map(c => `${c.modelId}|${c.providerId}`), ['gemini-2.5-flash|gemini', 'gemini-2.5-pro|gemini']);
 		assert.deepStrictEqual(await agentModelChoices(undefined), []);
+	});
+
+	test('UI-101: an edit of the registered agent changes only the edited lines', () => {
+		const files = { ticketMd: FULL_AGENT_TICKET_MD, instructionMd: INSTRUCTION_MD + '- **System Prompt**: Old\n', readmeMd: '# AGT-0001\n\n- **Ticket Type**: agent\n- **Title**: Agent\n- **Description**: An agent\n' };
+		assert.deepStrictEqual(applyAgentRegistryEdit(files, {}), files);
+		const next = applyAgentRegistryEdit(files, { title: 'Renamed', systemPrompt: 'New\n1. a', model: { modelId: 'qwen-max', providerId: 'aliyun' } });
+		assert.strictEqual(next.readmeMd, files.readmeMd.replace('Title**: Agent', 'Title**: Renamed'));
+		assert.strictEqual(next.ticketMd, FULL_AGENT_TICKET_MD.replace('AI Model**: gemini-2.5-flash', 'AI Model**: qwen-max').replace('AI Provider**: gemini', 'AI Provider**: aliyun'));
+		assert.strictEqual(readAgentProfileFiles(next.ticketMd, next.instructionMd).systemPrompt, 'New\n1. a');
+		// the dialog's Role & Description: README Description, and the Agent Role line (it exists)
+		const roled = applyAgentRegistryEdit(files, { role: 'Release reviewer' });
+		assert.ok(roled.readmeMd.includes('- **Description**: Release reviewer'));
+		assert.strictEqual(roled.ticketMd, FULL_AGENT_TICKET_MD.replace('Agent Role**: Reviewer', 'Agent Role**: Release reviewer'));
+		// only what changed between the two registry versions (a status-only update is no edit)
+		const base = { name: 'Agent', title: 'Agent', role: 'r', systemPrompt: 'p', model: { modelId: 'm', providerId: 'g' } };
+		assert.deepStrictEqual(agentRegistryEditOf(base, { ...base }), {});
+		assert.deepStrictEqual(agentRegistryEditOf(base, { ...base, title: 'T2', systemPrompt: 'p2' }), { title: 'T2', systemPrompt: 'p2' });
+		assert.deepStrictEqual(agentRegistryEditOf(base, { ...base, model: { modelId: 'm2', providerId: 'g' } }), { model: { modelId: 'm2', providerId: 'g' } });
 	});
 
 	suite('writers (the AI tool and the page share one code path)', () => {
@@ -171,6 +205,42 @@ suite('Agent profile fields: AI Model, Agent Role, System Prompt (UI-100, ANYAG-
 			assert.ok(ch && /User/.test(JSON.stringify(ch)), JSON.stringify(changes));
 			const before = await read('ticket.md');
 			await assert.rejects(writeAgentProfileField({ fileService, agents: agentsService(), credentials: undefined, folder: agentDir, ticketMdUri: file('ticket.md'), instructionMdUri: file('instruction.md'), field: 'Agent Role', value: '  ', actor: 'User' }), AgentProfileValidationError);
+			assert.strictEqual(await read('ticket.md'), before);
+		});
+
+		test('UI-101: saving the agent edit dialog (AgentsManagerService.updateAgent) keeps every other line of the agent files', async () => {
+			await write(file('ticket.md'), FULL_AGENT_TICKET_MD);
+			await write(file('instruction.md'), INSTRUCTION_MD + '- **System Prompt**: Old prompt\n');
+			const regenerated: unknown[] = [];
+			const storage = disposables.add(new InMemoryStorageService());
+			const service = disposables.add(new AgentsManagerService(
+				storage,
+				fileService,
+				{ getWorkspace: () => ({ folders: [] }) } as unknown as IWorkspaceContextService,
+				{ onDidChangeSnapshots: Event.None, getSnapshot: () => undefined, writeEntity4MDFiles: async (...args: unknown[]) => { regenerated.push(args); return agentDir; } } as unknown as IEntityPersistenceService,
+				{ onDidChangeSessions: Event.None, onDidRegisterAuthenticationProvider: Event.None, onDidChangeDeclaredProviders: Event.None, declaredProviders: [], getSessions: async () => [] } as unknown as IAuthenticationService
+			));
+			const registered: IAgentItem = { id: 'a1', name: 'Agent', title: 'Agent', role: 'An agent', systemPrompt: 'Old prompt', model: { providerId: 'gemini', modelId: 'gemini-2.5-flash' }, folderPath: agentDir.fsPath, scopeType: 'workspace', scopeName: 'Agents', status: 'idle', createdAt: 0, updatedAt: 0 } as unknown as IAgentItem;
+			storage.store('workbench.agentsManager.agents:unauthenticated', JSON.stringify([registered]), StorageScope.PROFILE, StorageTarget.USER);
+			const [agent] = await service.getAgents();
+			assert.strictEqual(agent?.id, 'a1');
+
+			// what agentEditorDialog does on "Save Changes": new title, prompt and model; role unchanged
+			await service.updateAgent({ ...agent, name: 'Agent Renamed', title: 'Agent Renamed', role: agent.role, systemPrompt: 'New prompt\n1. Read\n2. Report', model: { providerId: 'aliyun', modelId: 'qwen-max', credentialId: 'c-a' }, updatedAt: Date.now() });
+			const ticketMd = await read('ticket.md');
+			for (const line of KEPT_AGENT_LINES) {
+				assert.ok(ticketMd.includes(line), `kept: ${line}\n${ticketMd}`);
+			}
+			assert.deepStrictEqual(readAgentProfileFiles(ticketMd, await read('instruction.md')), { model: 'qwen-max', providerId: 'aliyun', role: 'Reviewer', systemPrompt: 'New prompt\n1. Read\n2. Report' });
+			const readme = await read('README.md');
+			assert.ok(readme.includes('- **Title**: Agent Renamed') && readme.includes('- **Description**: An agent') && readme.includes('- **Ticket ID**: AGT-0001'), readme);
+			assert.ok((await read('instruction.md')).includes('- **Ticket Type Prompt**: Agent rules'));
+			assert.deepStrictEqual(regenerated, [], 'the files are not regenerated');
+
+			// a status-only update (assignTaskToAgent / the pane) writes nothing
+			const before = await read('ticket.md');
+			const [again] = await service.getAgents();
+			await service.updateAgent({ ...again, status: 'busy' });
 			assert.strictEqual(await read('ticket.md'), before);
 		});
 	});
