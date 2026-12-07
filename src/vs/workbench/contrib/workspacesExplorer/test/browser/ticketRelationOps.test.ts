@@ -22,6 +22,7 @@ import { TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 import { readInvalidRelationIds, readRelationEntries, readRelationIds, readTicketPath } from '../../common/ticketRelations.js';
+import { TicketRelationOps } from '../../browser/ticketRelationOps.js';
 
 function ticketMd(id: string, rel: { linkTo?: string; linkedBy?: string; dependsOn?: string; status?: string; path?: string } = {}): string {
 	return [
@@ -394,5 +395,39 @@ suite('Ticket relations on disk (CI-118)', () => {
 			await assert.rejects(engine.relationOps.editTicketLinkTo(ws, at('REL-0001'), text, 'User'), problem);
 		}
 		assert.deepStrictEqual(await Promise.all(['REL-0001', 'REL-0002', 'REL-0003'].map(id => read(at(id)))), before);
+	});
+
+	test('UI-105: the picker workspaces come without their tickets (current first); loadTickets reads the cached ticket index, not every ticket.md', async () => {
+		const other = URI.file('/other');
+		await fileService.writeFile(URI.joinPath(other, '.agents', 'ticket.md'), VSBuffer.fromString('# Other Space\n\n- **Ticket ID**: OTH-0000\n- **Ticket Type**: workspace\n'));
+		const node = (id: string, folder: URI, updatedAt?: string, extra: object = {}) => ({ resource: folder, ticketId: id, title: `T ${id}`, type: 'task', removed: false, children: [], ...(updatedAt ? { recency: { updatedAt } } : {}), ...extra });
+		let summaryCalls = 0;
+		const service = {
+			getWorkspaces: async () => [{ name: 'Other', uri: other }, { name: 'Rel', code: 'REL', uri: ws }],
+			getTicketSubtreeSummary: async (root: URI) => {
+				summaryCalls++;
+				// tickets that exist only in the index: the picker must take them from there
+				return root.path === '/other'
+					? { truncated: true, children: [node('OTH-0001', URI.joinPath(other, 'OTH-0001'), '2026-12-02 10:00')] }
+					: {
+						truncated: false,
+						children: [node('REL-0101', at('REL-0101'), '2026-12-01 08:00', { children: [node('REL-0102', at('REL-0101', 'REL-0102'), '2026-12-03 08:00')] })],
+						folders: [{ resource: at('job_search'), name: 'job_search', children: [node('REL-0103', at('job_search', 'REL-0103'), undefined, { removed: true })] }]
+					};
+			}
+		} as unknown as IWorkspacesExplorerService;
+		const ops = new TicketRelationOps(fileService, service);
+		const list = await ops.listPickWorkspaces(ws);
+		assert.deepStrictEqual(list.map(w => [w.name, w.code, w.isCurrent]), [['Rel', 'REL', true], ['Other', 'OTH', false]], 'the code of a workspace without one comes from its root ticket ID');
+		assert.strictEqual(summaryCalls, 0, 'no tickets are read before loadTickets');
+		const mine = await list[0].loadTickets();
+		assert.deepStrictEqual(mine.tickets.map(t => [t.id, t.ticketPath, t.removed, typeof t.updated]), [
+			['REL-0101', 'REL-0101', false, 'number'], ['REL-0102', 'REL-0101/REL-0102', false, 'number'], ['REL-0103', 'job_search/REL-0103', true, 'undefined']
+		]);
+		assert.ok(mine.tickets[1].updated! > mine.tickets[0].updated!);
+		assert.strictEqual(mine.partial, false);
+		assert.strictEqual(summaryCalls, 1, 'only the current workspace was read');
+		const theirs = await list[1].loadTickets();
+		assert.deepStrictEqual([theirs.tickets.map(t => t.id), theirs.partial], [['OTH-0001'], true]);
 	});
 });

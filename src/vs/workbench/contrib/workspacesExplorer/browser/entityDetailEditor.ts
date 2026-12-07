@@ -64,7 +64,7 @@ import { agentModelChoices, writeAgentProfileField } from './agentProfileOps.js'
 import { addDynamicListEntry, DynamicListEntry, dynamicListSubFieldLabels, removeDynamicListEntry, renameDynamicListEntry } from '../common/dynamicListEdit.js';
 import { parseVoiceNoteValue, setVoiceNoteTranscript } from '../common/voiceNoteEdit.js';
 import { addAttachmentEntries, attachmentFileNameOf, IAttachmentEntry, removeAttachmentEntry, uniqueAttachmentName } from '../common/attachmentFieldEdit.js';
-import { ITicketPickCandidate, ITicketPopover, showTextValueEditor, showTicketRelationEditor, showValuePicker, ticketPickGroupLabel, workspacePickCandidates } from './ticketRelationEditor.js';
+import { ITicketPickSetup, ITicketPopover, showTextValueEditor, showTicketRelationEditor, showValuePicker, ticketPickGroupLabel } from './ticketRelationEditor.js';
 import { setCurrentAiAgentLine, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { DEPENDS_ON_PANEL_TEXT, FOLLOW_CHILDREN_PANEL_TEXT } from '../common/ticketCompletionRule.js';
@@ -6739,12 +6739,14 @@ export class EntityDetailEditor extends EditorPane {
 
 	/**
 	 * UI-99: the tickets a relation editor of this ticket offers (not itself, not a workspace root, not Removed). UI-102:
-	 * of every managed workspace, this ticket's workspace first.
+	 * of every managed workspace, this ticket's workspace first. UI-105: the workspaces come without their tickets; the
+	 * picker loads them from the Workspaces tree's cached ticket index, the other workspaces only when needed.
 	 */
-	private async _relationPickCandidates(pathForSharedIds: boolean): Promise<ITicketPickCandidate[]> {
+	private async _relationPickSetup(pathForSharedIds: boolean): Promise<ITicketPickSetup> {
 		const folder = this._entityUri;
 		const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
-		return folder && root ? workspacePickCandidates(await this._relationOps.listRelationWorkspaces(root), folder, pathForSharedIds) : [];
+		const workspaces = folder && root ? await this._relationOps.listPickWorkspaces(root) : [];
+		return { self: folder, pathForSharedIds, current: workspaces.find(w => w.isCurrent), others: workspaces.filter(w => !w.isCurrent) };
 	}
 
 	/**
@@ -6763,7 +6765,7 @@ export class EntityDetailEditor extends EditorPane {
 			placeholder: 'e.g. ANYAG-0120, ANYAG-0122',
 			inputLabel: 'Ticket IDs this ticket depends on',
 			hint: DEPENDS_ON_PANEL_TEXT,
-			loadCandidates: () => this._relationPickCandidates(false),
+			loadPicker: () => this._relationPickSetup(false),
 			save: async text => {
 				const target = this._ticketFileUri;
 				if (!target) {
@@ -6834,7 +6836,7 @@ export class EntityDetailEditor extends EditorPane {
 			placeholder: 'e.g. ANYAG-0120, ANYAG-0122',
 			inputLabel: 'Ticket IDs this ticket links to',
 			hint: 'Each linked ticket lists this one in its Linked By.',
-			loadCandidates: () => this._relationPickCandidates(true),
+			loadPicker: () => this._relationPickSetup(true),
 			save: async text => {
 				const folder = this._entityUri;
 				const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;

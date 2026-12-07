@@ -1538,7 +1538,9 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			} catch {
 				return [];
 			}
-			const dirs = children.filter(c => c.isDirectory && !c.name.startsWith('.') && !c.name.startsWith('~') && c.name !== 'node_modules' && c.name !== 'attachments');
+			// UI-105: a symlinked folder is not followed (a link to a parent folder made the scan repeat the whole tree
+			// down to the depth cap, filling the ticket index with copies of every ticket)
+			const dirs = children.filter(c => c.isDirectory && !c.isSymbolicLink && !c.name.startsWith('.') && !c.name.startsWith('~') && c.name !== 'node_modules' && c.name !== 'attachments');
 			const entries: ISubtreeLevelEntry[] = [];
 			const BATCH_SIZE = 25;
 			for (let i = 0; i < dirs.length; i += BATCH_SIZE) {

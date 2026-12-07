@@ -10,6 +10,8 @@ import { computeTicketPath, editRelationIds, formatBatchMoveProblems, IBatchMove
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from '../common/ticketChangeLog.js';
 import { readTicketStatus } from '../common/workspaceLifecycle.js';
+import { flattenTicketSubtree } from '../common/ticketSearch.js';
+import { parseTicketTimestamp } from '../common/ticketRecency.js';
 import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder.js';
 import { readTicketFileResolved, ticketConfigDirOf } from './ticketFieldFiles.js';
 import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
@@ -105,6 +107,28 @@ export interface IRelationWorkspace {
 	readonly code: string;
 	readonly isCurrent: boolean;
 	readonly tickets: readonly IWorkspaceTicket[];
+}
+
+/** UI-105: a ticket as the ticket picker sees it (see `ITicketPickSource`). */
+export interface IRelationPickTicket {
+	readonly id: string;
+	readonly title: string;
+	readonly type: string;
+	readonly ticketPath: string;
+	readonly folderUri: URI;
+	readonly removed: boolean;
+	readonly isWorkspaceRoot: boolean;
+	/** Last Updated At (else Created At), epoch ms; undefined when unknown. */
+	readonly updated?: number;
+}
+
+/** UI-105: a managed workspace for the ticket picker; its tickets are loaded only when asked (see `listPickWorkspaces`). */
+export interface IRelationPickWorkspace {
+	readonly root: URI;
+	readonly name: string;
+	readonly code: string;
+	readonly isCurrent: boolean;
+	loadTickets(): Promise<{ readonly tickets: readonly IRelationPickTicket[]; readonly partial: boolean }>;
 }
 
 /** UI-102: what a relation reference resolved to: one ticket, or why none. */
@@ -423,6 +447,52 @@ export class TicketRelationOps {
 			out.push(describe(m.root, await this.scanWorkspaceTickets(m.root), m, false));
 		}
 		return out;
+	}
+
+	/**
+	 * UI-105: the managed workspaces for the ticket picker, the one of `workspaceRoot` first, WITHOUT reading their
+	 * tickets: each comes with `loadTickets`, which reads them from the Workspaces tree's cached ticket index (the sub-tree
+	 * summary also used by the ticket search; scanned in parallel and kept fresh by the file watcher) instead of reading
+	 * every ticket.md one by one. `partial`: the index stopped at its size or depth cap.
+	 */
+	async listPickWorkspaces(workspaceRoot: URI): Promise<IRelationPickWorkspace[]> {
+		const managed = await this._managedWorkspaceRoots();
+		const ordered = [
+			{ root: workspaceRoot, info: managed.find(m => isEqual(m.root, workspaceRoot)), isCurrent: true },
+			...managed.filter(m => !isEqual(m.root, workspaceRoot)).map(m => ({ root: m.root, info: m as { name?: string; code?: string } | undefined, isCurrent: false }))
+		];
+		return Promise.all(ordered.map(async ({ root, info, isCurrent }): Promise<IRelationPickWorkspace> => {
+			let name = info?.name || '';
+			let code = info?.code && info.code !== 'None' ? info.code : '';
+			if (!name || !code) {
+				// one read: the root ticket's title and ID
+				const content = await readText(this.fileService, URI.joinPath(root, '.agents', 'ticket.md')) ?? await readText(this.fileService, URI.joinPath(root, 'ticket.md')) ?? '';
+				name ||= (content.match(/^#\s+(.+)$/m)?.[1] || '').trim();
+				code ||= ((content.match(/^-\s*\*\*Ticket ID\*\*:\s*([A-Za-z][A-Za-z0-9]*)-\d+\s*$/m)?.[1]) ?? '').toUpperCase();
+			}
+			return {
+				root, isCurrent,
+				name: name || basename(root),
+				code: code || basename(root),
+				loadTickets: () => this._pickTicketsOf(root)
+			};
+		}));
+	}
+
+	/** UI-105: the tickets of one workspace from the cached ticket index (see {@link listPickWorkspaces}). */
+	private async _pickTicketsOf(root: URI): Promise<{ tickets: IRelationPickTicket[]; partial: boolean }> {
+		const summary = await this.workspacesExplorerService.getTicketSubtreeSummary(root);
+		const tickets = flattenTicketSubtree(summary, { key: '', name: '', resource: root }).map((e): IRelationPickTicket => ({
+			id: e.ticketId,
+			title: e.title,
+			type: e.type || 'task',
+			ticketPath: computeTicketPath(root.path, e.resource.path) ?? e.resource.path,
+			folderUri: e.resource,
+			removed: e.removed,
+			isWorkspaceRoot: false,
+			updated: parseTicketTimestamp(e.recency?.updatedAt) ?? parseTicketTimestamp(e.recency?.createdAt)
+		}));
+		return { tickets, partial: summary.truncated };
 	}
 
 	/** UI-102: the tickets of every managed workspace except the one of `workspaceRoot`. */
