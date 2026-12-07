@@ -593,59 +593,30 @@ export class TicketRelationOps {
 	}
 
 	/**
-	 * UI-98: a person's edit of one ticket's Link To or Linked By list (the ticket page editor). The difference to the
-	 * current list goes through {@link manageLinks}, so validation, both sides and the records are those of the AI tool:
-	 * Link To adds / removes targets of this ticket; Linked By adds / removes this ticket in the Link To of the other
-	 * tickets. Additions are validated and written first: on a problem nothing is written and a
-	 * {@link TicketRelationValidationError} is thrown. Removing an entry whose ticket is gone (or not one ticket) edits
-	 * only this ticket's list. Entries that stay are kept as they are, an invalid one with its marker (CI-130).
+	 * UI-98: a person's edit of one ticket's Link To list (the ticket page editor). The difference to the current list
+	 * goes through {@link manageLinks}, so validation, both sides (the targets' Linked By) and the records are those of
+	 * the AI tool. Additions are validated and written first: on a problem nothing is written and a
+	 * {@link TicketRelationValidationError} is thrown. Entries that stay are kept as they are, an invalid one with its
+	 * marker (CI-130). UI-98b: Linked By is not edited by hand (it says which other tickets link here; it follows their
+	 * Link To).
 	 */
-	async editTicketRelationList(workspaceRoot: URI, ticketFolder: URI, field: 'Link To' | 'Linked By', nextValue: string, actor: TicketChangeActorInput): Promise<IEditTicketRelationListResult> {
+	async editTicketLinkTo(workspaceRoot: URI, ticketFolder: URI, nextValue: string, actor: TicketChangeActorInput): Promise<IEditTicketRelationListResult> {
 		const all = await this.scanWorkspaceTickets(workspaceRoot);
 		const own = all.find(t => isEqual(t.folderUri, ticketFolder));
 		if (!own) {
 			throw new TicketRelationValidationError('Nothing was changed. This ticket is not part of the workspace.', []);
 		}
-		const before = readRelationEntries(await readTicketFileResolved(this.fileService, own.ticketMdUri), field);
+		const before = readRelationEntries(await readTicketFileResolved(this.fileService, own.ticketMdUri), 'Link To');
 		const next = parseTicketRelationEntries(nextValue);
 		const added = next.filter(n => !n.invalid && !before.some(b => !b.invalid && sameTicketId(b.id, ticketIdOfRef(n.id)))).map(n => n.id);
 		const removed = before.filter(b => !next.some(n => sameTicketId(ticketIdOfRef(n.id), b.id))).map(b => b.id);
 		const result: IEditTicketRelationListResult = { added: [], removed: [], failed: [] };
-		const take = (r: IManageTicketLinksResult) => {
-			result.failed.push(...r.failed);
-		};
 		if (added.length > 0) {
-			take(field === 'Link To'
-				? await this.manageLinks(workspaceRoot, [own.ticketPath], added, 'add_links', 'link', actor)
-				: await this.manageLinks(workspaceRoot, added, [own.ticketPath], 'add_links', 'link', actor));
+			result.failed.push(...(await this.manageLinks(workspaceRoot, [own.ticketPath], added, 'add_links', 'link', actor)).failed);
 			result.added.push(...added.map(ticketIdOfRef));
 		}
 		if (removed.length > 0) {
-			if (field === 'Link To') {
-				take(await this.manageLinks(workspaceRoot, [own.ticketPath], removed, 'remove_links', 'link', actor));
-			} else {
-				const gone: string[] = [];
-				for (const id of removed) {
-					const source = this.findTicket(all, id);
-					if (source) {
-						take(await this.manageLinks(workspaceRoot, [source.ticketPath], [own.ticketPath], 'remove_links', 'link', actor));
-					} else {
-						gone.push(id);
-					}
-				}
-				if (gone.length > 0) {
-					try {
-						const text = await readTicketFileResolved(this.fileService, own.ticketMdUri);
-						const r = editRelationIds(text, 'Linked By', { remove: gone });
-						if (r.changed) {
-							await writeTicketFile(this.fileService, own.ticketMdUri, r.text, actor);
-						}
-					} catch (err) {
-						result.failed.push({ ticket_id: own.id, ticket_path: own.ticketPath, error: errorText(err) });
-					}
-					this.workspacesExplorerService.refreshCaches(workspaceRoot);
-				}
-			}
+			result.failed.push(...(await this.manageLinks(workspaceRoot, [own.ticketPath], removed, 'remove_links', 'link', actor)).failed);
 			result.removed.push(...removed);
 		}
 		return result;

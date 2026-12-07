@@ -12,7 +12,7 @@ import { parseTicketRelationEntries, sameTicketId, ticketIdOfRef } from '../comm
 import { ensureThemedControlRules, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
 
 /*
- * UI-98 / UI-99: the small editors of the ticket page's relation lists (Depends On, Link To, Linked By) and of the
+ * UI-98 / UI-99: the small editors of the ticket page's relation lists (Depends On, Link To; UI-98b: Linked By is read-only) and of the
  * Current AI Agent. One shared control: a text box with the entries (typed IDs still work, invalid entries keep their
  * marker) and a ticket picker below it (search by ID or title, click to add; several in a row).
  */
@@ -79,7 +79,7 @@ export function appendRelationRef(listText: string, ref: string): string {
 
 export interface ITicketRelationEditorOptions {
 	readonly anchor: HTMLElement;
-	/** The field name, shown as the editor title (`Depends On`, `Link To`, `Linked By`). */
+	/** The field name, shown as the editor title (`Depends On`, `Link To`). */
 	readonly field: string;
 	/** CSS class of the editor (e.g. `ticket-depends-on-editor`). */
 	readonly className: string;

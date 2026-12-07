@@ -6865,38 +6865,39 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
-	 * UI-98: the Link To / Linked By editor (same control as Depends On). Saving goes through the relation logic of the
-	 * AI tool (TicketRelationOps.manageLinks): both sides are written and recorded as the User; a problem (missing,
-	 * Removed, the ticket itself, the workspace root, an ID used by two folders) is shown in the editor and nothing is
-	 * written. Linked By edits the Link To of the other tickets. Invalid entries keep their marker.
+	 * UI-98: the Link To editor (same control as Depends On). Saving goes through the relation logic of the AI tool
+	 * (TicketRelationOps.manageLinks): both sides are written (the targets' Linked By) and recorded as the User; a
+	 * problem (missing, Removed, the ticket itself, the workspace root, an ID used by two folders) is shown in the editor
+	 * and nothing is written. Invalid entries keep their marker. UI-98b: Linked By has no editor (it follows the Link To
+	 * of the other tickets).
 	 */
-	private _showLinkListEditor(anchor: HTMLElement, field: 'Link To' | 'Linked By', raw: string | undefined): void {
+	private _showLinkToEditor(anchor: HTMLElement, raw: string | undefined): void {
 		const entries = parseTicketRelationEntries(raw && raw !== 'None' ? raw : '');
 		this._openSidebarPopover(() => showTicketRelationEditor({
 			anchor,
-			field,
-			className: field === 'Link To' ? 'ticket-link-to-editor' : 'ticket-linked-by-editor',
+			field: 'Link To',
+			className: 'ticket-link-to-editor',
 			text: entries.map(formatRelationEntry).join(', '),
 			placeholder: 'e.g. ANYAG-0120, ANYAG-0122',
-			inputLabel: field === 'Link To' ? 'Ticket IDs this ticket links to' : 'Ticket IDs that link to this ticket',
-			hint: field === 'Link To' ? 'Each linked ticket lists this one in its Linked By.' : 'Each ticket here gets this one in its Link To.',
+			inputLabel: 'Ticket IDs this ticket links to',
+			hint: 'Each linked ticket lists this one in its Linked By.',
 			loadCandidates: () => this._relationPickCandidates(true),
 			save: async text => {
 				const folder = this._entityUri;
 				const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
 				if (!folder || !root) {
-					return `${field} was not saved: this ticket is in no workspace.`;
+					return 'Link To was not saved: this ticket is in no workspace.';
 				}
 				try {
-					const r = await this._relationOps.editTicketRelationList(root, folder, field, text, 'User');
+					const r = await this._relationOps.editTicketLinkTo(root, folder, text, 'User');
 					if (r.failed.length > 0) {
-						this._notificationService.error(`${field} saved, but not every ticket was written: ${r.failed.map(f => `${f.ticket_id}: ${f.error}`).join('; ')}`);
+						this._notificationService.error(`Link To saved, but not every ticket was written: ${r.failed.map(f => `${f.ticket_id}: ${f.error}`).join('; ')}`);
 					}
 				} catch (err) {
 					if (err instanceof TicketRelationValidationError) {
-						return `${field} was not saved. ${err.message.replace(/^Nothing was changed\.\s*/, '')}`;
+						return `Link To was not saved. ${err.message.replace(/^Nothing was changed\.\s*/, '')}`;
 					}
-					return `Failed to save ${field}: ${(err as Error | undefined)?.message || err}`;
+					return `Failed to save Link To: ${(err as Error | undefined)?.message || err}`;
 				}
 				void this._resolvePathsAndLoadData();
 				return undefined;
@@ -26598,7 +26599,7 @@ ${interpolatedPrompt}`;
 									)
 								)),
 								// UI-98: edit by hand (same relation logic as the AI tool)
-								...(canEditRelations ? [this._sidebarEditButton('ticket-link-to-edit-btn', 'Link To', btn => this._showLinkListEditor(btn, 'Link To', data.linkTo))] : [])
+								...(canEditRelations ? [this._sidebarEditButton('ticket-link-to-edit-btn', 'Link To', btn => this._showLinkToEditor(btn, data.linkTo))] : [])
 							)
 						),
 						$('div.sidebar-value', { style: 'display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;' },
@@ -26607,9 +26608,8 @@ ${interpolatedPrompt}`;
 					),
 					$('div.sidebar-row', undefined,
 						$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-							$('span.sidebar-label', undefined, 'LINKED BY'),
-							// UI-98: edit by hand: adds / removes this ticket in the Link To of the other tickets
-							...(canEditRelations ? [this._sidebarEditButton('ticket-linked-by-edit-btn', 'Linked By', btn => this._showLinkListEditor(btn, 'Linked By', data.linkedBy))] : [])
+							// UI-98b: read-only: it lists the tickets whose Link To names this one (only they decide that)
+							$('span.sidebar-label', undefined, 'LINKED BY')
 						),
 						$('div.sidebar-value', { style: 'display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;' },
 							...this._renderTicketChips(data.linkedBy, allTickets, 'Linked By')
