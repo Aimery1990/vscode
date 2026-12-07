@@ -117,7 +117,7 @@ export class ListWorkspacesTool implements IToolImpl {
 			toolReferenceName: 'listWorkspaces',
 			displayName: localize('workspace.tool.list.displayName', "List Workspaces"),
 			userDescription: localize('workspace.tool.list.userDescription', "List the workspaces in the Workspaces pane"),
-			modelDescription: 'List the workspaces shown in the user\'s Workspaces pane (Managed Workspaces), each with its name, code (the ticket ID prefix, e.g. STOCK), workspace_id (code-0000, what the ticket tools take as workspace_id) and absolute folder path. Use it to check whether a workspace is already listed before creating or adding one, and to find the workspace_id for anyagent_create_ticket. missing: true means the folder no longer exists on disk.',
+			modelDescription: 'List the workspaces shown in the user\'s Workspaces pane (Managed Workspaces), each with its name, code (the ticket ID prefix, e.g. STOCK), workspace_id (code-0000, what the ticket tools take as workspace_id) and absolute folder path. Use it to check whether a workspace is already listed before creating or adding one, and to find the workspace_id for anyagent_create_ticket. A workspace whose folder no longer exists on disk is not listed (the Workspaces pane drops it too).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.listFlat,

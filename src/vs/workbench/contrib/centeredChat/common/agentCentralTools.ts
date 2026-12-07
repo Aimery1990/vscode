@@ -1,0 +1,96 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { IToolData } from '../../chat/common/tools/languageModelToolsService.js';
+
+/**
+ * CI-136: the ONE list of tools Agent Central gives its model (the same for Anthropic, OpenAI and Gemini). Whatever
+ * AnyAgent has an AI tool for, Agent Central can call it. `use` is the plain-words line the system prompt shows for
+ * each tool, so the model knows when to pick it.
+ *
+ * Besides this list, every other registered tool whose ID starts with `anyagent_` is given too (so a new AnyAgent tool
+ * is picked up without editing this file). A listed tool that is not registered in this build is simply left out.
+ */
+export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: string }[] = [
+	// Workspaces
+	{ id: 'anyagent_list_workspaces', use: 'List the workspaces in the user\'s Workspaces pane with name, code, workspace_id and folder path.' },
+	{ id: 'anyagent_create_workspace', use: 'Create a new workspace (name, parent folder, optional code and description); it appears in the Workspaces pane right away. Then create its tickets with anyagent_create_ticket.' },
+	{ id: 'anyagent_add_existing_workspace', use: 'Add a workspace folder that already exists on disk to the Workspaces pane (its files are not changed); returns the outcome and the reason when refused.' },
+	// Tickets
+	{ id: 'anyagent_get_ticket_data', use: 'Query current ticket values, metadata, field types, allowed workspace statuses, its parent (parent_ticket_path / parent_ticket_id) and its direct children sub-tickets; parent and children come from the folders (nothing stores them).' },
+	{ id: 'anyagent_get_ticket_history', use: 'Read the automatically recorded field change history of a ticket (who changed which field when, old -> new). Use it to learn what the user or a workflow changed since you last worked on the ticket.' },
+	{ id: 'anyagent_query_workspace_tree', use: 'Explore and search the hierarchical ticket/job tree of a workspace on-demand, optionally only below one ticket (parent_ticket_id: the ticket whose folder is searched) and with a keyword query.' },
+	{ id: 'anyagent_create_ticket', use: 'Create a new ticket (job, task, note, resume, workflow, custom types) inside a parent ticket: parent_ticket is the ID or Ticket Path of the ticket to create under, or \'/\' for the workspace root.' },
+	{ id: 'anyagent_update_ticket', use: 'Update standard attributes (/Title, /Status, /Description, /Custom/...), or custom card items. independent_from_parent: true marks a ticket (e.g. a test fixture) as not counting toward its parent\'s completion. run_after_dependencies / run_after_children (true / false) turn on or off "Run this ticket after the tickets above finish" / "Run this ticket after its children finish".' },
+	{ id: 'anyagent_delete_ticket', use: 'Mark a ticket and its sub-tickets as Removed (or move them to the OS Trash) after marking their entries in Link To / Linked By / Depends On of the other tickets (in any workspace) \' (Invalid)\' (kept, not removed; an invalid entry is no relation).' },
+	{ id: 'anyagent_move_ticket', use: 'Move a ticket (with its child tickets) under another ticket of the same workspace or to the workspace root; a ticket\'s parent is the folder that contains it.' },
+	{ id: 'anyagent_manage_links', use: 'Add, remove, or set Link To (both sides kept consistent) or Depends On of existing tickets (supports 1-to-N, N-to-1, N-to-M); a target may be a ticket of another workspace (named by its ID); missing or Removed targets are refused, and so are entries that would make tickets wait for each other (a Depends On loop, or a child depending on a parent that runs after its children) or make two tickets link to each other. Depends On never changes a status; with run_after_dependencies on (the default) the ticket runs by itself once every ticket it depends on has passed (run_after_dependencies: false turns that off).' },
+	{ id: 'anyagent_check_ticket_relations', use: 'Read-only check of a workspace: Link To / Linked By / Depends On naming missing or Removed tickets, one-sided links, missing or wrong Ticket Paths, tickets that wait for each other (dependency_cycle), two tickets linking to each other (mutual_link) (entries marked \' (Invalid)\' are not reported).' },
+	{ id: 'anyagent_run_ticket', use: 'Run one ticket exactly like its Run button (same last run record, same Check judging, same "After a run" status change). Only when the user asks to run it; returns success, the failed step and reason, each Check, the ignored failures and each step\'s output; a step with status "skipped" (reason "disabled") did NOT run, so never say it ran or executed normally. include_children: true runs its descendant tickets first (deepest first), then the ticket, and returns each one\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s final Status.' },
+	{ id: 'anyagent_operate_ticket_table', use: 'Read or change the rows of a Data Table card of a ticket (get the table, set / insert / update / delete rows, run a SQL query on its database). Use it for anything about Data Table rows; anyagent_update_ticket does not edit table rows one by one.' },
+	{ id: 'anyagent_manage_attachments', use: 'Put files into a ticket\'s Attachment card, list them, or remove them. Use it for anything about a ticket\'s attached files.' },
+	// Templates and credentials
+	{ id: 'anyagent_list_custom_modules', use: 'List existing custom modules (ticket templates), the Base Primitives catalog, and reusable classes.' },
+	{ id: 'anyagent_generate_custom_module', use: 'Create a new Custom Module (ticket template) or change an existing one: Type Definition, Type Prompt, statuses and cards composed from Base Primitives and Reusable Classes.' },
+	{ id: 'anyagent_toggle_custom_module_status', use: 'Disable (deactivate) or re-enable an existing custom module so it hides or shows in ticket type options.' },
+	{ id: 'anyagent_delete_custom_module', use: 'Permanently delete a custom module\'s template file from one scope (the global template, or one workspace\'s own copy).' },
+	{ id: 'anyagent_list_credentials', use: 'List the user\'s credentials (Settings → Credentials) by Title and item name only, with the {{credential:Title/item}} reference to put into secret component settings. You can never read credential values.' },
+	// Workflow runs (they need no running workflow: you start, watch, continue or stop one yourself)
+	{ id: 'anyagent_execute_workflow', use: 'Start a run of a flowchart workflow (workflow_uri = its absolute folder path or file:// URI). It returns right away with a runId; it does not wait for the end.' },
+	{ id: 'anyagent_get_workflow_state', use: 'See how a workflow run is going: status, current node, recent log lines and variables (by run_id, or the latest run of a workflow_uri).' },
+	{ id: 'anyagent_resume_workflow_step', use: 'Continue a workflow run that is paused (step mode) or waiting for a person (for example an Action Buttons gate: pass the button label as user_input).' },
+	{ id: 'anyagent_stop_workflow', use: 'Stop a running, paused or daemon workflow run.' },
+	// The Python built-ins, also callable as tools (they need no running workflow; they take workspace_uri = an absolute folder path, not a workspace code)
+	{ id: 'CREATE_TICKETS', use: 'Create one ticket from a template at a folder path (workspace_uri + target_path). Prefer anyagent_create_ticket; use this only when you already have the folder path.' },
+	{ id: 'GET_TICKET', use: 'Read ONE ticket (or one of its fields) by ID, name or path, with its folder (entityUri) and outputs.' },
+	{ id: 'GET_TICKETS', use: 'Find SEVERAL tickets by type, status, title or folder path (at least one filter), optionally only one field of each.' },
+	{ id: 'GET_OUTPUTS', use: 'Read the Output card values {label: value} of one ticket.' },
+	{ id: 'GET_PRIMITIVES_CATALOG', use: 'Read the live catalog of every component type and reusable class (what each one takes and returns).' },
+];
+
+/** The fixed tool IDs, in the order the model sees them. */
+export const AGENT_CENTRAL_TOOL_IDS: readonly string[] = AGENT_CENTRAL_TOOLS.map(t => t.id);
+
+/** Registered tools with this ID prefix are given to Agent Central even when they are not listed above. */
+export const AGENT_CENTRAL_TOOL_PREFIX = 'anyagent_';
+
+export interface IAgentCentralToolSource {
+	getTool(id: string): IToolData | undefined;
+	getAllToolsIncludingDisabled(): Iterable<IToolData>;
+}
+
+/**
+ * The tools Agent Central gives its model right now: the listed tools that are registered (in list order), then every
+ * other registered `anyagent_*` tool. A listed tool that is not registered is skipped (never an error).
+ */
+export function getAgentCentralToolData(source: IAgentCentralToolSource): IToolData[] {
+	const result: IToolData[] = [];
+	const seen = new Set<string>();
+	for (const id of AGENT_CENTRAL_TOOL_IDS) {
+		const tool = source.getTool(id);
+		if (tool && !seen.has(tool.id)) {
+			seen.add(tool.id);
+			result.push(tool);
+		}
+	}
+	const extra: IToolData[] = [];
+	for (const tool of source.getAllToolsIncludingDisabled()) {
+		if (tool.id.startsWith(AGENT_CENTRAL_TOOL_PREFIX) && !seen.has(tool.id)) {
+			seen.add(tool.id);
+			extra.push(tool);
+		}
+	}
+	extra.sort((a, b) => a.id.localeCompare(b.id));
+	return result.concat(extra);
+}
+
+/** The tool IDs of {@link getAgentCentralToolData}. */
+export function getAgentCentralToolIds(source: IAgentCentralToolSource): string[] {
+	return getAgentCentralToolData(source).map(t => t.id);
+}
+
+/** The "AVAILABLE ANYAGENT TOOLS" lines of the Agent Central system prompt, one tool per line. */
+export function describeAgentCentralToolsForPrompt(): string {
+	return AGENT_CENTRAL_TOOLS.map(t => `- ${t.id}: ${t.use}`).join('\n');
+}

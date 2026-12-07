@@ -43,11 +43,21 @@ export class ListCredentialsTool implements IToolImpl {
 	}
 
 	async invoke(_invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
-		const data = await buildCredentialListForAi(this.vault);
-		return {
-			content: [{ kind: 'text', value: JSON.stringify(data, undefined, 2) }],
-			toolResultMessage: `Found ${data.credentials.length} credential(s) (names only).`
-		};
+		try {
+			const data = await buildCredentialListForAi(this.vault);
+			return {
+				content: [{ kind: 'text', value: JSON.stringify(data, undefined, 2) }],
+				toolResultMessage: `Found ${data.credentials.length} credential(s) (names only).`
+			};
+		} catch (err) {
+			// CI-136: a failure is an {error} result like every other tool, never a thrown exception
+			const error = `Failed to list credentials: ${(err as Error)?.message || err}`;
+			return {
+				content: [{ kind: 'text', value: JSON.stringify({ error }, undefined, 2) }],
+				toolResultError: error,
+				toolResultMessage: `Error: ${error}`
+			};
+		}
 	}
 
 	async prepareToolInvocation?(_context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation | undefined> {

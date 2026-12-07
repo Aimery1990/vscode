@@ -23,6 +23,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { listenStream } from '../../../../base/common/stream.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
+import { describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { IVoiceModelService } from '../../../contrib/voiceModels/common/voiceModel.js';
@@ -3260,25 +3261,15 @@ export class CenteredChatWidget extends Disposable {
 You have direct access to tool capabilities that manage the AnyAgent Workspace & Ticketing System.
 When the user gives you a request or when structured context is provided (such as "[Workspace: ... | Ticket: ... | Target: ...]"), you MUST call the appropriate tool(s) to fulfill the operation.
 
-AVAILABLE ANYAGENT TOOLS:
-- anyagent_list_workspaces: List the workspaces in the user's Workspaces pane with name, code, workspace_id and folder path.
-- anyagent_create_workspace: Create a new workspace (name, parent folder, optional code and description); it appears in the Workspaces pane right away. Then create its tickets with anyagent_create_ticket.
-- anyagent_add_existing_workspace: Add a workspace folder that already exists on disk to the Workspaces pane (its files are not changed); returns the outcome and the reason when refused.
-- anyagent_get_ticket_data: Query current ticket values, metadata, field types, allowed workspace statuses, its parent (parent_ticket_path / parent_ticket_id) and its direct children sub-tickets; parent and children come from the folders (nothing stores them).
-- anyagent_get_ticket_history: Read the automatically recorded field change history of a ticket (who changed which field when, old -> new). Use it to learn what the user or a workflow changed since you last worked on the ticket.
-- anyagent_query_workspace_tree: Explore and search the hierarchical ticket/job tree of a workspace on-demand, optionally only below one ticket (parent_ticket_id: the ticket whose folder is searched) and with a keyword query.
-- anyagent_create_ticket: Create a new ticket (job, task, note, resume, workflow, custom types) inside a parent ticket: parent_ticket is the ID or Ticket Path of the ticket to create under, or '/' for the workspace root.
-- anyagent_delete_ticket: Mark a ticket and its sub-tickets as Removed (or move them to the OS Trash) after marking their entries in Link To / Linked By / Depends On of the other tickets (in any workspace) ' (Invalid)' (kept, not removed; an invalid entry is no relation).
-- anyagent_update_ticket: Update standard attributes (/Title, /Status, /Description, /Custom/...), or custom card items. independent_from_parent: true marks a ticket (e.g. a test fixture) as not counting toward its parent's completion. run_after_dependencies / run_after_children (true / false) turn on or off "Run this ticket after the tickets above finish" / "Run this ticket after its children finish".
-- anyagent_run_ticket: Run one ticket exactly like its Run button (same last run record, same Check judging, same "After a run" status change). Only when the user asks to run it; returns success, the failed step and reason, each Check, the ignored failures and each step's output; a step with status "skipped" (reason "disabled") did NOT run, so never say it ran or executed normally. include_children: true runs its descendant tickets first (deepest first), then the ticket, and returns each one's outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket's final Status.
-- anyagent_manage_links: Add, remove, or set Link To (both sides kept consistent) or Depends On of existing tickets (supports 1-to-N, N-to-1, N-to-M); a target may be a ticket of another workspace (named by its ID); missing or Removed targets are refused, and so are entries that would make tickets wait for each other (a Depends On loop, or a child depending on a parent that runs after its children) or make two tickets link to each other. Depends On never changes a status; with run_after_dependencies on (the default) the ticket runs by itself once every ticket it depends on has passed (run_after_dependencies: false turns that off).
-- anyagent_move_ticket: Move a ticket (with its child tickets) under another ticket of the same workspace or to the workspace root; a ticket's parent is the folder that contains it.
-- anyagent_check_ticket_relations: Read-only check of a workspace: Link To / Linked By / Depends On naming missing or Removed tickets, one-sided links, missing or wrong Ticket Paths, tickets that wait for each other (dependency_cycle), two tickets linking to each other (mutual_link) (entries marked ' (Invalid)' are not reported).
-- anyagent_list_custom_modules: List existing custom modules, Base Primitives catalog, and reusable classes.
-- anyagent_generate_custom_module: Synthesize and register a new Custom Module (entity type schema) or update an existing module with Type Definition, Type Prompt, and fields composed from Base Primitives and Reusable Classes.
-- anyagent_toggle_custom_module_status: Disable (deactivate) or re-enable an existing custom module so it hides or shows in ticket type options.
-- anyagent_delete_custom_module: Permanently delete an existing custom module's YAML schema file.
-- anyagent_list_credentials: List the user's credentials (Settings → Credentials) by Title and item name only, with the {{credential:Title/item}} reference to put into secret component settings. You can never read credential values.
+AVAILABLE ANYAGENT TOOLS (every AnyAgent AI tool; if one below is not in your tool list, this build does not have it: never pretend to call it):
+${describeAgentCentralToolsForPrompt()}
+
+WHICH TOOL FOR WHAT:
+- Workspaces, tickets, links and templates: the anyagent_* ticket and template tools (they take workspace_id = code, root ticket ID or name).
+- Rows of a Data Table card: anyagent_operate_ticket_table.
+- Files in a ticket's Attachment card: anyagent_manage_attachments.
+- Workflow runs: anyagent_execute_workflow to start, anyagent_get_workflow_state to watch, anyagent_resume_workflow_step to continue a paused or waiting run, anyagent_stop_workflow to stop. Only start or stop a run when the user asks.
+- CREATE_TICKETS, GET_TICKET, GET_TICKETS, GET_OUTPUTS, GET_PRIMITIVES_CATALOG: the same functions Python steps use. They need no running workflow, but they take workspace_uri = the absolute workspace folder path (from anyagent_list_workspaces), not a code or name.
 
 CRITICAL PARAMETER DISCIPLINE:
 When the user context contains a structured tag like [Workspace: <WSP> | Ticket: <TICKET_ID> | Target: <FIELD>] or [Ticket: <TICKET_ID> | Target: <FIELD>]:
@@ -3948,109 +3939,43 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	private getAnthropicTools(): IAnthropicTool[] {
-		const toolIds = [
-			'anyagent_list_workspaces',
-			'anyagent_create_workspace',
-			'anyagent_add_existing_workspace',
-			'anyagent_get_ticket_data',
-			'anyagent_get_ticket_history',
-			'anyagent_query_workspace_tree',
-			'anyagent_create_ticket',
-			'anyagent_delete_ticket',
-			'anyagent_update_ticket',
-			'anyagent_run_ticket',
-			'anyagent_manage_links',
-			'anyagent_move_ticket',
-			'anyagent_check_ticket_relations',
-			'anyagent_list_custom_modules',
-			'anyagent_generate_custom_module',
-			'anyagent_toggle_custom_module_status',
-			'anyagent_delete_custom_module',
-			'anyagent_list_credentials'
-		];
 		const tools: IAnthropicTool[] = [];
-		for (const id of toolIds) {
-			const tool = this.languageModelToolsService.getTool(id);
-			if (tool) {
-				tools.push({
-					name: tool.id,
-					description: tool.modelDescription || tool.userDescription || tool.displayName,
-					input_schema: tool.inputSchema || { type: 'object', properties: {} }
-				});
-			}
+		// CI-136: one shared list for every provider (centeredChat/common/agentCentralTools.ts)
+		for (const tool of getAgentCentralToolData(this.languageModelToolsService)) {
+			tools.push({
+				name: tool.id,
+				description: tool.modelDescription || tool.userDescription || tool.displayName,
+				input_schema: tool.inputSchema || { type: 'object', properties: {} }
+			});
 		}
 		return tools;
 	}
 
 	private getOpenAITools(): IOpenAITool[] {
-		const toolIds = [
-			'anyagent_list_workspaces',
-			'anyagent_create_workspace',
-			'anyagent_add_existing_workspace',
-			'anyagent_get_ticket_data',
-			'anyagent_get_ticket_history',
-			'anyagent_query_workspace_tree',
-			'anyagent_create_ticket',
-			'anyagent_delete_ticket',
-			'anyagent_update_ticket',
-			'anyagent_run_ticket',
-			'anyagent_manage_links',
-			'anyagent_move_ticket',
-			'anyagent_check_ticket_relations',
-			'anyagent_list_custom_modules',
-			'anyagent_generate_custom_module',
-			'anyagent_toggle_custom_module_status',
-			'anyagent_delete_custom_module',
-			'anyagent_list_credentials'
-		];
 		const tools: IOpenAITool[] = [];
-		for (const id of toolIds) {
-			const tool = this.languageModelToolsService.getTool(id);
-			if (tool) {
-				tools.push({
-					type: 'function',
-					function: {
-						name: tool.id,
-						description: tool.modelDescription || tool.userDescription || tool.displayName,
-						parameters: tool.inputSchema || { type: 'object', properties: {} }
-					}
-				});
-			}
+		// CI-136: one shared list for every provider (centeredChat/common/agentCentralTools.ts)
+		for (const tool of getAgentCentralToolData(this.languageModelToolsService)) {
+			tools.push({
+				type: 'function',
+				function: {
+					name: tool.id,
+					description: tool.modelDescription || tool.userDescription || tool.displayName,
+					parameters: tool.inputSchema || { type: 'object', properties: {} }
+				}
+			});
 		}
 		return tools;
 	}
 
 	private getGeminiTools(): IGeminiToolGroup[] {
-		const toolIds = [
-			'anyagent_list_workspaces',
-			'anyagent_create_workspace',
-			'anyagent_add_existing_workspace',
-			'anyagent_get_ticket_data',
-			'anyagent_get_ticket_history',
-			'anyagent_query_workspace_tree',
-			'anyagent_create_ticket',
-			'anyagent_delete_ticket',
-			'anyagent_update_ticket',
-			'anyagent_run_ticket',
-			'anyagent_manage_links',
-			'anyagent_move_ticket',
-			'anyagent_check_ticket_relations',
-			'anyagent_list_custom_modules',
-			'anyagent_generate_custom_module',
-			'anyagent_toggle_custom_module_status',
-			'anyagent_delete_custom_module',
-			'anyagent_list_credentials'
-		];
 		const declarations: IFunctionDeclaration[] = [];
-		for (const id of toolIds) {
-			const tool = this.languageModelToolsService.getTool(id);
-			if (tool) {
-				declarations.push({
-					name: tool.id,
-					description: tool.modelDescription || tool.userDescription || tool.displayName,
-					parameters: tool.inputSchema || { type: 'object', properties: {} }
-				});
-			}
+		// CI-136: one shared list for every provider (centeredChat/common/agentCentralTools.ts)
+		for (const tool of getAgentCentralToolData(this.languageModelToolsService)) {
+			declarations.push({
+				name: tool.id,
+				description: tool.modelDescription || tool.userDescription || tool.displayName,
+				parameters: tool.inputSchema || { type: 'object', properties: {} }
+			});
 		}
 		return declarations.length > 0 ? [{ function_declarations: declarations }] : [];
 	}

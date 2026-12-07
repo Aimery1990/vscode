@@ -129,7 +129,8 @@ function describeSecretProps(): string {
 
 /**
  * CI-124: the workspace a deleting tool acts on. 'current' (and its aliases) = the current workspace; otherwise an exact
- * code, ID or name (any case). An unknown value is an error listing the known workspaces (no fallback).
+ * code, root ticket ID or name (any case). An unknown value is an error listing the known workspaces (no fallback).
+ * CI-136: the root ticket ID (`DEMO-0000`) names the workspace whose code is `DEMO`.
  */
 async function resolveWorkspaceStrict(workspacesExplorerService: IWorkspacesExplorerService, workspaceId: string, onUnknown = 'Nothing was deleted. ', hint = ' Omit workspace_id to delete the global template.'): Promise<{ ok: true; uri: URI; label: string } | { ok: false; error: string }> {
 	let workspaces: IWorkspaceItem[] = [];
@@ -153,6 +154,10 @@ async function resolveWorkspaceStrict(workspacesExplorerService: IWorkspacesExpl
 		if ([w.code, w.id, w.name].some(v => typeof v === 'string' && v.toLowerCase() === wanted)) {
 			return { ok: true, uri: w.uri, label: labelOf(w) };
 		}
+		const code = (w.code || '').trim().toLowerCase().replace(/-0000$/, '');
+		if (code && wanted === `${code}-0000`) {
+			return { ok: true, uri: w.uri, label: labelOf(w) };
+		}
 	}
 	const known = workspaces.map(w => [w.code, w.name].filter(Boolean).join(' / ') || w.uri.fsPath);
 	return { ok: false, error: `Unknown workspace_id '${workspaceId.trim()}'. ${onUnknown}Known workspaces: ${known.length ? known.join('; ') : '(none)'}.${hint}` };
@@ -170,7 +175,7 @@ async function resolveTemplateToolWorkspace(workspacesExplorerService: IWorkspac
 	return strict.ok ? { ok: true, uri: strict.uri } : strict;
 }
 
-const TEMPLATE_TOOL_WORKSPACE_RULE = 'Omitted: the current workspace. Given: an exact workspace code, ID or name (any case; \'current\' = the current workspace); an unknown value is an error that lists the known workspaces (it never falls back to the current workspace).';
+const TEMPLATE_TOOL_WORKSPACE_RULE = 'Omitted: the current workspace. Given: an exact workspace code (DEMO), root ticket ID (DEMO-0000) or name (any case; \'current\' = the current workspace); an unknown value is an error that lists the known workspaces (it never falls back to the current workspace).';
 
 async function resolveWorkspaceUri(workspacesExplorerService: IWorkspacesExplorerService, workspaceId?: string): Promise<URI | undefined> {
 	try {
@@ -535,6 +540,11 @@ export class GenerateCustomModuleTool implements IToolImpl {
 									type: 'string',
 									description: 'Optional target SQLite table name if type is \'table\'.'
 								},
+								tableRows: {
+									type: 'array',
+									description: 'Optional starting rows if type is \'table\': one object per row, keyed by column name, e.g. [{"id": 1, "amount": 42}]. Omitted: an existing card keeps its rows, a new card starts empty.',
+									items: { type: 'object' }
+								},
 								options: {
 									type: 'array',
 									items: { type: 'string' },
@@ -839,8 +849,11 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								{ id: 'col_4', name: 'created_at', dataType: 'DATETIME' }
 							];
 						}
+						if (f.tableRows !== undefined && f.tableRows !== null && (!Array.isArray(f.tableRows) || f.tableRows.some((r: unknown) => !r || typeof r !== 'object' || Array.isArray(r)))) {
+							return toolError(`${where}: 'tableRows' must be an array of row objects keyed by column name, like [{"id": 1, "name": "A"}]. Nothing was saved.`);
+						}
 						if (Array.isArray(f.tableRows)) {
-							cleanField.tableRows = f.tableRows;
+							cleanField.tableRows = f.tableRows as Array<Record<string, unknown>>;
 						} else if (!cleanField.tableRows) {
 							cleanField.tableRows = [];
 						}
@@ -1092,7 +1105,7 @@ export class ToggleCustomModuleStatusTool implements IToolImpl {
 			toolReferenceName: 'toggleCustomModuleStatus',
 			displayName: localize('customModules.tool.toggle.displayName', "Disable/Enable Custom Module"),
 			userDescription: localize('customModules.tool.toggle.userDescription', "Disable (deactivate) or re-enable a custom module"),
-			modelDescription: 'Disable (deactivate) or re-enable a Custom Module in AnyAgent. When disabled, the module will be hidden from the new ticket type options. Existing tickets remain preserved.',
+			modelDescription: 'Disable (deactivate) or re-enable a Custom Module in AnyAgent. When disabled, the module will be hidden from the new ticket type options. Existing tickets remain preserved. It changes the same copy that generateCustomModule changes: the global template when there is one, otherwise the workspace\'s own copy.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.circleSlash,
@@ -1137,7 +1150,9 @@ export class ToggleCustomModuleStatusTool implements IToolImpl {
 				return toolError(ws.error);
 			}
 			const workspaceUri = ws.uri;
-			const modules = await this.customModulesService.getCustomModules(workspaceUri);
+			// CI-136: the same copy as generateCustomModule edits: the global template when there is one, else the
+			// workspace's own copy
+			const modules = await this.customModulesService.getCustomModules(workspaceUri, { preferGlobal: true });
 
 			const targetMod = modules.find(m => m.id.toLowerCase() === cleanId);
 			if (!targetMod) {
@@ -1194,7 +1209,7 @@ export class DeleteCustomModuleTool implements IToolImpl {
 					},
 					workspace_id: {
 						type: 'string',
-						description: 'Optional workspace code, ID or name (exact, any case; \'current\' = the current workspace). Omitted: only the global template is deleted. Given: only this workspace\'s own copy (.agents/entity_type and .agents/entity_types of this workspace) is deleted; the global template and other workspaces\' copies are kept. An unknown value is an error that lists the known workspaces (it never falls back to the current workspace).'
+						description: 'Optional workspace code (DEMO), root ticket ID (DEMO-0000) or name (exact, any case; \'current\' = the current workspace). Omitted: only the global template is deleted. Given: only this workspace\'s own copy (.agents/entity_type and .agents/entity_types of this workspace) is deleted; the global template and other workspaces\' copies are kept. An unknown value is an error that lists the known workspaces (it never falls back to the current workspace).'
 					}
 				},
 				required: ['module_id']
