@@ -47,7 +47,7 @@ import { TICKET_PAGE_LIGHT_THEME_CSS } from '../common/ticketPageLightTheme.js';
 import { decideAttachment, decideMultiline, decideSwitch, listSubFieldKind, TYPE_GUESSED_LABEL, TYPE_GUESSED_TOOLTIP } from '../common/fieldKindFallback.js';
 import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, OUTPUT_DOWNLOAD_TOOLTIP, outputDownloadFileName } from '../common/outputDownload.js';
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
-import { dirname, basename } from '../../../../base/common/resources.js';
+import { dirname, basename, isEqual } from '../../../../base/common/resources.js';
 import { IAgentsManagerService, IAgentItem, IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
@@ -58,7 +58,7 @@ import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, 
 import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_MENU_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
 import { DEPENDS_ON_FIELD_KEY, parseDependsOnEntries, setDependsOnLine } from '../common/ticketDependencies.js';
 import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
-import { RelationRefResolution, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
+import { IWorkspaceTicket, RelationRefResolution, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
 import { AGENT_MODEL_FIELD_KEY, AGENT_PROVIDER_FIELD_KEY, AGENT_ROLE_FIELD_KEY, AGENT_SYSTEM_PROMPT_KEY, AgentProfileField, AgentProfileValidationError, inferProviderIdOfModel, readAgentProfileFiles } from '../common/agentProfile.js';
 import { agentModelChoices, writeAgentProfileField } from './agentProfileOps.js';
 import { addDynamicListEntry, DynamicListEntry, dynamicListSubFieldLabels, removeDynamicListEntry, renameDynamicListEntry } from '../common/dynamicListEdit.js';
@@ -6811,8 +6811,9 @@ export class EntityDetailEditor extends EditorPane {
 				// CI-118: a dependency must be an existing, active ticket (UI-102: of any managed workspace); nothing is saved otherwise
 				const previous = new Set(ids.map(d => d.toUpperCase()));
 				const bad: string[] = [];
+				const resolve = this._relationTargetResolver(next.filter(d => !previous.has(d)));
 				for (const id of next.filter(d => !previous.has(d))) {
-					const found = await this._resolveRelationTarget(id);
+					const found = await resolve(id);
 					if (!found.ticket) {
 						bad.push(`${id} (${found.problem})`);
 					} else if (found.ticket.removed) {
@@ -9980,16 +9981,42 @@ export class EntityDetailEditor extends EditorPane {
 	 * why none.
 	 */
 	private async _resolveRelationTarget(targetId: string): Promise<RelationRefResolution> {
+		return this._relationTargetResolver([targetId])(targetId);
+	}
+
+	/**
+	 * UI-105b: {@link _resolveRelationTarget} for several entries: the workspaces are scanned once (on first use), not
+	 * once per entry; the `prefetch` IDs are looked up together through the ticket index first.
+	 */
+	private _relationTargetResolver(prefetch: readonly string[] = []): (targetId: string) => Promise<RelationRefResolution> {
 		const folder = this._entityUri;
-		try {
+		const known = (async () => {
+			const root = folder && prefetch.length > 0 ? await this._relationOps.workspaceRootOf(folder) : undefined;
+			const found = root ? await this._relationOps.resolveRelationRefs(root, prefetch).catch(() => []) : [];
+			return new Map(found.map((r, i) => [prefetch[i].toLowerCase(), r]));
+		})();
+		let scans: Promise<{ local: IWorkspaceTicket[]; others: () => Promise<IWorkspaceTicket[]> }> | undefined;
+		const load = async () => {
 			const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
-			if (root) {
-				return await this._relationOps.resolveRelationRef(await this._relationOps.scanWorkspaceTickets(root), () => this._relationOps.scanOtherWorkspaceTickets(root), targetId);
+			let others: Promise<IWorkspaceTicket[]> | undefined;
+			return {
+				local: root ? await this._relationOps.scanWorkspaceTickets(root) : [],
+				others: () => others ??= this._relationOps.scanOtherWorkspaceTickets(root ?? URI.file('/'))
+			};
+		};
+		return async targetId => {
+			try {
+				const hit = (await known).get(targetId.toLowerCase());
+				if (hit) {
+					return hit;
+				}
+				const { local, others } = await (scans ??= load());
+				return await this._relationOps.resolveRelationRef(local, others, targetId);
+			} catch (err) {
+				scans = undefined;
+				return { problem: `could not be looked up: ${(err as Error | undefined)?.message || err}` };
 			}
-			return await this._relationOps.resolveRelationRef([], () => this._relationOps.scanOtherWorkspaceTickets(URI.file('/')), targetId);
-		} catch (err) {
-			return { problem: `could not be looked up: ${(err as Error | undefined)?.message || err}` };
-		}
+		};
 	}
 
 	/**
@@ -10000,8 +10027,9 @@ export class EntityDetailEditor extends EditorPane {
 		const oldList = parseTicketIdList(oldLinkToRaw);
 		const added = parseTicketIdList(newLinkToRaw).filter(id => !oldList.some(o => o.toLowerCase() === id.toLowerCase()));
 		const bad: string[] = [];
+		const resolve = this._relationTargetResolver(added);
 		for (const id of added) {
-			const target = await this._resolveRelationTarget(id);
+			const target = await resolve(id);
 			if (!target.ticket) {
 				bad.push(`${id} (not found)`);
 			} else if (target.ticket.removed) {
@@ -10025,8 +10053,9 @@ export class EntityDetailEditor extends EditorPane {
 		const removed = oldList.filter(id => !has(newList, id));
 		const failures: string[] = [];
 
+		const resolve = this._relationTargetResolver([...added, ...removed]);
 		const update = async (targetId: string, op: 'add' | 'remove') => {
-			const target = (await this._resolveRelationTarget(targetId)).ticket;
+			const target = (await resolve(targetId)).ticket;
 			if (!target) {
 				if (op === 'add') {
 					failures.push(`${targetId}: ticket not found, its Linked By was not updated`);
@@ -10161,15 +10190,15 @@ export class EntityDetailEditor extends EditorPane {
 			if (!root) {
 				return;
 			}
-			const local = await this._relationOps.scanWorkspaceTickets(root);
-			if (chips.every(c => local.some(t => t.id.toLowerCase() === c.id.toLowerCase()))) {
+			// UI-105b: the named tickets only (through the ticket index), and the workspaces' names without their tickets
+			const resolved = await this._relationOps.resolveRelationRefs(root, chips.map(c => c.id));
+			if (resolved.every(r => !r.ticket || isEqual(r.ticket.workspaceRoot, root))) {
 				return;
 			}
-			const workspaces = await this._relationOps.listRelationWorkspaces(root, local);
-			const others = workspaces.filter(w => !w.isCurrent).flatMap(w => w.tickets);
-			for (const { id, chip } of chips) {
-				const t = (await this._relationOps.resolveRelationRef(local, async () => others, id)).ticket;
-				const ws = t ? workspaces.find(w => !w.isCurrent && w.root.toString() === t.workspaceRoot.toString()) : undefined;
+			const workspaces = await this._relationOps.listPickWorkspaces(root);
+			for (const [i, { chip }] of chips.entries()) {
+				const t = resolved[i].ticket;
+				const ws = t ? workspaces.find(w => !w.isCurrent && isEqual(w.root, t.workspaceRoot)) : undefined;
 				if (!t || !ws || !chip.isConnected) {
 					continue;
 				}

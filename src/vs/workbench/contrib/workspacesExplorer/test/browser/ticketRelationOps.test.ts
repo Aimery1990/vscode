@@ -397,6 +397,64 @@ suite('Ticket relations on disk (CI-118)', () => {
 		assert.deepStrictEqual(await Promise.all(['REL-0001', 'REL-0002', 'REL-0003'].map(id => read(at(id)))), before);
 	});
 
+	test('UI-105b: link changes read only the named tickets through the ticket index; a stale or missing index entry falls back to a full scan', async () => {
+		const other = URI.file('/other');
+		await fileService.writeFile(URI.joinPath(other, '.agents', 'ticket.md'), VSBuffer.fromString('# Other Space\n\n- **Ticket ID**: OTH-0000\n- **Ticket Type**: workspace\n'));
+		await fileService.writeFile(URI.joinPath(other, 'OTH-0001', '.agents', 'ticket.md'), VSBuffer.fromString(ticketMd('OTH-0001')));
+		// the index: built from a full scan, as the Workspaces tree has it (nested by folder)
+		const scanner = new TicketRelationOps(fileService, { getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO } as unknown as IWorkspacesExplorerService);
+		const indexOf = async (root: URI, edit?: (id: string) => string | undefined) => {
+			const nodes = new Map<string, { resource: URI; ticketId: string; title: string; type: string; removed: boolean; children: unknown[] }>();
+			const top: unknown[] = [];
+			for (const t of await scanner.scanWorkspaceTickets(root)) {
+				if (t.isWorkspaceRoot || edit?.(t.id) === '') {
+					continue;
+				}
+				const n = { resource: t.folderUri, ticketId: edit?.(t.id) ?? t.id, title: t.title, type: t.type, removed: t.removed, children: [] };
+				nodes.set(t.folderUri.path, n);
+				(nodes.get(t.folderUri.path.slice(0, t.folderUri.path.lastIndexOf('/')))?.children ?? top).push(n);
+			}
+			return { truncated: false, children: top };
+		};
+		let edit: ((id: string) => string | undefined) | undefined;
+		const reads: string[] = [];
+		const counting = new Proxy(fileService, {
+			get: (target, prop) => prop === 'readFile'
+				? (uri: URI, ...rest: unknown[]) => { reads.push(uri.path); return (target.readFile as (...a: unknown[]) => unknown).call(target, uri, ...rest); }
+				: (target as unknown as Record<string | symbol, unknown>)[prop] instanceof Function ? ((target as unknown as Record<string | symbol, Function>)[prop]).bind(target) : (target as unknown as Record<string | symbol, unknown>)[prop]
+		}) as FileService;
+		let scans = 0;
+		const service = {
+			getWorkspaces: async () => [{ name: 'Rel', code: 'REL', uri: ws }, { name: 'Other', code: 'OTH', uri: other }],
+			getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO,
+			getTicketSubtreeSummary: (root: URI) => indexOf(root, edit),
+			refreshCaches: () => { }
+		} as unknown as IWorkspacesExplorerService;
+		const ops = new TicketRelationOps(counting, service);
+		const scan0 = ops.scanWorkspaceTickets.bind(ops);
+		ops.scanWorkspaceTickets = async (root: URI) => { scans += root.path === ws.path ? 1 : 0; return scan0(root); };
+
+		// REL-0002 -> REL-0003 (same workspace) and REL-0002 -> OTH-0001 (other workspace): no full scan
+		const r1 = await ops.manageLinks(ws, ['REL-0002'], ['REL-0003', 'OTH-0001'], 'add_links', 'link', 'User');
+		assert.deepStrictEqual([r1.success, r1.changes.map(c => `${c.ticket_id}|${c.field}|${c.after.join(',')}`).sort()], [true, ['OTH-0001|Linked By|REL-0002', 'REL-0002|Link To|REL-0003,OTH-0001', 'REL-0003|Linked By|REL-0011,REL-0004,REL-0002']]);
+		assert.strictEqual(scans, 0, 'no full scan');
+		assert.ok(!reads.some(p => p.includes('REL-0004') || p.includes('REL-0011')), 'tickets not named are not read');
+		// the page editor: remove one, keep one
+		const r2 = await ops.editTicketLinkTo(ws, at('REL-0002'), 'OTH-0001', 'User');
+		assert.deepStrictEqual([r2.removed, r2.failed, scans], [['REL-0003'], [], 0]);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0003')), 'Linked By'), ['REL-0011', 'REL-0004']);
+		// errors are decided on a full scan, with the same messages
+		await assert.rejects(ops.manageLinks(ws, ['REL-0002'], ['REL-0777'], 'add_links', 'link', 'User'), /REL-0777: target ticket not found in any workspace/);
+		assert.strictEqual(scans, 1);
+		// a stale index (REL-0004's folder indexed under another ID) or a ticket missing from it: full scan, same result
+		edit = id => id === 'REL-0004' ? 'REL-0404' : undefined;
+		const r3 = await ops.manageLinks(ws, ['REL-0002'], ['REL-0004'], 'add_links', 'depends_on', 'User');
+		assert.deepStrictEqual([r3.success, readRelationIds(await read(at('REL-0002')), 'Depends On'), scans], [true, ['REL-0004'], 2]);
+		edit = id => id === 'REL-0003' ? '' : undefined;
+		const r4 = await ops.manageLinks(ws, ['REL-0002'], ['REL-0003'], 'add_links', 'link', 'User');
+		assert.deepStrictEqual([r4.success, readRelationIds(await read(at('REL-0003')), 'Linked By'), scans], [true, ['REL-0011', 'REL-0004', 'REL-0002'], 3]);
+	});
+
 	test('UI-105: the picker workspaces come without their tickets (current first); loadTickets reads the cached ticket index, not every ticket.md', async () => {
 		const other = URI.file('/other');
 		await fileService.writeFile(URI.joinPath(other, '.agents', 'ticket.md'), VSBuffer.fromString('# Other Space\n\n- **Ticket ID**: OTH-0000\n- **Ticket Type**: workspace\n'));
@@ -429,5 +487,102 @@ suite('Ticket relations on disk (CI-118)', () => {
 		assert.strictEqual(summaryCalls, 1, 'only the current workspace was read');
 		const theirs = await list[1].loadTickets();
 		assert.deepStrictEqual([theirs.tickets.map(t => t.id), theirs.partial], [['OTH-0001'], true]);
+	});
+});
+
+/** UI-105b: an in-memory disk where every stat / listing / read takes `delayMs` (like a real disk behind IPC). */
+class SlowFileSystemProvider extends InMemoryFileSystemProvider {
+	calls = 0;
+	delayMs = 0;
+	private async _wait(): Promise<void> {
+		this.calls++;
+		if (this.delayMs > 0) {
+			await new Promise(resolve => setTimeout(resolve, this.delayMs));
+		}
+	}
+	override async stat(resource: URI) { await this._wait(); return super.stat(resource); }
+	override async readdir(resource: URI) { await this._wait(); return super.readdir(resource); }
+	override async readFile(resource: URI) { await this._wait(); return super.readFile(resource); }
+}
+
+suite('Ticket relation scan speed (UI-105b)', () => {
+	const disposables = new DisposableStore();
+	teardown(async () => {
+		await flushTicketChangeRecorder();
+		disposables.clear();
+	});
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a 480-ticket workspace on a slow disk: scanned in parallel, same tickets in folder order; a Link To save stays fast', async function () {
+		this.timeout(60000);
+		const provider = disposables.add(new SlowFileSystemProvider());
+		const fileService = disposables.add(new FileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.file, provider));
+		const ws = URI.file('/big');
+		const put = (folder: URI, text: string) => fileService.writeFile(URI.joinPath(folder, '.agents', 'ticket.md'), VSBuffer.fromString(text));
+		await put(ws, '# Big\n\n- **Ticket ID**: BIG-0000\n- **Ticket Type**: workspace\n- **Status**: Todo\n');
+		// 40 at the root, each with 4 children, each child with 1 grandchild; plus plain folders job_search/role_N with 40 tickets
+		const expected: string[] = ['BIG-0000'];
+		let n = 0;
+		const next = () => `BIG-${String(++n).padStart(4, '0')}`;
+		const tickets: { id: string; folder: URI }[] = [];
+		for (let i = 0; i < 40; i++) {
+			const id = next();
+			const folder = URI.joinPath(ws, id);
+			tickets.push({ id, folder });
+			for (let j = 0; j < 4; j++) {
+				const cid = next();
+				const child = URI.joinPath(folder, cid);
+				tickets.push({ id: cid, folder: child });
+				const gid = next();
+				tickets.push({ id: gid, folder: URI.joinPath(child, gid) });
+			}
+		}
+		for (let r = 0; r < 3; r++) {
+			for (let i = 0; i < 40; i++) {
+				const id = next();
+				tickets.push({ id, folder: URI.joinPath(ws, 'job_search', `role_${r}`, id) });
+			}
+		}
+		for (const t of tickets) {
+			await put(t.folder, ticketMd(t.id, { status: t.id === 'BIG-0007' ? 'Removed' : 'Todo' }));
+		}
+		// folder order: what a serial pre-order walk of the listings gives
+		const walk = async (folder: URI): Promise<void> => {
+			const stat = await fileService.resolve(folder);
+			for (const c of stat.children || []) {
+				if (c.isDirectory && !c.name.startsWith('.')) {
+					if (tickets.some(t => t.folder.path === c.resource.path)) {
+						expected.push(tickets.find(t => t.folder.path === c.resource.path)!.id);
+					}
+					await walk(c.resource);
+				}
+			}
+		};
+		await walk(ws);
+		assert.strictEqual(expected.length, 1 + 480);
+
+		const service = {
+			getWorkspaces: async () => [{ name: 'Big', code: 'BIG', uri: ws }],
+			getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO,
+			refreshCaches: () => { }
+		} as unknown as IWorkspacesExplorerService;
+		const ops = new TicketRelationOps(fileService, service);
+		provider.delayMs = 2;
+		provider.calls = 0;
+		const t0 = Date.now();
+		const all = await ops.scanWorkspaceTickets(ws);
+		const scanMs = Date.now() - t0;
+		assert.deepStrictEqual(all.map(t => t.id), expected, 'same tickets, in folder order (pre-order)');
+		assert.deepStrictEqual(all.filter(t => t.removed).map(t => t.id), ['BIG-0007']);
+		assert.ok(all.every(t => t.workspaceId === 'BIG-0000'));
+		// ~1900 disk calls at 2 ms: one after the other they take about 4 s
+		assert.ok(scanMs < 800, `scan took ${scanMs} ms (${provider.calls} disk calls)`);
+
+		const t1 = Date.now();
+		const r = await ops.editTicketLinkTo(ws, URI.joinPath(ws, 'BIG-0001'), 'BIG-0300, BIG-0399', 'User');
+		const saveMs = Date.now() - t1;
+		assert.deepStrictEqual([r.added, r.failed], [['BIG-0300', 'BIG-0399'], []]);
+		assert.ok(saveMs < 1000, `save took ${saveMs} ms`);
 	});
 });
