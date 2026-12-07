@@ -175,6 +175,28 @@ export function setTicketStatusLine(text: string, status: string): string | unde
 	return lines.join(eol);
 }
 
+/**
+ * UI-98: writes the ticket's Current AI Agent (`None` = unassigned): replaces the top-level `- **Current AI Agent**:`
+ * line (as the AI tool does), or adds one before `- **Status**:` (else at the end).
+ */
+export function setCurrentAiAgentLine(text: string, agent: string): string {
+	const eol = text.includes('\r\n') ? '\r\n' : '\n';
+	const lines = text.split(/\r?\n/);
+	const newLine = `- **Current AI Agent**: ${agent.replace(/[\r\n]+/g, ' ').trim() || 'None'}`;
+	const existing = lines.findIndex(l => metadataLineRegex('Current AI Agent', false).test(l));
+	if (existing !== -1) {
+		lines[existing] = newLine;
+		return lines.join(eol);
+	}
+	const status = lines.findIndex(l => /^-\s*\*\*Status\*\*:/i.test(l));
+	if (status !== -1) {
+		lines.splice(status, 0, newLine);
+	} else {
+		lines.push(newLine);
+	}
+	return lines.join(eol);
+}
+
 /** The ticket's own status (first top-level `- **Status**:` line). */
 export function readTicketStatus(text: string): string | undefined {
 	const v = readTopLevelMetadata(text, 'Status');

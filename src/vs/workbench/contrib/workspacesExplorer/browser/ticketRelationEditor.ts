@@ -1,0 +1,373 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { isEqual } from '../../../../base/common/resources.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
+import { URI } from '../../../../base/common/uri.js';
+import { parseTicketRelationEntries, sameTicketId, ticketIdOfRef } from '../common/ticketRelations.js';
+import { ensureThemedControlRules, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
+
+/*
+ * UI-98 / UI-99: the small editors of the ticket page's relation lists (Depends On, Link To, Linked By) and of the
+ * Current AI Agent. One shared control: a text box with the entries (typed IDs still work, invalid entries keep their
+ * marker) and a ticket picker below it (search by ID or title, click to add; several in a row).
+ */
+
+/** A ticket the picker offers. */
+export interface ITicketPickCandidate {
+	readonly id: string;
+	/** What is added to the list: the ID, or the Ticket Path when the ID is used by more than one folder. */
+	readonly ref: string;
+	readonly title: string;
+	readonly type: string;
+	readonly ticketPath: string;
+}
+
+/** The fields of a scanned ticket the picker needs (see `IWorkspaceTicket`). */
+export interface ITicketPickSource {
+	readonly id: string;
+	readonly title: string;
+	readonly type: string;
+	readonly ticketPath: string;
+	readonly folderUri: URI;
+	readonly removed: boolean;
+	readonly isWorkspaceRoot: boolean;
+}
+
+/**
+ * The tickets a relation editor of the ticket at `self` offers: every ticket of the workspace but the ticket itself,
+ * the workspace root and Removed tickets. With `pathForSharedIds`, a ticket whose ID is used by more than one folder
+ * is offered by its Ticket Path (the relation tools need it to name exactly one ticket).
+ */
+export function ticketPickCandidates(tickets: readonly ITicketPickSource[], self: URI | undefined, pathForSharedIds: boolean): ITicketPickCandidate[] {
+	return tickets
+		.filter(t => !t.isWorkspaceRoot && !t.removed && !(self && isEqual(t.folderUri, self)) && !!t.id)
+		.map(t => {
+			const shared = pathForSharedIds && tickets.filter(o => sameTicketId(o.id, t.id)).length > 1;
+			return { id: t.id, ref: shared ? t.ticketPath : t.id, title: t.title, type: t.type, ticketPath: t.ticketPath };
+		});
+}
+
+/** Whether a candidate is already in the list text (valid or invalid entry; by Ticket Path or by ID). */
+function isListed(c: ITicketPickCandidate, listed: readonly string[]): boolean {
+	return listed.some(l => /[/\\]/.test(l) ? l.replace(/^[/\\]+/, '') === c.ticketPath.replace(/^[/\\]+/, '') : sameTicketId(l, c.id));
+}
+
+/**
+ * The candidates matching `query` (every word in the ID, title or Ticket Path, case-insensitive) that are not in the
+ * list text yet, at most `max`; `more` counts the matches left out.
+ */
+export function filterTicketPickCandidates(candidates: readonly ITicketPickCandidate[], query: string, listText: string, max = 50): { shown: ITicketPickCandidate[]; more: number } {
+	const listed = parseTicketRelationEntries(listText).map(e => e.id);
+	const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	const matches = candidates.filter(c => !isListed(c, listed) && words.every(w => `${c.id} ${c.title} ${c.ticketPath}`.toLowerCase().includes(w)));
+	return { shown: matches.slice(0, max), more: Math.max(0, matches.length - max) };
+}
+
+/** The list text with `ref` added at the end (`A, B` + `C` -> `A, B, C`); unchanged when it is listed already. */
+export function appendRelationRef(listText: string, ref: string): string {
+	const text = listText.trim().replace(/[,;\s]+$/, '');
+	if (parseTicketRelationEntries(text).some(e => sameTicketId(e.id, ref) || sameTicketId(ticketIdOfRef(e.id), ref))) {
+		return text;
+	}
+	return text && !/^none$/i.test(text) ? `${text}, ${ref}` : ref;
+}
+
+export interface ITicketRelationEditorOptions {
+	readonly anchor: HTMLElement;
+	/** The field name, shown as the editor title (`Depends On`, `Link To`, `Linked By`). */
+	readonly field: string;
+	/** CSS class of the editor (e.g. `ticket-depends-on-editor`). */
+	readonly className: string;
+	readonly text: string;
+	readonly placeholder: string;
+	readonly inputLabel: string;
+	/** One short line under the title, e.g. what saving also changes. */
+	readonly hint?: string;
+	/** Controls between the picker and the buttons (e.g. a checkbox). */
+	readonly extra?: readonly HTMLElement[];
+	readonly loadCandidates: () => Promise<readonly ITicketPickCandidate[]>;
+	/** Saves the list text; returns an error to show in the editor (it stays open, nothing is saved), else undefined. */
+	readonly save: (text: string) => Promise<string | undefined>;
+}
+
+export interface ITicketPopover {
+	readonly element: HTMLElement;
+	close(): void;
+}
+
+function iconButton(icon: ThemeIcon, title: string, primary: boolean): HTMLButtonElement {
+	return $<HTMLButtonElement>(`button.${primary ? 'anyag-btn-primary' : 'anyag-btn-secondary'}`, { type: 'button', title, 'aria-label': title, style: `display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; border-radius: 4px; cursor: pointer; ${primary ? THEMED_PRIMARY_BUTTON_COLORS : THEMED_SECONDARY_BUTTON_COLORS}` },
+		$('span' + ThemeIcon.asCSSSelector(icon), { style: 'font-size: 13px; pointer-events: none;' })
+	);
+}
+
+/** Places a fixed popover under `anchor` (above it when there is no room below) and closes it on an outside click. */
+function placePopover(anchor: HTMLElement, el: HTMLElement, width: number, onOutside: (e: MouseEvent) => void): void {
+	const rect = anchor.getBoundingClientRect();
+	const left = Math.max(8, Math.min(Math.round(rect.right - width), mainWindow.innerWidth - width - 8));
+	el.style.left = `${left}px`;
+	el.style.top = `${Math.round(rect.bottom + 4)}px`;
+	ensureThemedControlRules();
+	themedOverlayHost(anchor).appendChild(el);
+	const h = el.offsetHeight;
+	if (rect.bottom + 4 + h > mainWindow.innerHeight - 8) {
+		el.style.top = `${Math.max(8, Math.round(Math.min(rect.top - 4 - h, mainWindow.innerHeight - 8 - h)))}px`;
+	}
+	mainWindow.document.addEventListener('mousedown', onOutside, true);
+}
+
+const ERROR_STYLE = 'display: none; padding: 5px 7px; border-radius: 4px; font-size: 11.5px; line-height: 1.4; white-space: pre-wrap; color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, rgba(239, 68, 68, 0.1)); border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));';
+
+/**
+ * The relation list editor (UI-99): the entries as text (typed IDs work; invalid entries show with their marker and
+ * stay unless deleted), a ticket picker below (search by ID or title; a click adds the ticket, so several can be added
+ * in a row) and Cancel / Save. An error of `save` is shown in the editor, which stays open.
+ */
+export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITicketPopover {
+	const doc = mainWindow.document;
+	const width = 320;
+	const input = $<HTMLInputElement>('input.anyag-themed-input.ticket-relation-editor-input', { type: 'text', placeholder: o.placeholder, 'aria-label': o.inputLabel, style: `width: 100%; box-sizing: border-box; padding: 4px 6px; border-radius: 4px; font-size: 12px; ${THEMED_INPUT_COLORS}` });
+	input.value = o.text;
+	const search = $<HTMLInputElement>('input.anyag-themed-input.ticket-relation-picker-search', { type: 'search', placeholder: 'Search tickets by ID or title', 'aria-label': `Search tickets to add to ${o.field}`, style: `width: 100%; box-sizing: border-box; padding: 4px 6px; border-radius: 4px; font-size: 12px; ${THEMED_INPUT_COLORS}` });
+	const list = $('div.ticket-relation-picker-list', { role: 'listbox', 'aria-label': `Tickets to add to ${o.field}`, style: 'max-height: 168px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px;' });
+	const status = $('div.ticket-relation-picker-status', { style: `font-size: 11px; padding: 2px 4px; ${THEMED_DESCRIPTION_COLOR}` }, 'Loading tickets...');
+	const error = $('div.ticket-relation-editor-error', { role: 'alert', style: ERROR_STYLE });
+	const saveBtn = iconButton(Codicon.check, `Save ${o.field}`, true);
+	const cancelBtn = iconButton(Codicon.close, 'Cancel', false);
+	const editor = $(`div.ticket-relation-editor.${o.className}`, { role: 'dialog', 'aria-label': o.field, style: `position: fixed; width: ${width}px; z-index: 10000; box-sizing: border-box; padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 8px; font-size: 12px; ${THEMED_MENU_COLORS}` },
+		$('div', { style: 'font-weight: 600;' }, o.field),
+		...(o.hint ? [$('div', { style: `font-size: 11px; line-height: 1.4; margin-top: -4px; ${THEMED_DESCRIPTION_COLOR}` }, o.hint)] : []),
+		input,
+		$('div.ticket-relation-picker', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 6px; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));' },
+			$('div', { style: `font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; ${THEMED_DESCRIPTION_COLOR}` }, 'Add tickets from this workspace'),
+			search,
+			list,
+			status
+		),
+		...(o.extra ?? []),
+		error,
+		$('div', { style: 'display: flex; justify-content: flex-end; gap: 6px;' }, cancelBtn, saveBtn)
+	);
+
+	let candidates: readonly ITicketPickCandidate[] | undefined;
+	let items: HTMLElement[] = [];
+	const render = () => {
+		clearNode(list);
+		items = [];
+		if (!candidates) {
+			return;
+		}
+		const { shown, more } = filterTicketPickCandidates(candidates, search.value, input.value);
+		for (const c of shown) {
+			const item = append(list, $('div.anyag-menu-row.ticket-relation-picker-item', { role: 'option', tabindex: '-1', 'data-ticket-id': c.id, 'data-ticket-ref': c.ref, title: `Add ${c.ref}${c.title ? `: ${c.title}` : ''}`, style: 'display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px; cursor: pointer; outline-offset: -1px;' },
+				$('span' + ThemeIcon.asCSSSelector(Codicon.add), { style: 'font-size: 12px; flex-shrink: 0; pointer-events: none;' }),
+				$('span', { style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; font-weight: 600; flex-shrink: 0;' }, c.ref),
+				$('span', { style: `flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; ${THEMED_DESCRIPTION_COLOR}` }, c.title)
+			));
+			item.onmousedown = e => e.preventDefault();
+			item.onclick = e => {
+				e.preventDefault();
+				e.stopPropagation();
+				input.value = appendRelationRef(input.value, c.ref);
+				render();
+				search.focus();
+			};
+			items.push(item);
+		}
+		status.textContent = candidates.length === 0
+			? 'No other tickets in this workspace.'
+			: shown.length === 0 ? (search.value.trim() ? 'No matching tickets.' : 'Every ticket is in the list.') : more > 0 ? `${more} more: refine the search.` : '';
+		status.style.display = status.textContent ? 'block' : 'none';
+	};
+	void o.loadCandidates().then(c => { candidates = c; render(); }, err => {
+		status.textContent = `Could not load the tickets: ${err instanceof Error ? err.message : String(err)}`;
+	});
+
+	const close = () => {
+		doc.removeEventListener('mousedown', onOutside, true);
+		editor.remove();
+	};
+	const onOutside = (e: MouseEvent) => {
+		if (!editor.contains(e.target as Node) && !o.anchor.contains(e.target as Node)) {
+			close();
+		}
+	};
+	let saving = false;
+	const save = async () => {
+		if (saving) {
+			return;
+		}
+		saving = true;
+		saveBtn.disabled = true;
+		error.style.display = 'none';
+		try {
+			const problem = await o.save(input.value);
+			if (problem) {
+				error.textContent = problem;
+				error.style.display = 'block';
+			} else {
+				close();
+			}
+		} catch (err) {
+			error.textContent = err instanceof Error ? err.message : String(err);
+			error.style.display = 'block';
+		} finally {
+			saving = false;
+			saveBtn.disabled = false;
+		}
+	};
+	saveBtn.onclick = () => { void save(); };
+	cancelBtn.onclick = () => close();
+	input.oninput = () => render();
+	search.oninput = () => render();
+	editor.onkeydown = e => {
+		e.stopPropagation();
+		const idx = items.indexOf(doc.activeElement as HTMLElement);
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			close();
+			o.anchor.focus();
+		} else if (e.key === 'Enter' && e.target === input) {
+			e.preventDefault();
+			void save();
+		} else if (e.key === 'Enter' && (e.target === search || idx !== -1)) {
+			e.preventDefault();
+			(idx !== -1 ? items[idx] : items[0])?.click();
+		} else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && (e.target === search || idx !== -1) && items.length > 0) {
+			e.preventDefault();
+			if (idx === -1) {
+				items[e.key === 'ArrowDown' ? 0 : items.length - 1].focus();
+			} else {
+				const next = idx + (e.key === 'ArrowDown' ? 1 : -1);
+				(next < 0 || next >= items.length ? search : items[next]).focus();
+			}
+		}
+	};
+	placePopover(o.anchor, editor, width, onOutside);
+	input.focus();
+	return { element: editor, close };
+}
+
+export interface IValuePickerOption {
+	readonly value: string;
+	readonly label: string;
+	readonly detail?: string;
+}
+
+export interface IValuePickerOptions {
+	readonly anchor: HTMLElement;
+	readonly title: string;
+	readonly className: string;
+	readonly current: string | undefined;
+	readonly options: readonly IValuePickerOption[];
+	/** The first row: picking it clears the value (e.g. `Unassigned`). */
+	readonly unsetLabel: string;
+	readonly placeholder: string;
+	/** Saves the picked value (undefined: cleared); returns an error to show in the picker, else undefined. */
+	readonly pick: (value: string | undefined) => Promise<string | undefined>;
+}
+
+/**
+ * A single-choice picker with a search box (UI-98, Current AI Agent): the "unset" row, the options matching the
+ * search and, when the typed text is no option, a "Use ..." row for it. A click saves; an error stays in the picker.
+ */
+export function showValuePicker(o: IValuePickerOptions): ITicketPopover {
+	const doc = mainWindow.document;
+	const width = 260;
+	const search = $<HTMLInputElement>('input.anyag-themed-input.value-picker-search', { type: 'text', placeholder: o.placeholder, 'aria-label': o.placeholder, style: `width: 100%; box-sizing: border-box; padding: 4px 6px; border-radius: 4px; font-size: 12px; ${THEMED_INPUT_COLORS}` });
+	const list = $('div.value-picker-list', { role: 'listbox', 'aria-label': o.title, style: 'max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px;' });
+	const error = $('div.value-picker-error', { role: 'alert', style: ERROR_STYLE });
+	const picker = $(`div.value-picker.${o.className}`, { role: 'dialog', 'aria-label': o.title, style: `position: fixed; width: ${width}px; z-index: 10000; box-sizing: border-box; padding: 8px; display: flex; flex-direction: column; gap: 6px; border-radius: 8px; font-size: 12px; ${THEMED_MENU_COLORS}` },
+		$('div', { style: `font-size: 10.5px; padding: 0 2px; text-transform: uppercase; letter-spacing: 0.04em; ${THEMED_DESCRIPTION_COLOR}` }, o.title),
+		search,
+		list,
+		error
+	);
+	let items: HTMLElement[] = [];
+	const isCurrent = (v: string | undefined) => (v ?? '').toLowerCase() === (o.current ?? '').toLowerCase();
+	const row = (label: string, value: string | undefined, detail?: string, icon?: ThemeIcon) => {
+		const current = isCurrent(value);
+		const item = append(list, $('div.anyag-menu-row.value-picker-item', { role: 'option', tabindex: '-1', 'aria-selected': String(current), 'data-value': value ?? '', title: detail ? `${label} (${detail})` : label, style: `display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; cursor: pointer; outline-offset: -1px;${current ? ' background: var(--vscode-list-inactiveSelectionBackground, rgba(128, 128, 128, 0.16));' : ''}` },
+			$('span' + ThemeIcon.asCSSSelector(icon ?? Codicon.check), { style: `font-size: 12px; width: 14px; flex-shrink: 0; visibility: ${current || icon ? 'visible' : 'hidden'};` }),
+			$('span', { style: `flex-shrink: 0;${current ? ' font-weight: 700;' : ''}` }, label),
+			...(detail ? [$('span', { style: `flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; ${THEMED_DESCRIPTION_COLOR}` }, detail)] : [])
+		));
+		item.onmouseenter = () => item.focus();
+		item.onclick = e => {
+			e.preventDefault();
+			e.stopPropagation();
+			void choose(value);
+		};
+		items.push(item);
+	};
+	const render = () => {
+		clearNode(list);
+		items = [];
+		const q = search.value.trim();
+		const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+		if (!q) {
+			row(o.unsetLabel, undefined);
+		}
+		const shown = o.options.filter(op => words.every(w => `${op.label} ${op.detail ?? ''}`.toLowerCase().includes(w)));
+		for (const op of shown) {
+			row(op.label, op.value, op.detail);
+		}
+		if (q && !o.options.some(op => op.value.toLowerCase() === q.toLowerCase())) {
+			row(`Use "${q}"`, q, undefined, Codicon.add);
+		}
+	};
+	const close = () => {
+		doc.removeEventListener('mousedown', onOutside, true);
+		picker.remove();
+	};
+	const onOutside = (e: MouseEvent) => {
+		if (!picker.contains(e.target as Node) && !o.anchor.contains(e.target as Node)) {
+			close();
+		}
+	};
+	let busy = false;
+	const choose = async (value: string | undefined) => {
+		if (busy) {
+			return;
+		}
+		busy = true;
+		error.style.display = 'none';
+		try {
+			const problem = await o.pick(value);
+			if (problem) {
+				error.textContent = problem;
+				error.style.display = 'block';
+			} else {
+				close();
+			}
+		} finally {
+			busy = false;
+		}
+	};
+	search.oninput = () => render();
+	picker.onkeydown = e => {
+		e.stopPropagation();
+		const idx = items.indexOf(doc.activeElement as HTMLElement);
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			close();
+			o.anchor.focus();
+		} else if (e.key === 'Enter') {
+			e.preventDefault();
+			(idx !== -1 ? items[idx] : items[0])?.click();
+		} else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && items.length > 0) {
+			e.preventDefault();
+			const next = idx === -1 ? (e.key === 'ArrowDown' ? 0 : items.length - 1) : idx + (e.key === 'ArrowDown' ? 1 : -1);
+			(next < 0 || next >= items.length ? search : items[next]).focus();
+		}
+	};
+	render();
+	placePopover(o.anchor, picker, width, onOutside);
+	search.focus();
+	return { element: picker, close };
+}

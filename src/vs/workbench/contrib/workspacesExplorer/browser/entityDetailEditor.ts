@@ -55,11 +55,12 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../common/templateStatuses.js';
 import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
-import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS, THEMED_MENU_COLORS, THEMED_PRIMARY_BUTTON_COLORS, THEMED_SECONDARY_BUTTON_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
+import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_MENU_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
 import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOnEntries, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
-import { TicketRelationOps } from './ticketRelationOps.js';
-import { readTopLevelMetadata, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
+import { TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
+import { ITicketPickCandidate, ITicketPopover, showTicketRelationEditor, showValuePicker, ticketPickCandidates } from './ticketRelationEditor.js';
+import { readTopLevelMetadata, setCurrentAiAgentLine, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { getTicketDependencyUpdater, invalidateTicketDependencyIndex, ITicketCompletionState } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { AFTER_A_RUN_RULE_NOTE, CompletionPanelSection, describeCompletionPanel } from '../common/ticketCompletionRule.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
@@ -1839,6 +1840,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._disposeMediaCleanupFns();
 		this._closeComponentSettingsDialog();
 		this._attributePicker?.close(false);
+		this._sidebarPopover?.close();
 		if (this._container) {
 			clearNode(this._container);
 			this._container = undefined;
@@ -6583,14 +6585,7 @@ export class EntityDetailEditor extends EditorPane {
 		const ids = entries.filter(e => !e.invalid).map(e => e.id);
 		const invalidIds = entries.filter(e => e.invalid).map(e => e.id);
 		const follow = !['off', 'false', 'no', '0'].includes((data.metadata?.[FOLLOW_DEPENDENCIES_FIELD_KEY] || '').trim().toLowerCase());
-		const editBtn = $<HTMLButtonElement>('button.ticket-depends-on-edit-btn', { type: 'button', title: 'Edit Depends On', 'aria-label': 'Edit Depends On', style: 'background: transparent; border: none; cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; justify-content: center; padding: 2px; border-radius: 4px;' },
-			$('span' + ThemeIcon.asCSSSelector(Codicon.edit), { style: 'font-size: 12px; pointer-events: none;' })
-		);
-		editBtn.onclick = (e) => {
-			e.preventDefault();
-			e.stopPropagation();
-			this._showDependsOnEditor(editBtn, entries, follow);
-		};
+		const editBtn = this._sidebarEditButton('ticket-depends-on-edit-btn', 'Depends On', btn => this._showDependsOnEditor(btn, entries, follow));
 		const value = entries.length === 0
 			? $('span', { style: `font-size: 0.82em; opacity: 0.6; font-style: italic; ${THEMED_DESCRIPTION_COLOR}` }, 'None')
 			: $('span', { style: 'display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;' },
@@ -6758,102 +6753,177 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
-	/** The Depends On editor under `anchor`: an ID list and the follow switch; Save writes ticket.md (CI-50: User). */
-	private _closeDependsOnEditor: (() => void) | undefined;
+	/** The open relation / agent editor of the sidebar (one at a time). */
+	private _sidebarPopover: ITicketPopover | undefined;
 
+	private _openSidebarPopover(open: () => ITicketPopover): void {
+		this._sidebarPopover?.close();
+		this._sidebarPopover = open();
+	}
+
+	/** UI-99: the tickets a relation editor of this ticket offers (not itself, not the workspace root, not Removed). */
+	private async _relationPickCandidates(pathForSharedIds: boolean): Promise<ITicketPickCandidate[]> {
+		const folder = this._entityUri;
+		const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
+		return folder && root ? ticketPickCandidates(await this._relationOps.scanWorkspaceTickets(root), folder, pathForSharedIds) : [];
+	}
+
+	/**
+	 * The Depends On editor under `anchor`: an ID list, the ticket picker (UI-99) and the follow switch; Save writes
+	 * ticket.md (CI-50: User). A missing or Removed ticket is reported in the editor and nothing is saved (CI-118).
+	 */
 	private _showDependsOnEditor(anchor: HTMLElement, entries: readonly ITicketRelationEntry[], follow: boolean): void {
 		// CI-130: the box shows every entry, invalid ones with their (Invalid) marker, so saving never drops the marker
 		const ids = entries.filter(e => !e.invalid).map(e => e.id);
-		const text = entries.map(formatRelationEntry).join(', ');
-		const doc = mainWindow.document;
-		this._closeDependsOnEditor?.();
-		const rect = anchor.getBoundingClientRect();
-		const width = 280;
-		const left = Math.max(8, Math.min(Math.round(rect.right - width), mainWindow.innerWidth - width - 8));
-		const input = $<HTMLInputElement>('input.anyag-themed-input', { type: 'text', value: text, placeholder: 'e.g. ANYAG-0120, ANYAG-0122', 'aria-label': 'Ticket IDs this ticket depends on', style: `width: 100%; box-sizing: border-box; padding: 4px 6px; border-radius: 4px; font-size: 12px; ${THEMED_INPUT_COLORS}` });
-		input.value = text;
 		const followBox = $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': 'Update status from dependencies' });
 		followBox.checked = follow;
-		const iconButton = (icon: ThemeIcon, title: string, primary: boolean) => $<HTMLButtonElement>(`button.${primary ? 'anyag-btn-primary' : 'anyag-btn-secondary'}`, { type: 'button', title, 'aria-label': title, style: `display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; border-radius: 4px; cursor: pointer; ${primary ? THEMED_PRIMARY_BUTTON_COLORS : THEMED_SECONDARY_BUTTON_COLORS}` },
-			$('span' + ThemeIcon.asCSSSelector(icon), { style: 'font-size: 13px; pointer-events: none;' })
+		this._openSidebarPopover(() => showTicketRelationEditor({
+			anchor,
+			field: 'Depends On',
+			className: 'ticket-depends-on-editor',
+			text: entries.map(formatRelationEntry).join(', '),
+			placeholder: 'e.g. ANYAG-0120, ANYAG-0122',
+			inputLabel: 'Ticket IDs this ticket depends on',
+			extra: [$('label', { style: 'display: flex; align-items: center; gap: 6px; cursor: pointer;', title: 'All dependencies succeeded → the "on successful run" status (default Done); any unsuccessful → the "on unsuccessful run" status (default Blocked)' }, followBox, $('span', undefined, 'Update status from dependencies'))],
+			loadCandidates: () => this._relationPickCandidates(false),
+			save: async text => {
+				const target = this._ticketFileUri;
+				if (!target) {
+					return 'This ticket has no ticket.md: nothing was saved.';
+				}
+				const ownId = (this._lastParsedData?.ticketId || '').toUpperCase();
+				const nextEntries = parseDependsOnEntries(text).filter(e => e.id !== ownId);
+				const next = nextEntries.filter(e => !e.invalid).map(e => e.id);
+				// CI-118: a dependency must be an existing, active ticket of this workspace; nothing is saved otherwise
+				const previous = new Set(ids.map(d => d.toUpperCase()));
+				const bad: string[] = [];
+				for (const id of next.filter(d => !previous.has(d))) {
+					const found = await this._resolveRelationTarget(id, false);
+					if (!found) {
+						bad.push(`${id} (not found in this workspace)`);
+					} else if (found.removed) {
+						bad.push(`${id} (Removed)`);
+					}
+				}
+				if (bad.length > 0) {
+					return `Depends On was not saved: ${bad.join(', ')}.`;
+				}
+				try {
+					const content = await this._safeReadFile(target);
+					let updated = setDependsOnLine(content, nextEntries.map(formatRelationEntry));
+					if (nextEntries.length > 0 || readTopLevelMetadata(content, FOLLOW_DEPENDENCIES_FIELD_KEY) !== undefined || !followBox.checked) {
+						updated = setFollowDependenciesLine(updated, followBox.checked);
+					}
+					if (updated !== content) {
+						await writeTicketFile(this._fileService, target, updated, 'User');
+						invalidateTicketDependencyIndex(this._fileService);
+					}
+				} catch (err) {
+					return `Failed to save Depends On: ${(err as Error | undefined)?.message || err}`;
+				}
+				void this._resolvePathsAndLoadData();
+				return undefined;
+			}
+		}));
+	}
+
+	/** UI-98: the pencil button of a sidebar row that opens its manual editor (next to the AI sparkle, when there is one). */
+	private _sidebarEditButton(className: string, label: string, onOpen: (btn: HTMLButtonElement) => void): HTMLButtonElement {
+		const btn = $<HTMLButtonElement>(`button.${className}`, { type: 'button', title: `Edit ${label}`, 'aria-label': `Edit ${label}`, style: 'background: transparent; border: none; cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; justify-content: center; padding: 2px; border-radius: 4px;' },
+			$('span' + ThemeIcon.asCSSSelector(Codicon.edit), { style: 'font-size: 12px; pointer-events: none;' })
 		);
-		const saveBtn = iconButton(Codicon.check, 'Save Depends On', true);
-		const cancelBtn = iconButton(Codicon.close, 'Cancel', false);
-		const editor = $('div.ticket-depends-on-editor', { role: 'dialog', 'aria-label': 'Depends On', style: `position: fixed; top: ${Math.round(rect.bottom + 4)}px; left: ${left}px; width: ${width}px; z-index: 10000; box-sizing: border-box; padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 8px; font-size: 12px; ${THEMED_MENU_COLORS}` },
-			$('div', { style: 'font-weight: 600;' }, 'Depends On'),
-			input,
-			$('label', { style: 'display: flex; align-items: center; gap: 6px; cursor: pointer;', title: 'All dependencies succeeded → the "on successful run" status (default Done); any unsuccessful → the "on unsuccessful run" status (default Blocked)' }, followBox, $('span', undefined, 'Update status from dependencies')),
-			$('div', { style: 'display: flex; justify-content: flex-end; gap: 6px;' }, cancelBtn, saveBtn)
-		);
-		const close = () => {
-			if (this._closeDependsOnEditor === close) {
-				this._closeDependsOnEditor = undefined;
-			}
-			doc.removeEventListener('mousedown', onOutside, true);
-			editor.remove();
-		};
-		this._closeDependsOnEditor = close;
-		const onOutside = (e: MouseEvent) => {
-			if (!editor.contains(e.target as Node) && !anchor.contains(e.target as Node)) {
-				close();
-			}
-		};
-		const save = async () => {
-			const ownId = (this._lastParsedData?.ticketId || '').toUpperCase();
-			const nextEntries = parseDependsOnEntries(input.value).filter(e => e.id !== ownId);
-			const next = nextEntries.filter(e => !e.invalid).map(e => e.id);
-			close();
-			const target = this._ticketFileUri;
-			if (!target) {
-				return;
-			}
-			// CI-118: a dependency must be an existing, active ticket of this workspace; nothing is saved otherwise
-			const previous = new Set(ids.map(d => d.toUpperCase()));
-			const bad: string[] = [];
-			for (const id of next.filter(d => !previous.has(d))) {
-				const found = await this._resolveRelationTarget(id, false);
-				if (!found) {
-					bad.push(`${id} (not found in this workspace)`);
-				} else if (found.removed) {
-					bad.push(`${id} (Removed)`);
-				}
-			}
-			if (bad.length > 0) {
-				this._notificationService.error(`Depends On was not saved: ${bad.join(', ')}.`);
-				return;
-			}
-			try {
-				const content = await this._safeReadFile(target);
-				let updated = setDependsOnLine(content, nextEntries.map(formatRelationEntry));
-				if (nextEntries.length > 0 || readTopLevelMetadata(content, FOLLOW_DEPENDENCIES_FIELD_KEY) !== undefined || !followBox.checked) {
-					updated = setFollowDependenciesLine(updated, followBox.checked);
-				}
-				if (updated !== content) {
-					await writeTicketFile(this._fileService, target, updated, 'User');
-					invalidateTicketDependencyIndex(this._fileService);
-				}
-				await this._resolvePathsAndLoadData();
-			} catch (err) {
-				this._notificationService.error(`Failed to save Depends On: ${(err as Error | undefined)?.message || err}`);
-			}
-		};
-		saveBtn.onclick = () => { void save(); };
-		cancelBtn.onclick = () => close();
-		editor.onkeydown = (e) => {
+		btn.onclick = (e) => {
+			e.preventDefault();
 			e.stopPropagation();
-			if (e.key === 'Escape') {
-				e.preventDefault();
-				close();
-				anchor.focus();
-			} else if (e.key === 'Enter' && e.target === input) {
-				e.preventDefault();
-				void save();
-			}
+			onOpen(btn);
 		};
-		ensureThemedControlRules();
-		themedOverlayHost(anchor).appendChild(editor);
-		doc.addEventListener('mousedown', onOutside, true);
-		input.focus();
+		return btn;
+	}
+
+	/**
+	 * UI-98: the Link To / Linked By editor (same control as Depends On). Saving goes through the relation logic of the
+	 * AI tool (TicketRelationOps.manageLinks): both sides are written and recorded as the User; a problem (missing,
+	 * Removed, the ticket itself, the workspace root, an ID used by two folders) is shown in the editor and nothing is
+	 * written. Linked By edits the Link To of the other tickets. Invalid entries keep their marker.
+	 */
+	private _showLinkListEditor(anchor: HTMLElement, field: 'Link To' | 'Linked By', raw: string | undefined): void {
+		const entries = parseTicketRelationEntries(raw && raw !== 'None' ? raw : '');
+		this._openSidebarPopover(() => showTicketRelationEditor({
+			anchor,
+			field,
+			className: field === 'Link To' ? 'ticket-link-to-editor' : 'ticket-linked-by-editor',
+			text: entries.map(formatRelationEntry).join(', '),
+			placeholder: 'e.g. ANYAG-0120, ANYAG-0122',
+			inputLabel: field === 'Link To' ? 'Ticket IDs this ticket links to' : 'Ticket IDs that link to this ticket',
+			hint: field === 'Link To' ? 'Each linked ticket lists this one in its Linked By.' : 'Each ticket here gets this one in its Link To.',
+			loadCandidates: () => this._relationPickCandidates(true),
+			save: async text => {
+				const folder = this._entityUri;
+				const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
+				if (!folder || !root) {
+					return `${field} was not saved: this ticket is in no workspace.`;
+				}
+				try {
+					const r = await this._relationOps.editTicketRelationList(root, folder, field, text, 'User');
+					if (r.failed.length > 0) {
+						this._notificationService.error(`${field} saved, but not every ticket was written: ${r.failed.map(f => `${f.ticket_id}: ${f.error}`).join('; ')}`);
+					}
+				} catch (err) {
+					if (err instanceof TicketRelationValidationError) {
+						return `${field} was not saved. ${err.message.replace(/^Nothing was changed\.\s*/, '')}`;
+					}
+					return `Failed to save ${field}: ${(err as Error | undefined)?.message || err}`;
+				}
+				void this._resolvePathsAndLoadData();
+				return undefined;
+			}
+		}));
+	}
+
+	/** UI-98: Current AI Agent as a click-to-change value (pick an agent, type a name, or Unassigned). */
+	private _buildCurrentAgentValue(current: string | undefined, agents: readonly IAgentItem[], editable: boolean): HTMLElement {
+		const assigned = current && current !== 'None' ? current : '';
+		const value = $('span.meta-view-val.sidebar-value.ticket-current-agent-value', { style: 'display: inline-flex; align-items: center; gap: 6px;' },
+			assigned ? $('span', undefined, assigned) : $('span', { style: 'opacity:0.4;' }, 'Unassigned')
+		);
+		if (!editable) {
+			return value;
+		}
+		value.style.cursor = 'pointer';
+		value.title = 'Click to change the Current AI Agent';
+		value.tabIndex = 0;
+		value.setAttribute('role', 'button');
+		value.setAttribute('aria-haspopup', 'dialog');
+		value.setAttribute('aria-label', `Current AI Agent: ${assigned || 'Unassigned'}. Click to change`);
+		append(value, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronDown), { style: 'font-size: 11px; opacity: 0.75; pointer-events: none;' }));
+		this._wirePickerTrigger(value, () => this._openSidebarPopover(() => showValuePicker({
+			anchor: value,
+			title: 'Current AI Agent',
+			className: 'ticket-current-agent-picker',
+			current: assigned || undefined,
+			options: agents.map(a => ({ value: a.name, label: a.name, detail: a.role || undefined })),
+			unsetLabel: 'Unassigned',
+			placeholder: 'Search or type an agent name',
+			pick: async picked => {
+				const target = this._ticketFileUri;
+				if (!target) {
+					return 'This ticket has no ticket.md: nothing was saved.';
+				}
+				const next = (picked || '').replace(/[\r\n]+/g, ' ').trim() || 'None';
+				try {
+					const content = await this._safeReadFile(target);
+					const updated = setCurrentAiAgentLine(content, next);
+					if (updated !== content) {
+						await writeTicketFile(this._fileService, target, updated, 'User');
+					}
+				} catch (err) {
+					return `Failed to save the Current AI Agent: ${(err as Error | undefined)?.message || err}`;
+				}
+				void this._resolvePathsAndLoadData();
+				return undefined;
+			}
+		})));
+		return value;
 	}
 
 	private _buildLabelsSidebarRow(data: IParsedTicketData): HTMLElement {
@@ -25664,6 +25734,7 @@ ${interpolatedPrompt}`;
 		const isAgent = (data.ticketType || '').toLowerCase() === 'agent';
 		/** Status / Priority can be picked by hand on tickets (UI-18); agents and workspaces keep the read-only values. */
 		const canEditStatusPriority = !isAgent && !this._isPreviewMode && !!this._entityUri && (data.ticketType || '').toLowerCase() !== 'workspace';
+		const canEditRelations = !isAgent && !this._isPreviewMode && !!this._entityUri;
 		const isFreestyleTicket = !!freestyleSchema;
 		const freestyleDescriptionField = freestyleSchema?.fields?.find(f => isDescriptionComponent(f));
 		/** The Description card of a Freestyle ticket gets a structure toolbar too (it can be removed). */
@@ -26188,9 +26259,8 @@ ${interpolatedPrompt}`;
 									)
 								))
 							),
-							$('span.meta-view-val.sidebar-value', undefined,
-								data.assignedAgentName && data.assignedAgentName !== 'None' ? data.assignedAgentName : $('span', { style: 'opacity:0.4;' }, 'Unassigned')
-							)
+							// UI-98: also editable by hand (the sparkle still asks the AI)
+							this._buildCurrentAgentValue(data.assignedAgentName, agents, !this._isPreviewMode && !!this._entityUri)
 						)
 					]),
 					' ',
@@ -26213,11 +26283,15 @@ ${interpolatedPrompt}`;
 					$('div.sidebar-row', undefined,
 						$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
 							$('span.sidebar-label', undefined, 'LINK TO'),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Link To', 'data-ai-field-type': 'link_to', 'data-ai-field-label': 'Link To', 'data-ai-current-value': `${data.linkTo !== 'None' ? textOf(data.linkTo) : ''}`, 'data-ai-options': textOf(JSON.stringify(allTickets)), title: 'Edit Link To with AI' },
-								$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-								)
-							))
+							$('span', { style: 'display: inline-flex; align-items: center; gap: 2px;' },
+								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Link To', 'data-ai-field-type': 'link_to', 'data-ai-field-label': 'Link To', 'data-ai-current-value': `${data.linkTo !== 'None' ? textOf(data.linkTo) : ''}`, 'data-ai-options': textOf(JSON.stringify(allTickets)), title: 'Edit Link To with AI' },
+									$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
+										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
+									)
+								)),
+								// UI-98: edit by hand (same relation logic as the AI tool)
+								...(canEditRelations ? [this._sidebarEditButton('ticket-link-to-edit-btn', 'Link To', btn => this._showLinkListEditor(btn, 'Link To', data.linkTo))] : [])
+							)
 						),
 						$('div.sidebar-value', { style: 'display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;' },
 							...this._renderTicketChips(data.linkTo, allTickets)
@@ -26225,7 +26299,9 @@ ${interpolatedPrompt}`;
 					),
 					$('div.sidebar-row', undefined,
 						$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-							$('span.sidebar-label', undefined, 'LINKED BY')
+							$('span.sidebar-label', undefined, 'LINKED BY'),
+							// UI-98: edit by hand: adds / removes this ticket in the Link To of the other tickets
+							...(canEditRelations ? [this._sidebarEditButton('ticket-linked-by-edit-btn', 'Linked By', btn => this._showLinkListEditor(btn, 'Linked By', data.linkedBy))] : [])
 						),
 						$('div.sidebar-value', { style: 'display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;' },
 							...this._renderTicketChips(data.linkedBy, allTickets, 'Linked By')

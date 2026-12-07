@@ -6,7 +6,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname, isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { computeTicketPath, editRelationIds, formatBatchMoveProblems, IBatchMoveItem, IBatchMoveProblem, planBatchTicketMove, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, markIdsInvalidInRelations, normalizeTicketPath, planRelationFixes, readInvalidRelationIds, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, sameTicketId, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
+import { computeTicketPath, editRelationIds, formatBatchMoveProblems, IBatchMoveItem, IBatchMoveProblem, planBatchTicketMove, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, markIdsInvalidInRelations, normalizeTicketPath, planRelationFixes, readInvalidRelationIds, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, sameTicketId, ticketIdOfRef, parseTicketRelationEntries, readRelationEntries, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
 import { setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from '../common/ticketChangeLog.js';
@@ -187,6 +187,16 @@ export class TicketRelationValidationError extends Error {
 		super(message);
 		this.name = 'TicketRelationValidationError';
 	}
+}
+
+/** UI-98: what a Link To / Linked By edit of the ticket page changed. */
+export interface IEditTicketRelationListResult {
+	/** The IDs added to the list (each also written on the other ticket). */
+	added: string[];
+	/** The IDs dropped from the list. */
+	removed: string[];
+	/** Tickets that could not be written. */
+	failed: ITicketReferenceFailure[];
 }
 
 export interface ITicketMoveResult {
@@ -579,6 +589,65 @@ export class TicketRelationOps {
 		}
 		this.workspacesExplorerService.refreshCaches(workspaceRoot);
 		result.success = result.failed.length === 0;
+		return result;
+	}
+
+	/**
+	 * UI-98: a person's edit of one ticket's Link To or Linked By list (the ticket page editor). The difference to the
+	 * current list goes through {@link manageLinks}, so validation, both sides and the records are those of the AI tool:
+	 * Link To adds / removes targets of this ticket; Linked By adds / removes this ticket in the Link To of the other
+	 * tickets. Additions are validated and written first: on a problem nothing is written and a
+	 * {@link TicketRelationValidationError} is thrown. Removing an entry whose ticket is gone (or not one ticket) edits
+	 * only this ticket's list. Entries that stay are kept as they are, an invalid one with its marker (CI-130).
+	 */
+	async editTicketRelationList(workspaceRoot: URI, ticketFolder: URI, field: 'Link To' | 'Linked By', nextValue: string, actor: TicketChangeActorInput): Promise<IEditTicketRelationListResult> {
+		const all = await this.scanWorkspaceTickets(workspaceRoot);
+		const own = all.find(t => isEqual(t.folderUri, ticketFolder));
+		if (!own) {
+			throw new TicketRelationValidationError('Nothing was changed. This ticket is not part of the workspace.', []);
+		}
+		const before = readRelationEntries(await readTicketFileResolved(this.fileService, own.ticketMdUri), field);
+		const next = parseTicketRelationEntries(nextValue);
+		const added = next.filter(n => !n.invalid && !before.some(b => !b.invalid && sameTicketId(b.id, ticketIdOfRef(n.id)))).map(n => n.id);
+		const removed = before.filter(b => !next.some(n => sameTicketId(ticketIdOfRef(n.id), b.id))).map(b => b.id);
+		const result: IEditTicketRelationListResult = { added: [], removed: [], failed: [] };
+		const take = (r: IManageTicketLinksResult) => {
+			result.failed.push(...r.failed);
+		};
+		if (added.length > 0) {
+			take(field === 'Link To'
+				? await this.manageLinks(workspaceRoot, [own.ticketPath], added, 'add_links', 'link', actor)
+				: await this.manageLinks(workspaceRoot, added, [own.ticketPath], 'add_links', 'link', actor));
+			result.added.push(...added.map(ticketIdOfRef));
+		}
+		if (removed.length > 0) {
+			if (field === 'Link To') {
+				take(await this.manageLinks(workspaceRoot, [own.ticketPath], removed, 'remove_links', 'link', actor));
+			} else {
+				const gone: string[] = [];
+				for (const id of removed) {
+					const source = this.findTicket(all, id);
+					if (source) {
+						take(await this.manageLinks(workspaceRoot, [source.ticketPath], [own.ticketPath], 'remove_links', 'link', actor));
+					} else {
+						gone.push(id);
+					}
+				}
+				if (gone.length > 0) {
+					try {
+						const text = await readTicketFileResolved(this.fileService, own.ticketMdUri);
+						const r = editRelationIds(text, 'Linked By', { remove: gone });
+						if (r.changed) {
+							await writeTicketFile(this.fileService, own.ticketMdUri, r.text, actor);
+						}
+					} catch (err) {
+						result.failed.push({ ticket_id: own.id, ticket_path: own.ticketPath, error: errorText(err) });
+					}
+					this.workspacesExplorerService.refreshCaches(workspaceRoot);
+				}
+			}
+			result.removed.push(...removed);
+		}
 		return result;
 	}
 

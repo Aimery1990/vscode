@@ -28,7 +28,7 @@ import { readTicketFileResolved } from '../ticketFieldFiles.js';
 import { ITicketChangeRecord, parseTicketChangeRecords, ticketChangeRecordMatchesField } from '../../common/ticketChangeLog.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { coerceTicketLabelsInput, hasTicketLabel, isDefinedLabel, ITicketLabelDefinition } from '../../common/ticketLabels.js';
-import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setTicketLabelsLine, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
+import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setCurrentAiAgentLine, setTicketLabelsLine, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
 import { IParsedTicketMd, parseTicketMdForTools } from '../../common/ticketMdToolParse.js';
 import { isIndependentValue, setIndependentFromParentLine } from '../../common/ticketFollowChildren.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
@@ -1686,7 +1686,8 @@ export class TicketDataEngine {
 			// 5. Current AI Agent
 			else if (path === '/Current AI Agent' || path === '/Attributes/Current AI Agent') {
 				const agentVal = rawVal || 'None';
-				ticketContent = ticketContent.replace(/^-\s*\*\*Current AI Agent\*\*:\s*.*$/m, () => `- **Current AI Agent**: ${agentVal}`);
+				// UI-98: the same line edit as the ticket page's Current AI Agent picker (adds the line when missing)
+				ticketContent = setCurrentAiAgentLine(ticketContent, String(agentVal));
 				ticketModified = true;
 			}
 			// 6. Prompts in instruction.md

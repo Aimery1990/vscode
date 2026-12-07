@@ -368,4 +368,49 @@ suite('Ticket relations on disk (CI-118)', () => {
 		assert.deepStrictEqual(readRelationIds(await read(at('REL-0001', 'REL-0011')), 'Linked By'), ['REL-0004']);
 		assert.strictEqual(readTicketPath(await read(at('REL-0002'))), 'REL-0002');
 	});
+
+	test('UI-98: a Link To edit of the ticket page writes both sides through manageLinks, recorded as the User', async () => {
+		const res = await engine.relationOps.editTicketRelationList(ws, at('REL-0001'), 'Link To', 'REL-0003', 'User');
+		assert.deepStrictEqual([res.added, res.removed, res.failed], [['REL-0003'], ['REL-0002'], []]);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0001')), 'Link To'), ['REL-0003']);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Linked By'), [], 'the dropped target loses its back link');
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0003')), 'Linked By'), ['REL-0011', 'REL-0004', 'REL-0001'], 'the added target gets it');
+		await flushTicketChangeRecorder();
+		const own = (await history('REL-0001')).find(c => c.field === 'link_to');
+		assert.ok(own && /User/.test(JSON.stringify(own)), JSON.stringify(own));
+		assert.ok((await history('REL-0003')).some(c => c.field === 'linked_by'));
+	});
+
+	test('UI-98: a Link To edit with a bad target writes nothing and names the problem', async () => {
+		await write(at('REL-0005'), ticketMd('REL-0005', { status: 'Removed' }));
+		const before = await Promise.all(['REL-0001', 'REL-0002', 'REL-0003'].map(id => read(at(id))));
+		const cases: [string, RegExp][] = [
+			['REL-0002, REL-0003, REL-0777', /REL-0777: target ticket not found/],
+			['REL-0002, REL-0001', /cannot link to itself/],
+			['REL-0002, REL-0000', /workspace root/],
+			['REL-0002, REL-0005', /REL-0005: target ticket is Removed/]
+		];
+		for (const [text, problem] of cases) {
+			await assert.rejects(engine.relationOps.editTicketRelationList(ws, at('REL-0001'), 'Link To', text, 'User'), problem);
+		}
+		assert.deepStrictEqual(await Promise.all(['REL-0001', 'REL-0002', 'REL-0003'].map(id => read(at(id)))), before);
+	});
+
+	test('UI-98: a Linked By edit changes the Link To of the other tickets; invalid entries stay; a gone one is dropped here only', async () => {
+		await write(at('REL-0003'), ticketMd('REL-0003', { linkedBy: 'REL-0011, REL-0004, REL-0404 (Invalid)' }));
+		const res = await engine.relationOps.editTicketRelationList(ws, at('REL-0003'), 'Linked By', 'REL-0004, REL-0002, REL-0404 (Invalid)', 'User');
+		assert.deepStrictEqual([res.added, res.removed], [['REL-0002'], ['REL-0011']]);
+		const c = await read(at('REL-0003'));
+		assert.deepStrictEqual([readRelationIds(c, 'Linked By'), readInvalidRelationIds(c, 'Linked By')], [['REL-0004', 'REL-0002'], ['REL-0404']]);
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0002')), 'Link To'), ['REL-0003'], 'the added source links to this ticket');
+		assert.deepStrictEqual(readRelationIds(await read(at('REL-0001', 'REL-0011')), 'Link To'), ['REL-0099'], 'the dropped source no longer links to it');
+		// dropping the invalid entry (its ticket is gone) edits this ticket only
+		const res2 = await engine.relationOps.editTicketRelationList(ws, at('REL-0003'), 'Linked By', 'REL-0004, REL-0002', 'User');
+		assert.deepStrictEqual([res2.added, res2.removed, res2.failed], [[], ['REL-0404'], []]);
+		assert.deepStrictEqual(readRelationEntries(await read(at('REL-0003')), 'Linked By'), [{ id: 'REL-0004', invalid: false }, { id: 'REL-0002', invalid: false }]);
+		// an added source that is missing: nothing written
+		const before = await read(at('REL-0003'));
+		await assert.rejects(engine.relationOps.editTicketRelationList(ws, at('REL-0003'), 'Linked By', 'REL-0004, REL-0002, REL-0888', 'User'), /REL-0888: source ticket not found/);
+		assert.strictEqual(await read(at('REL-0003')), before);
+	});
 });

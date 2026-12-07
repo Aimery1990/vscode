@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setTicketLabelsLine, setTicketStatusLine, upsertWorkspaceMetadata } from '../../common/workspaceLifecycle.js';
+import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setCurrentAiAgentLine, setTicketLabelsLine, setTicketStatusLine, upsertWorkspaceMetadata } from '../../common/workspaceLifecycle.js';
 
 const WORKSPACE_TICKET = [
 	'# WS',
@@ -80,5 +80,13 @@ suite('workspaceLifecycle', () => {
 		assert.deepStrictEqual(readTicketLabels('  - **Labels**: a'), []);
 		// CRLF is preserved
 		assert.ok(setTicketLabelsLine('- **Priority**: Low\r\n', ['a']).includes('- **Priority**: Low\r\n- **Labels**: a'));
+	});
+
+	test('setCurrentAiAgentLine (UI-98): replaces the line, adds it before Status when missing, None when cleared', () => {
+		const md = '# T\n\n- **Current AI Agent**: None\n- **Status**: Todo\n';
+		assert.strictEqual(setCurrentAiAgentLine(md, 'Coder'), '# T\n\n- **Current AI Agent**: Coder\n- **Status**: Todo\n');
+		assert.strictEqual(setCurrentAiAgentLine(setCurrentAiAgentLine(md, 'Coder'), ''), md);
+		assert.strictEqual(setCurrentAiAgentLine('# T\n- **Status**: Todo\n', 'A\nB'), '# T\n- **Current AI Agent**: A B\n- **Status**: Todo\n');
+		assert.strictEqual(setCurrentAiAgentLine('# T', 'X'), '# T\n- **Current AI Agent**: X');
 	});
 });
