@@ -266,4 +266,16 @@ suite('ticketRelations: batch move plan (UI-92)', () => {
 		const plan = planBatchTicketMove([t('A-0002/A-0021')], 'A-0002', [], 'A-0002');
 		assert.strictEqual(formatBatchMoveProblems(plan.problems), 'A-0021 (A-0002/A-0021): already directly under A-0002');
 	});
+
+	test('UI-102: an entry naming a ticket of another workspace is no missing target; a one-sided link to it is found and fixed there', () => {
+		const snap = (id: string, o: Partial<{ linkTo: string[]; linkedBy: string[]; dependsOn: string[]; workspace: string }> = {}) => ({ id, ticketPath: id, recordedPath: id, removed: false, isWorkspaceRoot: false, linkTo: [], linkedBy: [], dependsOn: [], ...o });
+		const local = [snap('A-0001', { linkTo: ['B-0001', 'B-0002'], dependsOn: ['B-0001'] })];
+		const external = [snap('B-0001', { linkedBy: ['A-0001'], workspace: 'ws-b' }), snap('B-0002', { workspace: 'ws-b' })];
+		const issues = findTicketRelationIssues(local, external);
+		assert.deepStrictEqual(issues.map(i => `${i.field}:${i.value}:${i.problem}`), ['Link To:B-0002:one_sided']);
+		assert.deepStrictEqual(findTicketRelationIssues(local).map(i => i.problem), ['missing_target', 'missing_target', 'missing_target']);
+		assert.match(findTicketRelationIssues(local)[0].message, /which is no ticket of any workspace/);
+		const fixes = planRelationFixes(issues, local, external);
+		assert.deepStrictEqual(fixes, [{ ticket_id: 'B-0002', ticket_path: 'B-0002', workspace: 'ws-b', add: { 'Linked By': ['A-0001'] }, remove: {} }]);
+	});
 });

@@ -45,7 +45,6 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import './tools/workflowTools.contribution.js';
 import './subWorkflowLiveView.js';
 import './restoreTabsPrompt.js';
-import './ticketDependencyWatcher.js';
 import './runTicketCommands.js';
 import './runRecords.contribution.js';
 

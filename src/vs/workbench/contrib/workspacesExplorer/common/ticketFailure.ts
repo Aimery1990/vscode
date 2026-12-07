@@ -45,8 +45,8 @@ export const FAILING_TOOLTIP_CAP = 5;
  * - `User`: the Run button on the ticket page;
  * - `AI Agent`: the in-app AI through the `anyagent_run_ticket` tool;
  * - `Workflow`: a workflow (RUN_TICKETS, a Run Ticket node, CREATE_TICKETS with auto run).
- * The system never starts a ticket run on its own: Depends On (CI-59) and Follow Children (CI-62) only change the
- * Status of the depending ticket, they do not run it.
+ * The system never starts a ticket run on its own. CI-131: Depends On (CI-59) and Follow Children (CI-62) neither run
+ * a ticket nor change its Status.
  */
 export type TicketRunBy = 'User' | 'AI Agent' | 'Workflow';
 

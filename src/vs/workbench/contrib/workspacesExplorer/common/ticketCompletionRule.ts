@@ -6,37 +6,18 @@ import { ITicketLastRunRecord } from './ticketFailure.js';
 import { FollowedOutcome } from './ticketFollowChildren.js';
 
 /**
- * CI-75 / UI-52: one completion rule for Follow Children (CI-62) and Depends On (CI-59), approved by the product owner.
+ * CI-75 / UI-52: the completion check of a ticket: its own last run and its counted children (Follow Children on;
+ * Independent from Parent and Removed children left out).
+ * - done: its last run passed AND every counted child is Done;
+ * - blocked: its last run failed OR a counted child failed (Blocked / Error status or a failed last run);
+ * - waiting: it has not run yet (or its last run was stopped), or a child is still open;
+ * - none: no counted child.
  *
- * UI-52: every ticket is runnable. A ticket's own run always counts, even when it has no runnable cards (a ticket of
- * only text / select fields runs and its run succeeds; a ticket whose cards are all disabled too). With Follow Children
- * on (and at least one child that is not Independent from Parent nor Removed) or Depends On set (and its switch on):
- * - Done when its last run passed AND every child / dependency is Done;
- * - Blocked when its last run failed OR any child / dependency failed (a Blocked status or a failed last run, the
- *   existing UI-20 / CI-59 failure definitions);
- * - otherwise waiting (no change): it has not run yet (or its last run was stopped), or a child / dependency is still
- *   in progress.
- * The CI-62 guard (a failure from children waited while most children were not Done) is gone with the own-part
- * distinction: the rule is the same for every ticket.
+ * CI-131: this no longer sets any status. A ticket's status comes only from its own run ("After a run"); neither
+ * Follow Children nor Depends On changes it. The check is kept (pure, read only) for a later "run this ticket when its
+ * children finish" (TicketDependencyUpdater.describeCompletion reads a ticket and evaluates it here).
  *
- * Nothing is evaluated at startup (TicketDependencyUpdater.prime only takes a baseline): a ticket's status only
- * changes when something changes (its run ends, a child / dependency changes). A ticket that never ran waits, so its
- * status is kept.
- *
- * A dependency counts as Done when its latest outcome succeeded (its own run passed, or its own rule made it Done:
- * the CI-59 "derived" outcome); it failed when that outcome failed.
- *
- * Two signals stay separate: the tree's title icon (CI-72: passed / failed / not run) shows only the ticket's own last
- * run; the status (and its chip) is the combined result of this rule, whose reason the chip's tooltip names.
- *
- * Precedence with "After a run" (CI-58), see also decideTicketRunStatus:
- * 1. a stopped run changes nothing;
- * 2. a status set by a step of the run (a Button Group target status) or by anyone during the run wins;
- * 3. when this rule applies, it decides WHEN the status changes: Done → the "On successful run" status, Blocked → the
- *    "On unsuccessful run" status, waiting → no change;
- * 4. otherwise the plain "After a run" setting follows the ticket's own run.
- *
- * This module is the pure part: the evaluation, and every sentence shown in the work log and UI.
+ * This module is the pure part: the evaluation and its sentences.
  */
 
 /** The state of a ticket's own last run. */
@@ -67,10 +48,10 @@ export function ownRunFromRecord(record: ITicketLastRunRecord | undefined): IOwn
 	}
 }
 
-/** Why a counted child / dependency failed: its last run failed, its status is Blocked, or its own rule blocked it. */
-export type CountedFailure = 'run' | 'status' | 'derived';
+/** Why a counted child failed: its last run failed, or its status is Blocked. */
+export type CountedFailure = 'run' | 'status';
 
-/** A counted child or dependency. */
+/** A counted child. */
 export interface ICountedTicket {
 	readonly id: string;
 	readonly outcome: FollowedOutcome;
@@ -85,17 +66,14 @@ export interface ICompletionInput {
 	/** The ticket's own last run (UI-52: every ticket has one; undefined = not run yet). */
 	readonly ownRun?: IOwnRun;
 	readonly followChildren: boolean;
-	readonly followDependencies: boolean;
 	/** Its children (Removed and Independent ones already left out). Ignored when Follow Children is off. */
 	readonly children: readonly ICountedTicket[];
-	/** Listed dependencies. Ignored when the Depends On switch is off. */
-	readonly dependencies: readonly ICountedTicket[];
 }
 
 export type CompletionResultKind = 'done' | 'blocked' | 'waiting' | 'none';
 
 export interface ICompletionResult {
-	/** `none`: no child / dependency to follow: the plain "After a run" setting follows the ticket's own run. */
+	/** `none`: no child to follow: the plain "After a run" setting follows the ticket's own run. */
 	readonly result: CompletionResultKind;
 	/** The reason, one short sentence (written into the work log). */
 	readonly reasons: readonly string[];
@@ -103,7 +81,7 @@ export interface ICompletionResult {
 	readonly tooltip: string;
 	/** The reason, for the "Run Ticket and Its Children" summary ("ANYAG-0100 is In Progress (Waiting: not run yet)"). */
 	readonly resultLine: string;
-	/** The failed children / dependencies. */
+	/** The failed children. */
 	readonly failedIds: readonly string[];
 	/** The ticket's own last run failed. */
 	readonly ownFailed: boolean;
@@ -127,15 +105,13 @@ function result(kind: CompletionResultKind, sentence: string, failedIds: readonl
 /** Evaluates the UI-52 rule (pure). */
 export function evaluateCompletion(input: ICompletionInput): ICompletionResult {
 	const children = input.followChildren ? input.children : [];
-	const deps = input.followDependencies ? input.dependencies : [];
 	const own = input.ownRun?.state ?? 'notRun';
 	const ownFailed = own === 'failed';
-	if (children.length + deps.length === 0) {
+	if (children.length === 0) {
 		return { result: 'none', reasons: [], tooltip: '', resultLine: '', failedIds: [], ownFailed };
 	}
 	const failedChildren = children.filter(c => c.outcome === 'failed').map(c => c.id);
-	const failedDeps = deps.filter(d => d.outcome === 'failed').map(d => d.id);
-	const failedIds = [...failedChildren, ...failedDeps];
+	const failedIds = failedChildren;
 	const ranFailed = `last run failed${input.ownRun?.failedStep ? ` at "${input.ownRun.failedStep}"` : ''}`;
 
 	if (ownFailed || failedIds.length > 0) {
@@ -143,16 +119,13 @@ export function evaluateCompletion(input: ICompletionInput): ICompletionResult {
 		if (failedChildren.length > 0) {
 			parts.push(`Blocked by ${failedChildren.length === 1 ? 'child' : 'children'} ${listIds(failedChildren)}`);
 		}
-		if (failedDeps.length > 0) {
-			parts.push(`${parts.length > 0 ? 'and by' : 'Blocked by'} ${failedDeps.length === 1 ? 'dependency' : 'dependencies'} ${listIds(failedDeps)}`);
-		}
 		if (ownFailed) {
 			parts.push(parts.length > 0 ? `its ${ranFailed}` : `Blocked: ${ranFailed}`);
 		}
 		return result('blocked', `${parts.join('; ')}.`, failedIds, ownFailed);
 	}
 
-	const unfinished = [...children, ...deps].filter(t => t.outcome === 'unfinished').map(t => t.id);
+	const unfinished = children.filter(t => t.outcome === 'unfinished').map(t => t.id);
 	if (own !== 'passed' || unfinished.length > 0) {
 		const parts: string[] = [];
 		if (own !== 'passed') {
@@ -164,11 +137,7 @@ export function evaluateCompletion(input: ICompletionInput): ICompletionResult {
 		return result('waiting', `Waiting: ${parts.join('; ')}.`);
 	}
 
-	const what = deps.length === 0
-		? (children.length === 1 ? `child ${children[0].id} is Done` : 'all children are Done')
-		: children.length === 0
-			? (deps.length === 1 ? `the ticket it depends on (${deps[0].id}) is Done` : 'all the tickets it depends on are Done')
-			: 'all children and the tickets it depends on are Done';
+	const what = children.length === 1 ? `child ${children[0].id} is Done` : 'all children are Done';
 	return result('done', `Done: last run passed and ${what}.`);
 }
 
@@ -181,15 +150,8 @@ export function completionWorkLogSummary(completion: ICompletionResult, outcomeT
 // Panel text (ticket page, Attributes: Follow Children / Depends On)
 // ---------------------------------------------------------------------------------------------------------------
 
-export type CompletionPanelSection = 'children' | 'dependsOn';
+/** CI-131 / UI-103: the line under Follow Children: plain words, children never change the status. */
+export const FOLLOW_CHILDREN_PANEL_TEXT = 'Children are tracked here. They don\'t change this ticket\'s status.';
 
-/** UI-52: the Follow Children / Depends On section's text, one short sentence (the details are in the chip's tooltip). */
-export function describeCompletionPanel(section: CompletionPanelSection, on: boolean): string {
-	if (section === 'children') {
-		return on ? 'Status follows children and this ticket\'s own run.' : 'Status doesn\'t follow children.';
-	}
-	return on ? 'Status follows the tickets it depends on and this ticket\'s own run.' : 'Status doesn\'t follow the tickets it depends on.';
-}
-
-/** The note under "After a run" while the rule applies (the CI-75 precedence). */
-export const AFTER_A_RUN_RULE_NOTE = 'With Follow Children / Depends On, the first status is set when this ticket is Done (its last run passed and everything it follows is Done), the second when it is Blocked.';
+/** CI-131 / UI-103: the line under Depends On: plain words, Depends On never changes the status. */
+export const DEPENDS_ON_PANEL_TEXT = 'The tickets this one depends on. They don\'t change this ticket\'s status.';

@@ -56,19 +56,18 @@ import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../common/templateStatuses.js';
 import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
 import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_MENU_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
-import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOnEntries, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
+import { DEPENDS_ON_FIELD_KEY, parseDependsOnEntries, setDependsOnLine } from '../common/ticketDependencies.js';
 import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
-import { TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
+import { RelationRefResolution, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
 import { AGENT_MODEL_FIELD_KEY, AGENT_PROVIDER_FIELD_KEY, AGENT_ROLE_FIELD_KEY, AGENT_SYSTEM_PROMPT_KEY, AgentProfileField, AgentProfileValidationError, inferProviderIdOfModel, readAgentProfileFiles } from '../common/agentProfile.js';
 import { agentModelChoices, writeAgentProfileField } from './agentProfileOps.js';
 import { addDynamicListEntry, DynamicListEntry, dynamicListSubFieldLabels, removeDynamicListEntry, renameDynamicListEntry } from '../common/dynamicListEdit.js';
 import { parseVoiceNoteValue, setVoiceNoteTranscript } from '../common/voiceNoteEdit.js';
 import { addAttachmentEntries, attachmentFileNameOf, IAttachmentEntry, removeAttachmentEntry, uniqueAttachmentName } from '../common/attachmentFieldEdit.js';
-import { ITicketPickCandidate, ITicketPopover, showTextValueEditor, showTicketRelationEditor, showValuePicker, ticketPickCandidates } from './ticketRelationEditor.js';
-import { readTopLevelMetadata, setCurrentAiAgentLine, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
-import { getTicketDependencyUpdater, invalidateTicketDependencyIndex, ITicketCompletionState } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
-import { AFTER_A_RUN_RULE_NOTE, CompletionPanelSection, describeCompletionPanel } from '../common/ticketCompletionRule.js';
-import { NullLogService } from '../../../../platform/log/common/log.js';
+import { ITicketPickCandidate, ITicketPopover, showTextValueEditor, showTicketRelationEditor, showValuePicker, ticketPickGroupLabel, workspacePickCandidates } from './ticketRelationEditor.js';
+import { setCurrentAiAgentLine, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
+import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
+import { DEPENDS_ON_PANEL_TEXT, FOLLOW_CHILDREN_PANEL_TEXT } from '../common/ticketCompletionRule.js';
 import { buildPriorityOptions, getPriorityColor, groupStatusOptions, ITemplateStatusLike } from '../common/ticketStatusPicker.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
 import { decodeTicketDescription, formatTicketDescriptionValue, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
@@ -6601,15 +6600,14 @@ export class EntityDetailEditor extends EditorPane {
 
 	/**
 	 * Ticket page sidebar: Depends On (CI-59). The IDs show as mention chips (UI-31, applied by the page's mention
-	 * controller); the edit button opens a small editor for the list and the "Update status from dependencies" switch.
+	 * controller); the edit button opens a small editor for the list. CI-131: a record only, it never changes the status.
 	 */
 	private _buildDependsOnSidebarRow(data: IParsedTicketData): HTMLElement {
 		// CI-130 / UI-97: an entry marked (Invalid) (its ticket was deleted) is shown greyed, not clickable, and is no dependency
 		const entries = parseDependsOnEntries(data.metadata?.[DEPENDS_ON_FIELD_KEY]);
 		const ids = entries.filter(e => !e.invalid).map(e => e.id);
 		const invalidIds = entries.filter(e => e.invalid).map(e => e.id);
-		const follow = !['off', 'false', 'no', '0'].includes((data.metadata?.[FOLLOW_DEPENDENCIES_FIELD_KEY] || '').trim().toLowerCase());
-		const editBtn = this._sidebarEditButton('ticket-depends-on-edit-btn', 'Depends On', btn => this._showDependsOnEditor(btn, entries, follow));
+		const editBtn = this._sidebarEditButton('ticket-depends-on-edit-btn', 'Depends On', btn => this._showDependsOnEditor(btn, entries));
 		const value = entries.length === 0
 			? $('span', { style: `font-size: 0.82em; opacity: 0.6; font-style: italic; ${THEMED_DESCRIPTION_COLOR}` }, 'None')
 			: $('span', { style: 'display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;' },
@@ -6618,24 +6616,23 @@ export class EntityDetailEditor extends EditorPane {
 			);
 		return $('div.sidebar-row.ticket-depends-on-row', undefined,
 			$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-				$('span.sidebar-label', { title: 'This ticket\'s status follows the tickets it depends on and its own run: Done when its last run passed and every ticket it depends on is Done; Blocked if either failed' }, 'DEPENDS ON'),
+				$('span.sidebar-label', { title: DEPENDS_ON_PANEL_TEXT }, 'DEPENDS ON'),
 				editBtn
 			),
 			$('div', { style: 'padding: 2px 0;' }, value),
-			// UI-52: one short sentence (the details are in the status chip's tooltip)
-			...(ids.length > 0 ? [this._buildCompletionPanel('dependsOn', follow, data)] : [])
+			// CI-131 / UI-103: one plain sentence; Depends On never changes the status
+			...(ids.length > 0 ? [$('div.ticket-completion-panel.ticket-completion-panel-dependsOn', { style: `font-size: 0.78em; line-height: 1.45; ${THEMED_DESCRIPTION_COLOR}` }, DEPENDS_ON_PANEL_TEXT)] : [])
 		);
 	}
 
 	/**
-	 * Ticket page sidebar: Follow Children (CI-62), next to Depends On. An icon toggle: On (default) → this ticket's
-	 * status follows its direct children's results; Off → it does not. Saved in ticket.md (CI-50: User).
+	 * Ticket page sidebar: Follow Children (CI-62), next to Depends On. An icon toggle (On by default), saved in
+	 * ticket.md (CI-50: User). CI-131: it no longer changes the status; the switch stays for a later "run this ticket
+	 * when its children finish".
 	 */
 	private _buildFollowChildrenSidebarRow(data: IParsedTicketData): HTMLElement {
 		const follow = isFollowOn(data.metadata?.[FOLLOW_CHILDREN_FIELD_KEY]);
-		const title = follow
-			? 'Follow Children: On. Done when this ticket\'s last run passed and all children are Done; Blocked if either failed. Done / Blocked use the "After a run" statuses. Click to turn off.'
-			: 'Follow Children: Off. Status doesn\'t follow children. Click to turn on.';
+		const title = `Follow Children: ${follow ? 'On' : 'Off'}. ${FOLLOW_CHILDREN_PANEL_TEXT} Click to turn ${follow ? 'off' : 'on'}.`;
 		const toggle = $<HTMLButtonElement>('button.ticket-follow-children-toggle', {
 			type: 'button', title, 'aria-label': 'Follow Children', 'aria-pressed': String(follow), role: 'switch', 'aria-checked': String(follow),
 			style: `display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; border-radius: 4px; cursor: pointer; ${follow
@@ -6652,49 +6649,9 @@ export class EntityDetailEditor extends EditorPane {
 				$('span.sidebar-label', { title }, 'FOLLOW CHILDREN'),
 				toggle
 			),
-			// UI-52: one short sentence (the details are in the status chip's tooltip)
-			this._buildCompletionPanel('children', follow, data)
+			// CI-131 / UI-103: one plain sentence; children never change the status
+			$('div.ticket-completion-panel.ticket-completion-panel-children', { style: `font-size: 0.78em; line-height: 1.45; ${THEMED_DESCRIPTION_COLOR}` }, FOLLOW_CHILDREN_PANEL_TEXT)
 		);
-	}
-
-	/** CI-75: the live completion state of the rendered ticket (one computation per render, shared by every part). */
-	private _completionStatePromise: { readonly data: IParsedTicketData; readonly promise: Promise<ITicketCompletionState | undefined> } | undefined;
-
-	private _completionState(data: IParsedTicketData): Promise<ITicketCompletionState | undefined> {
-		if (this._completionStatePromise?.data !== data) {
-			const folder = this._entityUri;
-			const promise = folder
-				? getTicketDependencyUpdater({ fileService: this._fileService, workspacesExplorerService: this._workspacesExplorerService, customModulesService: this._customModulesService, logService: new NullLogService() }).describeCompletion(folder)
-				: Promise.resolve(undefined);
-			this._completionStatePromise = { data, promise };
-		}
-		return this._completionStatePromise.promise;
-	}
-
-	/**
-	 * UI-52: the Follow Children / Depends On section text: one short sentence. The reason of the current result goes to
-	 * the status chip's tooltip (read from the live state).
-	 */
-	private _buildCompletionPanel(section: CompletionPanelSection, on: boolean, data: IParsedTicketData): HTMLElement {
-		const panel = $(`div.ticket-completion-panel.ticket-completion-panel-${section}`, { style: `font-size: 0.78em; line-height: 1.45; ${THEMED_DESCRIPTION_COLOR}` }, describeCompletionPanel(section, on));
-		void this._completionState(data).then(state => {
-			if (state) {
-				this._applyCompletionToStatusBadge(state);
-			}
-		}, () => undefined);
-		return panel;
-	}
-
-	/** CI-75: the status chip shows the combined result; its tooltip names the reason. */
-	private _completionStatusBadge: HTMLElement | undefined;
-
-	private _applyCompletionToStatusBadge(state: ITicketCompletionState): void {
-		const badge = this._completionStatusBadge;
-		if (!badge || !badge.isConnected || state.result.result === 'none' || !state.result.tooltip) {
-			return;
-		}
-		const editable = badge.getAttribute('role') === 'button';
-		badge.title = editable ? `${state.result.tooltip}\nClick to change status` : state.result.tooltip;
 	}
 
 	/**
@@ -6728,21 +6685,14 @@ export class EntityDetailEditor extends EditorPane {
 	/**
 	 * Ticket page sidebar: this ticket's own "status after a run" settings (any ticket type but Freestyle, whose row edits
 	 * its structure). "Use template default (…)" (no per-ticket value) is the initial state; a value is saved in
-	 * ticket.md and wins over the template / workflow setting. Also used when the ticket follows its children (CI-62).
+	 * ticket.md and wins over the template / workflow setting.
 	 */
 	private _buildTicketRunStatusSidebarRow(data: IParsedTicketData): HTMLElement {
 		const inherited = this._inheritedRunStatus;
-		// CI-75 precedence: a stopped run changes nothing; a status set by the run wins; with Follow Children / Depends On
-		// the completion rule decides when (Done / Blocked use these statuses); otherwise the run's own result does
-		const ruleNote = $('div.ticket-run-status-rule-note', { style: `display: none; font-size: 0.78em; line-height: 1.4; margin-top: 2px; ${THEMED_DESCRIPTION_COLOR}` });
-		void this._completionState(data).then(state => {
-			if (state && state.result.result !== 'none') {
-				ruleNote.textContent = AFTER_A_RUN_RULE_NOTE;
-				ruleNote.style.display = 'block';
-			}
-		}, () => undefined);
+		// precedence: a stopped run changes nothing; a status set by the run wins; otherwise the run's own result does
+		// (CI-131: neither Follow Children nor Depends On changes the status)
 		return $('div.sidebar-row.run-status-sidebar-row.ticket-run-status-row', undefined,
-			$('span.sidebar-label', { title: 'Status this ticket moves to when its run ends. With Follow Children / Depends On: the successful status is set when its last run passed and everything it follows is Done, the unsuccessful one when either failed. A status set by the run (a Button Group) wins; a stopped run changes nothing. Unset: the template\'s (or workflow\'s) setting, else Done / Blocked.' }, 'AFTER A RUN'),
+			$('span.sidebar-label', { title: 'Status this ticket moves to when its run ends. A status set by the run (a Button Group) wins; a stopped run changes nothing. Unset: the template\'s (or workflow\'s) setting, else Done / Blocked.' }, 'AFTER A RUN'),
 			buildRunStatusSettingsControl({
 				lifecycle: this._statusInfo,
 				templateStatuses: inherited?.templateStatuses,
@@ -6753,8 +6703,7 @@ export class EntityDetailEditor extends EditorPane {
 					const kind = key === RUN_STATUS_SETTING_KEY ? 'success' : 'failure';
 					void this._saveTicketMdLine(md => setTicketRunStatusOverrideLine(md, kind, value === RUN_STATUS_INHERIT ? undefined : value), 'the status after a run');
 				}
-			}),
-			ruleNote
+			})
 		);
 	}
 
@@ -6785,22 +6734,24 @@ export class EntityDetailEditor extends EditorPane {
 		this._sidebarPopover = open();
 	}
 
-	/** UI-99: the tickets a relation editor of this ticket offers (not itself, not the workspace root, not Removed). */
+	/**
+	 * UI-99: the tickets a relation editor of this ticket offers (not itself, not a workspace root, not Removed). UI-102:
+	 * of every managed workspace, this ticket's workspace first.
+	 */
 	private async _relationPickCandidates(pathForSharedIds: boolean): Promise<ITicketPickCandidate[]> {
 		const folder = this._entityUri;
 		const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
-		return folder && root ? ticketPickCandidates(await this._relationOps.scanWorkspaceTickets(root), folder, pathForSharedIds) : [];
+		return folder && root ? workspacePickCandidates(await this._relationOps.listRelationWorkspaces(root), folder, pathForSharedIds) : [];
 	}
 
 	/**
-	 * The Depends On editor under `anchor`: an ID list, the ticket picker (UI-99) and the follow switch; Save writes
-	 * ticket.md (CI-50: User). A missing or Removed ticket is reported in the editor and nothing is saved (CI-118).
+	 * The Depends On editor under `anchor`: an ID list and the ticket picker (UI-99, UI-102: also tickets of other
+	 * workspaces); Save writes ticket.md (CI-50: User). A missing or Removed ticket is reported in the editor and nothing
+	 * is saved (CI-118). CI-131: no status switch (Depends On never changes the status).
 	 */
-	private _showDependsOnEditor(anchor: HTMLElement, entries: readonly ITicketRelationEntry[], follow: boolean): void {
+	private _showDependsOnEditor(anchor: HTMLElement, entries: readonly ITicketRelationEntry[]): void {
 		// CI-130: the box shows every entry, invalid ones with their (Invalid) marker, so saving never drops the marker
 		const ids = entries.filter(e => !e.invalid).map(e => e.id);
-		const followBox = $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': 'Update status from dependencies' });
-		followBox.checked = follow;
 		this._openSidebarPopover(() => showTicketRelationEditor({
 			anchor,
 			field: 'Depends On',
@@ -6808,7 +6759,7 @@ export class EntityDetailEditor extends EditorPane {
 			text: entries.map(formatRelationEntry).join(', '),
 			placeholder: 'e.g. ANYAG-0120, ANYAG-0122',
 			inputLabel: 'Ticket IDs this ticket depends on',
-			extra: [$('label', { style: 'display: flex; align-items: center; gap: 6px; cursor: pointer;', title: 'All dependencies succeeded → the "on successful run" status (default Done); any unsuccessful → the "on unsuccessful run" status (default Blocked)' }, followBox, $('span', undefined, 'Update status from dependencies'))],
+			hint: DEPENDS_ON_PANEL_TEXT,
 			loadCandidates: () => this._relationPickCandidates(false),
 			save: async text => {
 				const target = this._ticketFileUri;
@@ -6818,15 +6769,17 @@ export class EntityDetailEditor extends EditorPane {
 				const ownId = (this._lastParsedData?.ticketId || '').toUpperCase();
 				const nextEntries = parseDependsOnEntries(text).filter(e => e.id !== ownId);
 				const next = nextEntries.filter(e => !e.invalid).map(e => e.id);
-				// CI-118: a dependency must be an existing, active ticket of this workspace; nothing is saved otherwise
+				// CI-118: a dependency must be an existing, active ticket (UI-102: of any managed workspace); nothing is saved otherwise
 				const previous = new Set(ids.map(d => d.toUpperCase()));
 				const bad: string[] = [];
 				for (const id of next.filter(d => !previous.has(d))) {
-					const found = await this._resolveRelationTarget(id, false);
-					if (!found) {
-						bad.push(`${id} (not found in this workspace)`);
-					} else if (found.removed) {
+					const found = await this._resolveRelationTarget(id);
+					if (!found.ticket) {
+						bad.push(`${id} (${found.problem})`);
+					} else if (found.ticket.removed) {
 						bad.push(`${id} (Removed)`);
+					} else if (found.ticket.isWorkspaceRoot) {
+						bad.push(`${id} (a workspace root)`);
 					}
 				}
 				if (bad.length > 0) {
@@ -6834,10 +6787,7 @@ export class EntityDetailEditor extends EditorPane {
 				}
 				try {
 					const content = await this._safeReadFile(target);
-					let updated = setDependsOnLine(content, nextEntries.map(formatRelationEntry));
-					if (nextEntries.length > 0 || readTopLevelMetadata(content, FOLLOW_DEPENDENCIES_FIELD_KEY) !== undefined || !followBox.checked) {
-						updated = setFollowDependenciesLine(updated, followBox.checked);
-					}
+					const updated = setDependsOnLine(content, nextEntries.map(formatRelationEntry));
 					if (updated !== content) {
 						await writeTicketFile(this._fileService, target, updated, 'User');
 						invalidateTicketDependencyIndex(this._fileService);
@@ -7340,7 +7290,6 @@ export class EntityDetailEditor extends EditorPane {
 		const badge = $('span#status-view-val', { style: `display: inline-flex; align-items: center; gap: 4px; font-size: 0.88em; font-weight: 700; color: ${colors.text}; background: ${colors.bg}; border: 1px solid ${colors.border}; padding: 3px 10px; border-radius: 5px; text-transform: uppercase;` },
 			$('span', undefined, status)
 		);
-		this._completionStatusBadge = badge;
 		if (!editable) {
 			return badge;
 		}
@@ -9987,28 +9936,21 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
-	 * CI-118: where a Link To / Depends On target lives: a ticket of this ticket's workspace (all levels; `removed` when
-	 * its status is in the Removed category), else (Link To only) a ticket of another workspace; undefined when missing.
+	 * CI-118 / UI-102: the ticket a Link To / Depends On entry names, seen from this ticket: a ticket of this ticket's
+	 * workspace first, else of another managed workspace (see `TicketRelationOps.resolveRelationRef`); `problem` says
+	 * why none.
 	 */
-	private async _resolveRelationTarget(targetId: string, allowOtherWorkspaces: boolean): Promise<{ uri: URI; removed: boolean } | undefined> {
-		if (this._entityUri) {
-			try {
-				const root = await this._relationOps.workspaceRootOf(this._entityUri);
-				if (root) {
-					const t = this._relationOps.findTicket(await this._relationOps.scanWorkspaceTickets(root), targetId);
-					if (t) {
-						return { uri: t.ticketMdUri, removed: t.removed };
-					}
-				}
-			} catch (err) {
-				console.error(`Failed to scan the workspace for ${targetId}:`, err);
+	private async _resolveRelationTarget(targetId: string): Promise<RelationRefResolution> {
+		const folder = this._entityUri;
+		try {
+			const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
+			if (root) {
+				return await this._relationOps.resolveRelationRef(await this._relationOps.scanWorkspaceTickets(root), () => this._relationOps.scanOtherWorkspaceTickets(root), targetId);
 			}
+			return await this._relationOps.resolveRelationRef([], () => this._relationOps.scanOtherWorkspaceTickets(URI.file('/')), targetId);
+		} catch (err) {
+			return { problem: `could not be looked up: ${(err as Error | undefined)?.message || err}` };
 		}
-		if (!allowOtherWorkspaces) {
-			return undefined;
-		}
-		const uri = await this._findTicketUriById(targetId);
-		return uri && await this._fileService.exists(uri) ? { uri, removed: false } : undefined;
 	}
 
 	/**
@@ -10020,10 +9962,10 @@ export class EntityDetailEditor extends EditorPane {
 		const added = parseTicketIdList(newLinkToRaw).filter(id => !oldList.some(o => o.toLowerCase() === id.toLowerCase()));
 		const bad: string[] = [];
 		for (const id of added) {
-			const target = await this._resolveRelationTarget(id, true);
-			if (!target) {
+			const target = await this._resolveRelationTarget(id);
+			if (!target.ticket) {
 				bad.push(`${id} (not found)`);
-			} else if (target.removed) {
+			} else if (target.ticket.removed) {
 				bad.push(`${id} (Removed)`);
 			}
 		}
@@ -10045,7 +9987,7 @@ export class EntityDetailEditor extends EditorPane {
 		const failures: string[] = [];
 
 		const update = async (targetId: string, op: 'add' | 'remove') => {
-			const target = await this._resolveRelationTarget(targetId, true);
+			const target = (await this._resolveRelationTarget(targetId)).ticket;
 			if (!target) {
 				if (op === 'add') {
 					failures.push(`${targetId}: ticket not found, its Linked By was not updated`);
@@ -10053,10 +9995,10 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 			try {
-				const content = await this._safeReadFile(target.uri);
+				const content = await this._safeReadFile(target.ticketMdUri);
 				const r = editRelationIds(content, 'Linked By', op === 'add' ? { add: [sourceTicketId] } : { remove: [sourceTicketId] });
 				if (r.changed) {
-					await writeTicketFile(this._fileService, target.uri, r.text, 'User');
+					await writeTicketFile(this._fileService, target.ticketMdUri, r.text, 'User');
 				}
 			} catch (err) {
 				failures.push(`${targetId}: could not write its Linked By (${err instanceof Error ? err.message : String(err)})`);
@@ -10142,7 +10084,8 @@ export class EntityDetailEditor extends EditorPane {
 		if (entries.length === 0) {
 			return [$('span', { style: 'opacity:0.4; font-size: 0.88em;' }, 'None')];
 		}
-		return entries.map(({ id, invalid }) => {
+		const chips: { id: string; chip: HTMLElement }[] = [];
+		const out = entries.map(({ id, invalid }) => {
 			if (invalid) {
 				return this._renderInvalidRelationEntry(id, field);
 			}
@@ -10154,11 +10097,50 @@ export class EntityDetailEditor extends EditorPane {
 			) : undefined;
 			const tooltip = matched ? `${matched.id} [${(matched.type || 'task').toUpperCase()}]: ${matched.title || ''}\n${matched.summary || ''}` : `Ticket ${id}`;
 
-			return $('span.ticket-link-chip', { 'data-ticket-id': textOf(id), style: `display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; font-family: monospace; padding: 2px 7px; border-radius: 3px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); color: ${colorInfo.text}; cursor: pointer; transition: all 0.15s ease;`, title: textOf(tooltip) },
+			const chip = $('span.ticket-link-chip', { 'data-ticket-id': textOf(id), style: `display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; font-family: monospace; padding: 2px 7px; border-radius: 3px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); color: ${colorInfo.text}; cursor: pointer; transition: all 0.15s ease;`, title: textOf(tooltip) },
 				...(typeBadge ? [typeBadge] : []),
 				$('span', undefined, textOf(id))
 			);
+			chips.push({ id, chip });
+			return chip;
 		});
+		void this._markOtherWorkspaceChips(chips);
+		return out;
+	}
+
+	/**
+	 * UI-102: a Link To / Linked By chip naming a ticket of another workspace gets that workspace's code after the ID
+	 * (muted) and its name in the tooltip. A click opens that ticket (see the `openTicket` message).
+	 */
+	private async _markOtherWorkspaceChips(chips: readonly { id: string; chip: HTMLElement }[]): Promise<void> {
+		const folder = this._entityUri;
+		if (chips.length === 0 || !folder) {
+			return;
+		}
+		try {
+			const root = await this._relationOps.workspaceRootOf(folder);
+			if (!root) {
+				return;
+			}
+			const local = await this._relationOps.scanWorkspaceTickets(root);
+			if (chips.every(c => local.some(t => t.id.toLowerCase() === c.id.toLowerCase()))) {
+				return;
+			}
+			const workspaces = await this._relationOps.listRelationWorkspaces(root, local);
+			const others = workspaces.filter(w => !w.isCurrent).flatMap(w => w.tickets);
+			for (const { id, chip } of chips) {
+				const t = (await this._relationOps.resolveRelationRef(local, async () => others, id)).ticket;
+				const ws = t ? workspaces.find(w => !w.isCurrent && w.root.toString() === t.workspaceRoot.toString()) : undefined;
+				if (!t || !ws || !chip.isConnected) {
+					continue;
+				}
+				chip.setAttribute('data-other-workspace', ws.code);
+				chip.title = `${t.id}${t.title ? `: ${t.title}` : ''}\nIn workspace ${ticketPickGroupLabel(ws)}`;
+				append(chip, $('span.ticket-link-chip-workspace', { style: 'font-family: var(--vscode-font-family); font-size: 9px; font-weight: 500; opacity: 0.7; color: var(--vscode-descriptionForeground);' }, ws.code));
+			}
+		} catch {
+			// the chips stay as they are
+		}
 	}
 
 	private _buildHierarchyTree(data: IParsedTicketData | undefined, agents: IAgentItem[], allTickets: ILinkableTicket[] = [], customModule?: ITicketTemplateModule | null): ITicketHierarchyNode[] {
@@ -10699,7 +10681,9 @@ export class EntityDetailEditor extends EditorPane {
 			case 'openTicket': {
 				const targetId = e.ticketId;
 				if (targetId) {
-					const targetUri = await this._findTicketUriById(targetId);
+					// UI-102: the ticket the entry names, seen from this ticket (this workspace first, then the others)
+					const resolved = (await this._resolveRelationTarget(targetId)).ticket;
+					const targetUri = resolved ? resolved.ticketMdUri : await this._findTicketUriById(targetId);
 					if (targetUri) {
 						let entityDir = dirname(targetUri);
 						if (entityDir.path.endsWith('/.agents')) {

@@ -80,6 +80,22 @@ export function assertNoParentPath(parameters: unknown): void {
 	}
 }
 
+/**
+ * CI-131: Depends On no longer changes a ticket's status, so the manageLinks parameter `update_status_from_dependencies`
+ * is gone. Passing it is an error and nothing is changed.
+ */
+export const REMOVED_UPDATE_STATUS_FROM_DEPENDENCIES_MESSAGE = 'update_status_from_dependencies was removed: Depends On no longer changes a ticket\'s status; nothing was changed.';
+
+/** Throws {@link REMOVED_UPDATE_STATUS_FROM_DEPENDENCIES_MESSAGE} when the parameters still carry `update_status_from_dependencies`. */
+export function assertNoUpdateStatusFromDependencies(parameters: unknown): void {
+	if (parameters && typeof parameters === 'object') {
+		const value = (parameters as { update_status_from_dependencies?: unknown }).update_status_from_dependencies;
+		if (value !== undefined && value !== null) {
+			throw new Error(REMOVED_UPDATE_STATUS_FROM_DEPENDENCIES_MESSAGE);
+		}
+	}
+}
+
 /** Whether the ticket at `candidate` is `ancestor` itself or lies below it (Ticket Paths). */
 export function isSameOrDescendantTicketPath(candidate: string, ancestor: string): boolean {
 	const c = normalizeTicketPath(candidate);
@@ -158,8 +174,8 @@ export function sameTicketId(a: string, b: string): boolean {
 /**
  * CI-130: deleting or removing a ticket no longer drops its ID from the other tickets' relations: the entry stays and
  * is marked invalid, so a person still sees which ticket was linked and how. Stored as the ID followed by this marker,
- * e.g. `- **Depends On**: ANYAG-0002, ANYAG-0003 (Invalid)`. An invalid entry is no relation: it neither blocks nor
- * triggers (Depends On), the relation check ignores it, and only a valid entry is a link a tool or the page follows.
+ * e.g. `- **Depends On**: ANYAG-0002, ANYAG-0003 (Invalid)`. An invalid entry is no relation: the relation check
+ * ignores it, a run with children does not order by it, and only a valid entry is a link a tool or the page follows.
  */
 export const INVALID_RELATION_MARKER = '(Invalid)';
 
@@ -416,6 +432,8 @@ export interface ITicketRelationSnapshot {
 	readonly linkTo: readonly string[];
 	readonly linkedBy: readonly string[];
 	readonly dependsOn: readonly string[];
+	/** UI-102: a key of the ticket's workspace when it is not the checked one (a ticket another workspace names). */
+	readonly workspace?: string;
 }
 
 export type TicketRelationProblem =
@@ -429,6 +447,8 @@ export type TicketRelationProblem =
 export interface ITicketRelationIssue {
 	readonly ticket_id: string;
 	readonly ticket_path: string;
+	/** UI-102: set when the issue is on a ticket of another workspace (see {@link ITicketRelationSnapshot.workspace}). */
+	readonly workspace?: string;
 	readonly field: TicketRelationField | 'Ticket Path' | 'Ticket ID';
 	readonly value: string;
 	readonly problem: TicketRelationProblem;
@@ -441,15 +461,23 @@ export interface ITicketRelationIssue {
  * The relation problems of a workspace (read-only): Link To / Linked By / Depends On naming a missing or Removed
  * ticket, one-sided links (A Link To B without B Linked By A, and the reverse), a missing or wrong Ticket Path, and
  * ticket IDs used by more than one folder. Removed tickets are only checked for their Ticket Path.
+ * UI-102: `external` are the tickets of the other managed workspaces: an entry naming none of this workspace's tickets
+ * names the ticket with that ID there (so it is not missing, and a link to it is checked on both sides). Only the
+ * tickets of this workspace are checked.
  */
-export function findTicketRelationIssues(tickets: readonly ITicketRelationSnapshot[]): ITicketRelationIssue[] {
+export function findTicketRelationIssues(tickets: readonly ITicketRelationSnapshot[], external: readonly ITicketRelationSnapshot[] = []): ITicketRelationIssue[] {
 	const issues: ITicketRelationIssue[] = [];
 	const byId = new Map<string, ITicketRelationSnapshot[]>();
 	for (const t of tickets) {
 		const key = t.id.toLowerCase();
 		byId.set(key, [...(byId.get(key) || []), t]);
 	}
-	const find = (id: string) => byId.get(id.toLowerCase())?.[0];
+	const externalById = new Map<string, ITicketRelationSnapshot[]>();
+	for (const t of external) {
+		const key = t.id.toLowerCase();
+		externalById.set(key, [...(externalById.get(key) || []), t]);
+	}
+	const find = (id: string) => byId.get(id.toLowerCase())?.[0] ?? externalById.get(id.toLowerCase())?.[0];
 
 	for (const t of tickets) {
 		const where = { ticket_id: t.id, ticket_path: t.ticketPath };
@@ -469,7 +497,7 @@ export function findTicketRelationIssues(tickets: readonly ITicketRelationSnapsh
 			for (const v of values) {
 				const other = find(v);
 				if (!other) {
-					issues.push({ ...where, field, value: v, problem: 'missing_target', message: `${field} names ${v}, which is no ticket of this workspace`, fixable: true });
+					issues.push({ ...where, field, value: v, problem: 'missing_target', message: `${field} names ${v}, which is no ticket of any workspace`, fixable: true });
 				} else if (other.removed) {
 					issues.push({ ...where, field, value: v, problem: 'removed_target', message: `${field} names ${v}, which is Removed`, fixable: true });
 				} else if (back && !back.of(other).some(x => sameTicketId(x, t.id))) {
@@ -488,6 +516,8 @@ export function findTicketRelationIssues(tickets: readonly ITicketRelationSnapsh
 export interface ITicketRelationFix {
 	readonly ticket_id: string;
 	readonly ticket_path: string;
+	/** UI-102: set when the ticket to repair is in another workspace (its snapshot's `workspace`). */
+	readonly workspace?: string;
 	readonly add: Partial<Record<TicketRelationField, string[]>>;
 	readonly remove: Partial<Record<TicketRelationField, string[]>>;
 	ticketPath?: string;
@@ -497,14 +527,17 @@ export interface ITicketRelationFix {
  * The repairs for fixable issues, per ticket (keyed by Ticket Path): a missing / Removed target is removed from the
  * field; a one-sided Link To gets its Linked By back on the target; a Linked By entry without the matching Link To is
  * removed (Link To is what a person or an AI set); a missing / wrong Ticket Path is written from the folder.
+ * UI-102: `external` as in {@link findTicketRelationIssues}: a one-sided Link To to a ticket of another workspace gets
+ * its Linked By back there.
  */
-export function planRelationFixes(issues: readonly ITicketRelationIssue[], tickets: readonly ITicketRelationSnapshot[]): ITicketRelationFix[] {
+export function planRelationFixes(issues: readonly ITicketRelationIssue[], tickets: readonly ITicketRelationSnapshot[], external: readonly ITicketRelationSnapshot[] = []): ITicketRelationFix[] {
 	const fixes = new Map<string, ITicketRelationFix>();
-	const fixOf = (t: { id: string; ticketPath: string }) => {
-		let f = fixes.get(t.ticketPath);
+	const fixOf = (t: { id: string; ticketPath: string; workspace?: string }) => {
+		const key = `${t.workspace ?? ''}\u0000${t.ticketPath}`;
+		let f = fixes.get(key);
 		if (!f) {
-			f = { ticket_id: t.id, ticket_path: t.ticketPath, add: {}, remove: {} };
-			fixes.set(t.ticketPath, f);
+			f = { ticket_id: t.id, ticket_path: t.ticketPath, ...(t.workspace !== undefined ? { workspace: t.workspace } : {}), add: {}, remove: {} };
+			fixes.set(key, f);
 		}
 		return f;
 	};
@@ -529,7 +562,7 @@ export function planRelationFixes(issues: readonly ITicketRelationIssue[], ticke
 		} else if (issue.problem === 'missing_target' || issue.problem === 'removed_target') {
 			push(fixOf(self).remove, issue.field, issue.value);
 		} else if (issue.problem === 'one_sided' && issue.field === 'Link To') {
-			const target = tickets.find(t => sameTicketId(t.id, issue.value));
+			const target = tickets.find(t => sameTicketId(t.id, issue.value)) ?? external.find(t => sameTicketId(t.id, issue.value));
 			if (target) {
 				push(fixOf(target).add, 'Linked By', self.id);
 			}

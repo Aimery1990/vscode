@@ -14,7 +14,8 @@ import { ensureThemedControlRules, THEMED_DESCRIPTION_COLOR, THEMED_INPUT_COLORS
 /*
  * UI-98 / UI-99: the small editors of the ticket page's relation lists (Depends On, Link To; UI-98b: Linked By is read-only) and of the
  * Current AI Agent. One shared control: a text box with the entries (typed IDs still work, invalid entries keep their
- * marker) and a ticket picker below it (search by ID or title, click to add; several in a row).
+ * marker) and a ticket picker below it (search by ID or title, click to add; several in a row). UI-102: the picker
+ * offers the tickets of every managed workspace, grouped, the current workspace first.
  */
 
 /** A ticket the picker offers. */
@@ -25,6 +26,10 @@ export interface ITicketPickCandidate {
 	readonly title: string;
 	readonly type: string;
 	readonly ticketPath: string;
+	/** UI-102: the group the picker shows it under (`Workspace name (CODE)`); undefined: a single unnamed group. */
+	readonly group?: string;
+	/** UI-102: the ticket is in another workspace than the edited ticket. */
+	readonly otherWorkspace?: boolean;
 }
 
 /** The fields of a scanned ticket the picker needs (see `IWorkspaceTicket`). */
@@ -52,19 +57,62 @@ export function ticketPickCandidates(tickets: readonly ITicketPickSource[], self
 		});
 }
 
-/** Whether a candidate is already in the list text (valid or invalid entry; by Ticket Path or by ID). */
-function isListed(c: ITicketPickCandidate, listed: readonly string[]): boolean {
-	return listed.some(l => /[/\\]/.test(l) ? l.replace(/^[/\\]+/, '') === c.ticketPath.replace(/^[/\\]+/, '') : sameTicketId(l, c.id));
+/** UI-102: one workspace of the picker (see `IRelationWorkspace`). */
+export interface ITicketPickWorkspace {
+	readonly name: string;
+	readonly code: string;
+	readonly isCurrent: boolean;
+	readonly tickets: readonly ITicketPickSource[];
+}
+
+/** UI-102: the group header of a workspace: its name and code (`Demo Workspace (DEMOW)`). */
+export function ticketPickGroupLabel(ws: Pick<ITicketPickWorkspace, 'name' | 'code'>): string {
+	return ws.code && ws.code !== ws.name ? `${ws.name} (${ws.code})` : ws.name;
 }
 
 /**
- * The candidates matching `query` (every word in the ID, title or Ticket Path, case-insensitive) that are not in the
- * list text yet, at most `max`; `more` counts the matches left out.
+ * UI-102: the tickets the relation editors offer, across every managed workspace: the current workspace first (see
+ * {@link ticketPickCandidates}), then the others in order. A ticket of another workspace is named by its bare ID, so
+ * it is offered only when that ID names it alone: not when the current workspace has a ticket with the same ID, nor
+ * when the ID is used more than once in the other workspaces (relations store bare IDs).
+ */
+export function workspacePickCandidates(workspaces: readonly ITicketPickWorkspace[], self: URI | undefined, pathForSharedIds: boolean): ITicketPickCandidate[] {
+	const current = workspaces.find(w => w.isCurrent);
+	const out: ITicketPickCandidate[] = current ? ticketPickCandidates(current.tickets, self, pathForSharedIds).map(c => ({ ...c, group: ticketPickGroupLabel(current) })) : [];
+	const local = current?.tickets ?? [];
+	const elsewhere = workspaces.filter(w => !w.isCurrent).flatMap(w => w.tickets);
+	for (const ws of workspaces) {
+		if (ws.isCurrent) {
+			continue;
+		}
+		const group = ticketPickGroupLabel(ws);
+		for (const t of ws.tickets) {
+			if (t.isWorkspaceRoot || t.removed || !t.id || (self && isEqual(t.folderUri, self))) {
+				continue;
+			}
+			if (local.some(o => sameTicketId(o.id, t.id)) || elsewhere.filter(o => sameTicketId(o.id, t.id)).length > 1) {
+				continue;
+			}
+			out.push({ id: t.id, ref: t.id, title: t.title, type: t.type, ticketPath: t.ticketPath, group, otherWorkspace: true });
+		}
+	}
+	return out;
+}
+
+/** Whether a candidate is already in the list text (valid or invalid entry; by Ticket Path or by ID). */
+function isListed(c: ITicketPickCandidate, listed: readonly string[]): boolean {
+	return listed.some(l => /[/\\]/.test(l) ? !c.otherWorkspace && l.replace(/^[/\\]+/, '') === c.ticketPath.replace(/^[/\\]+/, '') : sameTicketId(l, c.id));
+}
+
+/**
+ * The candidates matching `query` (every word in the ID, title, Ticket Path or workspace, case-insensitive) that are
+ * not in the list text yet, in order (UI-102: the current workspace first), at most `max`; `more` counts the matches
+ * left out.
  */
 export function filterTicketPickCandidates(candidates: readonly ITicketPickCandidate[], query: string, listText: string, max = 50): { shown: ITicketPickCandidate[]; more: number } {
 	const listed = parseTicketRelationEntries(listText).map(e => e.id);
 	const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-	const matches = candidates.filter(c => !isListed(c, listed) && words.every(w => `${c.id} ${c.title} ${c.ticketPath}`.toLowerCase().includes(w)));
+	const matches = candidates.filter(c => !isListed(c, listed) && words.every(w => `${c.id} ${c.title} ${c.ticketPath} ${c.group ?? ''}`.toLowerCase().includes(w)));
 	return { shown: matches.slice(0, max), more: Math.max(0, matches.length - max) };
 }
 
@@ -144,7 +192,7 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 		...(o.hint ? [$('div', { style: `font-size: 11px; line-height: 1.4; margin-top: -4px; ${THEMED_DESCRIPTION_COLOR}` }, o.hint)] : []),
 		input,
 		$('div.ticket-relation-picker', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 6px; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));' },
-			$('div', { style: `font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; ${THEMED_DESCRIPTION_COLOR}` }, 'Add tickets from this workspace'),
+			$('div', { style: `font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; ${THEMED_DESCRIPTION_COLOR}` }, 'Add tickets'),
 			search,
 			list,
 			status
@@ -163,12 +211,22 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 			return;
 		}
 		const { shown, more } = filterTicketPickCandidates(candidates, search.value, input.value);
+		// UI-102: a header per workspace (the current one first) once tickets of more than one workspace are offered
+		const grouped = new Set(candidates.map(c => c.group ?? '')).size > 1;
+		let lastGroup: string | undefined;
 		for (const c of shown) {
+			if (grouped && c.group !== lastGroup) {
+				lastGroup = c.group;
+				append(list, $('div.ticket-relation-picker-group', { role: 'presentation', 'data-other-workspace': String(!!c.otherWorkspace), style: `font-size: 10.5px; font-weight: 600; padding: 4px 6px 2px; ${THEMED_DESCRIPTION_COLOR}` }, c.group ?? ''));
+			}
 			const item = append(list, $('div.anyag-menu-row.ticket-relation-picker-item', { role: 'option', tabindex: '-1', 'data-ticket-id': c.id, 'data-ticket-ref': c.ref, title: `Add ${c.ref}${c.title ? `: ${c.title}` : ''}`, style: 'display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px; cursor: pointer; outline-offset: -1px;' },
 				$('span' + ThemeIcon.asCSSSelector(Codicon.add), { style: 'font-size: 12px; flex-shrink: 0; pointer-events: none;' }),
 				$('span', { style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; font-weight: 600; flex-shrink: 0;' }, c.ref),
 				$('span', { style: `flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; ${THEMED_DESCRIPTION_COLOR}` }, c.title)
 			));
+			if (c.otherWorkspace) {
+				item.setAttribute('data-other-workspace', 'true');
+			}
 			item.onmousedown = e => e.preventDefault();
 			item.onclick = e => {
 				e.preventDefault();
@@ -180,7 +238,7 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 			items.push(item);
 		}
 		status.textContent = candidates.length === 0
-			? 'No other tickets in this workspace.'
+			? 'No other tickets.'
 			: shown.length === 0 ? (search.value.trim() ? 'No matching tickets.' : 'Every ticket is in the list.') : more > 0 ? `${more} more: refine the search.` : '';
 		status.style.display = status.textContent ? 'block' : 'none';
 	};

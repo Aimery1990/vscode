@@ -202,7 +202,6 @@ export interface IRunWithChildrenArgs {
  * ticket's failure.
  */
 export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, deps: IRunCompletionStatusDeps, rootId: string, plan: IRunPlan, args: IRunWithChildrenArgs): Promise<IRunWithChildrenSummary> {
-	const updater = getTicketDependencyUpdater(deps);
 	const runBy = args.runByName ? `${args.runBy} (${args.runByName})` : args.runBy;
 	const items: IRunWithChildrenItem[] = [];
 	const batchId = args.batchId ?? `batch_${Date.now().toString(36)}_${generateUuid().slice(0, 8)}`;
@@ -265,7 +264,6 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 			record(i, { ...base, outcome: 'waiting', waitingAt, statusAfter: await readStatus(folderUri) });
 			continue;
 		}
-		await updater.whenIdle();
 		const r = ended.result;
 		if (!r) {
 			record(i, { ...base, outcome: 'failed', error: 'The run could not start', statusAfter: await readStatus(folderUri) });
@@ -287,11 +285,8 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 			? { ...base, outcome: 'succeeded', statusAfter: await readStatus(folderUri), ...withChecks }
 			: { ...base, outcome: 'failed', failedStep: r.failedStep ?? failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri), ...withChecks });
 	}
-	await updater.whenIdle();
 	const rootStatus = await readStatus(args.folder);
-	const completion = await updater.describeCompletion(args.folder);
-	const rootResult = completion && completion.result.result !== 'none' && completion.result.result !== 'done' ? completion.result.resultLine : undefined;
-	return summarizeRunWithChildren(rootId, runBy, plan.order, items, plan.skipped, rootStatus, rootResult);
+	return summarizeRunWithChildren(rootId, runBy, plan.order, items, plan.skipped, rootStatus);
 }
 
 /** The whole thing without a panel (the AI tool): the default selection (everything, every needed dependency). */

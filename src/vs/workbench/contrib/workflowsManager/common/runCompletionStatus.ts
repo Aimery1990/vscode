@@ -335,8 +335,8 @@ export function setTicketRunStatusOverrideLine(ticketMd: string, kind: RunStatus
 		return removeTicketLinkSectionLine(ticketMd, key);
 	}
 	const anchors = kind === 'success'
-		? ['Follow Children', 'Update Status From Dependencies', 'Depends On', 'Linked By', 'Link To']
-		: [TICKET_RUN_STATUS_FIELD_KEY, 'Follow Children', 'Update Status From Dependencies', 'Depends On', 'Linked By', 'Link To'];
+		? ['Follow Children', 'Depends On', 'Linked By', 'Link To']
+		: [TICKET_RUN_STATUS_FIELD_KEY, 'Follow Children', 'Depends On', 'Linked By', 'Link To'];
 	return setTicketLinkSectionLine(ticketMd, key, v === RUN_STATUS_DONT_CHANGE ? RUN_STATUS_DONT_CHANGE_LABEL : v, anchors);
 }
 

@@ -39,9 +39,8 @@ import { isMacintosh } from '../../../../base/common/platform.js';
 import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_ID, REFRESH_WORKSPACES_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, CanonicalStatusCategory, WORKSPACES_TICKET_DRAG_MIME } from '../common/workspacesExplorer.js';
+import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_ID, REFRESH_WORKSPACES_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, WORKSPACES_TICKET_DRAG_MIME } from '../common/workspacesExplorer.js';
 import { attachQuickNoteDropTarget, isQuickNoteDrag } from './quickNoteDropTarget.js';
-import { DEPENDENCY_OUTCOME_FILE_NAME, parseDerivedReason } from '../common/ticketDependencies.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentsManagerService, IAgentCredentialService, IAgentCredential, IAgentItem, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
@@ -1379,8 +1378,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	}
 
 	/**
-	 * CI-64: turns Independent from Parent on / off in the ticket's ticket.md (recorded as the User, CI-50). The
-	 * dependency watcher sees the change and re-evaluates the parent (CI-62), like a status change.
+	 * CI-64: turns Independent from Parent on / off in the ticket's ticket.md (recorded as the User, CI-50).
 	 */
 	private async _setIndependentFromParent(ticketMdUri: URI, ticketUri: URI, ticketId: string, independent: boolean): Promise<void> {
 		try {
@@ -1430,21 +1428,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			console.error('[WorkspacesExplorer] Failed to log Clear Failure Mark:', err);
 		}
 		this.workspacesExplorerService.refreshCaches(ticketUri);
-	}
-
-	/**
-	 * CI-75: the status chip's tooltip names why the completion rule set the status ("Blocked by child ANYAG-0123"),
-	 * read from the ticket's rule record when it still matches the status (read on hover, nothing is scanned).
-	 */
-	private async _fillStatusChipReason(chip: HTMLElement, ticketUri: URI, status: string, category: CanonicalStatusCategory): Promise<void> {
-		let reason: ReturnType<typeof parseDerivedReason>;
-		try {
-			reason = parseDerivedReason((await this.fileService.readFile(URI.joinPath(ticketUri, '.agents', DEPENDENCY_OUTCOME_FILE_NAME), { length: 4096 })).value.toString());
-		} catch {
-			reason = undefined;
-		}
-		const matches = !!reason && (reason.status === 'Waiting' || (reason.status === 'Completed' && (category === 'Done' || category === 'Archived')) || (reason.status === 'Failed' && (category === 'Blocked' || category === 'Error')));
-		chip.title = matches ? `Status: ${status} (${category})\n${reason!.reason}` : `Status: ${status} (${category})`;
 	}
 
 	/**
@@ -3241,10 +3224,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			if (liveChip) {
 				appendTicketRunningChip(childRight, liveChip);
 			} else if (statusChipModel && statusCategory) {
-				const statusChip = appendTicketStatusChip(childRight, statusChipModel.text, statusCategory);
-				// CI-75: the status is the combined result of Follow Children / Depends On; the tooltip names the reason
-				const chipStatus = statusChipModel.text;
-				statusChip.onmouseenter = () => { void this._fillStatusChipReason(statusChip, child.uri, chipStatus, statusCategory); };
+				appendTicketStatusChip(childRight, statusChipModel.text, statusCategory);
 			} else if (statusChipModel) {
 				appendTicketNoStatusChip(childRight, statusChipModel.text, statusChipModel.tooltip);
 			}

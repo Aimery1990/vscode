@@ -13,7 +13,8 @@ import { defaultBlockedStatus, defaultCategoryOf } from '../../../workflowsManag
 import { buildTemplateStatusUnion, DEFAULT_TICKET_STATUS_INFO, STATUS_FILTER_CATEGORY_ORDER } from '../../common/templateStatuses.js';
 import { buildTicketBoard, countSubtasks } from '../../common/ticketBoardModel.js';
 import { isBlockedSubtreeNode } from '../../common/ticketFailure.js';
-import { canFollow, childOutcome, evaluateFollowedTickets } from '../../common/ticketFollowChildren.js';
+import { evaluateCompletion } from '../../common/ticketCompletionRule.js';
+import { canFollow, childOutcome } from '../../common/ticketFollowChildren.js';
 import { groupStatusOptions, resolveEffectiveStatusOptions } from '../../common/ticketStatusPicker.js';
 import { FINISHED_CATEGORIES, parseHiddenCategories, resolveHiddenCategories } from '../../common/ticketVisibility.js';
 import { inferStatusCategory, STATUS_CATEGORIES, STATUS_CATEGORY_COLORS } from '../../common/workspaceLifecycle.js';
@@ -56,10 +57,10 @@ suite('Error status category (CI-104)', () => {
 		assert.strictEqual(childOutcome({ statusCategory: 'Error' }), 'failed');
 		assert.strictEqual(childOutcome({ statusCategory: 'Blocked' }), 'failed');
 		assert.strictEqual(childOutcome({ statusCategory: 'Error', independent: true }), 'ignored');
-		const failed = evaluateFollowedTickets([{ id: 'C-1', outcome: 'failed' }, { id: 'C-2', outcome: 'success' }], []);
-		assert.strictEqual(failed.result, 'failed');
-		const fixed = evaluateFollowedTickets([{ id: 'C-1', outcome: 'success' }, { id: 'C-2', outcome: 'success' }], []);
-		assert.strictEqual(fixed.result, 'success');
+		const failed = evaluateCompletion({ ownRun: { state: 'passed' }, followChildren: true, children: [{ id: 'C-1', outcome: 'failed' }, { id: 'C-2', outcome: 'success' }] });
+		assert.strictEqual(failed.result, 'blocked');
+		const fixed = evaluateCompletion({ ownRun: { state: 'passed' }, followChildren: true, children: [{ id: 'C-1', outcome: 'success' }, { id: 'C-2', outcome: 'success' }] });
+		assert.strictEqual(fixed.result, 'done');
 		assert.strictEqual(canFollow('task', 'Error'), true);
 		// an Error child is not done
 		assert.deepStrictEqual(countSubtasks([{ category: 'Done', removed: false }, { category: 'Error', removed: false }]), { done: 1, total: 2 });

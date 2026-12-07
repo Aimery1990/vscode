@@ -7,7 +7,6 @@ import { basename, dirname, isEqual, isEqualOrParent } from '../../../../base/co
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { computeTicketPath, editRelationIds, formatBatchMoveProblems, IBatchMoveItem, IBatchMoveProblem, planBatchTicketMove, findTicketRelationIssues, ITicketRelationIssue, ITicketRelationSnapshot, markIdsInvalidInRelations, normalizeTicketPath, planRelationFixes, readInvalidRelationIds, readRelationIds, readTicketPath, ROOT_TICKET_PATH, setTicketPathLine, sameTicketId, ticketIdOfRef, parseTicketRelationEntries, readRelationEntries, TICKET_RELATION_FIELDS, TicketRelationField } from '../common/ticketRelations.js';
-import { setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from '../common/ticketChangeLog.js';
 import { readTicketStatus } from '../common/workspaceLifecycle.js';
@@ -91,12 +90,34 @@ export interface IWorkspaceTicket {
 	readonly isWorkspaceRoot: boolean;
 	/** The raw ticket.md text at scan time. */
 	readonly content: string;
+	/** UI-102: the root folder of the workspace the ticket belongs to. */
+	readonly workspaceRoot: URI;
+	/** UI-102: the ticket ID of that workspace's root ticket (its folder name when it has none). */
+	readonly workspaceId: string;
 }
+
+/** UI-102: a managed workspace as the relation logic shows it (picker groups, chips). */
+export interface IRelationWorkspace {
+	readonly root: URI;
+	/** The workspace name (the managed workspace's name, else its root ticket's title / folder name). */
+	readonly name: string;
+	/** The workspace code (e.g. `DEMOW`): the managed workspace's code, else the prefix of its root ticket ID. */
+	readonly code: string;
+	readonly isCurrent: boolean;
+	readonly tickets: readonly IWorkspaceTicket[];
+}
+
+/** UI-102: what a relation reference resolved to: one ticket, or why none. */
+export type RelationRefResolution =
+	| { readonly ticket: IWorkspaceTicket; readonly problem?: undefined }
+	| { readonly ticket?: undefined; readonly problem: string };
 
 /** CI-130: one relation entry marked `(Invalid)` by a delete: on ticket `ticket_id`, field `field`, the entry naming `id`. */
 export interface ITicketReferenceInvalidation {
 	ticket_id: string;
 	ticket_path: string;
+	/** UI-102: set when the ticket is in another workspace (that workspace's root ticket ID). */
+	workspace_id?: string;
 	field: TicketRelationField;
 	id: string;
 }
@@ -109,6 +130,8 @@ export interface ITicketReferenceInvalidationFailure extends ITicketReferenceInv
 export interface ITicketReferenceFailure {
 	ticket_id: string;
 	ticket_path: string;
+	/** UI-102: set when the ticket is in another workspace (that workspace's root ticket ID). */
+	workspace_id?: string;
 	error: string;
 }
 
@@ -139,7 +162,7 @@ export interface ITicketDeleteResult {
 	references_invalidated: ITicketReferenceInvalidation[];
 	/** CI-130: the entries that could not be marked (with the error), one per entry. */
 	references_failed: ITicketReferenceInvalidationFailure[];
-	/** IDs listed in the deleted tickets' own Link To / Linked By / Depends On that are no ticket of the workspace. */
+	/** IDs listed in the deleted tickets' own Link To / Linked By / Depends On that are no ticket of any managed workspace. */
 	unresolved_references: string[];
 	records_written: string[];
 	records_failed: ITicketReferenceFailure[];
@@ -153,6 +176,8 @@ export type TicketLinkAction = 'add_links' | 'remove_links' | 'set_links';
 export interface ITicketLinkChange {
 	ticket_id: string;
 	ticket_path: string;
+	/** UI-102: set when the ticket is in another workspace (that workspace's root ticket ID). */
+	workspace_id?: string;
 	field: TicketRelationField;
 	/** Valid IDs only. */
 	before: string[];
@@ -178,7 +203,7 @@ export interface IManageTicketLinksResult {
 	 * CI-130: the invalid entries (`ID (Invalid)`: a deleted / removed ticket) left in the edited lists of the sources and
 	 * of the changed tickets, per ticket and field. They are no links: never part of `before` / `after`.
 	 */
-	invalid_links: { ticket_id: string; ticket_path: string; field: TicketRelationField; ids: string[] }[];
+	invalid_links: { ticket_id: string; ticket_path: string; workspace_id?: string; field: TicketRelationField; ids: string[] }[];
 }
 
 /** A ticket reference (ID or Ticket Path, e.g. `ANYAG-0001/ANYAG-0003`) that does not name exactly one ticket. */
@@ -254,7 +279,7 @@ export interface ITicketRelationReport {
 
 export interface ITicketRelationFixResult {
 	success: boolean;
-	fixed: { ticket_id: string; ticket_path: string; changes: string[] }[];
+	fixed: { ticket_id: string; ticket_path: string; workspace_id?: string; changes: string[] }[];
 	failed: ITicketReferenceFailure[];
 	/** Issues left as they were (not fixable, e.g. a duplicate Ticket ID). */
 	not_fixed: ITicketRelationIssue[];
@@ -300,8 +325,9 @@ export class TicketRelationOps {
 				const type = (content.match(/^-\s*\*\*(?:Ticket Type|Entity Type)\*\*:\s*(.+)$/m)?.[1] || 'task').trim();
 				const status = readTicketStatus(content) || '';
 				const isRoot = isEqual(folder, workspaceRoot);
+				const ticketId = id && id !== 'None' ? id : (folder.path.split('/').filter(Boolean).pop() || '');
 				out.push({
-					id: id && id !== 'None' ? id : (folder.path.split('/').filter(Boolean).pop() || ''),
+					id: ticketId,
 					title: (content.match(/^#\s+(.+)$/m)?.[1] || '').trim(),
 					folderUri: folder,
 					ticketMdUri: mdUri,
@@ -310,7 +336,9 @@ export class TicketRelationOps {
 					status,
 					removed: !isRoot && await isRemoved(folder, type, status),
 					isWorkspaceRoot: isRoot,
-					content
+					content,
+					workspaceRoot,
+					workspaceId: isRoot ? ticketId : (out[0]?.isWorkspaceRoot ? out[0].id : basename(workspaceRoot))
 				});
 			}
 			if (depth >= MAX_SCAN_DEPTH) {
@@ -352,13 +380,107 @@ export class TicketRelationOps {
 		return findTicketWorkspaceRoot(this.fileService, folderUri);
 	}
 
+	/** UI-102: the root folders of the managed workspaces (not missing), each once, in the order of the workspace list. */
+	private async _managedWorkspaceRoots(): Promise<{ root: URI; name: string; code?: string }[]> {
+		const out: { root: URI; name: string; code?: string }[] = [];
+		try {
+			for (const ws of await this.workspacesExplorerService.getWorkspaces()) {
+				if (ws.isMissing) {
+					continue;
+				}
+				const root = ws.uri.path.endsWith('.code-workspace') ? dirname(ws.uri) : ws.uri;
+				if (!out.some(o => isEqual(o.root, root))) {
+					out.push({ root, name: ws.name, code: ws.code });
+				}
+			}
+		} catch {
+			// no workspace list: only the current workspace is known
+		}
+		return out;
+	}
+
+	/**
+	 * UI-102: every managed workspace with its tickets, the one of `workspaceRoot` first (`isCurrent`), then the others in
+	 * the order of the workspace list. `tickets` of the current workspace are reused when given.
+	 */
+	async listRelationWorkspaces(workspaceRoot: URI, tickets?: readonly IWorkspaceTicket[]): Promise<IRelationWorkspace[]> {
+		const managed = await this._managedWorkspaceRoots();
+		const current = managed.find(m => isEqual(m.root, workspaceRoot));
+		const describe = (root: URI, list: readonly IWorkspaceTicket[], info: { name?: string; code?: string } | undefined, isCurrent: boolean): IRelationWorkspace => {
+			const rootTicket = list.find(t => t.isWorkspaceRoot);
+			const idCode = (rootTicket?.id.match(/^([A-Za-z][A-Za-z0-9]*)-\d+$/)?.[1] ?? '').toUpperCase();
+			return {
+				root, isCurrent, tickets: list,
+				name: info?.name || rootTicket?.title || basename(root),
+				code: (info?.code && info.code !== 'None' ? info.code : '') || idCode || basename(root)
+			};
+		};
+		const out: IRelationWorkspace[] = [describe(workspaceRoot, tickets ?? await this.scanWorkspaceTickets(workspaceRoot), current, true)];
+		for (const m of managed) {
+			if (isEqual(m.root, workspaceRoot)) {
+				continue;
+			}
+			out.push(describe(m.root, await this.scanWorkspaceTickets(m.root), m, false));
+		}
+		return out;
+	}
+
+	/** UI-102: the tickets of every managed workspace except the one of `workspaceRoot`. */
+	async scanOtherWorkspaceTickets(workspaceRoot: URI): Promise<IWorkspaceTicket[]> {
+		const out: IWorkspaceTicket[] = [];
+		for (const m of await this._managedWorkspaceRoots()) {
+			if (!isEqual(m.root, workspaceRoot)) {
+				out.push(...await this.scanWorkspaceTickets(m.root));
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * UI-102: the ticket a relation reference names, seen from a ticket of the workspace whose tickets are `local`:
+	 * - a Ticket Path (`A-0001/A-0003`) names a ticket of this workspace;
+	 * - a bare ID names the ticket of this workspace with that ID (an ID used by more than one folder here must be given
+	 *   as a Ticket Path), else the ticket with that ID in another managed workspace (`others`, read only when needed);
+	 *   an ID used by more than one ticket of the other workspaces names none (relations store bare IDs, so it could
+	 *   never be read back).
+	 */
+	async resolveRelationRef(local: readonly IWorkspaceTicket[], others: () => Promise<readonly IWorkspaceTicket[]>, ref: string, role: 'source' | 'target' = 'target'): Promise<RelationRefResolution> {
+		const r = (ref || '').trim();
+		const t = this.findTicket(local, r);
+		if (t) {
+			return { ticket: t };
+		}
+		if (!r || /[/\\]/.test(r) || local.some(x => sameTicketId(x.id, r))) {
+			return { problem: this.describeUnresolved(local, r, role) };
+		}
+		const elsewhere = (await others()).filter(x => sameTicketId(x.id, r));
+		if (elsewhere.length === 1) {
+			return { ticket: elsewhere[0] };
+		}
+		if (elsewhere.length > 1) {
+			return { problem: `${role} ticket ID is used by ${elsewhere.length} tickets of other workspaces (${elsewhere.map(x => `'${x.ticketPath}' in ${x.workspaceId}`).join(', ')}): it cannot be named by its ID, so it cannot be linked` };
+		}
+		return { problem: `${role} ticket not found in any workspace` };
+	}
+
+	/** UI-102: a lazy, cached reader of the other workspaces' tickets (scanned once, on first use). */
+	private _othersOf(workspaceRoot: URI): () => Promise<IWorkspaceTicket[]> {
+		let cached: Promise<IWorkspaceTicket[]> | undefined;
+		return () => cached ??= this.scanOtherWorkspaceTickets(workspaceRoot);
+	}
+
+	/** UI-102: the root ticket ID of a ticket's workspace when it is not `workspaceRoot`, for result entries. */
+	private _foreign(t: IWorkspaceTicket, workspaceRoot: URI): { workspace_id?: string } {
+		return isEqual(t.workspaceRoot, workspaceRoot) ? {} : { workspace_id: t.workspaceId };
+	}
+
 	/**
 	 * CI-130: marks the entries naming one of `ids` in Link To / Linked By / Depends On of every ticket of `tickets` that
 	 * is not in `skip` as `(Invalid)` (the entries stay, so a person still sees what was linked). Each ticket.md is
 	 * written once (atomically when the file system can), recorded as `actor`; entries already invalid stay as they are.
 	 * Every marked entry is listed in `invalidated`, every entry of a ticket that could not be written in `failed`.
 	 */
-	async invalidateReferences(tickets: readonly IWorkspaceTicket[], ids: readonly string[], skip: readonly IWorkspaceTicket[], actor: TicketChangeActorInput): Promise<{ invalidated: ITicketReferenceInvalidation[]; failed: ITicketReferenceInvalidationFailure[] }> {
+	async invalidateReferences(tickets: readonly IWorkspaceTicket[], ids: readonly string[], skip: readonly IWorkspaceTicket[], actor: TicketChangeActorInput, workspaceRoot?: URI): Promise<{ invalidated: ITicketReferenceInvalidation[]; failed: ITicketReferenceInvalidationFailure[] }> {
 		const invalidated: ITicketReferenceInvalidation[] = [];
 		const failed: ITicketReferenceInvalidationFailure[] = [];
 		let dependsOnChanged = false;
@@ -366,7 +488,7 @@ export class TicketRelationOps {
 			if (skip.some(s => isEqual(s.folderUri, t.folderUri))) {
 				continue;
 			}
-			const r = await this._markInvalid(t, ids, actor);
+			const r = await this._markInvalid(t, ids, actor, workspaceRoot);
 			invalidated.push(...r.invalidated);
 			failed.push(...r.failed);
 			dependsOnChanged ||= r.invalidated.some(i => i.field === 'Depends On');
@@ -378,8 +500,8 @@ export class TicketRelationOps {
 	}
 
 	/** CI-130: marks the valid entries of one ticket naming `ids` as `(Invalid)` and writes the ticket.md (once). */
-	private async _markInvalid(t: IWorkspaceTicket, ids: readonly string[], actor: TicketChangeActorInput): Promise<{ invalidated: ITicketReferenceInvalidation[]; failed: ITicketReferenceInvalidationFailure[] }> {
-		const where = { ticket_id: t.id, ticket_path: t.ticketPath };
+	private async _markInvalid(t: IWorkspaceTicket, ids: readonly string[], actor: TicketChangeActorInput, workspaceRoot: URI = t.workspaceRoot): Promise<{ invalidated: ITicketReferenceInvalidation[]; failed: ITicketReferenceInvalidationFailure[] }> {
+		const where = { ticket_id: t.id, ticket_path: t.ticketPath, ...this._foreign(t, workspaceRoot) };
 		const planned = markIdsInvalidInRelations(t.content, ids).marked;
 		if (planned.length === 0) {
 			return { invalidated: [], failed: [] };
@@ -437,17 +559,20 @@ export class TicketRelationOps {
 	}
 
 	/**
-	 * CI-118: Link To / Linked By (`link`) or Depends On (`depends_on`, one side) of the `sources`. Everything is
-	 * validated first (sources exist; for add / set the targets exist, are not Removed and are not the source itself);
-	 * on a problem nothing is written and a {@link TicketRelationValidationError} lists the bad references. A link
-	 * change writes both sides: added targets get the source in their Linked By, dropped targets (remove, or left out
-	 * by set) lose it. Each ticket is written once, recorded as `actor`.
+	 * CI-118: Link To / Linked By (`link`) or Depends On (`depends_on`, one side) of the `sources` (tickets of
+	 * `workspaceRoot`). Everything is validated first (sources exist; for add / set the targets exist, are not Removed,
+	 * are not a workspace root and are not the source itself); on a problem nothing is written and a
+	 * {@link TicketRelationValidationError} lists the bad references. A link change writes both sides: added targets get
+	 * the source in their Linked By, dropped targets (remove, or left out by set) lose it. Each ticket is written once,
+	 * recorded as `actor`. UI-102: a target may be a ticket of another managed workspace (see {@link resolveRelationRef});
+	 * its Linked By is written in its own workspace folder. CI-131: Depends On is a record only (no status switch).
 	 */
-	async manageLinks(workspaceRoot: URI, sourceRefs: readonly string[], targetRefs: readonly string[], action: TicketLinkAction, linkType: 'link' | 'depends_on', actor: TicketChangeActorInput, options: { updateStatusFromDependencies?: boolean } = {}): Promise<IManageTicketLinksResult> {
+	async manageLinks(workspaceRoot: URI, sourceRefs: readonly string[], targetRefs: readonly string[], action: TicketLinkAction, linkType: 'link' | 'depends_on', actor: TicketChangeActorInput): Promise<IManageTicketLinksResult> {
 		if (!['add_links', 'remove_links', 'set_links'].includes(action)) {
 			throw new TicketRelationValidationError(`Unknown action '${action}': use add_links, remove_links or set_links.`, []);
 		}
 		const all = await this.scanWorkspaceTickets(workspaceRoot);
+		const others = this._othersOf(workspaceRoot);
 		const problems: { ref: string; problem: string }[] = [];
 		const sources: IWorkspaceTicket[] = [];
 		for (const ref of sourceRefs.filter(r => typeof r === 'string' && r.trim())) {
@@ -471,7 +596,8 @@ export class TicketRelationOps {
 		const targetIds: string[] = [];
 		const targets: IWorkspaceTicket[] = [];
 		for (const ref of cleanTargets) {
-			const t = this.findTicket(all, ref);
+			const resolved = await this.resolveRelationRef(all, others, ref, 'target');
+			const t = resolved.ticket;
 			if (action === 'remove_links') {
 				const id = t ? t.id : ref.trim().split(/[/\\]/).filter(Boolean).pop() || ref.trim();
 				if (!targetIds.some(x => sameTicketId(x, id))) {
@@ -480,7 +606,7 @@ export class TicketRelationOps {
 				continue;
 			}
 			if (!t) {
-				problems.push({ ref, problem: this.describeUnresolved(all, ref, 'target') });
+				problems.push({ ref, problem: resolved.problem ?? 'target ticket not found' });
 			} else if (t.removed) {
 				problems.push({ ref, problem: `target ticket is ${t.status}` });
 			} else if (t.isWorkspaceRoot) {
@@ -495,6 +621,8 @@ export class TicketRelationOps {
 		if (problems.length > 0) {
 			throw new TicketRelationValidationError(`Nothing was changed. ${problems.map(p => `${p.ref}: ${p.problem}`).join('; ')}.`, problems);
 		}
+		// the ticket a stored ID names, seen from this workspace (UI-102: also another workspace's)
+		const ticketOfId = async (id: string) => (await this.resolveRelationRef(all, others, id)).ticket;
 
 		// plan every ticket's new text (each ticket written once)
 		const plans = new Map<IWorkspaceTicket, { text: string; changes: ITicketLinkChange[] }>();
@@ -513,7 +641,7 @@ export class TicketRelationOps {
 			if (r.changed) {
 				let c = p.changes.find(x => x.field === field);
 				if (!c) {
-					c = { ticket_id: t.id, ticket_path: t.ticketPath, field, before: r.before, after: r.after, invalid_before: r.invalidBefore };
+					c = { ticket_id: t.id, ticket_path: t.ticketPath, ...this._foreign(t, workspaceRoot), field, before: r.before, after: r.after, invalid_before: r.invalidBefore };
 					p.changes.push(c);
 				}
 				c.after = r.after;
@@ -530,10 +658,6 @@ export class TicketRelationOps {
 			for (const s of sources) {
 				const ids = targetIds.map(i => i.toUpperCase()).filter(i => !sameTicketId(i, s.id));
 				await edit(s, 'Depends On', action === 'add_links' ? { add: ids } : action === 'remove_links' ? { remove: ids } : { set: ids });
-				if (typeof options.updateStatusFromDependencies === 'boolean') {
-					const p = await planFor(s);
-					p.text = setFollowDependenciesLine(p.text, options.updateStatusFromDependencies);
-				}
 			}
 		} else {
 			for (const s of sources) {
@@ -542,13 +666,13 @@ export class TicketRelationOps {
 				const dropped = r.before.filter(b => !r.after.some(a => sameTicketId(a, b)));
 				// both sides: also repair a target that misses the back link of an existing link
 				for (const id of action === 'remove_links' ? [] : r.after) {
-					const t = this.findTicket(all, id);
+					const t = targets.find(x => sameTicketId(x.id, id)) ?? await ticketOfId(id);
 					if (t && (added.includes(id) || !readRelationIds(t.content, 'Linked By').some(x => sameTicketId(x, s.id)))) {
 						await edit(t, 'Linked By', { add: [s.id] });
 					}
 				}
 				for (const id of action === 'remove_links' ? [...new Set([...dropped, ...targetIds])] : dropped) {
-					const t = this.findTicket(all, id);
+					const t = await ticketOfId(id);
 					if (t && !t.isWorkspaceRoot) {
 						await edit(t, 'Linked By', { remove: [s.id] });
 					}
@@ -559,6 +683,7 @@ export class TicketRelationOps {
 		const result: IManageTicketLinksResult = {
 			success: true, action, link_type: linkType, sources: sources.map(s => s.id), source_paths: sources.map(s => s.ticketPath), targets: targetIds, changes: [], unchanged: [], failed: [], invalid_links: []
 		};
+		const touchedRoots: URI[] = [workspaceRoot];
 		for (const [t, p] of plans) {
 			const original = await readTicketFileResolved(this.fileService, t.ticketMdUri).catch(() => undefined);
 			if (p.changes.length === 0 && p.text === original) {
@@ -570,8 +695,11 @@ export class TicketRelationOps {
 			try {
 				await writeTicketFile(this.fileService, t.ticketMdUri, p.text, actor);
 				result.changes.push(...p.changes);
+				if (!touchedRoots.some(r => isEqual(r, t.workspaceRoot))) {
+					touchedRoots.push(t.workspaceRoot);
+				}
 			} catch (err) {
-				result.failed.push({ ticket_id: t.id, ticket_path: t.ticketPath, error: errorText(err) });
+				result.failed.push({ ticket_id: t.id, ticket_path: t.ticketPath, ...this._foreign(t, workspaceRoot), error: errorText(err) });
 			}
 		}
 		// CI-130: the invalid entries left in the edited lists, shown apart from the links
@@ -580,14 +708,16 @@ export class TicketRelationOps {
 			for (const field of fields) {
 				const ids = readInvalidRelationIds(p.text, field);
 				if (ids.length > 0) {
-					result.invalid_links.push({ ticket_id: t.id, ticket_path: t.ticketPath, field, ids });
+					result.invalid_links.push({ ticket_id: t.id, ticket_path: t.ticketPath, ...this._foreign(t, workspaceRoot), field, ids });
 				}
 			}
 		}
 		if (linkType === 'depends_on') {
 			invalidateTicketDependencyIndex(this.fileService);
 		}
-		this.workspacesExplorerService.refreshCaches(workspaceRoot);
+		for (const root of touchedRoots) {
+			this.workspacesExplorerService.refreshCaches(root);
+		}
 		result.success = result.failed.length === 0;
 		return result;
 	}
@@ -812,17 +942,31 @@ export class TicketRelationOps {
 		}
 	}
 
-	private _snapshots(tickets: readonly IWorkspaceTicket[]): ITicketRelationSnapshot[] {
+	private _snapshots(tickets: readonly IWorkspaceTicket[], external = false): ITicketRelationSnapshot[] {
 		return tickets.map(t => ({
 			id: t.id, ticketPath: t.ticketPath, recordedPath: readTicketPath(t.content), removed: t.removed, isWorkspaceRoot: t.isWorkspaceRoot,
-			linkTo: readRelationIds(t.content, 'Link To'), linkedBy: readRelationIds(t.content, 'Linked By'), dependsOn: readRelationIds(t.content, 'Depends On')
+			linkTo: readRelationIds(t.content, 'Link To'), linkedBy: readRelationIds(t.content, 'Linked By'), dependsOn: readRelationIds(t.content, 'Depends On'),
+			...(external ? { workspace: t.workspaceRoot.toString() } : {})
 		}));
 	}
 
-	/** CI-118: the read-only relation check of a workspace (see `findTicketRelationIssues`). */
+	/**
+	 * UI-102: the tickets of the other managed workspaces when an entry of `tickets` names an ID none of them has (an
+	 * entry may name a ticket of another workspace), else none (nothing more is read).
+	 */
+	private async _externalFor(workspaceRoot: URI, tickets: readonly IWorkspaceTicket[]): Promise<IWorkspaceTicket[]> {
+		const known = new Set(tickets.map(t => t.id.toLowerCase()));
+		const named = tickets.flatMap(t => TICKET_RELATION_FIELDS.flatMap(f => readRelationIds(t.content, f)));
+		return named.some(id => !known.has(id.toLowerCase())) ? this.scanOtherWorkspaceTickets(workspaceRoot) : [];
+	}
+
+	/**
+	 * CI-118: the read-only relation check of a workspace (see `findTicketRelationIssues`). UI-102: an entry naming a
+	 * ticket of another managed workspace is no missing target; a link to it is checked on both sides.
+	 */
 	async checkRelations(workspaceRoot: URI): Promise<ITicketRelationReport> {
 		const all = await this.scanWorkspaceTickets(workspaceRoot);
-		const issues = findTicketRelationIssues(this._snapshots(all));
+		const issues = findTicketRelationIssues(this._snapshots(all), this._snapshots(await this._externalFor(workspaceRoot, all), true));
 		return { workspace: workspaceRoot.fsPath, tickets_checked: all.length, issue_count: issues.length, fixable_count: issues.filter(i => i.fixable).length, issues };
 	}
 
@@ -832,14 +976,22 @@ export class TicketRelationOps {
 	 */
 	async fixRelationIssues(workspaceRoot: URI, actor: TicketChangeActorInput): Promise<ITicketRelationFixResult> {
 		const all = await this.scanWorkspaceTickets(workspaceRoot);
+		const external = await this._externalFor(workspaceRoot, all);
 		const snapshots = this._snapshots(all);
-		const issues = findTicketRelationIssues(snapshots);
+		const externalSnapshots = this._snapshots(external, true);
+		const issues = findTicketRelationIssues(snapshots, externalSnapshots);
 		const result: ITicketRelationFixResult = { success: true, fixed: [], failed: [], not_fixed: issues.filter(i => !i.fixable) };
 		let dependsOnChanged = false;
-		for (const fix of planRelationFixes(issues, snapshots)) {
-			const t = all.find(x => x.ticketPath === fix.ticket_path);
+		const touchedRoots: URI[] = [workspaceRoot];
+		for (const fix of planRelationFixes(issues, snapshots, externalSnapshots)) {
+			const t = fix.workspace === undefined
+				? all.find(x => x.ticketPath === fix.ticket_path)
+				: external.find(x => x.ticketPath === fix.ticket_path && x.workspaceRoot.toString() === fix.workspace);
 			if (!t) {
 				continue;
+			}
+			if (!touchedRoots.some(r => isEqual(r, t.workspaceRoot))) {
+				touchedRoots.push(t.workspaceRoot);
 			}
 			try {
 				const before = await readTicketFileResolved(this.fileService, t.ticketMdUri);
@@ -860,23 +1012,26 @@ export class TicketRelationOps {
 				}
 				if (text !== before) {
 					await writeTicketFile(this.fileService, t.ticketMdUri, text, actor);
-					result.fixed.push({ ticket_id: t.id, ticket_path: t.ticketPath, changes });
+					result.fixed.push({ ticket_id: t.id, ticket_path: t.ticketPath, ...this._foreign(t, workspaceRoot), changes });
 				}
 			} catch (err) {
-				result.failed.push({ ticket_id: t.id, ticket_path: t.ticketPath, error: errorText(err) });
+				result.failed.push({ ticket_id: t.id, ticket_path: t.ticketPath, ...this._foreign(t, workspaceRoot), error: errorText(err) });
 			}
 		}
 		if (dependsOnChanged) {
 			invalidateTicketDependencyIndex(this.fileService);
 		}
-		this.workspacesExplorerService.refreshCaches(workspaceRoot);
+		for (const root of touchedRoots) {
+			this.workspacesExplorerService.refreshCaches(root);
+		}
 		result.success = result.failed.length === 0;
 		return result;
 	}
 
 	/**
 	 * Deletes the ticket in `folderUri` with all its child tickets (CI-118): first marks the references to each of them
-	 * in Link To / Linked By / Depends On of every other ticket of the workspace `(Invalid)` (CI-130: kept, not removed;
+	 * in Link To / Linked By / Depends On of every other ticket `(Invalid)` (UI-102: of every managed workspace; in
+	 * another workspace only entries whose ID names no ticket of that workspace itself; CI-130: kept, not removed;
 	 * in `remove` mode the deleted tickets' own entries naming surviving tickets too, as their files stay) and records
 	 * the deletion on each of them (not on the parent), then marks each one Removed (`remove`) or moves the folder to the
 	 * OS trash (`trash`). Nothing is swallowed: the result lists every entry marked and every entry that failed.
@@ -902,16 +1057,34 @@ export class TicketRelationOps {
 			cascaded_child_tickets: children.map(c => c.id), references_invalidated: [], references_failed: [], unresolved_references: [],
 			records_written: [], records_failed: [], status_failed: [], moved_to_os_trash: false, errors: []
 		};
-		const known = (id: string) => all.some(t => sameTicketId(t.id, id));
+		// UI-102: the tickets of the other managed workspaces (their entries may name the deleted tickets)
+		const others = await this.scanOtherWorkspaceTickets(workspaceRoot);
+		const known = (id: string) => all.some(t => sameTicketId(t.id, id)) || others.some(t => sameTicketId(t.id, id));
 		result.unresolved_references = [...new Set(subtree.flatMap(t => TICKET_RELATION_FIELDS.flatMap(f => readRelationIds(t.content, f))).filter(id => !known(id)).map(id => id.toUpperCase()))];
 
 		// 1. CI-130: references in every other ticket of the workspace are marked Invalid (kept)
-		const refs = await this.invalidateReferences(all, ids, subtree, options.actor);
+		const refs = await this.invalidateReferences(all, ids, subtree, options.actor, workspaceRoot);
+		// UI-102: and in the other workspaces, where an ID names the deleted ticket only when that workspace has no ticket with it
+		const touchedRoots: URI[] = [workspaceRoot];
+		const otherRoots = [...new Map(others.map(t => [t.workspaceRoot.toString(), t.workspaceRoot])).values()];
+		for (const root of otherRoots) {
+			const theirs = others.filter(t => isEqual(t.workspaceRoot, root));
+			const named = ids.filter(id => !theirs.some(t => sameTicketId(t.id, id)));
+			if (named.length === 0) {
+				continue;
+			}
+			const r = await this.invalidateReferences(theirs, named, [], options.actor, workspaceRoot);
+			refs.invalidated.push(...r.invalidated);
+			refs.failed.push(...r.failed);
+			if (r.invalidated.length > 0) {
+				touchedRoots.push(root);
+			}
+		}
 		result.references_invalidated = refs.invalidated;
 		result.references_failed = refs.failed;
 		// in remove mode the files stay: their own entries naming a surviving ticket are marked Invalid too
 		if (options.mode === 'remove') {
-			const survivors = all.filter(t => !subtree.includes(t)).map(t => t.id).filter(id => !ids.some(d => sameTicketId(d, id)));
+			const survivors = [...all.filter(t => !subtree.includes(t)), ...others].map(t => t.id).filter(id => !ids.some(d => sameTicketId(d, id)));
 			let dependsOnChanged = false;
 			for (const t of subtree) {
 				const own = await this._markInvalid(t, survivors, options.actor);
@@ -925,7 +1098,7 @@ export class TicketRelationOps {
 		}
 
 		// 2. a record on the ticket and on each child (before anything is trashed)
-		const markedIn = [...new Set(refs.invalidated.map(c => c.ticket_id))];
+		const markedIn = [...new Set(refs.invalidated.map(c => c.workspace_id ? `${c.ticket_id} (workspace ${c.workspace_id})` : c.ticket_id))];
 		for (const t of subtree) {
 			const what = options.mode === 'trash' ? 'Moved to the Trash' : 'Removed from the workspace';
 			const via = t === target ? '' : ` with its parent ticket ${target.id}`;
@@ -963,7 +1136,9 @@ export class TicketRelationOps {
 				result.errors.push(`Could not move ${target.id} to the Trash: ${errorText(err)}`);
 			}
 		}
-		this.workspacesExplorerService.refreshCaches(workspaceRoot);
+		for (const root of touchedRoots) {
+			this.workspacesExplorerService.refreshCaches(root);
+		}
 
 		const failures = result.references_failed.length + result.records_failed.length + result.status_failed.length + result.errors.length;
 		const finished = options.mode === 'trash' ? result.moved_to_os_trash : result.status_failed.length < subtree.length;

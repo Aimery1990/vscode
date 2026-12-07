@@ -4,31 +4,23 @@
 
 import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { readTopLevelMetadata } from './workspaceLifecycle.js';
-import { DependencyEvaluation, FOLLOW_DEPENDENCIES_FIELD_KEY, IOutcomeRecord, removeTicketLinkSectionLine, setTicketLinkSectionLine } from './ticketDependencies.js';
+import { removeTicketLinkSectionLine, setTicketLinkSectionLine } from './ticketDependencies.js';
 
 /**
- * Follow Children (CI-62): a ticket's direct child tickets count as implicit dependencies, next to its explicit
- * Depends On (CI-59). When a child's Status changes, the parent is re-evaluated:
- * - all counted children and dependencies succeeded (at least one) → the parent's "on successful run" status
- *   (CI-58, default Done);
- * - any unsuccessful → its "on unsuccessful run" status (default Blocked);
- * - otherwise → no change.
+ * Follow Children (CI-62) and Independent from Parent (CI-64): the stored per-ticket switches and how a child counts.
+ * CI-131: they no longer change any status (a ticket's status comes only from its own run); the switches and lines stay
+ * as they are, for a later "run this ticket when its children finish".
  *
  * A child's outcome follows its status category (Done → success; Blocked or the UI-20 failing marker → failure;
- * Todo / In Progress → unfinished). Removed children are ignored. Explicit Depends On entries keep the CI-59
- * run-outcome semantics. No field value is judged (CI-72).
+ * Todo / In Progress → unfinished). Removed children are ignored. No field value is judged (CI-72).
  *
  * Independent from Parent (CI-64): a child with `- **Independent from Parent**: Yes` (e.g. a test fixture under a test
- * case) is cut off from its parent's evaluation: it never blocks the parent's completion and its failure never makes
- * the parent fail. Explicit Depends On entries are not affected (a ticket listed explicitly still counts).
- *
- * Guard against surprising mass changes: a failure that only comes from children is not applied while most of the
- * counted children are unfinished.
+ * case) is not counted for its parent.
  *
  * This module is the pure part.
  */
 
-/** Per-ticket switch, `On` (default when missing) / `Off`, stored next to "Update Status From Dependencies". */
+/** Per-ticket switch, `On` (default when missing) / `Off`, stored next to Depends On. */
 export const FOLLOW_CHILDREN_FIELD_KEY = 'Follow Children';
 
 /** Ticket types that never change automatically (workspace root tickets). */
@@ -44,9 +36,9 @@ export function isFollowOn(value: string | undefined): boolean {
 	return !['off', 'false', 'no', '0'].includes((value || '').trim().toLowerCase());
 }
 
-/** Writes the switch, after "Update Status From Dependencies" (else Depends On, Linked By, Link To). */
+/** Writes the switch, after Depends On (else Linked By, Link To). */
 export function setFollowChildrenLine(ticketMd: string, follow: boolean): string {
-	return setTicketLinkSectionLine(ticketMd, FOLLOW_CHILDREN_FIELD_KEY, follow ? 'On' : 'Off', [FOLLOW_DEPENDENCIES_FIELD_KEY, 'Depends On', 'Linked By', 'Link To']);
+	return setTicketLinkSectionLine(ticketMd, FOLLOW_CHILDREN_FIELD_KEY, follow ? 'On' : 'Off', ['Depends On', 'Linked By', 'Link To']);
 }
 
 /** Per-ticket flag (CI-64), `Yes` / absent (or `No`, default): the ticket does not count toward its parent. */
@@ -68,7 +60,7 @@ export function readIndependentFromParent(ticketMd: string): boolean {
  */
 export function setIndependentFromParentLine(ticketMd: string, independent: boolean): string {
 	return independent
-		? setTicketLinkSectionLine(ticketMd, INDEPENDENT_FROM_PARENT_FIELD_KEY, 'Yes', [FOLLOW_CHILDREN_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, 'Depends On', 'Linked By', 'Link To'])
+		? setTicketLinkSectionLine(ticketMd, INDEPENDENT_FROM_PARENT_FIELD_KEY, 'Yes', [FOLLOW_CHILDREN_FIELD_KEY, 'Depends On', 'Linked By', 'Link To'])
 		: removeTicketLinkSectionLine(ticketMd, INDEPENDENT_FROM_PARENT_FIELD_KEY);
 }
 
@@ -101,88 +93,7 @@ export function childOutcome(input: IChildOutcomeInput): FollowedOutcome | 'igno
 	return input.statusCategory === 'Done' ? 'success' : 'unfinished';
 }
 
-/** An explicit dependency's outcome: its latest run outcome (CI-59), else unfinished (never ran). */
-export function explicitDependencyOutcome(run: IOutcomeRecord | undefined): FollowedOutcome {
-	return run ? run.status : 'unfinished';
-}
-
-export interface IFollowedState {
-	readonly id: string;
-	readonly outcome: FollowedOutcome;
-}
-
-function list(ids: readonly string[]): string {
-	return ids.join(', ');
-}
-
-/**
- * The combined outcome of a ticket's counted children and explicit dependencies (already filtered: no Removed
- * children; empty lists when a switch is off). Summaries read like "All 2 children passed (ANYAG-0162, ANYAG-0163)".
- */
-export function evaluateFollowedTickets(children: readonly IFollowedState[], dependencies: readonly IFollowedState[]): DependencyEvaluation {
-	const total = children.length + dependencies.length;
-	if (total === 0) {
-		return { result: 'none', summary: 'no children or dependencies' };
-	}
-	const failedChildren = children.filter(c => c.outcome === 'failed').map(c => c.id);
-	const failedDeps = dependencies.filter(d => d.outcome === 'failed').map(d => d.id);
-	const unfinishedChildren = children.filter(c => c.outcome === 'unfinished').map(c => c.id);
-	const unfinishedDeps = dependencies.filter(d => d.outcome === 'unfinished').map(d => d.id);
-	if (failedChildren.length > 0 || failedDeps.length > 0) {
-		const parts: string[] = [];
-		if (failedChildren.length > 0) {
-			parts.push(failedChildren.length === 1 ? `Child ${failedChildren[0]} failed` : `Children ${list(failedChildren)} failed`);
-		}
-		if (failedDeps.length > 0) {
-			parts.push(`Depends On ${list(failedDeps)}: last run failed`);
-		}
-		// guard: never act on children's failures while most of them are unfinished (a dependency failure still counts)
-		if (failedDeps.length === 0 && unfinishedChildren.length * 2 > children.length) {
-			return { result: 'pending', neverRanIds: [...unfinishedChildren, ...unfinishedDeps], summary: `${parts.join('; ')}, but ${unfinishedChildren.length} of ${children.length} children are unfinished` };
-		}
-		return { result: 'failed', failedIds: [...failedChildren, ...failedDeps], summary: parts.join('; ') };
-	}
-	const unfinished = [...unfinishedChildren, ...unfinishedDeps];
-	if (unfinished.length > 0) {
-		return { result: 'pending', neverRanIds: unfinished, summary: `${list(unfinished)} unfinished` };
-	}
-	const childIds = children.map(c => c.id);
-	const depIds = dependencies.map(d => d.id);
-	if (depIds.length === 0) {
-		return { result: 'success', summary: childIds.length === 1 ? `Child ${childIds[0]} passed` : `All ${childIds.length} children passed (${list(childIds)})` };
-	}
-	if (childIds.length === 0) {
-		return { result: 'success', summary: `All ${depIds.length} dependenc${depIds.length === 1 ? 'y' : 'ies'} succeeded (${list(depIds)})` };
-	}
-	return { result: 'success', summary: `All ${total} passed (children ${list(childIds)}; Depends On ${list(depIds)})` };
-}
-
-/** Whether a ticket may change automatically at all: not a workspace root ticket, not Removed, not Archived (CI-88). */
+/** Whether a ticket takes part in the completion check at all: not a workspace root ticket, not Removed, not Archived (CI-88). */
 export function canFollow(ticketType: string | undefined, statusCategory: CanonicalStatusCategory | undefined): boolean {
 	return !NEVER_FOLLOWING_TICKET_TYPES.includes((ticketType || '').trim().toLowerCase()) && statusCategory !== 'Removed' && statusCategory !== 'Archived';
-}
-
-/**
- * The tickets to re-evaluate after `changedId` changed: its parent (when it follows children, checked when it is
- * evaluated). A plain status change of an explicit dependency is not an outcome (CI-59 follows runs).
- */
-export function followersAfterTicketChange(changedId: string, parentOf: ReadonlyMap<string, string>): string[] {
-	const parent = parentOf.get(changedId);
-	return parent ? [parent] : [];
-}
-
-/** The propagation graph: ticket → its explicit dependents and its parent. */
-export function buildFollowersIndex(dependents: ReadonlyMap<string, readonly string[]>, parentOf: ReadonlyMap<string, string>): Map<string, string[]> {
-	const index = new Map<string, string[]>();
-	for (const [id, list] of dependents) {
-		index.set(id, [...list]);
-	}
-	for (const [child, parent] of parentOf) {
-		const l = index.get(child) ?? [];
-		if (!l.includes(parent)) {
-			l.push(parent);
-		}
-		index.set(child, l);
-	}
-	return index;
 }

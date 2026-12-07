@@ -15,8 +15,6 @@ import { readTicketFileResolvedIfExists } from '../../workspacesExplorer/browser
 import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWorklogStorage.js';
 import { parseTicketChangeRecords, TICKET_CHANGE_RECORDS_HEADING } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
-import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
-import { writeStatusProvenance } from '../../workspacesExplorer/common/ticketStatusProvenance.js';
 import { isWorkflowTicketType, workflowFlowchartComponents } from '../common/workflowTicketRun.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { decideStatusAfterRun, effectiveRunStatusSetting, FAILED_RUN_STATUS_SETTING_KEY, hasStatusChangeSince, readTicketRunStatusOverride, RUN_STATUS_SETTING_KEY, RunOutcome, RunStatusDecision } from '../common/runCompletionStatus.js';
@@ -111,27 +109,12 @@ export async function decideTicketRunStatus(deps: IRunCompletionStatusDeps, args
 	readonly outcome: RunOutcome;
 	readonly statusAtStart: string | undefined;
 	readonly explicitStatus?: string;
-}): Promise<RunStatusDecision & { readonly currentStatus?: string; readonly completionRule?: 'decides' | 'skipped' }> {
+}): Promise<RunStatusDecision & { readonly currentStatus?: string }> {
 	const text = await readTicketMd(deps.fileService, args.ticketFolder);
 	const currentStatus = text !== undefined ? readTicketStatus(text) : undefined;
 	const changed = !!args.statusAtStart && !!currentStatus && args.statusAtStart.trim().toLowerCase() !== currentStatus.trim().toLowerCase();
-	// CI-75 precedence: 1. a stopped run changes nothing; 2. a status set by a step of the run or during the run wins;
-	// 3. when Follow Children / Depends On applies, the completion rule decides (the ticket's own evaluation right after
-	// the run sets Done / Blocked through these settings, or leaves the status while it waits); 4. else the setting below
-	if (args.outcome !== 'stopped') {
-		let applies = false;
-		try {
-			applies = await getTicketDependencyUpdater(deps).completionRuleApplies(args.ticketFolder);
-		} catch {
-			applies = false;
-		}
-		if (applies) {
-			if (args.explicitStatus?.trim() || changed) {
-				return { action: 'keep', reason: args.explicitStatus?.trim() ? `a step of the run set the status to '${args.explicitStatus.trim()}'` : 'the status was set during the run', currentStatus, completionRule: 'skipped' };
-			}
-			return { action: 'keep', reason: 'Follow Children / Depends On decides (CI-75 completion rule)', currentStatus, completionRule: 'decides' };
-		}
-	}
+	// precedence: 1. a stopped run changes nothing; 2. a status set by a step of the run or during the run wins; 3. else
+	// the setting below. CI-131: neither Depends On nor Follow Children takes part (the status comes from this run only).
 	const decision = decideStatusAfterRun({
 		outcome: args.outcome,
 		// the ticket's own setting (ticket.md) wins over the template's / structure's
@@ -212,7 +195,7 @@ export async function loadInheritedRunStatusSettings(fileService: IFileService, 
 }
 
 /**
- * The "status after a run" settings of any ticket (used by the dependency / children updates, CI-59 / CI-62): the
+ * The "status after a run" settings of any ticket: the
  * ticket's own value in ticket.md first, then the inherited one ({@link loadInheritedRunStatusSettings}).
  */
 export async function loadTicketStatusSettings(deps: IRunCompletionStatusDeps, ticketFolder: URI, ticketMd: string): Promise<ITicketStatusSettings> {
@@ -248,8 +231,6 @@ export async function applyStatusAfterWorkflowRun(deps: IRunCompletionStatusDeps
 		return 'Status after run: waiting until you are signed in.';
 	}
 	const folder = typeof workflowUri === 'string' ? URI.parse(workflowUri) : workflowUri;
-	// CI-59: the tickets depending on this workflow follow its outcome (queued, after the status below is written)
-	const notifyDependents = () => void getTicketDependencyUpdater(deps).onOutcome(folder, { status: outcome === 'success' ? 'success' : 'failed', at: Date.now(), source: 'workflow' });
 	try {
 		const text = await readTicketMd(deps.fileService, folder);
 		if (text === undefined) {
@@ -270,15 +251,9 @@ export async function applyStatusAfterWorkflowRun(deps: IRunCompletionStatusDeps
 			return `Status after run: not changed (${decision.reason}).`;
 		}
 		await deps.workspacesExplorerService.setEntityStatus(folder, decision.status, { kind: 'Workflow', name: workflowName || 'Workflow Run' });
-		if (outcome === 'failed') {
-			// CI-86: set by the system (an automatic Blocked can be cleared later)
-			await writeStatusProvenance(deps.fileService, folder, decision.status, `${workflowName || 'Workflow Run'} (unsuccessful run)`);
-		}
 		return `Status after run: set to '${decision.status}' (${decision.reason}).`;
 	} catch (err) {
 		deps.logService.warn('[RunCompletionStatus] Failed to set the status after the workflow run:', err);
 		return `Status after run: not changed (error: ${err?.message || String(err)}).`;
-	} finally {
-		notifyDependents();
 	}
 }

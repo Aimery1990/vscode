@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	AFTER_A_RUN_RULE_NOTE, CompletionResultKind, completionWorkLogSummary, describeCompletionPanel, evaluateCompletion, ICompletionInput, ICountedTicket, IOwnRun, ownRunFromRecord
+	CompletionResultKind, completionWorkLogSummary, DEPENDS_ON_PANEL_TEXT, evaluateCompletion, FOLLOW_CHILDREN_PANEL_TEXT, ICompletionInput, ICountedTicket, IOwnRun, ownRunFromRecord
 } from '../../common/ticketCompletionRule.js';
 
 const AT = '2026-11-28T23:40:00';
@@ -18,15 +18,9 @@ const runFailed = (id: string): ICountedTicket => ({ id, outcome: 'failed', fail
 const blockedStatus = (id: string): ICountedTicket => ({ id, outcome: 'failed', failure: 'status', status: 'Blocked' });
 const open = (id: string): ICountedTicket => ({ id, outcome: 'unfinished' });
 
-type Mode = 'children' | 'dependsOn';
-function input(mode: Mode, ownRun: IOwnRun | undefined, list: ICountedTicket[]): ICompletionInput {
-	return {
-		ownRun,
-		followChildren: mode === 'children',
-		followDependencies: mode === 'dependsOn',
-		children: mode === 'children' ? list : [],
-		dependencies: mode === 'dependsOn' ? list : []
-	};
+type Mode = 'children';
+function input(_mode: Mode, ownRun: IOwnRun | undefined, list: ICountedTicket[]): ICompletionInput {
+	return { ownRun, followChildren: true, children: list };
 }
 
 suite('UI-52 completion rule (every ticket is runnable)', () => {
@@ -57,7 +51,7 @@ suite('UI-52 completion rule (every ticket is runnable)', () => {
 		['passed, none', passed, () => [], 'none'],
 		['failed, none', failed, () => [], 'none'],
 	];
-	for (const mode of ['children', 'dependsOn'] as const) {
+	for (const mode of ['children'] as const) {
 		for (const [name, own, list, expected] of table) {
 			test(`${mode}: ${name} → ${expected}`, () => {
 				assert.strictEqual(evaluateCompletion(input(mode, own, list(mode))).result, expected);
@@ -74,8 +68,6 @@ suite('UI-52 completion rule (every ticket is runnable)', () => {
 	test('reasons: Done', () => {
 		assert.deepStrictEqual(evaluateCompletion(input('children', passed, [done('A-1'), done('A-2')])).reasons, ['Done: last run passed and all children are Done.']);
 		assert.deepStrictEqual(evaluateCompletion(input('children', passed, [done('A-1')])).reasons, ['Done: last run passed and child A-1 is Done.']);
-		assert.deepStrictEqual(evaluateCompletion(input('dependsOn', passed, [done('D-1'), done('D-2')])).reasons, ['Done: last run passed and all the tickets it depends on are Done.']);
-		assert.deepStrictEqual(evaluateCompletion(input('dependsOn', passed, [done('D-1')])).reasons, ['Done: last run passed and the ticket it depends on (D-1) is Done.']);
 		const r = evaluateCompletion(input('children', passed, [done('A-1')]));
 		assert.strictEqual(r.tooltip, 'Done: last run passed and child A-1 is Done');
 		assert.strictEqual(r.resultLine, 'Done: last run passed and child A-1 is Done.');
@@ -86,7 +78,6 @@ suite('UI-52 completion rule (every ticket is runnable)', () => {
 		assert.strictEqual(child.tooltip, 'Blocked by child ANYAG-0123');
 		assert.deepStrictEqual(child.failedIds, ['ANYAG-0123']);
 		assert.strictEqual(child.ownFailed, false);
-		assert.strictEqual(evaluateCompletion(input('dependsOn', passed, [runFailed('D-1'), blockedStatus('D-2')])).tooltip, 'Blocked by dependencies D-1, D-2');
 		const own = evaluateCompletion(input('children', failed, [done('A-1')]));
 		assert.deepStrictEqual(own.reasons, ['Blocked: last run failed at "Result Is Pass".']);
 		assert.ok(own.ownFailed);
@@ -100,16 +91,8 @@ suite('UI-52 completion rule (every ticket is runnable)', () => {
 		assert.strictEqual(evaluateCompletion(input('children', undefined, [open('A-2')])).tooltip, 'Waiting: not run yet; A-2 not Done yet');
 	});
 
-	test('a switch that is off ignores its list', () => {
-		assert.strictEqual(evaluateCompletion({ ownRun: passed, followChildren: false, followDependencies: true, children: [runFailed('C-1')], dependencies: [done('D-1')] }).result, 'done');
-	});
-
-	test('children and dependencies together', () => {
-		const r = evaluateCompletion({ ownRun: passed, followChildren: true, followDependencies: true, children: [done('C-1')], dependencies: [done('D-1'), done('D-2')] });
-		assert.deepStrictEqual(r.reasons, ['Done: last run passed and all children and the tickets it depends on are Done.']);
-		const b = evaluateCompletion({ ownRun: passed, followChildren: true, followDependencies: true, children: [runFailed('C-1')], dependencies: [{ id: 'D-1', outcome: 'failed', failure: 'derived' }] });
-		assert.strictEqual(b.tooltip, 'Blocked by child C-1; and by dependency D-1');
-		assert.deepStrictEqual(b.failedIds, ['C-1', 'D-1']);
+	test('Follow Children off ignores the children', () => {
+		assert.strictEqual(evaluateCompletion({ ownRun: passed, followChildren: false, children: [runFailed('C-1')] }).result, 'none');
 	});
 
 	test('nothing to follow: no reason', () => {
@@ -122,18 +105,18 @@ suite('UI-52 completion rule (every ticket is runnable)', () => {
 		assert.strictEqual(completionWorkLogSummary(r, 'Blocked'), 'Blocked by child ANYAG-0123. → Blocked');
 	});
 
-	test('panel text: one short sentence per case', () => {
-		assert.strictEqual(describeCompletionPanel('children', false), 'Status doesn\'t follow children.');
-		assert.strictEqual(describeCompletionPanel('children', true), 'Status follows children and this ticket\'s own run.');
-		assert.strictEqual(describeCompletionPanel('dependsOn', true), 'Status follows the tickets it depends on and this ticket\'s own run.');
-		assert.strictEqual(describeCompletionPanel('dependsOn', false), 'Status doesn\'t follow the tickets it depends on.');
-		assert.ok(!AFTER_A_RUN_RULE_NOTE.includes('+'));
+	test('CI-131 / UI-103 panel text: plain words, no status follows children or dependencies', () => {
+		assert.strictEqual(FOLLOW_CHILDREN_PANEL_TEXT, 'Children are tracked here. They don\'t change this ticket\'s status.');
+		assert.strictEqual(DEPENDS_ON_PANEL_TEXT, 'The tickets this one depends on. They don\'t change this ticket\'s status.');
+		for (const t of [FOLLOW_CHILDREN_PANEL_TEXT, DEPENDS_ON_PANEL_TEXT]) {
+			assert.ok(!/status follows/i.test(t), t);
+		}
 	});
 
 	test('no old wording anywhere', () => {
-		const texts: string[] = [AFTER_A_RUN_RULE_NOTE, describeCompletionPanel('children', true), describeCompletionPanel('dependsOn', true)];
+		const texts: string[] = [FOLLOW_CHILDREN_PANEL_TEXT, DEPENDS_ON_PANEL_TEXT];
 		for (const [, own, list] of table) {
-			for (const mode of ['children', 'dependsOn'] as const) {
+			for (const mode of ['children'] as const) {
 				const r = evaluateCompletion(input(mode, own, list(mode)));
 				texts.push(...r.reasons, r.tooltip, r.resultLine);
 			}

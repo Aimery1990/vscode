@@ -38,8 +38,6 @@ import { guessComponentTypeFromName } from '../../workspacesExplorer/common/fiel
 import { checkTicketAttachments, withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import { readTicketFileResolved, resolveTicketFieldValue, ticketFolderOfFile } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { decideTicketRunStatus } from './runCompletionStatus.js';
-import { getTicketDependencyUpdater } from './ticketDependencyUpdater.js';
-import { writeStatusProvenance } from '../../workspacesExplorer/common/ticketStatusProvenance.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { mergeRunWriteBack, parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
 import { ITicketRunOrigin, ticketLastRunRecordFromSteps, TicketRunBy, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
@@ -693,8 +691,6 @@ export interface ITicketWorkflowRuntimeService {
 export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	declare readonly _serviceBrand: undefined;
 
-	/** CI-75: how long a run waits for the completion rule to set its ticket's status (Follow Children / Depends On). */
-	static readonly COMPLETION_RULE_WAIT_MS = 15000;
 
 	private _cancelEpoch = 0;
 	private readonly _activeTerminals = new Set<{ terminal: ITerminalInstance; abort: () => void; label: string }>();
@@ -3823,25 +3819,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			// CI-106: the run's output is stored in an `Output` value only when the template has an Output component
 			const templateHasOutput = !!schema?.fields?.some(f => f.type === 'output' && /^output$/i.test((f.label || f.id || '').trim()));
 			await this._persistExecutionState(ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite, templateHasOutput, writeBack);
-			if (hasFailedSteps && !explicitStatus && statusDecision.action === 'set') {
-				// CI-86: the "on unsuccessful run" status was set by the system (an automatic Blocked can be cleared later)
-				await writeStatusProvenance(this.fileService, ticketFolder, statusDecision.status, `${runActor.name || 'Ticket Run'} (unsuccessful run)`);
-			}
-			if (!stoppedByUser) {
-				// CI-59: the tickets depending on this one follow its new outcome (queued)
-				// CI-75: when Follow Children / Depends On decides this ticket's status, its own evaluation sets it before the
-				// run returns (bounded wait); a status set by the run itself wins (skipSelf)
-				const followers = getTicketDependencyUpdater({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService })
-					.onOutcome(ticketFolder, undefined, { skipSelf: statusDecision.completionRule === 'skipped' });
-				if (statusDecision.completionRule === 'decides') {
-					let timer: ReturnType<typeof setTimeout> | undefined;
-					await Promise.race([followers, new Promise<void>(resolve => { timer = setTimeout(resolve, TicketWorkflowRuntime.COMPLETION_RULE_WAIT_MS); })]);
-					if (timer) {
-						clearTimeout(timer);
-					}
-				}
-			}
-
 			const totalDuration = Date.now() - startTime;
 			this.logService.info(`[TicketWorkflowRuntime] Finished running ticket '${ticketResult.ticketId}' in ${totalDuration}ms (status: ${executionStatus})`);
 

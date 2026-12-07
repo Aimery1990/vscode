@@ -40,9 +40,9 @@ import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { assertNoParentPath, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
+import { assertNoParentPath, assertNoUpdateStatusFromDependencies, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
 import { TicketRelationOps } from '../ticketRelationOps.js';
-import { readDependsOn, readFollowDependencies } from '../../common/ticketDependencies.js';
+import { readDependsOn } from '../../common/ticketDependencies.js';
 import { parseMultiselectValue, splitRangeValue, toNativeDateValue } from '../../../customModules/common/inputComponentDisplay.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
@@ -155,8 +155,6 @@ export interface IManageLinksToolOptions {
 	worklog_record: IWorklogRecord;
 	/** `link` (default): Link To / Linked By. `depends_on` (CI-59): the sources' Depends On lists. */
 	link_type?: 'link' | 'depends_on';
-	/** depends_on only: the sources' "Update status from dependencies" switch (default on). */
-	update_status_from_dependencies?: boolean;
 }
 
 export interface IMoveTicketToolOptions {
@@ -1112,7 +1110,7 @@ export class TicketDataEngine {
 		const value = this._extractFieldByPath(fullData, fieldPath);
 		if (value === undefined) {
 			const custom = Object.keys((fullData.self_defined_data as IJsonObject | undefined) || {});
-			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Ticket Path, /Parent Ticket ID, /Link To, /Linked By, /Depends On, /Update Status From Dependencies${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
+			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Ticket Path, /Parent Ticket ID, /Link To, /Linked By, /Depends On${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
 		}
 		return value;
 	}
@@ -1195,10 +1193,9 @@ export class TicketDataEngine {
 				// CI-130: valid IDs only; entries marked (Invalid) by a delete are listed apart in invalid_relations
 				link_to: parseTicketIdList(parsedTicket.linkTo).join(', ') || 'None',
 				linked_by: parseTicketIdList(parsedTicket.linkedBy).join(', ') || 'None',
-				// ANYAG-0365: the tickets this one depends on, and whether its status follows their run outcomes
+				// ANYAG-0365: the tickets this one depends on (CI-131: a record only, it never changes the status)
 				depends_on: readDependsOn(ticketContent).join(', ') || 'None',
-				...invalidRelationsOf(ticketContent),
-				update_status_from_dependencies: readFollowDependencies(ticketContent)
+				...invalidRelationsOf(ticketContent)
 			},
 			attachments: parsedTicket.attachments,
 			prompts: {
@@ -2000,26 +1997,31 @@ export class TicketDataEngine {
 	 * target is Removed), both sides of a link written, each ticket's change recorded as AI Agent.
 	 */
 	public async manageLinks(options: IManageLinksToolOptions) {
+		assertNoUpdateStatusFromDependencies(options);
 		const wsUri = await this.findWorkspaceUri(options.workspace_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 		const asList = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : (typeof v === 'string' && v.trim() ? v.split(',').map(x => x.trim()) : []);
 		const linkType = options.link_type === 'depends_on' ? 'depends_on' : 'link';
-		const res = await this.relationOps.manageLinks(wsUri, asList(options.source_ticket_ids), asList(options.target_ticket_ids), options.action, linkType, 'AI Agent', {
-			updateStatusFromDependencies: linkType === 'depends_on' ? options.update_status_from_dependencies : undefined
-		});
+		const res = await this.relationOps.manageLinks(wsUri, asList(options.source_ticket_ids), asList(options.target_ticket_ids), options.action, linkType, 'AI Agent');
 
 		// the AI's work log record on every ticket that changed
 		const worklogFailed: string[] = [];
 		if (options.worklog_record) {
 			// ANYAG-0369: by Ticket Path (exact folder), so a ticket ID used twice never gets the record on the wrong ticket
-			const ticketPaths = [...new Set([...res.source_paths, ...res.changes.map(c => c.ticket_path)])];
-			for (const ticketPath of ticketPaths) {
-				const p = await this._checkFolderForTicketPaths(ticketPath === '/' ? wsUri : URI.joinPath(wsUri, ticketPath));
+			// UI-102: a changed ticket of another workspace by its Ticket Path in that workspace
+			const places = new Map<string, { workspaceId?: string; ticketPath: string }>();
+			for (const place of [...res.source_paths.map((ticketPath): { workspaceId?: string; ticketPath: string } => ({ ticketPath })), ...res.changes.map(c => ({ workspaceId: c.workspace_id, ticketPath: c.ticket_path }))]) {
+				places.set(`${place.workspaceId ?? ''}\u0000${place.ticketPath}`, place);
+			}
+			for (const { workspaceId, ticketPath } of places.values()) {
+				const root = workspaceId ? await this.findWorkspaceUri(workspaceId) : wsUri;
+				if (!root) { continue; }
+				const p = await this._checkFolderForTicketPaths(ticketPath === '/' ? root : URI.joinPath(root, ticketPath));
 				if (!p) { continue; }
 				try {
 					await this.appendWorklog(p.worklogMdUri, options.worklog_record);
 				} catch (err) {
-					worklogFailed.push(`${ticketPath}: ${(err as Error)?.message || err}`);
+					worklogFailed.push(`${workspaceId ? `${workspaceId}:` : ''}${ticketPath}: ${(err as Error)?.message || err}`);
 				}
 			}
 		}
@@ -2401,7 +2403,7 @@ export class TicketDataEngine {
 			const hit = Object.keys(o).find(k => norm(k) === want);
 			if (hit !== undefined) { return o[hit]; }
 			const links = o['links'];
-			if ((want === 'link_to' || want === 'linked_by' || want === 'depends_on' || want === 'invalid_relations' || want === 'update_status_from_dependencies') && links && typeof links === 'object') {
+			if ((want === 'link_to' || want === 'linked_by' || want === 'depends_on' || want === 'invalid_relations') && links && typeof links === 'object') {
 				return (links as IJsonObject)[want];
 			}
 			return undefined;

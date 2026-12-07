@@ -22,7 +22,7 @@ import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
 import { checkCustomFieldValue, checkQueryTreeMaxDepth, ICreateTicketToolOptions, selectTableRows, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
-import { CreateTicketTool, DeleteTicketTool, OperateTicketTableTool } from '../../browser/tools/ticketTools.js';
+import { CreateTicketTool, DeleteTicketTool, ManageLinksTool, OperateTicketTableTool } from '../../browser/tools/ticketTools.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 
@@ -66,6 +66,7 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 	let fileService: FileService;
 	let engine: TicketDataEngine;
 	let created: { customMetadata?: Record<string, string> }[];
+	let workspaces: { name: string; code: string; uri: URI; isCurrent?: boolean }[];
 	const ws = URI.file('/ws');
 	const folder = (path: string) => URI.joinPath(ws, ...path.split('/'));
 	const md = (path: string) => URI.joinPath(folder(path), '.agents', 'ticket.md');
@@ -77,6 +78,7 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 
 	setup(async () => {
 		created = [];
+		workspaces = [{ name: 'Params', code: 'PRM', uri: ws, isCurrent: true }];
 		fileService = disposables.add(new FileService(new NullLogService()));
 		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
 		await write(URI.joinPath(ws, '.agents', 'ticket.md'), '# WS\n\n## Overview\n\n- **Workspace ID**: PRM-0000\n- **Ticket ID**: PRM-0000\n- **Ticket Type**: workspace\n- **Status**: Todo\n');
@@ -86,7 +88,7 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		await write(URI.joinPath(folder('PRM-0003'), '.agents', 'freestyle_schema.json'), JSON.stringify({ id: 'freestyle', name: 'Freestyle', fields: [{ id: 'title', label: 'Title', type: 'text' }] }));
 		await write(md('PRM-0003'), ticketMd('PRM-0003', 'freestyle', { Title: 'F' }));
 		await write(md('PRM-0004'), ticketMd('PRM-0004', 'notemplate', { Old: 'x' }));
-		// PRM-0006 depends on PRM-0001 and PRM-0004, its switch off
+		// PRM-0006 depends on PRM-0001 and PRM-0004 (CI-131: a leftover switch line of an old ticket.md is ignored)
 		await write(md('PRM-0006'), ticketMd('PRM-0006', 'prm', {}, ['- **Depends On**: PRM-0001, PRM-0004', '- **Update Status From Dependencies**: Off']));
 		// one ticket ID in two folders
 		await write(md('PRM-0010'), ticketMd('PRM-0010', 'notemplate', {}));
@@ -94,8 +96,8 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		await write(md('PRM-0011'), ticketMd('PRM-0011', 'notemplate', {}));
 		await write(md('PRM-0011/PRM-0005'), ticketMd('PRM-0005', 'notemplate', {}));
 		const wsService = {
-			getWorkspaces: async () => [{ name: 'Params', code: 'PRM', uri: ws, isCurrent: true }],
-			resolveEntityCode: async () => 'PRM',
+			getWorkspaces: async () => workspaces.map(w => ({ ...w })),
+			resolveEntityCode: async (u: URI) => workspaces.find(w => w.uri.toString() === u.toString())?.code ?? 'PRM',
 			scanWorkspaceChildren: async () => [],
 			getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO,
 			getWorkspaceLabels: async () => [],
@@ -124,11 +126,11 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 	test('ANYAG-0365: getTicketData returns Depends On (links and field_path)', async () => {
 		assert.ok((await read('PRM-0006')).includes('- **Depends On**: PRM-0001, PRM-0004'));
 		const full = await engine.getTicketDataForTool('PRM-0000', 'PRM-0006');
-		assert.deepStrictEqual(full.links, { link_to: 'None', linked_by: 'None', depends_on: 'PRM-0001, PRM-0004', update_status_from_dependencies: false });
+		assert.deepStrictEqual(full.links, { link_to: 'None', linked_by: 'None', depends_on: 'PRM-0001, PRM-0004' }, 'CI-131: no update_status_from_dependencies');
 		assert.strictEqual((await engine.getTicketDataForTool('PRM-0000', 'PRM-0006', '/Depends On')).value, 'PRM-0001, PRM-0004');
-		assert.strictEqual((await engine.getTicketDataForTool('PRM-0000', 'PRM-0006', '/Update Status From Dependencies')).value, false);
+		await rejects(engine.getTicketDataForTool('PRM-0000', 'PRM-0006', '/Update Status From Dependencies'), /does not exist on ticket PRM-0006/);
 		const none = await engine.getTicketDataForTool('PRM-0000', 'PRM-0001');
-		assert.deepStrictEqual(none.links, { link_to: 'None', linked_by: 'None', depends_on: 'None', update_status_from_dependencies: true }, 'no line: None, switch on');
+		assert.deepStrictEqual(none.links, { link_to: 'None', linked_by: 'None', depends_on: 'None' }, 'no line: None');
 		await rejects(engine.getTicketDataForTool('PRM-0000', 'PRM-0001', '/Nope'), /Readable fields: .*\/Depends On/);
 	});
 
@@ -282,6 +284,59 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 	});
 
 	// ---------------- ANYAG-0369 manageLinks ----------------
+
+	test('CI-131 / ANYAG-0419: update_status_from_dependencies was removed: passing it is an error and nothing is changed', async () => {
+		const before = await read('PRM-0001');
+		for (const value of [true, false]) {
+			await rejects(engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['PRM-0004'], action: 'add_links', link_type: 'depends_on', update_status_from_dependencies: value, worklog_record: worklog } as Parameters<TicketDataEngine['manageLinks']>[0]),
+				/^update_status_from_dependencies was removed: Depends On no longer changes a ticket's status; nothing was changed\.$/);
+		}
+		assert.strictEqual(await read('PRM-0001'), before);
+		const schema = new ManageLinksTool(engine).getToolData().inputSchema as { properties: Record<string, unknown> };
+		assert.strictEqual(schema.properties.update_status_from_dependencies, undefined);
+	});
+
+	test('UI-102 / ANYAG-0418: Link To and Depends On may name tickets of other workspaces; both sides are written; ambiguous IDs are refused', async () => {
+		const ws2 = URI.file('/ws2');
+		const ws3 = URI.file('/ws3');
+		const md2 = (root: URI, path: string) => URI.joinPath(root, ...path.split('/'), '.agents', 'ticket.md');
+		await write(URI.joinPath(ws2, '.agents', 'ticket.md'), '# Other\n\n## Overview\n\n- **Ticket ID**: OTH-0000\n- **Ticket Type**: workspace\n- **Status**: Todo\n');
+		await write(md2(ws2, 'OTH-0001'), ticketMd('OTH-0001', 'notemplate', {}).replace('PRM-0000', 'OTH-0000'));
+		await write(md2(ws2, 'OTH-0001/OTH-0002'), ticketMd('OTH-0002', 'notemplate', {}).replace('PRM-0000', 'OTH-0000'));
+		await write(md2(ws2, 'DUP-0001'), ticketMd('DUP-0001', 'notemplate', {}));
+		await write(URI.joinPath(ws3, '.agents', 'ticket.md'), '# Third\n\n## Overview\n\n- **Ticket ID**: THR-0000\n- **Ticket Type**: workspace\n- **Status**: Todo\n');
+		await write(md2(ws3, 'DUP-0001'), ticketMd('DUP-0001', 'notemplate', {}));
+		workspaces.push({ name: 'Other', code: 'OTH', uri: ws2 }, { name: 'Third', code: 'THR', uri: ws3 });
+		const readAt = async (uri: URI) => (await fileService.readFile(uri)).value.toString();
+
+		// Link To a nested ticket of another workspace: its own Linked By is written in its workspace folder
+		const link = await engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['OTH-0002'], action: 'add_links', worklog_record: worklog });
+		assert.ok((await read('PRM-0001')).includes('- **Link To**: OTH-0002'));
+		assert.ok((await readAt(md2(ws2, 'OTH-0001/OTH-0002'))).includes('- **Linked By**: PRM-0001'));
+		assert.deepStrictEqual(link.changes.map(c => [c.ticket_id, c.field, c.workspace_id]), [['PRM-0001', 'Link To', undefined], ['OTH-0002', 'Linked By', 'OTH-0000']]);
+		await flushTicketChangeRecorder();
+		assert.ok(await fileService.exists(URI.joinPath(ws2, 'OTH-0001', 'OTH-0002', '.agents', 'Worklogs')), 'the work log record is on the other workspace\'s ticket');
+		// Depends On (one side)
+		await engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['OTH-0001'], action: 'add_links', link_type: 'depends_on', worklog_record: worklog });
+		assert.ok((await read('PRM-0001')).includes('- **Depends On**: OTH-0001'));
+		// the relation check knows tickets of other workspaces: no missing target, no one-sided link
+		const report = await engine.relationOps.checkRelations(ws);
+		assert.deepStrictEqual(report.issues.filter(i => i.ticket_id === 'PRM-0001' && i.field !== 'Ticket Path'), []);
+		// an ID used in two other workspaces cannot be named; a workspace root is refused
+		await rejects(engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['DUP-0001'], action: 'add_links', worklog_record: worklog }),
+			/DUP-0001: target ticket ID is used by 2 tickets of other workspaces \('DUP-0001' in OTH-0000, 'DUP-0001' in THR-0000\): it cannot be named by its ID, so it cannot be linked/);
+		await rejects(engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['OTH-0000'], action: 'add_links', worklog_record: worklog }), /OTH-0000: target is the workspace root/);
+		await rejects(engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['NOPE-0001'], action: 'add_links', worklog_record: worklog }), /NOPE-0001: target ticket not found in any workspace/);
+		// removing the link clears the other side too
+		await engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['OTH-0002'], action: 'remove_links', worklog_record: worklog });
+		assert.ok((await readAt(md2(ws2, 'OTH-0001/OTH-0002'))).includes('- **Linked By**: None'));
+		// deleting a ticket of workspace 2 marks the entry in workspace 1 Invalid
+		await engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0004'], target_ticket_ids: ['OTH-0002'], action: 'add_links', worklog_record: worklog });
+		const del = await engine.relationOps.deleteTicketTree(URI.joinPath(ws2, 'OTH-0001'), { mode: 'remove', actor: 'User', source: 'test' });
+		assert.ok((await read('PRM-0001')).includes('- **Depends On**: OTH-0001 (Invalid)'), await read('PRM-0001'));
+		assert.ok((await read('PRM-0004')).includes('- **Link To**: OTH-0002 (Invalid)'));
+		assert.deepStrictEqual(del.references_invalidated.filter(r => r.ticket_id.startsWith('PRM')).map(r => [r.ticket_id, r.field, r.id, r.workspace_id]).sort(), [['PRM-0001', 'Depends On', 'OTH-0001', 'PRM-0000'], ['PRM-0004', 'Link To', 'OTH-0002', 'PRM-0000']]);
+	});
 
 	test('ANYAG-0369: a ticket ID used by two folders must be named by its Ticket Path', async () => {
 		await rejects(engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0005'], target_ticket_ids: ['PRM-0001'], action: 'add_links', worklog_record: worklog }),
