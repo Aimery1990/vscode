@@ -23,7 +23,6 @@ import { DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../../common/temp
 import { findStatusOption } from '../../common/ticketStatusPicker.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
-import { hasKey } from '../../../../../base/common/types.js';
 import { TicketWorklogStorage } from '../ticketWorklogStorage.js';
 import { readTicketFieldVersion, writeTicketFile } from '../ticketChangeRecorder.js';
 import { readTicketFileResolved } from '../ticketFieldFiles.js';
@@ -45,6 +44,11 @@ import { TicketRelationOps } from '../ticketRelationOps.js';
 import { readDependsOn } from '../../common/ticketDependencies.js';
 import { coerceRunAfterInput, readRunAfterChildren, readRunAfterDependencies, setRunAfterChildrenLine, setRunAfterDependenciesLine } from '../../common/ticketAutoRun.js';
 import { parseMultiselectValue, splitRangeValue, toNativeDateValue } from '../../../customModules/common/inputComponentDisplay.js';
+import { isPlainAttachmentName } from '../../common/ticketAttachmentOpen.js';
+import { addAttachmentEntries, removeAttachmentEntry } from '../../common/attachmentFieldEdit.js';
+import { withTicketAttachmentChange } from '../ticketAttachmentIntegrity.js';
+import { hideSecretValuesForAi } from '../../../customModules/browser/tools/customModuleTools.js';
+import { maskCardValuesForAi, maskJsonTextForAi } from '../../common/aiSecretMask.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
 type IJsonObject = { [key: string]: unknown };
@@ -85,6 +89,111 @@ function isAttachmentLike(obj: object): obj is { name?: unknown; file?: unknown;
 	return 'name' in obj || 'file' in obj || 'uri' in obj;
 }
 
+/** CI-136: the `/Custom/...` updates of an updateTicket call, checked before anything is written. */
+interface ICheckedCustomUpdates {
+	/** Keys stored without a card (ticket without template / built-in type). */
+	readonly newKeys: string[];
+	/** Per update path: the path in ticket.md (card title + rest) and the card. */
+	readonly resolved: Map<string, { readonly storagePath: string; readonly field?: ICustomField }>;
+	/** Attachment card items whose file is not in attachments/ (left out of the value). */
+	readonly missingAttachments: string[];
+	/** File names that get an Attachments Links line ... */
+	readonly linkAdd: string[];
+	/** ... and names that lose it (unless another Attachment card still lists them). */
+	readonly linkRemove: string[];
+}
+
+/** CI-136: the largest file an AI tool copies into a ticket's attachments/ folder (100 MB). */
+export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
+
+/** CI-136: a checked local file to copy into a ticket (its name in attachments/ and its size). */
+export interface ILocalSourceFile {
+	readonly uri: URI;
+	readonly name: string;
+	readonly size: number;
+}
+
+function formatBytes(n: number): string {
+	return n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`;
+}
+
+/** One item of an Attachment card value: a file directly in the ticket's attachments/ folder. */
+export interface IAttachmentItem {
+	readonly name: string;
+	readonly size?: number;
+}
+
+/**
+ * CI-136: the items of an Attachment card value given by an AI tool: a list (or one item) of {name, size?} objects or
+ * plain file names, or that as JSON text. A name must be a plain file name (no folder part); anything else is an error.
+ */
+export function attachmentItemsOf(value: unknown): IAttachmentItem[] {
+	let v = value;
+	if (typeof v === 'string' && /^\s*[\[{]/.test(v)) {
+		try { v = JSON.parse(v); } catch { }
+	}
+	const list = Array.isArray(v) ? v : [v];
+	const items: IAttachmentItem[] = [];
+	for (const raw of list) {
+		const name = typeof raw === 'string' ? raw : raw && typeof raw === 'object' ? (raw as IJsonObject).name : undefined;
+		if (typeof name !== 'string' || !name.trim()) {
+			throw new Error(`an Attachment item is {"name": "<file name>", "size": <bytes>} or a file name; got ${JSON.stringify(raw)}`);
+		}
+		if (!isPlainAttachmentName(name.trim())) {
+			throw new Error(`'${name}' is not a plain file name: an Attachment item names a file directly in the ticket's attachments/ folder (no folder part)`);
+		}
+		if (!items.some(i => i.name === name.trim())) {
+			items.push({ name: name.trim() });
+		}
+	}
+	return items;
+}
+
+/** The key an Attachment (any) card's value is stored under in ticket.md: its title, else its id. */
+function attachmentCardKey(field: ICustomField): string {
+	return typeof field.label === 'string' && field.label.trim() && !field.label.includes('/') ? field.label : field.id;
+}
+
+/** The file names an Attachment card's stored value lists (JSON list of {name} / names; anything else: none). */
+export function readAttachmentNames(stored: unknown): string[] {
+	let v = stored;
+	if (typeof v === 'string') {
+		if (!v.trim().startsWith('[')) {
+			return [];
+		}
+		try { v = JSON.parse(v); } catch { return []; }
+	}
+	if (!Array.isArray(v)) {
+		return [];
+	}
+	return v.map(i => typeof i === 'string' ? i : i && typeof i === 'object' ? (i as IJsonObject).name : undefined).filter((n): n is string => typeof n === 'string' && !!n);
+}
+
+/** ticket.md with an `### Attachments Links` line for `name` (added when missing). */
+export function addAttachmentLinkLine(content: string, name: string): string {
+	if (attachmentLinkLineRegExp(name).test(content)) {
+		return content;
+	}
+	const linkLine = `- [${name}](attachments/${encodeURIComponent(name)})`;
+	if (/^### Attachments Links\r?\n-\s*None\s*$/m.test(content)) {
+		return content.replace(/^### Attachments Links\r?\n-\s*None\s*$/m, `### Attachments Links\n${linkLine}`);
+	}
+	if (/^### Attachments Links/m.test(content)) {
+		return content.replace(/(^### Attachments Links\r?\n)/m, `$1${linkLine}\n`);
+	}
+	return `${content.replace(/\s*$/, '')}\n\n### Attachments Links\n${linkLine}\n`;
+}
+
+/** ticket.md without the `### Attachments Links` line of `name` (the heading goes too when no line is left). */
+export function removeAttachmentLinkLine(content: string, name: string): string {
+	const next = content.replace(attachmentLinkLineRegExp(name), '');
+	return next.replace(/^### Attachments Links\r?\n(?!- \[)(-\s*None[ \t]*(\r?\n|$))?(\r?\n)*/m, '');
+}
+
+function attachmentLinkLineRegExp(name: string): RegExp {
+	return new RegExp(`^- \\[${escapeRegExpCharacters(name)}\\]\\(.*\\)[ \\t]*(\\r?\\n|$)`, 'm');
+}
+
 export interface IWorklogRecord {
 	user_request: string;
 	update_summary: string;
@@ -113,7 +222,10 @@ export interface ICreateTicketToolOptions {
 	ticket_prompt?: string;
 	assigned_agent?: string;
 	link_to?: string;
+	/** CI-136: absolute paths of local files copied into the new ticket's attachments/ folder (and put on its Attachment card). */
 	attachments?: string[];
+	/** CI-136: the Attachment card (title or id) the `attachments` go on; needed when the template has several. */
+	attachment_card?: string;
 	custom_values?: Record<string, unknown>;
 	/** ticket_type "sub_workflow" only: optional definition (object or JSON text: name, nodes, links, inputs, outputs). */
 	sub_workflow_definition?: unknown;
@@ -174,6 +286,25 @@ export interface IMoveTicketToolOptions {
 	ticket_id: string;
 	/** Ticket ID / Ticket Path of the new parent, or `/` for the workspace root. */
 	target_parent_id: string;
+	worklog_record?: IWorklogRecord;
+}
+
+/** CI-136: anyagent_manage_attachments. */
+export interface IManageAttachmentsToolOptions {
+	workspace_id?: string;
+	/** Ticket ID or Ticket Path. */
+	ticket_id: string;
+	action: 'list' | 'add' | 'remove';
+	/** The Attachment card (title or id, case-insensitive); optional when the ticket has exactly one. */
+	card?: string;
+	/** add: absolute path of the local file to copy in. */
+	source_path?: string;
+	/** add: the name in attachments/ (default: the source's name). remove: the item to take off the card. */
+	file_name?: string;
+	/** add: replace a file of the same name (default false: an error). */
+	overwrite?: boolean;
+	/** remove: also delete the file from attachments/ (default false). */
+	delete_file?: boolean;
 	worklog_record?: IWorklogRecord;
 }
 
@@ -998,6 +1129,7 @@ export class TicketDataEngine {
 	 * Query workspace tree on-demand
 	 */
 	public async queryWorkspaceTree(options: IQueryWorkspaceTreeToolOptions) {
+		assertNoParentPath(options);
 		// ANYAG-0366: max_depth is a whole number from 1 to QUERY_TREE_MAX_DEPTH (default 3); anything else is an error
 		const maxDepth = checkQueryTreeMaxDepth(options.max_depth);
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.parent_ticket_id);
@@ -1090,7 +1222,8 @@ export class TicketDataEngine {
 		if (fieldPath && isRemovedParentPathField(fieldPath)) {
 			throw new Error(`Field '${fieldPath}' was removed: a ticket's parent is the folder that contains it. Read '/Ticket Path' (the ticket's own folder path) or '/Parent Ticket Path' / '/Parent Ticket ID' (derived from the folder).`);
 		}
-		const fullData = await this._getFullTicketData(workspaceId, ticketId);
+		// CI-136: plain secrets in card values and card settings come back as •••• (the files are not changed)
+		const fullData = maskTicketDataSecretsForAi(await this._getFullTicketData(workspaceId, ticketId));
 		const resolvedNote = this._resolvedTicketNote(ticketId, fullData.ticket_id, fullData.ticket_path);
 		if (!fieldPath || fieldPath === '/' || fieldPath === '') {
 			return resolvedNote ? { ...fullData, resolved_note: resolvedNote } : fullData;
@@ -1255,7 +1388,8 @@ export class TicketDataEngine {
 		if (reservedTypeError) {
 			throw new Error(reservedTypeError);
 		}
-		const wsUri = await this.findWorkspaceUri(options.workspace_id);
+		// CI-136: an empty workspace_id is found from the parent ticket's ID prefix, else the current workspace (doc 2.1)
+		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.parent_ticket.trim());
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 
 		// 1. Determine parent folder URI (CI-126: parent_ticket, the ticket folder the new ticket is created in)
@@ -1299,7 +1433,9 @@ export class TicketDataEngine {
 		// ANYAG-0367: custom_values keys must name cards of the new ticket's template; values are checked like updateTicket's
 		// (before anything is created or a ticket number is taken)
 		const isSubWorkflow = isSubWorkflowTicketType(options.ticket_type);
-		const { metadata: customMetadata, newKeys: newCustomFields } = await this._prepareCreateCustomValues(options, parentFolderUri, wsUri, isSubWorkflow, mode.normalizeAiText ? textNormalized : undefined);
+		// CI-136: the files of `attachments` must be local regular files (checked before anything is created)
+		const incomingFiles = await this._checkCreateAttachments(options);
+		const { metadata: customMetadata, newKeys: newCustomFields, missingAttachments, attachmentCard } = await this._prepareCreateCustomValues(options, parentFolderUri, wsUri, isSubWorkflow, mode.normalizeAiText ? textNormalized : undefined, incomingFiles);
 
 		// 2. Generate sequential name & code
 		const { name, code } = await this.workspacesExplorerService.generateNextSequentialName(parentFolderUri, options.ticket_type);
@@ -1336,8 +1472,20 @@ export class TicketDataEngine {
 			linkTo: 'None',
 			ticketPrompt: options.ticket_prompt,
 			customMetadata,
-			subWorkflowDefinition: isSubWorkflow ? (options.sub_workflow_definition ?? options.custom_values?.definition) : undefined
+			subWorkflowDefinition: isSubWorkflow ? (options.sub_workflow_definition ?? options.custom_values?.definition) : undefined,
+			...(incomingFiles.length > 0 ? { attachments: incomingFiles.map(f => f.uri) } : {})
 		});
+
+		// CI-136: the files copied into attachments/ (a copy that failed is reported, the ticket stays created)
+		const attachmentsAdded: { name: string; size: number; card: string | null }[] = [];
+		const notCopied: string[] = [];
+		for (const f of incomingFiles) {
+			if (await this._attachmentFileStat(result.uri, f.name)) {
+				attachmentsAdded.push({ name: f.name, size: f.size, card: attachmentCard });
+			} else {
+				notCopied.push(f.name);
+			}
+		}
 
 		// 5. Append initial worklog record
 		const newPaths = await this._checkFolderForTicketPaths(result.uri);
@@ -1369,6 +1517,15 @@ export class TicketDataEngine {
 			...(statusCheck?.warning ? { status_warning: statusCheck.warning } : {}),
 			...(linkWarning ? { link_warning: linkWarning } : {}),
 			...(templateWarning ? { template_warning: templateWarning } : {}),
+			...(incomingFiles.length > 0 ? {
+				attachments_added: attachmentsAdded,
+				...(attachmentCard === null ? { attachments_note: 'The template has no Attachment card: the files were copied into the ticket\'s attachments/ folder only.' } : {})
+			} : {}),
+			...(notCopied.length > 0 ? { attachment_warning: `Ticket created, but these files were not copied into its attachments/ folder: ${notCopied.join(', ')}.` } : {}),
+			...(missingAttachments.length > 0 ? {
+				missing_attachments: missingAttachments,
+				warning: `Attachment card item(s) of custom_values not put on the card: no such file in the new ticket's attachments/ folder (${missingAttachments.join(', ')}). Pass the files in 'attachments' to copy them in.`
+			} : {}),
 			...(newCustomFields.length > 0 ? { new_custom_fields: newCustomFields, new_custom_fields_note: `Stored under key(s) its template does not define (no template found for type '${options.ticket_type}', or a built-in type): ${newCustomFields.map(k => `'${k}'`).join(', ')}.` } : {}),
 			...(textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
 			...this._undefinedLabelsWarning(labels, workspaceLabels)
@@ -1382,31 +1539,56 @@ export class TicketDataEngine {
 	 * template stores the keys as given. For 'sub_workflow' only `definition` is read (prefer sub_workflow_definition).
 	 * CI-121: with `textNormalized`, text / textarea card values get one list item per line (the keys are pushed to it).
 	 */
-	private async _prepareCreateCustomValues(options: ICreateTicketToolOptions, parentFolderUri: URI, wsUri: URI, isSubWorkflow: boolean, textNormalized?: string[]): Promise<{ metadata?: Record<string, string>; newKeys: string[] }> {
+	private async _prepareCreateCustomValues(options: ICreateTicketToolOptions, parentFolderUri: URI, wsUri: URI, isSubWorkflow: boolean, textNormalized?: string[], incomingFiles: readonly ILocalSourceFile[] = []): Promise<{ metadata?: Record<string, string>; newKeys: string[]; missingAttachments: string[]; attachmentCard: string | null }> {
 		const raw = options.custom_values;
 		const newKeys: string[] = [];
-		if (raw === undefined || raw === null) {
-			return { newKeys };
-		}
-		if (typeof raw !== 'object' || Array.isArray(raw)) {
+		const missingAttachments: string[] = [];
+		const cardParam = typeof options.attachment_card === 'string' && options.attachment_card.trim() ? options.attachment_card.trim() : undefined;
+		if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) {
 			throw new Error(`Nothing was created: custom_values must be an object { "<card title or id>": value, ... }, got ${Array.isArray(raw) ? 'a list' : typeof raw}.`);
 		}
 		if (isSubWorkflow) {
-			const other = Object.keys(raw).filter(k => k !== 'definition');
+			const other = Object.keys(raw || {}).filter(k => k !== 'definition');
 			if (other.length > 0) {
 				throw new Error(`Nothing was created: a 'sub_workflow' ticket takes no custom_values (${other.map(k => `'${k}'`).join(', ')}); pass its definition in sub_workflow_definition.`);
 			}
-			return { newKeys };
+			if (cardParam) {
+				throw new Error(`Nothing was created: attachment_card '${cardParam}' names no card: a 'sub_workflow' ticket has no Attachment card.`);
+			}
+			return { newKeys, missingAttachments, attachmentCard: null };
+		}
+		if ((raw === undefined || raw === null) && incomingFiles.length === 0) {
+			return { newKeys, missingAttachments, attachmentCard: null };
 		}
 		const schema = await this._readTicketSchema(parentFolderUri, wsUri, options.ticket_type, false);
 		const fields = getTemplateFields(schema);
+		// CI-136: the Attachment card the files of `attachments` go on (exactly one, or the one attachment_card names)
+		const attachmentCards = fields.filter(f => f.type === 'attachment');
+		let targetCard: ICustomField | undefined;
+		if (cardParam || incomingFiles.length > 0) {
+			const cardList = attachmentCards.length > 0 ? attachmentCards.map(f => `'${f.label || f.id}' (id ${f.id})`).join(', ') : 'none';
+			if (cardParam) {
+				targetCard = findTemplateField(attachmentCards, cardParam) ?? findTemplateField(attachmentCards, cardParam, { ignoreCase: true });
+				if (!targetCard) {
+					throw new Error(`Nothing was created: attachment_card '${cardParam}' is not an Attachment card of template '${options.ticket_type}'. Its Attachment cards: ${cardList}.`);
+				}
+				if (incomingFiles.length === 0) {
+					throw new Error(`Nothing was created: attachment_card is used only together with 'attachments' (the files to copy in).`);
+				}
+			} else if (attachmentCards.length === 1) {
+				targetCard = attachmentCards[0];
+			} else if (attachmentCards.length > 1) {
+				throw new Error(`Nothing was created: template '${options.ticket_type}' has ${attachmentCards.length} Attachment cards (${cardList}); pass attachment_card to say which one gets the files.`);
+			}
+		}
+		const incomingByName = new Map(incomingFiles.map(f => [f.name, f]));
 		const out: Record<string, unknown> = {};
 		if (!schema) {
-			Object.assign(out, raw);
+			Object.assign(out, raw || {});
 		} else {
 			const unknown: string[] = [];
 			const problems: string[] = [];
-			for (const [key, value] of Object.entries(raw)) {
+			for (const [key, value] of Object.entries(raw || {})) {
 				const fieldDef = findTemplateField(fields, key) ?? findTemplateField(fields, key, { ignoreCase: true });
 				if (!fieldDef) {
 					if (isBuiltInTemplate(schema as { id?: string })) {
@@ -1420,6 +1602,24 @@ export class TicketDataEngine {
 				}
 				try {
 					const storeKey = typeof fieldDef.label === 'string' && fieldDef.label.trim() ? fieldDef.label : key;
+					if (fieldDef.type === 'attachment') {
+						// CI-136: like updateTicket: only files that will be in the new ticket's attachments/ folder (the
+						// files of `attachments`) go on the card; the others are listed in missing_attachments
+						if (value === null || value === undefined || value === '') {
+							continue;
+						}
+						const kept: IAttachmentItem[] = [];
+						for (const item of attachmentItemsOf(value)) {
+							const file = incomingByName.get(item.name);
+							if (file) {
+								kept.push({ name: file.name, size: file.size });
+							} else if (!missingAttachments.includes(item.name)) {
+								missingAttachments.push(item.name);
+							}
+						}
+						out[storeKey] = kept;
+						continue;
+					}
 					const checked = checkCustomFieldValue(fieldDef, value);
 					out[storeKey] = textNormalized && isProseCardType(fieldDef.type) ? normalizeItemLinesValue(checked, `custom_values.${key}`, textNormalized) : checked;
 				} catch (err) {
@@ -1433,6 +1633,16 @@ export class TicketDataEngine {
 				throw new Error(`Nothing was created: ${problems.join(' ')}`);
 			}
 		}
+		if (targetCard) {
+			const key = typeof targetCard.label === 'string' && targetCard.label.trim() ? targetCard.label : targetCard.id;
+			const list = Array.isArray(out[key]) ? out[key] as IAttachmentItem[] : [];
+			for (const f of incomingFiles) {
+				if (!list.some(i => i.name === f.name)) {
+					list.push({ name: f.name, size: f.size });
+				}
+			}
+			out[key] = list;
+		}
 		for (const k of Object.keys(out)) {
 			if (out[k] === null || out[k] === undefined) {
 				delete out[k];
@@ -1441,7 +1651,80 @@ export class TicketDataEngine {
 		if (!schema) {
 			newKeys.push(...Object.keys(out));
 		}
-		return { metadata: Object.keys(out).length > 0 ? this._flattenCustomValues(out) : undefined, newKeys };
+		const attachmentCard = targetCard ? (typeof targetCard.label === 'string' && targetCard.label.trim() ? targetCard.label : targetCard.id) : null;
+		return { metadata: Object.keys(out).length > 0 ? this._flattenCustomValues(out) : undefined, newKeys, missingAttachments, attachmentCard };
+	}
+
+	/**
+	 * CI-136: the `attachments` of createTicket, checked before anything is created: a list of absolute paths (or
+	 * file:// URIs, or ~/...) of local regular files of at most {@link MAX_ATTACHMENT_BYTES}; two files with the same
+	 * name are an error.
+	 */
+	private async _checkCreateAttachments(options: ICreateTicketToolOptions): Promise<ILocalSourceFile[]> {
+		const list = options.attachments as unknown;
+		if (list === undefined || list === null) {
+			return [];
+		}
+		if (!Array.isArray(list)) {
+			throw new Error('Nothing was created: attachments must be a list of absolute paths of local files, e.g. ["/Users/me/Documents/cv.pdf"].');
+		}
+		const files: ILocalSourceFile[] = [];
+		for (const item of list) {
+			try {
+				const f = await this.checkLocalSourceFile(item);
+				if (files.some(x => x.name === f.name)) {
+					throw new Error(`two files are named '${f.name}'; the ticket's attachments/ folder can hold only one of them`);
+				}
+				files.push(f);
+			} catch (err) {
+				throw new Error(`Nothing was created: attachments ${JSON.stringify(item)}: ${errorMessageOf(err)}.`);
+			}
+		}
+		return files;
+	}
+
+	/**
+	 * CI-136: a local file an AI tool copies into a ticket: an absolute path (or a file:// URI, or ~/...) of an existing
+	 * regular file (not a folder, not a symbolic link) of at most {@link MAX_ATTACHMENT_BYTES}. Web addresses are refused
+	 * (nothing is downloaded). Throws the reason.
+	 */
+	public async checkLocalSourceFile(raw: unknown, fileName?: string): Promise<ILocalSourceFile> {
+		const text = typeof raw === 'string' ? raw.trim() : '';
+		if (!text) {
+			throw new Error('give the absolute path of a local file, e.g. "/Users/me/Documents/cv.pdf"');
+		}
+		let uri: URI;
+		if (/^file:\/\//i.test(text)) {
+			uri = URI.parse(text);
+		} else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+			throw new Error('web addresses are not downloaded: give the absolute path of a file on this computer');
+		} else if (text.startsWith('~/')) {
+			uri = URI.file(expandHomePath(text, this.pathService.userHome({ preferLocal: true }).fsPath));
+		} else if (text.startsWith('/')) {
+			uri = URI.file(text);
+		} else {
+			throw new Error('the path must be absolute (start with /), e.g. "/Users/me/Documents/cv.pdf"');
+		}
+		let stat;
+		try {
+			stat = await this.fileService.resolve(uri, { resolveMetadata: true });
+		} catch {
+			throw new Error('no such file');
+		}
+		if (stat.isSymbolicLink) {
+			throw new Error('it is a symbolic link; give the path of the file itself');
+		}
+		if (stat.isDirectory || !stat.isFile) {
+			throw new Error('it is a folder, not a file');
+		}
+		if (stat.size > MAX_ATTACHMENT_BYTES) {
+			throw new Error(`the file is ${formatBytes(stat.size)}; the limit is ${formatBytes(MAX_ATTACHMENT_BYTES)}`);
+		}
+		const name = (fileName ?? basename(uri)).trim();
+		if (!isPlainAttachmentName(name)) {
+			throw new Error(`'${name}' is not a plain file name (no folder part)`);
+		}
+		return { uri, name, size: stat.size };
 	}
 
 	/** A note for labels the workspace does not define (they are still stored and shown with a neutral color). */
@@ -1494,7 +1777,7 @@ export class TicketDataEngine {
 		const worklogErrors: string[] = [];
 		if (options.worklog_record) {
 			try {
-				await this.appendWorklog(paths.worklogMdUri, options.worklog_record);
+				await this.appendWorklogStrict(paths.worklogMdUri, options.worklog_record);
 			} catch (err) {
 				worklogErrors.push(`Could not append the work log record: ${(err as Error)?.message || err}`);
 			}
@@ -1549,6 +1832,7 @@ export class TicketDataEngine {
 
 	public async updateTicket(options: IUpdateTicketToolOptions, mode: ITicketWriteMode = {}) {
 		assertNoParentPath(options);
+		assertRequiredParams(options, ['ticket_id']);
 		// CI-126: the place of a ticket (Ticket Path) and its parent / children are its folder: not writable here
 		const placePaths = Object.keys(options.updates || {}).filter(isTicketPlaceUpdatePath);
 		if (placePaths.length > 0) {
@@ -1618,12 +1902,12 @@ export class TicketDataEngine {
 
 		// ANYAG-0368: every /Custom/ path is checked before anything is written: its card must exist, input card values
 		// must be valid for the card, and a list / entry path must find what it changes
-		const newCustomFields = await this._checkCustomUpdates(paths, wsUri, ticketContent, updates, textNormalized);
+		const checkedCustom = await this._checkCustomUpdates(paths, wsUri, ticketContent, updates, textNormalized);
+		const newCustomFields = checkedCustom.newKeys;
 
 		let ticketModified = false;
 		let readmeModified = false;
 		let instructionModified = false;
-		let schemaFields: ICustomField[] | undefined = undefined;
 		let statusChange: { from: string; to: string } | undefined;
 		let newLabels: string[] | undefined;
 		let statusWarning: string | undefined;
@@ -1807,68 +2091,24 @@ export class TicketDataEngine {
 			}
 			// 7. Dynamic Custom Cards & Attributes (/Custom/...)
 			else if (path.startsWith('/Custom/') || path.startsWith('Custom/')) {
-				let cleanPath = path.replace(/^\/?Custom\//, '');
-				const customVal = rawVal;
-				if (!cleanPath.includes('/')) {
-					schemaFields ??= getTemplateFields(await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType));
-					const fieldDef = findTemplateField(schemaFields, cleanPath);
-					if (fieldDef) {
-						// Ticket values are stored under the component's label (what the ticket UI reads), also when addressed by id.
-						// (A label containing '/' cannot be written as a flat key by _applyCustomUpdate, so keep the given key then.)
-						if (typeof fieldDef.label === 'string' && fieldDef.label.trim() && !fieldDef.label.includes('/')) {
-							cleanPath = fieldDef.label;
-						}
-					}
-				}
-				ticketContent = this._applyCustomUpdate(ticketContent, cleanPath, customVal);
+				// CI-136: the path as checked (card title in any case or id -> the stored title) and the card (its type
+				// decides what '/add' writes on an empty card)
+				const resolved = checkedCustom.resolved.get(rawPath);
+				const cleanPath = resolved?.storagePath ?? path.replace(/^\/?Custom\//, '');
+				ticketContent = this._applyCustomUpdate(ticketContent, cleanPath, rawVal, undefined, resolved?.field);
 				ticketModified = true;
 			}
 		}
 
-		// 8. Auto-sync physical attachment files if any attachment fields or file objects were updated
-		const filesToSync: string[] = [];
-		for (const [k, v] of Object.entries(updates)) {
-			if (k.toLowerCase().includes('attachment') || Array.isArray(v) || (typeof v === 'object' && v && hasKey(v, { name: true }))) {
-				const items = Array.isArray(v) ? v : [v];
-				for (const item of items) {
-					if (item && typeof item === 'object' && (item as IJsonObject).name && typeof (item as IJsonObject).name === 'string') {
-						filesToSync.push((item as IJsonObject).name as string);
-					} else if (typeof item === 'string' && /\.[a-zA-Z0-9]{2,5}$/.test(item)) {
-						filesToSync.push(item);
-					}
-				}
-			}
-		}
-
-		const missingAttachments: string[] = [];
-		if (filesToSync.length > 0) {
-			const attachmentsDir = URI.joinPath(paths.folderUri, 'attachments');
-			if (!(await this.fileService.exists(attachmentsDir))) {
-				await this.fileService.createFolder(attachmentsDir);
-			}
-			for (const fileName of filesToSync) {
-				const destUri = URI.joinPath(attachmentsDir, fileName);
-				// No guessing (CI-26): the file must already be in the ticket's attachments/ folder. A missing file is
-				// reported back instead of being searched for in Desktop / Downloads / Documents.
-				if (!(await this.fileService.exists(destUri))) {
-					missingAttachments.push(fileName);
-					continue;
-				}
-
-				// Also ensure ### Attachments Links in ticket.md reflects this file
-				const fileLinkPattern = new RegExp(`\\[${fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]`, 'i');
-				if (!fileLinkPattern.test(ticketContent)) {
-					const encodedName = encodeURIComponent(fileName);
-					const linkLine = `- [${fileName}](attachments/${encodedName})`;
-					if (/^### Attachments Links\n-\s*None/m.test(ticketContent)) {
-						ticketContent = ticketContent.replace(/^### Attachments Links\n-\s*None/m, `### Attachments Links\n${linkLine}`);
-					} else if (/^### Attachments Links/m.test(ticketContent)) {
-						ticketContent = ticketContent.replace(/(^### Attachments Links\n)/m, `$1${linkLine}\n`);
-					} else {
-						ticketContent += `\n### Attachments Links\n${linkLine}\n`;
-					}
-					ticketModified = true;
-				}
+		// 8. CI-136: Attachment cards only: a file put on a card gets its `### Attachments Links` line; a file taken off a
+		// card loses it unless another Attachment card still lists it. No folder is created here; a missing file was left
+		// out of the card value (missing_attachments).
+		const missingAttachments = checkedCustom.missingAttachments;
+		if (checkedCustom.linkAdd.length > 0 || checkedCustom.linkRemove.length > 0) {
+			const next = await this._syncAttachmentLinks(paths, wsUri, ticketContent, checkedCustom.linkAdd, checkedCustom.linkRemove);
+			if (next !== ticketContent) {
+				ticketContent = next;
+				ticketModified = true;
 			}
 		}
 
@@ -1984,31 +2224,34 @@ export class TicketDataEngine {
 	 * change is an error too. Throws; nothing has been written then. CI-121: with `textNormalized`, a whole text /
 	 * textarea card value gets one list item per line (its path is pushed to it).
 	 */
-	private async _checkCustomUpdates(paths: ITicketResolvedPaths, wsUri: URI | undefined, ticketContent: string, updates: Record<string, unknown>, textNormalized?: string[]): Promise<string[]> {
-		const customPaths = Object.keys(updates).filter(p => /^\/?Custom\//.test(p.trim()));
+	private async _checkCustomUpdates(paths: ITicketResolvedPaths, wsUri: URI | undefined, ticketContent: string, updates: Record<string, unknown>, textNormalized?: string[]): Promise<ICheckedCustomUpdates> {
+		const out: ICheckedCustomUpdates = { newKeys: [], resolved: new Map(), missingAttachments: [], linkAdd: [], linkRemove: [] };
+		const customPaths = Object.keys(updates).filter(p => /^\/?Custom\//i.test(p.trim()));
 		if (customPaths.length === 0) {
-			return [];
+			return out;
 		}
 		const schema = await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType);
 		const fields = getTemplateFields(schema);
+		// CI-136: a card title or id matches case-insensitively (an exact-case match wins)
+		const findField = (k: string) => fields.length > 0 ? (findTemplateField(fields, k) ?? findTemplateField(fields, k, { ignoreCase: true })) : undefined;
 		const stored = this._parseTicketMd(ticketContent).selfDefinedData;
 		const storedKeys = Object.keys(stored);
 		const freestyle = isFreestyleTicketType(paths.ticketType);
 		const extraKeysAllowed = !schema || (!freestyle && isBuiltInTemplate(schema as { id?: string }));
 		const unknown: string[] = [];
 		const problems: string[] = [];
-		const newKeys: string[] = [];
+		const newKeys = out.newKeys;
 		let probe = ticketContent;
 		for (const rawPath of customPaths) {
-			const rest = rawPath.trim().replace(/^\/?Custom\//, '');
-			const whole = fields.length > 0 ? findTemplateField(fields, rest) : undefined;
+			const rest = rawPath.trim().replace(/^\/?Custom\//i, '');
+			const whole = findField(rest);
 			const segs = whole ? [rest] : rest.split('/').filter(Boolean);
 			const key = segs[0];
 			if (!key) {
 				unknown.push(rawPath);
 				continue;
 			}
-			const fieldDef = whole ?? (fields.length > 0 ? findTemplateField(fields, key) : undefined);
+			const fieldDef = whole ?? findField(key);
 			const storedKey = storedKeys.find(k => k === key) ?? storedKeys.find(k => k.toLowerCase() === key.toLowerCase());
 			if (!fieldDef && storedKey === undefined) {
 				if (!extraKeysAllowed) {
@@ -2019,7 +2262,22 @@ export class TicketDataEngine {
 					newKeys.push(key);
 				}
 			}
-			if (segs.length === 1 && fieldDef) {
+			// Ticket values are stored under the card's title (what the ticket page reads), also when addressed by id or in
+			// another case. (A title containing '/' cannot be written as a flat key, so the given key is kept then.)
+			const labelKey = fieldDef && typeof fieldDef.label === 'string' && fieldDef.label.trim() && !fieldDef.label.includes('/') ? fieldDef.label : undefined;
+			const storageKey = labelKey ?? (whole ? rest : (storedKey ?? key));
+			const storagePath = segs.length === 1 ? storageKey : [storageKey, ...segs.slice(1)].join('/');
+			out.resolved.set(rawPath, { storagePath, field: fieldDef });
+			if (fieldDef?.type === 'attachment') {
+				// CI-136: an attachment card lists files of the ticket's attachments/ folder: a missing file is reported
+				// in missing_attachments and not put on the card (nothing is created or copied here)
+				try {
+					await this._checkAttachmentCardUpdate(paths.folderUri, rawPath, segs, updates, readAttachmentNames(stored[storageKey]), out);
+				} catch (err) {
+					problems.push(`'${rawPath}': ${errorMessageOf(err)}`);
+					continue;
+				}
+			} else if (segs.length === 1 && fieldDef) {
 				try {
 					const checked = checkCustomFieldValue(fieldDef, updates[rawPath]);
 					updates[rawPath] = textNormalized && isProseCardType(fieldDef.type) ? normalizeItemLinesValue(checked, rawPath, textNormalized) : checked;
@@ -2028,9 +2286,8 @@ export class TicketDataEngine {
 				}
 			}
 			if (segs.length > 1) {
-				const storageKey = fieldDef && typeof fieldDef.label === 'string' && fieldDef.label.trim() && !fieldDef.label.includes('/') ? fieldDef.label : (storedKey ?? key);
 				const report: { problem?: string } = {};
-				probe = this._applyCustomUpdate(probe, [storageKey, ...segs.slice(1)].join('/'), updates[rawPath], report);
+				probe = this._applyCustomUpdate(probe, storagePath, updates[rawPath], report, fieldDef);
 				if (report.problem) {
 					problems.push(`'${rawPath}': ${report.problem}`);
 				}
@@ -2045,7 +2302,87 @@ export class TicketDataEngine {
 		if (problems.length > 0) {
 			throw new Error(`Nothing was changed on ticket ${paths.ticketId}: ${problems.join(' ')}`);
 		}
-		return newKeys;
+		return out;
+	}
+
+	/**
+	 * CI-136: an update of an Attachment card (`/Custom/<card>`, `/add`, `/remove`). The items are file names of the
+	 * ticket's attachments/ folder ({name, size} objects or plain names). A file that is not there is left out of the
+	 * value and listed in missing_attachments; the size is taken from the file. A name with a path is an error.
+	 * Records which names get or lose their Attachments Links line.
+	 */
+	private async _checkAttachmentCardUpdate(folderUri: URI, rawPath: string, segs: readonly string[], updates: Record<string, unknown>, before: readonly string[], out: ICheckedCustomUpdates): Promise<void> {
+		const op = segs.length === 1 ? 'set' : segs.length === 2 && segs[1] === 'add' ? 'add' : segs.length === 2 && (segs[1] === 'remove' || segs[1] === 'delete') ? 'remove' : undefined;
+		if (!op) {
+			throw new Error(`an Attachment card is written whole ('/Custom/<card>'), or one item at a time with '/Custom/<card>/add' and '/Custom/<card>/remove'`);
+		}
+		const value = updates[rawPath];
+		if (op === 'remove') {
+			const name = typeof value === 'object' && value ? itemIdentity(value) : value;
+			if (typeof name !== 'string' || !name.trim()) {
+				throw new Error(`'/remove' takes the file name to take off the card, e.g. "cv.pdf"`);
+			}
+			out.linkRemove.push(name.trim());
+			return;
+		}
+		if (op === 'set' && (value === null || value === undefined || value === '')) {
+			out.linkRemove.push(...before);
+			return;
+		}
+		const items = attachmentItemsOf(value);
+		const kept: IAttachmentItem[] = [];
+		for (const item of items) {
+			const stat = await this._attachmentFileStat(folderUri, item.name);
+			if (!stat) {
+				if (!out.missingAttachments.includes(item.name)) {
+					out.missingAttachments.push(item.name);
+				}
+				continue;
+			}
+			kept.push({ name: item.name, size: stat.size });
+			out.linkAdd.push(item.name);
+		}
+		updates[rawPath] = op === 'add' && Array.isArray(value) === false && kept.length === 1 ? kept[0] : kept;
+		if (op === 'set') {
+			out.linkRemove.push(...before.filter(n => !kept.some(k => k.name === n)));
+		}
+	}
+
+	/**
+	 * CI-136: ticket.md with an `### Attachments Links` line for each name of `add` whose file exists, and without the
+	 * line of each name of `remove` that no Attachment card of the ticket lists any more.
+	 */
+	private async _syncAttachmentLinks(paths: ITicketResolvedPaths, wsUri: URI | undefined, content: string, add: readonly string[], remove: readonly string[]): Promise<string> {
+		let next = content;
+		for (const name of new Set(add)) {
+			next = addAttachmentLinkLine(next, name);
+		}
+		if (remove.length > 0) {
+			const listed = new Set(await this._attachmentCardNames(paths, wsUri, next));
+			for (const name of new Set(remove)) {
+				if (!listed.has(name)) {
+					next = removeAttachmentLinkLine(next, name);
+				}
+			}
+		}
+		return next;
+	}
+
+	/** Every file name the Attachment cards of a ticket list (ticket.md text `content`). */
+	private async _attachmentCardNames(paths: ITicketResolvedPaths, wsUri: URI | undefined, content: string): Promise<string[]> {
+		const cards = getTemplateFields(await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType)).filter(f => f.type === 'attachment');
+		const stored = this._parseTicketMd(content).selfDefinedData;
+		return cards.flatMap(f => readAttachmentNames(stored[attachmentCardKey(f)]));
+	}
+
+	/** The size of a regular file directly in the ticket's attachments/ folder, or undefined when there is none. */
+	private async _attachmentFileStat(folderUri: URI, name: string): Promise<{ size: number } | undefined> {
+		try {
+			const stat = await this.fileService.resolve(URI.joinPath(folderUri, 'attachments', name), { resolveMetadata: true });
+			return stat.isFile ? { size: stat.size } : undefined;
+		} catch {
+			return undefined;
+		}
 	}
 
 	/**
@@ -2053,8 +2390,10 @@ export class TicketDataEngine {
 	 * target is Removed), both sides of a link written, each ticket's change recorded as AI Agent.
 	 */
 	public async manageLinks(options: IManageLinksToolOptions) {
+		assertNoParentPath(options);
 		assertNoUpdateStatusFromDependencies(options);
-		const wsUri = await this.findWorkspaceUri(options.workspace_id);
+		const firstSource = Array.isArray(options.source_ticket_ids) ? options.source_ticket_ids[0] : typeof options.source_ticket_ids === 'string' ? String(options.source_ticket_ids).split(',')[0] : undefined;
+		const wsUri = await this.findWorkspaceUri(options.workspace_id, typeof firstSource === 'string' ? firstSource.trim() : undefined);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 		const asList = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : (typeof v === 'string' && v.trim() ? v.split(',').map(x => x.trim()) : []);
 		const linkType = options.link_type === 'depends_on' ? 'depends_on' : 'link';
@@ -2065,31 +2404,37 @@ export class TicketDataEngine {
 		const res = await this.relationOps.manageLinks(wsUri, asList(options.source_ticket_ids), asList(options.target_ticket_ids), options.action, linkType, 'AI Agent',
 			runAfter !== undefined && runAfter !== null ? { runAfterDependencies: coerceRunAfterInput(runAfter) } : undefined);
 
-		// the AI's work log record on every ticket that changed
+		// the AI's work log record on every ticket that changed (CI-136: only those; a source whose lists and switch
+		// stayed as they were gets none)
 		const worklogFailed: string[] = [];
 		if (options.worklog_record) {
 			// ANYAG-0369: by Ticket Path (exact folder), so a ticket ID used twice never gets the record on the wrong ticket
 			// UI-102: a changed ticket of another workspace by its Ticket Path in that workspace
 			const places = new Map<string, { workspaceId?: string; ticketPath: string }>();
-			for (const place of [...res.source_paths.map((ticketPath): { workspaceId?: string; ticketPath: string } => ({ ticketPath })), ...res.changes.map(c => ({ workspaceId: c.workspace_id, ticketPath: c.ticket_path }))]) {
+			const switched = new Set(res.run_after_dependencies_changed ?? []);
+			const switchedSources = res.source_paths.filter((_, i) => switched.has(res.sources[i]));
+			for (const place of [...res.changes.map(c => ({ workspaceId: c.workspace_id, ticketPath: c.ticket_path })), ...switchedSources.map((ticketPath): { workspaceId?: string; ticketPath: string } => ({ ticketPath }))]) {
 				places.set(`${place.workspaceId ?? ''}\u0000${place.ticketPath}`, place);
 			}
 			for (const { workspaceId, ticketPath } of places.values()) {
-				const root = workspaceId ? await this.findWorkspaceUri(workspaceId) : wsUri;
-				if (!root) { continue; }
-				const p = await this._checkFolderForTicketPaths(ticketPath === '/' ? root : URI.joinPath(root, ticketPath));
-				if (!p) { continue; }
+				const where = `${workspaceId ? `${workspaceId}:` : ''}${ticketPath}`;
 				try {
-					await this.appendWorklog(p.worklogMdUri, options.worklog_record);
+					const root = workspaceId ? await this.findWorkspaceUri(workspaceId) : wsUri;
+					const p = root ? await this._checkFolderForTicketPaths(ticketPath === '/' ? root : URI.joinPath(root, ticketPath)) : undefined;
+					if (!p) {
+						throw new Error('ticket folder not found');
+					}
+					await this.appendWorklogStrict(p.worklogMdUri, options.worklog_record);
 				} catch (err) {
-					worklogFailed.push(`${workspaceId ? `${workspaceId}:` : ''}${ticketPath}: ${(err as Error)?.message || err}`);
+					worklogFailed.push(`${where}: ${(err as Error)?.message || err}`);
 				}
 			}
 		}
 		const changedTickets = new Set(res.changes.map(c => c.ticket_id));
 		return {
 			...res,
-			...(worklogFailed.length > 0 ? { worklog_failed: worklogFailed } : {}),
+			// CI-136: the links were written but a work log record was not: reported as a failure, never a plain success
+			...(worklogFailed.length > 0 ? { success: false, worklog_failed: worklogFailed } : {}),
 			synchronized_tickets_count: changedTickets.size
 		};
 	}
@@ -2099,17 +2444,22 @@ export class TicketDataEngine {
 	 * to the workspace root. The ticket ID stays; Ticket Paths are rewritten; a move record goes on the moved ticket.
 	 */
 	public async moveTicket(options: IMoveTicketToolOptions) {
+		assertNoParentPath(options);
+		assertRequiredParams(options, ['ticket_id', 'target_parent_id'], 'target_parent_id: a ticket ID / Ticket Path, or \'/\' for the workspace root.');
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
-		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id);
-		if (!paths) { throw new Error(`Ticket '${options.ticket_id}' not found in workspace '${options.workspace_id}'.`); }
 		const targetRef = (options.target_parent_id ?? '').trim();
 		if (!targetRef) { throw new Error(`target_parent_id is required: a ticket ID / Ticket Path of workspace '${options.workspace_id}', or '/' for the workspace root.`); }
+		// CI-136: a bare ticket ID used by more than one folder is ambiguous (the ticket and the target): the error lists their Ticket Paths
+		const all = await this.relationOps.scanWorkspaceTickets(wsUri);
+		this._assertOneFolder(all, options.ticket_id, 'ticket_id', options.workspace_id, 'Nothing was moved');
+		const paths = await this.resolveTicketPaths(wsUri, options.ticket_id);
+		if (!paths) { throw new Error(`Ticket '${options.ticket_id}' not found in workspace '${options.workspace_id}'.`); }
 		let targetUri: URI;
 		if (targetRef === '/' || targetRef.toLowerCase() === 'root') {
 			targetUri = wsUri;
 		} else {
-			const all = await this.relationOps.scanWorkspaceTickets(wsUri);
+			this._assertOneFolder(all, targetRef, 'target_parent_id', options.workspace_id, 'Nothing was moved');
 			const target = this.relationOps.findTicket(all, targetRef);
 			if (!target) {
 				throw new Error(`Target '${targetRef}' is not a ticket of workspace '${options.workspace_id}' (missing, or in another workspace: tickets only move inside their own workspace).`);
@@ -2121,7 +2471,7 @@ export class TicketDataEngine {
 			const moved = await this._checkFolderForTicketPaths(URI.joinPath(targetUri, basename(paths.folderUri)));
 			if (moved) {
 				try {
-					await this.appendWorklog(moved.worklogMdUri, options.worklog_record);
+					await this.appendWorklogStrict(moved.worklogMdUri, options.worklog_record);
 				} catch (err) {
 					res.failed.push({ ticket_id: res.ticket_id, ticket_path: res.to, error: `work log record not written: ${(err as Error)?.message || err}` });
 					res.success = false;
@@ -2131,8 +2481,187 @@ export class TicketDataEngine {
 		return res;
 	}
 
+	/**
+	 * CI-136: anyagent_manage_attachments: list the files of a ticket's Attachment cards, copy a local file into the
+	 * ticket's attachments/ folder and put it on a card, or take a file off a card (optionally deleting the file). add and
+	 * remove are checked first (nothing is changed on an error), write the card value (change history), the Attachments
+	 * Links line, the attachment change record and the worklog_record.
+	 */
+	public async manageAttachments(options: IManageAttachmentsToolOptions) {
+		assertNoParentPath(options);
+		const action = options.action;
+		if (action !== 'list' && action !== 'add' && action !== 'remove') {
+			throw new Error(`${action ? `Unknown action '${action}'` : `'action' is required`}: use 'list', 'add' or 'remove'.`);
+		}
+		const ticketRef = typeof options.ticket_id === 'string' ? options.ticket_id.trim() : '';
+		if (!ticketRef) {
+			throw new Error('\'ticket_id\' is required: the ticket ID (e.g. \'DEMO-0003\') or Ticket Path (e.g. \'DEMO-0001/DEMO-0003\').');
+		}
+		if (action !== 'list' && !options.worklog_record) {
+			throw new Error(`Nothing was changed: worklog_record is required for '${action}' (user_request, update_summary, update_details, update_conclusion).`);
+		}
+		const wsUri = await this.findWorkspaceUri(options.workspace_id, ticketRef);
+		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id ?? ''}' not found.`); }
+		const wsLabel = options.workspace_id || basename(wsUri);
+		this._assertOneFolder(await this.relationOps.scanWorkspaceTickets(wsUri), ticketRef, 'ticket_id', wsLabel, action === 'list' ? 'Nothing was read' : 'Nothing was changed');
+		const paths = await this.resolveTicketPaths(wsUri, ticketRef);
+		if (!paths) { throw new Error(`Ticket '${ticketRef}' not found in workspace '${wsLabel}'.`); }
+		const ticketPath = this._ticketPathOf(wsUri, paths.folderUri);
+		const cards = getTemplateFields(await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType)).filter(f => f.type === 'attachment');
+		const cardText = cards.length > 0 ? cards.map(f => `'${f.label || f.id}' (id ${f.id})`).join(', ') : 'none';
+		let ticketContent = await readTicketFileResolved(this.fileService, paths.ticketMdUri);
+		const stored = this._parseTicketMd(ticketContent).selfDefinedData;
+		const listOf = (f: ICustomField): IAttachmentItem[] => {
+			const raw = stored[attachmentCardKey(f)];
+			let v: unknown = raw;
+			try { v = typeof raw === 'string' && raw.trim().startsWith('[') ? JSON.parse(raw) : raw; } catch { v = undefined; }
+			if (!Array.isArray(v)) { return []; }
+			return v.map(i => typeof i === 'string' ? { name: i } : i && typeof i === 'object' && typeof (i as IJsonObject).name === 'string' ? { name: (i as IJsonObject).name as string, ...(typeof (i as IJsonObject).size === 'number' ? { size: (i as IJsonObject).size as number } : {}) } : undefined).filter((i): i is IAttachmentItem => !!i);
+		};
+
+		// the card: by title or id (case-insensitive); may be left out when the ticket has exactly one Attachment card
+		const cardRef = typeof options.card === 'string' && options.card.trim() ? options.card.trim() : undefined;
+		let card: ICustomField | undefined;
+		if (cardRef) {
+			card = findTemplateField(cards, cardRef) ?? findTemplateField(cards, cardRef, { ignoreCase: true });
+			if (!card) {
+				throw new Error(`${action === 'list' ? 'Nothing was read' : 'Nothing was changed'}: card '${cardRef}' is not an Attachment card of ticket ${paths.ticketId}. Its Attachment cards: ${cardText}.`);
+			}
+		} else if (action !== 'list') {
+			if (cards.length === 0) {
+				throw new Error(`Nothing was changed: ticket ${paths.ticketId} has no Attachment card. Add an Attachment card to its template '${paths.ticketType}' first (anyagent_generate_custom_module).`);
+			}
+			if (cards.length > 1) {
+				throw new Error(`Nothing was changed: ticket ${paths.ticketId} has ${cards.length} Attachment cards (${cardText}); pass 'card' to say which one.`);
+			}
+			card = cards[0];
+		}
+
+		// the files of attachments/
+		const folderFiles: { name: string; size: number }[] = [];
+		try {
+			const dir = await this.fileService.resolve(URI.joinPath(paths.folderUri, 'attachments'), { resolveMetadata: true });
+			for (const c of dir.children ?? []) {
+				if (c.isFile) {
+					folderFiles.push({ name: c.name, size: c.size });
+				}
+			}
+		} catch { }
+		const describeItems = (f: ICustomField) => listOf(f).map(i => {
+			const file = folderFiles.find(x => x.name === i.name);
+			return { name: i.name, size: file ? file.size : (i.size ?? null), card: attachmentCardKey(f), file_exists: !!file };
+		});
+
+		if (action === 'list') {
+			const shown = card ? [card] : cards;
+			const onCards = new Set(cards.flatMap(f => listOf(f).map(i => i.name)));
+			return {
+				success: true,
+				ticket_id: paths.ticketId,
+				ticket_path: ticketPath,
+				action,
+				cards: cards.map(attachmentCardKey),
+				items: shown.flatMap(describeItems),
+				files_not_on_any_card: folderFiles.filter(f => !onCards.has(f.name))
+			};
+		}
+		const cardKey = attachmentCardKey(card!);
+		const before = listOf(card!);
+		const attachmentsDir = URI.joinPath(paths.folderUri, 'attachments');
+		let item: IAttachmentItem;
+		let overwritten = false;
+		let fileDeleted = false;
+		let after: IAttachmentItem[];
+		if (action === 'add') {
+			let src: ILocalSourceFile;
+			try {
+				const wanted = typeof options.file_name === 'string' && options.file_name.trim() ? options.file_name.trim() : undefined;
+				src = await this.checkLocalSourceFile(options.source_path, wanted);
+			} catch (err) {
+				throw new Error(`Nothing was changed: source_path ${JSON.stringify(options.source_path ?? null)}: ${errorMessageOf(err)}.`);
+			}
+			const dest = URI.joinPath(attachmentsDir, src.name);
+			if (isEqual(src.uri, dest)) {
+				throw new Error(`Nothing was changed: '${src.name}' is already this ticket's file (source_path is inside its attachments/ folder).`);
+			}
+			const exists = await this.fileService.exists(dest);
+			if (exists && options.overwrite !== true) {
+				throw new Error(`Nothing was changed: attachments/ of ticket ${paths.ticketId} already has a file named '${src.name}'. Pass overwrite: true to replace it, or file_name to give the new file another name.`);
+			}
+			await withTicketAttachmentChange(this.fileService, paths.folderUri, 'AI Agent', () => this.fileService.copy(src.uri, dest, true));
+			overwritten = exists;
+			item = { name: src.name, size: src.size };
+			after = addAttachmentEntries(before, [item]);
+		} else {
+			const name = typeof options.file_name === 'string' ? options.file_name.trim() : '';
+			if (!name) {
+				throw new Error(`Nothing was changed: 'remove' needs file_name, the item to take off card '${cardKey}'. Its items: ${before.map(i => `'${i.name}'`).join(', ') || 'none'}.`);
+			}
+			const found = before.find(i => i.name === name);
+			if (!found) {
+				throw new Error(`Nothing was changed: card '${cardKey}' of ticket ${paths.ticketId} has no item '${name}'. Its items: ${before.map(i => `'${i.name}'`).join(', ') || 'none'}.`);
+			}
+			if (options.delete_file === true) {
+				const others = cards.filter(f => f !== card && listOf(f).some(i => i.name === name)).map(attachmentCardKey);
+				if (others.length > 0) {
+					throw new Error(`Nothing was changed: '${name}' is also on card ${others.map(o => `'${o}'`).join(', ')}; deleting the file would break that card. Take it off there first, or leave delete_file off.`);
+				}
+			}
+			item = found;
+			after = removeAttachmentEntry(before, name);
+			if (options.delete_file === true) {
+				const fileUri = URI.joinPath(attachmentsDir, name);
+				if (await this.fileService.exists(fileUri)) {
+					await withTicketAttachmentChange(this.fileService, paths.folderUri, 'AI Agent', () => this.fileService.del(fileUri));
+					fileDeleted = true;
+				}
+			}
+		}
+
+		// the card value (recorded in the change history) and the Attachments Links line
+		ticketContent = this._applyCustomUpdate(ticketContent, cardKey, after.length > 0 ? after : [], undefined, card);
+		ticketContent = await this._syncAttachmentLinks(paths, wsUri, ticketContent, action === 'add' ? [item.name] : [], action === 'remove' ? [item.name] : []);
+		ticketContent = ticketContent.replace(/^-\s*\*\*Last Updated At\*\*:\s*.*$/m, `- **Last Updated At**: ${this._getFormattedDateTime()}`);
+		ticketContent = ticketContent.replace(/^-\s*\*\*Last Updated By\*\*:\s*.*$/m, `- **Last Updated By**: AI Agent`);
+		await writeTicketFile(this.fileService, paths.ticketMdUri, ticketContent, 'AI Agent');
+
+		let worklogError: string | undefined;
+		try {
+			await this.appendWorklogStrict(paths.worklogMdUri, options.worklog_record!);
+		} catch (err) {
+			worklogError = errorMessageOf(err);
+		}
+		return {
+			success: worklogError === undefined,
+			ticket_id: paths.ticketId,
+			ticket_path: ticketPath,
+			action,
+			card: cardKey,
+			item: { name: item.name, size: item.size ?? null },
+			...(action === 'add' ? { overwritten } : { file_deleted: fileDeleted }),
+			items: after.map(i => ({ name: i.name, size: i.size ?? null })),
+			...(worklogError !== undefined ? { worklog_failed: worklogError } : {})
+		};
+	}
+
+	/**
+	 * CI-136: a bare ticket ID (no '/') that more than one folder of the workspace uses names no single ticket: an error
+	 * listing their Ticket Paths, so the caller passes the path.
+	 */
+	private _assertOneFolder(all: readonly { id: string; ticketPath: string }[], ref: string, param: string, workspaceLabel: string, nothingDone: string): void {
+		const r = (ref || '').trim();
+		if (!r || /[/\\]/.test(r)) {
+			return;
+		}
+		const same = all.filter(t => t.id.trim().toLowerCase() === r.toLowerCase());
+		if (same.length > 1) {
+			throw new Error(`${nothingDone}: ${param} '${r}' is ambiguous: ${same.length} folders of workspace '${workspaceLabel}' use this ticket ID (${same.map(t => `'${t.ticketPath}'`).join(', ')}). Pass the Ticket Path instead, e.g. '${same[0].ticketPath}'.`);
+		}
+	}
+
 	/** anyagent_check_ticket_relations (CI-118): the read-only relation check of a workspace. */
 	public async checkTicketRelations(options: { workspace_id: string }) {
+		assertNoParentPath(options);
 		const wsUri = await this.findWorkspaceUri(options.workspace_id);
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 		return this.relationOps.checkRelations(wsUri);
@@ -2197,6 +2726,11 @@ export class TicketDataEngine {
 					// UI-46: the change log keeps the stored form (`<br>`); the AI sees real line breaks
 					decodeHistoryDescription(change);
 				}
+				// CI-136: a card's JSON value with a plain secret (an older ticket) is shown with •••• like getTicketData
+				change.old = maskJsonTextForAi(change.old);
+				change.new = maskJsonTextForAi(change.new);
+				change.old_full_text = maskJsonTextForAi(change.old_full_text);
+				change.new_full_text = maskJsonTextForAi(change.new_full_text);
 				changes.push(change);
 			}
 		}
@@ -2219,18 +2753,23 @@ export class TicketDataEngine {
 	 */
 	public async appendWorklog(worklogUri: URI, record: IWorklogRecord): Promise<void> {
 		try {
-			const storage = new TicketWorklogStorage(this.fileService);
-			await storage.saveWorklog(dirname(worklogUri), {
-				user_request: record.user_request,
-				update_summary: record.update_summary,
-				update_details: record.update_details,
-				update_conclusion: record.update_conclusion,
-				commit: record.commit,
-				update_by: 'AI Agent'
-			});
+			await this.appendWorklogStrict(worklogUri, record);
 		} catch (err) {
 			console.error('Failed to append worklog via TicketWorklogStorage:', err);
 		}
+	}
+
+	/** CI-136: {@link appendWorklog} that throws when the record could not be written (the caller reports it). */
+	public async appendWorklogStrict(worklogUri: URI, record: IWorklogRecord): Promise<void> {
+		const storage = new TicketWorklogStorage(this.fileService);
+		await storage.saveWorklog(dirname(worklogUri), {
+			user_request: record.user_request,
+			update_summary: record.update_summary,
+			update_details: record.update_details,
+			update_conclusion: record.update_conclusion,
+			commit: record.commit ?? undefined,
+			update_by: 'AI Agent'
+		});
 	}
 
 	private _getFormattedDateTime(): string {
@@ -2288,7 +2827,7 @@ export class TicketDataEngine {
 	 * found nothing to change (an entry, sub-field or item that does not exist, or a path form this tool does not write),
 	 * so the caller can fail instead of reporting a success that changed nothing.
 	 */
-	private _applyCustomUpdate(content: string, path: string, val: unknown, report?: { problem?: string }): string {
+	private _applyCustomUpdate(content: string, path: string, val: unknown, report?: { problem?: string }, field?: ICustomField): string {
 		const parts = path.split('/').filter(Boolean);
 		if (parts.length === 0) { return content; }
 
@@ -2297,6 +2836,27 @@ export class TicketDataEngine {
 			const listKey = parts[0];
 			const propRegex = new RegExp(`^(\\s*-\\s*\\*\\*${escapeRegExpCharacters(listKey)}\\*\\*:)(.*)$`, 'm');
 			const propMatch = content.match(propRegex);
+
+			// CI-136: a Data Table card with no rows stored yet: '/add' writes its JSON value {columns, rows} (the
+			// template's columns, plus a TEXT column for each new key), never a Markdown block
+			if (field?.type === 'table' && !(propMatch && propMatch[2].trim().startsWith('{'))) {
+				const rowsToAdd = (Array.isArray(val) ? val : [val]).filter((r): r is IJsonObject => !!r && typeof r === 'object' && !Array.isArray(r));
+				if (rowsToAdd.length === 0) {
+					if (report) {
+						report.problem = `a Data Table row is an object keyed by column name, e.g. {"id": 1, "name": "Acme"}`;
+					}
+					return content;
+				}
+				const columns: { id: string; name: string; label?: string; dataType?: string; primaryKey?: boolean; nullable?: boolean }[] = Array.isArray(field.tableColumns) ? JSON.parse(JSON.stringify(field.tableColumns)) : [];
+				for (const row of rowsToAdd) {
+					for (const k of Object.keys(row)) {
+						if (!columns.some(c => String(c.name).toLowerCase() === k.toLowerCase())) {
+							columns.push({ id: `col_${columns.length + 1}`, name: k, label: k, dataType: 'TEXT', primaryKey: false, nullable: true });
+						}
+					}
+				}
+				return this._writeCustomLine(content, listKey, JSON.stringify({ columns, rows: rowsToAdd }), propRegex, !!propMatch);
+			}
 
 			// Check if listKey is a Data Table JSON object ({ columns, rows, ... })
 			if (propMatch && propMatch[2].trim().startsWith('{')) {
@@ -2311,15 +2871,17 @@ export class TicketDataEngine {
 				} catch { }
 			}
 
-			// Check if listKey is stored as a JSON array / flat line
-			const isArrayOrAttachment = Array.isArray(val) || (typeof val === 'object' && isAttachmentLike(val)) || (propMatch && propMatch[2].trim().startsWith('['));
+			// Check if listKey is stored as a JSON array / flat line (CI-136: a Container or Attachment card is always a
+			// JSON list, also when it is still empty)
+			const isListCard = field?.type === 'dynamic_list' || field?.type === 'attachment';
+			const isArrayOrAttachment = isListCard || Array.isArray(val) || (typeof val === 'object' && isAttachmentLike(val)) || (propMatch && propMatch[2].trim().startsWith('['));
 
 			if (isArrayOrAttachment) {
 				let existingArr: unknown[] = [];
 				if (propMatch && propMatch[2].trim().startsWith('[')) {
 					try { existingArr = JSON.parse(propMatch[2].trim()); } catch { }
 					if (!Array.isArray(existingArr)) { existingArr = []; }
-				} else if (propMatch && propMatch[2].trim()) {
+				} else if (propMatch && propMatch[2].trim() && !isListCard) {
 					existingArr = [{ name: propMatch[2].trim() }];
 				}
 
@@ -2452,6 +3014,20 @@ export class TicketDataEngine {
 		return content;
 	}
 
+	/** `- **key**: value` in the Self Defined Data Value section: the line replaced when it exists, else added. */
+	private _writeCustomLine(content: string, key: string, valueText: string, propRegex: RegExp, exists: boolean): string {
+		if (exists) {
+			return content.replace(propRegex, () => `  - **${key}**: ${valueText}`);
+		}
+		if (/^-\s*\*\*Self Defined Data Value\*\*:/m.test(content)) {
+			return content.replace(/(^-\s*\*\*Self Defined Data Value\**:)/m, (_m, p1) => `${p1}\n  - **${key}**: ${valueText}`);
+		}
+		if (/### Self Defined Data Value/m.test(content)) {
+			return content.replace(/(### Self Defined Data Value:?\n)/m, (_m, p1) => `${p1}  - **${key}**: ${valueText}\n`);
+		}
+		return `${content}\n  - **${key}**: ${valueText}\n`;
+	}
+
 	private _extractFieldByPath(data: unknown, path: string): unknown {
 		// CI-53: field names match case-insensitively and with spaces as underscores ('/Attributes/Status' -> status,
 		// '/Current AI Agent' -> current_ai_agent); '/Attributes/Status' returned nothing before.
@@ -2535,6 +3111,9 @@ export class TicketDataEngine {
 	 */
 	public async operateTicketTable(options: IOperateTicketTableToolOptions) {
 		assertNoParentPath(options);
+		// CI-136: a missing required parameter is named (it used to say "Ticket 'undefined' not found")
+		// (a missing operation alone keeps its own error listing the operations, below)
+		assertRequiredParams(options, ['ticket_id', 'table_field'], '', ['operation']);
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
 		if (!wsUri) {
 			throw new Error(`Workspace '${options.workspace_id}' not found.`);
@@ -2558,6 +3137,9 @@ export class TicketDataEngine {
 		if (!(OPERATE_TICKET_TABLE_OPERATIONS as readonly unknown[]).includes(options.operation)) {
 			throw new Error(`${options.operation ? `Unknown operation '${options.operation}'` : `'operation' is required`}. Valid operations: ${OPERATE_TICKET_TABLE_OPERATIONS.map(o => `'${o}'`).join(', ')}.`);
 		}
+		// CI-136: the operations that need rows or SQL fail before anything is written (set_rows without rows used to
+		// empty the whole table, also in the bound SQLite file)
+		checkTableOperationInput(options);
 
 		// CI-119: table_field must name one of the ticket's real Data Table cards (by card title or id, case-insensitively);
 		// an unknown or ambiguous name fails here, before anything is read or written
@@ -2647,6 +3229,7 @@ export class TicketDataEngine {
 		const op = options.operation;
 		if (op === 'get_table') {
 			return {
+				success: true,
 				ticket_id: paths.ticketId,
 				table_field: canonicalKey,
 				columns,
@@ -2934,6 +3517,21 @@ export class TicketDataEngine {
 	}
 }
 
+/**
+ * CI-136: the whole ticket as anyagent_get_ticket_data returns it: plain secrets in the card values (`self_defined_data`)
+ * and in the template's card settings (`schema_definition.fields`) replaced with ••••; credential references and
+ * {variables} are kept.
+ */
+function maskTicketDataSecretsForAi<T extends { self_defined_data: Record<string, unknown>; schema_definition: object | null }>(data: T): T {
+	const schema = data.schema_definition;
+	const fields = getTemplateFields(schema);
+	return {
+		...data,
+		self_defined_data: maskCardValuesForAi(data.self_defined_data),
+		schema_definition: schema && fields.length > 0 ? { ...schema, fields: hideSecretValuesForAi(fields) } : schema
+	};
+}
+
 interface IResolvedTicketTable {
 	/** The template (or Freestyle structure) Data Table component, when the ticket has one. */
 	readonly field?: ICustomField;
@@ -3030,6 +3628,42 @@ export function checkTicketStatus(info: ITicketStatusInfo, status: string): { re
 	};
 }
 
+/**
+ * CI-136: the input an operateTicketTable operation needs, checked before anything is read or written: insert_rows and
+ * set_rows need a non-empty `rows` list of objects (to remove every row use clear_rows); sql_query needs the SQL text.
+ */
+export function checkTableOperationInput(options: Pick<IOperateTicketTableToolOptions, 'operation' | 'rows' | 'sql_query'>): void {
+	const op = options.operation;
+	if (op === 'insert_rows' || op === 'set_rows') {
+		const rows = options.rows as unknown;
+		if (!Array.isArray(rows) || rows.length === 0) {
+			throw new Error(`Nothing was changed: '${op}' needs 'rows', a non-empty list of row objects keyed by column name, e.g. [{ "id": 1, "name": "Acme" }]${op === 'set_rows' ? '. To remove every row use \'clear_rows\'' : ''}.`);
+		}
+		const bad = rows.map((r, i) => (r && typeof r === 'object' && !Array.isArray(r) ? -1 : i)).filter(i => i >= 0);
+		if (bad.length > 0) {
+			throw new Error(`Nothing was changed: every item of 'rows' must be an object keyed by column name; item(s) ${bad.join(', ')} (zero-based) are not.`);
+		}
+	}
+	if (op === 'sql_query' && (typeof options.sql_query !== 'string' || !options.sql_query.trim())) {
+		throw new Error(`Nothing was run: operation 'sql_query' needs 'sql_query', the SQL text to run (e.g. "SELECT * FROM jobs").`);
+	}
+}
+
+/**
+ * CI-136: throws an error naming every required parameter that is missing or empty (nothing is read or written), e.g.
+ * "Missing required parameter(s): ticket_id, operation. ..." instead of a later "Ticket 'undefined' not found".
+ */
+export function assertRequiredParams(options: unknown, names: readonly string[], hint = '', alsoName: readonly string[] = []): void {
+	const o = (options && typeof options === 'object' ? options : {}) as Record<string, unknown>;
+	const isMissing = (n: string) => o[n] === undefined || o[n] === null || (typeof o[n] === 'string' && !(o[n] as string).trim());
+	const missing = names.filter(isMissing);
+	if (missing.length > 0) {
+		// `alsoName`: required parameters that are named too when the error is raised anyway
+		missing.push(...alsoName.filter(isMissing));
+		throw new Error(`Nothing was changed: missing required parameter(s): ${missing.join(', ')}.${hint ? ` ${hint}` : ''}`);
+	}
+}
+
 /** ANYAG-0366: the largest max_depth anyagent_query_workspace_tree accepts. */
 export const QUERY_TREE_MAX_DEPTH = 10;
 
@@ -3068,7 +3702,7 @@ export function isProseCardType(type: unknown): boolean {
  * (prompt, python, shell, http_request, browser, check, git, ssh, tts, media_player, voice_note) is checked by
  * checkRunnableCardValue. Other card types are returned unchanged. Empty values (clearing) and `{variable}` placeholders are accepted as they are.
  */
-export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' | 'type' | 'options' | 'min' | 'max' | 'precision'>, value: unknown): unknown {
+export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' | 'type' | 'options' | 'min' | 'max' | 'precision' | 'parameters'>, value: unknown): unknown {
 	if (value === null || value === undefined) {
 		return value;
 	}
@@ -3076,6 +3710,11 @@ export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' |
 	// ANYAG-0384: a runnable card's JSON (unknown keys / wrong types used to be stored and ignored)
 	if (isRunnableCardValueType(field.type)) {
 		return checkRunnableCardValue(String(field.type), value, name);
+	}
+	// CI-136: Inputs (parameters): an object keyed by the card's parameter names (checked before the {variable} rule:
+	// the object's own JSON text may contain {variables})
+	if (field.type === 'parameters') {
+		return checkInputsCardValue(field, value, name);
 	}
 	const isText = typeof value === 'string';
 	const text = isText ? value.trim() : '';
@@ -3162,6 +3801,47 @@ export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' |
 		default:
 			return value;
 	}
+}
+
+/**
+ * CI-136: the value of an Inputs (parameters) card: an object (or its JSON text) keyed by parameter names. When the card
+ * declares parameters, every key must be one of them (case-insensitive; stored in the declared spelling). An empty
+ * text clears the value. Returned as the object.
+ */
+function checkInputsCardValue(field: Pick<ICustomField, 'parameters'>, value: unknown, name: string): unknown {
+	let v = value;
+	if (typeof v === 'string') {
+		if (!v.trim()) {
+			return value;
+		}
+		try {
+			v = JSON.parse(v);
+		} catch {
+			v = undefined;
+		}
+	}
+	const declared = (field.parameters || []).map(p => p?.name).filter((n): n is string => typeof n === 'string' && !!n.trim());
+	const declaredText = declared.length > 0 ? declared.map(n => `'${n}'`).join(', ') : '(none declared)';
+	if (!v || typeof v !== 'object' || Array.isArray(v)) {
+		throw new Error(`${name} takes an object keyed by parameter name, e.g. {"${declared[0] ?? 'city'}": "Boston"}. Parameters: ${declaredText}.`);
+	}
+	if (declared.length === 0) {
+		return v;
+	}
+	const out: Record<string, unknown> = {};
+	const unknown: string[] = [];
+	for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+		const hit = declared.find(n => n === k) ?? declared.find(n => n.toLowerCase() === k.toLowerCase());
+		if (hit === undefined) {
+			unknown.push(k);
+		} else {
+			out[hit] = val;
+		}
+	}
+	if (unknown.length > 0) {
+		throw new Error(`${name}: ${unknown.map(u => `'${u}'`).join(', ')} ${unknown.length === 1 ? 'is not a parameter' : 'are not parameters'} of this card. Parameters: ${declaredText}.`);
+	}
+	return out;
 }
 
 /** `'Label' (id x, type t)` for the cards of a template, for error messages. */

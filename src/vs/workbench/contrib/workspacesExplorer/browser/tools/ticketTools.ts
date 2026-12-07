@@ -11,7 +11,7 @@ import { ITicketDeleteResult } from '../ticketRelationOps.js';
 import { ITEM_LINES_RULE, normalizeWorklogRecordText } from '../../common/textItems.js';
 import { runnableCardValuesToolText } from '../../../customModules/common/ticketCardValues.js';
 import { removedParentPathError } from '../../common/ticketRelations.js';
-import { ICreateTicketToolOptions, IDeleteTicketToolOptions, IGetTicketHistoryToolOptions, IManageLinksToolOptions, IMoveTicketToolOptions, IOperateTicketTableToolOptions, IQueryWorkspaceTreeToolOptions, IUpdateTicketToolOptions, TicketDataEngine } from './ticketDataEngine.js';
+import { ICreateTicketToolOptions, IDeleteTicketToolOptions, IGetTicketHistoryToolOptions, IManageAttachmentsToolOptions, IManageLinksToolOptions, IMoveTicketToolOptions, IOperateTicketTableToolOptions, IQueryWorkspaceTreeToolOptions, IUpdateTicketToolOptions, TicketDataEngine } from './ticketDataEngine.js';
 
 export const GetTicketDataToolId = 'anyagent_get_ticket_data';
 export const CreateTicketToolId = 'anyagent_create_ticket';
@@ -23,6 +23,10 @@ export const OperateTicketTableToolId = 'anyagent_operate_ticket_table';
 export const GetTicketHistoryToolId = 'anyagent_get_ticket_history';
 export const MoveTicketToolId = 'anyagent_move_ticket';
 export const CheckTicketRelationsToolId = 'anyagent_check_ticket_relations';
+export const ManageAttachmentsToolId = 'anyagent_manage_attachments';
+
+/** CI-136: what every ticket tool's workspace_id takes (doc 2.1). */
+const WORKSPACE_ID_DESCRIPTION = 'The workspace: its root ticket ID (e.g. \'FNDJ1-0000\'), code (\'FNDJ1\'), name or absolute folder path. Optional: left out (or \'current\' / \'/\'), the workspace is found from the ticket ID\'s prefix, else the current workspace is used. A name that matches no workspace is an error listing the workspaces.';
 
 function toolResult(data: unknown, message?: string): IToolResult {
 	return {
@@ -106,7 +110,7 @@ export class GetTicketDataTool implements IToolImpl {
 			toolReferenceName: 'getTicketData',
 			displayName: localize('ticket.tool.get.displayName', "Get Ticket Data"),
 			userDescription: localize('ticket.tool.get.userDescription', "Get ticket field values and schema metadata"),
-			modelDescription: 'Retrieve actual values, field types, allowed scopes, and dynamically discovered direct children sub-tickets of a ticket. If field_path is omitted, returns the entire ticket values (including its labels) alongside its children list (the ticket folders directly inside this one), its parent (parent_ticket_path and parent_ticket_id: the ticket folder that contains this one, \'/\' and the workspace root ticket for a top-level ticket, both null for the workspace root ticket itself; parent and children always come from the folders, nothing stores them), complete YAML type schema definition, the ticket\'s status flow (status_flow: its template\'s statuses with their categories; a template without statuses uses the system default), and the workspace label definitions (workspace_labels). links has link_to, linked_by, depends_on (valid IDs only, comma separated, or \'None\'; depends_on: the IDs this ticket depends on), invalid_relations (entries marked \' (Invalid)\' because their ticket was deleted or removed, per field: {\'Link To\': [...], \'Linked By\': [...], \'Depends On\': [...]}, only fields that have any; they are no relations), run_after_dependencies (true / false: whether this ticket runs by itself once every ticket it depends on has a latest run that passed; false when it has no valid Depends On entry). run_after_children (top level, true / false: whether this ticket runs by itself once every child that counts has a latest run that passed; false when Follow Children is off). Depends On and Follow Children never change a ticket\'s status. An ID in these lists may name a ticket of another workspace. Values only show the current state: to learn what changed, when and by whom (User / AI Agent / Workflow), call anyagent_get_ticket_history (getTicketHistory).',
+			modelDescription: 'Retrieve actual values, field types, allowed scopes, and dynamically discovered direct children sub-tickets of a ticket. If field_path is omitted, returns the entire ticket values (including its labels) alongside its children list (the ticket folders directly inside this one), its parent (parent_ticket_path and parent_ticket_id: the ticket folder that contains this one, \'/\' and the workspace root ticket for a top-level ticket, both null for the workspace root ticket itself; parent and children always come from the folders, nothing stores them), complete YAML type schema definition, the ticket\'s status flow (status_flow: its template\'s statuses with their categories; a template without statuses uses the system default), and the workspace label definitions (workspace_labels). links has link_to, linked_by, depends_on (valid IDs only, comma separated, or \'None\'; depends_on: the IDs this ticket depends on), invalid_relations (entries marked \' (Invalid)\' because their ticket was deleted or removed, per field: {\'Link To\': [...], \'Linked By\': [...], \'Depends On\': [...]}, only fields that have any; they are no relations), run_after_dependencies (true / false: whether this ticket runs by itself once every ticket it depends on has a latest run that passed; false when it has no valid Depends On entry). run_after_children (top level, true / false: whether this ticket runs by itself once every child that counts has a latest run that passed; false when Follow Children is off). Depends On and Follow Children never change a ticket\'s status. An ID in these lists may name a ticket of another workspace. Secret values (an HTTP token, API key value, password, secret-looking header / query parameter / Shell environment value, browser variable value) typed as plain text in card values or card settings come back as \'••••\'; credential references {{credential:Title/item}} and {variables} are shown as they are. Values only show the current state: to learn what changed, when and by whom (User / AI Agent / Workflow), call anyagent_get_ticket_history (getTicketHistory).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.search,
@@ -115,7 +119,7 @@ export class GetTicketDataTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'The root workspace ID (e.g. \'FNDJ1-0000\').'
+						description: WORKSPACE_ID_DESCRIPTION
 					},
 					ticket_id: {
 						type: 'string',
@@ -126,7 +130,7 @@ export class GetTicketDataTool implements IToolImpl {
 						description: 'Optional target path (e.g. \'/Status\', \'/Attributes/Priority\', \'/Ticket Path\', \'/Parent Ticket Path\', \'/Parent Ticket ID\', \'/Link To\', \'/Linked By\', \'/Depends On\', \'/Run After Dependencies\', \'/Run After Children\', \'/Custom/education/LU Edu/degree\', \'/Custom/education\'). A field the ticket does not have is an error listing the readable fields.'
 					}
 				},
-				required: ['workspace_id', 'ticket_id']
+				required: ['ticket_id']
 			}
 		};
 	}
@@ -146,8 +150,8 @@ export class GetTicketDataTool implements IToolImpl {
 			if (parentPathError) {
 				return toolError(parentPathError);
 			}
-			if (!workspace_id || !ticket_id) {
-				return toolError('\'workspace_id\' and \'ticket_id\' are required.');
+			if (!ticket_id) {
+				return toolError('\'ticket_id\' is required: the ticket ID (e.g. \'DEMO-0003\') or Ticket Path (e.g. \'DEMO-0001/DEMO-0003\').');
 			}
 			// CI-53: the result names the exact ticket that answered (ticket_id + ticket_path), also for a field_path
 			const data = await this.ticketEngine.getTicketDataForTool(workspace_id, ticket_id, field_path);
@@ -182,7 +186,7 @@ export class CreateTicketTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'The root workspace ID (e.g. \'FNDJ1-0000\').'
+						description: WORKSPACE_ID_DESCRIPTION
 					},
 					parent_ticket: {
 						type: 'string',
@@ -234,11 +238,15 @@ export class CreateTicketTool implements IToolImpl {
 					attachments: {
 						type: 'array',
 						items: { type: 'string' },
-						description: 'Optional array of attachment file paths or URLs.'
+						description: 'Optional: absolute paths of files on this computer (e.g. \'/Users/me/Documents/cv.pdf\'; a file:// URI or ~/... also works) to copy into the new ticket\'s attachments/ folder, each a regular file of at most 100 MB (no folders, no symbolic links, no web addresses: nothing is downloaded); two files with the same name are an error. The files are put on the template\'s Attachment card when it has exactly one (several: name it in attachment_card; none: the files are only copied). A bad path is an error and nothing is created. The result lists attachments_added ({name, size, card}).'
+					},
+					attachment_card: {
+						type: 'string',
+						description: 'Optional, only with attachments: the Attachment card (title or id, case-insensitive) that gets the files. Needed when the template has more than one Attachment card; a name that is not an Attachment card of the template is an error listing them, and nothing is created.'
 					},
 					custom_values: {
 						type: 'object',
-						description: `Initial card values: { "<card title or id>": value }. Each key must be a card of the ticket type's template (stored under the card title); an unknown key is an error listing the template's cards (title, id, type) and nothing is created. Exceptions: a type with no template found stores the keys as given, and a built-in type (job, task, note, ...) stores unknown keys as extra values; both are listed in new_custom_fields. Values per card type: text / textarea: string (${ITEM_LINES_RULE}); number: number or numeric text (template min / max / precision enforced); select: one option (text); multiselect: list of options, e.g. ["A", "B"] (stored as a JSON list); switch: true / false; date: 'YYYY-MM-DD'; time: 'HH:MM'; datetime: 'YYYY-MM-DDTHH:MM'; date_range / time_range / datetime_range: one text 'start ~ end' (an object {start, end} is an error). A wrong value is an error naming the accepted form. Runnable cards (prompt, python, shell, http_request, browser, check, git, ssh, tts, media_player, voice_note): their JSON is checked like anyagent_update_ticket's (its description lists each card's keys; an unknown key or wrong type is an error). Any other card (table, attachment, dynamic_list, ...): an object or list is stored as one-line JSON text, anything else as text, unchecked. A {variable} placeholder is accepted as it is. Not used for 'sub_workflow' (any key but 'definition' is an error).`
+						description: `Initial card values: { "<card title or id>": value }. Each key must be a card of the ticket type's template (stored under the card title); an unknown key is an error listing the template's cards (title, id, type) and nothing is created. Exceptions: a type with no template found stores the keys as given, and a built-in type (job, task, note, ...) stores unknown keys as extra values; both are listed in new_custom_fields. Values per card type: text / textarea: string (${ITEM_LINES_RULE}); number: number or numeric text (template min / max / precision enforced); select: one option (text); multiselect: list of options, e.g. ["A", "B"] (stored as a JSON list); switch: true / false; date: 'YYYY-MM-DD'; time: 'HH:MM'; datetime: 'YYYY-MM-DDTHH:MM'; date_range / time_range / datetime_range: one text 'start ~ end' (an object {start, end} is an error). A wrong value is an error naming the accepted form. Runnable cards (prompt, python, shell, http_request, browser, check, git, ssh, tts, media_player, voice_note): their JSON is checked like anyagent_update_ticket's (its description lists each card's keys; an unknown key or wrong type is an error). Inputs (parameters): an object keyed by the card's parameter names. attachment: [{"name": "cv.pdf"}] or ["cv.pdf"]: only files passed in attachments (they are in the new ticket's attachments/ folder) go on the card; any other name is listed in missing_attachments and left out. Any other card (table, dynamic_list, ...): an object or list is stored as one-line JSON text, anything else as text, unchecked. A {variable} placeholder is accepted as it is. Not used for 'sub_workflow' (any key but 'definition' is an error).`
 					},
 					worklog_record: {
 						type: 'object',
@@ -263,7 +271,7 @@ export class CreateTicketTool implements IToolImpl {
 						required: ['user_request', 'update_summary', 'update_details', 'update_conclusion']
 					}
 				},
-				required: ['workspace_id', 'parent_ticket', 'ticket_type', 'title', 'worklog_record']
+				required: ['parent_ticket', 'ticket_type', 'title', 'worklog_record']
 			}
 		};
 	}
@@ -311,7 +319,7 @@ export class DeleteTicketTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'The root workspace ID (e.g. \'FNDJ1-0000\').'
+						description: WORKSPACE_ID_DESCRIPTION
 					},
 					ticket_id: {
 						type: 'string',
@@ -344,7 +352,7 @@ export class DeleteTicketTool implements IToolImpl {
 						required: ['user_request', 'update_summary', 'update_details', 'update_conclusion']
 					}
 				},
-				required: ['workspace_id', 'ticket_id', 'worklog_record']
+				required: ['ticket_id', 'worklog_record']
 			}
 		};
 	}
@@ -393,7 +401,7 @@ export class UpdateTicketTool implements IToolImpl {
 			toolReferenceName: 'updateTicket',
 			displayName: localize('ticket.tool.update.displayName', "Update Ticket"),
 			userDescription: localize('ticket.tool.update.userDescription', "Update standard fields, prompts, custom properties, or dynamic cards"),
-			modelDescription: 'Update or clear standard attributes, prompts, custom fields, and dynamic list cards using exact field paths (e.g. /Custom/education/LU Edu/degree or /Custom/education/add), labels, and the "Independent from Parent" flag (independent_from_parent: true makes the ticket not count toward its parent\'s completion, e.g. test fixtures). Automatically appends structured execution details into worklog.md. A select field takes exactly one of its template\'s options. Field values carry no meaning of their own: setting a field (e.g. a select to "Error") never makes a run succeed or fail; only a component error or a Check (Assert) card that does not pass does. A Check (Assert) card (type check) keeps the ticket\'s own settings as a JSON value {"checkValue": "{checkout_nope}", "checkMode": "text", "checkCriteria": {"conditions": [{"op": "contains", "value": "did not match", "ignoreCase": true}]}} (number mode: {"equals": N} or {"min", "minInclusive", "max", "maxInclusive"}); they win over the template. "Ignore error" (ignoreError: true) is a setting of the card in the template / Freestyle structure (template tool config), not a ticket value. /Custom/<card> must name a card of the ticket (its title or id): an unknown card is an error listing the ticket\'s cards (title, id, type) and nothing is written. Only a ticket without a template, or of a built-in type (job, task, note, ...; its page shows extra values as cards), stores an unknown key as a new value (listed in new_custom_fields). A Freestyle ticket\'s cards cannot be added by any AI tool (the user adds them on the ticket page). A /Custom/<list>/... path that finds no entry, sub-field or item to change is an error too. Writing /Custom/<card> replaces the card\'s whole stored value: to change one property of a JSON value, read it first (anyagent_get_ticket_data with field_path \'/Custom/<card>\'), change it, and write the whole object back.',
+			modelDescription: 'Update or clear standard attributes, prompts, custom fields, and dynamic list cards using exact field paths (e.g. /Custom/education/LU Edu/degree or /Custom/education/add), labels, and the "Independent from Parent" flag (independent_from_parent: true makes the ticket not count toward its parent\'s completion, e.g. test fixtures). Automatically appends structured execution details into worklog.md. A select field takes exactly one of its template\'s options. Field values carry no meaning of their own: setting a field (e.g. a select to "Error") never makes a run succeed or fail; only a component error or a Check (Assert) card that does not pass does. A Check (Assert) card (type check) keeps the ticket\'s own settings as a JSON value {"checkValue": "{checkout_nope}", "checkMode": "text", "checkCriteria": {"conditions": [{"op": "contains", "value": "did not match", "ignoreCase": true}]}} (number mode: {"equals": N} or {"min", "minInclusive", "max", "maxInclusive"}); they win over the template. "Ignore error" (ignoreError: true) is a setting of the card in the template / Freestyle structure (template tool config), not a ticket value. /Custom/<card> must name a card of the ticket (its title or id, case-insensitive): an unknown card is an error listing the ticket\'s cards (title, id, type) and nothing is written. Only a ticket without a template, or of a built-in type (job, task, note, ...; its page shows extra values as cards), stores an unknown key as a new value (listed in new_custom_fields). A Freestyle ticket\'s cards cannot be added by any AI tool (the user adds them on the ticket page). A /Custom/<list>/... path that finds no entry, sub-field or item to change is an error too. Writing /Custom/<card> replaces the card\'s whole stored value: to change one property of a JSON value, read it first (anyagent_get_ticket_data with field_path \'/Custom/<card>\'), change it, and write the whole object back.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.edit,
@@ -402,7 +410,7 @@ export class UpdateTicketTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'The root workspace ID (e.g. \'FNDJ1-0000\').'
+						description: WORKSPACE_ID_DESCRIPTION
 					},
 					ticket_id: {
 						type: 'string',
@@ -410,7 +418,7 @@ export class UpdateTicketTool implements IToolImpl {
 					},
 					updates: {
 						type: 'object',
-						description: 'Path-to-value map. Set value to null to clear a field or delete a dynamic list card. Text of /Description, /Instructions/* and text / textarea cards: ' + ITEM_LINES_RULE + ' Path rules:\n- Standard fields: \'/Title\': \'New Title\', \'/Status\': \'In Dev\', \'/Priority\': \'High\', \'/Labels\': [\'bug\', \'urgent\']\n- Not writable: \'/Ticket Path\', \'/Parent Path\', \'/Sub Tickets\' (an error: the parent is the folder that contains the ticket; use anyagent_move_ticket to move it)\n- Instruction prompt: \'/Instructions/Ticket Prompt\': \'Specific rules...\'\n- Agent tickets (Ticket Type agent) only: \'/Attributes/AI Model\': \'gemini-2.5-flash\' (a chat model; its provider is set with it), \'/Attributes/Agent Role\': \'Release reviewer\' (one line), \'/Instructions/System Prompt\': \'You review releases.\\n1. ...\'\n- Clear field: \'/Custom/expected_salary\': null\n- Dynamic list update item: \'/Custom/education/LU Edu/degree\': \'Master of Computer Science\'\n- Dynamic list delete card: \'/Custom/education/HNU Edu\': null\n- Dynamic list add new card: \'/Custom/education/add\': { \'key\': \'Stanford Edu\', \'school\': \'Stanford University\', \'degree\': \'PhD\', \'period\': \'2026-09 ~ 2030-06\' }\nValue of \'/Custom/<card>\' per card type (checked types give an error naming the accepted form):\n- text / textarea: a string (a value with line breaks or over 3 KB is kept in .agents/fields/<key>.txt; the ticket page shows it on one line)\n- number: a number (template min / max / precision enforced); select: one of its options; multiselect: a list of options [\'A\', \'B\']; switch: true / false\n- date: \'2026-12-05\'; time: \'09:30\'; datetime: \'2026-12-05T09:30\'; date_range / time_range / datetime_range: one text \'2026-12-01 ~ 2026-12-05\' (an object {start, end} is an error)\n- dynamic_list (Container): a JSON list of entries [{\'<sub-field title>\': value, ...}] (write the whole list), or one entry with \'/Custom/<list>/add\'\n- attachment: [{\'name\': \'cv.pdf\', \'size\': 1234}]; the file must already be in the ticket\'s attachments/ folder (missing files are reported in missing_attachments and not linked)\n- table (Data Table): use anyagent_operate_ticket_table\n' + runnableCardValuesToolText() + '- parameters (Inputs): {\'<parameter name>\': value}\n- button_group, output, display, create_tickets, run_tickets, get_ticket, get_tickets, get_outputs, sub_workflow: the value is the last result, written by a click or a run; their settings are in the template, not in this value'
+						description: 'Path-to-value map. Set value to null to clear a field or delete a dynamic list card. Text of /Description, /Instructions/* and text / textarea cards: ' + ITEM_LINES_RULE + ' Path rules:\n- Standard fields: \'/Title\': \'New Title\', \'/Status\': \'In Dev\', \'/Priority\': \'High\', \'/Labels\': [\'bug\', \'urgent\']\n- Not writable: \'/Ticket Path\', \'/Parent Path\', \'/Sub Tickets\' (an error: the parent is the folder that contains the ticket; use anyagent_move_ticket to move it)\n- Instruction prompt: \'/Instructions/Ticket Prompt\': \'Specific rules...\'\n- Agent tickets (Ticket Type agent) only: \'/Attributes/AI Model\': \'gemini-2.5-flash\' (a chat model; its provider is set with it), \'/Attributes/Agent Role\': \'Release reviewer\' (one line), \'/Instructions/System Prompt\': \'You review releases.\\n1. ...\'\n- Clear field: \'/Custom/expected_salary\': null\n- Dynamic list update item: \'/Custom/education/LU Edu/degree\': \'Master of Computer Science\'\n- Dynamic list delete card: \'/Custom/education/HNU Edu\': null\n- Dynamic list add new card: \'/Custom/education/add\': { \'key\': \'Stanford Edu\', \'school\': \'Stanford University\', \'degree\': \'PhD\', \'period\': \'2026-09 ~ 2030-06\' }\nValue of \'/Custom/<card>\' per card type (checked types give an error naming the accepted form):\n- text / textarea: a string (a value with line breaks or over 3 KB is kept in .agents/fields/<key>.txt; the ticket page shows it on one line)\n- number: a number (template min / max / precision enforced); select: one of its options; multiselect: a list of options [\'A\', \'B\']; switch: true / false\n- date: \'2026-12-05\'; time: \'09:30\'; datetime: \'2026-12-05T09:30\'; date_range / time_range / datetime_range: one text \'2026-12-01 ~ 2026-12-05\' (an object {start, end} is an error)\n- dynamic_list (Container): a JSON list of entries [{\'<sub-field title>\': value, ...}] (write the whole list), or one entry with \'/Custom/<list>/add\'\n- attachment: [{\'name\': \'cv.pdf\'}] (the size is read from the file); only files already in the ticket\'s attachments/ folder go on the card: a missing file is listed in missing_attachments and left out (not linked). To copy a file from this computer into the ticket use anyagent_manage_attachments. /remove takes an item off the card and its Attachments Links line (the file stays)\n- table (Data Table): use anyagent_operate_ticket_table; \'/Custom/<table>/add\': {row} or [rows] appends rows (an empty table gets {columns, rows}; the bound SQLite file is not touched)\n' + runnableCardValuesToolText() + '- parameters (Inputs): {\'<parameter name>\': value} (an object; every key must be a parameter of the card)\n- button_group, output, display, create_tickets, run_tickets, get_ticket, get_tickets, get_outputs, sub_workflow: the value is the last result, written by a click or a run; their settings are in the template, not in this value'
 					},
 					labels: {
 						type: 'array',
@@ -452,7 +460,7 @@ export class UpdateTicketTool implements IToolImpl {
 						required: ['user_request', 'update_summary', 'update_details', 'update_conclusion']
 					}
 				},
-				required: ['workspace_id', 'ticket_id', 'worklog_record']
+				required: ['ticket_id', 'worklog_record']
 			}
 		};
 	}
@@ -497,7 +505,7 @@ export class ManageLinksTool implements IToolImpl {
 			toolReferenceName: 'manageLinks',
 			displayName: localize('ticket.tool.links.displayName', "Manage Ticket Links"),
 			userDescription: localize('ticket.tool.links.userDescription', "Add, remove or set Link To / Depends On between tickets (also of other workspaces)"),
-			modelDescription: 'Edit the links of tickets: Link To / Linked By, or Depends On (1-to-N, N-to-1, N-to-M). The source tickets belong to the workspace workspace_id; the targets may be tickets of this workspace or of any other managed workspace. link_type \'link\' (default): the sources\' Link To list; both sides are kept consistent: an added target gets the source in its Linked By (also when the target is in another workspace: its own ticket.md is written), a target removed by remove_links or left out by set_links loses it. link_type \'depends_on\': the sources\' Depends On list only (one side). Depends On never changes any ticket\'s status (a ticket\'s status comes only from its own run); "Run Ticket and Its Children" runs a dependency before the ticket that depends on it. With "Run this ticket after the tickets above finish" on (run_after_dependencies; on by default), a ticket runs by itself once every ticket it depends on has a latest run that passed and one of those runs is newer than its own last run; run_after_dependencies: false turns that off for the sources (the result lists run_after_dependencies and run_after_dependencies_changed). How targets are named: a Ticket Path (e.g. \'FNDJ1-0001/FNDJ1-0004\') names a ticket of this workspace; a bare ticket ID names the ticket of this workspace with that ID, else the ticket with that ID in another managed workspace (IDs carry their workspace code, e.g. \'DEMO-0010\'). Link To / Linked By / Depends On store ticket IDs only, so an ID must name exactly one ticket: an ID used by more than one folder of this workspace must be given as its Ticket Path (the error lists the paths); an ID that is not in this workspace but is used by more than one ticket of the other workspaces cannot be linked (the error lists where it is). Everything is checked first: every source must exist; for add_links / set_links every target must exist, not be Removed, not be a workspace root and not be the source; on any problem NOTHING is written and the error lists the bad IDs. Two more rules for new entries (nothing is written either): tickets must never wait for each other: a new Depends On entry is refused when the target already waits for the source, directly or through other tickets (also across workspaces), and a parent that runs after its children (Follow Children and Run After Children on) waits for each child that counts, so a child cannot depend on such a parent (or grandparent); the error shows the whole loop, e.g. \'DEMO-0003 would depend on itself through DEMO-0003 → DEMO-0001 → DEMO-0003; nothing was changed.\' And two tickets link only one way: a new Link To is refused when the target already links to the source (the source\'s Linked By lists it), e.g. \'DEMO-0005 already links to DEMO-0003 (it is in DEMO-0003\'s Linked By); two tickets link only one way; nothing was changed.\' remove_links accepts targets that no longer exist (to clean dangling links) and also removes invalid entries (\'ID (Invalid)\', left by a delete). An invalid entry is no link: add_links / set_links of its ID makes it a valid link again only when that ticket exists and is not Removed (otherwise the usual error); set_links keeps the invalid entries it does not name. A ticket deleted by anyagent_delete_ticket stays in every list that names it (in any workspace), marked \' (Invalid)\'. Missing Link To / Linked By / Depends On lines are created. Each changed ticket gets a change record (Link To, Linked By and Depends On are in the ticket history) and the worklog_record. The result lists every change (ticket, field, before, after: valid IDs only; invalid_before / invalid_after when the list has invalid entries; workspace_id on a change of a ticket of another workspace) and invalid_links (the invalid entries left in the edited lists, per ticket and field); success is false when a write failed. The old parameter update_status_from_dependencies was removed: passing it is an error and nothing is changed.',
+			modelDescription: 'Edit the links of tickets: Link To / Linked By, or Depends On (1-to-N, N-to-1, N-to-M). The source tickets belong to the workspace workspace_id; the targets may be tickets of this workspace or of any other managed workspace. link_type \'link\' (default): the sources\' Link To list; both sides are kept consistent: an added target gets the source in its Linked By (also when the target is in another workspace: its own ticket.md is written), a target removed by remove_links or left out by set_links loses it. link_type \'depends_on\': the sources\' Depends On list only (one side). Depends On never changes any ticket\'s status (a ticket\'s status comes only from its own run); "Run Ticket and Its Children" runs a dependency before the ticket that depends on it. With "Run this ticket after the tickets above finish" on (run_after_dependencies; on by default), a ticket runs by itself once every ticket it depends on has a latest run that passed and one of those runs is newer than its own last run; run_after_dependencies: false turns that off for the sources (the result lists run_after_dependencies and run_after_dependencies_changed). How targets are named: a Ticket Path (e.g. \'FNDJ1-0001/FNDJ1-0004\') names a ticket of this workspace; a bare ticket ID names the ticket of this workspace with that ID, else the ticket with that ID in another managed workspace (IDs carry their workspace code, e.g. \'DEMO-0010\'). Link To / Linked By / Depends On store ticket IDs only, so an ID must name exactly one ticket: an ID used by more than one folder of this workspace must be given as its Ticket Path (the error lists the paths); an ID that is not in this workspace but is used by more than one ticket of the other workspaces cannot be linked (the error lists where it is). Everything is checked first: every source must exist; for add_links / set_links every target must exist, not be Removed, not be a workspace root and not be the source; on any problem NOTHING is written and the error lists the bad IDs. Two more rules for new entries (nothing is written either): tickets must never wait for each other: a new Depends On entry is refused when the target already waits for the source, directly or through other tickets (also across workspaces), and a parent that runs after its children (Follow Children and Run After Children on) waits for each child that counts, so a child cannot depend on such a parent (or grandparent); the error shows the whole loop, e.g. \'DEMO-0003 would depend on itself through DEMO-0003 → DEMO-0001 → DEMO-0003; nothing was changed.\' And two tickets link only one way: a new Link To is refused when the target already links to the source (the source\'s Linked By lists it), e.g. \'DEMO-0005 already links to DEMO-0003 (it is in DEMO-0003\'s Linked By); two tickets link only one way; nothing was changed.\' remove_links accepts targets that no longer exist (to clean dangling links) and also removes invalid entries (\'ID (Invalid)\', left by a delete). An invalid entry is no link: add_links / set_links of its ID makes it a valid link again only when that ticket exists and is not Removed (otherwise the usual error); set_links keeps the invalid entries it does not name. A ticket deleted by anyagent_delete_ticket stays in every list that names it (in any workspace), marked \' (Invalid)\'. Missing Link To / Linked By / Depends On lines are created. Each changed ticket gets a change record (Link To, Linked By and Depends On are in the ticket history) and the worklog_record (a ticket that did not change gets neither). The result lists every change (ticket, field, before, after: valid IDs only; invalid_before / invalid_after when the list has invalid entries; workspace_id on a change of a ticket of another workspace) and invalid_links (the invalid entries left in the edited lists, per ticket and field); success is false (a tool error with the full report) when a write failed, also when only a worklog_record could not be written (worklog_failed lists those tickets). The old parameter update_status_from_dependencies was removed: passing it is an error and nothing is changed.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.link,
@@ -506,7 +514,7 @@ export class ManageLinksTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'The root workspace ID (e.g. \'FNDJ1-0000\').'
+						description: WORKSPACE_ID_DESCRIPTION
 					},
 					source_ticket_ids: {
 						type: 'array',
@@ -555,7 +563,7 @@ export class ManageLinksTool implements IToolImpl {
 						required: ['user_request', 'update_summary', 'update_details', 'update_conclusion']
 					}
 				},
-				required: ['workspace_id', 'source_ticket_ids', 'action', 'target_ticket_ids', 'worklog_record']
+				required: ['source_ticket_ids', 'action', 'target_ticket_ids', 'worklog_record']
 			}
 		};
 	}
@@ -573,7 +581,8 @@ export class ManageLinksTool implements IToolImpl {
 			const worklogNormalized: string[] = [];
 			const res = withTextNormalized(await this.ticketEngine.manageLinks(withNormalizedWorklog<IManageLinksToolOptions>(invocation.parameters, worklogNormalized)), worklogNormalized);
 			if (!res.success) {
-				return toolFailure(res, `Links partly written: ${res.failed.map(f => `${f.ticket_id} (${f.error})`).join('; ')}`);
+				const parts = [...res.failed.map(f => `${f.ticket_id} (${f.error})`), ...(res.worklog_failed ?? []).map(w => `work log record not written on ${w}`)];
+				return toolFailure(res, `${res.failed.length > 0 ? 'Links partly written' : 'Links written, but'}: ${parts.join('; ')}`);
 			}
 			const what = res.link_type === 'depends_on' ? 'Depends On' : 'Links';
 			return toolResult(res, res.changes.length === 0
@@ -609,7 +618,7 @@ export class QueryWorkspaceTreeTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'The target workspace ID or name (e.g. \'neoWorkspace\', \'NEOWO\').'
+						description: WORKSPACE_ID_DESCRIPTION
 					},
 					parent_ticket_id: {
 						type: 'string',
@@ -630,7 +639,7 @@ export class QueryWorkspaceTreeTool implements IToolImpl {
 						description: 'How many levels tree_view lists below the base (default 3): a whole number from 1 to 10; 1 lists only the direct children. A ticket on the last level that has children shows \'(N sub-items)\'. 0, negative, fractional or larger values are an error. It does not limit matching_tickets.'
 					}
 				},
-				required: ['workspace_id']
+				required: []
 			}
 		};
 	}
@@ -677,7 +686,7 @@ export class OperateTicketTableTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'The root workspace ID (e.g. \'FNDJ1-0000\').'
+						description: WORKSPACE_ID_DESCRIPTION
 					},
 					ticket_id: {
 						type: 'string',
@@ -727,7 +736,7 @@ export class OperateTicketTableTool implements IToolImpl {
 					},
 					rows: {
 						type: 'array',
-						description: 'Array of row objects (keyed by column name) for \'insert_rows\', \'update_rows\', or \'set_rows\'.',
+						description: 'Row objects keyed by column name. Required (not empty) for \'insert_rows\' and \'set_rows\' (set_rows replaces every row; to remove every row use \'clear_rows\') and for \'update_rows\'; missing or empty is an error and nothing is changed.',
 						items: {
 							type: 'object'
 						}
@@ -759,7 +768,7 @@ export class OperateTicketTableTool implements IToolImpl {
 					},
 					sql_query: {
 						type: 'string',
-						description: 'SQL to run when operation is \'sql_query\' (several statements separated by \';\' are allowed; a ```sql fence is stripped). Runs on the bound SQLite file; without one, on a temporary in-memory copy of the table. The ticket\'s table is not changed; read the result in sqlite_result.queryRows.'
+						description: 'Required for operation \'sql_query\' (empty is an error): the SQL to run (several statements separated by \';\' are allowed; a ```sql fence is stripped). Runs on the bound SQLite file; without one, on a temporary in-memory copy of the table. The ticket\'s table is not changed; read the result in sqlite_result.queryRows.'
 					},
 					worklog_record: {
 						type: 'object',
@@ -773,7 +782,7 @@ export class OperateTicketTableTool implements IToolImpl {
 						required: ['user_request', 'update_summary', 'update_details', 'update_conclusion']
 					}
 				},
-				required: ['workspace_id', 'ticket_id', 'table_field', 'operation']
+				required: ['ticket_id', 'table_field', 'operation']
 			}
 		};
 	}
@@ -823,7 +832,7 @@ export class GetTicketHistoryTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'The root workspace ID (e.g. \'FNDJ1-0000\').'
+						description: WORKSPACE_ID_DESCRIPTION
 					},
 					ticket_id: {
 						type: 'string',
@@ -846,7 +855,7 @@ export class GetTicketHistoryTool implements IToolImpl {
 						description: 'Optional (requires field): also return the full old / new texts of large values.'
 					}
 				},
-				required: ['workspace_id', 'ticket_id']
+				required: ['ticket_id']
 			}
 		};
 	}
@@ -862,8 +871,8 @@ export class GetTicketHistoryTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
 			const params = invocation.parameters as IGetTicketHistoryToolOptions;
-			if (!params?.workspace_id || !params?.ticket_id) {
-				return toolError('\'workspace_id\' and \'ticket_id\' are required.');
+			if (!params?.ticket_id) {
+				return toolError('\'ticket_id\' is required: the ticket ID (e.g. \'DEMO-0003\') or Ticket Path (e.g. \'DEMO-0001/DEMO-0003\').');
 			}
 			const res = await this.ticketEngine.getTicketHistory(params);
 			return toolResult(res, `Read ${res.returned} change record(s) of ticket ${res.ticket_id}`);
@@ -910,12 +919,12 @@ export class MoveTicketTool implements IToolImpl {
 			inputSchema: {
 				type: 'object',
 				properties: {
-					workspace_id: { type: 'string', description: 'The workspace (ID, code or name, e.g. \'FNDJ1-0000\').' },
+					workspace_id: { type: 'string', description: WORKSPACE_ID_DESCRIPTION },
 					ticket_id: { type: 'string', description: 'The ticket to move: ticket ID (e.g. \'FNDJ1-0004\') or Ticket Path (e.g. \'FNDJ1-0001/FNDJ1-0004\').' },
 					target_parent_id: { type: 'string', description: 'The new parent: a ticket ID or Ticket Path of the same workspace, or \'/\' for the workspace root. The ticket folder is moved into that ticket\'s folder (the containing folder is the parent).' },
 					worklog_record: worklogRecordSchema('Optional execution log appended to worklog.md of the moved ticket.')
 				},
-				required: ['workspace_id', 'ticket_id', 'target_parent_id']
+				required: ['ticket_id', 'target_parent_id']
 			}
 		};
 	}
@@ -965,9 +974,9 @@ export class CheckTicketRelationsTool implements IToolImpl {
 			inputSchema: {
 				type: 'object',
 				properties: {
-					workspace_id: { type: 'string', description: 'The workspace (ID, code or name, e.g. \'FNDJ1-0000\').' }
+					workspace_id: { type: 'string', description: WORKSPACE_ID_DESCRIPTION }
 				},
-				required: ['workspace_id']
+				required: []
 			}
 		};
 	}
@@ -986,6 +995,97 @@ export class CheckTicketRelationsTool implements IToolImpl {
 			return toolResult(res, res.issue_count === 0
 				? `No relation issues in ${res.tickets_checked} ticket(s).`
 				: `${res.issue_count} relation issue(s) in ${res.tickets_checked} ticket(s).`);
+		} catch (err) {
+			return toolError(errorText(err));
+		}
+	}
+}
+
+// -------------------------------------------------------------
+// anyagent_manage_attachments (CI-136)
+// -------------------------------------------------------------
+export class ManageAttachmentsTool implements IToolImpl {
+
+	constructor(
+		private readonly ticketEngine: TicketDataEngine
+	) { }
+
+	getToolData(): IToolData {
+		return {
+			id: ManageAttachmentsToolId,
+			toolReferenceName: 'manageAttachments',
+			displayName: localize('ticket.tool.attachments.displayName', "Manage Ticket Attachments"),
+			userDescription: localize('ticket.tool.attachments.userDescription', "List, add or remove the files of a ticket's Attachment card"),
+			modelDescription: 'Work with the files of a ticket\'s Attachment card. The files live in the ticket\'s attachments/ folder; the card lists the ones that belong to it. action \'list\': the items of the Attachment cards ({name, size, card, file_exists}) and files_not_on_any_card (files in attachments/ that no card lists); changes nothing. action \'add\': copies one file from this computer (source_path: its absolute path) into the ticket\'s attachments/ folder and puts it on the card; only regular files of at most 100 MB (no folders, no symbolic links, no web addresses: nothing is downloaded); file_name gives it another name; a file of the same name already in attachments/ is an error unless overwrite is true. action \'remove\': takes the item file_name off the card (and its Attachments Links line); the file stays in attachments/ unless delete_file is true. card: the Attachment card\'s title or id (case-insensitive); it may be left out when the ticket has exactly one Attachment card, otherwise it is an error listing the cards. add and remove are checked first (on an error nothing is changed), need worklog_record, and are recorded in the ticket history (who, when, which file with its SHA-256) and the work log. Returns success, ticket_id, ticket_path, action, card, item {name, size}, items (the card after the change), overwritten (add) or file_deleted (remove); success is false (a tool error with this report) when the change was made but the work log record could not be written (worklog_failed).',
+			source: ToolDataSource.Internal,
+			canBeReferencedInPrompt: true,
+			icon: Codicon.fileMedia,
+			inputSchema: {
+				type: 'object',
+				properties: {
+					workspace_id: {
+						type: 'string',
+						description: WORKSPACE_ID_DESCRIPTION
+					},
+					ticket_id: {
+						type: 'string',
+						description: 'The ticket: its ID (e.g. \'DEMO-0003\') or Ticket Path (e.g. \'DEMO-0001/DEMO-0003\'; needed when the same ID is used by more than one folder: the error lists the paths).'
+					},
+					action: {
+						type: 'string',
+						enum: ['list', 'add', 'remove'],
+						description: '\'list\': show the items and the files; \'add\': copy a local file in and put it on the card; \'remove\': take an item off the card.'
+					},
+					card: {
+						type: 'string',
+						description: 'The Attachment card: its title or id, case-insensitive (e.g. \'Receipts\'). Optional when the ticket has exactly one Attachment card. With list it shows only that card.'
+					},
+					source_path: {
+						type: 'string',
+						description: 'add: absolute path of the file on this computer to copy in (e.g. \'/Users/me/Documents/invoice.pdf\'; a file:// URI or ~/... also works).'
+					},
+					file_name: {
+						type: 'string',
+						description: 'add (optional): the name the file gets in attachments/ (default: its own name); a plain file name, no folder. remove (required): the name of the item to take off the card.'
+					},
+					overwrite: {
+						type: 'boolean',
+						description: 'add (optional, default false): true replaces a file of the same name in attachments/; false makes that an error.'
+					},
+					delete_file: {
+						type: 'boolean',
+						description: 'remove (optional, default false): true also deletes the file from attachments/ (refused when another Attachment card still lists it).'
+					},
+					worklog_record: worklogRecordSchema('Required for add and remove: the work log entry written to the ticket\'s worklog.md.')
+				},
+				required: ['ticket_id', 'action']
+			}
+		};
+	}
+
+	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
+		const ticketId = context.parameters?.ticket_id || '';
+		const action = context.parameters?.action || 'list';
+		return {
+			invocationMessage: localize('ticket.tool.attachments.invoking', "Attachments of {0} ({1})...", ticketId, action),
+			pastTenseMessage: localize('ticket.tool.attachments.done', "Attachments of {0} ({1})", ticketId, action)
+		};
+	}
+
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
+		try {
+			const worklogNormalized: string[] = [];
+			const res = withTextNormalized(await this.ticketEngine.manageAttachments(withNormalizedWorklog<IManageAttachmentsToolOptions>(invocation.parameters, worklogNormalized)), worklogNormalized);
+			const r = res as { success: boolean; action: string; ticket_id: string; card?: string; item?: { name: string }; items: unknown[]; files_not_on_any_card?: unknown[]; file_deleted?: boolean; worklog_failed?: string };
+			if (!r.success) {
+				return toolFailure(res, `Attachment ${r.action} done on ticket '${r.ticket_id}', but the work log record was not written: ${r.worklog_failed ?? 'unknown error'}`);
+			}
+			if (r.action === 'list') {
+				return toolResult(res, `Ticket '${r.ticket_id}': ${r.items.length} attachment item(s), ${r.files_not_on_any_card?.length ?? 0} file(s) on no card.`);
+			}
+			return toolResult(res, r.action === 'add'
+				? `'${r.item?.name}' copied into ticket '${r.ticket_id}' and put on card '${r.card}'.`
+				: `'${r.item?.name}' taken off card '${r.card}' of ticket '${r.ticket_id}'${r.file_deleted ? ' and its file deleted' : ''}.`);
 		} catch (err) {
 			return toolError(errorText(err));
 		}
