@@ -623,7 +623,10 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	}
 
 
-	async getWorkspaces(): Promise<IWorkspaceItem[]> {
+	/** CI-136: saved workspaces whose folder was found gone this session (dropped from the pane), by normalized URI. */
+	private readonly _missingWorkspaces = new Map<string, IWorkspaceItem>();
+
+	async getWorkspaces(options?: { includeMissing?: boolean }): Promise<IWorkspaceItem[]> {
 		await this.activeUserInitPromise;
 
 		const currentWorkspace = this.workspaceContextService.getWorkspace();
@@ -662,9 +665,12 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					// Physical directory deleted on disk, clean up from saved list and do not render ghost card
 					if (savedUris.includes(normUriStr)) {
 						invalidSavedUris.push(normUriStr);
+						// CI-136: remembered for this session so the AI tool can report it as missing
+						this._missingWorkspaces.set(normUriStr, { ...item, isSaved: false, isMissing: true, missingReason: `The folder ${targetBase.fsPath} no longer exists on disk, so the workspace was removed from the Workspaces pane.` });
 					}
 					return;
 				}
+				this._missingWorkspaces.delete(normUriStr);
 
 				const workspaceMdUri = URI.joinPath(targetBase, '.agents', 'workspace.md');
 				const ticketMdUri = URI.joinPath(targetBase, '.agents', 'ticket.md');
@@ -741,6 +747,10 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		});
 
 		this._syncExternalWatchers(finalItems);
+		if (options?.includeMissing) {
+			const listed = new Set(finalItems.map(i => this.normalizeUriString(i.uri)));
+			return [...finalItems, ...[...this._missingWorkspaces].filter(([key]) => !listed.has(key)).map(([, item]) => ({ ...item }))];
+		}
 		return finalItems;
 	}
 

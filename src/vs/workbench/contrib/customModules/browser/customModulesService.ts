@@ -175,15 +175,18 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		}
 	}
 
-	private async _writeYamlFile(uri: URI, data: unknown): Promise<void> {
+	/** Writes the YAML file; a failure is shown as a notification and returned (CI-136: callers may report it). */
+	private async _writeYamlFile(uri: URI, data: unknown): Promise<unknown | undefined> {
 		try {
 			const parentDir = dirname(uri);
 			await this._ensureDirExists(parentDir);
 			const yamlContent = stringifyYaml(data);
 			await this.fileService.writeFile(uri, VSBuffer.fromString(yamlContent));
+			return undefined;
 		} catch (e) {
 			console.error('Error writing YAML file:', e);
 			this.notificationService.error(`Failed to write custom module YAML file: ${e}`);
+			return e ?? new Error('unknown error');
 		}
 	}
 
@@ -443,7 +446,16 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 	 * writes no history entry; any other save is explicit and makes a new version when the content differs from the
 	 * last versioned content.
 	 */
-	async saveCustomModules(modules: ICustomModule[], workspaceUri?: URI, options?: { autoSave?: boolean }): Promise<void> {
+	async saveCustomModules(modules: ICustomModule[], workspaceUri?: URI, options?: { autoSave?: boolean; throwOnError?: boolean }): Promise<void> {
+		// CI-136: a template file that could not be written (the user sees a notification either way); with throwOnError
+		// (the AI tools) the call fails with these, so a tool never reports a save that did not happen
+		const failures: string[] = [];
+		const write = async (uri: URI, data: unknown) => {
+			const err = await this._writeYamlFile(uri, data);
+			if (err) {
+				failures.push(`${uri.fsPath}: ${(err as Error)?.message ?? String(err)}`);
+			}
+		};
 		// UI-40: no template change before the signed-in account is confirmed (callers get the error)
 		assertAnyAgentWriteAllowed();
 		const targetUri = await this._resolveTargetWorkspaceUri(workspaceUri);
@@ -552,17 +564,17 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				delete fileData.storageScope;
 
 				if (workspaceCopyFile) {
-					await this._writeYamlFile(workspaceCopyFile, { ...fileData, storageScope: 'workspace' });
+					await write(workspaceCopyFile, { ...fileData, storageScope: 'workspace' });
 				} else if (m.storageScope === 'global') {
 					// CI-84: saving the global template no longer overwrites the workspace copies; a workspace on an older
 					// global version sees the hint in the new-ticket picker and decides itself
-					await this._writeYamlFile(URI.joinPath(globalDir, filename), { ...fileData, storageScope: 'global' });
+					await write(URI.joinPath(globalDir, filename), { ...fileData, storageScope: 'global' });
 				} else if (targetUri) {
 					const localFile = URI.joinPath(targetUri, '.agents', 'entity_type', filename);
-					await this._writeYamlFile(localFile, { ...fileData, storageScope: 'workspace' });
+					await write(localFile, { ...fileData, storageScope: 'workspace' });
 				} else {
 					const globalFile = URI.joinPath(globalDir, filename);
-					await this._writeYamlFile(globalFile, { ...fileData, storageScope: 'global' });
+					await write(globalFile, { ...fileData, storageScope: 'global' });
 				}
 			}
 
@@ -572,6 +584,10 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		} catch (e) {
 			console.error('Error in saveCustomModules:', e);
 			this.notificationService.error(`Failed to save custom modules: ${e}`);
+			failures.push((e as Error)?.message ?? String(e));
+		}
+		if (options?.throwOnError && failures.length > 0) {
+			throw new Error(`The template file was not saved: ${failures.join('; ')}`);
 		}
 	}
 

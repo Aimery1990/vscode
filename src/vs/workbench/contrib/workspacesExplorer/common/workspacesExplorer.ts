@@ -216,7 +216,11 @@ export interface IWorkspacesExplorerService {
 	 * folder `uri` and everything below it, or of every workspace when omitted, so the next render re-reads the disk.
 	 */
 	refreshCaches(uri?: URI): void;
-	getWorkspaces(): Promise<IWorkspaceItem[]>;
+	/**
+	 * The workspaces of the Workspaces pane. `includeMissing` (CI-136, AI tool listWorkspaces): also the saved workspaces
+	 * whose folder was found gone this session (they are dropped from the pane and the saved list), with isMissing: true.
+	 */
+	getWorkspaces(options?: { includeMissing?: boolean }): Promise<IWorkspaceItem[]>;
 	addWorkspace(uri: URI, name?: string): Promise<void>;
 	/**
 	 * UI-85: registers the existing workspace folder `uri` (its ticket.md / README.md says Ticket Type workspace) in the

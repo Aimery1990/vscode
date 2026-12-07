@@ -25,6 +25,7 @@ suite('AI workspace tools (CI-113)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 	let fileService: FileService;
 	let listed: IWorkspaceItem[];
+	let listOptions: { includeMissing?: boolean } | undefined;
 	let created: ICreateResourceOptions[];
 	let addCalls: string[];
 	let addDecision: ExistingWorkspaceAddDecision;
@@ -51,7 +52,7 @@ suite('AI workspace tools (CI-113)', () => {
 			pathService: { userHome: (() => URI.file('/home/me')) as unknown as IWorkspaceToolServices['pathService']['userHome'] },
 			workspacesExplorerService: {
 				getActiveUserEmail: () => 'me@x.com',
-				getWorkspaces: async () => listed,
+				getWorkspaces: async (o?: { includeMissing?: boolean }) => { listOptions = o; return listed; },
 				readWorkspaceCodeFromFiles: async (folder: URI) => {
 					try {
 						return /Ticket Code\*\*: (\w+)/.exec((await fileService.readFile(URI.joinPath(folder, '.agents', 'ticket.md'))).value.toString())?.[1];
@@ -106,6 +107,8 @@ suite('AI workspace tools (CI-113)', () => {
 		assert.strictEqual(r.count, 2);
 		assert.deepStrictEqual(r.workspaces[0], { name: 'Old', code: 'OLD', workspace_id: 'OLD-0000', path: '/listed/Old' });
 		assert.deepStrictEqual(r.workspaces[1], { name: 'Gone', code: 'GONE', workspace_id: 'GONE-0000', path: '/gone', missing: true, missing_reason: 'deleted' });
+		// CI-136: the tool asks the service for the workspaces whose folder is gone too
+		assert.deepStrictEqual(listOptions, { includeMissing: true });
 	});
 
 	test('createWorkspace: creates with the dialog defaults and returns code + path', async () => {

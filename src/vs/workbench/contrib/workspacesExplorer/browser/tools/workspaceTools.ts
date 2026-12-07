@@ -117,7 +117,7 @@ export class ListWorkspacesTool implements IToolImpl {
 			toolReferenceName: 'listWorkspaces',
 			displayName: localize('workspace.tool.list.displayName', "List Workspaces"),
 			userDescription: localize('workspace.tool.list.userDescription', "List the workspaces in the Workspaces pane"),
-			modelDescription: 'List the workspaces shown in the user\'s Workspaces pane (Managed Workspaces), each with its name, code (the ticket ID prefix, e.g. STOCK), workspace_id (code-0000, what the ticket tools take as workspace_id) and absolute folder path. Use it to check whether a workspace is already listed before creating or adding one, and to find the workspace_id for anyagent_create_ticket. A workspace whose folder no longer exists on disk is not listed (the Workspaces pane drops it too).',
+			modelDescription: 'List the workspaces shown in the user\'s Workspaces pane (Managed Workspaces), each with its name, code (the ticket ID prefix, e.g. STOCK), workspace_id (code-0000, what the ticket tools take as workspace_id) and absolute folder path. Use it to check whether a workspace is already listed before creating or adding one, and to find the workspace_id for anyagent_create_ticket. A workspace whose folder no longer exists on disk is listed with missing: true and missing_reason (the Workspaces pane no longer shows it).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.listFlat,
@@ -134,7 +134,8 @@ export class ListWorkspacesTool implements IToolImpl {
 
 	async invoke(_invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const items = await this.services.workspacesExplorerService.getWorkspaces();
+			// CI-136: also the workspaces whose folder was found gone (missing: true)
+			const items = await this.services.workspacesExplorerService.getWorkspaces({ includeMissing: true });
 			const workspaces = items.map(w => ({
 				...workspaceEntry(w.name, w.code ? w.code.toUpperCase() : undefined, w.uri),
 				...(w.isMissing ? { missing: true, missing_reason: w.missingReason ?? null } : {})

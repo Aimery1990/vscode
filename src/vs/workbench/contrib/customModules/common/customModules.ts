@@ -22,7 +22,8 @@ export interface ICustomModulesService {
 	/** The global template folder: the user setting, or `<AnyAgent global folder>/entity_type` when unset. */
 	getGlobalEntityTypeDir(): URI;
 	/** CI-87: `autoSave` (the designer persisting each edit) keeps the version; other saves make a new version on a real change. */
-	saveCustomModules(modules: ICustomModule[], workspaceUri?: URI, options?: { autoSave?: boolean }): Promise<void>;
+	/** `throwOnError` (CI-136, AI tools): a template file that could not be written makes the call fail (the notification is shown either way). */
+	saveCustomModules(modules: ICustomModule[], workspaceUri?: URI, options?: { autoSave?: boolean; throwOnError?: boolean }): Promise<void>;
 	/**
 	 * CI-124: deletes the template YAML files named `<moduleId>.yaml`/`.yml` (case-insensitive) in ONE scope: no
 	 * `workspaceUri` = the global template folder only; a `workspaceUri` = only that workspace's own copy

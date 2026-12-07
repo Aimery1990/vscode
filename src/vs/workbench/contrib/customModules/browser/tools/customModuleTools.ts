@@ -1014,7 +1014,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				return toolError(prepareError);
 			}
 
-			await this.customModulesService.saveCustomModules(updatedModules, workspaceUri);
+			await this.customModulesService.saveCustomModules(updatedModules, workspaceUri, { throwOnError: true });
 
 			// Open Schema Designer editor if auto_open is explicitly true or when creating a new module (not needed if already open & updating)
 			let designerOpened = false;
@@ -1161,7 +1161,7 @@ export class ToggleCustomModuleStatusTool implements IToolImpl {
 
 			targetMod.isDeprecated = (action === 'disable');
 			targetMod.updatedAt = Date.now();
-			await this.customModulesService.saveCustomModules(modules, workspaceUri);
+			await this.customModulesService.saveCustomModules(modules, workspaceUri, { throwOnError: true });
 
 			return toolResult({
 				status: 'success',

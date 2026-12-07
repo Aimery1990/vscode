@@ -34,6 +34,7 @@ suite('CI-136 template and credential tools match the tool reference', () => {
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	let svc: CustomModulesService;
+	let notified: string[];
 	const globalDir = URI.file('/home/u/.anyagent/entity_type');
 	const wsA = URI.file('/w/alpha');
 	const workspaces = [{ uri: wsA, name: 'Alpha', code: 'ALP', id: wsA.toString(), isCurrent: true }, { uri: URI.file('/w/beta'), name: 'Beta', code: 'BET', id: URI.file('/w/beta').toString() }];
@@ -45,12 +46,13 @@ suite('CI-136 template and credential tools match the tool reference', () => {
 	const read = async (u: URI) => (await fileService.readFile(u)).value.toString();
 
 	setup(async () => {
+		notified = [];
 		fileService = disposables.add(new FileService(new NullLogService()));
 		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
 		const explorer = { getWorkspaces: async () => workspaces.map(w => ({ ...w })) } as unknown as IWorkspacesExplorerService;
 		svc = disposables.add(new CustomModulesService(
 			fileService, { get: () => undefined } as unknown as IStorageService, { userHome: URI.file('/home/u') } as unknown as INativeEnvironmentService,
-			{ info: () => { }, warn: () => { }, error: () => { } } as unknown as INotificationService,
+			{ info: () => { }, warn: () => { }, error: (m: unknown) => { notified.push(String(m)); } } as unknown as INotificationService,
 			explorer, {} as IInstantiationService, {} as IEditorService, {} as IQuickInputService
 		));
 		await fileService.writeFile(globalFile, VSBuffer.fromString('id: expense\nname: Expense Global\ncolor: "#10b981"\nicon: tag\nfields:\n  - id: title\n    label: Title\n    type: text\n'));
@@ -111,4 +113,37 @@ suite('CI-136 template and credential tools match the tool reference', () => {
 		assert.strictEqual(res.toolResultError, 'Failed to list credentials: vault locked');
 		assert.deepStrictEqual(json(res), { error: 'Failed to list credentials: vault locked' });
 	});
+
+	test('16 / 17: a template file that could not be written is an error (the notification is still shown); 18: a failed delete is an error', async () => {
+		// the service logs the failed writes (console.error); expected here
+		const realConsoleError = console.error;
+		console.error = () => { };
+		try {
+			await failedWrites();
+		} finally {
+			console.error = realConsoleError;
+		}
+	});
+
+	async function failedWrites() {
+		const realWrite = fileService.writeFile.bind(fileService);
+		fileService.writeFile = (async (resource: URI, ...rest: unknown[]) => {
+			if (/\/entity_type\/expense\.yaml$/.test(resource.path)) {
+				throw new Error('disk full');
+			}
+			return (realWrite as (...a: unknown[]) => unknown)(resource, ...rest);
+		}) as typeof fileService.writeFile;
+		const before = await read(globalFile);
+		const gen = await run(new GenerateCustomModuleTool(svc, explorer()), { module_id: 'expense', type_prompt: 'Not saved.', auto_open: false, workspace_id: 'ALP' });
+		assert.match(String(gen.toolResultError), /^Failed to generate custom module: The template file was not saved: .*expense\.yaml: disk full/);
+		const toggle = await run(new ToggleCustomModuleStatusTool(svc, explorer()), { module_id: 'expense', action: 'disable', workspace_id: 'ALP' });
+		assert.match(String(toggle.toolResultError), /^Failed to toggle custom module status: The template file was not saved: .*disk full/);
+		assert.strictEqual(await read(globalFile), before, 'nothing was written');
+		assert.ok(notified.some(n => /Failed to write custom module YAML file/.test(n)), 'the user still sees the notification');
+		// a UI save (no throwOnError) still only notifies
+		await svc.saveCustomModules([{ id: 'expense', name: 'Changed', color: '#10b981', fields: [] }]);
+		fileService.del = (async () => { throw new Error('read-only'); }) as typeof fileService.del;
+		const del = await run(new DeleteCustomModuleTool(svc, explorer()), { module_id: 'expense' });
+		assert.match(String(del.toolResultError), /^Failed to delete custom module: read-only$/);
+	}
 });
