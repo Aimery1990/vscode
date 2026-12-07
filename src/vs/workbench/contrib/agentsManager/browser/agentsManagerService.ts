@@ -10,7 +10,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { IAgentItem, IAgentsManagerService, AgentScopeType, getGlobalDefaultModel, resolveDefaultModelId } from '../common/agentsManager.js';
+import { IAgentItem, IAgentProfilePatch, IAgentsManagerService, AgentScopeType, getGlobalDefaultModel, resolveDefaultModelId } from '../common/agentsManager.js';
 import { IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
@@ -325,6 +325,26 @@ export class AgentsManagerService extends Disposable implements IAgentsManagerSe
 			this._saveAgents();
 			this._onDidChangeAgents.fire();
 		}
+	}
+
+	async updateAgentProfile(folderPath: string, patch: IAgentProfilePatch): Promise<boolean> {
+		await this.activeUserInitPromise;
+		const norm = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
+		const idx = this._agents.findIndex(a => !!a.folderPath && norm(a.folderPath) === norm(folderPath));
+		if (idx === -1) {
+			return false;
+		}
+		const cur = this._agents[idx];
+		this._agents[idx] = {
+			...cur,
+			...(patch.model ? { model: { providerId: patch.model.providerId, modelId: patch.model.modelId, credentialId: patch.model.credentialId ?? (patch.model.providerId === cur.model?.providerId ? cur.model?.credentialId : undefined) } } : {}),
+			...(patch.role !== undefined ? { role: patch.role } : {}),
+			...(patch.systemPrompt !== undefined ? { systemPrompt: patch.systemPrompt } : {}),
+			updatedAt: Date.now()
+		};
+		this._saveAgents();
+		this._onDidChangeAgents.fire();
+		return true;
 	}
 
 	async removeAgent(id: string): Promise<void> {

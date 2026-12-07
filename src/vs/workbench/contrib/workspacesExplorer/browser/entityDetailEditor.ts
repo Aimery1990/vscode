@@ -59,7 +59,12 @@ import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION
 import { DEPENDS_ON_FIELD_KEY, FOLLOW_DEPENDENCIES_FIELD_KEY, parseDependsOnEntries, setDependsOnLine, setFollowDependenciesLine } from '../common/ticketDependencies.js';
 import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
 import { TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
-import { ITicketPickCandidate, ITicketPopover, showTicketRelationEditor, showValuePicker, ticketPickCandidates } from './ticketRelationEditor.js';
+import { AGENT_MODEL_FIELD_KEY, AGENT_PROVIDER_FIELD_KEY, AGENT_ROLE_FIELD_KEY, AGENT_SYSTEM_PROMPT_KEY, AgentProfileField, AgentProfileValidationError, inferProviderIdOfModel, readAgentProfileFiles } from '../common/agentProfile.js';
+import { agentModelChoices, writeAgentProfileField } from './agentProfileOps.js';
+import { addDynamicListEntry, DynamicListEntry, dynamicListSubFieldLabels, removeDynamicListEntry, renameDynamicListEntry } from '../common/dynamicListEdit.js';
+import { parseVoiceNoteValue, setVoiceNoteTranscript } from '../common/voiceNoteEdit.js';
+import { addAttachmentEntries, attachmentFileNameOf, IAttachmentEntry, removeAttachmentEntry, uniqueAttachmentName } from '../common/attachmentFieldEdit.js';
+import { ITicketPickCandidate, ITicketPopover, showTextValueEditor, showTicketRelationEditor, showValuePicker, ticketPickCandidates } from './ticketRelationEditor.js';
 import { readTopLevelMetadata, setCurrentAiAgentLine, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { getTicketDependencyUpdater, invalidateTicketDependencyIndex, ITicketCompletionState } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { AFTER_A_RUN_RULE_NOTE, CompletionPanelSection, describeCompletionPanel } from '../common/ticketCompletionRule.js';
@@ -1153,8 +1158,27 @@ interface IParsedTicketData {
 	metadata: { [key: string]: string };
 	readmeNotes: string;
 	instructionNotes: string;
+	/** UI-100: an agent's System Prompt as stored in its instruction.md (undefined: not stored there). */
+	agentSystemPrompt?: string;
 	/** `kind: 'workflow'`: the segment is a workflow (opens the workflow editor), known from where it comes from. */
 	breadcrumbSegments?: Array<{ label: string; uri?: string; kind?: 'workflow' }>;
+}
+
+/**
+ * UI-100: the AI Model / Provider / Agent Role / System Prompt an agent's page shows. The agent's files come first
+ * (the hand editors and the AI tool write there), then the registered agent (Agents view), then older metadata keys.
+ */
+function agentProfileView(data: IParsedTicketData, agent: IAgentItem | undefined): { model: string; providerId: string; role: string; systemPrompt: string } {
+	const meta = data.metadata || {};
+	const usable = (v: string | undefined) => v && v.trim() && !/^none$/i.test(v.trim()) ? v.trim() : undefined;
+	const fileModel = usable(meta[AGENT_MODEL_FIELD_KEY]);
+	const fileProvider = usable(meta[AGENT_PROVIDER_FIELD_KEY]);
+	const model = fileModel || agent?.model?.modelId || usable(meta['Model Name']) || usable(meta['Model']) || resolveDefaultModelId(agent?.model?.providerId || fileProvider || meta['Provider'], 'gemini-2.5-flash');
+	const def = getGlobalDefaultModel();
+	const providerId = (fileModel ? fileProvider : undefined) || agent?.model?.providerId || fileProvider || usable(meta['Provider']) || (model === def?.modelId ? def?.providerId : undefined) || inferProviderIdOfModel(model) || 'gemini';
+	const role = usable(meta[AGENT_ROLE_FIELD_KEY]) || agent?.role || usable(meta['Role']) || data.description || '';
+	const systemPrompt = data.agentSystemPrompt || agent?.systemPrompt || usable(meta['System Prompt']) || data.instructionNotes || '';
+	return { model, providerId, role, systemPrompt };
 }
 
 /**
@@ -5678,7 +5702,7 @@ export class EntityDetailEditor extends EditorPane {
 				// Instruction prompt click
 				const promptContent = target.closest('.instruction-prompt-content') as HTMLElement | null;
 				if (promptContent && !promptContent.getAttribute('data-inline-editing')) {
-					const promptKey = promptContent.getAttribute('data-prompt-key') as 'Ticket Prompt' | 'Ticket Type Prompt';
+					const promptKey = promptContent.getAttribute('data-prompt-key') as 'Ticket Prompt' | 'Ticket Type Prompt' | 'System Prompt';
 					if (promptKey) {
 						e.preventDefault();
 						e.stopPropagation();
@@ -6880,6 +6904,248 @@ export class EntityDetailEditor extends EditorPane {
 		}));
 	}
 
+	/**
+	 * UI-100: a Voice Note transcript (of clip `index`, or with -1 the note's own transcript when it has no clips) with
+	 * an "Edit transcript" button: a text box, Save / Cancel; the combined transcript is rebuilt.
+	 */
+	private _voiceTranscriptEditable(fieldKey: string, rawValue: unknown, clips: readonly IVoiceNoteClip[], index: number, text: string): HTMLElement {
+		const view = $('div.voice-transcript-text', { style: 'font-size: 11.5px; line-height: 1.45; color: var(--vscode-foreground); white-space: pre-wrap;' },
+			text ? textOf(text) : $('span', { style: 'opacity: 0.5; font-style: italic;' }, 'No transcript.')
+		);
+		const editBtn = accButton('Edit transcript', 'secondary', { icon: Codicon.edit, small: true, className: 'voice-transcript-edit-btn', attrs: { 'data-field-key': fieldKey, 'data-clip-index': String(index), title: 'Edit this transcript by hand' } });
+		const box = $('div.voice-transcript', { style: 'display: flex; flex-direction: column; gap: 6px;' }, view, $('div.acc-row', undefined, editBtn));
+		editBtn.onclick = e => {
+			e.preventDefault();
+			e.stopPropagation();
+			const area = $<HTMLTextAreaElement>('textarea.input-field.voice-transcript-textarea', { rows: '4', 'aria-label': 'Transcript', style: 'width: 100%; box-sizing: border-box; font-size: 12px; line-height: 1.5; resize: vertical;' });
+			area.value = text;
+			const save = accButton('Save', 'primary', { small: true, className: 'voice-transcript-save-btn', attrs: { title: 'Save the transcript' } });
+			const cancel = accButton('Cancel', 'secondary', { small: true, className: 'voice-transcript-cancel-btn' });
+			const editor = $('div.voice-transcript-editor', { style: 'display: flex; flex-direction: column; gap: 6px;' }, area, $('div.acc-row.acc-row-end', undefined, cancel, save));
+			box.replaceWith(editor);
+			area.focus();
+			cancel.onclick = ev => { ev.stopPropagation(); editor.replaceWith(box); };
+			save.onclick = ev => {
+				ev.stopPropagation();
+				const next = setVoiceNoteTranscript(parseVoiceNoteValue(rawValue), clips as unknown as (Record<string, unknown> & { transcript?: string })[], index, area.value);
+				void this._saveCustomFieldDirectly(fieldKey, JSON.stringify(next));
+			};
+			area.onkeydown = ev => {
+				ev.stopPropagation();
+				if (ev.key === 'Escape') {
+					editor.replaceWith(box);
+				} else if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+					save.click();
+				}
+			};
+		};
+		return box;
+	}
+
+	/** UI-100: "Add entry" of a Container card: a new empty entry (every sub-field empty) at the end. */
+	private _dynamicListAddRow(fieldKey: string, entries: readonly DynamicListEntry[], subFieldLabels: readonly string[]): HTMLElement {
+		const btn = accButton('Add entry', 'secondary', { icon: Codicon.add, small: true, className: 'dynamic-list-add-entry-btn', attrs: { 'data-field-key': fieldKey, title: 'Add an empty entry at the end (click its values to fill them in)' } });
+		btn.onclick = e => {
+			e.preventDefault();
+			e.stopPropagation();
+			void this._saveCustomFieldDirectly(fieldKey, JSON.stringify(addDynamicListEntry(entries, subFieldLabels)));
+		};
+		return $('div.acc-row.acc-row-end.dynamic-list-actions', undefined, btn);
+	}
+
+	/** UI-100: "Delete" of one Container entry (asks first). */
+	private _dynamicListDeleteButton(fieldKey: string, entries: readonly DynamicListEntry[], index: number, title: string): HTMLButtonElement {
+		const btn = accButton('Delete', 'secondary', { small: true, className: 'dynamic-list-delete-entry-btn', attrs: { 'data-field-key': fieldKey, 'data-entry-index': String(index), title: `Delete the entry ${title}`, style: 'margin-left: auto;' } });
+		btn.onclick = async e => {
+			e.preventDefault();
+			e.stopPropagation();
+			const { confirmed } = await this._dialogService.confirm({ message: `Delete the entry '${title}'?`, detail: 'Its values are removed from this list. The ticket history keeps the old list.', primaryButton: 'Delete' });
+			if (confirmed) {
+				await this._saveCustomFieldDirectly(fieldKey, JSON.stringify(removeDynamicListEntry(entries, index)));
+			}
+		};
+		return btn;
+	}
+
+	/** UI-100: a Container entry title, click to rename it. */
+	private _dynamicListTitleEditable(el: HTMLElement, fieldKey: string, entries: readonly DynamicListEntry[], index: number, title: string): HTMLElement {
+		el.classList.add('dynamic-list-entry-title-editable');
+		el.style.cursor = 'pointer';
+		el.title = 'Click to rename this entry';
+		el.tabIndex = 0;
+		el.setAttribute('role', 'button');
+		this._wirePickerTrigger(el, () => this._openSidebarPopover(() => showTextValueEditor({
+			anchor: el,
+			title: 'Entry title',
+			className: 'dynamic-list-entry-title-editor',
+			value: title,
+			placeholder: 'e.g. Trip A',
+			save: async text => {
+				await this._saveCustomFieldDirectly(fieldKey, JSON.stringify(renameDynamicListEntry(entries, index, text)));
+				return undefined;
+			}
+		})));
+		return el;
+	}
+
+	/** UI-100: saves an Attachment card's file list (as the AI tool's `/Custom/<card>` value). */
+	private async _saveAttachmentList(fieldKey: string, list: readonly IAttachmentEntry[]): Promise<void> {
+		await this._saveCustomFieldDirectly(fieldKey, list.length > 0 ? JSON.stringify(list) : '');
+	}
+
+	/** UI-100: "Remove" of one file of an Attachment card: takes it off the card; the file stays in attachments/. */
+	private _attachmentRemoveButton(fieldKey: string, list: readonly IAttachmentEntry[], name: string): HTMLButtonElement {
+		const btn = $<HTMLButtonElement>('button.attachment-unlink-btn', { type: 'button', 'data-file-name': name, title: `Remove ${name} from this field (the file stays in the ticket's attachments folder)`, 'aria-label': `Remove ${name} from this field`, style: 'font-size: 0.78em; padding: 2px 8px; border-radius: 4px; cursor: pointer; border: 1px solid var(--vscode-button-border, rgba(127,127,127,0.35)); background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);' }, 'Remove');
+		btn.onclick = e => {
+			e.preventDefault();
+			e.stopPropagation();
+			void this._saveAttachmentList(fieldKey, removeAttachmentEntry(list, name));
+		};
+		btn.onkeydown = e => e.stopPropagation();
+		return btn;
+	}
+
+	/**
+	 * UI-100: the "Add file" row of an Attachment card: the picked files are copied into the ticket's attachments/ folder
+	 * (a name in use gets " (2)" ...) and added to the card's list.
+	 */
+	private _attachmentFieldActions(fieldKey: string, list: readonly IAttachmentEntry[]): HTMLElement {
+		const input = $<HTMLInputElement>('input.attachment-field-file-input', { type: 'file', multiple: 'true', style: 'display: none;', 'aria-label': 'Files to add' });
+		const addBtn = accButton('Add file', 'secondary', { icon: Codicon.add, small: true, className: 'attachment-field-add-btn', attrs: { 'data-field-key': fieldKey, title: 'Add files from your computer to this field (copied into the ticket\'s attachments folder)' } });
+		addBtn.onclick = e => {
+			e.preventDefault();
+			e.stopPropagation();
+			input.click();
+		};
+		input.onchange = () => {
+			const files = Array.from(input.files ?? []);
+			input.value = '';
+			void this._addAttachmentFiles(fieldKey, list, files);
+		};
+		return $('div.acc-row.attachment-field-actions', { style: 'display: flex; justify-content: flex-end; margin-top: 8px;' }, addBtn, input);
+	}
+
+	private async _addAttachmentFiles(fieldKey: string, list: readonly IAttachmentEntry[], files: readonly File[]): Promise<void> {
+		const folder = this._entityUri;
+		if (!folder || files.length === 0) {
+			return;
+		}
+		const dir = URI.joinPath(folder, 'attachments');
+		const added: IAttachmentEntry[] = [];
+		try {
+			if (!(await this._fileService.exists(dir))) {
+				await this._fileService.createFolder(dir);
+			}
+			const existing = new Set<string>();
+			try {
+				for (const c of (await this._fileService.resolve(dir)).children ?? []) {
+					existing.add(c.name);
+				}
+			} catch { }
+			for (const file of files) {
+				const base = attachmentFileNameOf(file.name);
+				if (!base) {
+					continue;
+				}
+				const name = uniqueAttachmentName(base, n => existing.has(n) || added.some(a => a.name === n));
+				const data = new Uint8Array(await file.arrayBuffer());
+				await withTicketAttachmentChange(this._fileService, folder, 'User', () => this._fileService.writeFile(URI.joinPath(dir, name), VSBuffer.wrap(data)));
+				existing.add(name);
+				added.push({ name, size: data.byteLength });
+			}
+		} catch (err) {
+			this._notificationService.error(`Failed to add the file: ${(err as Error | undefined)?.message || err}`);
+		}
+		if (added.length > 0) {
+			await this._saveAttachmentList(fieldKey, addAttachmentEntries(list, added));
+		}
+	}
+
+	private _agentCredentialService(): IAgentCredentialService | undefined {
+		return this._instantiationService.invokeFunction(accessor => {
+			try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
+		});
+	}
+
+	/**
+	 * UI-100: saves one profile field of this agent (AI Model, Agent Role, System Prompt) with the writer the AI tool
+	 * uses (validated; recorded in the history as the User; the registered agent is updated too). Returns an error text
+	 * (nothing was written) or undefined.
+	 */
+	private async _saveAgentProfileField(field: AgentProfileField, value: string): Promise<string | undefined> {
+		if (!this._entityUri || !this._ticketFileUri) {
+			return `${field} was not saved: this agent has no ticket files.`;
+		}
+		try {
+			await writeAgentProfileField({
+				fileService: this._fileService,
+				agents: this._agentsManagerService,
+				credentials: this._agentCredentialService(),
+				folder: this._entityUri,
+				ticketMdUri: this._ticketFileUri,
+				instructionMdUri: this._instructionUri ?? URI.joinPath(dirname(this._ticketFileUri), 'instruction.md'),
+				field,
+				value,
+				actor: 'User'
+			});
+		} catch (err) {
+			if (err instanceof AgentProfileValidationError) {
+				return `${field} was not saved: ${err.message}`;
+			}
+			return `Failed to save ${field}: ${(err as Error | undefined)?.message || err}`;
+		}
+		void this._resolvePathsAndLoadData();
+		return undefined;
+	}
+
+	/** UI-100: makes a value element open an editor on click / Enter (the AI sparkle next to it still asks the AI). */
+	private _makeAgentFieldTrigger(el: HTMLElement, label: string, current: string, open: () => void): HTMLElement {
+		el.style.cursor = 'pointer';
+		el.title = `Click to change the ${label}`;
+		el.tabIndex = 0;
+		el.setAttribute('role', 'button');
+		el.setAttribute('aria-haspopup', 'dialog');
+		el.setAttribute('aria-label', `${label}: ${current}. Click to change`);
+		append(el, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronDown), { style: 'font-size: 11px; opacity: 0.75; margin-left: 4px; pointer-events: none;' }));
+		this._wirePickerTrigger(el, open);
+		return el;
+	}
+
+	/** UI-100: AI Model as a click-to-change value: the chat models of the configured providers, or a typed model id. */
+	private _agentModelEditable(el: HTMLElement, model: string): HTMLElement {
+		el.classList.add('agent-model-value');
+		return this._makeAgentFieldTrigger(el, 'AI Model', model, () => {
+			void agentModelChoices(this._agentCredentialService()).then(choices => {
+				if (!el.isConnected) {
+					return;
+				}
+				this._openSidebarPopover(() => showValuePicker({
+					anchor: el,
+					title: 'AI Model',
+					className: 'agent-model-picker',
+					current: model,
+					options: choices.map(c => ({ value: c.modelId, label: c.modelId, detail: c.source })),
+					placeholder: choices.length > 0 ? 'Search or type a model id' : 'Type a model id (no provider configured)',
+					pick: async picked => picked ? this._saveAgentProfileField(AGENT_MODEL_FIELD_KEY, picked) : 'Pick a model.'
+				}));
+			});
+		});
+	}
+
+	/** UI-100: Agent Role as a click-to-change value (one line). */
+	private _agentRoleEditable(el: HTMLElement, role: string): HTMLElement {
+		el.classList.add('agent-role-value');
+		return this._makeAgentFieldTrigger(el, 'Agent Role', role, () => this._openSidebarPopover(() => showTextValueEditor({
+			anchor: el,
+			title: 'Agent Role',
+			className: 'agent-role-editor',
+			value: role,
+			placeholder: 'e.g. Release reviewer',
+			hint: 'One line. The longer text is Role & Purpose.',
+			save: text => this._saveAgentProfileField(AGENT_ROLE_FIELD_KEY, text)
+		})));
+	}
+
 	/** UI-98: Current AI Agent as a click-to-change value (pick an agent, type a name, or Unassigned). */
 	private _buildCurrentAgentValue(current: string | undefined, agents: readonly IAgentItem[], editable: boolean): HTMLElement {
 		const assigned = current && current !== 'None' ? current : '';
@@ -7395,7 +7661,8 @@ export class EntityDetailEditor extends EditorPane {
 			customMetadata,
 			metadata,
 			readmeNotes: readmeNotesLines.join('\n').trim(),
-			instructionNotes: instNotesLines.join('\n').trim()
+			instructionNotes: instNotesLines.join('\n').trim(),
+			agentSystemPrompt: readAgentProfileFiles('', instructionContent).systemPrompt
 		};
 	}
 
@@ -9021,7 +9288,7 @@ export class EntityDetailEditor extends EditorPane {
 		}, 10);
 	}
 
-	private _enterInstructionPromptInlineEdit(promptEl: HTMLElement, promptKey: 'Ticket Prompt' | 'Ticket Type Prompt'): void {
+	private _enterInstructionPromptInlineEdit(promptEl: HTMLElement, promptKey: 'Ticket Prompt' | 'Ticket Type Prompt' | 'System Prompt'): void {
 		if (promptEl.getAttribute('data-inline-editing') === 'true') {
 			return;
 		}
@@ -9029,7 +9296,9 @@ export class EntityDetailEditor extends EditorPane {
 		this._inlineEditors.add(promptEl);
 
 		const originalContent = Array.from(promptEl.childNodes);
-		const curVal = promptKey === 'Ticket Prompt' ? (this._lastParsedData?.ticketPrompt || '') : (this._lastParsedData?.typePrompt || '');
+		const curVal = promptKey === 'System Prompt'
+			? (promptEl.getAttribute('data-current-prompt') ?? '')
+			: promptKey === 'Ticket Prompt' ? (this._lastParsedData?.ticketPrompt || '') : (this._lastParsedData?.typePrompt || '');
 		clearNode(promptEl);
 
 		const wrapper = document.createElement('div');
@@ -9038,9 +9307,13 @@ export class EntityDetailEditor extends EditorPane {
 
 		const textarea = document.createElement('textarea');
 		textarea.className = 'input-field';
-		textarea.rows = 5;
+		textarea.rows = promptKey === 'System Prompt' ? 8 : 5;
 		textarea.value = curVal;
-		textarea.placeholder = `Enter ${promptKey}...`;
+		// UI-100: the System Prompt keeps its lines (one numbered item per line)
+		textarea.placeholder = promptKey === 'System Prompt' ? 'Enter the System Prompt, one item per line:\n1. ...\n2. ...' : `Enter ${promptKey}...`;
+		if (promptKey === 'System Prompt') {
+			textarea.classList.add('agent-system-prompt-textarea');
+		}
 		textarea.style.cssText = 'width: 100%; box-sizing: border-box; background: var(--vscode-input-background, #1e1e1e); color: var(--vscode-input-foreground, #eee); border: 1px solid var(--vscode-focusBorder, #007acc); border-radius: 6px; padding: 8px 10px; font-size: 12px; font-family: var(--vscode-editor-font-family, inherit); line-height: 1.5; outline: none; resize: vertical;';
 		wrapper.appendChild(textarea);
 
@@ -9075,6 +9348,14 @@ export class EntityDetailEditor extends EditorPane {
 			committed = true;
 			promptEl.removeAttribute('data-inline-editing');
 			const newVal = textarea.value;
+			if (promptKey === 'System Prompt') {
+				const problem = await this._saveAgentProfileField(AGENT_SYSTEM_PROMPT_KEY, newVal);
+				if (problem) {
+					this._notificationService.error(problem);
+					reset(promptEl, ...originalContent);
+				}
+				return;
+			}
 			await this._saveInstructionPromptDirectly(promptKey, newVal);
 		};
 
@@ -9909,9 +10190,10 @@ export class EntityDetailEditor extends EditorPane {
 			(a.name.toLowerCase() === this._entityName.toLowerCase())
 		);
 
-		const agentModel = matchingAgent?.model?.modelId || data.metadata['Model Name'] || data.metadata['AI Model'] || data.metadata['Model'] || resolveDefaultModelId(matchingAgent?.model?.providerId || data.metadata['AI Provider'] || data.metadata['Provider'], 'gemini-2.5-flash');
-		const agentPrompt = matchingAgent?.systemPrompt || data.metadata['System Prompt'] || data.instructionNotes || data.ticketPrompt || '';
-		const agentRole = matchingAgent?.role || data.metadata['Role'] || data.description || 'AI Agent';
+		const agentView = agentProfileView(data, matchingAgent);
+		const agentModel = agentView.model;
+		const agentPrompt = agentView.systemPrompt || data.ticketPrompt || '';
+		const agentRole = agentView.role || 'AI Agent';
 
 		const instructionChildren: ITicketHierarchyNode[] = [];
 		if (isAgent) {
@@ -23431,6 +23713,8 @@ ${interpolatedPrompt}`;
 					}
 
 					let fileItemsContent: HTMLElement;
+					/** UI-100: the file list is also edited by hand (Add file / Remove); the sparkle still asks the AI. */
+					const canEditAttachmentField = !this._isPreviewMode && !!this._entityUri;
 					const filesToRender: Array<{ name: string; size?: number }> = parsedAttachmentList || (v && String(v).trim() !== '' && String(v).trim() !== 'None' ? [{ name: String(v) }] : []);
 					if (filesToRender.length === 0) {
 						fileItemsContent = $('div', { style: 'opacity: 0.5; font-style: italic; font-size: 0.88em; padding: 6px 0;' }, 'No attachments linked to this field yet.');
@@ -23462,7 +23746,9 @@ ${interpolatedPrompt}`;
 								] : []),
 								$('button.attachment-download-btn', { type: 'button', 'data-file-name': textOf(f.name), title: ATTACHMENT_DOWNLOAD_TOOLTIP, 'aria-label': `${ATTACHMENT_DOWNLOAD_LABEL} ${textOf(f.name)}`, style: 'margin-left: 4px; font-size: 0.78em; padding: 2px 8px; border-radius: 4px; cursor: pointer; border: 1px solid var(--vscode-button-border, rgba(127,127,127,0.35)); background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);' },
 									ATTACHMENT_DOWNLOAD_LABEL
-								)
+								),
+								// UI-100: take the file off this card by hand (the file stays in attachments/)
+								...(canEditAttachmentField ? [this._attachmentRemoveButton(rawKey, filesToRender, f.name)] : [])
 							)));
 						}
 					}
@@ -23484,7 +23770,8 @@ ${interpolatedPrompt}`;
 								))
 							)
 						))),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', undefined, fileItemsContent))
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', undefined, fileItemsContent)),
+						...(canEditAttachmentField ? [this._attachmentFieldActions(rawKey, filesToRender)] : [])
 
 					))));
 				} else if (fType === 'dynamic_list' || ((fType === 'text' || !fType) && typeof v === 'string' && v.trim().startsWith('[') && v.trim().endsWith(']'))) {
@@ -23504,6 +23791,9 @@ ${interpolatedPrompt}`;
 
 					// UI-80: the entries of the Container: "#n" + title, then "label  value" rows (a click edits a value)
 					const subCardsView: HTMLElement[] = [];
+					/** UI-100: entries are added, renamed and deleted by hand too (the AI can do all of it). */
+					const canEditListEntries = !this._isPreviewMode && !!this._entityUri && Array.isArray(parsedArray);
+					const listEntries = (parsedArray ?? []) as DynamicListEntry[];
 
 					if (!parsedArray || parsedArray.length === 0) {
 						subCardsView.push(accOutputPlaceholder('No entries in this list.'));
@@ -23541,8 +23831,9 @@ ${interpolatedPrompt}`;
 							subCardsView.push($('div.dynamic-sub-card.acc-entry', undefined,
 								$('div.acc-entry-header', undefined,
 									accPill(`#${idxNum}`, 'mono'),
-									$('span.acc-entry-title', undefined, String(itemTitle)),
-									$(`span.${ACC_HIDDEN_CLASS}`, undefined, accHiddenAiEditBtn(`/Custom/${rawKey}/${idxNum}`, 'composite', `${itemTitle}`, textOf(itemTitle)))
+									canEditListEntries ? this._dynamicListTitleEditable($('span.acc-entry-title', undefined, String(itemTitle)), rawKey, listEntries, idx, String(itemTitle)) : $('span.acc-entry-title', undefined, String(itemTitle)),
+									$(`span.${ACC_HIDDEN_CLASS}`, undefined, accHiddenAiEditBtn(`/Custom/${rawKey}/${idxNum}`, 'composite', `${itemTitle}`, textOf(itemTitle))),
+									...(canEditListEntries ? [this._dynamicListDeleteButton(rawKey, listEntries, idx, String(itemTitle))] : [])
 								),
 								$('div.subcard-body', { style: 'display: flex; flex-direction: column; gap: 6px;' }, ...itemSubFieldsView)
 							));
@@ -23557,7 +23848,8 @@ ${interpolatedPrompt}`;
 							hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, 'dynamic_list', k, textOf(typeof v === 'string' ? v : JSON.stringify(v)))]
 						}),
 						...accSectionHeader('Entries', { aside: [formatCount(entryCount, 'entry', 'entries')] }),
-						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;' }, ...subCardsView))
+						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;' }, ...subCardsView)),
+						...(canEditListEntries ? [this._dynamicListAddRow(rawKey, listEntries, dynamicListSubFieldLabels((fieldItem as { itemFields?: unknown }).itemFields, listEntries))] : [])
 					))));
 				} else if (decideSwitch(fType, !fieldItem.typeGuessed, k).yes) {
 					// UI-80: a switch and its On / Off text; a click toggles the value
@@ -24976,6 +25268,7 @@ ${interpolatedPrompt}`;
 							if (typeof stored.voiceTranscript === 'string') { voiceTranscript = stored.voiceTranscript; }
 						}
 					}
+					const canEditVoice = !this._isPreviewMode && !!this._entityUri;
 					const clipNodes = voiceClips.length === 0
 						? [$('div', { style: 'font-size: 11.5px; color: rgba(255,255,255,0.5); padding: 8px 10px; border: 1px dashed rgba(148,163,184,0.3); border-radius: 6px;' },
 							'No voice recordings yet.'
@@ -24992,11 +25285,14 @@ ${interpolatedPrompt}`;
 									return src ? [$<HTMLAudioElement>('audio', { controls: '', preload: 'metadata', src: textOf(src), style: 'height: 28px; flex: 1; min-width: 160px;' })] : [];
 								})())
 							),
-							...(c?.transcript ? [
-								$('div', { style: 'font-size: 11.5px; line-height: 1.45; color: var(--vscode-foreground); white-space: pre-wrap;' },
-									textOf(String(c.transcript))
-								)
-							] : [])
+							// UI-100: the transcript is edited by hand too (the AI can write it)
+							...(canEditVoice
+								? [this._voiceTranscriptEditable(rawKey, v, voiceClips, ci, String(c?.transcript || ''))]
+								: c?.transcript ? [
+									$('div', { style: 'font-size: 11.5px; line-height: 1.45; color: var(--vscode-foreground); white-space: pre-wrap;' },
+										textOf(String(c.transcript))
+									)
+								] : [])
 						));
 					// Also a section card (its inline style keeps the look) so a ticket run can mark it like the others (CI-44)
 					customFieldsContent.push(part(['customFieldCards', 'sectionCards'], withParts(() => $('div', { class: `custom-field-card section-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'voice_note', style: 'background: rgba(148, 163, 184, 0.05); border: 1px solid rgba(148, 163, 184, 0.24); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;' },
@@ -25014,7 +25310,7 @@ ${interpolatedPrompt}`;
 						))),
 						$('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, ...clipNodes),
 
-						...(voiceTranscript && voiceClips.length === 0 ? [
+						...(voiceClips.length === 0 && canEditVoice ? [this._voiceTranscriptEditable(rawKey, v, voiceClips, -1, voiceTranscript)] : voiceTranscript && voiceClips.length === 0 ? [
 							$('div', { style: 'font-size: 11.5px; color: var(--vscode-foreground); white-space: pre-wrap;' }, textOf(voiceTranscript))
 						] : [])
 					))));
@@ -25734,6 +26030,8 @@ ${interpolatedPrompt}`;
 		const isAgent = (data.ticketType || '').toLowerCase() === 'agent';
 		/** Status / Priority can be picked by hand on tickets (UI-18); agents and workspaces keep the read-only values. */
 		const canEditStatusPriority = !isAgent && !this._isPreviewMode && !!this._entityUri && (data.ticketType || '').toLowerCase() !== 'workspace';
+		/** UI-100: an agent's Priority (it has the AI sparkle) is picked by hand too; its Status is its run state (read-only). */
+		const canEditPriority = canEditStatusPriority || (isAgent && !this._isPreviewMode && !!this._entityUri);
 		const canEditRelations = !isAgent && !this._isPreviewMode && !!this._entityUri;
 		const isFreestyleTicket = !!freestyleSchema;
 		const freestyleDescriptionField = freestyleSchema?.fields?.find(f => isDescriptionComponent(f));
@@ -25748,11 +26046,15 @@ ${interpolatedPrompt}`;
 			(a.name.toLowerCase() === this._entityName.toLowerCase())
 		);
 
-		const agentModel = matchingAgent?.model?.modelId || data.metadata['Model Name'] || data.metadata['AI Model'] || data.metadata['Model'] || resolveDefaultModelId(matchingAgent?.model?.providerId || data.metadata['AI Provider'] || data.metadata['Provider'], 'gemini-2.5-flash');
-		const agentProvider = matchingAgent?.model?.providerId || data.metadata['AI Provider'] || data.metadata['Provider'] || (agentModel === getGlobalDefaultModel()?.modelId ? getGlobalDefaultModel()?.providerId : undefined) || (agentModel.startsWith('gpt') ? 'openai' : agentModel.startsWith('claude') ? 'anthropic' : agentModel.startsWith('deepseek') ? 'deepseek' : 'gemini');
+		// UI-100: what the agent's files hold comes first (hand edits and AI edits write there), then the agent registry
+		const agentView = agentProfileView(data, matchingAgent);
+		const agentModel = agentView.model;
+		const agentProvider = agentView.providerId;
 		const agentCredentialId = matchingAgent?.model?.credentialId || data.metadata['Credential ID'] || data.metadata['Credential'] || 'Default Provider Connection';
-		const agentRole = matchingAgent?.role || data.metadata['Role'] || data.description || `${data.workspaceId || 'Workspace'} Agent`;
-		const agentSystemPrompt = matchingAgent?.systemPrompt || data.metadata['System Prompt'] || data.instructionNotes || '';
+		const agentRole = agentView.role || `${data.workspaceId || 'Workspace'} Agent`;
+		const agentSystemPrompt = agentView.systemPrompt;
+		/** UI-100: AI Model, Agent Role and System Prompt of an agent can also be edited by hand. */
+		const canEditAgentProfile = isAgent && !this._isPreviewMode && !!this._entityUri && !!this._ticketFileUri;
 		const agentScopeName = matchingAgent?.scopeName || data.metadata['Scope Name'] || data.workspaceId || 'Workspace';
 		const agentStatus = matchingAgent?.status || (data.status === 'Todo' ? 'idle' : data.status.toLowerCase());
 
@@ -25947,22 +26249,23 @@ ${interpolatedPrompt}`;
 								$('div', { style: 'background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px 14px;' },
 									$('div', { style: 'font-size: 0.75em; opacity: 0.6; text-transform: uppercase; font-weight: 600; margin-bottom: 4px;' }, 'Active Model'),
 									$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-										$('span', { style: 'display: inline-block; padding: 3px 8px; border-radius: 4px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-weight: 700; font-family: monospace; font-size: 0.9em; border: 1px solid rgba(56, 189, 248, 0.3);' },
+										((chip: HTMLElement) => canEditAgentProfile ? this._agentModelEditable(chip, agentModel) : chip)($('span', { style: 'display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 4px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-weight: 700; font-family: monospace; font-size: 0.9em; border: 1px solid rgba(56, 189, 248, 0.3);' },
 											agentModel
-										)
+										))
 									)
 								),
 								$('div', { style: 'background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px 14px;' },
 									$('div', { style: 'font-size: 0.75em; opacity: 0.6; text-transform: uppercase; font-weight: 600; margin-bottom: 4px;' }, 'AI Provider'),
-									$('div', { style: 'font-size: 0.9em; font-weight: 600; text-transform: uppercase; color: #a78bfa;' }, agentProvider)
+									// UI-100: follows from the AI Model (set together with it)
+									$('div', { style: 'font-size: 0.9em; font-weight: 600; text-transform: uppercase; color: #a78bfa;', title: 'Set with the AI Model' }, agentProvider)
 								),
 								$('div', { style: 'background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px 14px;' },
 									$('div', { style: 'font-size: 0.75em; opacity: 0.6; text-transform: uppercase; font-weight: 600; margin-bottom: 4px;' }, 'API Connection'),
-									$('div', { style: 'font-size: 0.88em; opacity: 0.85; word-break: break-word;' }, agentCredentialId)
+									$('div', { style: 'font-size: 0.88em; opacity: 0.85; word-break: break-word;', title: 'The credential of the AI Model (Settings: AI LLM Providers)' }, agentCredentialId)
 								),
 								$('div', { style: 'background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px 14px;' },
 									$('div', { style: 'font-size: 0.75em; opacity: 0.6; text-transform: uppercase; font-weight: 600; margin-bottom: 4px;' }, 'Bound Scope'),
-									$('div', { style: 'font-size: 0.88em; font-weight: 600; color: #34d399;' }, agentScopeName)
+									$('div', { style: 'font-size: 0.88em; font-weight: 600; color: #34d399;', title: 'The workspace the agent is in (move the agent to change it)' }, agentScopeName)
 								)
 							)
 						)))
@@ -25989,8 +26292,8 @@ ${interpolatedPrompt}`;
 								)
 							))),
 							$('div', { style: 'display: flex; flex-direction: column; gap: 12px;' },
-								...(isAgent && agentSystemPrompt ? [
-									$('div.instruction-item', { style: 'border-left: 3px solid #f472b6; background: rgba(244, 114, 182, 0.04); padding: 14px 18px; border-radius: 0 6px 6px 0; border: 1px solid rgba(244, 114, 182, 0.18); border-left-width: 3px;' },
+								...(isAgent ? [
+									$('div.instruction-item.agent-system-prompt-item', { style: 'border-left: 3px solid #f472b6; background: rgba(244, 114, 182, 0.04); padding: 14px 18px; border-radius: 0 6px 6px 0; border: 1px solid rgba(244, 114, 182, 0.18); border-left-width: 3px;' },
 										$('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;' },
 											$('div', { style: 'font-size: 0.78em; font-weight: 700; color: #f472b6; letter-spacing: 0.04em; text-transform: uppercase;' },
 												'Core System Prompt / Persona'
@@ -26001,8 +26304,9 @@ ${interpolatedPrompt}`;
 												)
 											))
 										),
-										$('div', { style: 'font-size: 0.9em; opacity: 0.95; line-height: 1.6; font-family: var(--vscode-editor-font-family, monospace); white-space: pre-wrap; word-break: break-word;' },
-											...this._renderMarkdown(agentSystemPrompt)
+										// UI-100: click to edit by hand (one item per line); the sparkle still asks the AI
+										$(canEditAgentProfile ? 'div.instruction-prompt-content.agent-system-prompt-content' : 'div.agent-system-prompt-content', { ...(canEditAgentProfile ? { 'data-prompt-key': 'System Prompt', 'data-current-prompt': agentSystemPrompt, title: 'Click to edit the System Prompt manually' } : {}), style: `font-size: 0.9em; opacity: 0.95; line-height: 1.6; font-family: var(--vscode-editor-font-family, monospace); white-space: pre-wrap; word-break: break-word;${canEditAgentProfile ? ' cursor: pointer;' : ''}` },
+											...(agentSystemPrompt ? this._renderMarkdown(agentSystemPrompt) : [$('span', { style: 'opacity: 0.45; font-style: italic;' }, canEditAgentProfile ? 'No System Prompt. Click to edit manually.' : 'No System Prompt.')])
 										)
 									)
 								] : []),
@@ -26096,11 +26400,12 @@ ${interpolatedPrompt}`;
 									)
 								)),
 							),
-							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Status', 'data-ai-field-type': 'status', 'data-ai-field-label': 'Status', 'data-ai-current-value': textOf(status), 'data-ai-options': textOf(JSON.stringify(isAgent ? ['idle', 'busy', 'offline'] : (customModule?.statuses && customModule.statuses.length > 0 ? customModule.statuses.map(s => s.label || s.id) : this._statusInfo.statuses))), title: 'Edit Status with AI' },
+							// UI-100: an agent's Status is its run state (idle / busy / offline, set by the app): no AI sparkle
+							...(isAgent ? [] : [part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Status', 'data-ai-field-type': 'status', 'data-ai-field-label': 'Status', 'data-ai-current-value': textOf(status), 'data-ai-options': textOf(JSON.stringify(isAgent ? ['idle', 'busy', 'offline'] : (customModule?.statuses && customModule.statuses.length > 0 ? customModule.statuses.map(s => s.label || s.id) : this._statusInfo.statuses))), title: 'Edit Status with AI' },
 								$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
 									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
 								)
-							))
+							))])
 						),
 						$('div', { style: 'padding: 2px 0;' },
 							this._buildStatusBadge(status, { text: statusColor, bg: statusBg, border: statusBorder }, customModule?.statuses, canEditStatusPriority)
@@ -26208,7 +26513,7 @@ ${interpolatedPrompt}`;
 							))
 						),
 						$('div', { style: 'display: flex; align-items: center; padding: 2px 0;' },
-							this._buildPriorityValue(data.priority, canEditStatusPriority)
+							this._buildPriorityValue(data.priority, canEditPriority)
 						)
 					),
 					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildLabelsSidebarRow(data)] : []),
@@ -26228,11 +26533,13 @@ ${interpolatedPrompt}`;
 									)
 								))
 							),
-							$('span.sidebar-value', { style: 'color: #38bdf8; font-weight: 700; font-family: monospace;' }, agentModel)
+							// UI-100: also editable by hand (the sparkle still asks the AI)
+							((v: HTMLElement) => canEditAgentProfile ? this._agentModelEditable(v, agentModel) : v)($('span.sidebar-value', { style: 'display: inline-flex; align-items: center; color: #38bdf8; font-weight: 700; font-family: monospace;' }, agentModel))
 						),
 						$('div.sidebar-row', undefined,
 							$('span.sidebar-label', undefined, 'PROVIDER'),
-							$('span.sidebar-value', { style: 'text-transform: uppercase; font-size: 0.88em; color: #a78bfa; font-weight: 600;' }, agentProvider)
+							// UI-100: follows from the AI Model (set together with it), so not edited on its own
+							$('span.sidebar-value.agent-provider-value', { style: 'text-transform: uppercase; font-size: 0.88em; color: #a78bfa; font-weight: 600;', title: 'Set with the AI Model' }, agentProvider)
 						),
 						$('div.sidebar-row', undefined,
 							$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
@@ -26243,11 +26550,12 @@ ${interpolatedPrompt}`;
 									)
 								))
 							),
-							$('span.sidebar-value', { style: 'font-size: 0.88em;' }, agentRole)
+							((v: HTMLElement) => canEditAgentProfile ? this._agentRoleEditable(v, agentRole) : v)($('span.sidebar-value', { style: 'display: inline-flex; align-items: center; font-size: 0.88em;' }, agentRole))
 						),
 						$('div.sidebar-row', undefined,
 							$('span.sidebar-label', undefined, 'BOUND SCOPE'),
-							$('span.sidebar-value', { style: 'font-size: 0.88em; color: #34d399; font-weight: 600;' }, agentScopeName)
+							// UI-100: derived from where the agent is (its workspace), so read-only
+							$('span.sidebar-value.agent-scope-value', { style: 'font-size: 0.88em; color: #34d399; font-weight: 600;', title: 'The workspace the agent is in (move the agent to change it)' }, agentScopeName)
 						)
 					] : [
 						$('div.sidebar-row', undefined,

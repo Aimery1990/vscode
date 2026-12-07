@@ -34,7 +34,7 @@ export const TICKET_FIELD_VERSION_HASH_CHARS = 12;
 const CUSTOM_PREFIX = 'custom:';
 
 /** Keys of the standard fields: a custom field whose key would collide gets the `custom_` prefix. */
-const RESERVED_FIELD_KEYS: ReadonlySet<string> = new Set(['title', 'description', 'ticket_prompt', 'status', 'priority', 'labels', 'current_ai_agent', 'link_to']);
+const RESERVED_FIELD_KEYS: ReadonlySet<string> = new Set(['title', 'description', 'ticket_prompt', 'status', 'priority', 'labels', 'current_ai_agent', 'link_to', 'system_prompt', 'ai_model', 'ai_provider', 'agent_role']);
 
 function slug(value: string): string {
 	return value.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/_+/g, '_').replace(/^[_-]+|[_-]+$/g, '').slice(0, 80);

@@ -106,6 +106,10 @@ const TICKET_MD_STANDARD_FIELDS: ReadonlyMap<string, string> = new Map([
 	['Depends On', 'depends_on'],
 	['Update Status From Dependencies', 'update_status_from_dependencies'],
 	['Independent from Parent', 'independent_from_parent'],
+	// UI-100: an agent's profile (hand edits and AI edits are both in the history)
+	['AI Model', 'ai_model'],
+	['AI Provider', 'ai_provider'],
+	['Agent Role', 'agent_role'],
 ]);
 
 export const CUSTOM_FIELD_ID_PREFIX = 'custom:';
@@ -194,6 +198,8 @@ export function locateTicketFieldSpans(source: TicketFieldSource, content: strin
 
 	if (source === 'instruction.md') {
 		block('ticket_prompt', 'Ticket Prompt');
+		// UI-100: an agent's System Prompt
+		block('system_prompt', 'System Prompt');
 		return spans;
 	}
 

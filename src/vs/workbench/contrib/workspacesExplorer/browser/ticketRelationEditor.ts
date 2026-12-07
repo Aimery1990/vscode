@@ -265,8 +265,8 @@ export interface IValuePickerOptions {
 	readonly className: string;
 	readonly current: string | undefined;
 	readonly options: readonly IValuePickerOption[];
-	/** The first row: picking it clears the value (e.g. `Unassigned`). */
-	readonly unsetLabel: string;
+	/** The first row: picking it clears the value (e.g. `Unassigned`); none when the value cannot be cleared. */
+	readonly unsetLabel?: string;
 	readonly placeholder: string;
 	/** Saves the picked value (undefined: cleared); returns an error to show in the picker, else undefined. */
 	readonly pick: (value: string | undefined) => Promise<string | undefined>;
@@ -310,7 +310,7 @@ export function showValuePicker(o: IValuePickerOptions): ITicketPopover {
 		items = [];
 		const q = search.value.trim();
 		const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-		if (!q) {
+		if (!q && o.unsetLabel) {
 			row(o.unsetLabel, undefined);
 		}
 		const shown = o.options.filter(op => words.every(w => `${op.label} ${op.detail ?? ''}`.toLowerCase().includes(w)));
@@ -370,4 +370,93 @@ export function showValuePicker(o: IValuePickerOptions): ITicketPopover {
 	placePopover(o.anchor, picker, width, onOutside);
 	search.focus();
 	return { element: picker, close };
+}
+
+export interface ITextValueEditorOptions {
+	readonly anchor: HTMLElement;
+	/** The field name, shown as the editor title (e.g. `Agent Role`). */
+	readonly title: string;
+	/** CSS class of the editor (e.g. `agent-role-editor`). */
+	readonly className: string;
+	readonly value: string;
+	readonly placeholder: string;
+	/** One short line under the title. */
+	readonly hint?: string;
+	readonly maxLength?: number;
+	/** Saves the text; returns an error to show in the editor (it stays open, nothing is saved), else undefined. */
+	readonly save: (text: string) => Promise<string | undefined>;
+}
+
+/**
+ * UI-100: a one-line text editor under `anchor` (same look as the relation editors): the value, Cancel / Save; Enter
+ * saves, Escape cancels. An error of `save` is shown in the editor, which stays open.
+ */
+export function showTextValueEditor(o: ITextValueEditorOptions): ITicketPopover {
+	const doc = mainWindow.document;
+	const width = 300;
+	const input = $<HTMLInputElement>('input.anyag-themed-input.text-value-editor-input', { type: 'text', placeholder: o.placeholder, 'aria-label': o.title, style: `width: 100%; box-sizing: border-box; padding: 4px 6px; border-radius: 4px; font-size: 12px; ${THEMED_INPUT_COLORS}` });
+	input.value = o.value;
+	if (o.maxLength) {
+		input.maxLength = o.maxLength;
+	}
+	const error = $('div.text-value-editor-error', { role: 'alert', style: ERROR_STYLE });
+	const saveBtn = iconButton(Codicon.check, `Save ${o.title}`, true);
+	const cancelBtn = iconButton(Codicon.close, 'Cancel', false);
+	const editor = $(`div.text-value-editor.${o.className}`, { role: 'dialog', 'aria-label': o.title, style: `position: fixed; width: ${width}px; z-index: 10000; box-sizing: border-box; padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 8px; font-size: 12px; ${THEMED_MENU_COLORS}` },
+		$('div', { style: 'font-weight: 600;' }, o.title),
+		...(o.hint ? [$('div', { style: `font-size: 11px; line-height: 1.4; margin-top: -4px; ${THEMED_DESCRIPTION_COLOR}` }, o.hint)] : []),
+		input,
+		error,
+		$('div', { style: 'display: flex; justify-content: flex-end; gap: 6px;' }, cancelBtn, saveBtn)
+	);
+	const close = () => {
+		doc.removeEventListener('mousedown', onOutside, true);
+		editor.remove();
+	};
+	const onOutside = (e: MouseEvent) => {
+		if (!editor.contains(e.target as Node) && !o.anchor.contains(e.target as Node)) {
+			close();
+		}
+	};
+	let saving = false;
+	const save = async () => {
+		if (saving) {
+			return;
+		}
+		saving = true;
+		saveBtn.disabled = true;
+		error.style.display = 'none';
+		try {
+			const problem = await o.save(input.value);
+			if (problem) {
+				error.textContent = problem;
+				error.style.display = 'block';
+			} else {
+				close();
+			}
+		} catch (err) {
+			error.textContent = err instanceof Error ? err.message : String(err);
+			error.style.display = 'block';
+		} finally {
+			saving = false;
+			saveBtn.disabled = false;
+		}
+	};
+	saveBtn.onclick = () => { void save(); };
+	cancelBtn.onclick = () => close();
+	editor.onkeydown = e => {
+		e.stopPropagation();
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			close();
+			o.anchor.focus();
+		} else if (e.key === 'Enter' && e.target === input) {
+			e.preventDefault();
+			void save();
+		}
+	};
+	placePopover(o.anchor, editor, width, onOutside);
+	input.focus();
+	input.select();
+	return { element: editor, close };
 }

@@ -33,6 +33,13 @@ export interface IAgentItem {
 	updatedAt: number;
 }
 
+/** UI-100: profile values of an agent changed on its page (by hand or by the AI). */
+export interface IAgentProfilePatch {
+	readonly model?: IAgentModelReference;
+	readonly role?: string;
+	readonly systemPrompt?: string;
+}
+
 export interface IAgentCredential {
 	readonly id: string;
 	readonly name: string;
@@ -158,6 +165,11 @@ export interface IAgentsManagerService {
 	getAgent(id: string): Promise<IAgentItem | undefined>;
 	addAgent(agent: Omit<IAgentItem, 'id' | 'createdAt' | 'updatedAt'>, targetParentUri?: URI): Promise<IAgentItem>;
 	updateAgent(agent: IAgentItem): Promise<void>;
+	/**
+	 * UI-100: sets profile values of the registered agent whose folder is `folderPath` in the agent registry only (its
+	 * ticket files were written by the caller and are not rewritten). Returns false when no agent has that folder.
+	 */
+	updateAgentProfile(folderPath: string, patch: IAgentProfilePatch): Promise<boolean>;
 	removeAgent(id: string): Promise<void>;
 	ensureAgentFolder(id: string): Promise<URI | undefined>;
 	assignTaskToAgent(agentId: string, taskTitle: string, taskDescription?: string): Promise<void>;

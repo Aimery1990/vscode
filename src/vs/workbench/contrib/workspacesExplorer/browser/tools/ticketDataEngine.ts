@@ -8,7 +8,9 @@ import { basename, dirname, isEqual, relativePath } from '../../../../../base/co
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceChildItem, IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
-import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
+import { IAgentCredentialService, IAgentsManagerService, isNonChatModelId } from '../../../agentsManager/common/agentsManager.js';
+import { AGENT_SYSTEM_PROMPT_KEY, AgentProfileField, agentProfileFieldOfPath, applyAgentProfileUpdate, IAgentModelPick, IAgentProfileUpdateResult } from '../../common/agentProfile.js';
+import { agentModelChoices, isAgentTicketContent, syncAgentRegistry } from '../agentProfileOps.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ISqliteTableOperationOptions, ISqliteTableOperationResult, ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { createPendingTableDbWrite, decideTableDbWrite, effectiveTableAutoWriteDb, IPendingTableDbWrite, isExplicitTableDbOperation, parsePendingTableDbWrites, pendingTableDbWriteMessage, planOperateTableDbWrite, rowsAfterConfirmedWrite, TableDbWriteState } from '../../../customModules/common/tableDbWrite.js';
@@ -1567,7 +1569,14 @@ export class TicketDataEngine {
 		// skipped silently while the call still reported success. Checked before anything is written.
 		const updates: Record<string, unknown> = {};
 		const unknownPaths: string[] = [];
+		// UI-100: an agent's AI Model / Agent Role / System Prompt (the same writer as the agent page's hand editors)
+		const agentProfileUpdates: [AgentProfileField, unknown][] = [];
 		for (const [rawPath, rawVal] of Object.entries(options.updates || {})) {
+			const agentField = normalizeTicketUpdatePath(rawPath) === undefined ? agentProfileFieldOfPath(rawPath) : undefined;
+			if (agentField) {
+				agentProfileUpdates.push([agentField, rawVal]);
+				continue;
+			}
 			const special = ['/Labels', 'Labels', '/Attributes/Labels', '/Independent from Parent', 'Independent from Parent', '/Attributes/Independent from Parent'].find(k => k.toLowerCase() === rawPath.trim().toLowerCase());
 			const known = special ?? normalizeTicketUpdatePath(rawPath);
 			if (known === undefined) {
@@ -1577,7 +1586,7 @@ export class TicketDataEngine {
 			}
 		}
 		if (unknownPaths.length > 0) {
-			throw new Error(`Nothing was changed on ticket ${paths.ticketId}: unknown field path(s) ${unknownPaths.map(u => `'${u}'`).join(', ')}. Use /Title, /Description, /Status, /Priority, /Current AI Agent, /Labels, /Instructions/Ticket Prompt, /Instructions/Ticket Type Prompt, /Instructions/Instruction Notes or /Custom/<field>.`);
+			throw new Error(`Nothing was changed on ticket ${paths.ticketId}: unknown field path(s) ${unknownPaths.map(u => `'${u}'`).join(', ')}. Use /Title, /Description, /Status, /Priority, /Current AI Agent, /Labels, /Instructions/Ticket Prompt, /Instructions/Ticket Type Prompt, /Instructions/Instruction Notes or /Custom/<field> (an agent also has /Attributes/AI Model, /Attributes/Agent Role and /Instructions/System Prompt).`);
 		}
 		const ticketPath = wsUri ? this._ticketPathOf(wsUri, paths.folderUri) : paths.folderUri.fsPath;
 
@@ -1625,7 +1634,41 @@ export class TicketDataEngine {
 		if (options.independent_from_parent !== undefined) {
 			independent = coerceIndependentInput(options.independent_from_parent);
 		}
-		if (Object.keys(updates).length === 0 && newLabels === undefined && independent === undefined) {
+		let agentRegistry: IAgentProfileUpdateResult['registry'] | undefined;
+		if (agentProfileUpdates.length > 0) {
+			if (!isAgentTicketContent(ticketContent)) {
+				throw new Error(`Nothing was changed on ticket ${paths.ticketId}: ${agentProfileUpdates.map(([f]) => `'${f}'`).join(', ')} belong(s) to an agent and ${paths.ticketId} is not an agent.`);
+			}
+			let credentials: IAgentCredentialService | undefined;
+			try {
+				credentials = this.instantiationService?.invokeFunction?.(accessor => accessor.get(IAgentCredentialService));
+			} catch {
+				credentials = undefined; // no credential service: typed model ids are still accepted
+			}
+			const choices = await agentModelChoices(credentials);
+			let nextTicket = ticketContent;
+			let nextInstruction = instructionContent;
+			const registry: { model?: IAgentModelPick; role?: string; systemPrompt?: string } = {};
+			for (const [field, rawVal] of agentProfileUpdates) {
+				// CI-121: the System Prompt is prose (one list item per line)
+				const value = field === AGENT_SYSTEM_PROMPT_KEY && textNormalized ? normalizeItemLinesValue(rawVal, '/Instructions/System Prompt', textNormalized) : rawVal;
+				let r: IAgentProfileUpdateResult;
+				try {
+					r = applyAgentProfileUpdate({ ticketMd: nextTicket, instructionMd: nextInstruction, field, value, choices, isNonChatModelId });
+				} catch (err) {
+					throw new Error(`Nothing was changed on ticket ${paths.ticketId}: ${(err as Error).message}`);
+				}
+				nextTicket = r.ticketMd;
+				nextInstruction = r.instructionMd;
+				Object.assign(registry, r.registry);
+			}
+			ticketModified ||= nextTicket !== ticketContent;
+			instructionModified ||= nextInstruction !== instructionContent;
+			ticketContent = nextTicket;
+			instructionContent = nextInstruction;
+			agentRegistry = registry;
+		}
+		if (Object.keys(updates).length === 0 && newLabels === undefined && independent === undefined && agentProfileUpdates.length === 0) {
 			throw new Error('Nothing to update: pass `updates` (path -> value), `labels` and / or `independent_from_parent`.');
 		}
 		if (newLabels !== undefined) {
@@ -1795,6 +1838,9 @@ export class TicketDataEngine {
 		if (instructionModified) {
 			await writeTicketFile(this.fileService, paths.instructionMdUri, instructionContent, 'AI Agent');
 		}
+		if (agentRegistry) {
+			await syncAgentRegistry(this.agentsManagerService, paths.folderUri, agentRegistry);
+		}
 
 		// Sync .agents/entity_snapshot.json if present (e.g. Workflows or snapshots)
 		const snapshotUri = URI.joinPath(paths.folderUri, '.agents', 'entity_snapshot.json');
@@ -1861,6 +1907,7 @@ export class TicketDataEngine {
 				'worklog.md'
 			].filter(Boolean),
 			applied_updates: updates,
+			...(agentRegistry ? { agent_profile: { ...(agentRegistry.model ? { ai_model: agentRegistry.model.modelId, ai_provider: agentRegistry.model.providerId } : {}), ...(agentRegistry.role !== undefined ? { agent_role: agentRegistry.role } : {}), ...(agentRegistry.systemPrompt !== undefined ? { system_prompt: agentRegistry.systemPrompt } : {}) } } : {}),
 			...(newCustomFields.length > 0 ? {
 				new_custom_fields: newCustomFields,
 				new_custom_fields_note: `Value(s) stored under new key(s) ${newCustomFields.map(k => `'${k}'`).join(', ')}: this ticket's template does not define such a card${paths.ticketType ? ` (type '${paths.ticketType}')` : ''}. They are shown as extra cards only on a ticket without a template or of a built-in type; runs see them as {key}.`
