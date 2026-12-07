@@ -62,13 +62,14 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
-import { buildTableSqlWorkLog, effectiveTableColumns, ISqlStatementRecord, ISqlTableColumn, planTableHeaderUpdate, TableSqlActor } from '../../customModules/common/tableSqlLog.js';
+import { buildTableSqlWorkLog, effectiveTableColumns, formatSqlChangeLogEntry, hasWritingSqlStatements, ISqlStatementRecord, ISqlTableColumn, ITableSqlWorkLogRecord, planTableHeaderUpdate, SQL_CHANGE_LOG_FILE, SQL_CHANGE_LOG_FOLDER, SQL_CHANGE_LOG_HEADER, TableSqlActor } from '../../customModules/common/tableSqlLog.js';
+import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { isRowEditStatement, ITableRowKey, ITableRowStatement, rowEditFailureRecords } from '../../customModules/common/tableRowEdits.js';
 import { effectiveTableAutoWriteDb, ITableDbWriteChoice, keptTableValueOf, planSqlStatementDbWrite, TABLE_DB_WRITE_BUTTON, TABLE_DB_WRITE_BUTTONS, tableDbWriteWaitingPrompt } from '../../customModules/common/tableDbWrite.js';
 import { buildCheckTicketValue, effectiveCheckConfig, normalizeCheckTicketValue, pickCheckConfig, runCheckCard } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
-import { ITicketRunActivityService } from '../common/ticketRunActivity.js';
+import { ITicketRunActivityService, workflowTicketFolder } from '../common/ticketRunActivity.js';
 import { runStepDetailsFromResults } from '../common/ticketRunHistory.js';
 import { summarizeRunChecks } from '../common/ticketRunWithChildren.js';
 import { readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
@@ -447,14 +448,24 @@ export interface ISqliteTableOperationOptions {
 	 * each must change exactly `expectRows` rows, else everything is rolled back.
 	 */
 	rowStatements?: readonly ITableRowStatement[];
-	/** CI-54: write the statements this operation runs into the work log of this ticket (read-only ones are not logged). */
+	/**
+	 * CI-54 / CI-134: who runs the statements and whose work log gets them. Read-only statements are never logged. A
+	 * statement that changes the database is ALWAYS logged, also without this option: then as "User" with the action
+	 * `SQLite <action>`, into the ticket `ticketUri` / `workingDirUri` when it is one, else into the SQL Change Log.
+	 */
 	sqlLog?: ISqliteSqlLogOptions;
 }
 
 /** CI-54: where and as whom the SQL statements of one Data Table operation are logged. */
 export interface ISqliteSqlLogOptions {
-	/** The ticket folder whose work log gets the entry (nothing is logged when it is not a ticket). */
-	ticketUri: string | URI;
+	/**
+	 * The ticket folder whose work log gets the entry. A workflow file (`<ticket>/.agents/workflow.json`) means its
+	 * workflow ticket. Absent or not a ticket (CI-134): the entry goes into the SQL Change Log
+	 * (`<AnyAgent global folder>/logs/sql_changes.md`) instead.
+	 */
+	ticketUri?: string | URI;
+	/** CI-134: where the change is made when that is not a ticket, e.g. `Template designer, template "Job"`. */
+	source?: string;
 	actor: TableSqlActor;
 	actorName?: string;
 	/** The Data Table component (its label). */
@@ -494,6 +505,15 @@ export interface ISqliteTableOperationResult {
 	rowKey?: ITableRowKey;
 	/** CI-133, `load` / `edit_rows` on a table found by its row id: the row id of each row in `rows`. */
 	rowIds?: Array<number | null>;
+	/** CI-134: where the statements that changed the database were logged (a ticket's work log or the SQL Change Log). */
+	sqlLoggedTo?: ISqlLogDestination;
+}
+
+/** CI-134: where one operation's statements were logged. */
+export interface ISqlLogDestination {
+	readonly kind: 'ticket' | 'sql_change_log';
+	/** The ticket folder, or the SQL Change Log file. */
+	readonly uri: URI;
 }
 
 export interface ISshCommandOptions {
@@ -630,6 +650,9 @@ export interface ITicketWorkflowRuntimeService {
 	executeSqliteTableOperation(
 		options: ISqliteTableOperationOptions
 	): Promise<ISqliteTableOperationResult>;
+
+	/** CI-134: the SQL Change Log file (database changes made outside any ticket); undefined when it can not be resolved. */
+	getSqlChangeLogUri(): URI | undefined;
 
 	executeSshCommand(
 		options: ISshCommandOptions
@@ -8974,14 +8997,77 @@ atexit.register(_anyagent_capture_exit_output)
 			// CI-133: the change set failed before any statement ran: log it as a failed attempt all the same
 			result = { ...result, statements: rowEditFailureRecords(options.rowStatements ?? [], result.error || 'The database could not be opened.') };
 		}
-		if (options.sqlLog) {
-			await this._logTableSqlStatements(options.sqlLog, result, at, options.action === 'update_header' ? { before: beforeColumns ?? [], after: result.columns ?? [] } : undefined);
+		// CI-134: the one place every database change passes: a statement that changes the database is always logged,
+		// whether or not the caller said where (read-only statements are not)
+		if (hasWritingSqlStatements(result.statements)) {
+			const log: ISqliteSqlLogOptions = options.sqlLog ?? {
+				ticketUri: options.ticketUri ?? options.workingDirUri,
+				actor: 'User',
+				action: `SQLite ${options.action}`
+			};
+			if (!options.sqlLog) {
+				this.logService.warn(`[CI-134] SQLite '${options.action}' changed the database without log details from its caller; logged as "SQLite ${options.action}".`);
+			}
+			const loggedTo = await this._logTableSqlStatements(log, result, at, options.action === 'update_header' ? { before: beforeColumns ?? [], after: result.columns ?? [] } : undefined);
+			if (loggedTo) {
+				result = { ...result, sqlLoggedTo: loggedTo };
+			}
 		}
 		return result;
 	}
 
-	/** CI-54: one work-log entry with the statements of one Data Table operation (nothing for read-only ones). */
-	private async _logTableSqlStatements(log: ISqliteSqlLogOptions, result: ISqliteTableOperationResult, at: Date, columns?: { before: readonly ISqlTableColumn[]; after: readonly ISqlTableColumn[] }): Promise<void> {
+	getSqlChangeLogUri(): URI | undefined {
+		try {
+			return this.instantiationService.invokeFunction(accessor => {
+				const storage = accessor.get(IStorageService);
+				const home = accessor.get(IPathService).userHome({ preferLocal: true });
+				return URI.joinPath(getAnyAgentGlobalFolders(storage, home).root, SQL_CHANGE_LOG_FOLDER, SQL_CHANGE_LOG_FILE);
+			});
+		} catch {
+			return undefined;
+		}
+	}
+
+	private _sqlChangeLogQueue: Promise<unknown> = Promise.resolve();
+
+	/** CI-134: appends one entry to the SQL Change Log (entries are written one after the other). */
+	private _appendSqlChangeLog(record: ITableSqlWorkLogRecord, reason: string | undefined): Promise<URI | undefined> {
+		const run = async (): Promise<URI | undefined> => {
+			const uri = this.getSqlChangeLogUri();
+			if (!uri) {
+				return undefined;
+			}
+			let text = SQL_CHANGE_LOG_HEADER;
+			if (await this.fileService.exists(uri)) {
+				text = (await this.fileService.readFile(uri)).value.toString();
+			}
+			await this.fileService.writeFile(uri, VSBuffer.fromString(text.replace(/\s*$/, '\n') + formatSqlChangeLogEntry(record, reason)));
+			return uri;
+		};
+		const next = this._sqlChangeLogQueue.then(run, run);
+		this._sqlChangeLogQueue = next.catch(() => undefined);
+		return next;
+	}
+
+	/** CI-134: the ticket folder of a log target: a ticket folder, its `.agents` folder or a workflow file in it. */
+	private async _resolveSqlLogTicket(target: string | URI | undefined): Promise<URI | undefined> {
+		if (!target) {
+			return undefined;
+		}
+		let uri = this._toUri(target);
+		if (/\.(json|workflow)$/i.test(uri.path)) {
+			uri = uri.with({ path: URI.parse(workflowTicketFolder(uri.toString())).path });
+		} else if (/\/\.agents\/?$/.test(uri.path)) {
+			uri = URI.joinPath(uri, '..');
+		}
+		return await this.fileService.exists(URI.joinPath(uri, '.agents', 'ticket.md')) ? uri : undefined;
+	}
+
+	/**
+	 * CI-54: one work-log entry with the statements of one Data Table operation (nothing for read-only ones). CI-134:
+	 * into the ticket's work log, else into the SQL Change Log; returns where.
+	 */
+	private async _logTableSqlStatements(log: ISqliteSqlLogOptions, result: ISqliteTableOperationResult, at: Date, columns?: { before: readonly ISqlTableColumn[]; after: readonly ISqlTableColumn[] }): Promise<ISqlLogDestination | undefined> {
 		try {
 			const record = buildTableSqlWorkLog(result.statements, {
 				actor: log.actor,
@@ -8996,19 +9082,23 @@ atexit.register(_anyagent_capture_exit_output)
 				rolledBack: result.rolledBack,
 				beforeColumns: columns?.before,
 				afterColumns: columns ? (result.success ? columns.after : columns.before) : undefined,
-				secrets: log.secrets
+				secrets: log.secrets,
+				source: log.source
 			});
 			if (!record) {
-				return;
+				return undefined;
 			}
-			const ticket = this._toUri(log.ticketUri);
-			const isTicket = ticket.path.endsWith('/.agents') || await this.fileService.exists(URI.joinPath(ticket, '.agents', 'ticket.md'));
-			if (!isTicket) {
-				return;
+			const ticket = await this._resolveSqlLogTicket(log.ticketUri);
+			if (ticket) {
+				await new TicketWorklogStorage(this.fileService).saveWorklog(ticket, record, { customDate: at });
+				return { kind: 'ticket', uri: ticket };
 			}
-			await new TicketWorklogStorage(this.fileService).saveWorklog(ticket, record, { customDate: at });
+			const reason = log.ticketUri ? 'the change was not made for a ticket (its folder has no ticket)' : 'the change was not made for a ticket';
+			const file = await this._appendSqlChangeLog(record, reason);
+			return file ? { kind: 'sql_change_log', uri: file } : undefined;
 		} catch (err) {
 			console.error('[CI-54] Could not write the SQL statements into the work log:', err);
+			return undefined;
 		}
 	}
 

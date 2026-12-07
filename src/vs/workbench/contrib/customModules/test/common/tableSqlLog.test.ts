@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CREDENTIAL_MASK } from '../../common/credentialVault.js';
-import { buildTableSqlWorkLog, classifySqlStatement, describeTableHeaderPlan, ISqlStatementRecord, ITableSqlLogContext, planTableHeaderUpdate, splitSqlStatements, sqlStatementVerb, TABLE_SQL_ENTRY_KIND, writingSqlStatements } from '../../common/tableSqlLog.js';
+import { buildTableSqlWorkLog, classifySqlStatement, describeTableHeaderPlan, formatSqlChangeLogEntry, hasWritingSqlStatements, ISqlStatementRecord, ITableSqlLogContext, planTableHeaderUpdate, splitSqlStatements, sqlStatementVerb, TABLE_SQL_ENTRY_KIND, writingSqlStatements } from '../../common/tableSqlLog.js';
 
 const AT = new Date(2026, 11, 1, 9, 5, 7);
 const ctx = (over: Partial<ITableSqlLogContext> = {}): ITableSqlLogContext => ({ actor: 'User', component: 'Items', action: 'Run SQL statement', dbPath: '/tmp/ci54/items.sqlite', table: 'items', at: AT, success: true, ...over });
@@ -187,5 +187,22 @@ suite('CI-54 Data Table SQL log', () => {
 		assert.deepStrictEqual(writingSqlStatements('SELECT 1; UPDATE items SET name = \'a;b\''), ['UPDATE items SET name = \'a;b\'']);
 		assert.strictEqual(writingSqlStatements('DROP TABLE items').length, 1);
 		assert.strictEqual(writingSqlStatements('  -- only a comment ;  ').length, 0);
+	});
+
+	test('CI-134: writing statements are told from read-only ones', () => {
+		assert.strictEqual(hasWritingSqlStatements(undefined), false);
+		assert.strictEqual(hasWritingSqlStatements([{ sql: 'SELECT 1' }, { sql: 'PRAGMA table_info(t)' }, { sql: '  ' }]), false);
+		assert.strictEqual(hasWritingSqlStatements([{ sql: 'SELECT 1' }, { sql: 'DELETE FROM t' }]), true);
+		assert.strictEqual(hasWritingSqlStatements([{ sql: 'CREATE TABLE t (a TEXT)' }]), true);
+		assert.strictEqual(hasWritingSqlStatements([{ sql: 'PRAGMA user_version = 3' }]), true);
+	});
+
+	test('CI-134: the source line and the SQL Change Log entry', () => {
+		const rec = buildTableSqlWorkLog([{ sql: 'ALTER TABLE items ADD COLUMN note TEXT' }], ctx({ source: 'Template designer, template "Job"', action: 'Apply columns to database' }))!;
+		assert.ok(rec.update_details.includes('- Who: User\n- Source: Template designer, template "Job"\n- Action: Apply columns to database'), rec.update_details);
+		const entry = formatSqlChangeLogEntry(rec, 'the change was not made for a ticket');
+		assert.ok(entry.startsWith('\n---\n\n## Data Table "Items": ALTER TABLE ADD COLUMN on table "items"\n'), entry);
+		assert.ok(entry.includes('- Logged here because: the change was not made for a ticket\n- When: 2026-12-01 09:05:07'), entry);
+		assert.ok(!buildTableSqlWorkLog([{ sql: 'DELETE FROM items' }], ctx())!.update_details.includes('- Source:'), 'no source line without a source');
 	});
 });

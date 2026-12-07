@@ -17017,8 +17017,11 @@ ${rawErr}
 				return hints;
 			};
 			// CI-54: every SQL statement this card runs goes into the ticket's work log
-			const sqlLogFor = (action: string, beforeColumns?: ISqliteSqlLogOptions['beforeColumns']): ISqliteSqlLogOptions | undefined =>
-				this._entityUri && !this._isPreviewMode ? { ticketUri: this._entityUri, actor: 'User', component: fieldKey, action, beforeColumns } : undefined;
+			// CI-134: a template preview is not a ticket: its database changes go into the SQL Change Log
+			const sqlLogFor = (action: string, beforeColumns?: ISqliteSqlLogOptions['beforeColumns']): ISqliteSqlLogOptions =>
+				this._entityUri && !this._isPreviewMode
+					? { ticketUri: this._entityUri, actor: 'User', component: fieldKey, action, beforeColumns }
+					: { actor: 'User', component: fieldKey, action, beforeColumns, source: 'Template preview' };
 
 			const normalizeColDataType = (dt?: string): string => {
 				const raw = (dt || 'TEXT').trim().toUpperCase();

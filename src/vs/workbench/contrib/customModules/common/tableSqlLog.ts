@@ -365,6 +365,8 @@ export interface ITableSqlLogContext {
 	readonly afterColumns?: readonly ISqlTableColumn[];
 	/** Secret values to mask wherever they appear (CI-34). */
 	readonly secrets?: readonly string[];
+	/** CI-134: where the change was made when that is not a ticket, e.g. `Template designer, template "Job"`. */
+	readonly source?: string;
 }
 
 /** The fields of an `IWorklogRecord` (ticketWorklogStorage) this entry fills. */
@@ -467,6 +469,7 @@ export function buildTableSqlWorkLog(statements: readonly ISqlStatementRecord[] 
 	const lines: string[] = [
 		`- When: ${when}`,
 		`- Who: ${who}`,
+		...(ctx.source ? [`- Source: ${ctx.source}`] : []),
 		`- Action: ${ctx.action}${ctx.component ? ` (${component})` : ''}`,
 		`- Database: ${ctx.dbPath}`,
 		`- Table: ${ctx.table}`,
@@ -508,6 +511,39 @@ export function buildTableSqlWorkLog(statements: readonly ISqlStatementRecord[] 
 		actor_name: ctx.actorName,
 		entry_kind: TABLE_SQL_ENTRY_KIND
 	};
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// CI-134: the SQL Change Log (changes made outside any ticket)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** True when at least one statement changes the database (INSERT / UPDATE / DELETE / CREATE / ALTER / DROP ...). */
+export function hasWritingSqlStatements(statements: readonly ISqlStatementRecord[] | undefined): boolean {
+	return (statements ?? []).some(s => s && typeof s.sql === 'string' && s.sql.trim() && classifySqlStatement(s.sql) !== 'read');
+}
+
+/** The SQL Change Log is `<AnyAgent global folder>/logs/sql_changes.md`. */
+export const SQL_CHANGE_LOG_FOLDER = 'logs';
+export const SQL_CHANGE_LOG_FILE = 'sql_changes.md';
+
+/** The first lines of a new SQL Change Log file. */
+export const SQL_CHANGE_LOG_HEADER = [
+	'# SQL Change Log',
+	'',
+	'Every SQL statement that changed a database outside a ticket: the template designer, a template preview, a component',
+	'run that does not belong to a ticket. Changes made for a ticket (its run, its workflow, its page, the AI tools) are in',
+	'that ticket\'s work log instead. Read-only queries are not listed.',
+	''
+].join('\n');
+
+/** One SQL Change Log entry (Markdown): `## <summary>` and the same lines as the ticket work-log entry. */
+export function formatSqlChangeLogEntry(record: ITableSqlWorkLogRecord, reason?: string): string {
+	const lines = ['', '---', '', `## ${record.update_summary}`, ''];
+	if (reason) {
+		lines.push(`- Logged here because: ${reason}`);
+	}
+	lines.push(record.update_details, '');
+	return lines.join('\n');
 }
 
 // ---------------------------------------------------------------------------------------------------------------

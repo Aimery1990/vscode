@@ -53,7 +53,7 @@ import { IAgentsManagerService, IAgentCredentialService, IAgentItem, IAgentCrede
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { openComponentDetail } from './componentDetailEditorInput.js';
-import { ITicketWorkflowRuntimeService, findUnresolvedTemplateVariables } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { ISqliteSqlLogOptions, ISqliteTableOperationResult, ITicketWorkflowRuntimeService, findUnresolvedTemplateVariables } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { describeTableHeaderPlan, PAGE_SQL_READ_ONLY_MESSAGE, planTableHeaderUpdate, writingSqlStatements } from '../common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from './pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
@@ -12502,6 +12502,20 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					};
 					referenceChipRefreshers.push(renderTableParamChips);
 
+					// CI-134: the template designer changes a database outside any ticket: its statements go into the SQL Change Log
+					// (the component settings of a Freestyle ticket, `freestyle-component::<ticket>::<field>`, log into that ticket)
+					const designerSqlLog = (action: string, beforeColumns?: ISqliteSqlLogOptions['beforeColumns']): ISqliteSqlLogOptions => {
+						const moduleId = this.input instanceof CustomModuleSchemaEditorInput ? this.input.moduleId : '';
+						const freestyle = /^freestyle-component::(.+)::[^:]+$/.exec(moduleId);
+						if (freestyle) {
+							return { ticketUri: URI.parse(freestyle[1]), actor: 'User', component: field.label || field.id, action: `${action} (component settings)`, beforeColumns };
+						}
+						const templateName = this.input instanceof CustomModuleSchemaEditorInput ? (this.input.moduleName || moduleId) : '';
+						return { actor: 'User', component: field.label || field.id, action, beforeColumns, source: templateName ? `Template designer, template "${templateName}"` : 'Template designer' };
+					};
+					const sqlLoggedNote = (res: ISqliteTableOperationResult): string =>
+						res.sqlLoggedTo ? ` Statements logged in ${res.sqlLoggedTo.kind === 'ticket' ? 'the ticket work log' : 'the SQL Change Log'}.` : '';
+
 					// Step 3: SQLite Direct Operation Bar (Save / Update / Load / Delete Data)
 					const dbOpsBar = append(dbSection, $('div', {
 						style: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.06);'
@@ -12517,6 +12531,25 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}));
 					append(loadFromDbBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.cloudDownload)));
 					append(loadFromDbBtn, $('span', {}, 'Load from SQLite'));
+
+					// CI-134: database changes made here are logged in the SQL Change Log; this opens it
+					const sqlChangeLogBtn = append(dbOpsButtons, $('button.monaco-button', {
+						type: 'button',
+						style: 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 4px; background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, rgba(255, 255, 255, 0.15)); cursor: pointer; display: inline-flex; align-items: center; gap: 5px;',
+						title: 'Open the SQL Change Log: every statement that changed a database from the template designer (or anywhere outside a ticket)'
+					}));
+					append(sqlChangeLogBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.history)));
+					append(sqlChangeLogBtn, $('span', {}, 'SQL Change Log'));
+					sqlChangeLogBtn.onclick = async () => {
+						const logUri = this._ticketWorkflowRuntimeService?.getSqlChangeLogUri();
+						const logFileService = this._instantiationService.invokeFunction(accessor => accessor.get(IFileService));
+						if (!logUri || !(await logFileService.exists(logUri))) {
+							this.notificationService.info('The SQL Change Log is empty: no database has been changed outside a ticket yet.');
+							return;
+						}
+						const editorService = this._instantiationService.invokeFunction(accessor => accessor.get(IEditorService));
+						await editorService.openEditor({ resource: logUri, options: { pinned: true } });
+					};
 
 					const dbOpStatusEl = append(dbOpsBar, $('span', {
 						style: 'font-size: 10.5px; color: #94a3b8; font-family: var(--vscode-editor-font-family, monospace);'
@@ -13078,7 +13111,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								tableName: resolvedTable,
 								action: 'update_header',
 								columns: field.tableColumns || [],
-								rows: field.tableRows || []
+								rows: field.tableRows || [],
+								sqlLog: designerSqlLog('Confirm Table (create the INPUTS parameter table)')
 							});
 							if (reqSeq !== schemaLoadSeq) {
 								return;
@@ -13096,7 +13130,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								renderGridTable();
 								updateSchemaDiffBanner();
 								await this._persistCurrentModule();
-								dbOpStatusEl.textContent = `Bound INPUTS parameter ${rawExpr} -> created/verified table '${resolvedTable}' in SQLite.`;
+								dbOpStatusEl.textContent = `Bound INPUTS parameter ${rawExpr} -> created/verified table '${resolvedTable}' in SQLite.${sqlLoggedNote(createRes)}`;
 								dbOpStatusEl.style.color = '#34d399';
 								this.notificationService.info(`Confirmed INPUTS parameter ${rawExpr}: table '${resolvedTable}' is ready in SQLite.`);
 							} else {
@@ -13366,7 +13400,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							rows: field.tableRows || [],
 							ddlStatements: plan.statements,
 							limit: pageSize,
-							offset: (currentPage - 1) * pageSize
+							offset: (currentPage - 1) * pageSize,
+							sqlLog: designerSqlLog('Apply columns to database', dbCols)
 						});
 						if (reqSeq !== schemaLoadSeq) {
 							return;
@@ -13390,9 +13425,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							updateStatsBadge();
 							this._syncDraft();
 							await this._persistCurrentModule();
-							dbOpStatusEl.textContent = updateRes.message || `Updated header for '${tblName}'.`;
+							dbOpStatusEl.textContent = (updateRes.message || `Updated header for '${tblName}'.`) + sqlLoggedNote(updateRes);
 							dbOpStatusEl.style.color = '#34d399';
-							this.notificationService.info(updateRes.message || `Updated table header for '${tblName}'.`);
+							this.notificationService.info((updateRes.message || `Updated table header for '${tblName}'.`) + sqlLoggedNote(updateRes));
 						} else {
 							dbOpStatusEl.textContent = `Error: ${updateRes.error || 'Header update failed'}`;
 							dbOpStatusEl.style.color = '#f87171';
