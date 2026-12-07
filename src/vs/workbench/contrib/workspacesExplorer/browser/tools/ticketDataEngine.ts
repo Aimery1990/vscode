@@ -43,6 +43,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { assertNoParentPath, assertNoUpdateStatusFromDependencies, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
 import { TicketRelationOps } from '../ticketRelationOps.js';
 import { readDependsOn } from '../../common/ticketDependencies.js';
+import { coerceRunAfterInput, readRunAfterChildren, readRunAfterDependencies, setRunAfterChildrenLine, setRunAfterDependenciesLine } from '../../common/ticketAutoRun.js';
 import { parseMultiselectValue, splitRangeValue, toNativeDateValue } from '../../../customModules/common/inputComponentDisplay.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
@@ -65,6 +66,10 @@ function invalidRelationsOf(ticketMd: string): { invalid_relations?: Partial<Rec
 	}
 	return Object.keys(out).length > 0 ? { invalid_relations: out } : {};
 }
+
+/** CI-132: the update paths of the run switches. */
+const RUN_AFTER_DEPENDENCIES_PATHS = ['/Run After Dependencies', 'Run After Dependencies', '/Attributes/Run After Dependencies'];
+const RUN_AFTER_CHILDREN_PATHS = ['/Run After Children', 'Run After Children', '/Attributes/Run After Children'];
 
 function coerceIndependentInput(value: unknown): boolean {
 	return typeof value === 'boolean' ? value : isIndependentValue(value === null || value === undefined ? '' : String(value));
@@ -144,6 +149,10 @@ export interface IUpdateTicketToolOptions {
 	labels?: string[];
 	/** CI-64: Independent from Parent (true: the ticket does not count toward its parent's completion). */
 	independent_from_parent?: boolean;
+	/** CI-132: Run After Dependencies (true: run this ticket after the tickets it depends on pass). */
+	run_after_dependencies?: boolean;
+	/** CI-132: Run After Children (true: run this ticket after its counted children pass). */
+	run_after_children?: boolean;
 	worklog_record: IWorklogRecord;
 }
 
@@ -155,6 +164,8 @@ export interface IManageLinksToolOptions {
 	worklog_record: IWorklogRecord;
 	/** `link` (default): Link To / Linked By. `depends_on` (CI-59): the sources' Depends On lists. */
 	link_type?: 'link' | 'depends_on';
+	/** CI-132: link_type depends_on only: sets the sources' Run After Dependencies switch. */
+	run_after_dependencies?: boolean;
 }
 
 export interface IMoveTicketToolOptions {
@@ -1110,7 +1121,7 @@ export class TicketDataEngine {
 		const value = this._extractFieldByPath(fullData, fieldPath);
 		if (value === undefined) {
 			const custom = Object.keys((fullData.self_defined_data as IJsonObject | undefined) || {});
-			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Ticket Path, /Parent Ticket ID, /Link To, /Linked By, /Depends On${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
+			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Ticket Path, /Parent Ticket ID, /Link To, /Linked By, /Depends On, /Run After Dependencies, /Run After Children${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
 		}
 		return value;
 	}
@@ -1195,8 +1206,12 @@ export class TicketDataEngine {
 				linked_by: parseTicketIdList(parsedTicket.linkedBy).join(', ') || 'None',
 				// ANYAG-0365: the tickets this one depends on (CI-131: a record only, it never changes the status)
 				depends_on: readDependsOn(ticketContent).join(', ') || 'None',
+				// CI-132: whether this ticket runs after the tickets it depends on pass (effective: false without valid entries)
+				run_after_dependencies: readRunAfterDependencies(ticketContent),
 				...invalidRelationsOf(ticketContent)
 			},
+			// CI-132: whether this ticket runs after its counted children pass (effective: false when Follow Children is off)
+			run_after_children: readRunAfterChildren(ticketContent),
 			attachments: parsedTicket.attachments,
 			prompts: {
 				ticket_type_prompt: parsedInstruction.typePrompt || '',
@@ -1574,7 +1589,7 @@ export class TicketDataEngine {
 				agentProfileUpdates.push([agentField, rawVal]);
 				continue;
 			}
-			const special = ['/Labels', 'Labels', '/Attributes/Labels', '/Independent from Parent', 'Independent from Parent', '/Attributes/Independent from Parent'].find(k => k.toLowerCase() === rawPath.trim().toLowerCase());
+			const special = ['/Labels', 'Labels', '/Attributes/Labels', '/Independent from Parent', 'Independent from Parent', '/Attributes/Independent from Parent', ...RUN_AFTER_DEPENDENCIES_PATHS, ...RUN_AFTER_CHILDREN_PATHS].find(k => k.toLowerCase() === rawPath.trim().toLowerCase());
 			const known = special ?? normalizeTicketUpdatePath(rawPath);
 			if (known === undefined) {
 				unknownPaths.push(rawPath);
@@ -1631,6 +1646,27 @@ export class TicketDataEngine {
 		if (options.independent_from_parent !== undefined) {
 			independent = coerceIndependentInput(options.independent_from_parent);
 		}
+		// CI-132: the run switches (a path in `updates`, or the boolean parameter, which wins)
+		let runAfterDependencies: boolean | undefined;
+		let runAfterChildren: boolean | undefined;
+		for (const p of RUN_AFTER_DEPENDENCIES_PATHS) {
+			if (Object.keys(updates).includes(p)) {
+				runAfterDependencies = coerceRunAfterInput(updates[p]);
+				delete updates[p];
+			}
+		}
+		for (const p of RUN_AFTER_CHILDREN_PATHS) {
+			if (Object.keys(updates).includes(p)) {
+				runAfterChildren = coerceRunAfterInput(updates[p]);
+				delete updates[p];
+			}
+		}
+		if (options.run_after_dependencies !== undefined) {
+			runAfterDependencies = coerceRunAfterInput(options.run_after_dependencies);
+		}
+		if (options.run_after_children !== undefined) {
+			runAfterChildren = coerceRunAfterInput(options.run_after_children);
+		}
 		let agentRegistry: IAgentProfileUpdateResult['registry'] | undefined;
 		if (agentProfileUpdates.length > 0) {
 			if (!isAgentTicketContent(ticketContent)) {
@@ -1665,8 +1701,25 @@ export class TicketDataEngine {
 			instructionContent = nextInstruction;
 			agentRegistry = registry;
 		}
-		if (Object.keys(updates).length === 0 && newLabels === undefined && independent === undefined && agentProfileUpdates.length === 0) {
-			throw new Error('Nothing to update: pass `updates` (path -> value), `labels` and / or `independent_from_parent`.');
+		if (Object.keys(updates).length === 0 && newLabels === undefined && independent === undefined && runAfterDependencies === undefined && runAfterChildren === undefined && agentProfileUpdates.length === 0) {
+			throw new Error('Nothing to update: pass `updates` (path -> value), `labels`, `independent_from_parent`, `run_after_dependencies` and / or `run_after_children`.');
+		}
+		if (runAfterDependencies !== undefined || runAfterChildren !== undefined) {
+			const type = (readTopLevelMetadata(ticketContent, 'Ticket Type') || readTopLevelMetadata(ticketContent, 'Type') || '').trim().toLowerCase();
+			if (type === 'workspace') {
+				throw new Error('Run After Dependencies / Run After Children do not apply to a workspace root ticket (it never runs automatically).');
+			}
+			let next = ticketContent;
+			if (runAfterDependencies !== undefined) {
+				next = setRunAfterDependenciesLine(next, runAfterDependencies);
+			}
+			if (runAfterChildren !== undefined) {
+				next = setRunAfterChildrenLine(next, runAfterChildren);
+			}
+			if (next !== ticketContent) {
+				ticketContent = next;
+				ticketModified = true;
+			}
 		}
 		if (newLabels !== undefined) {
 			ticketContent = setTicketLabelsLine(ticketContent, newLabels);
@@ -1910,6 +1963,9 @@ export class TicketDataEngine {
 				new_custom_fields_note: `Value(s) stored under new key(s) ${newCustomFields.map(k => `'${k}'`).join(', ')}: this ticket's template does not define such a card${paths.ticketType ? ` (type '${paths.ticketType}')` : ''}. They are shown as extra cards only on a ticket without a template or of a built-in type; runs see them as {key}.`
 			} : {}),
 			...(independent !== undefined ? { independent_from_parent: independent } : {}),
+			// CI-132: the effective values after the update (false without valid Depends On entries / with Follow Children off)
+			...(runAfterDependencies !== undefined ? { run_after_dependencies: readRunAfterDependencies(ticketContent) } : {}),
+			...(runAfterChildren !== undefined ? { run_after_children: readRunAfterChildren(ticketContent) } : {}),
 			...(textNormalized && textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
 			...(statusWarning ? { status_warning: statusWarning } : {}),
 			...(newLabels !== undefined ? { labels: newLabels, ...this._undefinedLabelsWarning(newLabels, await this.workspacesExplorerService.getWorkspaceLabels(paths.folderUri)) } : {}),
@@ -2002,7 +2058,12 @@ export class TicketDataEngine {
 		if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
 		const asList = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : (typeof v === 'string' && v.trim() ? v.split(',').map(x => x.trim()) : []);
 		const linkType = options.link_type === 'depends_on' ? 'depends_on' : 'link';
-		const res = await this.relationOps.manageLinks(wsUri, asList(options.source_ticket_ids), asList(options.target_ticket_ids), options.action, linkType, 'AI Agent');
+		const runAfter = options.run_after_dependencies;
+		if (runAfter !== undefined && runAfter !== null && linkType !== 'depends_on') {
+			throw new Error('Nothing was changed: run_after_dependencies applies to link_type \'depends_on\' only.');
+		}
+		const res = await this.relationOps.manageLinks(wsUri, asList(options.source_ticket_ids), asList(options.target_ticket_ids), options.action, linkType, 'AI Agent',
+			runAfter !== undefined && runAfter !== null ? { runAfterDependencies: coerceRunAfterInput(runAfter) } : undefined);
 
 		// the AI's work log record on every ticket that changed
 		const worklogFailed: string[] = [];
@@ -2403,7 +2464,7 @@ export class TicketDataEngine {
 			const hit = Object.keys(o).find(k => norm(k) === want);
 			if (hit !== undefined) { return o[hit]; }
 			const links = o['links'];
-			if ((want === 'link_to' || want === 'linked_by' || want === 'depends_on' || want === 'invalid_relations') && links && typeof links === 'object') {
+			if ((want === 'link_to' || want === 'linked_by' || want === 'depends_on' || want === 'run_after_dependencies' || want === 'invalid_relations') && links && typeof links === 'object') {
 				return (links as IJsonObject)[want];
 			}
 			return undefined;

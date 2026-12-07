@@ -9,7 +9,7 @@ import { removeTicketLinkSectionLine, setTicketLinkSectionLine } from './ticketD
 /**
  * Follow Children (CI-62) and Independent from Parent (CI-64): the stored per-ticket switches and how a child counts.
  * CI-131: they no longer change any status (a ticket's status comes only from its own run); the switches and lines stay
- * as they are, for a later "run this ticket when its children finish".
+ * as they are. CI-132: with Run After Children on, a parent runs once its counted children passed (ticketAutoRun.ts).
  *
  * A child's outcome follows its status category (Done → success; Blocked or the UI-20 failing marker → failure;
  * Todo / In Progress → unfinished). Removed children are ignored. No field value is judged (CI-72).

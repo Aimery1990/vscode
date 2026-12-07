@@ -12,6 +12,7 @@ import { ITicketChangeActor, TicketChangeActorInput, toTicketChangeActor } from 
 import { readTicketStatus } from '../common/workspaceLifecycle.js';
 import { flattenTicketSubtree } from '../common/ticketSearch.js';
 import { parseTicketTimestamp } from '../common/ticketRecency.js';
+import { setRunAfterDependenciesLine } from '../common/ticketAutoRun.js';
 import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder.js';
 import { readTicketFileResolved, ticketConfigDirOf } from './ticketFieldFiles.js';
 import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
@@ -228,6 +229,10 @@ export interface IManageTicketLinksResult {
 	 * of the changed tickets, per ticket and field. They are no links: never part of `before` / `after`.
 	 */
 	invalid_links: { ticket_id: string; ticket_path: string; workspace_id?: string; field: TicketRelationField; ids: string[] }[];
+	/** CI-132: link_type depends_on with the switch given: the value set on every source ("Run After Dependencies"). */
+	run_after_dependencies?: boolean;
+	/** CI-132: the sources whose Run After Dependencies line changed. */
+	run_after_dependencies_changed?: string[];
 }
 
 /** A ticket reference (ID or Ticket Path, e.g. `ANYAG-0001/ANYAG-0003`) that does not name exactly one ticket. */
@@ -635,9 +640,9 @@ export class TicketRelationOps {
 	 * {@link TicketRelationValidationError} lists the bad references. A link change writes both sides: added targets get
 	 * the source in their Linked By, dropped targets (remove, or left out by set) lose it. Each ticket is written once,
 	 * recorded as `actor`. UI-102: a target may be a ticket of another managed workspace (see {@link resolveRelationRef});
-	 * its Linked By is written in its own workspace folder. CI-131: Depends On is a record only (no status switch).
+	 * its Linked By is written in its own workspace folder. CI-131: Depends On changes no status. CI-132: `options.runAfterDependencies` sets the sources' Run After Dependencies switch.
 	 */
-	async manageLinks(workspaceRoot: URI, sourceRefs: readonly string[], targetRefs: readonly string[], action: TicketLinkAction, linkType: 'link' | 'depends_on', actor: TicketChangeActorInput): Promise<IManageTicketLinksResult> {
+	async manageLinks(workspaceRoot: URI, sourceRefs: readonly string[], targetRefs: readonly string[], action: TicketLinkAction, linkType: 'link' | 'depends_on', actor: TicketChangeActorInput, options?: { readonly runAfterDependencies?: boolean }): Promise<IManageTicketLinksResult> {
 		if (!['add_links', 'remove_links', 'set_links'].includes(action)) {
 			throw new TicketRelationValidationError(`Unknown action '${action}': use add_links, remove_links or set_links.`, []);
 		}
@@ -724,10 +729,20 @@ export class TicketRelationOps {
 			return r;
 		};
 
+		const runAfterChanged: string[] = [];
 		if (linkType === 'depends_on') {
 			for (const s of sources) {
 				const ids = targetIds.map(i => i.toUpperCase()).filter(i => !sameTicketId(i, s.id));
 				await edit(s, 'Depends On', action === 'add_links' ? { add: ids } : action === 'remove_links' ? { remove: ids } : { set: ids });
+				if (options?.runAfterDependencies !== undefined) {
+					// CI-132: the source's "Run this ticket after the tickets above finish" switch, in the same write
+					const p = await planFor(s);
+					const next = setRunAfterDependenciesLine(p.text, options.runAfterDependencies);
+					if (next !== p.text) {
+						p.text = next;
+						runAfterChanged.push(s.id);
+					}
+				}
 			}
 		} else {
 			for (const s of sources) {
@@ -751,7 +766,8 @@ export class TicketRelationOps {
 		}
 
 		const result: IManageTicketLinksResult = {
-			success: true, action, link_type: linkType, sources: sources.map(s => s.id), source_paths: sources.map(s => s.ticketPath), targets: targetIds, changes: [], unchanged: [], failed: [], invalid_links: []
+			success: true, action, link_type: linkType, sources: sources.map(s => s.id), source_paths: sources.map(s => s.ticketPath), targets: targetIds, changes: [], unchanged: [], failed: [], invalid_links: [],
+			...(linkType === 'depends_on' && options?.runAfterDependencies !== undefined ? { run_after_dependencies: options.runAfterDependencies, run_after_dependencies_changed: runAfterChanged } : {})
 		};
 		const touchedRoots: URI[] = [workspaceRoot];
 		for (const [t, p] of plans) {

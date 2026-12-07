@@ -230,7 +230,7 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 		};
 		this._track(this._history.update(runId, { outcome: info.outcome, endedAt, waitingAt: undefined, ...(info.failedStep ? { failedStep: info.failedStep } : {}), ...(error ? { error } : {}), ...checks }, details), 'record a run end');
 		if (run) {
-			this._onDidChangeRunState.fire({ ticketUri: run.ticketUri, workspace: run.workspace, state: 'ended', run: { ...run } });
+			this._onDidChangeRunState.fire({ ticketUri: run.ticketUri, workspace: run.workspace, state: 'ended', run: { ...run }, outcome: info.outcome });
 		}
 	}
 

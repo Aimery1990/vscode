@@ -14,8 +14,8 @@ import { FollowedOutcome } from './ticketFollowChildren.js';
  * - none: no counted child.
  *
  * CI-131: this no longer sets any status. A ticket's status comes only from its own run ("After a run"); neither
- * Follow Children nor Depends On changes it. The check is kept (pure, read only) for a later "run this ticket when its
- * children finish" (TicketDependencyUpdater.describeCompletion reads a ticket and evaluates it here).
+ * Follow Children nor Depends On changes it (CI-132: they may start a run instead, see ticketAutoRun.ts). The check is
+ * kept (pure, read only; TicketDependencyUpdater.describeCompletion reads a ticket and evaluates it here).
  *
  * This module is the pure part: the evaluation and its sentences.
  */

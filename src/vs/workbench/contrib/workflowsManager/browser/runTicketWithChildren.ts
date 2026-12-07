@@ -9,6 +9,7 @@ import { hasCheckComponent, TicketRunBy } from '../../workspacesExplorer/common/
 import { readIndependentFromParent } from '../../workspacesExplorer/common/ticketFollowChildren.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { ITicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
+import { markPlannedInBatch } from '../common/ticketRunActivity.js';
 import { allTreeNodes, IExternalTicket, IRunPlan, IRunTreeNode, IRunCheckResult, IRunWithChildrenItem, IRunWithChildrenSummary, RunWithChildrenSelection, summarizeRunChecks, summarizeRunWithChildren } from '../common/ticketRunWithChildren.js';
 import { countStepOutcomes } from '../common/stepOutcome.js';
 import { IRunCompletionStatusDeps, loadTicketComponentFields } from './runCompletionStatus.js';
@@ -226,67 +227,77 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 		const enabled = fields.filter(f => f.type === 'check' && f.disabled !== true && f.disabled !== 'true').length;
 		return summarizeRunChecks(result.stepResults, enabled);
 	};
-	for (let i = 0; i < plan.order.length; i++) {
-		const entry = plan.order[i];
-		const base = { id: entry.id, isRoot: entry.isRoot, pass: entry.pass, ...(entry.external ? { external: true } : {}) };
-		if (args.isCancelled?.()) {
-			record(i, { ...base, outcome: 'cancelled' });
-			continue;
-		}
-		args.onProgress?.(i + 1, plan.order.length, entry.id);
-		let waitingAt: string | undefined;
-		let onWaiting: (() => void) | undefined;
-		const waiting = new Promise<void>(resolve => { onWaiting = resolve; });
-		const markWaiting = (info: { fieldType: string; fieldLabel: string }) => {
-			if (info.fieldType === 'button_group' && waitingAt === undefined) {
-				waitingAt = info.fieldLabel;
-				onWaiting?.();
-			}
-		};
-		const run = runtime.runTicket({
-			workspaceUri: args.workspaceUri,
-			ticketIdOrPath: entry.folder,
-			runBy: args.runBy,
-			runByName: args.runByName,
-			...(entry.isRoot && args.rootInputParams ? { inputParams: args.rootInputParams } : {}),
-			runBatchId: batchId,
-			runBatchRootId: rootId,
-			isCancelled: args.isCancelled,
-			onStepMessage: markWaiting
-		});
-		const ended: { readonly kind: 'ended'; readonly result: ITicketRunResult | undefined } | { readonly kind: 'waiting' } = await Promise.race([
-			run.then(r => ({ kind: 'ended' as const, result: r }), () => ({ kind: 'ended' as const, result: undefined })),
-			waiting.then(() => ({ kind: 'waiting' as const }))
-		]);
-		const folderUri = URI.parse(entry.folder);
-		if (ended.kind === 'waiting') {
-			run.catch(() => undefined);
-			record(i, { ...base, outcome: 'waiting', waitingAt, statusAfter: await readStatus(folderUri) });
-			continue;
-		}
-		const r = ended.result;
-		if (!r) {
-			record(i, { ...base, outcome: 'failed', error: 'The run could not start', statusAfter: await readStatus(folderUri) });
-			continue;
-		}
-		const failed = r.stepResults?.find(s => s.status === 'failed');
-		if (r.status === 'waiting') {
-			// CI-80: a workflow ticket waiting for a person (the same as a ticket's Button Group)
-			record(i, { ...base, outcome: 'waiting', waitingAt: r.waitingAt, statusAfter: await readStatus(folderUri) });
-			continue;
-		}
-		if (r.status === 'stopped' || (!r.success && args.isCancelled?.() && !failed)) {
-			record(i, { ...base, outcome: 'cancelled', stopped: true, statusAfter: await readStatus(folderUri) });
-			continue;
-		}
-		const checks = await checksOf(folderUri, r);
-		const withChecks = { ...(checks ? { checks } : {}), steps: countStepOutcomes(r.stepResults) };
-		record(i, r.success
-			? { ...base, outcome: 'succeeded', statusAfter: await readStatus(folderUri), ...withChecks }
-			: { ...base, outcome: 'failed', failedStep: r.failedStep ?? failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri), ...withChecks });
+	// CI-132: the plan's tickets run in its order: a finished run does not start one of them automatically meanwhile
+	const unmark = markPlannedInBatch(plan.order.map(e => e.folder));
+	try {
+		await runPlanItems();
+	} finally {
+		unmark();
 	}
 	const rootStatus = await readStatus(args.folder);
 	return summarizeRunWithChildren(rootId, runBy, plan.order, items, plan.skipped, rootStatus);
+
+	async function runPlanItems(): Promise<void> {
+		for (let i = 0; i < plan.order.length; i++) {
+			const entry = plan.order[i];
+			const base = { id: entry.id, isRoot: entry.isRoot, pass: entry.pass, ...(entry.external ? { external: true } : {}) };
+			if (args.isCancelled?.()) {
+				record(i, { ...base, outcome: 'cancelled' });
+				continue;
+			}
+			args.onProgress?.(i + 1, plan.order.length, entry.id);
+			let waitingAt: string | undefined;
+			let onWaiting: (() => void) | undefined;
+			const waiting = new Promise<void>(resolve => { onWaiting = resolve; });
+			const markWaiting = (info: { fieldType: string; fieldLabel: string }) => {
+				if (info.fieldType === 'button_group' && waitingAt === undefined) {
+					waitingAt = info.fieldLabel;
+					onWaiting?.();
+				}
+			};
+			const run = runtime.runTicket({
+				workspaceUri: args.workspaceUri,
+				ticketIdOrPath: entry.folder,
+				runBy: args.runBy,
+				runByName: args.runByName,
+				...(entry.isRoot && args.rootInputParams ? { inputParams: args.rootInputParams } : {}),
+				runBatchId: batchId,
+				runBatchRootId: rootId,
+				isCancelled: args.isCancelled,
+				onStepMessage: markWaiting
+			});
+			const ended: { readonly kind: 'ended'; readonly result: ITicketRunResult | undefined } | { readonly kind: 'waiting' } = await Promise.race([
+				run.then(r => ({ kind: 'ended' as const, result: r }), () => ({ kind: 'ended' as const, result: undefined })),
+				waiting.then(() => ({ kind: 'waiting' as const }))
+			]);
+			const folderUri = URI.parse(entry.folder);
+			if (ended.kind === 'waiting') {
+				run.catch(() => undefined);
+				record(i, { ...base, outcome: 'waiting', waitingAt, statusAfter: await readStatus(folderUri) });
+				continue;
+			}
+			const r = ended.result;
+			if (!r) {
+				record(i, { ...base, outcome: 'failed', error: 'The run could not start', statusAfter: await readStatus(folderUri) });
+				continue;
+			}
+			const failed = r.stepResults?.find(s => s.status === 'failed');
+			if (r.status === 'waiting') {
+				// CI-80: a workflow ticket waiting for a person (the same as a ticket's Button Group)
+				record(i, { ...base, outcome: 'waiting', waitingAt: r.waitingAt, statusAfter: await readStatus(folderUri) });
+				continue;
+			}
+			if (r.status === 'stopped' || (!r.success && args.isCancelled?.() && !failed)) {
+				record(i, { ...base, outcome: 'cancelled', stopped: true, statusAfter: await readStatus(folderUri) });
+				continue;
+			}
+			const checks = await checksOf(folderUri, r);
+			const withChecks = { ...(checks ? { checks } : {}), steps: countStepOutcomes(r.stepResults) };
+			record(i, r.success
+				? { ...base, outcome: 'succeeded', statusAfter: await readStatus(folderUri), ...withChecks }
+				: { ...base, outcome: 'failed', failedStep: r.failedStep ?? failed?.fieldLabel, error: failed?.error || r.error, statusAfter: await readStatus(folderUri), ...withChecks });
+		}
+	}
 }
 
 /** The whole thing without a panel (the AI tool): the default selection (everything, every needed dependency). */

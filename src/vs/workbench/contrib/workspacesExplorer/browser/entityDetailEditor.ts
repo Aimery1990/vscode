@@ -68,6 +68,7 @@ import { ITicketPickSetup, ITicketPopover, showTextValueEditor, showTicketRelati
 import { setCurrentAiAgentLine, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { DEPENDS_ON_PANEL_TEXT, FOLLOW_CHILDREN_PANEL_TEXT } from '../common/ticketCompletionRule.js';
+import { AUTO_RUN_STATUS_HINT, isRunAfterOn, RUN_AFTER_CHILDREN_FIELD_KEY, RUN_AFTER_CHILDREN_LABEL, RUN_AFTER_DEPENDENCIES_FIELD_KEY, RUN_AFTER_DEPENDENCIES_LABEL, setRunAfterChildrenLine, setRunAfterDependenciesLine } from '../common/ticketAutoRun.js';
 import { buildPriorityOptions, getPriorityColor, groupStatusOptions, ITemplateStatusLike } from '../common/ticketStatusPicker.js';
 import { writeTicketFile } from './ticketChangeRecorder.js';
 import { decodeTicketDescription, formatTicketDescriptionValue, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription, ticketDescriptionOneLine } from '../common/ticketDescription.js';
@@ -6624,14 +6625,44 @@ export class EntityDetailEditor extends EditorPane {
 			),
 			$('div', { style: 'padding: 2px 0;' }, value),
 			// CI-131 / UI-103: one plain sentence; Depends On never changes the status
-			...(ids.length > 0 ? [$('div.ticket-completion-panel.ticket-completion-panel-dependsOn', { style: `font-size: 0.78em; line-height: 1.45; ${THEMED_DESCRIPTION_COLOR}` }, DEPENDS_ON_PANEL_TEXT)] : [])
+			...(ids.length > 0 ? [$('div.ticket-completion-panel.ticket-completion-panel-dependsOn', { style: `font-size: 0.78em; line-height: 1.45; ${THEMED_DESCRIPTION_COLOR}` }, DEPENDS_ON_PANEL_TEXT)] : []),
+			// CI-132 / UI-104: whether this ticket runs once the tickets above have passed (only with valid entries)
+			...(ids.length > 0 ? [this._buildRunAfterSwitch('ticket-run-after-dependencies', RUN_AFTER_DEPENDENCIES_LABEL, isRunAfterOn(data.metadata?.[RUN_AFTER_DEPENDENCIES_FIELD_KEY]),
+				on => this._saveTicketMdLine(md => setRunAfterDependenciesLine(md, on), RUN_AFTER_DEPENDENCIES_FIELD_KEY))] : [])
+		);
+	}
+
+	/**
+	 * CI-132 / UI-104: a run switch under Depends On / Follow Children: the plain label above, an On / Off text toggle
+	 * (the effective value), and the hint that it never changes the status. A click saves ticket.md (CI-50: User).
+	 */
+	private _buildRunAfterSwitch(className: string, label: string, on: boolean, save: (on: boolean) => Promise<void>): HTMLElement {
+		const title = `${label}: ${on ? 'On' : 'Off'}. Click to turn ${on ? 'off' : 'on'}.`;
+		const toggle = $<HTMLButtonElement>('button.ticket-run-after-toggle', {
+			type: 'button', title, 'aria-label': label, role: 'switch', 'aria-checked': String(on), 'data-on': String(on),
+			style: `flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 20px; padding: 0 6px; border-radius: 4px; cursor: pointer; font-size: 11px; font-weight: 600; ${on
+				? 'background: var(--vscode-inputOption-activeBackground); color: var(--vscode-inputOption-activeForeground, var(--vscode-foreground)); border: 1px solid var(--vscode-inputOption-activeBorder, transparent);'
+				: 'background: transparent; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, transparent));'}`
+		}, on ? 'On' : 'Off');
+		toggle.onclick = (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			toggle.disabled = true;
+			void save(!on);
+		};
+		return $(`div.ticket-run-after-switch.${className}`, { style: 'margin-top: 6px;' },
+			$('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px;' },
+				$('span.ticket-run-after-label', { style: 'font-size: 0.82em; line-height: 1.4;' }, label),
+				toggle
+			),
+			$('div.ticket-run-after-hint', { style: `font-size: 0.78em; line-height: 1.45; ${THEMED_DESCRIPTION_COLOR}` }, AUTO_RUN_STATUS_HINT)
 		);
 	}
 
 	/**
 	 * Ticket page sidebar: Follow Children (CI-62), next to Depends On. An icon toggle (On by default), saved in
-	 * ticket.md (CI-50: User). CI-131: it no longer changes the status; the switch stays for a later "run this ticket
-	 * when its children finish".
+	 * ticket.md (CI-50: User). CI-131: it no longer changes the status. CI-132: with it on, the "Run this ticket after
+	 * its children finish" switch is shown below.
 	 */
 	private _buildFollowChildrenSidebarRow(data: IParsedTicketData): HTMLElement {
 		const follow = isFollowOn(data.metadata?.[FOLLOW_CHILDREN_FIELD_KEY]);
@@ -6653,7 +6684,10 @@ export class EntityDetailEditor extends EditorPane {
 				toggle
 			),
 			// CI-131 / UI-103: one plain sentence; children never change the status
-			$('div.ticket-completion-panel.ticket-completion-panel-children', { style: `font-size: 0.78em; line-height: 1.45; ${THEMED_DESCRIPTION_COLOR}` }, FOLLOW_CHILDREN_PANEL_TEXT)
+			$('div.ticket-completion-panel.ticket-completion-panel-children', { style: `font-size: 0.78em; line-height: 1.45; ${THEMED_DESCRIPTION_COLOR}` }, FOLLOW_CHILDREN_PANEL_TEXT),
+			// CI-132 / UI-104: whether this ticket runs once its counted children have passed (only with Follow Children on)
+			...(follow ? [this._buildRunAfterSwitch('ticket-run-after-children', RUN_AFTER_CHILDREN_LABEL, isRunAfterOn(data.metadata?.[RUN_AFTER_CHILDREN_FIELD_KEY]),
+				on => this._saveTicketMdLine(md => setRunAfterChildrenLine(md, on), RUN_AFTER_CHILDREN_FIELD_KEY))] : [])
 		);
 	}
 

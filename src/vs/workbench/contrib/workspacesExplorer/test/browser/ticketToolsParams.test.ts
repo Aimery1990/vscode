@@ -22,7 +22,7 @@ import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
 import { checkCustomFieldValue, checkQueryTreeMaxDepth, ICreateTicketToolOptions, selectTableRows, TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
-import { CreateTicketTool, DeleteTicketTool, ManageLinksTool, OperateTicketTableTool } from '../../browser/tools/ticketTools.js';
+import { CreateTicketTool, DeleteTicketTool, ManageLinksTool, OperateTicketTableTool, UpdateTicketTool } from '../../browser/tools/ticketTools.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketChangeActorInput } from '../../common/ticketChangeLog.js';
 
@@ -126,12 +126,53 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 	test('ANYAG-0365: getTicketData returns Depends On (links and field_path)', async () => {
 		assert.ok((await read('PRM-0006')).includes('- **Depends On**: PRM-0001, PRM-0004'));
 		const full = await engine.getTicketDataForTool('PRM-0000', 'PRM-0006');
-		assert.deepStrictEqual(full.links, { link_to: 'None', linked_by: 'None', depends_on: 'PRM-0001, PRM-0004' }, 'CI-131: no update_status_from_dependencies');
+		assert.deepStrictEqual(full.links, { link_to: 'None', linked_by: 'None', depends_on: 'PRM-0001, PRM-0004', run_after_dependencies: true }, 'CI-131: no update_status_from_dependencies');
 		assert.strictEqual((await engine.getTicketDataForTool('PRM-0000', 'PRM-0006', '/Depends On')).value, 'PRM-0001, PRM-0004');
 		await rejects(engine.getTicketDataForTool('PRM-0000', 'PRM-0006', '/Update Status From Dependencies'), /does not exist on ticket PRM-0006/);
 		const none = await engine.getTicketDataForTool('PRM-0000', 'PRM-0001');
-		assert.deepStrictEqual(none.links, { link_to: 'None', linked_by: 'None', depends_on: 'None' }, 'no line: None');
+		assert.deepStrictEqual(none.links, { link_to: 'None', linked_by: 'None', depends_on: 'None', run_after_dependencies: false }, 'no line: None');
 		await rejects(engine.getTicketDataForTool('PRM-0000', 'PRM-0001', '/Nope'), /Readable fields: .*\/Depends On/);
+	});
+
+	test('CI-132: getTicketData returns the effective run switches; updateTicket sets them (parameter or path), recorded in the history', async () => {
+		const full = await engine.getTicketDataForTool('PRM-0000', 'PRM-0006');
+		assert.strictEqual((full.links as Record<string, unknown>).run_after_dependencies, true, 'missing line + valid entries: on');
+		assert.strictEqual(full.run_after_children, true, 'Follow Children on by default: on');
+		assert.strictEqual((await engine.getTicketDataForTool('PRM-0000', 'PRM-0006', '/Run After Dependencies')).value, true);
+		assert.strictEqual((await engine.getTicketDataForTool('PRM-0000', 'PRM-0006', '/Run After Children')).value, true);
+		const r1 = await engine.updateTicket({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0006', run_after_dependencies: false, worklog_record: worklog });
+		assert.strictEqual((r1 as Record<string, unknown>).run_after_dependencies, false);
+		assert.ok((await read('PRM-0006')).includes('- **Depends On**: PRM-0001, PRM-0004\n- **Run After Dependencies**: Off'), await read('PRM-0006'));
+		const r2 = await engine.updateTicket({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0006', updates: { '/Run After Children': 'off', '/run after dependencies': true }, worklog_record: worklog });
+		assert.strictEqual((r2 as Record<string, unknown>).run_after_children, false);
+		assert.strictEqual((r2 as Record<string, unknown>).run_after_dependencies, true);
+		const text = await read('PRM-0006');
+		assert.ok(text.includes('- **Run After Dependencies**: On') && text.includes('- **Run After Children**: Off'), text);
+		assert.strictEqual((await engine.getTicketDataForTool('PRM-0000', 'PRM-0006')).run_after_children, false);
+		await flushTicketChangeRecorder();
+		const history = (await engine.getTicketHistory({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0006' })).changes as { field: string; new?: string; actor?: string }[];
+		assert.ok(history.some(e => e.field === 'run_after_dependencies' && e.new === 'On' && e.actor === 'AI Agent'), JSON.stringify(history));
+		assert.ok(history.some(e => e.field === 'run_after_children' && e.new === 'Off'), JSON.stringify(history));
+		await rejects(engine.updateTicket({ workspace_id: 'PRM-0000', ticket_id: 'PRM-0000', run_after_children: false, worklog_record: worklog }), /do not apply to a workspace root ticket/);
+		const schema = new UpdateTicketTool(engine).getToolData().inputSchema as { properties: Record<string, { type: string }> };
+		assert.strictEqual(schema.properties.run_after_dependencies.type, 'boolean');
+		assert.strictEqual(schema.properties.run_after_children.type, 'boolean');
+	});
+
+	test('CI-132: manageLinks run_after_dependencies sets the sources\' switch in the same write; with link_type link it is an error', async () => {
+		const res = await engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['PRM-0004'], action: 'add_links', link_type: 'depends_on', run_after_dependencies: false, worklog_record: worklog });
+		assert.strictEqual(res.run_after_dependencies, false);
+		assert.deepStrictEqual(res.run_after_dependencies_changed, ['PRM-0001']);
+		assert.ok((await read('PRM-0001')).includes('- **Depends On**: PRM-0004\n- **Run After Dependencies**: Off'), await read('PRM-0001'));
+		// only the switch changes: still written
+		const again = await engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['PRM-0004'], action: 'add_links', link_type: 'depends_on', run_after_dependencies: true, worklog_record: worklog });
+		assert.deepStrictEqual(again.run_after_dependencies_changed, ['PRM-0001']);
+		assert.ok((await read('PRM-0001')).includes('- **Run After Dependencies**: On'));
+		const before = await read('PRM-0001');
+		await rejects(engine.manageLinks({ workspace_id: 'PRM-0000', source_ticket_ids: ['PRM-0001'], target_ticket_ids: ['PRM-0004'], action: 'add_links', link_type: 'link', run_after_dependencies: false, worklog_record: worklog }), /applies to link_type 'depends_on' only/);
+		assert.strictEqual(await read('PRM-0001'), before);
+		const schema = new ManageLinksTool(engine).getToolData().inputSchema as { properties: Record<string, { type: string }> };
+		assert.strictEqual(schema.properties.run_after_dependencies.type, 'boolean');
 	});
 
 	// ---------------- ANYAG-0366 queryWorkspaceTree ----------------

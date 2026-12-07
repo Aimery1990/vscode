@@ -46,6 +46,7 @@ import './tools/workflowTools.contribution.js';
 import './subWorkflowLiveView.js';
 import './restoreTabsPrompt.js';
 import './runTicketCommands.js';
+import './ticketAutoRunner.js';
 import './runRecords.contribution.js';
 
 export const WORKFLOWS_MANAGER_VIEWLET_ID = 'workbench.view.workflowsManager';

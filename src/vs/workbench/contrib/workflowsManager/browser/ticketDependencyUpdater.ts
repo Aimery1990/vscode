@@ -22,7 +22,7 @@ import { IRunCompletionStatusDeps, loadTicketStatusSettings } from './runComplet
  *   before the ticket that depends on it;
  * - {@link TicketDependencyUpdater.describeCompletion}: whether a ticket's own last run passed and all its counted
  *   children (Follow Children on, Independent from Parent / Removed ones left out) are finished (Done / failed / still
- *   open). Nothing calls it to change a status; it is kept for a later "run this ticket when its children finish".
+ *   open). Nothing calls it to change a status (CI-132: ticketAutoRunner.ts decides runs).
  */
 
 /** The live completion state of a ticket (CI-75): its own run and its counted children, evaluated (read only). */

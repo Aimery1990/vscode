@@ -50,6 +50,8 @@ export interface ITicketRunStateChange {
 	/** `ended`: the run finished; the ticket shows its real status again. */
 	readonly state: LiveRunState | 'ended';
 	readonly run: ILiveTicketRun;
+	/** CI-132: how an `ended` run ended. */
+	readonly outcome?: ITicketRunEndInfo['outcome'];
 }
 
 export interface ITicketRunBeginInfo {
@@ -168,4 +170,39 @@ export function describeLiveRunTooltip(run: Pick<ILiveTicketRun, 'state' | 'star
 /** The Running chip's state, text and tooltip of a live run (input of appendTicketRunningChip). */
 export function liveRunChipInput(run: ILiveTicketRun, short = false): { readonly state: LiveRunState; readonly text: string; readonly tooltip: string } {
 	return { state: run.state, text: describeLiveRunChip(run, short), tooltip: describeLiveRunTooltip(run) };
+}
+
+// ---- CI-132: tickets planned in a "Run Ticket and Its Children" batch -------------------------------------------------
+
+const plannedInBatch = new Map<string, number>();
+
+/**
+ * CI-132: marks the tickets of a running "Run Ticket and Its Children" plan (folder URIs): the batch runs them in its
+ * own order, so a finished run never starts one of them automatically meanwhile. Returns the function that unmarks them.
+ */
+export function markPlannedInBatch(folders: readonly (URI | string)[]): () => void {
+	const keys = folders.map(f => ticketRunKey(f));
+	for (const k of keys) {
+		plannedInBatch.set(k, (plannedInBatch.get(k) ?? 0) + 1);
+	}
+	let done = false;
+	return () => {
+		if (done) {
+			return;
+		}
+		done = true;
+		for (const k of keys) {
+			const n = (plannedInBatch.get(k) ?? 1) - 1;
+			if (n <= 0) {
+				plannedInBatch.delete(k);
+			} else {
+				plannedInBatch.set(k, n);
+			}
+		}
+	};
+}
+
+/** CI-132: whether a ticket (folder) is part of a running "Run Ticket and Its Children" plan. */
+export function isPlannedInBatch(folder: URI | string): boolean {
+	return plannedInBatch.has(ticketRunKey(folder));
 }

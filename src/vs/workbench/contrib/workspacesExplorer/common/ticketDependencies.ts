@@ -10,7 +10,8 @@ import { ITicketRelationEntry, parseRelationEntry } from './ticketRelations.js';
  * ticket.md, next to Link To / Linked By). CI-131: it is a record only: it never changes the ticket's status (the old
  * "Update Status From Dependencies" switch is gone; a leftover line in an old ticket.md is ignored; so is an old
  * `.agents/dependency_outcome.json`). "Run Ticket and Its
- * Children" still runs a dependency before the ticket that depends on it.
+ * Children" still runs a dependency before the ticket that depends on it. CI-132: with Run After Dependencies on, the
+ * ticket runs once its dependencies passed (ticketAutoRun.ts).
  *
  * This module is the pure part: the ticket.md lines.
  */
