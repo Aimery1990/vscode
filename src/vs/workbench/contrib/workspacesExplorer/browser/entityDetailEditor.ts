@@ -146,7 +146,8 @@ import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickin
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
-import { ITicketWorkflowRuntimeService, IPrimitiveExecutionStepResult, IRuntimeCustomField, ISqliteSqlLogOptions } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { ITicketWorkflowRuntimeService, IPrimitiveExecutionStepResult, IRuntimeCustomField, ISqliteSqlLogOptions, ISqliteTableOperationResult } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { cellInputValue, describeTableRowCounts, describeTableRowStatements, isReadOnlyCellType, ITableRowChange, ITableRowKey, parseTableRowKey, planTableRowEdits, tableCellText } from '../../customModules/common/tableRowEdits.js';
 import { describeTableHeaderPlan, PAGE_SQL_READ_ONLY_MESSAGE, planTableHeaderUpdate, writingSqlStatements } from '../../customModules/common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
@@ -1276,6 +1277,8 @@ export class EntityDetailEditor extends EditorPane {
 	private readonly _ownWrites = new OwnFileWrites();
 	/** CI-109: elements that opened an inline editor (`data-inline-editing`); a reload waits while one is open. */
 	private readonly _inlineEditors = new Set<HTMLElement>();
+	/** CI-133: ticket + Data Table whose rows were loaded for hand editing -> its page (loaded again after a page reload). */
+	private readonly _tableRowEditPages = new Map<string, number>();
 	private _ownFileServiceCache: IFileService | undefined;
 	/** CI-109: the component values as last loaded / saved (what the page's edits started from; see ticketCustomValues.ts). */
 	private _customBase: Record<string, string> | undefined;
@@ -16297,7 +16300,7 @@ ${rawErr}
 			// 1) Database Storage & SQLite Sync
 			// 2) SQL Statement & Table Query Execution
 			// 3) Table Columns & SQLite Data Types
-			// 4) Data Grid (read-only, paginated query; CI-54: rows change only through SQL, which is logged)
+			// 4) Data Grid (paginated query; CI-133: rows edited by hand, saved as logged SQL in one transaction)
 			const dbSection = document.createElement('div');
 			dbSection.style.cssText = 'display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 6px; background: rgba(15,23,42,0.55); border: 1px solid rgba(20,184,166,0.3);';
 			mountEl.appendChild(dbSection);
@@ -16479,7 +16482,7 @@ ${rawErr}
 			colTitleBtn.onclick = () => applyColsExpandedState(!colsExpanded);
 			colCollapsedSummary.onclick = () => applyColsExpandedState(true);
 
-			// Data Grid Section (CI-54: read-only)
+			// Data Grid Section (CI-133: editable; every saved change is logged)
 			const gridToolbar = document.createElement('div');
 			gridToolbar.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;';
 			gridSection.appendChild(gridToolbar);
@@ -16487,12 +16490,37 @@ ${rawErr}
 			const gridTitle = document.createElement('span');
 			gridTitle.style.cssText = 'font-size: 11px; font-weight: 700; color: #99f6e4; text-transform: uppercase; letter-spacing: 0.04em;';
 			gridTitle.textContent = 'Data Grid (Paginated Query)';
-			gridTitle.title = 'Read-only view of the rows in the database. Rows change only through SQL (runs, AI, the SQL statement above), and every statement is written to the work log.';
+			gridTitle.title = 'The rows in the database. Edit cells, add or delete rows, then click "Save changes": the SQL is shown before it runs, and every saved change is written to the work log.';
 			gridToolbar.appendChild(gridTitle);
 
 			const gridBtns = document.createElement('div');
 			gridBtns.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;';
 			gridToolbar.appendChild(gridBtns);
+
+			// CI-133: rows are edited by hand again (staged here, saved with "Save changes", logged)
+			const rowEditBtn = (label: string, icon: ThemeIcon, css: string, ariaLabel: string): HTMLButtonElement => {
+				const b = document.createElement('button');
+				b.type = 'button';
+				b.style.cssText = `display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; font-size: 10.5px; font-weight: 600; border-radius: 4px; cursor: pointer; ${css}`;
+				const ic = document.createElement('span');
+				ic.className = ThemeIcon.asClassName(icon);
+				ic.style.fontSize = '12px';
+				b.appendChild(ic);
+				const tx = document.createElement('span');
+				tx.textContent = label;
+				b.appendChild(tx);
+				b.setAttribute('aria-label', ariaLabel);
+				return b;
+			};
+			const addRowBtn = rowEditBtn('Add row', Codicon.add, 'background: rgba(20,184,166,0.18); color: #2dd4bf; border: 1px solid rgba(20,184,166,0.45);', 'Add row');
+			addRowBtn.classList.add('anyagent-table-add-row');
+			addRowBtn.title = 'Add an empty row at the end. It is written to the database when you click "Save changes".';
+			gridBtns.appendChild(addRowBtn);
+			const deleteSelectedBtn = rowEditBtn('Delete selected rows', Codicon.trash, 'background: rgba(239,68,68,0.12); color: #f87171; border: 1px solid rgba(239,68,68,0.35);', 'Delete selected rows');
+			deleteSelectedBtn.classList.add('anyagent-table-delete-selected');
+			deleteSelectedBtn.dataset.destructive = 'true';
+			deleteSelectedBtn.title = 'Mark the ticked rows for deletion. They are deleted from the database when you click "Save changes" (you are asked first).';
+			gridBtns.appendChild(deleteSelectedBtn);
 
 			const copyMdBtn = document.createElement('button');
 			copyMdBtn.type = 'button';
@@ -16561,6 +16589,31 @@ ${rawErr}
 			nextPageBtn.textContent = 'Next >';
 			pageRightWrap.appendChild(nextPageBtn);
 
+			// CI-133: what editing can do now (or why the rows are read-only) and the unsaved changes with Save / Discard
+			const rowEditBar = document.createElement('div');
+			rowEditBar.className = 'anyagent-table-row-edit-bar';
+			rowEditBar.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 5px 10px; border-radius: 5px; background: rgba(15,23,42,0.35); border: 1px solid rgba(255,255,255,0.07);';
+			gridSection.appendChild(rowEditBar);
+			const rowEditHint = document.createElement('span');
+			rowEditHint.className = 'anyagent-table-row-edit-hint';
+			rowEditHint.style.cssText = 'font-size: 10.5px; opacity: 0.8; flex: 1; min-width: 200px;';
+			rowEditBar.appendChild(rowEditHint);
+			const rowEditActions = document.createElement('div');
+			rowEditActions.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;';
+			rowEditBar.appendChild(rowEditActions);
+			const rowEditCount = document.createElement('span');
+			rowEditCount.className = 'anyagent-table-unsaved-count';
+			rowEditCount.style.cssText = 'font-size: 10.5px; font-weight: 600; color: #fbbf24;';
+			rowEditActions.appendChild(rowEditCount);
+			const saveRowsBtn = rowEditBtn('Save changes', Codicon.save, 'background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid rgba(16,185,129,0.5);', 'Save changes');
+			saveRowsBtn.classList.add('anyagent-table-save-rows');
+			saveRowsBtn.title = 'Show the SQL statements for your changes and, after you confirm, run them in one transaction (if one fails, nothing is changed). Every saved change is written to the work log.';
+			rowEditActions.appendChild(saveRowsBtn);
+			const discardRowsBtn = rowEditBtn('Discard', Codicon.discard, 'background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.18);', 'Discard changes');
+			discardRowsBtn.classList.add('anyagent-table-discard-rows');
+			discardRowsBtn.title = 'Throw away the unsaved row changes and show the rows as they are in the database.';
+			rowEditActions.appendChild(discardRowsBtn);
+
 			const gridTableContainer = document.createElement('div');
 			gridTableContainer.style.cssText = 'width: 100%; overflow-x: auto; max-height: 360px; overflow-y: auto; border-radius: 5px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.26);';
 			gridSection.appendChild(gridTableContainer);
@@ -16581,9 +16634,121 @@ ${rawErr}
 				nextPageBtn.style.opacity = nextPageBtn.disabled ? '0.4' : '1';
 			};
 
+			// CI-133: rows are edited by hand. Edits are staged here (nothing is written while typing); "Save changes" shows
+			// the SQL (INSERT / UPDATE / DELETE by primary key or row id, values as parameters), runs it in one transaction
+			// that is rolled back on any failure, and every saved or failed change set is written to the work log (CI-54).
+			let rowEditKey: ITableRowKey | undefined;
+			let rowEditIds: Array<number | null> = [];
+			let rowEditRowsRef: Record<string, unknown>[] | undefined;
+			let rowEditCols: Array<{ name: string; dataType: string; primaryKey?: boolean; nullable?: boolean; defaultValue?: string }> = [];
+			let rowEditTable = '';
+			let rowEditDbPath = '';
+			const stagedCells = new Map<number, Record<string, string>>();
+			const stagedDeletes = new Set<number>();
+			let stagedNewRows: Array<Record<string, string>> = [];
+			const selectedRows = new Set<number>();
+			let rowEditSaving = false;
+			const rowEditPageKey = `${this._entityUri?.toString() ?? ''}|${fieldKey}`;
+			const stagedRowChangeCount = (): number => stagedCells.size + stagedDeletes.size + stagedNewRows.length;
+			const clearStagedRowEdits = () => {
+				stagedCells.clear();
+				stagedDeletes.clear();
+				stagedNewRows = [];
+				selectedRows.clear();
+			};
+			/** Call right after `rows = res.rows` of a load / save: these rows can be edited (when the table allows it). */
+			const setRowEditSource = (res: ISqliteTableOperationResult, usedDbPath: string) => {
+				clearStagedRowEdits();
+				if (res.success && Array.isArray(res.rows) && res.rowKey) {
+					rowEditKey = parseTableRowKey(res.rowKey);
+					rowEditIds = Array.isArray(res.rowIds) ? res.rowIds : [];
+					rowEditCols = Array.isArray(res.columns) ? res.columns.map(c => ({ name: c.name, dataType: c.dataType || 'TEXT', primaryKey: c.primaryKey, nullable: c.nullable, defaultValue: c.defaultValue })) : [];
+					rowEditTable = res.tableName;
+					rowEditDbPath = usedDbPath;
+					rowEditRowsRef = res.rows;
+					this._tableRowEditPages.set(rowEditPageKey, currentPage);
+				} else {
+					rowEditKey = undefined;
+					rowEditRowsRef = undefined;
+				}
+			};
+			/** Why the rows can not be edited now, in plain words (undefined: they can). */
+			const rowEditBlockedReason = (): string | undefined => {
+				if (this._isPreviewMode || !this._entityUri) {
+					return 'Rows can be edited on a ticket page only.';
+				}
+				if (!dbPath.trim()) {
+					return 'Rows are edited in the database: choose a SQLite database file and table above first.';
+				}
+				if (!rowEditKey || rowEditRowsRef !== rows) {
+					return 'Click "Query Data" to load the rows from the database, then you can edit them here.';
+				}
+				if (rowEditKey.kind === 'none') {
+					return `Read-only: ${rowEditKey.reason}`;
+				}
+				if (isSchemaDirty()) {
+					return 'The columns above have changes that are not in the database yet: apply or reload them before editing rows.';
+				}
+				return undefined;
+			};
+			const rowEditColumn = (name: string) => rowEditCols.find(c => c.name === name);
+			const rowLabel = (idx: number) => `Row ${(rows.length > pageSize ? 0 : (currentPage - 1) * pageSize) + idx + 1}`;
+			const stagedRowChanges = (): ITableRowChange[] => {
+				const out: ITableRowChange[] = [];
+				const rowidOf = (i: number) => typeof rowEditIds[i] === 'number' ? rowEditIds[i] as number : undefined;
+				[...stagedDeletes].sort((a, b) => a - b).forEach(i => out.push({ kind: 'delete', original: rows[i], rowid: rowidOf(i), label: rowLabel(i) }));
+				[...stagedCells.keys()].sort((a, b) => a - b).forEach(i => {
+					if (!stagedDeletes.has(i)) {
+						out.push({ kind: 'update', original: rows[i], rowid: rowidOf(i), cells: stagedCells.get(i), label: rowLabel(i) });
+					}
+				});
+				stagedNewRows.forEach((cells, i) => out.push({ kind: 'insert', cells, label: `New row ${i + 1}` }));
+				return out;
+			};
+			const setBtnEnabled = (b: HTMLButtonElement, enabled: boolean) => {
+				b.disabled = !enabled;
+				b.style.opacity = enabled ? '1' : '0.45';
+				b.style.cursor = enabled ? 'pointer' : 'default';
+			};
+			const updateRowEditBar = () => {
+				const blocked = rowEditBlockedReason();
+				const n = stagedRowChangeCount();
+				rowEditHint.textContent = blocked ?? 'Click a cell to change it. Nothing is written until you click "Save changes"; every saved change is written to the work log.';
+				rowEditHint.style.color = blocked && rowEditKey?.kind === 'none' && rowEditRowsRef === rows ? '#fbbf24' : '';
+				setBtnEnabled(addRowBtn, !blocked && !rowEditSaving);
+				setBtnEnabled(deleteSelectedBtn, !blocked && !rowEditSaving && selectedRows.size > 0);
+				rowEditCount.textContent = n > 0 ? `${n} unsaved change${n === 1 ? '' : 's'}` : '';
+				// unsaved row edits: a page reload (e.g. after the work log was written) waits until they are saved or discarded
+				card.setAttribute('data-inline-editing', n > 0 || rowEditSaving ? 'true' : 'false');
+				if (n > 0 || rowEditSaving) {
+					this._inlineEditors.add(card);
+				}
+				saveRowsBtn.style.display = n > 0 ? '' : 'none';
+				discardRowsBtn.style.display = n > 0 ? '' : 'none';
+				setBtnEnabled(saveRowsBtn, !rowEditSaving);
+				setBtnEnabled(discardRowsBtn, !rowEditSaving);
+			};
+			// the last new row and its first cell to type in (focused after "Add row")
+			let lastNewRowEl: HTMLElement | undefined;
+			let lastNewRowFirstInput: HTMLInputElement | undefined;
+			const cellInputCss = 'width: 100%; min-width: 60px; padding: 3px 6px; font-size: 11.5px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: inherit; box-sizing: border-box; outline: none;';
+			/** Paints a cell input: changed (amber), invalid (red, reason in the tooltip). */
+			const paintCellInput = (inp: HTMLInputElement, td: HTMLElement, changed: boolean, error: string | undefined) => {
+				td.style.background = changed ? 'rgba(245,158,11,0.16)' : '';
+				inp.style.borderColor = error ? '#f87171' : (mainWindow.document.activeElement === inp ? 'rgba(20,184,166,0.6)' : 'transparent');
+				inp.title = error ?? (changed ? 'Changed (not saved yet)' : '');
+				inp.setAttribute('aria-invalid', error ? 'true' : 'false');
+			};
+
 			const renderGrid = () => {
 				clearNode(gridTableContainer);
 				updatePaginationControls();
+				if (rowEditRowsRef !== rows && stagedRowChangeCount() > 0) {
+					// the rows were replaced (a run, AI, a reload): the staged edits no longer apply to them
+					clearStagedRowEdits();
+				}
+				const editable = !rowEditBlockedReason();
+				updateRowEditBar();
 				if (columns.length === 0) {
 					const emptyMsg = document.createElement('div');
 					emptyMsg.style.cssText = 'padding: 14px; text-align: center; font-size: 11px; opacity: 0.6; font-style: italic;';
@@ -16603,9 +16768,16 @@ ${rawErr}
 				thead.appendChild(trHead);
 
 				const thIdx = document.createElement('th');
-				thIdx.style.cssText = 'padding: 6px 8px; width: 34px; text-align: center; font-size: 10px; opacity: 0.65; border-right: 1px solid rgba(255,255,255,0.06);';
+				thIdx.style.cssText = `padding: 6px 8px; width: ${editable ? 54 : 34}px; text-align: center; font-size: 10px; opacity: 0.65; border-right: 1px solid rgba(255,255,255,0.06);`;
 				thIdx.textContent = '#';
 				trHead.appendChild(thIdx);
+				if (editable) {
+					// the row actions come right after the row number, so they never scroll out of sight
+					const thAct = document.createElement('th');
+					thAct.style.cssText = 'padding: 6px 6px; width: 70px; font-size: 10px; opacity: 0.65; text-align: center; border-right: 1px solid rgba(255,255,255,0.06);';
+					thAct.textContent = 'Row';
+					trHead.appendChild(thAct);
+				}
 
 				columns.forEach(c => {
 					const th = document.createElement('th');
@@ -16625,19 +16797,42 @@ ${rawErr}
 						pkBadge.textContent = 'PK';
 						wrap.appendChild(pkBadge);
 					}
+					if (editable && rowEditColumn(c.name)?.nullable === false && !c.primaryKey) {
+						const reqBadge = document.createElement('span');
+						reqBadge.style.cssText = 'font-size: 8.5px; padding: 1px 4px; border-radius: 3px; background: rgba(248,113,113,0.18); color: #f87171; font-weight: 700;';
+						reqBadge.textContent = 'Required';
+						reqBadge.title = 'NOT NULL: this cell can not be empty';
+						wrap.appendChild(reqBadge);
+					}
 					th.appendChild(wrap);
 					trHead.appendChild(th);
 				});
 
 				const tbody = document.createElement('tbody');
 				tableEl.appendChild(tbody);
+				const colSpanAll = columns.length + 1 + (editable ? 1 : 0);
+				const key = rowEditKey;
 
-				if (rows.length === 0) {
+				const rowActionBtn = (label: string, color: string, aria: string, onClick: () => void): HTMLTableCellElement => {
+					const td = document.createElement('td');
+					td.style.cssText = 'padding: 2px 4px; text-align: center; white-space: nowrap; border-right: 1px solid rgba(255,255,255,0.06);';
+					const b = document.createElement('button');
+					b.type = 'button';
+					b.className = 'anyagent-table-row-action';
+					b.style.cssText = `padding: 2px 8px; font-size: 10.5px; border-radius: 4px; background: transparent; color: ${color}; border: 1px solid ${color}55; cursor: pointer;`;
+					b.textContent = label;
+					b.setAttribute('aria-label', aria);
+					b.onclick = onClick;
+					td.appendChild(b);
+					return td;
+				};
+
+				if (rows.length === 0 && (!editable || stagedNewRows.length === 0)) {
 					const trEmpty = document.createElement('tr');
 					const tdEmpty = document.createElement('td');
-					tdEmpty.colSpan = columns.length + 1;
+					tdEmpty.colSpan = colSpanAll;
 					tdEmpty.style.cssText = 'padding: 14px; text-align: center; font-size: 11px; opacity: 0.55; font-style: italic;';
-					tdEmpty.textContent = 'No rows yet. Click "Query Data" to load rows from the database.';
+					tdEmpty.textContent = editable ? 'No rows in this table yet. Click "Add row" to add one.' : 'No rows yet. Click "Query Data" to load rows from the database.';
 					trEmpty.appendChild(tdEmpty);
 					tbody.appendChild(trEmpty);
 				} else {
@@ -16648,28 +16843,157 @@ ${rawErr}
 					const baseRowNumber = (currentPage - 1) * pageSize;
 
 					visibleRows.forEach((rowObj, vIdx) => {
+						const actualIdx = isLocalMultiPage ? baseRowNumber + vIdx : vIdx;
 						const displayRowNum = baseRowNumber + vIdx + 1;
+						const marked = editable && stagedDeletes.has(actualIdx);
 						const tr = document.createElement('tr');
-						tr.style.cssText = 'border-bottom: 1px solid rgba(255,255,255,0.05);';
+						tr.style.cssText = `border-bottom: 1px solid rgba(255,255,255,0.05);${marked ? ' background: rgba(239,68,68,0.12);' : ''}`;
+						tr.dataset.rowIndex = String(actualIdx);
+						if (marked) {
+							tr.classList.add('anyagent-table-row-deleted');
+							tr.title = 'Will be deleted when you click "Save changes"';
+						}
 						tbody.appendChild(tr);
 
 						const tdNum = document.createElement('td');
-						tdNum.style.cssText = 'padding: 4px 6px; text-align: center; font-size: 10.5px; opacity: 0.5; border-right: 1px solid rgba(255,255,255,0.06);';
-						tdNum.textContent = String(displayRowNum);
+						tdNum.style.cssText = 'padding: 4px 6px; text-align: center; font-size: 10.5px; border-right: 1px solid rgba(255,255,255,0.06); white-space: nowrap;';
+						if (editable && !marked) {
+							const cb = document.createElement('input');
+							cb.type = 'checkbox';
+							cb.className = 'anyagent-table-row-select';
+							cb.checked = selectedRows.has(actualIdx);
+							cb.setAttribute('aria-label', `Select row ${displayRowNum}`);
+							cb.style.cssText = 'margin: 0 4px 0 0; vertical-align: middle; cursor: pointer;';
+							cb.onchange = () => {
+								if (cb.checked) {
+									selectedRows.add(actualIdx);
+								} else {
+									selectedRows.delete(actualIdx);
+								}
+								updateRowEditBar();
+							};
+							tdNum.appendChild(cb);
+						}
+						const numSpan = document.createElement('span');
+						numSpan.style.opacity = '0.5';
+						numSpan.textContent = String(displayRowNum);
+						tdNum.appendChild(numSpan);
 						tr.appendChild(tdNum);
 
 						columns.forEach(c => {
-							// CI-54: read-only cell (rows are changed only through logged SQL)
 							const td = document.createElement('td');
 							td.className = 'anyagent-table-grid-cell';
-							td.style.cssText = 'padding: 4px 8px; border-right: 1px solid rgba(255,255,255,0.06); min-width: 90px; max-width: 320px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text;';
+							td.dataset.col = c.name;
 							const cellVal = rowObj ? rowObj[c.name] : '';
-							const cellText = cellVal === undefined || cellVal === null ? '' : (typeof cellVal === 'object' ? JSON.stringify(cellVal) : String(cellVal));
-							td.textContent = cellText;
-							td.title = cellText;
+							const cellText = tableCellText(cellVal);
+							const colDef = rowEditColumn(c.name);
+							if (!editable || marked || !colDef || isReadOnlyCellType(colDef.dataType)) {
+								// read-only cell
+								td.style.cssText = `padding: 4px 8px; border-right: 1px solid rgba(255,255,255,0.06); min-width: 90px; max-width: 320px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text;${marked ? ' text-decoration: line-through; opacity: 0.6;' : ''}`;
+								td.textContent = cellText;
+								td.title = editable && colDef && isReadOnlyCellType(colDef.dataType) ? 'Binary data (BLOB) can not be edited here' : cellText;
+								tr.appendChild(td);
+								return;
+							}
+							td.style.cssText = 'padding: 2px 4px; border-right: 1px solid rgba(255,255,255,0.06); min-width: 70px;';
+							const inp = document.createElement('input');
+							inp.type = 'text';
+							inp.className = 'anyagent-table-cell-input';
+							inp.style.cssText = cellInputCss;
+							inp.placeholder = cellVal === null || cellVal === undefined ? 'NULL' : (c.dataType || 'TEXT');
+							inp.setAttribute('aria-label', `${c.name}, row ${displayRowNum}`);
+							const staged = stagedCells.get(actualIdx)?.[c.name];
+							inp.value = staged ?? cellText;
+							const refresh = () => {
+								const changed = stagedCells.get(actualIdx)?.[c.name] !== undefined;
+								const check = changed && key ? cellInputValue(inp.value, colDef, key, 'update') : undefined;
+								paintCellInput(inp, td, changed, check?.kind === 'error' ? check.error : undefined);
+							};
+							inp.onfocus = () => { inp.style.background = 'rgba(0,0,0,0.25)'; refresh(); };
+							inp.onblur = () => { inp.style.background = 'transparent'; refresh(); };
+							inp.oninput = () => {
+								const cells = stagedCells.get(actualIdx) ?? {};
+								if (inp.value === cellText) {
+									delete cells[c.name];
+								} else {
+									cells[c.name] = inp.value;
+								}
+								if (Object.keys(cells).length > 0) {
+									stagedCells.set(actualIdx, cells);
+								} else {
+									stagedCells.delete(actualIdx);
+								}
+								refresh();
+								updateRowEditBar();
+							};
+							refresh();
+							td.appendChild(inp);
 							tr.appendChild(td);
 						});
+						if (editable) {
+							tr.insertBefore(marked
+								? rowActionBtn('Undo delete', '#94a3b8', `Undo delete of row ${displayRowNum}`, () => { stagedDeletes.delete(actualIdx); renderGrid(); })
+								: rowActionBtn('Delete', '#f87171', `Delete row ${displayRowNum}`, () => { stagedDeletes.add(actualIdx); selectedRows.delete(actualIdx); renderGrid(); }), tdNum.nextSibling);
+						}
 					});
+
+					// the new rows (not in the database yet)
+					lastNewRowEl = undefined;
+					lastNewRowFirstInput = undefined;
+					if (editable && key) {
+						stagedNewRows.forEach((cells, nIdx) => {
+							const tr = document.createElement('tr');
+							lastNewRowEl = tr;
+							let firstInput: HTMLInputElement | undefined;
+							tr.className = 'anyagent-table-new-row';
+							tr.style.cssText = 'border-bottom: 1px solid rgba(255,255,255,0.05); background: rgba(16,185,129,0.12);';
+							tr.dataset.newRowIndex = String(nIdx);
+							tr.title = 'New row: added to the database when you click "Save changes"';
+							tbody.appendChild(tr);
+							const tdNum = document.createElement('td');
+							tdNum.style.cssText = 'padding: 4px 6px; text-align: center; font-size: 10px; font-weight: 700; color: #34d399; border-right: 1px solid rgba(255,255,255,0.06);';
+							tdNum.textContent = 'New';
+							tr.appendChild(tdNum);
+							columns.forEach(c => {
+								const td = document.createElement('td');
+								td.className = 'anyagent-table-grid-cell';
+								td.dataset.col = c.name;
+								td.style.cssText = 'padding: 2px 4px; border-right: 1px solid rgba(255,255,255,0.06); min-width: 70px;';
+								const colDef = rowEditColumn(c.name);
+								const inp = document.createElement('input');
+								inp.type = 'text';
+								inp.className = 'anyagent-table-cell-input';
+								inp.style.cssText = cellInputCss;
+								inp.setAttribute('aria-label', `${c.name}, new row ${nIdx + 1}`);
+								inp.value = cells[c.name] ?? '';
+								const empty = colDef ? cellInputValue('', colDef, key, 'insert') : undefined;
+								inp.placeholder = !colDef || isReadOnlyCellType(colDef.dataType) ? '(not editable)'
+									: empty?.kind === 'omit' ? (colDef.primaryKey ? 'auto' : `default: ${colDef.defaultValue}`)
+										: empty?.kind === 'value' ? 'NULL' : 'required';
+								if (!colDef || isReadOnlyCellType(colDef.dataType)) {
+									inp.disabled = true;
+								} else if (!firstInput && empty?.kind !== 'omit') {
+									firstInput = inp;
+								}
+								const refresh = () => {
+									const check = colDef && inp.value !== '' ? cellInputValue(inp.value, colDef, key, 'insert') : undefined;
+									paintCellInput(inp, td, false, check?.kind === 'error' ? check.error : undefined);
+								};
+								inp.onfocus = () => { inp.style.background = 'rgba(0,0,0,0.25)'; refresh(); };
+								inp.onblur = () => { inp.style.background = 'transparent'; refresh(); };
+								inp.oninput = () => {
+									cells[c.name] = inp.value;
+									refresh();
+									updateRowEditBar();
+								};
+								refresh();
+								td.appendChild(inp);
+								tr.appendChild(td);
+							});
+							lastNewRowFirstInput = firstInput;
+							tr.insertBefore(rowActionBtn('Remove', '#94a3b8', `Remove new row ${nIdx + 1}`, () => { stagedNewRows.splice(nIdx, 1); renderGrid(); }), tdNum.nextSibling);
+						});
+					}
 				}
 			};
 
@@ -17564,7 +17888,7 @@ ${rawErr}
 				renderTableParamChips();
 			};
 
-			const syncTableSchemaFromSqlite = async (opts?: { isInitialLoad?: boolean; loadFirstPageRows?: boolean }) => {
+			const syncTableSchemaFromSqlite = async (opts?: { isInitialLoad?: boolean; loadFirstPageRows?: boolean; page?: number }) => {
 				const curDbPath = pathInput.value.trim();
 				if (!curDbPath || dbEngine === 'none') {
 					return;
@@ -17613,14 +17937,15 @@ ${rawErr}
 							tableName: resolvedTable,
 							action: 'load',
 							limit: pageSize,
-							offset: 0
+							offset: ((opts.page ?? 1) - 1) * pageSize
 						});
 						if (reqSeq !== schemaLoadSeq) {
 							return;
 						}
 						if (loadRes.success && Array.isArray(loadRes.rows)) {
 							rows = loadRes.rows;
-							currentPage = 1;
+							currentPage = opts.page ?? 1;
+							setRowEditSource(loadRes, curDbPath); // CI-133
 						}
 					}
 					lastConfirmedDbPath = curDbPath;
@@ -17770,7 +18095,9 @@ ${rawErr}
 
 			populateTableSelectDropdown([], tableName || '');
 			if (dbPath) {
-				syncTableSchemaFromSqlite({ isInitialLoad: true }).catch(() => { });
+				// CI-133: rows loaded for editing before the page reloaded (e.g. after a save) are loaded again, still editable
+				const editPage = this._tableRowEditPages.get(rowEditPageKey);
+				syncTableSchemaFromSqlite({ isInitialLoad: true, loadFirstPageRows: editPage !== undefined, page: editPage }).catch(() => { });
 			}
 
 			refreshTablesBtn.onclick = () => {
@@ -17961,6 +18288,10 @@ ${rawErr}
 					}
 				}
 
+				if (action === 'load' && !(await confirmDiscardRowEdits())) {
+					return;
+				}
+
 				const reqSeq = ++schemaLoadSeq;
 				dbPath = curDbPath;
 				tableName = rawExpr;
@@ -18061,6 +18392,7 @@ ${rawErr}
 						}
 						if (Array.isArray(res.rows)) {
 							rows = res.rows;
+							setRowEditSource(res, curDbPath); // CI-133
 						}
 						renderCols();
 						renderGrid();
@@ -18228,6 +18560,136 @@ ${rawErr}
 				}
 			};
 
+			// CI-133: hand edits of the rows
+			addRowBtn.onclick = () => {
+				const blocked = rowEditBlockedReason();
+				if (blocked) {
+					this._notificationService.info(blocked);
+					return;
+				}
+				stagedNewRows.push({});
+				renderGrid();
+				lastNewRowEl?.scrollIntoView({ block: 'nearest' });
+				lastNewRowFirstInput?.focus();
+			};
+			deleteSelectedBtn.onclick = () => {
+				if (rowEditBlockedReason() || selectedRows.size === 0) {
+					return;
+				}
+				selectedRows.forEach(i => stagedDeletes.add(i));
+				selectedRows.clear();
+				renderGrid();
+			};
+			discardRowsBtn.onclick = () => {
+				clearStagedRowEdits();
+				renderGrid();
+			};
+			saveRowsBtn.onclick = async () => {
+				if (rowEditSaving || stagedRowChangeCount() === 0) {
+					return;
+				}
+				const blocked = rowEditBlockedReason();
+				if (blocked || !rowEditKey) {
+					this._notificationService.warn(`Not saved: ${blocked ?? 'the rows can not be edited now.'}`);
+					return;
+				}
+				const runtime = this._instantiationService.invokeFunction(accessor => {
+					try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+				});
+				if (!runtime) {
+					this._notificationService.warn('Ticket workflow runtime service is unavailable.');
+					return;
+				}
+				const plan = planTableRowEdits(rowEditTable, rowEditCols, rowEditKey, stagedRowChanges());
+				if (plan.errors.length > 0) {
+					rowEditHint.textContent = `Not saved: ${plan.errors[0]}${plan.errors.length > 1 ? ` (and ${plan.errors.length - 1} more)` : ''}`;
+					rowEditHint.style.color = '#f87171';
+					this._notificationService.error(`Not saved. Fix these cells first: ${plan.errors.join(' ')}`);
+					return;
+				}
+				if (plan.statements.length === 0) {
+					clearStagedRowEdits();
+					renderGrid();
+					return;
+				}
+				const n = plan.statements.length;
+				const confirmRes = await this._dialogService.confirm({
+					type: plan.deletes > 0 ? 'warning' : 'info',
+					message: `Save ${describeTableRowCounts(plan)} to '${rowEditTable}'?`,
+					detail: [
+						plan.deletes > 0 ? `This deletes ${plan.deletes} row${plan.deletes === 1 ? '' : 's'} from the database.` : '',
+						`These ${n} SQL statement${n === 1 ? '' : 's'} run in one transaction: if one fails, none of them is applied. They are written to the ticket's work log.`,
+						'',
+						describeTableRowStatements(plan.statements)
+					].filter((l, i) => i > 0 || l).join('\n'),
+					primaryButton: 'Save to Database',
+					cancelButton: 'Cancel',
+					cancelIsDefault: plan.deletes > 0
+				});
+				if (!confirmRes.confirmed) {
+					return;
+				}
+				rowEditSaving = true;
+				updateRowEditBar();
+				dbStatusSpan.textContent = `Saving ${n} change(s) to '${rowEditTable}'...`;
+				dbStatusSpan.style.color = '#38bdf8';
+				try {
+					const wsRoot = this._entityUri ? await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri) : undefined;
+					const usedDbPath = rowEditDbPath;
+					const res = await runtime.executeSqliteTableOperation({
+						workspaceUri: wsRoot || this._entityUri,
+						ticketUri: this._entityUri,
+						dbPath: usedDbPath,
+						tableName: rowEditTable,
+						action: 'edit_rows',
+						rowStatements: plan.statements,
+						limit: pageSize,
+						offset: rows.length > pageSize ? 0 : (currentPage - 1) * pageSize,
+						sqlLog: sqlLogFor('Save row changes (edited by hand)')
+					});
+					void this._refreshWorkLogSection(); // CI-54: show the SQL entry
+					if (res.success) {
+						if (typeof res.rowCount === 'number') {
+							totalDbRowCount = res.rowCount;
+						}
+						rows = Array.isArray(res.rows) ? res.rows : [];
+						setRowEditSource(res, usedDbPath);
+						lastSynced = new Date().toLocaleTimeString();
+						persistNow();
+						dbStatusSpan.textContent = res.message || `Saved ${n} change(s).`;
+						dbStatusSpan.style.color = '#34d399';
+						this._notificationService.info(`Saved ${describeTableRowCounts(plan)} to '${rowEditTable}'. The SQL is in the work log.`);
+					} else {
+						const why = res.error || 'The database refused the change.';
+						dbStatusSpan.textContent = `Not saved: ${why}`;
+						dbStatusSpan.style.color = '#f87171';
+						this._notificationService.error(`Nothing was saved: ${why}${res.rolledBack ? ' All statements of this save were rolled back, so the database is unchanged.' : ''} Your edits are still on the card: fix them or click Discard. The failed attempt is in the work log.`);
+					}
+				} finally {
+					rowEditSaving = false;
+					renderGrid();
+				}
+			};
+			/** Asks before throwing away unsaved row edits (true: none, or the user agreed). */
+			const confirmDiscardRowEdits = async (): Promise<boolean> => {
+				const n = stagedRowChangeCount();
+				if (n === 0) {
+					return true;
+				}
+				const res = await this._dialogService.confirm({
+					type: 'warning',
+					message: 'Discard Unsaved Row Changes?',
+					detail: `You have ${n} unsaved row change${n === 1 ? '' : 's'}. Loading rows from the database throws ${n === 1 ? 'it' : 'them'} away.`,
+					primaryButton: 'Discard and Load',
+					cancelButton: 'Cancel',
+					cancelIsDefault: true
+				});
+				if (res.confirmed) {
+					clearStagedRowEdits();
+				}
+				return res.confirmed;
+			};
+
 			queryPageBtn.onclick = () => {
 				if (pathInput.value.trim() && tblInput.value.trim()) {
 					runSqliteAction('load', currentPage, pageSize, true, true);
@@ -18237,8 +18699,8 @@ ${rawErr}
 				}
 			};
 
-			prevPageBtn.onclick = () => {
-				if (currentPage > 1) {
+			prevPageBtn.onclick = async () => {
+				if (currentPage > 1 && await confirmDiscardRowEdits()) {
 					currentPage--;
 					if (pathInput.value.trim() && tblInput.value.trim() && rows.length <= pageSize) {
 						runSqliteAction('load', currentPage, pageSize, true, true);
@@ -18248,10 +18710,10 @@ ${rawErr}
 				}
 			};
 
-			nextPageBtn.onclick = () => {
+			nextPageBtn.onclick = async () => {
 				const effectiveTotal = totalDbRowCount !== undefined ? Math.max(totalDbRowCount, rows.length) : rows.length;
 				const totalPages = Math.max(1, Math.ceil(effectiveTotal / pageSize));
-				if (currentPage < totalPages) {
+				if (currentPage < totalPages && await confirmDiscardRowEdits()) {
 					currentPage++;
 					if (pathInput.value.trim() && tblInput.value.trim() && rows.length <= pageSize) {
 						runSqliteAction('load', currentPage, pageSize, true, true);

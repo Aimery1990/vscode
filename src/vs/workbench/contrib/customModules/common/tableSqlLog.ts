@@ -411,11 +411,12 @@ function inlineCode(text: string): string {
 	return `${fence}${pad}${text}${pad}${fence}`;
 }
 
-function statementOutcome(st: ISqlStatementRecord, kind: SqlStatementKind): string {
+function statementOutcome(st: ISqlStatementRecord, kind: SqlStatementKind, rolledBack?: boolean): string {
 	if (st.error) {
 		return `Error: ${st.error}`;
 	}
-	const parts = ['OK'];
+	// CI-133: a statement that ran before a later one failed was undone with the transaction
+	const parts = [rolledBack ? 'OK, then rolled back' : 'OK'];
 	if (kind === 'read' || st.resultRows !== undefined) {
 		parts.push(`${st.resultRows ?? 0} row(s) returned`);
 	} else if (kind === 'write' && typeof st.rowCount === 'number' && st.rowCount >= 0) {
@@ -481,7 +482,7 @@ export function buildTableSqlWorkLog(statements: readonly ISqlStatementRecord[] 
 		if (sqlText.length > MAX_STATEMENT_CHARS) {
 			sqlText = `${sqlText.slice(0, MAX_STATEMENT_CHARS)} ... [${sqlText.length - MAX_STATEMENT_CHARS} more characters]`;
 		}
-		const outcome = statementOutcome(st, kinds[i]);
+		const outcome = statementOutcome(st, kinds[i], failed && ctx.rolledBack);
 		if (sqlText.includes('\n')) {
 			lines.push(`${i + 1}. ${outcome}`, '', '   ```sql', ...sqlText.replace(/```/g, '\'\'\'').split('\n').map(l => `   ${l}`), '   ```');
 		} else {

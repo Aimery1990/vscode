@@ -1010,7 +1010,7 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
 		purpose: 'A typed table of rows, optionally stored in a SQLite database.',
-		description: 'Structured database table primitive with typed columns (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), a read-only data grid (rows change only through runs: the SQL statement when the ticket or workflow runs, or AI via anyagent_operate_ticket_table; Run SQL on the page is read-only), and direct SQLite database storage/sync (tableDbPath / tableDbTableName). tableSqlQuery runs a query at run time. Every SQL statement that changes the database (INSERT / UPDATE / DELETE / DDL) is written to the work log of the ticket with who, when, the DB and table, and the row count; read-only SELECTs are not logged.',
+		description: 'Structured database table primitive with typed columns (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), a data grid whose rows are edited by hand on the ticket page (Add row, cell edits, Delete; "Save changes" shows the INSERT / UPDATE / DELETE statements and runs them in one transaction) and change through runs (the SQL statement when the ticket or workflow runs) or AI via anyagent_operate_ticket_table (Run SQL on the page is read-only), and direct SQLite database storage/sync (tableDbPath / tableDbTableName). tableSqlQuery runs a query at run time. Every SQL statement that changes the database (INSERT / UPDATE / DELETE / DDL) is written to the work log of the ticket with who, when, the DB and table, and the row count; read-only SELECTs are not logged.',
 		runtime: 'Resolves typed columns and rows (or loads them from the bound SQLite file), optionally runs tableSqlQuery, and exposes the rows to downstream steps (prompts get a Markdown table).',
 		props: [
 			{ name: 'tableColumns', kind: 'objectArray', role: 'structured', required: true, description: 'Columns [{name*, dataType = TEXT, primaryKey = false, nullable = true}].' },
@@ -1054,10 +1054,10 @@ export const COMPONENT_SPECS = {
 		notes: ['Rows at run time are edited with the anyagent_operate_ticket_table tool (13 operations).'],
 		help: {
 			badge: 'Database & Structured Data Grid',
-			summary: 'Defines a typed database table with customizable column headers, SQLite / SQL data types (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), a read-only data grid, AI CRUD tool operations, and direct SQLite database persistence. Every SQL statement that changes the database is logged in the work log of the ticket.',
+			summary: 'Defines a typed database table with customizable column headers, SQLite / SQL data types (TEXT, INTEGER, REAL, NUMERIC, BOOLEAN, DATE, DATETIME, JSON, VARCHAR(255), BLOB), a data grid edited by hand (every saved change logged), AI CRUD tool operations, and direct SQLite database persistence. Every SQL statement that changes the database is logged in the work log of the ticket.',
 			designerConfig: [
 				{ name: 'Column Headers & Data Types', desc: 'Specify each column name, select its SQLite / SQL data type via dropdown, and optionally mark a Primary Key.' },
-				{ name: 'Data Grid (Paginated Query)', desc: 'Read-only view of the rows in the database (Query Data, page size, Copy MD / Copy JSON). Rows change only through SQL, which is logged.' },
+				{ name: 'Data Grid (Paginated Query)', desc: 'The rows in the database (Query Data, page size, Copy MD / Copy JSON). On a ticket page: Add row, edit a cell, Delete (per row or the ticked rows); "Save changes" lists the SQL and runs it in one transaction (nothing changes if one statement fails); Discard throws the edits away. Rows are found by the primary key, else the row id; a view or a table without either stays read-only. Every saved or failed save is logged.' },
 				{ name: 'SQLite Database Storage', desc: 'Create a new SQLite (.db) file or select an existing one, pick the table, and load its rows. The page never writes rows: runs (SQL statement, AI tool) do, and every statement is logged.' }
 			],
 			headline: 'How RUN_TICKETS & AI Operate Data Table',

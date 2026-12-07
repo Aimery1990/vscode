@@ -63,6 +63,7 @@ import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTi
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
 import { buildTableSqlWorkLog, effectiveTableColumns, ISqlStatementRecord, ISqlTableColumn, planTableHeaderUpdate, TableSqlActor } from '../../customModules/common/tableSqlLog.js';
+import { isRowEditStatement, ITableRowKey, ITableRowStatement, rowEditFailureRecords } from '../../customModules/common/tableRowEdits.js';
 import { effectiveTableAutoWriteDb, ITableDbWriteChoice, keptTableValueOf, planSqlStatementDbWrite, TABLE_DB_WRITE_BUTTON, TABLE_DB_WRITE_BUTTONS, tableDbWriteWaitingPrompt } from '../../customModules/common/tableDbWrite.js';
 import { buildCheckTicketValue, effectiveCheckConfig, normalizeCheckTicketValue, pickCheckConfig, runCheckCard } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
@@ -427,7 +428,7 @@ export interface ISqliteTableOperationOptions {
 	workingDirUri?: string | URI;
 	dbPath?: string;
 	tableName: string;
-	action: 'init_db' | 'save' | 'update' | 'insert' | 'update_header' | 'inspect_schema' | 'load' | 'load_schema' | 'delete_data' | 'drop_table' | 'list_tables' | 'query';
+	action: 'init_db' | 'save' | 'update' | 'insert' | 'update_header' | 'inspect_schema' | 'load' | 'load_schema' | 'delete_data' | 'drop_table' | 'list_tables' | 'query' | 'edit_rows';
 	columns?: ITableColumnDefinition[];
 	rows?: Array<Record<string, unknown>>;
 	whereClause?: string;
@@ -441,6 +442,11 @@ export interface ISqliteTableOperationOptions {
 	ddlStatements?: string[];
 	/** CI-54, `update_header` without `ddlStatements`: `after` column name -> its name in the database. */
 	columnRenames?: ReadonlyMap<string, string>;
+	/**
+	 * CI-133, `edit_rows`: the row changes made by hand on the card (from `planTableRowEdits`), run in one transaction;
+	 * each must change exactly `expectRows` rows, else everything is rolled back.
+	 */
+	rowStatements?: readonly ITableRowStatement[];
 	/** CI-54: write the statements this operation runs into the work log of this ticket (read-only ones are not logged). */
 	sqlLog?: ISqliteSqlLogOptions;
 }
@@ -484,6 +490,10 @@ export interface ISqliteTableOperationResult {
 	statements?: ISqlStatementRecord[];
 	/** CI-54: the statements ran in one transaction that was rolled back. */
 	rolledBack?: boolean;
+	/** CI-133, `load` / `edit_rows`: how a row is told apart (primary key, row id, or not at all, with the reason). */
+	rowKey?: ITableRowKey;
+	/** CI-133, `load` / `edit_rows` on a table found by its row id: the row id of each row in `rows`. */
+	rowIds?: Array<number | null>;
 }
 
 export interface ISshCommandOptions {
@@ -8951,8 +8961,19 @@ atexit.register(_anyagent_capture_exit_output)
 			}
 			runOptions = { ...options, ddlStatements: plan.statements };
 		}
+		if (options.action === 'edit_rows') {
+			// CI-133: only row INSERT / UPDATE / DELETE statements of a hand edit
+			const bad = (options.rowStatements ?? []).find(st => !isRowEditStatement(st.sql));
+			if (!options.rowStatements?.length || bad) {
+				return { success: false, dbPath: options.dbPath || '', tableName: options.tableName, action: 'edit_rows', error: bad ? `Not a row change: ${bad.sql}` : 'There are no row changes to save.' };
+			}
+		}
 		const at = new Date();
-		const result = await this._runSqliteTableOperation(runOptions);
+		let result = await this._runSqliteTableOperation(runOptions);
+		if (options.action === 'edit_rows' && !result.success && !result.statements?.length) {
+			// CI-133: the change set failed before any statement ran: log it as a failed attempt all the same
+			result = { ...result, statements: rowEditFailureRecords(options.rowStatements ?? [], result.error || 'The database could not be opened.') };
+		}
 		if (options.sqlLog) {
 			await this._logTableSqlStatements(options.sqlLog, result, at, options.action === 'update_header' ? { before: beforeColumns ?? [], after: result.columns ?? [] } : undefined);
 		}
@@ -9055,6 +9076,7 @@ atexit.register(_anyagent_capture_exit_output)
 			whereClause: options.whereClause || '',
 			sqlQuery: options.sqlQuery || '',
 			ddlStatements: Array.isArray(options.ddlStatements) ? options.ddlStatements : [],
+			rowStatements: Array.isArray(options.rowStatements) ? options.rowStatements : [],
 			limit: typeof options.limit === 'number' && options.limit > 0 ? options.limit : 1000,
 			offset: typeof options.offset === 'number' && options.offset >= 0 ? options.offset : 0
 		};
@@ -9214,6 +9236,40 @@ atexit.register(_anyagent_capture_exit_output)
 			'                    "defaultValue": str(dflt) if dflt is not None else ""',
 			'                })',
 			'            return out_cols',
+			'',
+			'        # CI-133: how a row is told apart: its primary key, else its row id; views and tables without either stay read-only',
+			'        def row_key_info(tbl):',
+			'            cur.execute("SELECT type, sql FROM sqlite_master WHERE name = ? COLLATE NOCASE AND type IN (\'table\', \'view\')", (tbl,))',
+			'            m = cur.fetchone()',
+			'            if m is None:',
+			'                return {"kind": "none", "columns": [], "reason": f"The table \'{tbl}\' was not found in the database."}',
+			'            if m[0] == "view":',
+			'                return {"kind": "none", "columns": [], "reason": f"\'{tbl}\' is a view (a saved query), not a table, so its rows can not be changed here."}',
+			'            cur.execute(f"PRAGMA table_info({quote_ident(tbl)})")',
+			'            info = cur.fetchall()',
+			'            pk = [r[1] for r in sorted([r for r in info if r[5]], key=lambda r: r[5])]',
+			'            if pk:',
+			'                return {"kind": "primary_key", "columns": pk}',
+			'            if re.search(r"WITHOUT\\s+ROWID", m[1] or "", re.IGNORECASE):',
+			'                return {"kind": "none", "columns": [], "reason": f"The table \'{tbl}\' has no primary key and no row id, so one row can not be told apart from another safely."}',
+			'            used = {str(r[1]).lower() for r in info}',
+			'            for alias in ("rowid", "_rowid_", "oid"):',
+			'                if alias not in used:',
+			'                    return {"kind": "rowid", "columns": [], "rowidName": alias}',
+			'            return {"kind": "none", "columns": [], "reason": f"The table \'{tbl}\' has no primary key and its columns hide the row id (rowid, _rowid_ and oid are all column names), so rows can not be told apart safely."}',
+			'',
+			'        def fetch_rows_page(tbl, key):',
+			'            if key.get("kind") == "rowid":',
+			'                cur.execute(f"SELECT {key[\'rowidName\']}, * FROM {quote_ident(tbl)} LIMIT {max(1, limit_val)} OFFSET {max(0, offset_val)}")',
+			'                names = [d[0] for d in cur.description][1:]',
+			'                out_rows = []',
+			'                out_ids = []',
+			'                for r in cur.fetchall():',
+			'                    out_ids.append(r[0])',
+			'                    out_rows.append({names[i]: r[i + 1] for i in range(len(names))})',
+			'                return out_rows, out_ids',
+			'            cur.execute(f"SELECT * FROM {quote_ident(tbl)} LIMIT {max(1, limit_val)} OFFSET {max(0, offset_val)}")',
+			'            return [dict(r) for r in cur.fetchall()], None',
 			'',
 			'        def normalize_col_defs(col_defs, sample_rows=None):',
 			'            effective_cols = []',
@@ -9376,7 +9432,13 @@ atexit.register(_anyagent_capture_exit_output)
 			'        elif action in ("load", "load_schema"):',
 			'            tbls = list_user_tables()',
 			'            res["tables"] = tbls',
-			'            if table_name not in tbls:',
+			'            # CI-133: a view is shown too (read-only)',
+			'            cur.execute("SELECT name FROM sqlite_master WHERE type = \'view\' AND name = ? COLLATE NOCASE", (table_name,))',
+			'            view_row = cur.fetchone()',
+			'            if table_name not in tbls and table_name.lower() not in {t.lower() for t in tbls} and view_row is not None:',
+			'                table_name = view_row[0]',
+			'                res["tableName"] = table_name',
+			'            elif table_name not in tbls:',
 			'                lower_map = {t.lower(): t for t in tbls}',
 			'                if table_name.lower() in lower_map:',
 			'                    table_name = lower_map[table_name.lower()]',
@@ -9407,9 +9469,12 @@ atexit.register(_anyagent_capture_exit_output)
 			'            if action == "load_schema":',
 			'                res["message"] = f"Queried {len(loaded_cols)} column header(s) from table \'{table_name}\' ({total_cnt} total row(s) in DB)."',
 			'            else:',
-			'                cur.execute(f"SELECT * FROM {quote_ident(table_name)} LIMIT {max(1, limit_val)} OFFSET {max(0, offset_val)}")',
-			'                fetched = [dict(r) for r in cur.fetchall()]',
+			'                row_key = row_key_info(table_name)',
+			'                res["rowKey"] = row_key',
+			'                fetched, fetched_ids = fetch_rows_page(table_name, row_key)',
 			'                res["rows"] = fetched',
+			'                if fetched_ids is not None:',
+			'                    res["rowIds"] = fetched_ids',
 			'                res["message"] = f"Loaded {len(fetched)} row(s) (offset {offset_val}, total {total_cnt}) and {len(loaded_cols)} column(s) from table \'{table_name}\'."',
 			'        elif action in ("save", "update", "insert"):',
 			'            effective_cols = ensure_table_and_columns(table_name, columns, rows)',
@@ -9464,6 +9529,48 @@ atexit.register(_anyagent_capture_exit_output)
 			'            res["tables"] = list_user_tables()',
 			'            verb_label = "Saved" if action == "save" else ("Inserted into" if action == "insert" else "Updated")',
 			'            res["message"] = f"{verb_label} table \'{table_name}\' in {os.path.basename(db_path)} ({total_cnt} row(s), {len(effective_cols)} column(s))."',
+			'        elif action == "edit_rows":',
+			'            # CI-133: the row changes made by hand on the card, in one transaction; each must change exactly the rows it expects',
+			'            row_stmts = [x for x in (req.get("rowStatements") or []) if isinstance(x, dict) and str(x.get("sql") or "").strip()]',
+			'            tbls = list_user_tables()',
+			'            lower_map = {t.lower(): t for t in tbls}',
+			'            if table_name.lower() not in lower_map:',
+			'                raise Exception(f"Table \'{table_name}\' was not found in the database.")',
+			'            actual_tbl = lower_map[table_name.lower()]',
+			'            res["tableName"] = actual_tbl',
+			'            conn.isolation_level = None',
+			'            cur.execute("BEGIN")',
+			'            try:',
+			'                for st in row_stmts:',
+			'                    entry = run_sql(cur, str(st["sql"]), list(st.get("params") or []), param_names=st.get("paramNames") or None)',
+			'                    expect = st.get("expectRows")',
+			'                    changed = cur.rowcount',
+			'                    if isinstance(expect, int) and changed != expect:',
+			'                        msg = f"{st.get(\'label\') or \'A row\'}: the statement changed {changed} row(s) instead of {expect} (the row may have been changed or removed since it was loaded)."',
+			'                        entry["error"] = msg',
+			'                        raise Exception(msg)',
+			'                cur.execute("COMMIT")',
+			'            except Exception:',
+			'                try:',
+			'                    cur.execute("ROLLBACK")',
+			'                    res["rolledBack"] = True',
+			'                except Exception:',
+			'                    pass',
+			'                raise',
+			'            row_key = row_key_info(actual_tbl)',
+			'            res["rowKey"] = row_key',
+			'            fetched, fetched_ids = fetch_rows_page(actual_tbl, row_key)',
+			'            if fetched_ids is not None:',
+			'                res["rowIds"] = fetched_ids',
+			'            cur.execute(f"SELECT COUNT(*) FROM {quote_ident(actual_tbl)}")',
+			'            res["rowCount"] = cur.fetchone()[0]',
+			'            res["rows"] = fetched',
+			'            res["columns"] = inspect_table_columns(actual_tbl)',
+			'            res["tableExists"] = True',
+			'            res["tables"] = tbls',
+			'            res["affectedRows"] = sum(int(e.get("rowCount") or 0) for e in res["statements"])',
+			'            res["success"] = True',
+			'            res["message"] = f"Saved {len(row_stmts)} change(s) to table \'{actual_tbl}\' in {os.path.basename(db_path)} ({res[\'rowCount\']} row(s) now)."',
 			'        elif action == "delete_data":',
 			'            tbls = list_user_tables()',
 			'            if table_name in tbls:',
