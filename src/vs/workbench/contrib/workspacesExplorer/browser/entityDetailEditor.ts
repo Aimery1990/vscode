@@ -59,6 +59,7 @@ import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION
 import { DEPENDS_ON_FIELD_KEY, parseDependsOnEntries, setDependsOnLine } from '../common/ticketDependencies.js';
 import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
 import { IWorkspaceTicket, RelationRefResolution, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
+import { buildTicketRelationChips, markTicketRelationChipOtherWorkspace, TICKET_RELATION_CHIP_CSS } from './ticketRelationChips.js';
 import { AGENT_MODEL_FIELD_KEY, AGENT_PROVIDER_FIELD_KEY, AGENT_ROLE_FIELD_KEY, AGENT_SYSTEM_PROMPT_KEY, AgentProfileField, AgentProfileValidationError, inferProviderIdOfModel, readAgentProfileFiles } from '../common/agentProfile.js';
 import { agentModelChoices, writeAgentProfileField } from './agentProfileOps.js';
 import { addDynamicListEntry, DynamicListEntry, dynamicListSubFieldLabels, removeDynamicListEntry, renameDynamicListEntry } from '../common/dynamicListEdit.js';
@@ -75,7 +76,7 @@ import { decodeTicketDescription, formatTicketDescriptionValue, readTicketBlockV
 import { checkTicketAttachments, readTicketAttachmentManifest, withTicketAttachmentChange } from './ticketAttachmentIntegrity.js';
 import { attachmentTamperTooltip, IAttachmentManifest } from '../common/ticketAttachmentIntegrity.js';
 import { clampFocusSelection, findFocusRestoreIndex, focusKindOf, focusOrdinalOf, IEditableFocusKey, IFocusTargetInfo, isStrayKeyboardClick, TICKET_PAGE_DESTRUCTIVE_BUTTON_SELECTOR, wasFocusedByTab } from '../common/ticketPageFocus.js';
-import { NO_TICKET_MENTIONS_ATTRIBUTE, TicketMentionController } from './ticketMentionChips.js';
+import { TicketMentionController } from './ticketMentionChips.js';
 import { readTicketFileResolved } from './ticketFieldFiles.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
@@ -1697,6 +1698,8 @@ export class EntityDetailEditor extends EditorPane {
 		this._installStrayClickGuard(this._rootEl);
 		// UI-31: known ticket IDs in the page's text become chips; text boxes get a "Mentions" row and Cmd/Ctrl+click
 		this._register(this._instantiationService.createInstance(TicketMentionController, this._rootEl, { selfId: () => this._lastParsedData?.ticketId }));
+		// UI-106: the related tickets' chips (Depends On, Link To, Linked By)
+		append(this._rootEl, $('style.ticket-relation-chip-style', undefined, TICKET_RELATION_CHIP_CSS));
 
 		if (this._entityUri) {
 			this._resolvePathsAndLoadData();
@@ -5786,7 +5789,7 @@ export class EntityDetailEditor extends EditorPane {
 			}
 
 			// 2. Ticket Link Chip click
-			const ticketChip = target.closest('.ticket-link-chip') as HTMLElement | null;
+			const ticketChip = target.closest('.ticket-relation-chip:not(.ticket-relation-invalid)') as HTMLElement | null;
 			if (ticketChip) {
 				const ticketId = ticketChip.getAttribute('data-ticket-id');
 				if (ticketId) {
@@ -6606,18 +6609,13 @@ export class EntityDetailEditor extends EditorPane {
 	 * Ticket page sidebar: Depends On (CI-59). The IDs show as mention chips (UI-31, applied by the page's mention
 	 * controller); the edit button opens a small editor for the list. CI-131: a record only, it never changes the status.
 	 */
-	private _buildDependsOnSidebarRow(data: IParsedTicketData): HTMLElement {
+	private _buildDependsOnSidebarRow(data: IParsedTicketData, allTickets: ILinkableTicket[] = []): HTMLElement {
 		// CI-130 / UI-97: an entry marked (Invalid) (its ticket was deleted) is shown greyed, not clickable, and is no dependency
 		const entries = parseDependsOnEntries(data.metadata?.[DEPENDS_ON_FIELD_KEY]);
 		const ids = entries.filter(e => !e.invalid).map(e => e.id);
-		const invalidIds = entries.filter(e => e.invalid).map(e => e.id);
 		const editBtn = this._sidebarEditButton('ticket-depends-on-edit-btn', 'Depends On', btn => this._showDependsOnEditor(btn, entries));
-		const value = entries.length === 0
-			? $('span', { style: `font-size: 0.82em; opacity: 0.6; font-style: italic; ${THEMED_DESCRIPTION_COLOR}` }, 'None')
-			: $('span', { style: 'display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;' },
-				...(ids.length > 0 ? [$('span.ticket-depends-on-ids', { style: 'font-size: 0.85em; line-height: 1.9;' }, ids.join(', '))] : []),
-				...invalidIds.map(id => this._renderInvalidRelationEntry(id, 'Depends On'))
-			);
+		// UI-106: the same chips as Link To / Linked By
+		const value = this._renderRelationChips(entries, allTickets, 'Depends On');
 		return $('div.sidebar-row.ticket-depends-on-row', undefined,
 			$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
 				$('span.sidebar-label', { title: DEPENDS_ON_PANEL_TEXT }, 'DEPENDS ON'),
@@ -10133,47 +10131,25 @@ export class EntityDetailEditor extends EditorPane {
 		};
 	}
 
-	/**
-	 * CI-130 / UI-97: an invalid relation entry (its ticket was deleted or removed): the ID as plain greyed text, never a
-	 * link or a mention chip, followed by a small "Invalid" label.
-	 */
-	private _renderInvalidRelationEntry(id: string, field: string): HTMLElement {
-		return $('span.ticket-relation-invalid', { [NO_TICKET_MENTIONS_ATTRIBUTE]: '', 'data-invalid-ticket-id': textOf(id), title: textOf(`${field}: ${id} is invalid (the ticket was deleted or removed). It is no relation any more and is kept only so you can see what was linked.`), style: 'display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-family: monospace; padding: 2px 0; color: var(--vscode-disabledForeground); cursor: default; user-select: text;' },
-			$('span', undefined, textOf(id)),
-			$('span.ticket-relation-invalid-label', { style: 'font-family: var(--vscode-font-family); font-size: 9px; font-weight: 600; letter-spacing: 0.3px; padding: 0 4px; border-radius: 3px; border: 1px solid var(--vscode-disabledForeground); color: var(--vscode-descriptionForeground);' }, 'Invalid')
-		);
+	/** Link To / Linked By: the chips of a raw relation list (see {@link _renderRelationChips}). */
+	private _renderTicketChips(raw: string | undefined, allTickets: ILinkableTicket[] = [], field = 'Link To'): HTMLElement[] {
+		const entries = !raw || raw === 'None' || raw === 'Unassigned' ? [] : parseTicketRelationEntries(raw);
+		return [this._renderRelationChips(entries, allTickets, field)];
 	}
 
-	private _renderTicketChips(raw: string | undefined, allTickets: ILinkableTicket[] = [], field = 'Link To'): HTMLElement[] {
-		if (!raw || raw === 'None' || raw === 'Unassigned') {
-			return [$('span', { style: 'opacity:0.4; font-size: 0.88em;' }, 'None')];
-		}
-		const entries = parseTicketRelationEntries(raw);
-		if (entries.length === 0) {
-			return [$('span', { style: 'opacity:0.4; font-size: 0.88em;' }, 'None')];
-		}
-		const chips: { id: string; chip: HTMLElement }[] = [];
-		const out = entries.map(({ id, invalid }) => {
-			if (invalid) {
-				return this._renderInvalidRelationEntry(id, field);
-			}
-			const matched = allTickets.find(t => t.id === id || t.code === id);
-			const typeLower = (matched?.type || 'task').toLowerCase();
-			const colorInfo = this._getTypeColorInfo(typeLower);
-			const typeBadge = matched?.type ? $('span', { style: `font-size: 8px; padding: 1px 4px; border-radius: 3px; background: ${colorInfo.bg}; color: ${colorInfo.text}; font-weight: 600; text-transform: uppercase; letter-spacing: 0.3px;` },
-				textOf(matched.type)
-			) : undefined;
-			const tooltip = matched ? `${matched.id} [${(matched.type || 'task').toUpperCase()}]: ${matched.title || ''}\n${matched.summary || ''}` : `Ticket ${id}`;
-
-			const chip = $('span.ticket-link-chip', { 'data-ticket-id': textOf(id), style: `display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; font-family: monospace; padding: 2px 7px; border-radius: 3px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); color: ${colorInfo.text}; cursor: pointer; transition: all 0.15s ease;`, title: textOf(tooltip) },
-				...(typeBadge ? [typeBadge] : []),
-				$('span', undefined, textOf(id))
-			);
-			chips.push({ id, chip });
-			return chip;
-		});
+	/**
+	 * UI-106 (ANYAG-0431): Depends On, Link To and Linked By in one style (see `ticketRelationChips.ts`): the ID as a small
+	 * link chip that opens the ticket (tooltip "ID · Title"), a muted workspace code for another workspace's ticket
+	 * (UI-102), invalid entries greyed and not clickable with "Invalid" (CI-130 / UI-97).
+	 */
+	private _renderRelationChips(entries: readonly { id: string; invalid?: boolean }[], allTickets: readonly ILinkableTicket[], field: string): HTMLElement {
+		const { element, chips } = buildTicketRelationChips(entries.map(e => ({
+			id: e.id,
+			invalid: e.invalid,
+			title: e.invalid ? undefined : allTickets.find(t => t.id === e.id || t.code === e.id)?.title
+		})), field);
 		void this._markOtherWorkspaceChips(chips);
-		return out;
+		return element;
 	}
 
 	/**
@@ -10202,9 +10178,7 @@ export class EntityDetailEditor extends EditorPane {
 				if (!t || !ws || !chip.isConnected) {
 					continue;
 				}
-				chip.setAttribute('data-other-workspace', ws.code);
-				chip.title = `${t.id}${t.title ? `: ${t.title}` : ''}\nIn workspace ${ticketPickGroupLabel(ws)}`;
-				append(chip, $('span.ticket-link-chip-workspace', { style: 'font-family: var(--vscode-font-family); font-size: 9px; font-weight: 500; opacity: 0.7; color: var(--vscode-descriptionForeground);' }, ws.code));
+				markTicketRelationChipOtherWorkspace(chip, ws.code, ticketPickGroupLabel(ws), t.title);
 			}
 		} catch {
 			// the chips stay as they are
@@ -27139,7 +27113,7 @@ ${interpolatedPrompt}`;
 					),
 					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildLabelsSidebarRow(data)] : []),
 					...(!this._isPreviewMode && (data.ticketType || '').toLowerCase() === 'workspace' ? [this._buildWorkspaceLabelsRow()] : []),
-					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildDependsOnSidebarRow(data)] : []),
+					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildDependsOnSidebarRow(data, allTickets)] : []),
 					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildFollowChildrenSidebarRow(data)] : []),
 					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildIndependentFromParentSidebarRow(data)] : []),
 					...(this._isFreestyleStructureEditable() ? [this._buildRunStatusSidebarRow()] : []),
