@@ -148,7 +148,7 @@ suite('TicketAutoRunner (CI-132)', () => {
 		assert.deepStrictEqual(startedIds(), []);
 	});
 
-	test('a cycle A <-> B stops after one round; a locked workflow is not started', async () => {
+	test('a cycle A <-> B stops after one round; a workflow with a locked canvas still runs (CI-100: the lock only blocks editing)', async () => {
 		await ticket(wsA, 'AAA-0001', ['- **Depends On**: AAA-0002']);
 		await ticket(wsA, 'AAA-0002', ['- **Depends On**: AAA-0001']);
 		await passed(wsA, 'AAA-0001', '2026-12-06T10:00:00.000Z');
@@ -161,6 +161,6 @@ suite('TicketAutoRunner (CI-132)', () => {
 		await ticket(wsA, 'AAA-0031', ['- **Depends On**: AAA-0030'], 'Todo', 'workflow');
 		await write(URI.joinPath(folder(wsA, 'AAA-0031'), '.agents', 'workflow_flowchart.json'), JSON.stringify({ locked: true, nodes: [] }));
 		await passed(wsA, 'AAA-0030', '2026-12-06T10:00:20.000Z');
-		assert.deepStrictEqual(startedIds(), ['AAA-0002']);
+		assert.deepStrictEqual(startedIds(), ['AAA-0002', 'AAA-0031']);
 	});
 });

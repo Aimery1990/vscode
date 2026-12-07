@@ -101,8 +101,6 @@ export interface IAutoRunInput {
 	readonly canRun: boolean;
 	/** The ticket is running (or waiting for a person) right now. */
 	readonly running: boolean;
-	/** Why the ticket cannot be started (e.g. its canvas is locked). */
-	readonly locked?: string;
 	/** ISO time its own last run finished (undefined: never ran). */
 	readonly ownLastRunAt?: string;
 	/** The groups whose switch is on (a group without members is left out by the caller). */
@@ -133,7 +131,8 @@ export function autoRunByName(triggerId: string): string {
 /**
  * Whether the ticket runs now. It runs when every ticket of every group has a latest run that passed and at least one
  * of those runs finished after its own last run (so it runs once per new round). Never when it cannot run (root,
- * Removed, Archived), is running, is already in this round's chain (a cycle), the chain is too long, or it is locked.
+ * Removed, Archived), is running, is already in this round's chain (a cycle) or the chain is too long. A locked workflow
+ * canvas only blocks editing (CI-100): such a ticket still runs.
  */
 export function decideAutoRun(input: IAutoRunInput): IAutoRunDecision {
 	const id = input.id;
@@ -162,9 +161,6 @@ export function decideAutoRun(input: IAutoRunInput): IAutoRunDecision {
 	const own = time(input.ownLastRunAt);
 	if (!Number.isNaN(own) && !members.some(m => time(m.at) > own)) {
 		return { run: false, reason: `${id} already ran after the latest runs of the tickets it waits for.` };
-	}
-	if (input.locked) {
-		return { run: false, reason: `${id} was not started: ${input.locked}.` };
 	}
 	return { run: true, reason: `Started because ${input.triggerId} finished` };
 }

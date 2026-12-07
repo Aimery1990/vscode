@@ -95,14 +95,12 @@ suite('CI-132 ticketAutoRun', () => {
 		assert.strictEqual(decideAutoRun(input({ groups })).run, false);
 	});
 
-	test('never: nothing to wait for, a root / Removed / Archived ticket, running, locked', () => {
+	test('never: nothing to wait for, a root / Removed / Archived ticket, running', () => {
 		assert.strictEqual(decideAutoRun(input({ groups: [] })).run, false);
 		assert.strictEqual(decideAutoRun(input({ canRun: false })).run, false);
 		const running = decideAutoRun(input({ running: true }));
 		assert.strictEqual(running.run, false);
 		assert.match(running.reason, /already running/);
-		const locked = decideAutoRun(input({ locked: 'its canvas is locked' }));
-		assert.deepStrictEqual(locked, { run: false, reason: 'DEMO-0003 was not started: its canvas is locked.' });
 	});
 
 	test('a cycle stops: a ticket already started in this round is not started again', () => {

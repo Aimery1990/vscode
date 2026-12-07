@@ -15,7 +15,6 @@ import { readDependsOn } from '../../workspacesExplorer/common/ticketDependencie
 import { parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../../workspacesExplorer/common/ticketFailure.js';
 import { canFollow, readIndependentFromParent } from '../../workspacesExplorer/common/ticketFollowChildren.js';
 import { CanonicalStatusCategory, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { readCanvasLockFromText } from '../common/workflowCanvasLock.js';
 import { isPlannedInBatch, ITicketRunActivityService, ITicketRunStateChange, ticketRunKey } from '../common/ticketRunActivity.js';
 import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 
@@ -157,7 +156,6 @@ export class TicketAutoRunner extends Disposable implements IWorkbenchContributi
 			id: c.id,
 			canRun: canFollow(c.type, await this._categoryOf(c)),
 			running: this._starting.has(key) || !!this._activity.getLiveRun(c.folderUri),
-			locked: await this._lockOf(c.folderUri),
 			ownLastRunAt: own.state === 'notRun' ? undefined : own.at,
 			groups,
 			triggerId: source.id,
@@ -199,20 +197,6 @@ export class TicketAutoRunner extends Disposable implements IWorkbenchContributi
 		}
 	}
 
-	/** Why a ticket cannot be started: a workflow whose canvas is locked. */
-	private async _lockOf(folder: URI): Promise<string | undefined> {
-		for (const name of ['workflow_flowchart.json', 'sub_workflow.json']) {
-			try {
-				const text = (await this._fileService.readFile(URI.joinPath(folder, '.agents', name))).value.toString();
-				if (readCanvasLockFromText(text).locked) {
-					return 'its canvas is locked';
-				}
-			} catch {
-				// no such canvas
-			}
-		}
-		return undefined;
-	}
 }
 
 /** The nearest ticket above `t` in its own workspace (its parent), if any. */
