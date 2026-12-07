@@ -146,4 +146,63 @@ suite('Workflow run stop / interrupted runs (CI-103)', () => {
 		assert.ok([parent, child, grand].every(r => Object.values(r.nodeStates).every(n => n.status !== 'running')));
 		assert.strictEqual(cancelAllCalls, 2, 'in-flight operations are cancelled once per user Stop');
 	});
+
+	test('CI-136: stop / resume of an unknown run, an ended run, a paused run and a button gate that is not matched (real engine)', async () => {
+		const fileService = store.add(new FileService(new NullLogService()));
+		store.add(fileService.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+		const stub = <T>(): T => new Proxy({}, { get: (_t, p) => p === 'then' ? undefined : () => undefined }) as T;
+		const pending = { id: 'd1', fieldLabel: 'Approve Gate', workflowNodeId: 'b', buttons: [{ id: 'btn_ok', label: 'Approve' }, { id: 'btn_no', label: 'Reject' }] };
+		const resolved: unknown[] = [];
+		const own: Record<string, unknown> = {
+			findForWorkflowRun: (id: string) => id === 'w' ? pending : undefined,
+			resolve: (_id: string, input: { label?: string }) => { resolved.push(input); return input?.label === 'Approve' ? { label: 'Approve', by: 'User' } : undefined; }
+		};
+		const decisions = new Proxy(own, { get: (t, p) => typeof p === 'string' && Object.prototype.hasOwnProperty.call(t, p) ? t[p] : (p === 'then' ? undefined : () => undefined) }) as unknown as IHumanDecisionService;
+		const ticketRuntime = { ...stub<object>(), cancelAllActiveOperations: async () => 0 } as unknown as ITicketWorkflowRuntimeService;
+		const svc = new WorkflowExecutionService(
+			stub<IEntityPersistenceService>(), fileService, new NullLogService(), stub<INotificationService>(), ticketRuntime,
+			stub<ITerminalService>(), store.add(new InMemoryStorageService()), stub<IWorkspacesExplorerService>(), stub<IPathService>(), stub<ICustomModulesService>(),
+			decisions, undefined as unknown as ITicketRunActivityService
+		);
+		store.add((svc as unknown as { _runRecording: IDisposable })._runRecording);
+		const engine = svc as unknown as { _runs: Map<string, IWorkflowExecutionRun>; _shutdownPythonKernel(): Promise<void>; persistRunsForWorkflow(): Promise<void> };
+		engine._shutdownPythonKernel = async () => { };
+		engine.persistRunsForWorkflow = async () => { };
+		const done = run('done', 'completed', { completedAt: 7000, currentNodeId: undefined });
+		const failed = run('failed', 'failed', { completedAt: 8000, currentNodeId: undefined });
+		const paused = run('p', 'paused');
+		const waiting = run('w', 'waiting_human');
+		const active = run('a', 'running');
+		for (const r of [done, failed, paused, waiting, active]) {
+			engine._runs.set(r.runId, r);
+		}
+
+		const unknownStop = await svc.stopWorkflow('nope');
+		assert.strictEqual(unknownStop.stopped, false);
+		assert.match(unknownStop.stopped ? '' : unknownStop.error, /No workflow run with run_id 'nope' in this app session.*Nothing was stopped\./);
+		for (const r of [done, failed]) {
+			const before = { status: r.status, completedAt: r.completedAt, logs: r.logs.length };
+			const out = await svc.stopWorkflow(r.runId);
+			assert.strictEqual(out.stopped, false);
+			assert.match(out.stopped ? '' : out.error, new RegExp(`Run '${r.runId}' already ended \\(${r.status} at .*\\); it was left as it is\\.`));
+			assert.deepStrictEqual({ status: r.status, completedAt: r.completedAt, logs: r.logs.length }, before, 'an ended run is never rewritten');
+		}
+		assert.deepStrictEqual(await svc.stopWorkflow('a'), { stopped: true });
+		assert.strictEqual(active.status, 'stopped');
+
+		const unknownResume = await svc.resumeWorkflow('nope');
+		assert.match(unknownResume.resumed ? '' : unknownResume.error, /No workflow run with run_id 'nope' in this app session.*Nothing was resumed\./);
+		const endedResume = await svc.resumeWorkflow('done');
+		assert.match(endedResume.resumed ? '' : endedResume.error, /Run 'done' is completed, not paused or waiting for a person\. Nothing was resumed\./);
+		assert.strictEqual(done.status, 'completed');
+
+		const wrongButton = await svc.resumeWorkflow('w', { label: 'Maybe' });
+		assert.strictEqual(wrongButton.resumed, false);
+		assert.match(wrongButton.resumed ? '' : wrongButton.error, /'Approve Gate' is still waiting: the input does not name one of its buttons\. Its buttons: 'Approve' \(buttonId 'btn_ok'\), 'Reject' \(buttonId 'btn_no'\)\./);
+		assert.strictEqual(waiting.status, 'waiting_human');
+		assert.deepStrictEqual(await svc.resumeWorkflow('w', { label: 'Approve' }), { resumed: true });
+
+		assert.deepStrictEqual(await svc.resumeWorkflow('p'), { resumed: true });
+		assert.strictEqual(paused.status, 'running');
+	});
 });

@@ -32,7 +32,8 @@ export const PYTHON_TIME_LIMIT_NO_LIMIT = 0;
 /** UI name of the "no limit" choice. */
 export const PYTHON_TIME_LIMIT_NO_LIMIT_LABEL = 'No limit';
 
-const HOST_RPC_CALL = /\b(?:CREATE_TICKETS|create_tickets|RUN_TICKETS|run_tickets|GET_OUTPUTS|get_outputs|GET_TICKET|get_ticket)\s*\(/;
+// CI-136: GET_TICKETS and GET_PRIMITIVES_CATALOG call the app too (ticket Python cards ask the app, never a local copy)
+const HOST_RPC_CALL = /\b(?:CREATE_TICKETS|create_tickets|RUN_TICKETS|run_tickets|GET_OUTPUTS|get_outputs|GET_TICKETS?|get_tickets?|GET_PRIMITIVES_CATALOG|get_primitives_catalog)\s*\(/;
 
 /** True when the script calls the app (and so waits for other runs): its default limit is 600 s instead of 120 s. */
 export function pythonScriptNeedsHostRpc(code: string | undefined): boolean {

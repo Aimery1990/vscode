@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
+import { basename as resourceBasename } from '../../../../base/common/resources.js';
 import { mediaSubtitlesFileName, pickMediaSubtitlesState, resolveMediaSubtitlesConfig } from '../../voiceModels/common/subtitleConfig.js';
 import { ISubtitleDocument, matchSubtitleDocument, toTimedText } from '../../voiceModels/common/subtitles.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
@@ -22,6 +23,7 @@ import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreesty
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
 import { SKIP_REASON_DISABLED } from '../common/stepOutcome.js';
+import { GET_TICKETS_NO_FILTER_ERROR, pickTicketField, ticketFieldItem, unknownTicketFieldError } from '../common/ticketFieldPick.js';
 import { PYTHON_TIME_LIMIT_KEY, judgePythonScriptEnd, pickPythonTimeLimitSetting, pythonScriptNeedsHostRpc, pythonTimeLimitMs, resolvePythonTimeLimit } from '../common/pythonScriptLimit.js';
 import { ISubWorkflowContract, ISubWorkflowTicketSummary, buildSubWorkflowContract, buildSubWorkflowTicketMetadata, buildSubWorkflowTicketSummary, getSubWorkflowDefinitionUri, parseSubWorkflowDefinition, subWorkflowSummaryFromMetadata } from '../common/subWorkflowTicket.js';
 import { voiceNoteClipHasAudio } from '../common/subWorkflowVoiceNotes.js';
@@ -587,6 +589,11 @@ export interface ISshBatchExecutionResult {
 	failedCommand?: string;
 }
 
+/** CI-136: a Python built-in was called without a ticket (None or an empty text). */
+function isMissingTicketArgument(target: unknown): boolean {
+	return target === undefined || target === null || (typeof target === 'string' && !target.trim());
+}
+
 export interface ITicketWorkflowRuntimeService {
 	readonly _serviceBrand: undefined;
 
@@ -620,6 +627,16 @@ export interface ITicketWorkflowRuntimeService {
 
 	getPrimitivesCatalog(workspaceUri?: string | URI): Promise<IPrimitiveCatalogItem[]>;
 	GET_PRIMITIVES_CATALOG(workspaceUri?: string | URI): Promise<IPrimitiveCatalogItem[]>;
+
+	/**
+	 * CI-136: the Python built-ins (ticket Python cards and workflow Python) GET_TICKET / GET_TICKETS / GET_OUTPUTS /
+	 * CREATE_TICKETS. They follow the AI tools reference and THROW on errors (missing arguments, ticket not found,
+	 * unknown field, no filter), so the Python step sees the error instead of None or the input text.
+	 */
+	getTicketForPython(workspaceUri: string | URI, target: unknown, field?: unknown): Promise<unknown>;
+	getTicketsForPython(workspaceUri: string | URI, query: Record<string, unknown>): Promise<unknown[]>;
+	getOutputsForPython(workspaceUri: string | URI, target: unknown, field?: unknown): Promise<unknown>;
+	createTicketForPython(options: ITicketCreateOptions): Promise<ITicketCreateResult>;
 
 	executePythonScript(
 		workspaceUri: string | URI,
@@ -1205,6 +1222,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	async getTicket(workspaceUri: string | URI, ticketIdOrPath: unknown, field?: string): Promise<unknown> {
 		let rawIdentifier = '';
 		try {
+			// CI-136: no workspace (GET_OUTPUTS without workspace_uri): only the open workspaces are searched; an empty
+			// workspace used to become "/" and its children were scanned
+			const wsGiven = typeof workspaceUri === 'string' ? workspaceUri.trim() !== '' : !!workspaceUri;
 			const wsUri = this._toUri(workspaceUri);
 			let directEntityUri: URI | undefined;
 
@@ -1244,17 +1264,23 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 			};
 
-			addRoot(wsUri);
-			try {
-				const rootWs = await this.workspacesExplorerService.findWorkspaceRootUri(wsUri);
-				addRoot(rootWs);
-			} catch { }
-			let curParent = wsUri.path.endsWith('/.agents') ? URI.joinPath(wsUri, '..') : wsUri;
-			for (let depth = 0; depth < 3; depth++) {
-				const nextParent = URI.joinPath(curParent, '..');
-				if (nextParent.toString() === curParent.toString()) { break; }
-				addRoot(nextParent);
-				curParent = nextParent;
+			// the workspace of workspaceUri: its tickets win over same-named tickets elsewhere
+			const ownRoots: URI[] = [];
+			if (wsGiven) {
+				addRoot(wsUri);
+				ownRoots.push(wsUri);
+				try {
+					const rootWs = await this.workspacesExplorerService.findWorkspaceRootUri(wsUri);
+					addRoot(rootWs);
+					ownRoots.push(rootWs);
+				} catch { }
+				let curParent = wsUri.path.endsWith('/.agents') ? URI.joinPath(wsUri, '..') : wsUri;
+				for (let depth = 0; depth < 3; depth++) {
+					const nextParent = URI.joinPath(curParent, '..');
+					if (nextParent.toString() === curParent.toString()) { break; }
+					addRoot(nextParent);
+					curParent = nextParent;
+				}
 			}
 			try {
 				const allWs = await this.workspacesExplorerService.getWorkspaces();
@@ -1285,7 +1311,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				const sameId = [...byFolder.values()];
 				if (sameId.length > 1) {
 					const wsKey = wsUri.toString().replace(/\/+$/, '').toLowerCase();
-					const inWorkspace = sameId.filter(s => (s.belongsToWorkspaceUri || '').replace(/\/+$/, '').toLowerCase() === wsKey || String(s.entityUri || '').toLowerCase().startsWith(wsKey + '/'));
+					const inWorkspace = !wsGiven ? [] : sameId.filter(s => (s.belongsToWorkspaceUri || '').replace(/\/+$/, '').toLowerCase() === wsKey || String(s.entityUri || '').toLowerCase().startsWith(wsKey + '/'));
 					if (inWorkspace.length === 1) {
 						matched = inWorkspace[0];
 					} else {
@@ -1343,7 +1369,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							status: '',
 							priority: '',
 							customMetadata: {},
-							error: `Ambiguous ticket: found ${candidates.length} tickets matching name '${rawIdentifier}' (${matchedIds.join(', ')}). Please use ticket='<ticket_id>' (e.g. ticket='${candidates[0].ticketId}') or pass variable (e.g. ticket=@new_ticket) instead.`
+							error: `Ambiguous ticket: found ${candidates.length} tickets matching name '${rawIdentifier}' (${matchedIds.join(', ')}). Pass the ticket ID or the absolute folder path (or file:// URI) of the one you mean.`
 						};
 					}
 				} else if (candidates.length === 1) {
@@ -1351,8 +1377,33 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 			}
 
+			// CI-136: a ticket the app has not loaded yet is not in the snapshot cache; the workspace ticket index (the one
+			// "Go to Ticket" uses, every ticket of every open workspace at any depth) is matched the same way
+			let indexUri: URI | undefined;
+			if (!matched && needle && !directEntityUri) {
+				try {
+					const index = await this.workspacesExplorerService.getTicketSearchIndex();
+					const hits = index.entries.filter(e => {
+						const u = e.resource.toString().toLowerCase();
+						return e.ticketId?.toLowerCase() === needle || resourceBasename(e.resource).toLowerCase() === needle || (e.title || '').toLowerCase() === needle || u === needle || u.endsWith('/' + needle);
+					});
+					const rootKeys = ownRoots.map(r => r.toString().toLowerCase().replace(/\/+$/, ''));
+					const inRoots = wsGiven ? hits.filter(e => rootKeys.some(k => e.resource.toString().toLowerCase().startsWith(k + '/'))) : [];
+					const candidates = inRoots.length > 0 ? inRoots : hits;
+					const exact = candidates.filter(e => e.ticketId?.toLowerCase() === needle || resourceBasename(e.resource).toLowerCase() === needle);
+					const notFound = (error: string) => ({ success: false, ticketId: rawIdentifier, ticketName: '', ticketType: '', entityUri: '', title: '', description: '', status: '', priority: '', customMetadata: {}, error });
+					if (exact.length === 1 || (exact.length === 0 && candidates.length === 1)) {
+						indexUri = (exact[0] ?? candidates[0]).resource;
+					} else if (exact.length > 1) {
+						return notFound(`Ambiguous ticket: ${exact.length} tickets have the ID '${rawIdentifier}' (${exact.map(e => e.resource.fsPath).join(', ')}). Pass the absolute folder path (or file:// URI) of the one you mean instead of the ID.`);
+					} else if (candidates.length > 1) {
+						return notFound(`Ambiguous ticket: found ${candidates.length} tickets matching name '${rawIdentifier}' (${candidates.map(e => e.ticketId || resourceBasename(e.resource)).join(', ')}). Pass the ticket ID or the absolute folder path (or file:// URI) of the one you mean.`);
+					}
+				} catch { }
+			}
+
 			// 2. If not found in snapshot cache, try direct path in searchRoots or scan workspace children
-			let ticketUri: URI | undefined = directEntityUri || (matched ? URI.parse(matched.entityUri) : undefined);
+			let ticketUri: URI | undefined = directEntityUri || (matched ? URI.parse(matched.entityUri) : indexUri);
 			if (ticketUri && !(await this.fileService.exists(ticketUri))) {
 				ticketUri = undefined;
 			}
@@ -1424,7 +1475,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					status: '',
 					priority: '',
 					customMetadata: {},
-					error: `Ticket '${rawIdentifier}' not found in workspace '${wsUri.fsPath}'.`
+					error: wsGiven ? `Ticket '${rawIdentifier}' not found in workspace '${wsUri.fsPath}'.` : `Ticket '${rawIdentifier}' not found in any open workspace.`
 				};
 			}
 
@@ -1444,7 +1495,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				} catch { }
 				const modules = await this.customModulesService.getCustomModules(ticketWsUri);
 				schema = this._findMatchingCustomModule(modules, ticketData.ticketType);
-				if (!schema && ticketWsUri.toString() !== wsUri.toString()) {
+				if (!schema && wsGiven && ticketWsUri.toString() !== wsUri.toString()) {
 					const fallbackModules = await this.customModulesService.getCustomModules(wsUri);
 					schema = this._findMatchingCustomModule(fallbackModules, ticketData.ticketType);
 				}
@@ -1592,6 +1643,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const meta = (ticketOrId.customMetadata || ticketOrId.fields || {}) as Record<string, string>;
 					outDict = this._extractStrictOutputsComponent(meta, ticketOrId.schema as ICustomModule | undefined);
 				}
+			} else if (!(ticketRes.schema?.fields || []).some(f => f.type === 'output')) {
+				// CI-136: a ticket whose template (or own structure) has no Output card has no outputs: null, as documented
+				// (its other card values used to be returned as if they were outputs)
+				return null;
 			} else {
 				outDict = this._extractStrictOutputsComponent(ticketRes.customMetadata, ticketRes.schema);
 			}
@@ -5269,6 +5324,77 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		return this.getTicket(workspaceUri, ticketIdOrPath, field);
 	}
 
+	async getTicketForPython(workspaceUri: string | URI, target: unknown, field?: unknown): Promise<unknown> {
+		if (isMissingTicketArgument(target)) {
+			throw new Error('GET_TICKET: give the ticket: its ID, name or path, e.g. GET_TICKET("DEMO-0003").');
+		}
+		const res = await this.getTicket(workspaceUri, target);
+		if (!res.success) {
+			throw new Error(res.error || `Ticket '${String(target)}' not found.`);
+		}
+		const fieldName = field === undefined || field === null ? '' : String(field).trim();
+		if (!fieldName) {
+			return res;
+		}
+		const picked = pickTicketField(res as unknown as Record<string, unknown>, fieldName);
+		if (!picked.found) {
+			throw new Error(unknownTicketFieldError(res.ticketId, fieldName, picked.available));
+		}
+		return picked.value ?? null;
+	}
+
+	async getTicketsForPython(workspaceUri: string | URI, query: Record<string, unknown>): Promise<unknown[]> {
+		const text = (v: unknown) => v === undefined || v === null ? '' : String(v).trim();
+		const filters: Record<string, unknown> = {};
+		const ticketType = text(query.ticket_type ?? query.ticketType);
+		if (ticketType) { filters.ticket_type = ticketType; }
+		for (const k of ['status', 'title', 'path'] as const) {
+			if (text(query[k])) { filters[k] = text(query[k]); }
+		}
+		if (Object.keys(filters).length === 0) {
+			throw new Error(`GET_TICKETS: ${GET_TICKETS_NO_FILTER_ERROR}`);
+		}
+		if (query.limit !== undefined && query.limit !== null && query.limit !== '') {
+			const limit = Number(query.limit);
+			if (!Number.isFinite(limit) || limit < 1) {
+				throw new Error(`GET_TICKETS: 'limit' must be a number of 1 or more, got '${String(query.limit)}'.`);
+			}
+			filters.limit = Math.floor(limit);
+		}
+		const res = await this.getTickets(workspaceUri, filters);
+		const list = (Array.isArray(res) ? res : []) as Record<string, unknown>[];
+		const fieldName = text(query.field);
+		return fieldName ? list.map(t => ticketFieldItem(t, fieldName)) : list;
+	}
+
+	async getOutputsForPython(workspaceUri: string | URI, target: unknown, field?: unknown): Promise<unknown> {
+		if (isMissingTicketArgument(target)) {
+			throw new Error('GET_OUTPUTS: give the ticket: its ID, name or path, e.g. GET_OUTPUTS("DEMO-0003").');
+		}
+		const fieldName = field === undefined || field === null ? undefined : (String(field).trim() || undefined);
+		const res = await this.getTicket(workspaceUri, target);
+		if (res.success) {
+			return this.getOutputs(workspaceUri, res.entityUri, fieldName);
+		}
+		// a ticket object that was never saved as a folder: its own values
+		if (isWorkflowRecord(target) && (target.customMetadata || target.fields)) {
+			return this.getOutputs(workspaceUri, target, fieldName);
+		}
+		throw new Error(res.error || `Ticket '${String(target)}' not found.`);
+	}
+
+	async createTicketForPython(options: ITicketCreateOptions): Promise<ITicketCreateResult> {
+		const missing = [!String(options.ticketType ?? '').trim() ? 'ticket_type' : '', !String(options.title ?? '').trim() ? 'title' : ''].filter(Boolean);
+		if (missing.length > 0) {
+			throw new Error(`CREATE_TICKETS: ${missing.map(m => `'${m}'`).join(' and ')} ${missing.length > 1 ? 'are' : 'is'} required, e.g. CREATE_TICKETS("task", "Prepare test data"). Nothing was created.`);
+		}
+		const res = await this.createTicket(options);
+		if (!res.success) {
+			throw new Error(res.error || `Could not create ticket '${options.title}'.`);
+		}
+		return res;
+	}
+
 	async getTickets(workspaceUri: string | URI, querySpecOrTarget: unknown, field?: string): Promise<unknown> {
 		if (typeof querySpecOrTarget === 'string') {
 			return this.getTicket(workspaceUri, querySpecOrTarget, field);
@@ -5320,6 +5446,45 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}
 			return true;
 		});
+
+		// CI-136: the snapshot cache only holds the tickets the app has already loaded (opened, run, ...). Every other
+		// ticket of the open workspaces comes from the workspace ticket index (the one "Go to Ticket" uses), read from its
+		// files, so a search finds every ticket GET_TICKET can find.
+		const folderKey = (u: string) => u.replace(/\/(\.agents\/)?(ticket|README)\.md$/i, '').replace(/\/+$/, '').toLowerCase();
+		const knownFolders = new Set(allSnapshots.map(s => folderKey(String(s.entityUri || ''))));
+		try {
+			const index = limit && matchedSnapshots.length >= limit ? { entries: [] } : await this.workspacesExplorerService.getTicketSearchIndex();
+			for (const e of index.entries) {
+				const uriStr = e.resource.toString();
+				if (knownFolders.has(folderKey(uriStr))) { continue; }
+				knownFolders.add(folderKey(uriStr));
+				if (pathRoot) {
+					const ePath = e.resource.path.replace(/\/+$/, '');
+					if (ePath !== pathRoot && !ePath.startsWith(pathRoot + '/')) { continue; }
+				}
+				// the index's own values first (cheap); a value it does not have is read from the ticket's files below
+				if (targetStatus && e.status !== undefined && String(e.status).trim().toLowerCase() !== targetStatus) { continue; }
+				if (targetType && e.type !== undefined && !(isSubWorkflowTicketType(targetType) ? isSubWorkflowTicketType(String(e.type)) : String(e.type).trim().toLowerCase() === targetType)) { continue; }
+				const titleHit = (t: string | undefined) => String(t || '').toLowerCase().includes(targetTitle) || resourceBasename(e.resource).toLowerCase().includes(targetTitle);
+				if (targetTitle && e.title && !titleHit(e.title)) { continue; }
+				const full = await this.getTicket(workspaceUri, uriStr);
+				if (!full.success) { continue; }
+				if (targetStatus && String(full.status || '').trim().toLowerCase() !== targetStatus) { continue; }
+				if (targetTitle && !titleHit(full.title)) { continue; }
+				if (targetType) {
+					const sType = String(full.ticketType || '').trim().toLowerCase();
+					if (!(isSubWorkflowTicketType(targetType) ? isSubWorkflowTicketType(sType) : sType === targetType)) { continue; }
+				}
+				const fromIndex: Pick<IBaseEntitySnapshot, 'entityUri' | 'entityName' | 'ticketId' | 'title' | 'status' | 'priority' | 'customMetadata'> & { entityType: string } = {
+					entityUri: full.entityUri, entityName: full.ticketName, ticketId: full.ticketId, entityType: full.ticketType,
+					title: full.title, status: full.status, priority: full.priority, customMetadata: full.customMetadata
+				};
+				matchedSnapshots.push(fromIndex as IBaseEntitySnapshot);
+				if (limit && matchedSnapshots.length >= limit) { break; }
+			}
+		} catch (err) {
+			this.logService.warn('[TicketWorkflowRuntime] GET_TICKETS could not read the workspace ticket index:', err);
+		}
 
 		const results: unknown[] = [];
 		for (const s of (limit ? matchedSnapshots.slice(0, limit) : matchedSnapshots)) {
@@ -8034,7 +8199,7 @@ _ANYAGENT_RPC_ENABLED = ${needsHostRpc ? 'True' : 'False'}
 
 def _anyagent_host_rpc(fn_name, payload, timeout_sec=600.0):
     if not _ANYAGENT_RPC_ENABLED:
-        raise RuntimeError(f"Host RPC is not enabled for {fn_name}")
+        raise RuntimeError(f"{fn_name} cannot reach AnyAgent from this card: write the call as {fn_name}(...) in the card code so the card connects to AnyAgent.")
     req_id = _py_uuid.uuid4().hex
     try:
         if os.path.exists(_ANYAGENT_RPC_RES_FILE):
@@ -8064,19 +8229,22 @@ def _anyagent_host_rpc(fn_name, payload, timeout_sec=600.0):
         _py_time.sleep(0.04)
     raise TimeoutError(f"{fn_name} timed out waiting for AnyAgent host response")
 
-def CREATE_TICKETS(ticket_type=None, title=None, path=None, parameters=None, params=None, target_path=None, target_folder=None, folder=None, folder_name=None, auto_run=False, **kwargs):
+def CREATE_TICKETS(ticket_type=None, title=None, path=None, parameters=None, params=None, target_path=None, target_folder=None, folder=None, folder_name=None, auto_run=False, description=None, field_values=None, **kwargs):
     merged_params = {}
     raw_p = parameters if isinstance(parameters, dict) else (params if isinstance(params, dict) else {})
     merged_params.update(raw_p)
     for _k, _v in kwargs.items():
         if _k not in ('type', 'name', 'fieldValues', 'autoRun', 'folderName'):
             merged_params[_k] = _v
+    _fv = field_values if isinstance(field_values, dict) else kwargs.get('fieldValues')
     res = _anyagent_host_rpc("CREATE_TICKETS", {
-        "ticketType": ticket_type or kwargs.get("type") or "Task",
-        "title": title or kwargs.get("name") or "New Ticket",
+        "ticketType": ticket_type or kwargs.get("type") or "",
+        "title": title or kwargs.get("name") or "",
         "targetPath": path or target_path or target_folder or folder or ".",
         "folderName": folder_name or kwargs.get("folderName"),
+        "description": description,
         "parameters": merged_params,
+        "fieldValues": _fv if isinstance(_fv, dict) else None,
         "autoRun": bool(auto_run or kwargs.get("autoRun", False))
     })
     return res
@@ -8098,45 +8266,33 @@ def RUN_TICKETS(ticket=None, ticket_id=None, tickets=None, ticket_name=None, par
 run_tickets = RUN_TICKETS
 
 _orig_get_outputs = get_outputs
-def get_outputs(ticket=None, field=None, *, ticket_id=None, tickets=None, ticket_name=None, **kwargs):
-    res = _orig_get_outputs(ticket=ticket, field=field, ticket_id=ticket_id, tickets=tickets, ticket_name=ticket_name, **kwargs)
-    if res is None and _ANYAGENT_RPC_ENABLED:
-        target = ticket if ticket is not None else (ticket_id if ticket_id is not None else (tickets if tickets is not None else ticket_name))
-        if target is not None:
-            try:
-                res = _anyagent_host_rpc("GET_OUTPUTS", {"target": target, "field": field})
-            except Exception:
-                pass
-    return res
+def get_outputs(ticket=None, field=None, *, ticket_id=None, tickets=None, ticket_name=None, ticket_id_or_path=None, **kwargs):
+    target = next((_t for _t in (ticket, ticket_id, ticket_id_or_path, tickets, ticket_name) if _t is not None), None)
+    if target is None or (isinstance(target, str) and not target.strip()):
+        raise ValueError('GET_OUTPUTS: give the ticket: its ID, name or path, e.g. GET_OUTPUTS("DEMO-0003").')
+    res = _orig_get_outputs(ticket=target, field=field)
+    if res is not None:
+        return res
+    return _anyagent_host_rpc("GET_OUTPUTS", {"target": target, "field": field})
 GET_OUTPUTS = get_outputs
 
-_orig_get_ticket = get_ticket
-def get_ticket(ticket=None, *, ticket_id=None, ticket_name=None, field=None, ticket_type=None, **kwargs):
-    target = ticket if ticket is not None else (ticket_id if ticket_id is not None else ticket_name)
-    res = _orig_get_ticket(ticket=ticket, ticket_id=ticket_id, ticket_name=ticket_name, field=field, ticket_type=ticket_type, **kwargs)
-    if (res is None or res == target) and _ANYAGENT_RPC_ENABLED and target is not None:
-        try:
-            rpc_res = _anyagent_host_rpc("GET_TICKET", {"target": target, "field": field})
-            if rpc_res is not None:
-                return rpc_res
-        except Exception:
-            pass
-    return res
+def get_ticket(ticket=None, field=None, *, ticket_id=None, ticket_name=None, ticket_id_or_path=None, **kwargs):
+    target = next((_t for _t in (ticket, ticket_id, ticket_id_or_path, ticket_name) if _t is not None), None)
+    if target is None or (isinstance(target, str) and not target.strip()):
+        raise ValueError('GET_TICKET: give the ticket: its ID, name or path, e.g. GET_TICKET("DEMO-0003").')
+    return _anyagent_host_rpc("GET_TICKET", {"target": target, "field": field})
 GET_TICKET = get_ticket
 
-_orig_get_tickets = get_tickets
 def get_tickets(ticket=None, *, ticket_id=None, ticket_name=None, tickets=None, ticket_type=None, status=None, title=None, field=None, path=None, limit=None, **kwargs):
-    if ticket is not None or ticket_id is not None or ticket_name is not None or tickets is not None:
-        return _orig_get_tickets(ticket, ticket_id=ticket_id, ticket_name=ticket_name, tickets=tickets, field=field)
-    if _ANYAGENT_RPC_ENABLED:
-        try:
-            rpc_res = _anyagent_host_rpc("GET_TICKETS", {"ticket_type": ticket_type, "status": status, "title": title, "path": path, "limit": limit, "field": field})
-            if isinstance(rpc_res, list):
-                return rpc_res
-        except Exception:
-            pass
-    return _orig_get_tickets(ticket_type=ticket_type, status=status, title=title, field=field)
+    target = next((_t for _t in (ticket, ticket_id, ticket_name, tickets) if _t is not None), None)
+    if target is not None:
+        return get_ticket(target, field=field)
+    return _anyagent_host_rpc("GET_TICKETS", {"ticket_type": ticket_type if ticket_type is not None else kwargs.get("type"), "status": status, "title": title, "path": path, "limit": limit, "field": field})
 GET_TICKETS = get_tickets
+
+def GET_PRIMITIVES_CATALOG(*args, **kwargs):
+    return _anyagent_host_rpc("GET_PRIMITIVES_CATALOG", {})
+get_primitives_catalog = GET_PRIMITIVES_CATALOG
 
 def DISPLAY(*args, **kwargs):
     for _d_arg in args:
@@ -8149,7 +8305,7 @@ def DISPLAY(*args, **kwargs):
             print(_d_arg)
     return args[0] if len(args) == 1 else (args if args else None)
 display = DISPLAY
-_py_reserved = set(dir(_py_builtins)) | set(_py_keyword.kwlist) | {'TICKET_CONTEXT', 'ticket_context', 'context', 'OUTPUT', 'RESULT', 'CREATE_TICKETS', 'create_tickets', 'RUN_TICKETS', 'run_tickets', 'GET_OUTPUTS', 'get_outputs', 'GET_TICKETS', 'get_tickets', 'GET_TICKET', 'get_ticket', 'DISPLAY', 'display', 'set_output', 'return_output'}
+_py_reserved = set(dir(_py_builtins)) | set(_py_keyword.kwlist) | {'TICKET_CONTEXT', 'ticket_context', 'context', 'OUTPUT', 'RESULT', 'CREATE_TICKETS', 'create_tickets', 'RUN_TICKETS', 'run_tickets', 'GET_OUTPUTS', 'get_outputs', 'GET_TICKETS', 'get_tickets', 'GET_TICKET', 'get_ticket', 'GET_PRIMITIVES_CATALOG', 'get_primitives_catalog', 'DISPLAY', 'display', 'set_output', 'return_output'}
 for _ctx_k, _ctx_v in list(TICKET_CONTEXT.items()):
     if isinstance(_ctx_k, str) and _ctx_k.isidentifier() and _ctx_k not in _py_reserved and _ctx_k not in globals():
         globals()[_ctx_k] = _ctx_v
@@ -8298,13 +8454,17 @@ atexit.register(_anyagent_capture_exit_output)
 						let rpcError: string | undefined;
 						try {
 							if (fn === 'CREATE_TICKETS') {
-								const createdTicketRes = await this.createTicket({
+								// CI-136: ticket_type and title are required (no silent "Task" / "New Ticket");
+								// description and field_values are passed on like the tool does
+								const createdTicketRes = await this.createTicketForPython({
 									workspaceUri: wsUri,
 									targetPath: payload.targetPath || '.',
-									ticketType: payload.ticketType || 'Task',
-									title: payload.title || 'New Ticket',
+									ticketType: typeof payload.ticketType === 'string' ? payload.ticketType : '',
+									title: typeof payload.title === 'string' ? payload.title : '',
 									folderName: payload.folderName || undefined,
-									parameters: isWorkflowRecord(payload.parameters) ? payload.parameters : {}
+									description: typeof payload.description === 'string' && payload.description.trim() ? payload.description : undefined,
+									parameters: isWorkflowRecord(payload.parameters) ? payload.parameters : {},
+									fieldValues: isWorkflowRecord(payload.fieldValues) ? payload.fieldValues : undefined
 								});
 								rpcResult = createdTicketRes;
 								if (createdTicketRes?.success && payload.autoRun) {
@@ -8329,12 +8489,14 @@ atexit.register(_anyagent_capture_exit_output)
 									runByName: runOrigin?.name
 								});
 							} else if (fn === 'GET_OUTPUTS') {
-								rpcResult = await this.getOutputs(wsUri, payload.target, payload.field || undefined);
+								rpcResult = await this.getOutputsForPython(wsUri, payload.target, payload.field);
 							} else if (fn === 'GET_TICKET') {
-								rpcResult = await this.getTicket(wsUri, payload.target, payload.field || undefined);
+								rpcResult = await this.getTicketForPython(wsUri, payload.target, payload.field);
 							} else if (fn === 'GET_TICKETS') {
-								const q: Record<string, unknown> = isWorkflowRecord(payload) ? payload : {};
-								rpcResult = await this.getTickets(wsUri, { ticket_type: q.ticket_type, status: q.status, title: q.title, path: q.path, limit: q.limit }, (q.field || undefined) as string | undefined);
+								rpcResult = await this.getTicketsForPython(wsUri, isWorkflowRecord(payload) ? payload : {});
+							} else if (fn === 'GET_PRIMITIVES_CATALOG') {
+								// CI-136: available in ticket Python cards too (it used to exist only in workflow Python)
+								rpcResult = await this.getPrimitivesCatalog(wsUri);
 							} else {
 								rpcError = `Unknown host RPC function: ${fn}`;
 							}

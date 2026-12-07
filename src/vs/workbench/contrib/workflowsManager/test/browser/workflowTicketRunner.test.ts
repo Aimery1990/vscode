@@ -72,11 +72,12 @@ class FakeEngine {
 		return this.active && (this.active.status === 'running' || this.active.status === 'waiting_human') ? this.active : undefined;
 	}
 
-	async stopWorkflow(runId: string): Promise<void> {
+	async stopWorkflow(runId: string): Promise<{ readonly stopped: true }> {
 		this.stopped.push(runId);
 		const entry = this._runs.get(runId)!;
 		entry.run.status = 'stopped';
 		entry.stop();
+		return { stopped: true };
 	}
 
 	async whenRunEnded(runId: string): Promise<IWorkflowExecutionRun | undefined> {

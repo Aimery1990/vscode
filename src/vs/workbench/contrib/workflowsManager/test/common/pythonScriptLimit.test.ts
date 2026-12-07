@@ -20,6 +20,9 @@ suite('pythonScriptLimit', () => {
 		assert.strictEqual(pythonScriptTimeoutMs(true), PYTHON_SCRIPT_HOST_RPC_TIMEOUT_MS);
 		assert.strictEqual(pythonScriptNeedsHostRpc('OUTPUT = RUN_TICKETS(["A-1"])'), true);
 		assert.strictEqual(pythonScriptNeedsHostRpc('x = get_ticket ("A-1")'), true);
+		// CI-136: GET_TICKETS and GET_PRIMITIVES_CATALOG ask the app too
+		assert.strictEqual(pythonScriptNeedsHostRpc('rows = GET_TICKETS(status="Todo")'), true);
+		assert.strictEqual(pythonScriptNeedsHostRpc('c = GET_PRIMITIVES_CATALOG()'), true);
 		assert.strictEqual(pythonScriptNeedsHostRpc('import time\ntime.sleep(10)'), false);
 		assert.strictEqual(pythonScriptNeedsHostRpc(undefined), false);
 	});

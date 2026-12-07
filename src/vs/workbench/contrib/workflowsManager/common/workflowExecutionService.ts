@@ -88,6 +88,11 @@ export interface ISubWorkflowInvocationResult {
 	callChainError?: string;
 }
 
+/** CI-136: what resumeWorkflow did. */
+export type IWorkflowResumeOutcome = { readonly resumed: true } | { readonly resumed: false; readonly error: string };
+/** CI-136: what stopWorkflow did. */
+export type IWorkflowStopOutcome = { readonly stopped: true } | { readonly stopped: false; readonly error: string };
+
 export interface IWorkflowExecutionService {
 	readonly _serviceBrand: undefined;
 
@@ -167,8 +172,17 @@ export interface IWorkflowExecutionService {
 	registerFlowchartOwner(workflowUri: URI | string): { dispose(): void };
 	stepWorkflow(workflowUri: URI | string, options?: IWorkflowEngineOptions, runId?: string): Promise<IWorkflowExecutionRun>;
 	pauseWorkflow(runId: string): Promise<void>;
-	resumeWorkflow(runId: string, userInput?: unknown): Promise<void>;
-	stopWorkflow(runId: string): Promise<void>;
+	/**
+	 * Continues a paused run (step mode) or a run waiting for a person (Action Buttons gate: `userInput` names the
+	 * button). CI-136: says whether it did; an unknown run, a run that is not paused / waiting, or an input that names
+	 * none of the gate's buttons is `{ resumed: false, error }` and the run is left as it is.
+	 */
+	resumeWorkflow(runId: string, userInput?: unknown): Promise<IWorkflowResumeOutcome>;
+	/**
+	 * Stops an active run (and the Sub-Workflow runs it started). CI-136: an unknown run, or a run that already ended
+	 * (it is left as it is: status and end time are kept), is `{ stopped: false, error }`.
+	 */
+	stopWorkflow(runId: string): Promise<IWorkflowStopOutcome>;
 
 	getActiveRun(workflowUri: URI | string): IWorkflowExecutionRun | undefined;
 	getRun(runId: string): IWorkflowExecutionRun | undefined;

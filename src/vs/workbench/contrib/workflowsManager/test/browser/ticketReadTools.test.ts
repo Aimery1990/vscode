@@ -135,6 +135,8 @@ suite('ANYAG-0375 getTicket: a ticket ID held by several tickets', () => {
 	let fileService: FileService;
 	let snapshots: IBaseEntitySnapshot[];
 	let runtime: TicketWorkflowRuntime;
+	let scanned: string[];
+	let indexEntries: { resource: URI; ticketId: string; title: string; type?: string; status?: string }[];
 	const WS_A = URI.file('/tmp/ws-a');
 	const WS_B = URI.file('/tmp/ws-b');
 
@@ -147,13 +149,16 @@ suite('ANYAG-0375 getTicket: a ticket ID held by several tickets', () => {
 		fileService = disposables.add(new FileService(new NullLogService()));
 		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
 		snapshots = [];
+		scanned = [];
+		indexEntries = [];
 		const entity = { getAllSnapshots: () => snapshots, getSnapshot: () => undefined } as unknown as IEntityPersistenceService;
 		const customModules = { getCustomModules: async () => [] } as unknown as ICustomModulesService;
 		const explorer = {
 			findWorkspaceRootUri: async (u: URI) => u.path.startsWith(WS_A.path) ? WS_A : WS_B,
 			getWorkspaces: async () => [{ uri: WS_A }, { uri: WS_B }],
-			scanWorkspaceChildren: async () => [],
-			getMetadataSnapshot: () => undefined
+			scanWorkspaceChildren: async (u: URI) => { scanned.push(u.path); return []; },
+			getMetadataSnapshot: () => undefined,
+			getTicketSearchIndex: async () => ({ entries: indexEntries, truncated: false })
 		} as unknown as IWorkspacesExplorerService;
 		runtime = new TicketWorkflowRuntime(entity, customModules, fileService, {} as IInstantiationService, new NullLogService(), explorer, {} as ITerminalService);
 		await ticket(URI.joinPath(WS_A, 'X-0001'), 'X-0001', 'In A');
@@ -177,5 +182,77 @@ suite('ANYAG-0375 getTicket: a ticket ID held by several tickets', () => {
 		const exact = await runtime.getTicket('', '/tmp/ws-b/X-0001');
 		assert.strictEqual(exact.success, true, exact.error);
 		assert.strictEqual(exact.entityUri, URI.joinPath(WS_B, 'X-0001').toString());
+	});
+
+	test('CI-136: without a workspace only the open workspaces are searched (never "/"), and not found says so', async () => {
+		const res = await runtime.getTicket('', 'NOPE-0009');
+		assert.strictEqual(res.success, false);
+		assert.strictEqual(res.error, 'Ticket \'NOPE-0009\' not found in any open workspace.');
+		assert.deepStrictEqual(scanned, ['/tmp/ws-a', '/tmp/ws-b']);
+	});
+
+	test('CI-136 Python GET_TICKET / GET_TICKETS / GET_OUTPUTS / CREATE_TICKETS raise the documented errors', async () => {
+		const raises = async (p: Promise<unknown>, re: RegExp) => assert.match(await p.then(() => 'no error', (e: Error) => e.message), re);
+		// GET_TICKET
+		await raises(runtime.getTicketForPython(WS_A, ''), /^GET_TICKET: give the ticket: its ID, name or path/);
+		await raises(runtime.getTicketForPython(WS_A, 'NOPE-0009'), /^Ticket 'NOPE-0009' not found in workspace '\/tmp\/ws-a'\.$/);
+		await raises(runtime.getTicketForPython('', 'X-0001'), /^Ambiguous ticket: 2 tickets have the ID 'X-0001'/);
+		await raises(runtime.getTicketForPython(WS_A, 'X-0001', 'Reviewer'), /^Ticket 'X-0001' has no field 'Reviewer'\. Its fields: ticketId, .*status/);
+		assert.strictEqual(await runtime.getTicketForPython(WS_A, 'X-0001', 'STATUS'), 'Todo', 'a field in any case gives its value');
+		const whole = await runtime.getTicketForPython(WS_A, 'X-0001') as Record<string, unknown>;
+		assert.strictEqual(whole.entityUri, URI.joinPath(WS_A, 'X-0001').toString());
+		// GET_TICKETS
+		await raises(runtime.getTicketsForPython(WS_A, { field: 'status', limit: 5 }), /^GET_TICKETS: Give at least one filter \(ticket_type, status, title, or path\); limit and field alone are not filters\.$/);
+		await raises(runtime.getTicketsForPython(WS_A, { status: 'Todo', limit: 'abc' }), /'limit' must be a number of 1 or more, got 'abc'/);
+		const items = await runtime.getTicketsForPython(WS_A, { ticket_type: 'task', field: 'Reviewer' });
+		assert.deepStrictEqual(items, [
+			{ ticketId: 'X-0001', entityUri: URI.joinPath(WS_A, 'X-0001').toString(), field: 'Reviewer', value: null, found: false },
+			{ ticketId: 'X-0001', entityUri: URI.joinPath(WS_B, 'X-0001').toString(), field: 'Reviewer', value: null, found: false }
+		]);
+		const titles = await runtime.getTicketsForPython(WS_A, { path: '/tmp/ws-b', field: 'title' });
+		assert.deepStrictEqual(titles, [{ ticketId: 'X-0001', entityUri: URI.joinPath(WS_B, 'X-0001').toString(), field: 'title', value: 'In B', found: true }]);
+		assert.strictEqual((await runtime.getTicketsForPython(WS_A, { ticket_type: 'task', limit: 1 })).length, 1);
+		// GET_OUTPUTS
+		await raises(runtime.getOutputsForPython(WS_A, undefined), /^GET_OUTPUTS: give the ticket/);
+		await raises(runtime.getOutputsForPython(WS_A, 'NOPE-0009'), /^Ticket 'NOPE-0009' not found in workspace '\/tmp\/ws-a'\.$/);
+		assert.strictEqual(await runtime.getOutputsForPython(WS_A, 'X-0001'), null, 'a template without Output: None');
+		// CREATE_TICKETS
+		await raises(runtime.createTicketForPython({ workspaceUri: WS_A, ticketType: '', title: '' }), /^CREATE_TICKETS: 'ticket_type' and 'title' are required.*Nothing was created\.$/);
+		await raises(runtime.createTicketForPython({ workspaceUri: WS_A, ticketType: 'task', title: ' ' }), /^CREATE_TICKETS: 'title' is required/);
+	});
+
+	test('CI-136 GET_OUTPUTS declares ticket_id_or_path', () => {
+		const schema = new GetOutputsTool({} as ITicketWorkflowRuntimeService).getToolData().inputSchema as { properties: Record<string, unknown> };
+		assert.deepStrictEqual(Object.keys(schema.properties), ['workspace_uri', 'ticket_id', 'ticket', 'ticket_id_or_path']);
+	});
+
+	test('CI-136 GET_TICKETS also finds tickets the app has not loaded yet (workspace ticket index), like GET_TICKET', async () => {
+		const folder = URI.joinPath(WS_A, 'Y-0002');
+		await fileService.writeFile(URI.joinPath(folder, '.agents', 'ticket.md'), VSBuffer.fromString('# Alpha one\n\n- **Ticket ID**: Y-0002\n- **Ticket Type**: task\n- **Title**: Alpha one\n- **Status**: Todo\n'));
+		indexEntries.push({ resource: folder, ticketId: 'Y-0002', title: 'Alpha one', type: 'task', status: 'Todo' }, { resource: URI.joinPath(WS_A, 'X-0001'), ticketId: 'X-0001', title: 'In A' });
+		const found = await runtime.getTicketsForPython(WS_A, { title: 'Alpha one' }) as Record<string, unknown>[];
+		assert.deepStrictEqual(found.map(t => [t.ticketId, t.title, t.status, t.entityUri]), [['Y-0002', 'Alpha one', 'Todo', folder.toString()]]);
+		const all = await runtime.getTicketsForPython(WS_A, { ticket_type: 'task' }) as Record<string, unknown>[];
+		assert.deepStrictEqual(all.map(t => t.ticketId), ['X-0001', 'X-0001', 'Y-0002'], 'a ticket that is in the cache and the index is listed once');
+		assert.deepStrictEqual(await runtime.getTicketsForPython(WS_A, { status: 'Done' }), []);
+		const tool = new GetTicketsTool(runtime);
+		assert.strictEqual(json(await call(tool, GetTicketsToolId, { workspace_uri: WS_A.fsPath, title: 'alpha ONE' }))[0]?.ticketId, 'Y-0002');
+	});
+
+	test('CI-136 GET_OUTPUTS: a ticket whose template has no Output card gives null (not its card values)', async () => {
+		assert.strictEqual(await runtime.getOutputs(WS_A, 'X-0001'), null);
+	});
+
+	test('CI-136 GET_TICKET finds a ticket the app has not loaded yet by title or ID (workspace ticket index)', async () => {
+		const folder = URI.joinPath(WS_B, 'Z-0001', 'Z-0002');
+		await fileService.writeFile(URI.joinPath(folder, '.agents', 'ticket.md'), VSBuffer.fromString('# Deep one\n\n- **Ticket ID**: Z-0002\n- **Ticket Type**: task\n- **Title**: Deep one\n- **Status**: Todo\n'));
+		indexEntries.push({ resource: folder, ticketId: 'Z-0002', title: 'Deep one', type: 'task', status: 'Todo' });
+		for (const name of ['Deep one', 'z-0002', 'Z-0001/Z-0002']) {
+			const res = await runtime.getTicket(WS_A, name);
+			assert.strictEqual(res.success, true, `${name}: ${res.error}`);
+			assert.strictEqual(res.entityUri, folder.toString(), name);
+		}
+		indexEntries.push({ resource: URI.joinPath(WS_A, 'Deep'), ticketId: 'D-0001', title: 'Deep one' });
+		assert.match(String((await runtime.getTicket('', 'Deep one')).error), /^Ambiguous ticket: found 2 tickets matching name 'Deep one' \(Z-0002, D-0001\)/);
 	});
 });

@@ -13,6 +13,7 @@ import { ITicketGetResult, ITicketWorkflowRuntimeService } from '../ticketWorkfl
 import { describeRunWithChildrenSummary, IRunWithChildrenSummary } from '../../common/ticketRunWithChildren.js';
 import { countStepOutcomes, describeStepCounts, stepSkipReason } from '../../common/stepOutcome.js';
 import { removedParentPathError } from '../../../workspacesExplorer/common/ticketRelations.js';
+import { GET_TICKET_TOP_LEVEL_FIELDS, GET_TICKETS_NO_FILTER_ERROR, pickTicketField, ticketFieldItem, unknownTicketFieldError } from '../../common/ticketFieldPick.js';
 
 export const ExecuteWorkflowToolId = 'anyagent_execute_workflow';
 export const GetWorkflowStateToolId = 'anyagent_get_workflow_state';
@@ -301,7 +302,7 @@ export class ResumeWorkflowStepTool implements IToolImpl {
 			toolReferenceName: 'resumeWorkflowStep',
 			displayName: localize('workflow.tool.resume.displayName', "Resume Workflow Step"),
 			userDescription: localize('workflow.tool.resume.userDescription', "Resume a paused or human-waiting workflow with optional input"),
-			modelDescription: 'Resume a workflow that is either paused in single-step mode or waiting for human interaction/approval. Pass user input or approval decision to continue. When a Button Group gate waits (the node prompt lists its buttons), pass { label: "<button label>" } (or { buttonId }) to choose that button; only do this when the user told you which button to choose.',
+			modelDescription: 'Resume a workflow run that is paused (step mode) or waiting for a person. Pass user input or an approval to continue. When an Action Buttons gate waits (the node prompt lists its buttons), pass { label: "<button label>" } (or { buttonId }) to choose that button; only do this when the user told you which button to choose. Errors (the run is left as it is): no run with that ID in this app session; the run is not paused or waiting; the input names none of the gate\'s buttons (the error lists them).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.debugContinue,
@@ -336,8 +337,13 @@ export class ResumeWorkflowStepTool implements IToolImpl {
 			if (!run_id) {
 				return toolError('\'run_id\' is required.');
 			}
-			await this.executionService.resumeWorkflow(run_id, user_input);
-			return toolResult({ runId: run_id, status: 'resumed' }, `Successfully resumed workflow run ${run_id}`);
+			// CI-136: an unknown run, a run that is not paused / waiting, or a button that is not on the gate is an error
+			// (the run is left as it is), never a "resumed" that did nothing
+			const outcome = await this.executionService.resumeWorkflow(run_id, user_input);
+			if (!outcome.resumed) {
+				return toolError(outcome.error);
+			}
+			return toolResult({ runId: run_id, status: 'resumed' }, `Resumed workflow run ${run_id}`);
 		} catch (err) {
 			return toolError(err.message || String(err));
 		}
@@ -358,7 +364,7 @@ export class StopWorkflowTool implements IToolImpl {
 			toolReferenceName: 'stopWorkflow',
 			displayName: localize('workflow.tool.stop.displayName', "Stop Workflow"),
 			userDescription: localize('workflow.tool.stop.userDescription', "Cancel or terminate a running or daemon workflow"),
-			modelDescription: 'Stop an active, paused, or daemon workflow run immediately.',
+			modelDescription: 'Stop a running, paused, waiting or daemon workflow run immediately. Errors: no run with that ID in this app session; the run already ended (it is left as it is: its status and end time are kept, the error says its status).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.debugStop,
@@ -389,7 +395,11 @@ export class StopWorkflowTool implements IToolImpl {
 			if (!run_id) {
 				return toolError('\'run_id\' is required.');
 			}
-			await this.executionService.stopWorkflow(run_id);
+			// CI-136: an unknown run is an error; a run that already ended is left as it is (status and end time kept)
+			const outcome = await this.executionService.stopWorkflow(run_id);
+			if (!outcome.stopped) {
+				return toolError(outcome.error);
+			}
 			return toolResult({ runId: run_id, status: 'stopped' }, `Workflow run ${run_id} was stopped.`);
 		} catch (err) {
 			return toolError(err.message || String(err));
@@ -485,35 +495,8 @@ export class CreateTicketTool implements IToolImpl {
 	}
 }
 
-/** ANYAG-0375: the top-level fields of a GET_TICKET result that `field` can name. */
-export const GET_TICKET_TOP_LEVEL_FIELDS = ['ticketId', 'ticketName', 'ticketType', 'entityUri', 'title', 'description', 'status', 'priority', 'customMetadata', 'outputs', 'subWorkflow'] as const;
-
-/**
- * ANYAG-0375 / ANYAG-0376: one field of a ticket: a top-level field (see GET_TICKET_TOP_LEVEL_FIELDS), else an Output item
- * (`outputs`), else a card value by its label (`customMetadata`); exact name first, then any case.
- */
-export function pickTicketField(ticket: Record<string, unknown>, field: string): { readonly found: true; readonly key: string; readonly value: unknown } | { readonly found: false; readonly available: string[] } {
-	const asRecord = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
-	const sources: Record<string, unknown>[] = [
-		Object.fromEntries(GET_TICKET_TOP_LEVEL_FIELDS.filter(k => ticket[k] !== undefined).map(k => [k, ticket[k]])),
-		asRecord(ticket.outputs),
-		asRecord(ticket.customMetadata)
-	];
-	const name = field.trim();
-	for (const source of sources) {
-		if (Object.prototype.hasOwnProperty.call(source, name)) {
-			return { found: true, key: name, value: source[name] };
-		}
-	}
-	const lower = name.toLowerCase();
-	for (const source of sources) {
-		const key = Object.keys(source).find(k => k.toLowerCase() === lower);
-		if (key !== undefined) {
-			return { found: true, key, value: source[key] };
-		}
-	}
-	return { found: false, available: [...new Set(sources.flatMap(source => Object.keys(source)))] };
-}
+// ANYAG-0375 / ANYAG-0376: the field picking lives in common/ticketFieldPick.ts (shared with the Python built-ins)
+export { GET_TICKET_TOP_LEVEL_FIELDS, pickTicketField } from '../../common/ticketFieldPick.js';
 
 // -------------------------------------------------------------
 // 6. anyagent_get_ticket
@@ -578,7 +561,7 @@ export class GetTicketTool implements IToolImpl {
 				// ANYAG-0375: one field; an unknown field is an error, never a silent null
 				const picked = pickTicketField(res as unknown as Record<string, unknown>, field);
 				if (!picked.found) {
-					return toolError(`Ticket '${res.ticketId}' has no field '${field.trim()}'. Its fields: ${picked.available.join(', ')}.`);
+					return toolError(unknownTicketFieldError(res.ticketId, field, picked.available));
 				}
 				return toolResult({ ticketId: res.ticketId, entityUri: res.entityUri, field: picked.key, value: picked.value ?? null }, `Retrieved field '${picked.key}' of ticket '${res.ticketId}'`);
 			}
@@ -646,7 +629,7 @@ export class GetTicketsTool implements IToolImpl {
 			if (path) { query.path = path; }
 			// ANYAG-0362: limit and field shape the result, they are not filters
 			if (Object.keys(query).length === 0) {
-				return toolError('Give at least one filter (ticket_type, status, title, or path); limit and field alone are not filters.');
+				return toolError(GET_TICKETS_NO_FILTER_ERROR);
 			}
 			if (limit) { query.limit = limit; }
 			const res = await this.ticketRuntimeService.getTickets(workspace_uri, query);
@@ -654,10 +637,7 @@ export class GetTicketsTool implements IToolImpl {
 			const fieldName = typeof field === 'string' ? field.trim() : '';
 			if (fieldName) {
 				// ANYAG-0376: each value keeps its ticket's identity; a missing field is null + found: false
-				const values = list.map(ticket => {
-					const picked = pickTicketField(ticket, fieldName);
-					return { ticketId: ticket.ticketId, entityUri: ticket.entityUri, field: picked.found ? picked.key : fieldName, value: picked.found ? (picked.value ?? null) : null, found: picked.found };
-				});
+				const values = list.map(ticket => ticketFieldItem(ticket, fieldName));
 				const missing = values.filter(v => !v.found).length;
 				return toolResult(values, `Found ${values.length} ticket(s)${missing > 0 ? `; ${missing} of them have no field '${fieldName}' (value null)` : ''}`);
 			}
@@ -1062,6 +1042,10 @@ export class GetOutputsTool implements IToolImpl {
 					},
 					ticket: {
 						description: 'A ticket object returned by another tool (its ticketId / entityUri are used) or a string (ticket ID, folder name, relative or absolute path, matched like ticket_id). Give this or ticket_id; when both are given they must find the same ticket folder.'
+					},
+					ticket_id_or_path: {
+						type: 'string',
+						description: 'Same as ticket_id (the name GET_TICKET uses). When given with ticket_id or ticket, they must find the same ticket folder.'
 					}
 				}
 			}

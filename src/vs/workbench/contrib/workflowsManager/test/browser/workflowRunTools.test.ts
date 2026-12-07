@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionRun } from '../../common/workflowExecutionModel.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
-import { ExecuteWorkflowTool, ExecuteWorkflowToolId, GetWorkflowStateTool, GetWorkflowStateToolId, normalizeWorkflowUri } from '../../browser/tools/workflowTools.js';
+import { ExecuteWorkflowTool, ExecuteWorkflowToolId, GetWorkflowStateTool, GetWorkflowStateToolId, normalizeWorkflowUri, ResumeWorkflowStepTool, ResumeWorkflowStepToolId, StopWorkflowTool, StopWorkflowToolId } from '../../browser/tools/workflowTools.js';
 
 /*
  * ANYAG-0373: executeWorkflow accepts a file:// URI or an absolute path (never a name), checks the mode, returns at the
@@ -119,5 +119,34 @@ suite('ANYAG-0373 / ANYAG-0374 executeWorkflow and getWorkflowState', () => {
 		assert.strictEqual(out.status, 'completed');
 		const none = setup();
 		assert.match(String((await none.state({ workflow_uri: WF })).toolResultError), /has no run yet/);
+	});
+
+	test('CI-136 resumeWorkflowStep / stopWorkflow: the engine\'s refusal is an error, never "resumed" / "stopped"', async () => {
+		const calls: string[] = [];
+		const service = {
+			resumeWorkflow: async (id: string, input?: unknown) => {
+				calls.push(`resume ${id} ${JSON.stringify(input)}`);
+				return id === 'run_p' ? { resumed: true } : { resumed: false, error: `Run '${id}' is completed, not paused or waiting for a person. Nothing was resumed.` };
+			},
+			stopWorkflow: async (id: string) => {
+				calls.push(`stop ${id}`);
+				return id === 'run_a' ? { stopped: true } : { stopped: false, error: `Run '${id}' already ended (completed at 2026-12-07T08:00:00.000Z); it was left as it is.` };
+			}
+		} as unknown as IWorkflowExecutionService;
+		const invoke = (tool: ResumeWorkflowStepTool | StopWorkflowTool, toolId: string, parameters: Record<string, unknown>) =>
+			tool.invoke({ callId: 'c', toolId, parameters, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+		const resume = (p: Record<string, unknown>) => invoke(new ResumeWorkflowStepTool(service), ResumeWorkflowStepToolId, p);
+		const stop = (p: Record<string, unknown>) => invoke(new StopWorkflowTool(service), StopWorkflowToolId, p);
+
+		assert.strictEqual((await resume({})).toolResultError, '\'run_id\' is required.');
+		assert.strictEqual((await stop({})).toolResultError, '\'run_id\' is required.');
+		assert.deepStrictEqual(json(await resume({ run_id: 'run_p', user_input: { label: 'Approve' } })), { runId: 'run_p', status: 'resumed' });
+		const notPaused = await resume({ run_id: 'run_done' });
+		assert.match(String(notPaused.toolResultError), /Run 'run_done' is completed, not paused or waiting/);
+		assert.deepStrictEqual(json(notPaused), { error: notPaused.toolResultError });
+		assert.deepStrictEqual(json(await stop({ run_id: 'run_a' })), { runId: 'run_a', status: 'stopped' });
+		const ended = await stop({ run_id: 'run_done' });
+		assert.match(String(ended.toolResultError), /already ended \(completed at .*\); it was left as it is/);
+		assert.deepStrictEqual(calls, ['resume run_p {"label":"Approve"}', 'resume run_done undefined', 'stop run_a', 'stop run_done']);
 	});
 });

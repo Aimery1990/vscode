@@ -11,7 +11,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ICustomField, ICustomModule, IEntityPersistenceService, generateSmartPythonVarName, normalizeLegacyFieldTypes, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, sshTicketValueOutputText } from '../../entityPersistence/common/entityPersistence.js';
-import { IWorkflowExecutionService, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
+import { IWorkflowExecutionService, IWorkflowResumeOutcome, IWorkflowStopOutcome, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
 import { ISubWorkflowCallChain, SubWorkflowCallGraphRoot, checkSubWorkflowCall, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, findSubWorkflowCallCycle, findTemplateByTicketType, formatSubWorkflowCycleError, subWorkflowCallFrame, withSubWorkflowCallParentRun } from '../common/subWorkflowCallGraph.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { ITicketCreateOptions, ITicketGetResult, ITicketRunResult, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
@@ -974,6 +974,11 @@ class PythonExpressionEvaluator {
 		}
 		return `${YYYY}-${MM}-${DD} ${HH}:${mm}:${ss}`;
 	}
+}
+
+/** CI-136: the error of resume / stop for a run ID this app session does not know. */
+function noRunInSessionError(runId: string, what: 'resumed' | 'stopped'): string {
+	return `No workflow run with run_id '${runId}' in this app session (a run of an earlier session cannot be ${what}; check the ID with anyagent_get_workflow_state). Nothing was ${what}.`;
 }
 
 export class WorkflowExecutionService implements IWorkflowExecutionService {
@@ -3565,10 +3570,10 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._notifyRunChanged(run);
 	}
 
-	async resumeWorkflow(runId: string, userInput?: unknown): Promise<void> {
+	async resumeWorkflow(runId: string, userInput?: unknown): Promise<IWorkflowResumeOutcome> {
 		const run = this._runs.get(runId);
 		if (!run) {
-			return;
+			return { resumed: false, error: noRunInSessionError(runId, 'resumed') };
 		}
 
 		if (run.status === 'waiting_human') {
@@ -3579,18 +3584,20 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				const decision = this.humanDecisionService.resolve(pendingDecision.id, userInput, by);
 				if (decision) {
 					this._emitLog(run, 'info', `Decision for '${pendingDecision.fieldLabel}': '${decision.label}' (by ${decision.by})`, { nodeId: pendingDecision.workflowNodeId });
-				} else {
-					this._emitLog(run, 'warn', `'${pendingDecision.fieldLabel}' is still waiting: the input does not name one of its buttons (${pendingDecision.buttons.map(b => b.label).join(', ')}).`, { nodeId: pendingDecision.workflowNodeId });
+					return { resumed: true };
 				}
-				return;
+				const buttons = pendingDecision.buttons.map(b => b.id && b.id !== b.label ? `'${b.label}' (buttonId '${b.id}')` : `'${b.label}'`).join(', ');
+				this._emitLog(run, 'warn', `'${pendingDecision.fieldLabel}' is still waiting: the input does not name one of its buttons (${pendingDecision.buttons.map(b => b.label).join(', ')}).`, { nodeId: pendingDecision.workflowNodeId });
+				return { resumed: false, error: `'${pendingDecision.fieldLabel}' is still waiting: the input does not name one of its buttons. Its buttons: ${buttons}. Pass { "label": "<button>" } or { "buttonId": "<id>" }. Nothing was resumed.` };
 			}
 			const waiter = this._humanWaiters.get(runId);
 			if (waiter) {
 				this._humanWaiters.delete(runId);
 				this._emitLog(run, 'info', `Human input received for node ${run.currentNodeId}`, userInput);
 				waiter(userInput);
-				return;
+				return { resumed: true };
 			}
+			return { resumed: false, error: `Run '${runId}' is waiting, but no step of it is waiting for input right now. Nothing was resumed.` };
 		}
 
 		if (run.status === 'paused') {
@@ -3603,11 +3610,23 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				this._stepWaiters.delete(runId);
 				stepResolve();
 			}
+			return { resumed: true };
 		}
+		return { resumed: false, error: `Run '${runId}' is ${run.status}, not paused or waiting for a person. Nothing was resumed.` };
 	}
 
-	async stopWorkflow(runId: string): Promise<void> {
+	async stopWorkflow(runId: string): Promise<IWorkflowStopOutcome> {
+		const run = this._runs.get(runId);
+		if (!run) {
+			return { stopped: false, error: noRunInSessionError(runId, 'stopped') };
+		}
+		if (!isActiveRunStatus(run.status)) {
+			// CI-136: an ended run keeps its status and end time (it used to be rewritten to "stopped")
+			const ended = run.completedAt ? ` at ${new Date(run.completedAt).toISOString()}` : '';
+			return { stopped: false, error: `Run '${runId}' already ended (${run.status}${ended}); it was left as it is.` };
+		}
 		await this._stopRun(runId);
+		return { stopped: true };
 	}
 
 	/**
@@ -3617,10 +3636,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	 */
 	private async _stopRun(runId: string, byParentRunId?: string): Promise<void> {
 		const run = this._runs.get(runId);
-		if (!run) {
-			return;
-		}
-		if (byParentRunId && !isActiveRunStatus(run.status)) {
+		if (!run || !isActiveRunStatus(run.status)) {
+			// an ended run is never rewritten (CI-136): its status and end time are kept
 			return;
 		}
 		this._cancelledRuns.add(runId);
@@ -5568,9 +5585,10 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				const createArg = args[0];
 				if (args.length === 1 && isWorkflowRecord(createArg)) {
 					opts = { ...createArg };
+					opts.ticketType ??= createArg.ticket_type as string | undefined;
 				} else {
-					opts.ticketType = String(kwargs.ticket_type ?? kwargs.type ?? args[0] ?? 'task');
-					opts.title = String(kwargs.title ?? args[1] ?? 'New Ticket');
+					opts.ticketType = String(kwargs.ticket_type ?? kwargs.type ?? args[0] ?? '');
+					opts.title = String(kwargs.title ?? args[1] ?? '');
 
 					const targetFolder = kwargs.target_folder ?? kwargs.target_path ?? kwargs.folder ?? kwargs.path ?? (typeof args[2] === 'string' ? args[2] : undefined);
 					if (targetFolder && String(targetFolder).trim()) {
@@ -5587,14 +5605,17 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 					// Merge any loose keyword arguments directly into initialFields (e.g. CREATE_TICKETS("xxx", start=0))
 					// Explicit keyword arguments take precedence over dictionary parameters
-					const reservedCreateKeys = new Set(['ticket_type', 'type', 'title', 'target_folder', 'target_path', 'folder', 'path', 'folder_name', 'folderName', 'name', 'parameters', 'params', 'fieldValues', 'auto_run', 'autoRun']);
+					const reservedCreateKeys = new Set(['ticket_type', 'type', 'title', 'target_folder', 'target_path', 'folder', 'path', 'folder_name', 'folderName', 'name', 'parameters', 'params', 'fieldValues', 'field_values', 'description', 'auto_run', 'autoRun']);
 					for (const [k, v] of Object.entries(kwargs)) {
 						if (!reservedCreateKeys.has(k)) {
 							initialFields[k] = v;
 						}
 					}
 					opts.parameters = initialFields;
-					opts.fieldValues = initialFields;
+					opts.fieldValues = isWorkflowRecord(kwargs.field_values) ? { ...initialFields, ...kwargs.field_values } : initialFields;
+					if (typeof kwargs.description === 'string' && kwargs.description.trim()) {
+						opts.description = kwargs.description;
+					}
 					opts.autoRun = kwargs.auto_run === true || kwargs.autoRun === true;
 				}
 				if (opts.auto_run !== undefined && opts.autoRun === undefined) {
@@ -5610,7 +5631,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				// CI-74: a ticket run started by auto run is recorded as started by this workflow
 				opts.runBy = 'Workflow';
 				opts.runByName = run.workflowName;
-				const createRes = await this.ticketRuntimeService.CREATE_TICKETS(opts as ITicketCreateOptions);
+				// CI-136: ticket_type and title are required (an error, never a default "task" / "New Ticket")
+				const createRes = await this.ticketRuntimeService.createTicketForPython(opts as ITicketCreateOptions);
 				if (!createRes.success) {
 					throw new Error(createRes.error || `Failed to create ticket '${opts.title}'`);
 				}
@@ -5632,7 +5654,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			} else if (upperFn === 'GET_TICKET' || upperFn === 'GETTICKET') {
 				const rawTarget = kwargs.ticket_id ?? kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticketId ?? kwargs.id ?? args[0] ?? '';
 				const field = kwargs.field ?? kwargs.key ?? kwargs.name ?? args[1];
-				const getRes = await this.ticketRuntimeService.getTicket(workflowDir, rawTarget, field as string | undefined);
+				// CI-136: not found / unknown field is an error; with field the value itself
+				const getRes = await this.ticketRuntimeService.getTicketForPython(workflowDir, rawTarget, field);
 				if (getRes && typeof getRes === 'object') {
 					try {
 						Object.defineProperty(getRes, '__isTicketGetResult', {
@@ -5645,12 +5668,13 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				}
 				result = getRes;
 			} else if (upperFn === 'GET_TICKETS' || upperFn === 'GETTICKETS') {
-				const hasQueryFilters = kwargs.ticket_type !== undefined || kwargs.status !== undefined || kwargs.title !== undefined || kwargs.field !== undefined || kwargs.ticketType !== undefined || kwargs.path !== undefined || kwargs.limit !== undefined;
-				if (hasQueryFilters) {
-					result = await this.ticketRuntimeService.getTickets(workflowDir, kwargs, kwargs.field as string | undefined);
+				// CI-136: a search needs at least one filter (field / limit are not filters); with field each item is
+				// {ticketId, entityUri, field, value, found}. A ticket given instead of filters is read like GET_TICKET.
+				const rawTarget = kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticket_id ?? kwargs.ticketIdOrPath ?? kwargs.id ?? args[0];
+				if (rawTarget === undefined || rawTarget === null) {
+					result = await this.ticketRuntimeService.getTicketsForPython(workflowDir, kwargs);
 				} else {
-					const rawTarget = kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticket_id ?? kwargs.ticketIdOrPath ?? kwargs.id ?? args[0] ?? '';
-					const getRes = await this.ticketRuntimeService.getTickets(workflowDir, rawTarget, kwargs.field as string | undefined);
+					const getRes = await this.ticketRuntimeService.getTicketForPython(workflowDir, rawTarget, kwargs.field);
 					if (getRes && typeof getRes === 'object') {
 						try {
 							Object.defineProperty(getRes, '__isTicketGetResult', {
@@ -5667,7 +5691,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				const rawTarget = kwargs.ticket_id ?? kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticketId ?? kwargs.ticketIdOrPath ?? kwargs.id ?? args[0] ?? '';
 				const requestedField = kwargs.field ?? kwargs.key ?? kwargs.name ?? kwargs.output ?? args[1];
 				const targetField = (requestedField !== undefined && requestedField !== null && String(requestedField).trim() !== '') ? String(requestedField).trim() : undefined;
-				const outRes = await this.ticketRuntimeService.GET_OUTPUTS(workflowDir, rawTarget, targetField);
+				// CI-136: a ticket that is not found is an error (a template without Output is still None)
+				const outRes = await this.ticketRuntimeService.getOutputsForPython(workflowDir, rawTarget, targetField);
 				if (targetField !== undefined) {
 					result = outRes;
 				} else {
@@ -7304,6 +7329,8 @@ wf_globals = {
     "create_tickets": CREATE_TICKETS,
     "GET_TICKET": GET_TICKET,
     "get_ticket": GET_TICKET,
+    "GET_TICKETS": GET_TICKETS,
+    "get_tickets": GET_TICKETS,
     "GET_OUTPUTS": GET_OUTPUTS,
     "get_outputs": GET_OUTPUTS,
     "GET_PRIMITIVES_CATALOG": GET_PRIMITIVES_CATALOG,
@@ -8069,9 +8096,10 @@ finally:
 				const createArg = args[0];
 				if (args.length === 1 && isWorkflowRecord(createArg)) {
 					opts = { ...createArg };
+					opts.ticketType ??= createArg.ticket_type as string | undefined;
 				} else {
-					opts.ticketType = String(kwargs.ticket_type ?? kwargs.type ?? args[0] ?? 'task');
-					opts.title = String(kwargs.title ?? args[1] ?? 'New Ticket');
+					opts.ticketType = String(kwargs.ticket_type ?? kwargs.type ?? args[0] ?? '');
+					opts.title = String(kwargs.title ?? args[1] ?? '');
 					const targetFolder = kwargs.target_folder ?? kwargs.target_path ?? kwargs.folder ?? kwargs.path ?? (typeof args[2] === 'string' ? args[2] : undefined);
 					if (targetFolder && String(targetFolder).trim()) {
 						opts.targetPath = String(targetFolder).trim();
@@ -8082,14 +8110,17 @@ finally:
 					}
 					const rawParams = kwargs.parameters ?? kwargs.params ?? kwargs.fieldValues ?? (typeof args[2] === 'object' ? args[2] : (typeof args[3] === 'object' ? args[3] : {}));
 					const initialFields: IWorkflowRecord = typeof rawParams === 'object' && rawParams !== null ? { ...rawParams } : {};
-					const reservedCreateKeys = new Set(['ticket_type', 'type', 'title', 'target_folder', 'target_path', 'folder', 'path', 'folder_name', 'folderName', 'name', 'parameters', 'params', 'fieldValues', 'auto_run', 'autoRun']);
+					const reservedCreateKeys = new Set(['ticket_type', 'type', 'title', 'target_folder', 'target_path', 'folder', 'path', 'folder_name', 'folderName', 'name', 'parameters', 'params', 'fieldValues', 'field_values', 'description', 'auto_run', 'autoRun']);
 					for (const [k, v] of Object.entries(kwargs)) {
 						if (!reservedCreateKeys.has(k)) {
 							initialFields[k] = v;
 						}
 					}
 					opts.parameters = initialFields;
-					opts.fieldValues = initialFields;
+					opts.fieldValues = isWorkflowRecord(kwargs.field_values) ? { ...initialFields, ...kwargs.field_values } : initialFields;
+					if (typeof kwargs.description === 'string' && kwargs.description.trim()) {
+						opts.description = kwargs.description;
+					}
 					opts.autoRun = kwargs.auto_run === true || kwargs.autoRun === true;
 				}
 				if (typeof opts.title === 'string' && opts.title.includes('{')) {
@@ -8121,7 +8152,8 @@ finally:
 				// CI-74: a ticket run started by auto run is recorded as started by this workflow
 				opts.runBy = 'Workflow';
 				opts.runByName = run.workflowName;
-				const createRes = await this.ticketRuntimeService.CREATE_TICKETS(opts as ITicketCreateOptions);
+				// CI-136: ticket_type and title are required (an error, never a default "task" / "New Ticket")
+				const createRes = await this.ticketRuntimeService.createTicketForPython(opts as ITicketCreateOptions);
 				if (!createRes.success) {
 					throw new Error(createRes.error || `Failed to create ticket '${opts.title}'`);
 				}
@@ -8130,20 +8162,23 @@ finally:
 			} else if (upperFn === 'GET_TICKET' || upperFn === 'GETTICKET') {
 				const rawTarget = kwargs.ticket_id ?? kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticketId ?? kwargs.id ?? args[0] ?? '';
 				const field = kwargs.field ?? kwargs.key ?? kwargs.name ?? args[1];
-				result = await this.ticketRuntimeService.getTicket(workflowDir, rawTarget, field as string | undefined);
+				// CI-136: not found / unknown field raises in Python; with field the value itself
+				result = await this.ticketRuntimeService.getTicketForPython(workflowDir, rawTarget, field);
 			} else if (upperFn === 'GET_TICKETS' || upperFn === 'GETTICKETS') {
-				const hasQueryFilters = kwargs.ticket_type !== undefined || kwargs.status !== undefined || kwargs.title !== undefined || kwargs.field !== undefined || kwargs.ticketType !== undefined || kwargs.path !== undefined || kwargs.limit !== undefined;
-				if (hasQueryFilters) {
-					result = await this.ticketRuntimeService.getTickets(workflowDir, kwargs, kwargs.field as string | undefined);
+				// CI-136: a search needs at least one filter (field / limit are not filters); with field each item is
+				// {ticketId, entityUri, field, value, found}. A ticket given instead of filters is read like GET_TICKET.
+				const rawTarget = kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticket_id ?? kwargs.ticketIdOrPath ?? kwargs.id ?? args[0];
+				if (rawTarget === undefined || rawTarget === null) {
+					result = await this.ticketRuntimeService.getTicketsForPython(workflowDir, kwargs);
 				} else {
-					const rawTarget = kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticket_id ?? kwargs.ticketIdOrPath ?? kwargs.id ?? args[0] ?? '';
-					result = await this.ticketRuntimeService.getTickets(workflowDir, rawTarget, kwargs.field as string | undefined);
+					result = await this.ticketRuntimeService.getTicketForPython(workflowDir, rawTarget, kwargs.field);
 				}
 			} else if (upperFn === 'GET_OUTPUTS') {
 				const rawTarget = kwargs.ticket_id ?? kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticketId ?? kwargs.ticketIdOrPath ?? kwargs.id ?? args[0] ?? '';
 				const requestedField = kwargs.field ?? kwargs.key ?? kwargs.name ?? kwargs.output ?? args[1];
 				const targetField = (requestedField !== undefined && requestedField !== null && String(requestedField).trim() !== '') ? String(requestedField).trim() : undefined;
-				result = await this.ticketRuntimeService.GET_OUTPUTS(workflowDir, rawTarget, targetField);
+				// CI-136: a ticket that is not found raises in Python (a template without Output is still None)
+				result = await this.ticketRuntimeService.getOutputsForPython(workflowDir, rawTarget, targetField);
 			} else if (upperFn === 'GET_PRIMITIVES_CATALOG') {
 				result = await this.ticketRuntimeService.GET_PRIMITIVES_CATALOG(workflowDir);
 			} else if (upperFn === 'DISPLAY') {
