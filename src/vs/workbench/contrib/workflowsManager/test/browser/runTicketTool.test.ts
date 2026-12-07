@@ -103,7 +103,12 @@ suite('CI-74 anyagent_run_ticket', () => {
 			getTicket: async () => ({ success: true, status: 'Done' })
 		} as unknown as ITicketWorkflowRuntimeService;
 		const resolver: IRunTicketTargetResolver = {
-			findWorkspaceUri: async (ws, ticket) => { resolverCalls.push(['ws', ws, ticket]); return ws === 'ANYAG' ? URI.file('/ws') : undefined; },
+			// like TicketDataEngine.findWorkspaceUri: no workspace_id -> the ticket ID's prefix; an unknown name throws
+			findWorkspaceUri: async (ws, ticket) => {
+				resolverCalls.push(['ws', ws, ticket]);
+				if (ws === 'ANYAG' || (ws === undefined && /^ANYAG-/.test(ticket || ''))) { return URI.file('/ws'); }
+				throw new Error(`Workspace '${ws}' was not found. Currently available workspaces in AnyAgent are: ["Any Agent" (Code: ANYAG) [Active]]. Please specify one of these valid workspace names, or ask the user to clarify if unsure.`);
+			},
 			resolveTicketPaths: async (_ws, ticket) => { resolverCalls.push(['ticket', ticket]); return ticket === 'ANYAG-0201/ANYAG-0202' ? { folderUri: folder, ticketId: 'ANYAG-0202' } : undefined; }
 		};
 		const tool = new RunTicketTool(runtime, resolver);
@@ -111,7 +116,7 @@ suite('CI-74 anyagent_run_ticket', () => {
 		assert.strictEqual(data.id, RunTicketToolId);
 		assert.strictEqual(RunTicketToolId, 'anyagent_run_ticket');
 		assert.strictEqual(data.toolReferenceName, RunTicketToolReferenceName);
-		assert.deepStrictEqual((data.inputSchema as { required: string[] }).required, ['workspace_id', 'ticket_id']);
+		assert.deepStrictEqual((data.inputSchema as { required: string[] }).required, ['ticket_id'], 'CI-136: workspace_id is optional like the other ticket tools');
 		assert.match(data.modelDescription, /exactly like the Run button/);
 		const prepared = await tool.prepareToolInvocation({ parameters: { ticket_id: 'ANYAG-0202' } } as never, CancellationToken.None);
 		assert.strictEqual(prepared?.confirmationMessages, undefined, 'like the other anyagent_* tools: no confirmation');
@@ -137,10 +142,19 @@ suite('CI-74 anyagent_run_ticket', () => {
 		const noTicket = await invoke({ workspace_id: 'ANYAG', ticket_id: 'ANYAG-9999' });
 		assert.match(noTicket.toolResultError as string, /Ticket 'ANYAG-9999' not found/);
 		const noWs = await invoke({ workspace_id: 'NOPE', ticket_id: 'ANYAG-0202' });
-		assert.match(noWs.toolResultError as string, /Workspace 'NOPE' not found/);
-		const missing = await invoke({ ticket_id: 'ANYAG-0202' });
-		assert.match(missing.toolResultError as string, /required/);
+		assert.strictEqual(noWs.toolResultError, 'Workspace \'NOPE\' was not found. Currently available workspaces in AnyAgent are: ["Any Agent" (Code: ANYAG) [Active]]. Please specify one of these valid workspace names, or ask the user to clarify if unsure.');
+		const missing = await invoke({ workspace_id: 'ANYAG' });
+		assert.strictEqual(missing.toolResultError, '\'ticket_id\' is required.');
 		assert.strictEqual(calls.length, 1, 'nothing ran for the errors');
+		// CI-136: workspace_id left out (or empty): found from the ticket ID, like the other ticket tools
+		resolverCalls.length = 0;
+		for (const params of [{ ticket_id: 'ANYAG-0201/ANYAG-0202' }, { workspace_id: ' ', ticket_id: 'ANYAG-0201/ANYAG-0202' }]) {
+			const inferred = await invoke(params);
+			assert.strictEqual(inferred.toolResultError, undefined, JSON.stringify(params));
+		}
+		assert.deepStrictEqual(resolverCalls.filter(c => (c as unknown[])[0] === 'ws'), [['ws', undefined, 'ANYAG-0201/ANYAG-0202'], ['ws', undefined, 'ANYAG-0201/ANYAG-0202']]);
+		assert.strictEqual(calls.length, 3);
+		assert.strictEqual(calls[2].ticketIdOrPath, folder.toString());
 	});
 
 	test('CI-119: include_children is optional; omitted / false runs only the ticket, true runs it with its children', async () => {

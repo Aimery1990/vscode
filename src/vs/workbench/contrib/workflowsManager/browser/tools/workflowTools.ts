@@ -865,7 +865,7 @@ export class RunTicketTool implements IToolImpl {
 				properties: {
 					workspace_id: {
 						type: 'string',
-						description: 'The workspace: its Name or Code (e.g. \'ANYAG\'), or its absolute folder path.'
+						description: 'The workspace: its root ticket ID (e.g. \'ANYAG-0000\'), code (\'ANYAG\'), name or absolute folder path. Optional: left out (or \'current\' / \'/\'), the workspace is found from the ticket ID\'s prefix, else the current workspace is used. A name that matches no workspace is an error listing the workspaces.'
 					},
 					ticket_id: {
 						type: 'string',
@@ -884,7 +884,7 @@ export class RunTicketTool implements IToolImpl {
 						description: 'Optional: true runs the ticket\'s descendant tickets first (deepest first), then the ticket itself, and returns a summary of every run.'
 					}
 				},
-				required: ['workspace_id', 'ticket_id']
+				required: ['ticket_id']
 			}
 		};
 	}
@@ -905,16 +905,19 @@ export class RunTicketTool implements IToolImpl {
 			if (parentPathError) {
 				return toolError(parentPathError);
 			}
-			if (!workspace_id || !ticket_id) {
-				return toolError('\'workspace_id\' and \'ticket_id\' are required.');
+			if (!ticket_id) {
+				return toolError('\'ticket_id\' is required.');
 			}
-			const wsUri = await this.resolver.findWorkspaceUri(String(workspace_id), String(ticket_id));
+			// CI-136: workspace_id is optional, found like the other ticket tools find it (the ticket ID's prefix, else the
+			// current workspace); a name that matches no workspace is the ticket tools' error listing the workspaces
+			const workspaceId = typeof workspace_id === 'string' && workspace_id.trim() ? workspace_id.trim() : undefined;
+			const wsUri = await this.resolver.findWorkspaceUri(workspaceId, String(ticket_id));
 			if (!wsUri) {
-				return toolError(`Workspace '${workspace_id}' not found.`);
+				return toolError(`Workspace '${workspaceId ?? ''}' was not found. No workspace is open in AnyAgent.`);
 			}
 			const paths = await this.resolver.resolveTicketPaths(wsUri, String(ticket_id));
 			if (!paths) {
-				return toolError(`Ticket '${ticket_id}' not found in workspace '${workspace_id}'.`);
+				return toolError(`Ticket '${ticket_id}' not found in workspace '${workspaceId ?? wsUri.fsPath}'.`);
 			}
 			const agentName = typeof agent_name === 'string' && agent_name.trim() ? agent_name.trim() : undefined;
 			const hasInputParams = !!input_params && typeof input_params === 'object' && !Array.isArray(input_params);
