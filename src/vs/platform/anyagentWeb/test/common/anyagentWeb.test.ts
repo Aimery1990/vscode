@@ -4,22 +4,26 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { ANYAGENT_WEB_MAX_MESSAGE_BYTES, anyAgentWebRetryDelay, encodeAnyAgentWebResponse, normalizePairingCode, parseAnyAgentWebServerMessage, parseAnyAgentWebServerUrl } from '../../common/anyagentWeb.js';
+import {
+	ANYAGENT_WEB_MAX_MESSAGE_BYTES, anyAgentWebApproveUrl, anyAgentWebRetryDelay, encodeAnyAgentWebResponse, parseAnyAgentWebServerMessage, parseAnyAgentWebServerUrl,
+	readAnyAgentWebDeviceRequest, readAnyAgentWebDeviceRequestPoll
+} from '../../common/anyagentWeb.js';
 
 suite('AnyAgent Web connection: addresses, retries and messages (ANYAG-0573)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('the socket and pairing addresses come from the server address', () => {
-		assert.deepStrictEqual(parseAnyAgentWebServerUrl('https://aimery.link/anyagent'), {
-			ok: true, serverUrl: 'https://aimery.link/anyagent', pairUrl: 'https://aimery.link/anyagent/api/devices/pair', socketUrl: 'wss://aimery.link/anyagent/ws/device', host: 'aimery.link'
-		});
+	test('the socket and connect-request addresses come from the server address', () => {
+		const aimery = {
+			ok: true, serverUrl: 'https://aimery.link/anyagent', requestUrl: 'https://aimery.link/anyagent/api/device-requests', pollUrl: 'https://aimery.link/anyagent/api/device-requests/poll',
+			socketUrl: 'wss://aimery.link/anyagent/ws/device', host: 'aimery.link'
+		};
+		assert.deepStrictEqual(parseAnyAgentWebServerUrl('https://aimery.link/anyagent'), aimery);
 		// trailing slash, query and hash are dropped
-		assert.deepStrictEqual(parseAnyAgentWebServerUrl('  https://aimery.link/anyagent/?x=1#y '), {
-			ok: true, serverUrl: 'https://aimery.link/anyagent', pairUrl: 'https://aimery.link/anyagent/api/devices/pair', socketUrl: 'wss://aimery.link/anyagent/ws/device', host: 'aimery.link'
-		});
+		assert.deepStrictEqual(parseAnyAgentWebServerUrl('  https://aimery.link/anyagent/?x=1#y '), aimery);
 		// a local dev server: http -> ws, with the port
 		assert.deepStrictEqual(parseAnyAgentWebServerUrl('http://127.0.0.1:3050/anyagent'), {
-			ok: true, serverUrl: 'http://127.0.0.1:3050/anyagent', pairUrl: 'http://127.0.0.1:3050/anyagent/api/devices/pair', socketUrl: 'ws://127.0.0.1:3050/anyagent/ws/device', host: '127.0.0.1:3050'
+			ok: true, serverUrl: 'http://127.0.0.1:3050/anyagent', requestUrl: 'http://127.0.0.1:3050/anyagent/api/device-requests', pollUrl: 'http://127.0.0.1:3050/anyagent/api/device-requests/poll',
+			socketUrl: 'ws://127.0.0.1:3050/anyagent/ws/device', host: '127.0.0.1:3050'
 		});
 		assert.strictEqual((parseAnyAgentWebServerUrl('http://localhost:3050') as { socketUrl: string }).socketUrl, 'ws://localhost:3050/ws/device');
 	});
@@ -31,12 +35,38 @@ suite('AnyAgent Web connection: addresses, retries and messages (ANYAG-0573)', (
 		}
 	});
 
-	test('pairing codes: 8 letters or digits, spaces and dashes ignored, upper-cased', () => {
-		assert.strictEqual(normalizePairingCode('abcd-1234'), 'ABCD1234');
-		assert.strictEqual(normalizePairingCode(' AB CD 12 34 '), 'ABCD1234');
-		assert.strictEqual(normalizePairingCode('ABC123'), undefined);
-		assert.strictEqual(normalizePairingCode('ABCD12345'), undefined);
-		assert.strictEqual(normalizePairingCode('ABCD12_4'), undefined);
+	test('connect request (ANYAG-0580): the answer is read; the poll secret is kept apart; the code shows as ABCD-EFGH', () => {
+		const server = 'https://aimery.link/anyagent';
+		const body = { request_id: 'r-1', poll_secret: 'S'.repeat(43), user_code: 'abcd-efgh', approve_url: 'https://aimery.link/anyagent/#/approve/ABCD-EFGH', expires_at: 1_900_000_000_000 };
+		assert.deepStrictEqual(readAnyAgentWebDeviceRequest(200, body, server), {
+			ok: true, requestId: 'r-1', pollSecret: 'S'.repeat(43), userCode: 'ABCD-EFGH', approveUrl: 'https://aimery.link/anyagent/#/approve/ABCD-EFGH', expiresAt: 1_900_000_000_000
+		});
+		assert.strictEqual(readAnyAgentWebDeviceRequest(200, { ...body, user_code: 'ABC' }, server).ok, false);
+		assert.strictEqual(readAnyAgentWebDeviceRequest(200, { ...body, poll_secret: undefined }, server).ok, false);
+		assert.match(readAnyAgentWebDeviceRequest(429, {}, server).error!, /Too many tries/);
+		assert.match(readAnyAgentWebDeviceRequest(500, undefined, server).error!, /answered 500/);
+	});
+
+	test('the allow page is only opened on the server\'s own address', () => {
+		const server = 'https://aimery.link/anyagent';
+		const own = 'https://aimery.link/anyagent/#/approve/ABCD-EFGH';
+		assert.strictEqual(anyAgentWebApproveUrl(server, 'ABCD-EFGH', own), own);
+		assert.strictEqual(anyAgentWebApproveUrl('http://127.0.0.1:3050/anyagent', 'ABCD-EFGH', 'http://127.0.0.1:3050/anyagent/#/approve/ABCD-EFGH'), 'http://127.0.0.1:3050/anyagent/#/approve/ABCD-EFGH');
+		for (const other of ['https://evil.example/anyagent/#/approve/ABCD-EFGH', 'https://aimery.link/other/#/approve/X', 'javascript:alert(1)', 'https://u:p@aimery.link/anyagent/', 'not a url', 42, undefined]) {
+			assert.strictEqual(anyAgentWebApproveUrl(server, 'ABCD-EFGH', other), own, String(other));
+		}
+	});
+
+	test('poll answers: pending, approved (token once), denied, expired; network-ish errors keep polling', () => {
+		assert.deepStrictEqual(readAnyAgentWebDeviceRequestPoll(200, { ok: true, status: 'pending' }), { state: 'pending' });
+		assert.deepStrictEqual(readAnyAgentWebDeviceRequestPoll(200, { ok: true, status: 'approved', device_id: 'd1', device_token: 'T' }), { state: 'approved', deviceId: 'd1', deviceToken: 'T' });
+		assert.strictEqual(readAnyAgentWebDeviceRequestPoll(200, { ok: true, status: 'approved', device_id: 'd1' }).state, 'failed');
+		assert.deepStrictEqual(readAnyAgentWebDeviceRequestPoll(200, { ok: true, status: 'denied' }), { state: 'denied' });
+		assert.deepStrictEqual(readAnyAgentWebDeviceRequestPoll(410, { ok: false, status: 'expired' }), { state: 'expired' });
+		assert.strictEqual(readAnyAgentWebDeviceRequestPoll(404, { ok: false, status: 'unknown' }).state, 'failed');
+		assert.strictEqual(readAnyAgentWebDeviceRequestPoll(429, {}).state, 'pending');
+		assert.strictEqual(readAnyAgentWebDeviceRequestPoll(502, undefined).state, 'pending');
+		assert.strictEqual(readAnyAgentWebDeviceRequestPoll(200, { status: 'whatever' }).state, 'failed');
 	});
 
 	test('reconnect waits 1 s, 2 s, 4 s ... up to 60 s', () => {

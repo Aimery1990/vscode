@@ -14,7 +14,7 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 /** The IPC channel of the main-process connection. */
 export const ANYAGENT_WEB_CHANNEL = 'anyagentWeb';
 
-/** Where the website runs unless the user types another address. */
+/** Where the website runs (the stored address `anyagentWeb.serverUrl` wins, for local testing). */
 export const DEFAULT_ANYAGENT_WEB_SERVER_URL = 'https://aimery.link/anyagent';
 
 /** The largest message the connection receives or sends. */
@@ -54,8 +54,29 @@ export interface IAnyAgentWebConnectOptions {
 	readonly appVersion: string;
 }
 
-export interface IAnyAgentWebPairResult {
+/**
+ * ANYAG-0580 (UI-109): connecting is one click, like `gh auth login`. The computer asks the server to be connected,
+ * opens the allow page in the browser and polls until someone signed in clicks Allow (or Cancel) there.
+ */
+export interface IAnyAgentWebDeviceRequest {
 	readonly ok: boolean;
+	/** Identifies the request for {@link IAnyAgentWebService.pollDeviceRequest}; the poll secret stays in the main process. */
+	readonly requestId?: string;
+	/** The code shown on both sides to compare, e.g. `ABCD-EFGH`. */
+	readonly userCode?: string;
+	/** The allow page, always on the server's own address. */
+	readonly approveUrl?: string;
+	/** ms since 1970. */
+	readonly expiresAt?: number;
+	readonly error?: string;
+}
+
+/** `pending`: keep polling; `failed`: a plain-words `error`, stop. */
+export type AnyAgentWebDeviceRequestState = 'pending' | 'approved' | 'denied' | 'expired' | 'failed';
+
+export interface IAnyAgentWebDeviceRequestPoll {
+	readonly state: AnyAgentWebDeviceRequestState;
+	/** Only with `approved`: the token, handed out once. */
 	readonly deviceId?: string;
 	readonly deviceToken?: string;
 	readonly error?: string;
@@ -88,8 +109,12 @@ export interface IAnyAgentWebService {
 	getStatus(): Promise<IAnyAgentWebStatus>;
 	/** The computer's name, as a starting value for the device name. */
 	getDefaultDeviceName(): Promise<string>;
-	/** Trades a pairing code from the website for this computer's device token. */
-	pair(serverUrl: string, code: string, deviceName: string): Promise<IAnyAgentWebPairResult>;
+	/** Asks the server to connect this computer (no input from the user); open `approveUrl` in the browser next. */
+	createDeviceRequest(serverUrl: string, deviceName: string, appVersion: string): Promise<IAnyAgentWebDeviceRequest>;
+	/** Asks the server once whether the request was answered. A network problem is `pending` with an `error`. */
+	pollDeviceRequest(requestId: string): Promise<IAnyAgentWebDeviceRequestPoll>;
+	/** Forgets a request (the user cancelled on the computer). */
+	cancelDeviceRequest(requestId: string): Promise<void>;
 	/** Connects (or keeps the open connection when nothing changed); the window `windowId` can answer requests. */
 	connect(windowId: number, options: IAnyAgentWebConnectOptions): Promise<IAnyAgentWebStatus>;
 	/** Closes the connection and stops trying. */
@@ -105,8 +130,10 @@ export interface IAnyAgentWebServerAddress {
 	readonly ok: true;
 	/** The address to show and remember, e.g. `https://aimery.link/anyagent`. */
 	readonly serverUrl: string;
-	/** `POST` here with the pairing code. */
-	readonly pairUrl: string;
+	/** `POST {name, appVersion}` here to ask to be connected. */
+	readonly requestUrl: string;
+	/** `POST {request_id, poll_secret}` here until the request is answered. */
+	readonly pollUrl: string;
 	/** The device WebSocket. */
 	readonly socketUrl: string;
 	readonly host: string;
@@ -115,8 +142,8 @@ export interface IAnyAgentWebServerAddress {
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 /**
- * Checks a server address typed by the user and derives the pairing and socket addresses from it:
- * `https://aimery.link/anyagent` -> `https://aimery.link/anyagent/api/devices/pair` and
+ * Checks a server address and derives the connect and socket addresses from it:
+ * `https://aimery.link/anyagent` -> `https://aimery.link/anyagent/api/device-requests` (+ `/poll`) and
  * `wss://aimery.link/anyagent/ws/device`. `http://` is only allowed for this computer (local testing), so the device
  * token never travels unencrypted. Returns a plain-words error otherwise.
  */
@@ -146,16 +173,89 @@ export function parseAnyAgentWebServerUrl(input: string): IAnyAgentWebServerAddr
 	return {
 		ok: true,
 		serverUrl: `${origin}${basePath}`,
-		pairUrl: `${origin}${basePath}/api/devices/pair`,
+		requestUrl: `${origin}${basePath}/api/device-requests`,
+		pollUrl: `${origin}${basePath}/api/device-requests/poll`,
 		socketUrl: `${wsOrigin}${basePath}/ws/device`,
 		host: url.host
 	};
 }
 
-/** The 8-character pairing code from the website: spaces and dashes are ignored, letters are upper-cased. */
-export function normalizePairingCode(input: string): string | undefined {
-	const code = (input || '').replace(/[\s-]+/g, '').toUpperCase();
-	return /^[A-Z0-9]{8}$/.test(code) ? code : undefined;
+/** The code to compare (`ABCD-EFGH`): 8 letters or digits, shown with a dash in the middle. */
+function readUserCode(value: unknown): string | undefined {
+	const code = typeof value === 'string' ? value.replace(/[\s-]+/g, '').toUpperCase() : '';
+	return /^[A-Z0-9]{8}$/.test(code) ? `${code.slice(0, 4)}-${code.slice(4)}` : undefined;
+}
+
+/**
+ * The allow page to open in the browser. The server's `approve_url` is used only when it is on the server's own
+ * address (same origin and base path); otherwise the page address is made here, so a reply can never send the
+ * browser somewhere else.
+ */
+export function anyAgentWebApproveUrl(serverUrl: string, userCode: string, fromServer: unknown): string {
+	const own = `${serverUrl}/#/approve/${userCode}`;
+	if (typeof fromServer !== 'string') {
+		return own;
+	}
+	try {
+		const url = new URL(fromServer);
+		const base = new URL(serverUrl);
+		const inside = url.origin === base.origin && (url.pathname === `${base.pathname.replace(/\/+$/, '')}/` || url.pathname === base.pathname);
+		return inside && !url.username && !url.password ? url.href : own;
+	} catch {
+		return own;
+	}
+}
+
+/** Reads the server's answer to "connect this computer". `pollSecret` is returned separately (it never leaves the main process). */
+export function readAnyAgentWebDeviceRequest(httpStatus: number, body: unknown, serverUrl: string): IAnyAgentWebDeviceRequest & { readonly pollSecret?: string } {
+	const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+	if (httpStatus === 429) {
+		return { ok: false, error: 'Too many tries. Wait a few minutes and try again.' };
+	}
+	if (httpStatus < 200 || httpStatus >= 300) {
+		return { ok: false, error: `The server could not start connecting this computer (it answered ${httpStatus}).` };
+	}
+	const requestId = typeof b.request_id === 'string' ? b.request_id : '';
+	const pollSecret = typeof b.poll_secret === 'string' ? b.poll_secret : '';
+	const userCode = readUserCode(b.user_code);
+	if (!requestId || !pollSecret || !userCode) {
+		return { ok: false, error: 'The server answered, but not like AnyAgent Web. Is the address right?' };
+	}
+	const expiresAt = typeof b.expires_at === 'number' && b.expires_at > 0 ? b.expires_at : Date.now() + 10 * 60 * 1000;
+	return { ok: true, requestId, pollSecret, userCode, approveUrl: anyAgentWebApproveUrl(serverUrl, userCode, b.approve_url), expiresAt };
+}
+
+/** Reads one poll answer. */
+export function readAnyAgentWebDeviceRequestPoll(httpStatus: number, body: unknown): IAnyAgentWebDeviceRequestPoll {
+	const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+	if (httpStatus === 410 || b.status === 'expired') {
+		return { state: 'expired' };
+	}
+	if (httpStatus === 404) {
+		return { state: 'failed', error: 'The server does not know this request any more. Click Connect to Web to try again.' };
+	}
+	if (httpStatus === 429 || httpStatus >= 500) {
+		// try again on the next poll
+		return { state: 'pending', error: `The server answered ${httpStatus}.` };
+	}
+	if (httpStatus < 200 || httpStatus >= 300) {
+		return { state: 'failed', error: `The server answered ${httpStatus}.` };
+	}
+	switch (b.status) {
+		case 'pending':
+			return { state: 'pending' };
+		case 'denied':
+			return { state: 'denied' };
+		case 'approved': {
+			const deviceId = typeof b.device_id === 'string' ? b.device_id : '';
+			const deviceToken = typeof b.device_token === 'string' ? b.device_token : '';
+			return deviceId && deviceToken
+				? { state: 'approved', deviceId, deviceToken }
+				: { state: 'failed', error: 'The server allowed this computer but sent no device token.' };
+		}
+		default:
+			return { state: 'failed', error: 'The server answered, but not like AnyAgent Web.' };
+	}
 }
 
 /** How long to wait before try number `attempt` (0 = the first try after a drop): 1 s, 2 s, 4 s ... at most 60 s. */

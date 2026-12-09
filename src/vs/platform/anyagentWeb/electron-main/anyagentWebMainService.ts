@@ -9,16 +9,16 @@ import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { ILogService } from '../../log/common/log.js';
 import {
-	ANYAGENT_WEB_MAX_MESSAGE_BYTES, anyAgentWebRetryDelay, encodeAnyAgentWebResponse, IAnyAgentWebConnectOptions, IAnyAgentWebPairResult,
-	IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus, normalizePairingCode, parseAnyAgentWebServerMessage,
-	parseAnyAgentWebServerUrl
+	ANYAGENT_WEB_MAX_MESSAGE_BYTES, anyAgentWebRetryDelay, encodeAnyAgentWebResponse, IAnyAgentWebConnectOptions, IAnyAgentWebDeviceRequest,
+	IAnyAgentWebDeviceRequestPoll, IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus, parseAnyAgentWebServerMessage,
+	parseAnyAgentWebServerUrl, readAnyAgentWebDeviceRequest, readAnyAgentWebDeviceRequestPoll
 } from '../common/anyagentWeb.js';
 
 /** No welcome within this time after the socket opened: drop it and try again. */
 const WELCOME_TIMEOUT_MS = 15_000;
 /** A WebSocket ping goes out this often; no pong (or message) by the next one drops the connection. */
 const KEEPALIVE_MS = 30_000;
-const PAIR_TIMEOUT_MS = 20_000;
+const REQUEST_TIMEOUT_MS = 20_000;
 /** The relay closes the socket with this code when the computer is removed on the website. */
 const UNPAIRED_CLOSE_CODE = 4001;
 
@@ -49,6 +49,8 @@ export class AnyAgentWebMainService extends Disposable implements IAnyAgentWebSe
 	/** Windows that can answer requests, the latest last. */
 	private windows: number[] = [];
 	private wsModule: Promise<typeof wsTypes> | undefined;
+	/** Connect requests waiting for an answer: the poll secret stays here, windows only know the request id. */
+	private readonly deviceRequests = new Map<string, { readonly pollUrl: string; readonly host: string; readonly pollSecret: string; readonly expiresAt: number }>();
 
 	constructor(@ILogService private readonly logService: ILogService) {
 		super();
@@ -62,50 +64,77 @@ export class AnyAgentWebMainService extends Disposable implements IAnyAgentWebSe
 		return hostname().replace(/\.local$/i, '') || 'My computer';
 	}
 
-	async pair(serverUrl: string, code: string, deviceName: string): Promise<IAnyAgentWebPairResult> {
+	async createDeviceRequest(serverUrl: string, deviceName: string, appVersion: string): Promise<IAnyAgentWebDeviceRequest> {
 		const address = parseAnyAgentWebServerUrl(serverUrl);
 		if (!address.ok) {
 			return { ok: false, error: address.error };
 		}
-		const pairingCode = normalizePairingCode(code);
-		if (!pairingCode) {
-			return { ok: false, error: 'The pairing code has 8 letters or digits. Copy it from the website.' };
+		let response: Response;
+		try {
+			response = await fetch(address.requestUrl, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ name: deviceName.trim() || await this.getDefaultDeviceName(), appVersion }),
+				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+			});
+		} catch (err) {
+			this.logService.warn(`[AnyAgentWeb] asking ${address.host} to connect failed: ${errorText(err)}`);
+			return { ok: false, error: `Could not reach ${address.host}. Check the internet connection and try again.` };
+		}
+		const body = await response.json().catch(() => undefined);
+		const { pollSecret, ...result } = readAnyAgentWebDeviceRequest(response.status, body, address.serverUrl);
+		if (!result.ok || !result.requestId || !pollSecret) {
+			this.logService.info(`[AnyAgentWeb] asking ${address.host} to connect: the server answered ${response.status}`);
+			return { ok: false, error: result.error };
+		}
+		this.forgetOldRequests();
+		this.deviceRequests.set(result.requestId, { pollUrl: address.pollUrl, host: address.host, pollSecret, expiresAt: result.expiresAt ?? Date.now() + 10 * 60 * 1000 });
+		this.logService.info(`[AnyAgentWeb] asked ${address.host} to connect; waiting for the user to allow it in the browser`);
+		return result;
+	}
+
+	async pollDeviceRequest(requestId: string): Promise<IAnyAgentWebDeviceRequestPoll> {
+		const request = this.deviceRequests.get(requestId);
+		if (!request) {
+			return { state: 'failed', error: 'This connect request was cancelled.' };
 		}
 		let response: Response;
 		try {
-			response = await fetch(address.pairUrl, {
+			response = await fetch(request.pollUrl, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ code: pairingCode, deviceName: deviceName.trim() || await this.getDefaultDeviceName() }),
-				signal: AbortSignal.timeout(PAIR_TIMEOUT_MS)
+				body: JSON.stringify({ request_id: requestId, poll_secret: request.pollSecret }),
+				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
 			});
-		} catch (err) {
-			this.logService.warn(`[AnyAgentWeb] pairing with ${address.host} failed: ${errorText(err)}`);
-			return { ok: false, error: `Could not reach ${address.host}. Check the address and the internet connection.` };
-		}
-		let body: Record<string, unknown> = {};
-		try {
-			body = await response.json() as Record<string, unknown>;
 		} catch {
-			// not JSON: handled by the status below
+			// a short network problem: the next poll tries again
+			return Date.now() < request.expiresAt ? { state: 'pending', error: `Could not reach ${request.host}.` } : this.endRequest(requestId, { state: 'expired' });
 		}
-		if (!response.ok) {
-			this.logService.info(`[AnyAgentWeb] pairing with ${address.host}: the server answered ${response.status}`);
-			if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404 || response.status === 410) {
-				return { ok: false, error: 'The pairing code is wrong or has expired. Get a new code on the website and try again.' };
+		const body = await response.json().catch(() => undefined);
+		const answer = readAnyAgentWebDeviceRequestPoll(response.status, body);
+		if (answer.state === 'pending') {
+			return Date.now() < request.expiresAt + 30_000 ? answer : this.endRequest(requestId, { state: 'expired' });
+		}
+		this.logService.info(`[AnyAgentWeb] connect request at ${request.host}: ${answer.state}${answer.deviceId ? ` (device ${answer.deviceId})` : ''}`);
+		return this.endRequest(requestId, answer);
+	}
+
+	async cancelDeviceRequest(requestId: string): Promise<void> {
+		this.deviceRequests.delete(requestId);
+	}
+
+	private endRequest(requestId: string, answer: IAnyAgentWebDeviceRequestPoll): IAnyAgentWebDeviceRequestPoll {
+		this.deviceRequests.delete(requestId);
+		return answer;
+	}
+
+	private forgetOldRequests(): void {
+		const now = Date.now();
+		for (const [id, r] of this.deviceRequests) {
+			if (r.expiresAt + 60_000 < now) {
+				this.deviceRequests.delete(id);
 			}
-			if (response.status === 429) {
-				return { ok: false, error: 'Too many tries. Wait a minute and try again.' };
-			}
-			return { ok: false, error: `The server could not pair this computer (it answered ${response.status}).` };
 		}
-		const deviceId = typeof body.deviceId === 'string' ? body.deviceId : '';
-		const deviceToken = typeof body.deviceToken === 'string' ? body.deviceToken : '';
-		if (!deviceId || !deviceToken) {
-			return { ok: false, error: 'The server answered, but not with a device token. Is this the AnyAgent Web address?' };
-		}
-		this.logService.info(`[AnyAgentWeb] paired with ${address.host} as device ${deviceId}`);
-		return { ok: true, deviceId, deviceToken };
 	}
 
 	async connect(windowId: number, options: IAnyAgentWebConnectOptions): Promise<IAnyAgentWebStatus> {
@@ -297,7 +326,7 @@ export class AnyAgentWebMainService extends Disposable implements IAnyAgentWebSe
 	private markUnpaired(host: string, why: string): void {
 		this.logService.info(`[AnyAgentWeb] ${host} does not know this computer (${why}); not trying again`);
 		this.closeSocket(1000, 'unpaired');
-		this.setStatus({ ...this.baseStatus(), state: 'unpaired', message: 'This computer is not paired any more (it was removed on the website). Connect it again with a new pairing code.' });
+		this.setStatus({ ...this.baseStatus(), state: 'unpaired', message: 'This computer was removed on the website. Click Connect to Web to connect it again.' });
 	}
 
 	private onMessage(raw: string): void {

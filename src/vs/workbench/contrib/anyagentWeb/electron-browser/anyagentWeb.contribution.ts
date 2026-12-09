@@ -2,24 +2,26 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { timeout } from '../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import {
-	ANYAGENT_WEB_CHANNEL, DEFAULT_ANYAGENT_WEB_SERVER_URL, IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus, normalizePairingCode,
+	ANYAGENT_WEB_CHANNEL, DEFAULT_ANYAGENT_WEB_SERVER_URL, IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus,
 	parseAnyAgentWebServerUrl
 } from '../../../../platform/anyagentWeb/common/anyagentWeb.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
+import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { registerMainProcessRemoteService } from '../../../../platform/ipc/electron-browser/services.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INativeHostService } from '../../../../platform/native/common/native.js';
-import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { INotificationHandle, INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
-import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
-import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
@@ -32,13 +34,19 @@ registerMainProcessRemoteService(IAnyAgentWebService, ANYAGENT_WEB_CHANNEL);
 
 /** The device token lives only in the app's secret storage. */
 const TOKEN_SECRET_KEY = 'anyagentWeb.deviceToken';
+/** The website address; not asked for any more (ANYAG-0580). Only a stored value (local testing) overrides the default. */
 const SERVER_URL_KEY = 'anyagentWeb.serverUrl';
 const DEVICE_NAME_KEY = 'anyagentWeb.deviceName';
 
 const CONNECT_COMMAND_ID = 'workbench.action.anyagentWeb.connect';
 const DISCONNECT_COMMAND_ID = 'workbench.action.anyagentWeb.disconnect';
 const SHOW_STATUS_COMMAND_ID = 'workbench.action.anyagentWeb.showStatus';
+/** The status bar item's menu (connected / offline / waiting). */
+const MENU_COMMAND_ID = 'workbench.action.anyagentWeb.menu';
 const STATUS_ENTRY_ID = 'status.anyagentWeb';
+
+/** How often the computer asks whether it was allowed in the browser. */
+const POLL_INTERVAL_MS = 2000;
 
 const category = localize2('anyagentWebCategory', "AnyAgent Web");
 
@@ -50,17 +58,42 @@ function hostOf(serverUrl: string | undefined): string {
 	return !address.ok ? serverUrl : address.host;
 }
 
+/** A connect request waiting for the user to click Allow in the browser. */
+interface IWaitingRequest {
+	readonly requestId: string;
+	readonly userCode: string;
+	readonly approveUrl: string;
+	readonly host: string;
+	readonly cancel: CancellationTokenSource;
+	notification?: INotificationHandle;
+}
+
+const IAnyAgentWebWindowService = createDecorator<IAnyAgentWebWindowService>('anyagentWebWindowService');
+
+/** This window's side of AnyAgent Web (status bar item, one-click connect, answering requests). */
+interface IAnyAgentWebWindowService {
+	readonly _serviceBrand: undefined;
+	/** One click: asks the server, opens the allow page in the browser, waits for Allow. Never asks for input. */
+	connect(): Promise<void>;
+	disconnect(): Promise<void>;
+	showStatus(): Promise<void>;
+	showMenu(): Promise<void>;
+}
+
 /**
- * ANYAG-0573 (UI-108): this window's side of AnyAgent Web. Connects at startup when the computer is paired, shows the
- * status bar item, and answers the website's requests that the main-process connection hands to this window: only the
- * read tools and Agent Central chat (see planAnyAgentWebRequest).
+ * ANYAG-0573 (UI-108) / ANYAG-0580 (UI-109): this window's side of AnyAgent Web. Connects at startup when the computer
+ * is paired, always shows the status bar item ("Connect to Web" when not paired), runs the one-click connect (like
+ * `gh auth login`: the server gives a code, the browser opens the allow page, the computer polls until it is allowed),
+ * and answers the website's requests that the main-process connection hands to this window: only the read tools and
+ * Agent Central chat (see planAnyAgentWebRequest).
  */
-class AnyAgentWebContribution extends Disposable implements IWorkbenchContribution {
-	static readonly ID = 'workbench.contrib.anyagentWeb';
+class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowService {
+	declare readonly _serviceBrand: undefined;
 
 	private readonly statusEntry = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
 	private status: IAnyAgentWebStatus = { state: 'off' };
 	private paired = false;
+	private waiting: IWaitingRequest | undefined;
 
 	constructor(
 		@IAnyAgentWebService private readonly webService: IAnyAgentWebService,
@@ -71,6 +104,8 @@ class AnyAgentWebContribution extends Disposable implements IWorkbenchContributi
 		@IStatusbarService private readonly statusbarService: IStatusbarService,
 		@ILanguageModelToolsService private readonly toolsService: ILanguageModelToolsService,
 		@ICommandService private readonly commandService: ICommandService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@ILogService private readonly logService: ILogService
 	) {
 		super();
@@ -88,7 +123,17 @@ class AnyAgentWebContribution extends Disposable implements IWorkbenchContributi
 				this.refreshPaired();
 			}
 		}));
+		this._register({ dispose: () => this.stopWaiting() });
+		this.updateStatusEntry();
 		this.start();
+	}
+
+	private serverUrl(): string {
+		return this.storageService.get(SERVER_URL_KEY, StorageScope.APPLICATION, DEFAULT_ANYAGENT_WEB_SERVER_URL);
+	}
+
+	private async deviceName(): Promise<string> {
+		return this.storageService.get(DEVICE_NAME_KEY, StorageScope.APPLICATION, '') || await this.webService.getDefaultDeviceName();
 	}
 
 	private async start(): Promise<void> {
@@ -98,9 +143,9 @@ class AnyAgentWebContribution extends Disposable implements IWorkbenchContributi
 		this.updateStatusEntry();
 		if (token) {
 			this.status = await this.webService.connect(this.nativeHostService.windowId, {
-				serverUrl: this.storageService.get(SERVER_URL_KEY, StorageScope.APPLICATION, DEFAULT_ANYAGENT_WEB_SERVER_URL),
+				serverUrl: this.serverUrl(),
 				deviceToken: token,
-				deviceName: this.storageService.get(DEVICE_NAME_KEY, StorageScope.APPLICATION, '') || await this.webService.getDefaultDeviceName(),
+				deviceName: await this.deviceName(),
 				appVersion: this.productService.version
 			});
 			this.updateStatusEntry();
@@ -113,36 +158,238 @@ class AnyAgentWebContribution extends Disposable implements IWorkbenchContributi
 	}
 
 	private updateStatusEntry(): void {
-		if (!this.paired) {
-			this.statusEntry.clear();
-			return;
-		}
 		const host = hostOf(this.status.serverUrl);
 		let text: string;
 		let tooltip: string;
-		switch (this.status.state) {
-			case 'connected':
-				text = localize('anyagentWeb.status.connected', "Web: Connected");
-				tooltip = localize('anyagentWeb.status.connectedTip', "AnyAgent Web: this computer is connected to {0}. Click for details.", host);
-				break;
-			case 'unpaired':
-				text = localize('anyagentWeb.status.unpaired', "Web: Not paired");
-				tooltip = localize('anyagentWeb.status.unpairedTip', "AnyAgent Web: the website does not know this computer any more. Click for details.");
-				break;
-			default:
-				text = localize('anyagentWeb.status.offline', "Web: Offline");
-				tooltip = this.status.state === 'connecting'
-					? localize('anyagentWeb.status.connectingTip', "AnyAgent Web: connecting to {0}...", host)
-					: localize('anyagentWeb.status.offlineTip', "AnyAgent Web: not connected. Click for details.");
-				break;
+		let command = MENU_COMMAND_ID;
+		if (this.waiting) {
+			text = `$(loading~spin) ${localize('anyagentWeb.status.waiting', "Web: Waiting for approval")}`;
+			tooltip = this.waiting.userCode
+				? localize('anyagentWeb.status.waitingTip', "AnyAgent Web: allow this computer in your browser. Check that the page shows code {0}. Click to open the page again or cancel.", this.waiting.userCode)
+				: localize('anyagentWeb.status.startingTip', "AnyAgent Web: asking {0} to connect this computer...", this.waiting.host);
+		} else if (!this.paired) {
+			text = `$(plug) ${localize('anyagentWeb.status.connect', "Connect to Web")}`;
+			tooltip = localize('anyagentWeb.status.connectTip', "Connect this computer to AnyAgent Web, so you can see your tickets on your phone. Opens your browser to confirm.");
+			command = CONNECT_COMMAND_ID;
+		} else {
+			switch (this.status.state) {
+				case 'connected':
+					text = `$(globe) ${localize('anyagentWeb.status.connected', "Web: Connected")}`;
+					tooltip = localize('anyagentWeb.status.connectedTip', "AnyAgent Web: this computer is connected to {0}. Click for status or to disconnect.", host);
+					break;
+				case 'unpaired':
+					text = `$(globe) ${localize('anyagentWeb.status.unpaired', "Web: Not paired")}`;
+					tooltip = localize('anyagentWeb.status.unpairedTip', "AnyAgent Web: this computer was removed on the website. Click to connect it again.");
+					command = CONNECT_COMMAND_ID;
+					break;
+				default:
+					text = `$(globe) ${localize('anyagentWeb.status.offline', "Web: Offline")}`;
+					tooltip = this.status.state === 'connecting'
+						? localize('anyagentWeb.status.connectingTip', "AnyAgent Web: connecting to {0}...", host)
+						: localize('anyagentWeb.status.offlineTip', "AnyAgent Web: not connected right now. Click for status or to disconnect.");
+					break;
+			}
 		}
-		const entry = { name: localize('anyagentWeb.status.name', "AnyAgent Web"), text: `$(globe) ${text}`, ariaLabel: text, tooltip, command: SHOW_STATUS_COMMAND_ID };
+		const label = text.replace(/^\$\([^)]+\)\s*/, '');
+		const entry = { name: localize('anyagentWeb.status.name', "AnyAgent Web"), text, ariaLabel: label, tooltip, command };
 		if (this.statusEntry.value) {
 			this.statusEntry.value.update(entry);
 		} else {
 			this.statusEntry.value = this.statusbarService.addEntry(entry, STATUS_ENTRY_ID, StatusbarAlignment.RIGHT, 100);
 		}
 	}
+
+	// ---------------------------------------------------------------------------------------------
+	// One-click connect (ANYAG-0580)
+	// ---------------------------------------------------------------------------------------------
+
+	async connect(): Promise<void> {
+		if (this.waiting) {
+			// already waiting: show the page and the code again
+			if (!this.waiting.approveUrl) {
+				return; // still asking the server
+			}
+			await this.openApprovePage(this.waiting);
+			this.showWaitingNotification(this.waiting);
+			return;
+		}
+		const address = parseAnyAgentWebServerUrl(this.serverUrl());
+		if (!address.ok) {
+			this.notificationService.error(localize('anyagentWeb.connect.badAddress', "AnyAgent Web: the website address is not valid. {0}", address.error));
+			return;
+		}
+		const cancel = new CancellationTokenSource();
+		// show "waiting" at once (the first answer from the server can take a moment)
+		const starting: IWaitingRequest = { requestId: '', userCode: '', approveUrl: '', host: address.host, cancel };
+		this.waiting = starting;
+		this.updateStatusEntry();
+		let waiting: IWaitingRequest | undefined;
+		try {
+			const created = await this.webService.createDeviceRequest(address.serverUrl, await this.deviceName(), this.productService.version);
+			if (cancel.token.isCancellationRequested) {
+				if (created.requestId) {
+					this.webService.cancelDeviceRequest(created.requestId);
+				}
+				return;
+			}
+			if (!created.ok || !created.requestId || !created.userCode || !created.approveUrl) {
+				this.notificationService.error(localize('anyagentWeb.connect.startFailed', "AnyAgent Web: this computer could not start connecting. {0}", created.error || ''));
+				return;
+			}
+			waiting = { requestId: created.requestId, userCode: created.userCode, approveUrl: created.approveUrl, host: address.host, cancel };
+			this.waiting = waiting;
+			this.updateStatusEntry();
+			await this.openApprovePage(waiting);
+			this.showWaitingNotification(waiting);
+			this.logService.info('[AnyAgentWeb] waiting for the user to allow this computer in the browser');
+
+			const deadline = (created.expiresAt ?? Date.now() + 10 * 60 * 1000) + 30_000;
+			while (Date.now() < deadline) {
+				await timeout(POLL_INTERVAL_MS, cancel.token);
+				const answer = await this.webService.pollDeviceRequest(waiting.requestId);
+				if (cancel.token.isCancellationRequested) {
+					return;
+				}
+				switch (answer.state) {
+					case 'pending':
+						continue;
+					case 'approved':
+						await this.finishConnect(address.serverUrl, address.host, answer.deviceToken!);
+						return;
+					case 'denied':
+						this.notificationService.info(localize('anyagentWeb.connect.denied', "AnyAgent Web: this computer was not connected (Cancel was clicked on the website)."));
+						return;
+					case 'expired':
+						this.notificationService.info(localize('anyagentWeb.connect.expired', "AnyAgent Web: nobody allowed this computer within 10 minutes. Click Connect to Web to try again."));
+						return;
+					default:
+						this.notificationService.error(localize('anyagentWeb.connect.failed', "AnyAgent Web: this computer was not connected. {0}", answer.error || ''));
+						return;
+				}
+			}
+			this.notificationService.info(localize('anyagentWeb.connect.expired', "AnyAgent Web: nobody allowed this computer within 10 minutes. Click Connect to Web to try again."));
+		} catch (err) {
+			if (!isCancellationError(err)) {
+				this.notificationService.error(localize('anyagentWeb.connect.failed', "AnyAgent Web: this computer was not connected. {0}", err instanceof Error ? err.message : String(err)));
+			}
+		} finally {
+			if (waiting) {
+				this.webService.cancelDeviceRequest(waiting.requestId);
+				waiting.notification?.close();
+			}
+			cancel.dispose();
+			if (this.waiting === waiting || this.waiting === starting) {
+				this.waiting = undefined;
+			}
+			this.updateStatusEntry();
+		}
+	}
+
+	private async finishConnect(serverUrl: string, host: string, deviceToken: string): Promise<void> {
+		this.storageService.store(SERVER_URL_KEY, serverUrl, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		await this.secretStorageService.set(TOKEN_SECRET_KEY, deviceToken);
+		this.paired = true;
+		const deviceName = await this.deviceName();
+		this.status = await this.webService.connect(this.nativeHostService.windowId, { serverUrl, deviceToken, deviceName, appVersion: this.productService.version });
+		this.notificationService.info(localize('anyagentWeb.connect.done', "AnyAgent Web: this computer is connected to {0} as \"{1}\". You can now open the website on your phone.", host, deviceName));
+	}
+
+	private async openApprovePage(waiting: IWaitingRequest): Promise<void> {
+		try {
+			await this.nativeHostService.openExternal(waiting.approveUrl);
+		} catch (err) {
+			this.logService.warn(`[AnyAgentWeb] could not open the browser: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	private showWaitingNotification(waiting: IWaitingRequest): void {
+		waiting.notification?.close();
+		waiting.notification = this.notificationService.prompt(Severity.Info,
+			localize('anyagentWeb.connect.waiting', "Approve this computer in your browser. Check code {0}.", waiting.userCode),
+			[
+				{ label: localize('anyagentWeb.connect.openAgain', "Open Browser Again"), run: () => this.openApprovePage(waiting), keepOpen: true },
+				{ label: localize('anyagentWeb.connect.cancel', "Cancel"), run: () => this.cancelWaiting() }
+			],
+			{ sticky: true }
+		);
+	}
+
+	private cancelWaiting(): void {
+		if (this.waiting) {
+			this.logService.info('[AnyAgentWeb] connecting cancelled on the computer');
+			this.waiting.cancel.cancel();
+		}
+	}
+
+	private stopWaiting(): void {
+		this.waiting?.cancel.cancel();
+		this.waiting?.notification?.close();
+	}
+
+	async disconnect(): Promise<void> {
+		this.cancelWaiting();
+		await this.webService.disconnect();
+		await this.secretStorageService.delete(TOKEN_SECRET_KEY);
+		this.paired = false;
+		this.updateStatusEntry();
+		this.notificationService.info(localize('anyagentWeb.disconnect.done', "AnyAgent Web: this computer is disconnected and its device token is forgotten. To connect again, click Connect to Web at the bottom right."));
+	}
+
+	async showMenu(): Promise<void> {
+		interface IMenuItem extends IQuickPickItem { run(): unknown }
+		const items: IMenuItem[] = [];
+		if (this.waiting) {
+			const waiting = this.waiting;
+			if (!waiting.approveUrl) {
+				return; // still asking the server
+			}
+			items.push(
+				{ label: localize('anyagentWeb.menu.openAgain', "Open Browser Again"), description: waiting.userCode, run: () => this.openApprovePage(waiting) },
+				{ label: localize('anyagentWeb.menu.cancel', "Cancel Connecting"), run: () => this.cancelWaiting() });
+		} else if (!this.paired) {
+			return this.connect();
+		} else {
+			items.push(
+				{ label: localize('anyagentWeb.menu.status', "Show Status"), run: () => this.showStatus() },
+				{ label: localize('anyagentWeb.menu.disconnect', "Disconnect"), run: () => this.disconnect() });
+		}
+		const pick = await this.quickInputService.pick(items, { placeHolder: localize('anyagentWeb.menu.title', "AnyAgent Web") });
+		await pick?.run();
+	}
+
+	async showStatus(): Promise<void> {
+		const status = await this.webService.getStatus();
+		const paired = !!(await this.secretStorageService.get(TOKEN_SECRET_KEY));
+		const host = hostOf(status.serverUrl);
+		const name = status.deviceName || '';
+		let message: string;
+		if (this.waiting) {
+			message = localize('anyagentWeb.statusMsg.waiting', "AnyAgent Web: waiting for you to allow this computer in your browser. Check code {0}.", this.waiting.userCode);
+		} else if (!paired) {
+			message = localize('anyagentWeb.statusMsg.none', "AnyAgent Web: this computer is not connected. Click Connect to Web at the bottom right.");
+		} else if (status.state === 'connected') {
+			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can read your workspaces and tickets and chat with Agent Central; it cannot change anything.", host, name);
+		} else if (status.state === 'unpaired') {
+			message = localize('anyagentWeb.statusMsg.unpaired', "AnyAgent Web: {0} does not know this computer any more (it was removed on the website). Click Connect to Web to connect it again.", host);
+		} else if (status.state === 'connecting') {
+			message = localize('anyagentWeb.statusMsg.connecting', "AnyAgent Web: connecting to {0}...", host);
+		} else {
+			const wait = status.nextRetryAt ? Math.max(1, Math.round((status.nextRetryAt - Date.now()) / 1000)) : undefined;
+			message = wait !== undefined
+				? localize('anyagentWeb.statusMsg.offlineRetry', "AnyAgent Web: offline. {0} Trying again in {1} s.", status.message || '', wait)
+				: localize('anyagentWeb.statusMsg.offline', "AnyAgent Web: offline. {0}", status.message || '');
+		}
+		const choices = this.waiting
+			? [{ label: localize('anyagentWeb.statusMsg.cancel', "Cancel Connecting"), run: () => this.cancelWaiting() }]
+			: paired && status.state !== 'unpaired'
+				? [{ label: localize('anyagentWeb.statusMsg.disconnect', "Disconnect"), run: () => this.disconnect() }]
+				: [{ label: localize('anyagentWeb.statusMsg.connect', "Connect to Web"), run: () => this.connect() }];
+		this.notificationService.prompt(Severity.Info, message, choices);
+	}
+
+	// ---------------------------------------------------------------------------------------------
+	// Requests from the website
+	// ---------------------------------------------------------------------------------------------
 
 	private async answer(request: IAnyAgentWebRequest): Promise<void> {
 		let response: IAnyAgentWebResponse;
@@ -181,6 +428,15 @@ class AnyAgentWebContribution extends Disposable implements IWorkbenchContributi
 	}
 }
 
+registerSingleton(IAnyAgentWebWindowService, AnyAgentWebWindowService, InstantiationType.Delayed);
+
+/** Starts the window's AnyAgent Web side (status bar item, connect at startup). */
+class AnyAgentWebContribution implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.anyagentWeb';
+
+	constructor(@IAnyAgentWebWindowService _service: IAnyAgentWebWindowService) { }
+}
+
 registerWorkbenchContribution2(AnyAgentWebContribution.ID, AnyAgentWebContribution, WorkbenchPhase.Eventually);
 
 // ---------------------------------------------------------------------------------------------
@@ -192,67 +448,8 @@ registerAction2(class ConnectAnyAgentWebAction extends Action2 {
 		super({ id: CONNECT_COMMAND_ID, title: localize2('anyagentWeb.connect', "Connect This Computer"), category, f1: true });
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
-		const quickInputService = accessor.get(IQuickInputService);
-		const webService = accessor.get(IAnyAgentWebService);
-		const storageService = accessor.get(IStorageService);
-		const secretStorageService = accessor.get(ISecretStorageService);
-		const notificationService = accessor.get(INotificationService);
-		const progressService = accessor.get(IProgressService);
-		const nativeHostService = accessor.get(INativeHostService);
-		const productService = accessor.get(IProductService);
-
-		const serverInput = await quickInputService.input({
-			title: localize('anyagentWeb.connect.serverTitle', "Connect This Computer to AnyAgent Web (1/3)"),
-			prompt: localize('anyagentWeb.connect.serverPrompt', "The address of the AnyAgent Web website"),
-			value: storageService.get(SERVER_URL_KEY, StorageScope.APPLICATION, DEFAULT_ANYAGENT_WEB_SERVER_URL),
-			ignoreFocusLost: true,
-			validateInput: async value => {
-				const address = parseAnyAgentWebServerUrl(value);
-				return !address.ok ? address.error : undefined;
-			}
-		});
-		if (serverInput === undefined) {
-			return;
-		}
-		const address = parseAnyAgentWebServerUrl(serverInput);
-		if (!address.ok) {
-			return;
-		}
-		const codeInput = await quickInputService.input({
-			title: localize('anyagentWeb.connect.codeTitle', "Connect This Computer to AnyAgent Web (2/3)"),
-			prompt: localize('anyagentWeb.connect.codePrompt', "The 8-character pairing code shown on the website (Connect a computer)"),
-			placeHolder: 'ABCD1234',
-			ignoreFocusLost: true,
-			validateInput: async value => normalizePairingCode(value) ? undefined : localize('anyagentWeb.connect.codeInvalid', "The pairing code has 8 letters or digits.")
-		});
-		if (codeInput === undefined) {
-			return;
-		}
-		const nameInput = await quickInputService.input({
-			title: localize('anyagentWeb.connect.nameTitle', "Connect This Computer to AnyAgent Web (3/3)"),
-			prompt: localize('anyagentWeb.connect.namePrompt', "The name the website shows for this computer"),
-			value: storageService.get(DEVICE_NAME_KEY, StorageScope.APPLICATION, '') || await webService.getDefaultDeviceName(),
-			ignoreFocusLost: true,
-			validateInput: async value => value.trim() ? undefined : localize('anyagentWeb.connect.nameEmpty', "Type a name for this computer.")
-		});
-		if (nameInput === undefined) {
-			return;
-		}
-		const deviceName = nameInput.trim();
-		const result = await progressService.withProgress(
-			{ location: ProgressLocation.Notification, title: localize('anyagentWeb.connect.pairing', "Pairing this computer with {0}...", address.host) },
-			() => webService.pair(address.serverUrl, codeInput, deviceName)
-		);
-		if (!result.ok || !result.deviceToken) {
-			notificationService.error(localize('anyagentWeb.connect.failed', "AnyAgent Web: this computer was not connected. {0}", result.error || ''));
-			return;
-		}
-		storageService.store(SERVER_URL_KEY, address.serverUrl, StorageScope.APPLICATION, StorageTarget.MACHINE);
-		storageService.store(DEVICE_NAME_KEY, deviceName, StorageScope.APPLICATION, StorageTarget.MACHINE);
-		await secretStorageService.set(TOKEN_SECRET_KEY, result.deviceToken);
-		await webService.connect(nativeHostService.windowId, { serverUrl: address.serverUrl, deviceToken: result.deviceToken, deviceName, appVersion: productService.version });
-		notificationService.info(localize('anyagentWeb.connect.done', "AnyAgent Web: this computer is paired with {0} as \"{1}\". You can now open the website on your phone.", address.host, deviceName));
+	run(accessor: ServicesAccessor): Promise<void> {
+		return accessor.get(IAnyAgentWebWindowService).connect();
 	}
 });
 
@@ -261,13 +458,8 @@ registerAction2(class DisconnectAnyAgentWebAction extends Action2 {
 		super({ id: DISCONNECT_COMMAND_ID, title: localize2('anyagentWeb.disconnect', "Disconnect This Computer"), category, f1: true });
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
-		const webService = accessor.get(IAnyAgentWebService);
-		const secretStorageService = accessor.get(ISecretStorageService);
-		const notificationService = accessor.get(INotificationService);
-		await webService.disconnect();
-		await secretStorageService.delete(TOKEN_SECRET_KEY);
-		notificationService.info(localize('anyagentWeb.disconnect.done', "AnyAgent Web: this computer is disconnected and its device token is forgotten. To connect again, use a new pairing code from the website."));
+	run(accessor: ServicesAccessor): Promise<void> {
+		return accessor.get(IAnyAgentWebWindowService).disconnect();
 	}
 });
 
@@ -276,36 +468,17 @@ registerAction2(class ShowAnyAgentWebStatusAction extends Action2 {
 		super({ id: SHOW_STATUS_COMMAND_ID, title: localize2('anyagentWeb.showStatus', "Show Connection Status"), category, f1: true });
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
-		const webService = accessor.get(IAnyAgentWebService);
-		const secretStorageService = accessor.get(ISecretStorageService);
-		const notificationService = accessor.get(INotificationService);
-		const commandService = accessor.get(ICommandService);
-		const status = await webService.getStatus();
-		const paired = !!(await secretStorageService.get(TOKEN_SECRET_KEY));
-		const host = hostOf(status.serverUrl);
-		const name = status.deviceName || '';
-		let message: string;
-		if (!paired) {
-			message = localize('anyagentWeb.statusMsg.none', "AnyAgent Web: this computer is not connected. Use \"AnyAgent Web: Connect This Computer\" with a pairing code from the website.");
-		} else if (status.state === 'connected') {
-			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can read your workspaces and tickets and chat with Agent Central; it cannot change anything.", host, name);
-		} else if (status.state === 'unpaired') {
-			message = localize('anyagentWeb.statusMsg.unpaired', "AnyAgent Web: {0} does not know this computer any more (it was removed on the website). Connect it again with a new pairing code.", host);
-		} else if (status.state === 'connecting') {
-			message = localize('anyagentWeb.statusMsg.connecting', "AnyAgent Web: connecting to {0}...", host);
-		} else {
-			const wait = status.nextRetryAt ? Math.max(1, Math.round((status.nextRetryAt - Date.now()) / 1000)) : undefined;
-			message = wait !== undefined
-				? localize('anyagentWeb.statusMsg.offlineRetry', "AnyAgent Web: offline. {0} Trying again in {1} s.", status.message || '', wait)
-				: localize('anyagentWeb.statusMsg.offline', "AnyAgent Web: offline. {0}", status.message || '');
-		}
-		const choices = paired
-			? [{ label: localize('anyagentWeb.statusMsg.disconnect', "Disconnect"), run: () => commandService.executeCommand(DISCONNECT_COMMAND_ID) }]
-			: [{ label: localize('anyagentWeb.statusMsg.connect', "Connect This Computer"), run: () => commandService.executeCommand(CONNECT_COMMAND_ID) }];
-		if (status.state === 'unpaired') {
-			choices.unshift({ label: localize('anyagentWeb.statusMsg.reconnect', "Connect Again"), run: () => commandService.executeCommand(CONNECT_COMMAND_ID) });
-		}
-		notificationService.prompt(Severity.Info, message, choices);
+	run(accessor: ServicesAccessor): Promise<void> {
+		return accessor.get(IAnyAgentWebWindowService).showStatus();
+	}
+});
+
+registerAction2(class AnyAgentWebMenuAction extends Action2 {
+	constructor() {
+		super({ id: MENU_COMMAND_ID, title: localize2('anyagentWeb.menu', "Status Bar Menu"), category, f1: false });
+	}
+
+	run(accessor: ServicesAccessor): Promise<void> {
+		return accessor.get(IAnyAgentWebWindowService).showMenu();
 	}
 });
