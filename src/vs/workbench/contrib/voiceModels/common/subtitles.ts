@@ -66,14 +66,15 @@ export function getTimedTranscriptionPlan(provider: string, modelId: string): IT
 				// 25 MB upload limit; 16 kHz 16-bit mono WAV is 32 KB/s, so 10 minutes is ~19 MB.
 				return { strategy: 'native', maxChunkSeconds: 600 };
 			}
-			// gpt-4o(-mini)-transcribe and newer text-only models do not return timestamps.
-			return { strategy: 'utterances', maxChunkSeconds: 15 };
+			// gpt-4o(-mini)-transcribe and newer text-only models do not return timestamps (25 MB per request).
+			return { strategy: 'utterances', maxChunkSeconds: 30 };
 		case 'custom':
 			return { strategy: 'native', maxChunkSeconds: 600 };
 		case 'aliyun':
 			if (model.includes('asr')) {
-				// qwen3-asr-flash(-us) returns text only (no timestamps in the US region).
-				return { strategy: 'utterances', maxChunkSeconds: 15 };
+				// qwen3-asr-flash(-us) returns text only (no timestamps in the US region). One request takes up to
+				// 3 minutes / 10 MB of audio; pieces are kept far shorter so each holds a few sentences (CI-138).
+				return { strategy: 'utterances', maxChunkSeconds: 30 };
 			}
 			return { strategy: 'llm-json', maxChunkSeconds: 120 };
 		case 'gemini':
@@ -331,6 +332,53 @@ export function splitSentences(text: string): string[] {
 		.split(/(?<=[.!?\u2026\u3002\uFF01\uFF1F](?:["'\u201D\u00BB)\]]*))\s+(?=\S)|(?<=[\u3002\uFF01\uFF1F])/u)
 		.map(s => s.trim())
 		.filter(Boolean);
+}
+
+const SENTENCE_END = /[.!?\u2026\u3002\uFF01\uFF1F\uFF0E\u061F]["'\u201D\u2019\u00BB)\]\u300D\u300F\s]*$/u;
+const CJK_EDGE = /[\u3000-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/u;
+
+/** True when `text` ends a sentence (`. ! ? ...`, CJK full stop, question and exclamation marks, closing quotes / brackets after them). */
+export function endsSentence(text: string): boolean {
+	return SENTENCE_END.test(text.trim());
+}
+
+/** One transcribed piece of audio: its time range and the model's text. */
+export interface ITranscribedPiece {
+	readonly range: ITimeRange;
+	readonly text: string;
+}
+
+/**
+ * Joins a piece whose text stops in the middle of a sentence with the pieces after it, until the text ends a
+ * sentence (CI-138), so no sentence is split over two subtitle lines. A piece with no text ends the join; a join
+ * stops growing at `maxSeconds` (for models that write no punctuation at all).
+ */
+export function joinUnfinishedPieces(pieces: readonly ITranscribedPiece[], maxSeconds = 60): ITranscribedPiece[] {
+	const out: ITranscribedPiece[] = [];
+	let pending: ITranscribedPiece | undefined;
+	for (const p of pieces) {
+		const text = cleanSubtitleText(p.text);
+		if (!text) {
+			if (pending) {
+				out.push(pending);
+				pending = undefined;
+			}
+			continue;
+		}
+		const cur: ITranscribedPiece = pending
+			? { range: { start: pending.range.start, end: p.range.end }, text: pending.text + (CJK_EDGE.test(pending.text.slice(-1)) || CJK_EDGE.test(text[0]) ? '' : ' ') + text }
+			: { range: p.range, text };
+		if (endsSentence(cur.text) || cur.range.end - cur.range.start >= maxSeconds) {
+			out.push(cur);
+			pending = undefined;
+		} else {
+			pending = cur;
+		}
+	}
+	if (pending) {
+		out.push(pending);
+	}
+	return out;
 }
 
 /**

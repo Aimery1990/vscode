@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { IAudioLevels, ITimeRange } from './subtitles.js';
+import { findPauseNear, IAudioLevels, ITimeRange } from './subtitles.js';
 
 /**
  * Pure audio helpers for subtitle extraction (CI-45): mono mixing, linear resampling,
@@ -247,46 +247,65 @@ export function planChunks(duration: number, speech: readonly ITimeRange[], maxC
 }
 
 export interface IUtterancePlanOptions {
-	/** An utterance is closed at a pause of at least this length (default 0.6 s). */
+	/** A pause of at least this length always ends a piece (default 1.5 s). */
 	readonly pauseSeconds?: number;
-	/** Utterances are kept below this length; longer speech without pauses is cut into equal parts (default 20 s). */
+	/** Pieces are kept below this length (default 30 s); longer speech is cut at its longest pause. */
 	readonly maxSeconds?: number;
-	/** Padding added around each utterance, clamped to neighbours (default 0.15 s). */
+	/** Padding added around each piece, clamped to neighbours (default 0.15 s). */
 	readonly paddingSeconds?: number;
 }
 
 /**
- * Groups speech regions into utterances (sentence-like units separated by pauses) for text-only ASR models.
- * Each utterance is transcribed on its own, and its range becomes the subtitle timing.
+ * Groups speech regions into pieces for text-only ASR models; each piece is transcribed on its own.
+ * A piece ends at a long pause; a piece that is still longer than `maxSeconds` is cut at its longest pause, again
+ * and again (CI-138: the longest pause is between sentences far more often than a short one, so a sentence is
+ * rarely cut in two). Speech without any pause is cut at the quietest moment near the middle (`levels`), or in
+ * equal parts without them.
  */
-export function planUtterances(speech: readonly ITimeRange[], duration: number, options: IUtterancePlanOptions = {}): ITimeRange[] {
-	const pause = options.pauseSeconds ?? 0.6;
-	const maxLen = options.maxSeconds ?? 20;
+export function planUtterances(speech: readonly ITimeRange[], duration: number, options: IUtterancePlanOptions = {}, levels?: IAudioLevels): ITimeRange[] {
+	const pause = options.pauseSeconds ?? 1.5;
+	const maxLen = options.maxSeconds ?? 30;
 	const padding = options.paddingSeconds ?? 0.15;
 	const groups: ITimeRange[][] = [];
 	for (const r of speech) {
 		const g = groups[groups.length - 1];
-		if (g && r.start - g[g.length - 1].end < pause && r.end - g[0].start <= maxLen) {
+		if (g && r.start - g[g.length - 1].end < pause) {
 			g.push(r);
 		} else {
 			groups.push([r]);
 		}
 	}
-	// Split groups that are still too long (one long region) into equal parts.
 	const ranges: ITimeRange[] = [];
-	for (const g of groups) {
+	const split = (g: readonly ITimeRange[]): void => {
 		const start = g[0].start;
 		const end = g[g.length - 1].end;
 		const len = end - start;
 		if (len <= maxLen) {
 			ranges.push({ start, end });
-			continue;
+			return;
+		}
+		if (g.length > 1) {
+			let cut = 1;
+			for (let i = 2; i < g.length; i++) {
+				if (g[i].start - g[i - 1].end > g[cut].start - g[cut - 1].end) {
+					cut = i;
+				}
+			}
+			split(g.slice(0, cut));
+			split(g.slice(cut));
+			return;
 		}
 		const parts = Math.ceil(len / maxLen);
-		for (let p = 0; p < parts; p++) {
-			ranges.push({ start: start + len * p / parts, end: start + len * (p + 1) / parts });
+		let from = start;
+		for (let p = 1; p < parts; p++) {
+			const target = start + len * p / parts;
+			const at = levels ? findPauseNear(levels, Math.max(from + 1, target - maxLen / 4), Math.min(end - 1, from + maxLen, target + maxLen / 4), target) : undefined;
+			ranges.push({ start: from, end: at ?? target });
+			from = at ?? target;
 		}
-	}
+		ranges.push({ start: from, end });
+	};
+	groups.forEach(split);
 	return ranges.map((r, i) => {
 		const prevEnd = i > 0 ? ranges[i - 1].end : 0;
 		const nextStart = i + 1 < ranges.length ? ranges[i + 1].start : duration;

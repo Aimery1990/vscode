@@ -5,7 +5,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { IResolvedTimedModel, ITimedTranscribeOptions, IVoiceModelService } from '../common/voiceModel.js';
-import { distributeSentences, getTimedTranscriptionPlan, ISubtitleSegment, ITimeRange, normalizeSegments, offsetSegments, snapSegmentsToSpeech } from '../common/subtitles.js';
+import { distributeSentences, getTimedTranscriptionPlan, ISubtitleSegment, ITimeRange, ITranscribedPiece, joinUnfinishedPieces, normalizeSegments, offsetSegments, snapSegmentsToSpeech } from '../common/subtitles.js';
 import { ASR_SAMPLE_RATE, detectSpeechRegions, encodeWav16, measureLevels, mixToMono, planChunks, planUtterances, resampleLinear, sliceSamples } from '../common/wavAudio.js';
 import { mediaDurationLimitMessage } from '../common/subtitleConfig.js';
 
@@ -103,10 +103,11 @@ export async function extractSubtitles(
 	}
 	const levels = measureLevels(pcm, ASR_SAMPLE_RATE);
 	const pieces = plan.strategy === 'utterances'
-		? planUtterances(speech, duration)
+		? planUtterances(speech, duration, { maxSeconds: plan.maxChunkSeconds }, levels)
 		: planChunks(duration, speech, plan.maxChunkSeconds);
 
 	const all: ISubtitleSegment[] = [];
+	const transcribed: ITranscribedPiece[] = [];
 	for (let i = 0; i < pieces.length; i++) {
 		throwIfCancelled(token);
 		const piece = pieces[i];
@@ -125,9 +126,7 @@ export async function extractSubtitles(
 			throw new Error(`${label[0].toUpperCase()}${label.slice(1)} ${i + 1} of ${pieces.length} failed: ${res.error}`);
 		}
 		if (plan.strategy === 'utterances') {
-			if (res.text.trim()) {
-				all.push(...distributeSentences(res.text, piece, speech, undefined, levels));
-			}
+			transcribed.push({ range: piece, text: res.text });
 			continue;
 		}
 		const localSpeech = shiftRanges(speech, piece);
@@ -139,6 +138,10 @@ export async function extractSubtitles(
 		const localLevels = { ...levels, start: levels.start - piece.start };
 		segs = segs.flatMap(s => s.end - s.start > 10 ? distributeSentences(s.text, s, localSpeech, undefined, localLevels) : [s]);
 		all.push(...offsetSegments(segs, piece.start));
+	}
+	// A piece that stops mid-sentence is joined with the next one, then split into sentences again (CI-138).
+	for (const p of joinUnfinishedPieces(transcribed)) {
+		all.push(...distributeSentences(p.text, p.range, speech, undefined, levels));
 	}
 	const segments = normalizeSegments(all, duration);
 	onProgress({ phase: 'done', message: `${segments.length} subtitle lines extracted.` });

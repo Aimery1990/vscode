@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { distributeSentences, findLastStartedSegment, findPauseNear, splitSentences, findSegmentAt, getTimedTranscriptionPlan, mergeChunkSegments, normalizeSegments, parseSubtitleDocument, parseSubtitleJson, parseTimestamp, snapSegmentsToSpeech, toSrt, toTimedText, toVtt } from '../../common/subtitles.js';
+import { distributeSentences, endsSentence, findLastStartedSegment, findPauseNear, joinUnfinishedPieces, splitSentences, findSegmentAt, getTimedTranscriptionPlan, mergeChunkSegments, normalizeSegments, parseSubtitleDocument, parseSubtitleJson, parseTimestamp, snapSegmentsToSpeech, toSrt, toTimedText, toVtt } from '../../common/subtitles.js';
 import { buildDictationUnits, diffWords, findUnitAt, normalizeWord } from '../../common/dictation.js';
 import { decodeWav16, detectSpeechRegions, encodeWav16, measureLevels, mixToMono, planChunks, planUtterances, resampleLinear } from '../../common/wavAudio.js';
 
@@ -75,6 +75,26 @@ suite('Media subtitles - parsing and timing', () => {
 		assert.strictEqual(segs[2].text, 'Le matin,');
 		assert.deepStrictEqual(distributeSentences('One only', { start: 1, end: 2 }, speech), [{ start: 1, end: 2, text: 'One only' }]);
 		assert.deepStrictEqual(splitSentences('Et vous ? Oui. "Bien!" Non'), ['Et vous ?', 'Oui.', '"Bien!"', 'Non']);
+	});
+
+	test('endsSentence in English, French and Chinese', () => {
+		for (const t of ['Done.', 'Really?', 'Wow!', 'Wait\u2026', 'He said "yes."', 'Ça va ?', '\u00AB Oui. \u00BB', '\u4F60\u597D\u3002', '\u771F\u7684\u5417\uFF1F', '\u300C\u597D\u3002\u300D']) {
+			assert.ok(endsSentence(t), t);
+		}
+		for (const t of ['His friends all play guitar and', 'Well,', '\u6211\u4EEC\u53BB', '']) {
+			assert.ok(!endsSentence(t), t);
+		}
+	});
+
+	test('joinUnfinishedPieces joins a piece that stops mid-sentence with the next one (CI-138)', () => {
+		const p = (start: number, end: number, text: string) => ({ range: { start, end }, text });
+		assert.deepStrictEqual(joinUnfinishedPieces([p(0, 10, 'He is thirteen now. His friends all play guitar and'), p(10.5, 20, 'sometimes he tries. I see.'), p(21, 25, 'Okay.')]),
+			[p(0, 20, 'He is thirteen now. His friends all play guitar and sometimes he tries. I see.'), p(21, 25, 'Okay.')]);
+		// Chinese: joined without a space
+		assert.deepStrictEqual(joinUnfinishedPieces([p(0, 5, '\u6211\u4EEC\u660E\u5929'), p(5, 9, '\u53BB\u516C\u56ED\u3002')]), [p(0, 9, '\u6211\u4EEC\u660E\u5929\u53BB\u516C\u56ED\u3002')]);
+		// a piece without text ends the join; the last unfinished piece is kept; the join stops at maxSeconds
+		assert.deepStrictEqual(joinUnfinishedPieces([p(0, 5, 'one'), p(5, 6, ' '), p(6, 9, 'two')]), [p(0, 5, 'one'), p(6, 9, 'two')]);
+		assert.deepStrictEqual(joinUnfinishedPieces([p(0, 40, 'no'), p(40, 70, 'punctuation'), p(70, 80, 'here')], 60), [p(0, 70, 'no punctuation'), p(70, 80, 'here')]);
 	});
 
 	test('find helpers', () => {
@@ -195,6 +215,20 @@ suite('Media subtitles - audio helpers', () => {
 		assert.strictEqual(levels.db.length, 10);
 		assert.strictEqual(levels.frameSeconds, 0.02);
 		assert.ok(levels.db[0] < -90 && levels.db[9] > -10, Array.from(levels.db).join(','));
+	});
+
+	test('planUtterances cuts long speech at its longest pauses (CI-138)', () => {
+		// 50 s of speech: short pauses inside sentences (0.3 s), sentence pauses of 0.8 s and 1.0 s
+		const speech = [{ start: 0, end: 9 }, { start: 9.3, end: 18 }, { start: 18.8, end: 27 }, { start: 27.3, end: 38 }, { start: 39, end: 50 }];
+		assert.deepStrictEqual(planUtterances(speech, 60, { paddingSeconds: 0 }), [{ start: 0, end: 18 }, { start: 18.8, end: 38 }, { start: 39, end: 50 }]);
+		// a pause of 1.5 s or more always ends a piece
+		assert.deepStrictEqual(planUtterances([{ start: 0, end: 3 }, { start: 4.6, end: 6 }], 10, { paddingSeconds: 0 }), [{ start: 0, end: 3 }, { start: 4.6, end: 6 }]);
+		// one long stretch without a pause: cut at the quietest moment near the middle
+		const db = new Float32Array(3000).fill(-20); // 60 s in 20 ms frames
+		db.fill(-60, 1100, 1105); // 22.0 - 22.1 s
+		const levels = { start: 0, frameSeconds: 0.02, db };
+		assert.deepStrictEqual(planUtterances([{ start: 0, end: 50 }], 60, { paddingSeconds: 0 }, levels), [{ start: 0, end: 22.07 }, { start: 22.07, end: 50 }]);
+		assert.deepStrictEqual(planUtterances([{ start: 0, end: 50 }], 60, { paddingSeconds: 0 }), [{ start: 0, end: 25 }, { start: 25, end: 50 }]);
 	});
 
 	test('planChunks cuts in pauses and respects the maximum', () => {
