@@ -7,7 +7,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { KeyMod, KeyCode } from '../../../../base/common/keyCodes.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
@@ -24,6 +24,7 @@ import { IAction } from '../../../../base/common/actions.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { Emitter } from '../../../../base/common/event.js';
+import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
 
 const chatIcon = registerIcon('centered-chat-icon', Codicon.sparkleFilled, localize('chatIcon', 'Icon for centered AI chat central.'));
 const TOGGLE_CENTERED_CHAT_COMMAND_ID = 'workbench.action.chat.toggleCenteredChatPopup';
@@ -161,6 +162,14 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 		// Subscribe to the menu click event triggers
 		this._register(onToggleCenteredChat.event((context) => {
 			this.widget.toggle(context);
+		}));
+
+		// ANYAG-0573: AnyAgent Web chats through Agent Central (internal commands, not in the Command Palette)
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string }): Promise<IWebChatSendResult> => {
+			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined);
+		}));
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, (_accessor, args?: { session_id?: string; after?: string }): IWebChatPollResult => {
+			return this.widget.pollWebMessages(String(args?.session_id ?? ''), args?.after ? String(args.after) : undefined);
 		}));
 
 		// Register the view item mapping

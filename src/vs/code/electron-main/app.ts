@@ -150,6 +150,8 @@ import { ITerminalSandboxService, NullTerminalSandboxService } from '../../platf
 import ErrorTelemetry from '../../platform/telemetry/electron-main/errorTelemetry.js';
 import { IRequestService } from '../../platform/request/common/request.js';
 import { ElectronRequestChannel } from '../../platform/request/electron-main/requestChannel.js';
+import { AnyAgentWebMainService } from '../../platform/anyagentWeb/electron-main/anyagentWebMainService.js';
+import { ANYAGENT_WEB_CHANNEL } from '../../platform/anyagentWeb/common/anyagentWeb.js';
 
 type OSProxyConfigEvent = {
 	readonly success: boolean;
@@ -1424,6 +1426,10 @@ export class CodeApplication extends Disposable {
 		// Request Service (exposed to renderer to bypass CORS, with integrated browser cookie sharing)
 		const requestServiceChannel = new ElectronRequestChannel(accessor.get(IRequestService));
 		mainProcessElectronServer.registerChannel('request', requestServiceChannel);
+
+		// AnyAgent Web (ANYAG-0573): the connection to the website lives here, shared by all windows
+		const anyagentWebService = disposables.add(new AnyAgentWebMainService(this.logService));
+		mainProcessElectronServer.registerChannel(ANYAGENT_WEB_CHANNEL, ProxyChannel.fromService(anyagentWebService, disposables));
 
 		// Workspaces
 		const workspacesChannel = ProxyChannel.fromService(accessor.get(IWorkspacesService), disposables);

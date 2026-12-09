@@ -139,6 +139,9 @@ import './contrib/surveys/browser/survey.contribution.js';
 // Process Explorer
 import './contrib/processExplorer/electron-browser/processExplorer.contribution.js';
 
+// AnyAgent Web (ANYAG-0573): connect this computer to the AnyAgent website
+import './contrib/anyagentWeb/electron-browser/anyagentWeb.contribution.js';
+
 // Remote
 import './contrib/remote/electron-browser/remote.contribution.js';
 

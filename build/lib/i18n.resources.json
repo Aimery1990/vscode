@@ -667,6 +667,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/anyagentWeb",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/agentGroups",
 			"project": "vscode-workbench"
 		},

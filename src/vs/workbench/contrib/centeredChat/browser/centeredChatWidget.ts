@@ -24,6 +24,8 @@ import { listenStream } from '../../../../base/common/stream.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webToolRefusal } from '../common/agentCentralWebChat.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { IVoiceModelService } from '../../../contrib/voiceModels/common/voiceModel.js';
@@ -137,6 +139,8 @@ const STORAGE_KEY_SESSIONS = 'anyagent.centeredChat.sessions.v1';
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
 
 export interface IChatMessageRecord {
+	/** ANYAG-0573: messages of AnyAgent Web conversations carry an id (the website polls by it) */
+	id?: string;
 	role: 'user' | 'assistant';
 	content: string;
 	timestamp: string;
@@ -151,6 +155,8 @@ export interface IChatSessionRecord {
 	updatedAt: number;
 	workspaceId?: string;
 	ticketId?: string;
+	/** ANYAG-0573: 'web' = the conversation comes from AnyAgent Web (read-only tools) */
+	source?: 'web';
 	messages: IChatMessageRecord[];
 }
 
@@ -277,7 +283,10 @@ export class CenteredChatWidget extends Disposable {
 
 	// Session Management
 	private sessions: IChatSessionRecord[] = [];
+	private sessionsLoaded = false;
 	private currentSessionId: string = '';
+	/** ANYAG-0573: the reply being written for each AnyAgent Web conversation (by session id) */
+	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean }>();
 	private historyDropdown: HTMLElement | undefined;
 	private isHistoryOpen = false;
 
@@ -2609,6 +2618,7 @@ export class CenteredChatWidget extends Disposable {
 
 	private getOrCreateCurrentSession(initialContext?: { workspaceId?: string; ticketId?: string }): IChatSessionRecord {
 		this.sessions = this.loadSessions();
+		this.sessionsLoaded = true;
 		const savedActiveId = this.storageService.get(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE, '');
 		let session = this.sessions.find(s => s.id === savedActiveId);
 
@@ -2631,17 +2641,150 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	private appendMessageToCurrentSession(msg: IChatMessageRecord): void {
-		const session = this.sessions.find(s => s.id === this.currentSessionId);
+		this.appendMessageToSession(this.currentSessionId, msg);
+	}
+
+	private appendMessageToSession(sessionId: string, msg: IChatMessageRecord): void {
+		const session = this.sessions.find(s => s.id === sessionId);
 		if (session) {
 			session.messages.push(msg);
 			session.updatedAt = Date.now();
 			if (session.messages.length === 1 && msg.role === 'user') {
 				const cleanTitle = msg.content.replace(/^\[.*?\]\s*/g, '').trim().substring(0, 32);
 				if (cleanTitle) {
-					session.title = cleanTitle;
+					session.title = session.source === 'web' ? `Web: ${cleanTitle}` : cleanTitle;
 				}
 			}
 			this.saveSessions(this.sessions);
+		}
+	}
+
+	// ---------------------------------------------------------------------------------------------
+	// ANYAG-0573 (UI-108): conversations from AnyAgent Web
+	// ---------------------------------------------------------------------------------------------
+
+	private ensureSessionsLoaded(): void {
+		if (!this.sessionsLoaded) {
+			this.sessions = this.loadSessions();
+			this.sessionsLoaded = true;
+		}
+	}
+
+	/** The model a web message uses: the one picked in Agent Central, else the Default Model, else the first credential. */
+	private async resolveWebModel(): Promise<{ cred: IAgentCredential; apiKey: string | undefined; modelId: string } | undefined> {
+		const creds = (await this.agentCredentialService.getCredentials()).filter(c => c.isEnabled !== false);
+		const defaultModel = this.agentCredentialService.getDefaultModel();
+		const matchesDefault = (c: IAgentCredential) => !!defaultModel && (defaultModel.credentialId ? c.id === defaultModel.credentialId : c.providerId === defaultModel.providerId);
+		const cred = creds.find(c => c.id === this.activeCredentialId) || creds.find(matchesDefault) || creds[0];
+		if (!cred) {
+			return undefined;
+		}
+		const picked = cred.id === this.activeCredentialId && this.activeModelId && this.activeModelId !== 'No Model' ? this.activeModelId : '';
+		const modelId = picked || (matchesDefault(cred) ? defaultModel!.modelId : '') || cred.cachedModels?.[0] || '';
+		return { cred, apiKey: await this.agentCredentialService.getApiKey(cred.id), modelId };
+	}
+
+	/**
+	 * Sends a message from AnyAgent Web: a new web conversation (or the web conversation `sessionId`) gets the user
+	 * message, and the reply is written in the background by the normal Agent Central model call on this computer, with
+	 * the read tools only. Returns at once; the website reads the reply with {@link pollWebMessages}.
+	 */
+	public async sendWebMessage(text: string, sessionId?: string): Promise<IWebChatSendResult> {
+		const clean = (text || '').trim();
+		if (!clean) {
+			throw new Error('The message is empty.');
+		}
+		if (clean.length > 8000) {
+			throw new Error('The message is too long (more than 8000 characters).');
+		}
+		this.ensureSessionsLoaded();
+		let session = sessionId ? this.sessions.find(s => s.id === sessionId && s.source === 'web') : undefined;
+		if (sessionId && !session) {
+			throw new Error('This conversation is not on the computer any more. Start a new one.');
+		}
+		if (session && this.webReplies.get(session.id)?.done === false) {
+			throw new Error('The computer is still answering the last message. Wait for the answer first.');
+		}
+		const model = await this.resolveWebModel();
+		if (!model) {
+			throw new Error('No AI model is set up in Agent Central on the computer.');
+		}
+		if (!model.apiKey && model.cred.providerId !== 'ollama' && model.cred.providerId !== 'custom') {
+			throw new Error(`The AI model on the computer has no API key (${model.cred.name}).`);
+		}
+		if (!session) {
+			session = {
+				id: `session_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+				title: 'Web: New Conversation',
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+				source: 'web',
+				messages: []
+			};
+			this.sessions.unshift(session);
+		}
+		const time = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content: clean, timestamp: time(), locatorTag: 'AnyAgent Web' };
+		this.appendMessageToSession(session.id, userMessage);
+		const reply = { messageId: generateUuid(), text: '', done: false };
+		this.webReplies.set(session.id, reply);
+		this.refreshIfShowing(session.id);
+
+		const webSessionId = session.id;
+		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
+		const cts = new CancellationTokenSource();
+		const timeout = setTimeout(() => cts.cancel(), 5 * 60_000);
+		(async () => {
+			try {
+				await this.executeLlmStreamRequest({
+					providerId: model.cred.providerId,
+					modelId: model.modelId,
+					prompt: clean,
+					apiKey: model.apiKey || '',
+					customUrl: model.cred.customUrl,
+					cancellationTokenSource: cts,
+					onToken: delta => { reply.text += delta; },
+					web: true
+				});
+				if (cts.token.isCancellationRequested) {
+					reply.text += '\n\n*(The answer took too long and was stopped.)*';
+				}
+			} catch (err) {
+				reply.text += `\n\n**Error:** ${err?.message || String(err)}`;
+			} finally {
+				clearTimeout(timeout);
+				cts.dispose();
+				this.appendMessageToSession(webSessionId, { id: reply.messageId, role: 'assistant', content: reply.text, timestamp: time(), modelBadge: badge });
+				reply.done = true;
+				this.refreshIfShowing(webSessionId);
+			}
+		})();
+		return { session_id: webSessionId, message_id: userMessage.id! };
+	}
+
+	/** The messages of the web conversation `sessionId` after the message `after` (see {@link webChatMessagesAfter}). */
+	public pollWebMessages(sessionId: string, after?: string): IWebChatPollResult {
+		this.ensureSessionsLoaded();
+		const session = this.sessions.find(s => s.id === sessionId && s.source === 'web');
+		if (!session) {
+			throw new Error('This conversation is not on the computer any more. Start a new one.');
+		}
+		const messages: IWebChatMessage[] = session.messages.map(m => ({ id: m.id ?? '', role: m.role, text: m.content, done: true }));
+		const reply = this.webReplies.get(sessionId);
+		const busy = !!reply && !reply.done;
+		if (reply && busy) {
+			messages.push({ id: reply.messageId, role: 'assistant', text: reply.text, done: false });
+		}
+		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after) };
+	}
+
+	/** Shows the new web messages when Agent Central is open on that conversation. */
+	private refreshIfShowing(sessionId: string): void {
+		if (this.element && this.messagesContainer && this.currentSessionId === sessionId) {
+			const session = this.sessions.find(s => s.id === sessionId);
+			if (session) {
+				this.renderSessionMessages(session);
+			}
 		}
 	}
 
@@ -3357,12 +3500,12 @@ When the user asks you to create, synthesize, design, or generate a new entity t
 
 Always explain the result clearly to the user once tool execution completes.`;
 
-	private async getDynamicSystemPrompt(): Promise<string> {
+	private async getDynamicSystemPrompt(web = false): Promise<string> {
 		let prompt = CenteredChatWidget.ANYAGENT_SYSTEM_PROMPT;
 		try {
 			const workspaces = (await this.workspacesExplorerService.getWorkspaces()) || [];
 			// CI-53: the conversation's ticket (the context box is already cleared when this prompt is built)
-			const activeTicketId = this.ticketFocus?.ticketId || this.activeContextLocator?.ticketId;
+			const activeTicketId = web ? undefined : (this.ticketFocus?.ticketId || this.activeContextLocator?.ticketId);
 			const wsBlocks: string[] = [];
 
 			for (const w of workspaces) {
@@ -3398,6 +3541,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		} catch (err) {
 			console.warn('Failed to retrieve dynamic workspaces for system prompt:', err);
+		}
+		if (web) {
+			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
 		}
 		const focusPrompt = buildTicketFocusPrompt(this.ticketFocus);
 		if (focusPrompt) {
@@ -3895,10 +4041,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false): Promise<string> {
 		const formattedArgs = JSON.stringify(args, null, 2);
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
-		const mismatch = describeTicketContextMismatch(toolId, args, this.ticketFocus);
+		if (web && !isAgentCentralWebTool(toolId)) {
+			// ANYAG-0573: AnyAgent Web can only read; Agent Central runs tools without asking, so a change is never run from the web
+			const refusal = webToolRefusal(toolId);
+			onToken(`>\n> **Not run:** this conversation comes from AnyAgent Web, which can only read. Make this change in AnyAgent on the computer.\n\n`);
+			return refusal;
+		}
+		const mismatch = web ? undefined : describeTicketContextMismatch(toolId, args, this.ticketFocus);
 		if (mismatch) {
 			onToken(`>\n> **Different ticket:** ${mismatch}\n`);
 		}
@@ -3938,10 +4090,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 	}
 
-	private getAnthropicTools(): IAnthropicTool[] {
+	/** CI-136: the tools Agent Central gives its model; ANYAG-0573: only the read tools in an AnyAgent Web conversation. */
+	private chatToolData(web: boolean) {
+		const tools = getAgentCentralToolData(this.languageModelToolsService);
+		return web ? tools.filter(t => isAgentCentralWebTool(t.id)) : tools;
+	}
+
+	private getAnthropicTools(web = false): IAnthropicTool[] {
 		const tools: IAnthropicTool[] = [];
 		// CI-136: one shared list for every provider (centeredChat/common/agentCentralTools.ts)
-		for (const tool of getAgentCentralToolData(this.languageModelToolsService)) {
+		for (const tool of this.chatToolData(web)) {
 			tools.push({
 				name: tool.id,
 				description: tool.modelDescription || tool.userDescription || tool.displayName,
@@ -3951,10 +4109,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return tools;
 	}
 
-	private getOpenAITools(): IOpenAITool[] {
+	private getOpenAITools(web = false): IOpenAITool[] {
 		const tools: IOpenAITool[] = [];
 		// CI-136: one shared list for every provider (centeredChat/common/agentCentralTools.ts)
-		for (const tool of getAgentCentralToolData(this.languageModelToolsService)) {
+		for (const tool of this.chatToolData(web)) {
 			tools.push({
 				type: 'function',
 				function: {
@@ -3967,10 +4125,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return tools;
 	}
 
-	private getGeminiTools(): IGeminiToolGroup[] {
+	private getGeminiTools(web = false): IGeminiToolGroup[] {
 		const declarations: IFunctionDeclaration[] = [];
 		// CI-136: one shared list for every provider (centeredChat/common/agentCentralTools.ts)
-		for (const tool of getAgentCentralToolData(this.languageModelToolsService)) {
+		for (const tool of this.chatToolData(web)) {
 			declarations.push({
 				name: tool.id,
 				description: tool.modelDescription || tool.userDescription || tool.displayName,
@@ -4021,16 +4179,19 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		customUrl?: string;
 		cancellationTokenSource: CancellationTokenSource;
 		onToken: (token: string) => void;
+		/** ANYAG-0573: a conversation from AnyAgent Web (read tools only, no ticket focus of this window) */
+		web?: boolean;
 	}): Promise<void> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
+		const web = !!options.web;
 		const sanitizedModel = modelId.replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
 
-		const systemPrompt = await this.getDynamicSystemPrompt();
+		const systemPrompt = await this.getDynamicSystemPrompt(web);
 		const maxTurns = 5;
 
 		if (providerId === 'anthropic') {
 			const messages: ILlmChatMessage[] = [{ role: 'user', content: prompt }];
-			const tools = this.getAnthropicTools();
+			const tools = this.getAnthropicTools(web);
 			const cleanModel = sanitizedModel || resolveDefaultModelId(providerId, 'claude-3-5-sonnet-20241022');
 			const url = 'https://api.anthropic.com/v1/messages';
 			const headers = {
@@ -4146,7 +4307,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					let parsedInput: Record<string, unknown> = {};
 					try { parsedInput = JSON.parse(tu.inputJson || '{}'); } catch { }
 
-					const resultContent = await this._runChatToolCall(tu.id, tu.name, parsedInput, cancellationTokenSource.token, onToken);
+					const resultContent = await this._runChatToolCall(tu.id, tu.name, parsedInput, cancellationTokenSource.token, onToken, web);
 
 					toolResultBlocks.push({
 						type: 'tool_result',
@@ -4158,7 +4319,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		} else if (providerId === 'gemini') {
 			const contents: Array<{ role: string; parts: object[] }> = [{ role: 'user', parts: [{ text: prompt }] }];
-			const tools = this.getGeminiTools();
+			const tools = this.getGeminiTools(web);
 			const cleanModel = sanitizedModel || resolveDefaultModelId(providerId, 'gemini-2.5-flash');
 			const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:streamGenerateContent?key=${apiKey}&alt=sse`;
 			const headers = { 'Content-Type': 'application/json' };
@@ -4248,7 +4409,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 				const responseParts: object[] = [];
 				for (const fc of functionCalls) {
-					const textVal = await this._runChatToolCall(`gemini_${Date.now()}`, fc.name, (fc.args || {}) as Record<string, unknown>, cancellationTokenSource.token, onToken);
+					const textVal = await this._runChatToolCall(`gemini_${Date.now()}`, fc.name, (fc.args || {}) as Record<string, unknown>, cancellationTokenSource.token, onToken, web);
 					let resultContent: unknown;
 					try { resultContent = JSON.parse(textVal); } catch { resultContent = { response: textVal }; }
 
@@ -4271,7 +4432,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				{ role: 'system', content: systemPrompt },
 				{ role: 'user', content: prompt }
 			];
-			const tools = this.getOpenAITools();
+			const tools = this.getOpenAITools(web);
 			const baseEndpoint = customUrl || 'https://api.openai.com/v1';
 			const cleanBase = baseEndpoint.replace(/\/chat\/completions\/?$/, '').replace(/\/responses\/?$/, '').replace(/\/completions\/?$/, '').replace(/\/$/, '');
 			const url = `${cleanBase}/chat/completions`;
@@ -4402,7 +4563,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 						let parsedArgs: Record<string, unknown> = {};
 						try { parsedArgs = JSON.parse(fc.arguments || '{}'); } catch { }
 
-						const resultContent = await this._runChatToolCall(fc.call_id || `call_${Date.now()}`, fc.name, parsedArgs, cancellationTokenSource.token, onToken);
+						const resultContent = await this._runChatToolCall(fc.call_id || `call_${Date.now()}`, fc.name, parsedArgs, cancellationTokenSource.token, onToken, web);
 
 						inputItems.push({
 							type: 'function_call_output',
@@ -4580,7 +4741,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					let parsedArgs: Record<string, unknown> = {};
 					try { parsedArgs = JSON.parse(tc.function.arguments || '{}'); } catch { }
 
-					const resultContent = await this._runChatToolCall(tc.id, tc.function.name, parsedArgs, cancellationTokenSource.token, onToken);
+					const resultContent = await this._runChatToolCall(tc.id, tc.function.name, parsedArgs, cancellationTokenSource.token, onToken, web);
 
 					messages.push({
 						role: 'tool',
