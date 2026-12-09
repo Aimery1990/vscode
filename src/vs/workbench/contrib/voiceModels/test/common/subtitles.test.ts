@@ -4,9 +4,9 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { distributeSentences, findLastStartedSegment, splitSentences, findSegmentAt, getTimedTranscriptionPlan, mergeChunkSegments, normalizeSegments, parseSubtitleDocument, parseSubtitleJson, parseTimestamp, snapSegmentsToSpeech, toSrt, toTimedText, toVtt } from '../../common/subtitles.js';
+import { distributeSentences, findLastStartedSegment, findPauseNear, splitSentences, findSegmentAt, getTimedTranscriptionPlan, mergeChunkSegments, normalizeSegments, parseSubtitleDocument, parseSubtitleJson, parseTimestamp, snapSegmentsToSpeech, toSrt, toTimedText, toVtt } from '../../common/subtitles.js';
 import { buildDictationUnits, diffWords, findUnitAt, normalizeWord } from '../../common/dictation.js';
-import { decodeWav16, detectSpeechRegions, encodeWav16, mixToMono, planChunks, planUtterances, resampleLinear } from '../../common/wavAudio.js';
+import { decodeWav16, detectSpeechRegions, encodeWav16, measureLevels, mixToMono, planChunks, planUtterances, resampleLinear } from '../../common/wavAudio.js';
 
 suite('Media subtitles - parsing and timing', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -156,6 +156,45 @@ suite('Media subtitles - audio helpers', () => {
 		assert.ok(Math.abs(regions[0].start - 0.5) < 0.05 && Math.abs(regions[0].end - 1.5) < 0.05, JSON.stringify(regions));
 		assert.ok(Math.abs(regions[1].start - 2.5) < 0.05 && Math.abs(regions[1].end - 3) < 0.05, JSON.stringify(regions));
 		assert.deepStrictEqual(detectSpeechRegions(new Float32Array(rate), rate), []);
+	});
+
+	test('findPauseNear takes the quiet moment closest to the estimate', () => {
+		const db = new Float32Array(100).fill(-20); // 2 s of speech in 20 ms frames
+		db.fill(-90, 20, 25); // 0.40 - 0.50 s
+		db.fill(-90, 70, 75); // 1.40 - 1.50 s
+		db.fill(-70, 50, 53); // 1.00 - 1.06 s: a dip, but much louder than the pauses
+		const levels = { start: 0, frameSeconds: 0.02, db };
+		assert.strictEqual(findPauseNear(levels, 0, 2, 1.2), 1.43);
+		assert.strictEqual(findPauseNear(levels, 0, 2, 0.6), 0.47);
+		assert.strictEqual(findPauseNear(levels, 0.8, 1.2, 1.2), 1.03);
+		assert.strictEqual(findPauseNear({ ...levels, start: 10 }, 11, 12, 11.2), 11.43);
+		assert.strictEqual(findPauseNear(levels, 3, 4, 3.5), undefined);
+	});
+
+	test('distributeSentences with levels: a short pause between sentences beats a longer pause inside one (CI-137)', () => {
+		const rate = 16000;
+		// silence, sentence 1 (2 s), 0.08 s pause (too short for speech detection), sentence 2 with a 0.3 s pause after its comma
+		const s = concat(new Float32Array(rate / 2), tone(2, rate, 0.4), new Float32Array(Math.round(0.08 * rate)), tone(1, rate, 0.4), new Float32Array(Math.round(0.3 * rate)), tone(1, rate, 0.4), new Float32Array(rate / 2));
+		const speech = detectSpeechRegions(s, rate);
+		assert.strictEqual(speech.length, 2, JSON.stringify(speech));
+		const text = 'One two three four five six seven eight. Nine ten, eleven twelve.';
+		const range = { start: 0.5, end: 4.88 };
+		const old = distributeSentences(text, range, speech);
+		assert.ok(Math.abs(old[0].end - 3.58) < 0.05, `without levels the border snaps to the comma pause: ${JSON.stringify(old)}`);
+		const segs = distributeSentences(text, range, speech, 1.2, measureLevels(s, rate));
+		assert.strictEqual(segs.length, 2);
+		assert.ok(segs[0].end >= 2.5 && segs[0].end <= 2.58, JSON.stringify(segs));
+		assert.strictEqual(segs[1].start, segs[0].end);
+		assert.strictEqual(segs[1].end, range.end);
+		assert.deepStrictEqual(segs.map(x => x.text), ['One two three four five six seven eight.', 'Nine ten, eleven twelve.']);
+	});
+
+	test('measureLevels gives one level per frame', () => {
+		const rate = 16000;
+		const levels = measureLevels(concat(new Float32Array(rate / 10), tone(0.1, rate, 0.5)), rate);
+		assert.strictEqual(levels.db.length, 10);
+		assert.strictEqual(levels.frameSeconds, 0.02);
+		assert.ok(levels.db[0] < -90 && levels.db[9] > -10, Array.from(levels.db).join(','));
 	});
 
 	test('planChunks cuts in pauses and respects the maximum', () => {

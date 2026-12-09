@@ -466,7 +466,12 @@ export class MediaSubtitlesPanel extends Disposable {
 		if (this.mode === 'dictation' && this.units.length > 0) {
 			const unit = this.units[this.unitIndex];
 			const t = media.currentTime;
-			if (!unit || t < unit.start - 0.3 || t >= unit.end - 0.05) {
+			if (unit && this.autoPause && t >= unit.end - 0.05 && t < unit.end + 0.3 && this.unitIndex + 1 < this.units.length) {
+				// Play after a stop at the end of a unit: the next unit, from its start (CI-137). Picking the unit by
+				// time could pick the same one again (the stop lands just before its end) and stop at once.
+				this.selectUnit(this.unitIndex + 1);
+				media.currentTime = this.units[this.unitIndex].start;
+			} else if (!unit || t < unit.start - 0.3 || t >= unit.end - 0.05) {
 				this.selectUnit(findUnitAt(this.units, t));
 			}
 		}

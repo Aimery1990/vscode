@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { ITimeRange } from './subtitles.js';
+import { IAudioLevels, ITimeRange } from './subtitles.js';
 
 /**
  * Pure audio helpers for subtitle extraction (CI-45): mono mixing, linear resampling,
@@ -138,17 +138,10 @@ export interface ISpeechDetectionOptions {
 	readonly minSpeechSeconds?: number;
 }
 
-/**
- * Energy-based voice activity detection. The threshold adapts to the clip: a point between the
- * noise floor (10th percentile of frame energy, in dB) and the loud level (95th percentile).
- */
-export function detectSpeechRegions(samples: Float32Array, sampleRate: number, options: ISpeechDetectionOptions = {}): ITimeRange[] {
-	const frameSec = options.frameSeconds ?? 0.03;
-	const frameLen = Math.max(1, Math.round(frameSec * sampleRate));
+/** Loudness of each `frameSeconds` frame (dB of the mean power), from time 0 of `samples`. */
+export function measureLevels(samples: Float32Array, sampleRate: number, frameSeconds = 0.02): IAudioLevels {
+	const frameLen = Math.max(1, Math.round(frameSeconds * sampleRate));
 	const frames = Math.floor(samples.length / frameLen);
-	if (frames === 0) {
-		return [];
-	}
 	const db = new Float32Array(frames);
 	for (let f = 0; f < frames; f++) {
 		let sum = 0;
@@ -158,6 +151,20 @@ export function detectSpeechRegions(samples: Float32Array, sampleRate: number, o
 			sum += v * v;
 		}
 		db[f] = 10 * Math.log10(sum / frameLen + 1e-10);
+	}
+	return { start: 0, frameSeconds: frameLen / sampleRate, db };
+}
+
+/**
+ * Energy-based voice activity detection. The threshold adapts to the clip: a point between the
+ * noise floor (10th percentile of frame energy, in dB) and the loud level (95th percentile).
+ */
+export function detectSpeechRegions(samples: Float32Array, sampleRate: number, options: ISpeechDetectionOptions = {}): ITimeRange[] {
+	const frameSec = options.frameSeconds ?? 0.03;
+	const db = measureLevels(samples, sampleRate, frameSec).db;
+	const frames = db.length;
+	if (frames === 0) {
+		return [];
 	}
 	const sorted = Array.from(db).sort((a, b) => a - b);
 	const floor = sorted[Math.floor(frames * 0.1)];

@@ -14,6 +14,13 @@ export interface ISubtitleSegment {
 	readonly text: string;
 }
 
+/** Loudness of the audio over time: `db[i]` is the level of the frame starting at `start + i * frameSeconds`. */
+export interface IAudioLevels {
+	readonly start: number;
+	readonly frameSeconds: number;
+	readonly db: Float32Array;
+}
+
 /** A time range in seconds (speech region, chunk, ...). */
 export interface ITimeRange {
 	readonly start: number;
@@ -327,11 +334,51 @@ export function splitSentences(text: string): string[] {
 }
 
 /**
+ * The pause nearest to `target` within [from, to]: among the `window`-second stretches whose middle lies in the
+ * range, those at most `slackDb` louder than the quietest one count as pauses; returns the middle of the one
+ * closest to `target`, or undefined when the range is empty. Between two sentences the voice drops even when the
+ * pause is too short to count as silence.
+ */
+export function findPauseNear(levels: IAudioLevels, from: number, to: number, target: number, window = 0.06, slackDb = 3): number | undefined {
+	const step = levels.frameSeconds;
+	const n = Math.max(1, Math.round(window / step));
+	const first = Math.max(0, Math.ceil((from - levels.start) / step - n / 2));
+	const last = Math.min(levels.db.length - n, Math.floor((to - levels.start) / step - n / 2));
+	if (!(step > 0) || last < first) {
+		return undefined;
+	}
+	const avg = new Float32Array(last - first + 1);
+	let sum = 0;
+	for (let i = first; i < first + n; i++) {
+		sum += levels.db[i];
+	}
+	avg[0] = sum / n;
+	for (let i = first + 1; i <= last; i++) {
+		sum += levels.db[i + n - 1] - levels.db[i - 1];
+		avg[i - first] = sum / n;
+	}
+	const quietest = avg.reduce((m, v) => Math.min(m, v), Number.POSITIVE_INFINITY);
+	let best: number | undefined;
+	for (let k = 0; k < avg.length; k++) {
+		if (avg[k] <= quietest + slackDb) {
+			const t = levels.start + (first + k + n / 2) * step;
+			if (best === undefined || Math.abs(t - target) < Math.abs(best - target)) {
+				best = t;
+			}
+		}
+	}
+	return best === undefined ? undefined : round3(best);
+}
+
+/**
  * Splits one transcribed range into sentence segments. Sentence borders are placed by character share of the
  * speech time inside `range`, then moved to the nearest pause between speech regions (within `tolerance` s), so a
  * long utterance or a single long LLM segment becomes sentence-level subtitles with pause-accurate times.
+ * With `levels` (CI-137) the border goes to the pause nearest the estimate within `tolerance` s, read from the
+ * loudness itself, so short pauses that speech detection joins also count: a border by character share alone often
+ * fell in the middle of a word, and a dictation stop there cut the sentence.
  */
-export function distributeSentences(text: string, range: ITimeRange, speech: readonly ITimeRange[], tolerance = 1.2): ISubtitleSegment[] {
+export function distributeSentences(text: string, range: ITimeRange, speech: readonly ITimeRange[], tolerance = 1.2, levels?: IAudioLevels): ISubtitleSegment[] {
 	const sentences = splitSentences(text);
 	const regions = speech
 		.map(r => ({ start: Math.max(r.start, range.start), end: Math.min(r.end, range.end) }))
@@ -355,23 +402,34 @@ export function distributeSentences(text: string, range: ITimeRange, speech: rea
 		}
 		return regions[regions.length - 1].end;
 	};
+	// Speech time elapsed before `t`.
+	const speechBefore = (t: number): number => regions.reduce((n, r) => n + Math.max(0, Math.min(r.end, t) - r.start), 0);
 	const gaps = regions.slice(1).map((r, i) => ({ before: regions[i].end, after: r.start }));
 	const borders: { end: number; start: number }[] = [];
 	let acc = 0;
 	let minT = range.start;
 	for (let i = 0; i < sentences.length - 1; i++) {
+		// With levels the borders are reliable, so each estimate starts from the previous border (errors do not add up).
+		const done = levels ? speechBefore(minT) : 0;
+		const share = levels ? chars[i] / (charTotal - acc) : (acc + chars[i]) / charTotal;
 		acc += chars[i];
-		const target = timeAtSpeech(speechTotal * acc / charTotal);
+		const target = timeAtSpeech(done + (speechTotal - done) * share);
 		let best: { before: number; after: number } | undefined;
-		let bestD = tolerance;
-		for (const g of gaps) {
-			const d = Math.abs((g.before + g.after) / 2 - target);
-			if (g.before > minT && d <= bestD) {
-				best = g;
-				bestD = d;
+		const pause = levels ? findPauseNear(levels, Math.max(minT + 0.3, target - tolerance), Math.min(range.end - 0.3, target + tolerance), target) : undefined;
+		if (pause !== undefined) {
+			best = gaps.find(g => g.before > minT && g.before - 0.05 <= pause && pause <= g.after + 0.05) ?? { before: pause, after: pause };
+		} else {
+			let bestD = tolerance;
+			for (const g of gaps) {
+				const d = Math.abs((g.before + g.after) / 2 - target);
+				if (g.before > minT && d <= bestD) {
+					best = g;
+					bestD = d;
+				}
 			}
 		}
-		const border = best ? { end: best.before, start: best.after } : { end: Math.max(target, minT), start: Math.max(target, minT) };
+		const at = Math.max(target, minT);
+		const border = best ? { end: best.before, start: best.after } : { end: at, start: at };
 		borders.push(border);
 		minT = border.start;
 	}

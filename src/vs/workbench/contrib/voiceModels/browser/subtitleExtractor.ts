@@ -6,7 +6,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { IResolvedTimedModel, ITimedTranscribeOptions, IVoiceModelService } from '../common/voiceModel.js';
 import { distributeSentences, getTimedTranscriptionPlan, ISubtitleSegment, ITimeRange, normalizeSegments, offsetSegments, snapSegmentsToSpeech } from '../common/subtitles.js';
-import { ASR_SAMPLE_RATE, detectSpeechRegions, encodeWav16, mixToMono, planChunks, planUtterances, resampleLinear, sliceSamples } from '../common/wavAudio.js';
+import { ASR_SAMPLE_RATE, detectSpeechRegions, encodeWav16, measureLevels, mixToMono, planChunks, planUtterances, resampleLinear, sliceSamples } from '../common/wavAudio.js';
 import { mediaDurationLimitMessage } from '../common/subtitleConfig.js';
 
 /**
@@ -101,6 +101,7 @@ export async function extractSubtitles(
 	if (speech.length === 0) {
 		throw new Error('No speech was detected in the audio.');
 	}
+	const levels = measureLevels(pcm, ASR_SAMPLE_RATE);
 	const pieces = plan.strategy === 'utterances'
 		? planUtterances(speech, duration)
 		: planChunks(duration, speech, plan.maxChunkSeconds);
@@ -125,7 +126,7 @@ export async function extractSubtitles(
 		}
 		if (plan.strategy === 'utterances') {
 			if (res.text.trim()) {
-				all.push(...distributeSentences(res.text, piece, speech));
+				all.push(...distributeSentences(res.text, piece, speech, undefined, levels));
 			}
 			continue;
 		}
@@ -135,7 +136,8 @@ export async function extractSubtitles(
 			segs = snapSegmentsToSpeech(segs, localSpeech, clipSeconds);
 		}
 		// Long multi-sentence segments (some LLMs return one block) are split at pauses.
-		segs = segs.flatMap(s => s.end - s.start > 10 ? distributeSentences(s.text, s, localSpeech) : [s]);
+		const localLevels = { ...levels, start: levels.start - piece.start };
+		segs = segs.flatMap(s => s.end - s.start > 10 ? distributeSentences(s.text, s, localSpeech, undefined, localLevels) : [s]);
 		all.push(...offsetSegments(segs, piece.start));
 	}
 	const segments = normalizeSegments(all, duration);
