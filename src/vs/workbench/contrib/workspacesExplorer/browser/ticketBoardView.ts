@@ -292,40 +292,14 @@ export class TicketBoardController extends Disposable {
 		}
 		const seq = ++this._loadSeq;
 		try {
-			const [parentInfo, labelDefs, summary, parent] = await Promise.all([
-				this._workspacesExplorerService.getStatusInfoForTicket(ticketUri),
-				this._workspacesExplorerService.getWorkspaceLabels(ticketUri),
-				this._workspacesExplorerService.getTicketSubtreeSummary(ticketUri),
-				this._loadParent(ticketUri)
-			]);
-			// CI-95: the columns are the statuses of the children's templates (each child's category from its own template)
-			const childInfos = await Promise.all(summary.children.filter(n => !!n.resource).map(n => this._workspacesExplorerService.getStatusInfoForTicket(n.resource!, n.type)));
-			const statuses = boardLifecycle(childInfos);
-			const cards = await Promise.all(summary.children.filter(n => !!n.resource).map(async (node): Promise<ITicketBoardCard> => {
-				const uri = node.resource!;
-				const text = await this._readTicketHead(uri);
-				return {
-					uri,
-					ticketId: node.ticketId || basename(uri),
-					title: node.title,
-					type: node.type,
-					status: node.status,
-					removed: node.removed,
-					priority: text !== undefined ? readTopLevelMetadata(text, 'Priority') : undefined,
-					labels: text !== undefined ? readTicketLabels(text) : [],
-					subtasks: countSubtasks(node.children),
-					failure: node.failure,
-					checkRun: node.checkRun,
-					agent: text !== undefined ? cleanAgentName(readTopLevelMetadata(text, 'Current AI Agent')) : undefined
-				};
-			}));
+			const data = await loadTicketBoardData(this._workspacesExplorerService, this._fileService, ticketUri);
 			if (seq !== this._loadSeq || ticketUri !== this._ticketUri) {
 				return;
 			}
-			this._statuses = statuses;
-			this._labelDefs = labelDefs;
-			this._cards = cards;
-			this._parent = { ...parent, category: parent.status ? parentInfo.getCategory(parent.status) : undefined };
+			this._statuses = data.statuses;
+			this._labelDefs = data.labelDefs;
+			this._cards = data.cards;
+			this._parent = data.parent;
 			this._render();
 		} catch (err) {
 			console.error('[TicketBoard] Failed to load child tickets:', err);
@@ -334,60 +308,6 @@ export class TicketBoardController extends Disposable {
 				this._render(String((err as Error)?.message ?? err));
 			}
 		}
-	}
-
-	private async _loadParent(ticketUri: URI): Promise<Omit<ITicketBoardParent, 'category'>> {
-		const text = await this._readTicketHead(ticketUri);
-		const snapshot = this._workspacesExplorerService.getMetadataSnapshot(ticketUri);
-		const ticketId = (text !== undefined ? readTopLevelMetadata(text, 'Ticket ID') : undefined) || snapshot?.ticketId || basename(ticketUri);
-		let title = (text !== undefined ? readTopLevelMetadata(text, 'Title') : undefined) || snapshot?.title;
-		if (!title) {
-			// older tickets keep the title in README.md
-			const readme = await this._readHead([URI.joinPath(ticketUri, '.agents', 'README.md'), URI.joinPath(ticketUri, 'README.md')]);
-			title = readme !== undefined ? readTopLevelMetadata(readme, 'Title') : undefined;
-		}
-		title = title && title.toLowerCase() !== 'none' ? title : ticketId;
-		const breadcrumb: string[] = [];
-		try {
-			const root = await this._workspacesExplorerService.findWorkspaceRootUri(ticketUri);
-			if (isEqualOrParent(ticketUri, root) && root.toString() !== ticketUri.toString()) {
-				const rootSnap = this._workspacesExplorerService.getMetadataSnapshot(root);
-				breadcrumb.push(rootSnap?.title || rootSnap?.entityName || basename(root));
-				const rel = ticketUri.path.slice(root.path.length).split('/').filter(s => !!s);
-				let current = root;
-				for (const seg of rel.slice(0, -1)) {
-					current = URI.joinPath(current, seg);
-					breadcrumb.push(this._workspacesExplorerService.getMetadataSnapshot(current)?.ticketId || seg);
-				}
-			}
-		} catch {
-			// no workspace root: just the ticket
-		}
-		breadcrumb.push(ticketId);
-		return { ticketId, title, status: text !== undefined ? readTicketStatus(text) : undefined, breadcrumb };
-	}
-
-	/** UI-43: Status, Priority, Labels and Current AI Agent follow the data block, which may outgrow the head. */
-	private async _readTicketHead(ticketUri: URI): Promise<string | undefined> {
-		for (const uri of [URI.joinPath(ticketUri, '.agents', 'ticket.md'), URI.joinPath(ticketUri, 'ticket.md')]) {
-			try {
-				return (await readTicketMdForFields(this._fileService, uri, ['Status', 'Priority', 'Labels', 'Current AI Agent'], 16384)).text;
-			} catch {
-				// try the next location
-			}
-		}
-		return undefined;
-	}
-
-	private async _readHead(uris: readonly URI[]): Promise<string | undefined> {
-		for (const uri of uris) {
-			try {
-				return (await this._fileService.readFile(uri, { length: 16384 })).value.toString();
-			} catch {
-				// try the next location
-			}
-		}
-		return undefined;
 	}
 
 	// ---------------------------------------------------------------------------------------------------------
@@ -949,6 +869,103 @@ function renderCard(card: ITicketBoardCard, inDone: boolean, opts: ITicketBoardR
 		opts.onDragEnd();
 	});
 	return el;
+}
+
+/** What the board of a ticket shows: its lifecycle, the workspace labels, its direct children as cards and itself. */
+export interface ITicketBoardData {
+	readonly statuses: IStatusLifecycleLike;
+	readonly labelDefs: readonly ITicketLabelDefinition[];
+	readonly cards: readonly ITicketBoardCard[];
+	readonly parent: ITicketBoardParent;
+}
+
+/**
+ * Reads the board of `ticketUri` (a ticket or a workspace folder). Shared by the ticket page's Board mode and AnyAgent
+ * Web (UI-113), so both show the same columns and cards.
+ */
+export async function loadTicketBoardData(explorer: IWorkspacesExplorerService, fileService: IFileService, ticketUri: URI): Promise<ITicketBoardData> {
+	const [parentInfo, labelDefs, summary, parent] = await Promise.all([
+		explorer.getStatusInfoForTicket(ticketUri),
+		explorer.getWorkspaceLabels(ticketUri),
+		explorer.getTicketSubtreeSummary(ticketUri),
+		loadBoardParent(explorer, fileService, ticketUri)
+	]);
+	// CI-95: the columns are the statuses of the children's templates (each child's category from its own template)
+	const childInfos = await Promise.all(summary.children.filter(n => !!n.resource).map(n => explorer.getStatusInfoForTicket(n.resource!, n.type)));
+	const statuses = boardLifecycle(childInfos);
+	const cards = await Promise.all(summary.children.filter(n => !!n.resource).map(async (node): Promise<ITicketBoardCard> => {
+		const uri = node.resource!;
+		const text = await readBoardTicketHead(fileService, uri);
+		return {
+			uri,
+			ticketId: node.ticketId || basename(uri),
+			title: node.title,
+			type: node.type,
+			status: node.status,
+			removed: node.removed,
+			priority: text !== undefined ? readTopLevelMetadata(text, 'Priority') : undefined,
+			labels: text !== undefined ? readTicketLabels(text) : [],
+			subtasks: countSubtasks(node.children),
+			failure: node.failure,
+			checkRun: node.checkRun,
+			agent: text !== undefined ? cleanAgentName(readTopLevelMetadata(text, 'Current AI Agent')) : undefined
+		};
+	}));
+	return { statuses, labelDefs, cards, parent: { ...parent, category: parent.status ? parentInfo.getCategory(parent.status) : undefined } };
+}
+
+async function loadBoardParent(explorer: IWorkspacesExplorerService, fileService: IFileService, ticketUri: URI): Promise<Omit<ITicketBoardParent, 'category'>> {
+	const text = await readBoardTicketHead(fileService, ticketUri);
+	const snapshot = explorer.getMetadataSnapshot(ticketUri);
+	const ticketId = (text !== undefined ? readTopLevelMetadata(text, 'Ticket ID') : undefined) || snapshot?.ticketId || basename(ticketUri);
+	let title = (text !== undefined ? readTopLevelMetadata(text, 'Title') : undefined) || snapshot?.title;
+	if (!title) {
+		// older tickets keep the title in README.md
+		const readme = await readBoardHead(fileService, [URI.joinPath(ticketUri, '.agents', 'README.md'), URI.joinPath(ticketUri, 'README.md')]);
+		title = readme !== undefined ? readTopLevelMetadata(readme, 'Title') : undefined;
+	}
+	title = title && title.toLowerCase() !== 'none' ? title : ticketId;
+	const breadcrumb: string[] = [];
+	try {
+		const root = await explorer.findWorkspaceRootUri(ticketUri);
+		if (isEqualOrParent(ticketUri, root) && root.toString() !== ticketUri.toString()) {
+			const rootSnap = explorer.getMetadataSnapshot(root);
+			breadcrumb.push(rootSnap?.title || rootSnap?.entityName || basename(root));
+			const rel = ticketUri.path.slice(root.path.length).split('/').filter(s => !!s);
+			let current = root;
+			for (const seg of rel.slice(0, -1)) {
+				current = URI.joinPath(current, seg);
+				breadcrumb.push(explorer.getMetadataSnapshot(current)?.ticketId || seg);
+			}
+		}
+	} catch {
+		// no workspace root: just the ticket
+	}
+	breadcrumb.push(ticketId);
+	return { ticketId, title, status: text !== undefined ? readTicketStatus(text) : undefined, breadcrumb };
+}
+
+/** UI-43: Status, Priority, Labels and Current AI Agent follow the data block, which may outgrow the head. */
+async function readBoardTicketHead(fileService: IFileService, ticketUri: URI): Promise<string | undefined> {
+	for (const uri of [URI.joinPath(ticketUri, '.agents', 'ticket.md'), URI.joinPath(ticketUri, 'ticket.md')]) {
+		try {
+			return (await readTicketMdForFields(fileService, uri, ['Status', 'Priority', 'Labels', 'Current AI Agent'], 16384)).text;
+		} catch {
+			// try the next location
+		}
+	}
+	return undefined;
+}
+
+async function readBoardHead(fileService: IFileService, uris: readonly URI[]): Promise<string | undefined> {
+	for (const uri of uris) {
+		try {
+			return (await fileService.readFile(uri, { length: 16384 })).value.toString();
+		} catch {
+			// try the next location
+		}
+	}
+	return undefined;
 }
 
 /**

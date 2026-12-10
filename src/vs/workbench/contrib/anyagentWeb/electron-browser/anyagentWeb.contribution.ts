@@ -30,6 +30,7 @@ import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COM
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, workspacesResultForWeb } from '../common/anyagentWebRequests.js';
 import { WORKSPACE_PINS_STORAGE_KEY } from '../../workspacesExplorer/common/workspacePins.js';
+import { AnyAgentWebActions } from './anyagentWebActions.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
 
 registerMainProcessRemoteService(IAnyAgentWebService, ANYAGENT_WEB_CHANNEL);
@@ -86,8 +87,8 @@ interface IAnyAgentWebWindowService {
  * ANYAG-0573 (UI-108) / ANYAG-0580 (UI-109): this window's side of AnyAgent Web. Connects at startup when the computer
  * is paired, always shows the status bar item ("Connect to Web" when not paired), runs the one-click connect (like
  * `gh auth login`: the server gives a code, the browser opens the allow page, the computer polls until it is allowed),
- * and answers the website's requests that the main-process connection hands to this window: only the read tools and
- * Agent Central chat (see planAnyAgentWebRequest).
+ * and answers the website's requests that the main-process connection hands to this window: only the read tools, the
+ * board, Agent Central chat and (UI-113) running one ticket like its Run button (see planAnyAgentWebRequest).
  */
 class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowService {
 	declare readonly _serviceBrand: undefined;
@@ -97,6 +98,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	private paired = false;
 	private waiting: IWaitingRequest | undefined;
 	private details: AnyAgentWebDetails | undefined;
+	private webActions: AnyAgentWebActions | undefined;
 
 	constructor(
 		@IAnyAgentWebService private readonly webService: IAnyAgentWebService,
@@ -173,13 +175,13 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				: localize('anyagentWeb.status.startingTip', "AnyAgent Web: asking {0} to connect this computer...", this.waiting.host);
 		} else if (!this.paired) {
 			text = `$(plug) ${localize('anyagentWeb.status.connect', "Connect to Web")}`;
-			tooltip = localize('anyagentWeb.status.connectTip', "Connect this computer to AnyAgent Web, so you can see your tickets on your phone. Opens your browser to confirm.");
+			tooltip = localize('anyagentWeb.status.connectTip', "Connect this computer to AnyAgent Web, so you can see your tickets and run them from your phone. Opens your browser to confirm.");
 			command = CONNECT_COMMAND_ID;
 		} else {
 			switch (this.status.state) {
 				case 'connected':
 					text = `$(globe) ${localize('anyagentWeb.status.connected', "Web: Connected")}`;
-					tooltip = localize('anyagentWeb.status.connectedTip', "AnyAgent Web: this computer is connected to {0}. Click for status or to disconnect.", host);
+					tooltip = localize('anyagentWeb.status.connectedTip', "AnyAgent Web: this computer is connected to {0}. The website can view your tickets and run them. Click for status or to disconnect.", host);
 					break;
 				case 'unpaired':
 					text = `$(globe) ${localize('anyagentWeb.status.unpaired', "Web: Not paired")}`;
@@ -372,7 +374,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		} else if (!paired) {
 			message = localize('anyagentWeb.statusMsg.none', "AnyAgent Web: this computer is not connected. Click Connect to Web at the bottom right.");
 		} else if (status.state === 'connected') {
-			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can read your workspaces and tickets and chat with Agent Central; it cannot change anything.", host, name);
+			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button) and chat with Agent Central. It cannot edit or delete anything.", host, name);
 		} else if (status.state === 'unpaired') {
 			message = localize('anyagentWeb.statusMsg.unpaired', "AnyAgent Web: {0} does not know this computer any more (it was removed on the website). Click Connect to Web to connect it again.", host);
 		} else if (status.state === 'connecting') {
@@ -405,6 +407,13 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		// only the method and the outcome are logged (never parameters or results)
 		this.logService.info(`[AnyAgentWeb] ${request.method}: ${response.ok ? 'answered' : 'refused or failed'}`);
 		await this.webService.respond(request.id, response);
+	}
+
+	/** UI-113: board, run and run state (created on first use). */
+	private actions(): AnyAgentWebActions {
+		this.details ??= this.instantiationService.createInstance(AnyAgentWebDetails);
+		this.webActions ??= this.instantiationService.createInstance(AnyAgentWebActions, this.details);
+		return this.webActions;
 	}
 
 	private async handle(method: string, params: unknown): Promise<IAnyAgentWebResponse> {
@@ -443,6 +452,12 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId }) };
 			case 'chatPoll':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, { session_id: plan.sessionId, after: plan.after }) };
+			case 'board':
+				return { ok: true, result: await this.actions().board(plan.workspaceId, plan.ticketId) };
+			case 'run':
+				return { ok: true, result: await this.actions().run(plan.workspaceId, plan.ticketId) };
+			case 'runState':
+				return { ok: true, result: await this.actions().runState(plan.workspaceId, plan.ticketId) };
 		}
 	}
 }

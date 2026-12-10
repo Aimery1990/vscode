@@ -1,0 +1,182 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * ANYAG-0590 (UI-113): the board, the run and the run state of a ticket for AnyAgent Web.
+ * - getBoard: the ticket page's Board mode data (the same loader, so the columns and cards are the desktop's).
+ * - runTicket: runs ONE ticket the way the tree's "Run Ticket" item does (TicketWorkflowRuntime.runTicket, recorded as
+ *   run by `User (AnyAgent Web)`). The call returns as soon as the run started; the website then asks getRunState.
+ *   This is the only thing the website can change.
+ * - getRunState: the live run (running / waiting for a person), how the last run started from the web ended, and the
+ *   ticket's run history (the Records view's data, newest first).
+ * Free text is masked with maskSecretsInTextForWeb; no local paths are sent here.
+ */
+
+import { URI } from '../../../../base/common/uri.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
+import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { describeTicketRunForTool, summarizeTicketRunForTool } from '../../workflowsManager/browser/tools/workflowTools.js';
+import { ITicketRunActivityService, liveRunChipInput, ticketRunKey } from '../../workflowsManager/common/ticketRunActivity.js';
+import { isRunInterrupted } from '../../workflowsManager/common/ticketRunHistory.js';
+import { loadTicketBoardData } from '../../workspacesExplorer/browser/ticketBoardView.js';
+import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
+import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { ANYAGENT_WEB_RUN_BY_NAME, boardForWeb, runHistoryForWeb, webRunRefusal } from '../common/anyagentWebRequests.js';
+import { AnyAgentWebDetails } from './anyagentWebDetails.js';
+
+/** A ticket of a managed workspace, found by its ID. */
+interface IFoundTicket {
+	readonly workspaceUri: URI;
+	readonly folder: URI;
+	readonly ticketId: string;
+	readonly isWorkspace: boolean;
+	readonly node?: ITicketSubtreeNode;
+}
+
+/** How the last run started from the web ended (kept in memory while this window is open). */
+interface IWebRun {
+	readonly startedAt: number;
+	state: 'running' | 'succeeded' | 'failed' | 'waiting' | 'stopped';
+	endedAt?: number;
+	message?: string;
+}
+
+export class AnyAgentWebActions {
+	private readonly webRuns = new Map<string, IWebRun>();
+
+	constructor(
+		private readonly details: AnyAgentWebDetails,
+		@IWorkspacesExplorerService private readonly workspacesService: IWorkspacesExplorerService,
+		@IFileService private readonly fileService: IFileService,
+		@ITicketRunActivityService private readonly runActivity: ITicketRunActivityService,
+		@ITicketWorkflowRuntimeService private readonly runtime: ITicketWorkflowRuntimeService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@ILogService private readonly logService: ILogService
+	) { }
+
+	private async find(workspaceId: string, ticketId: string): Promise<IFoundTicket> {
+		const wsUri = await this.details.workspaceUriOf(workspaceId);
+		if (!wsUri) {
+			throw new Error('This workspace is not open in AnyAgent on the computer.');
+		}
+		const want = ticketId.trim().toLowerCase();
+		if (want === workspaceId.trim().toLowerCase()) {
+			return { workspaceUri: wsUri, folder: wsUri, ticketId, isWorkspace: true };
+		}
+		const summary = await this.workspacesService.getTicketSubtreeSummary(wsUri);
+		const inFolders = (folders: readonly ITicketSubtreeFolder[] | undefined): ITicketSubtreeNode | undefined => {
+			for (const f of folders ?? []) {
+				const hit = walk(f.children) ?? inFolders(f.folders);
+				if (hit) {
+					return hit;
+				}
+			}
+			return undefined;
+		};
+		const walk = (nodes: readonly ITicketSubtreeNode[]): ITicketSubtreeNode | undefined => {
+			for (const n of nodes) {
+				if (n.resource && (n.ticketId || '').toLowerCase() === want) {
+					return n;
+				}
+				const hit = walk(n.children) ?? inFolders(n.folders);
+				if (hit) {
+					return hit;
+				}
+			}
+			return undefined;
+		};
+		const node = walk(summary.children) ?? inFolders(summary.folders);
+		if (!node?.resource) {
+			throw new Error(`Ticket ${ticketId} was not found on the computer.`);
+		}
+		return { workspaceUri: wsUri, folder: node.resource, ticketId: node.ticketId || ticketId, isWorkspace: false, node };
+	}
+
+	/** getBoard: the Board mode of the ticket page for `ticketId` (a ticket or the workspace itself). */
+	async board(workspaceId: string, ticketId: string): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		const data = await loadTicketBoardData(this.workspacesService, this.fileService, t.folder);
+		return {
+			workspace_id: workspaceId,
+			ticket_id: t.ticketId,
+			...(boardForWeb({
+				statuses: data.statuses,
+				labelDefs: data.labelDefs,
+				parent: data.parent,
+				cards: data.cards.map(c => {
+					const run = this.runActivity.getLiveRun(c.uri);
+					return { ...c, live: run ? liveRunChipInput(run) : undefined };
+				})
+			}, maskSecretsInTextForWeb) as Record<string, unknown>)
+		};
+	}
+
+	private refusal(t: IFoundTicket): string | undefined {
+		return webRunRefusal({ type: t.node?.type, removed: t.node?.removed, category: t.node?.category, isWorkspace: t.isWorkspace, isSubWorkflow: isSubWorkflowTicketType(t.node?.type) });
+	}
+
+	/** runTicket: starts the run and returns at once (the website polls getRunState). */
+	async run(workspaceId: string, ticketId: string): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		const refused = this.refusal(t);
+		if (refused) {
+			throw new Error(refused);
+		}
+		const key = ticketRunKey(t.folder);
+		if (this.runActivity.getLiveRun(t.folder) || this.webRuns.get(key)?.state === 'running') {
+			throw new Error(`${t.ticketId} is already running on the computer.`);
+		}
+		const webRun: IWebRun = { startedAt: Date.now(), state: 'running' };
+		this.webRuns.set(key, webRun);
+		this.logService.info('[AnyAgentWeb] runTicket: a run was started from the website');
+		this.notificationService.info(`Running Ticket '${t.ticketId}' (started from AnyAgent Web)...`);
+		this.runtime.runTicket({ workspaceUri: t.workspaceUri, ticketIdOrPath: t.folder.toString(), runBy: 'User', runByName: ANYAGENT_WEB_RUN_BY_NAME }).then(result => {
+			const summary = summarizeTicketRunForTool({ ...result, ticketId: result.ticketId || t.ticketId }, `User (${ANYAGENT_WEB_RUN_BY_NAME})`);
+			const message = describeTicketRunForTool(summary);
+			webRun.state = result.status === 'waiting' ? 'waiting' : result.status === 'stopped' ? 'stopped' : result.success ? 'succeeded' : 'failed';
+			webRun.endedAt = Date.now();
+			webRun.message = maskSecretsInTextForWeb(message);
+			this.notificationService.notify({ severity: result.success || result.status === 'waiting' ? Severity.Info : Severity.Warning, message: `${message} (started from AnyAgent Web)` });
+		}, err => {
+			webRun.state = 'failed';
+			webRun.endedAt = Date.now();
+			webRun.message = maskSecretsInTextForWeb(`The run failed: ${err instanceof Error ? err.message : String(err)}`);
+			this.notificationService.warn(`Ticket '${t.ticketId}' (started from AnyAgent Web): ${err instanceof Error ? err.message : String(err)}`);
+		});
+		return { started: true, ticket_id: t.ticketId, started_at: new Date(webRun.startedAt).toISOString() };
+	}
+
+	/** getRunState: live run, the web run's end, the run history and whether the web may run the ticket. */
+	async runState(workspaceId: string, ticketId: string): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		const key = ticketRunKey(t.folder);
+		const live = this.runActivity.getLiveRun(t.folder);
+		const history = await this.runActivity.getHistory().catch(() => []);
+		const now = Date.now();
+		const refused = this.refusal(t);
+		const webRun = this.webRuns.get(key);
+		return {
+			workspace_id: workspaceId,
+			ticket_id: t.ticketId,
+			status: t.node?.status,
+			can_run: !refused,
+			...(refused ? { cannot_run_reason: refused } : {}),
+			live: live ? {
+				state: live.state,
+				tooltip: maskSecretsInTextForWeb(liveRunChipInput(live).tooltip),
+				text: maskSecretsInTextForWeb(liveRunChipInput(live).text),
+				step: live.step ? { index: live.step.index, total: live.step.total, label: live.step.label !== undefined ? maskSecretsInTextForWeb(live.step.label) : undefined } : undefined,
+				waiting_at: live.waitingAt !== undefined ? maskSecretsInTextForWeb(live.waitingAt) : undefined,
+				started_at: new Date(live.startedAt).toISOString(),
+				run_by: maskSecretsInTextForWeb(live.runByName ? `${live.runBy ?? 'User'} (${live.runByName})` : (live.runBy ?? ''))
+			} : null,
+			web_run: webRun ? { state: webRun.state, started_at: new Date(webRun.startedAt).toISOString(), ended_at: webRun.endedAt ? new Date(webRun.endedAt).toISOString() : undefined, message: webRun.message } : null,
+			runs: runHistoryForWeb(history, key, maskSecretsInTextForWeb, r => isRunInterrupted(r, rec => this.runActivity.isLive(rec.id), now))
+		};
+	}
+}

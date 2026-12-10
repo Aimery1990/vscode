@@ -9557,49 +9557,57 @@ export class EntityDetailEditor extends EditorPane {
 		notificationService: INotificationService
 	): Promise<void> {
 		try {
-			const resolveCandidate = async (names: string[]): Promise<URI> => {
-				for (const name of names) {
-					const p1 = URI.joinPath(entityUri, '.agents', name);
-					if (await fileService.exists(p1)) { return p1; }
-					const p2 = URI.joinPath(entityUri, name);
-					if (await fileService.exists(p2)) { return p2; }
-				}
-				return URI.joinPath(entityUri, '.agents', names[0]);
-			};
-			const safeRead = async (u: URI): Promise<string> => {
-				if (await fileService.exists(u)) {
-					return readTicketFileResolved(fileService, u);
-				}
-				return '';
-			};
-
-			const ticketUri = await resolveCandidate(['workspace.md', 'job.md', 'project.md', 'task.md', 'ticket.md', 'agent.md', 'workflow.md', 'case.md', 'issue.md', 'analysis.md']);
-			const readmeUri = await resolveCandidate(['README.md']);
-			const instructionUri = await resolveCandidate(['instruction.md']);
-
-			const [ticketContent, readmeContent, instructionContent] = await Promise.all([
-				safeRead(ticketUri),
-				safeRead(readmeUri),
-				safeRead(instructionUri)
-			]);
-
-			const tempInstance = Object.create(EntityDetailEditor.prototype) as EntityDetailEditor;
-			tempInstance._entityUri = entityUri;
-			tempInstance._entityName = entityName;
-			tempInstance._entityType = 'task';
-			const parsed = tempInstance._parseAllEntityData(ticketContent, readmeContent, instructionContent);
-			const payload = EntityDetailEditor._buildTicketJsonObject(parsed);
-			await inlineVoiceAudioForCopy(fileService, entityUri, payload);
-			const jsonStr = JSON.stringify(payload, null, 2);
+			const { json: jsonStr, label, fieldCount } = await EntityDetailEditor.buildTicketJsonAtUri(entityUri, entityName, fileService, true);
 			EntityDetailEditor._copiedTicketJsonCache = jsonStr;
 			await clipboardService.writeText(jsonStr);
-
-			const label = parsed.title || parsed.ticketId || entityName || 'Ticket';
-			const fieldCount = Object.keys(payload.fields || {}).length;
 			notificationService.info(`Copied ticket "${label}" content (${fieldCount} field${fieldCount === 1 ? '' : 's'}) as JSON to clipboard.`);
 		} catch (err) {
 			notificationService.error(`Failed to copy ticket JSON: ${String(err)}`);
 		}
+	}
+
+	/**
+	 * The ticket JSON of "Copy Ticket Content (JSON)" for the ticket folder `entityUri`. `inlineAudio`: Voice Note
+	 * recordings are put inline (the desktop copy); AnyAgent Web (UI-113) copies without them.
+	 */
+	public static async buildTicketJsonAtUri(entityUri: URI, entityName: string, fileService: IFileService, inlineAudio: boolean): Promise<{ json: string; label: string; fieldCount: number }> {
+		const resolveCandidate = async (names: string[]): Promise<URI> => {
+			for (const name of names) {
+				const p1 = URI.joinPath(entityUri, '.agents', name);
+				if (await fileService.exists(p1)) { return p1; }
+				const p2 = URI.joinPath(entityUri, name);
+				if (await fileService.exists(p2)) { return p2; }
+			}
+			return URI.joinPath(entityUri, '.agents', names[0]);
+		};
+		const safeRead = async (u: URI): Promise<string> => {
+			if (await fileService.exists(u)) {
+				return readTicketFileResolved(fileService, u);
+			}
+			return '';
+		};
+
+		const ticketUri = await resolveCandidate(['workspace.md', 'job.md', 'project.md', 'task.md', 'ticket.md', 'agent.md', 'workflow.md', 'case.md', 'issue.md', 'analysis.md']);
+		const readmeUri = await resolveCandidate(['README.md']);
+		const instructionUri = await resolveCandidate(['instruction.md']);
+
+		const [ticketContent, readmeContent, instructionContent] = await Promise.all([
+			safeRead(ticketUri),
+			safeRead(readmeUri),
+			safeRead(instructionUri)
+		]);
+
+		const tempInstance = Object.create(EntityDetailEditor.prototype) as EntityDetailEditor;
+		tempInstance._entityUri = entityUri;
+		tempInstance._entityName = entityName;
+		tempInstance._entityType = 'task';
+		const parsed = tempInstance._parseAllEntityData(ticketContent, readmeContent, instructionContent);
+		const payload = EntityDetailEditor._buildTicketJsonObject(parsed);
+		if (inlineAudio) {
+			await inlineVoiceAudioForCopy(fileService, entityUri, payload);
+		}
+		const label = parsed.title || parsed.ticketId || entityName || 'Ticket';
+		return { json: JSON.stringify(payload, null, 2), label, fieldCount: Object.keys(payload.fields || {}).length };
 	}
 
 	public static async pasteTicketJsonAtUri(

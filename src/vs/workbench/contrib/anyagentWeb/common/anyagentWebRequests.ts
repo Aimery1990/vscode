@@ -5,11 +5,19 @@
 /**
  * ANYAG-0573 (UI-108): what this computer does for a request from AnyAgent Web. ONLY these methods are answered; each
  * passes only its known parameters on (anything else in `params` is dropped), so a web request can never change a
- * ticket, run anything or call another tool.
+ * ticket or call another tool. ANYAG-0590 (UI-113): the one exception is `runTicket`, which runs one ticket exactly like
+ * its Run button (recorded as run by User, named "AnyAgent Web"); `getBoard` and `getRunState` only read.
  */
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
+import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'getBoard', 'runTicket', 'getRunState'];
+
+/** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
+export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
+
+/** UI-113: the "Run By" name of a run started from AnyAgent Web (recorded as `User (AnyAgent Web)`). */
+export const ANYAGENT_WEB_RUN_BY_NAME = 'AnyAgent Web';
 
 export const NOT_ALLOWED_FROM_WEB = 'Not allowed from the web';
 
@@ -17,6 +25,8 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
 	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string }
 	| { readonly kind: 'chatPoll'; readonly sessionId: string; readonly after?: string }
+	/** UI-113: the board (child tickets by status) of a ticket, the run of a ticket, and its run state / history */
+	| { readonly kind: 'board' | 'run' | 'runState'; readonly workspaceId: string; readonly ticketId: string }
 	| { readonly kind: 'error'; readonly error: string };
 
 function str(v: unknown): string | undefined {
@@ -94,6 +104,19 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: 'session_id is missing.' };
 			}
 			return { kind: 'chatPoll', sessionId, after: str(p.after) };
+		}
+		case 'getBoard':
+		case 'runTicket':
+		case 'getRunState': {
+			const workspaceId = str(p.workspace_id);
+			const ticketId = str(p.ticket_id);
+			if (!workspaceId) {
+				return { kind: 'error', error: 'workspace_id is missing.' };
+			}
+			if (!ticketId) {
+				return { kind: 'error', error: 'ticket_id is missing.' };
+			}
+			return { kind: method === 'getBoard' ? 'board' : method === 'runTicket' ? 'run' : 'runState', workspaceId, ticketId };
 		}
 	}
 	return { kind: 'error', error: NOT_ALLOWED_FROM_WEB };
@@ -220,4 +243,144 @@ export function workspacesResultForWeb(toolResult: unknown, pinsRaw: string | un
 		return w;
 	});
 	return { ...r, workspaces: [...ordered, ...missing] };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// UI-113 (ANYAG-0590): running a ticket from the web
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Whether a ticket may be run from the web: like the tree's "Run Ticket" menu item, not a workspace, a workflow, a
+ * Sub-Workflow ticket or a removed ticket. Returns the reason when it may not.
+ */
+export function webRunRefusal(ticket: { readonly type?: string; readonly removed?: boolean; readonly category?: string; readonly isWorkspace?: boolean; readonly isSubWorkflow?: boolean }): string | undefined {
+	const type = (ticket.type || '').toLowerCase();
+	if (ticket.isWorkspace || type === 'workspace') {
+		return 'A workspace cannot be run. Open one of its tickets and run that.';
+	}
+	if (type === 'workflow' || ticket.isSubWorkflow) {
+		return 'Workflow tickets run from their flowchart on the computer; they cannot be run from the web.';
+	}
+	if (ticket.removed || ticket.category === 'Removed') {
+		return 'This ticket is removed, so it cannot be run.';
+	}
+	return undefined;
+}
+
+/** One run of a ticket's run history as the website shows it. */
+export interface IAnyAgentWebRunRecord {
+	readonly run_number?: number;
+	readonly outcome: string;
+	/** "Run succeeded", "Run failed at \"<step>\"", "Waiting for a person", "Interrupted" (the Records view's words) */
+	readonly outcome_text: string;
+	readonly started_at: string;
+	readonly ended_at?: string;
+	readonly run_by: string;
+	readonly checks?: string;
+	readonly failed_step?: string;
+	readonly error?: string;
+	readonly waiting_at?: string;
+}
+
+/** At most this many runs (newest first) of a ticket go to the website. */
+export const WEB_RUN_HISTORY_MAX = 20;
+
+/**
+ * The runs of one ticket (its folder key, see ticketRunKey) for the website: newest first, at most
+ * {@link WEB_RUN_HISTORY_MAX}; `mask` hides secrets in the free text (error, step names). No local paths are sent.
+ */
+export function runHistoryForWeb(records: readonly ITicketRunRecord[], ticketKey: string, mask: (text: string) => string, isInterrupted: (r: ITicketRunRecord) => boolean = () => false): IAnyAgentWebRunRecord[] {
+	const key = ticketKey.replace(/\/+$/, '');
+	return records
+		.filter(r => r.ticketPath.replace(/\/+$/, '') === key)
+		.slice()
+		.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
+		.slice(0, WEB_RUN_HISTORY_MAX)
+		.map(r => {
+			const out: { -readonly [K in keyof IAnyAgentWebRunRecord]?: IAnyAgentWebRunRecord[K] } = {
+				run_number: r.runNumber,
+				outcome: r.outcome,
+				outcome_text: mask(describeRunRecordOutcome(r, isInterrupted(r))),
+				started_at: r.startedAt,
+				ended_at: r.endedAt,
+				run_by: mask(describeRunRecordBy(r))
+			};
+			const checks = describeRunRecordChecks(r);
+			if (checks) {
+				out.checks = mask(checks);
+			}
+			if (r.failedStep) {
+				out.failed_step = mask(r.failedStep);
+			}
+			if (r.error) {
+				const e = mask(r.error);
+				out.error = e.length > 2000 ? `${e.slice(0, 2000)}…` : e;
+			}
+			if (r.waitingAt) {
+				out.waiting_at = mask(r.waitingAt);
+			}
+			for (const k of Object.keys(out) as (keyof typeof out)[]) {
+				if (out[k] === undefined) {
+					delete out[k];
+				}
+			}
+			return out as IAnyAgentWebRunRecord;
+		});
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// UI-113 (ANYAG-0590): the board (child tickets by status) for the web
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** A board card as the ticket page's Board mode reads it (ITicketBoardCard without its folder). */
+export interface IBoardCardInput {
+	readonly ticketId: string;
+	readonly title?: string;
+	readonly type?: string;
+	readonly status?: string;
+	readonly removed: boolean;
+	readonly priority?: string;
+	readonly labels: readonly string[];
+	readonly subtasks: { readonly done: number; readonly total: number };
+	readonly failure?: { readonly reasons: readonly string[] };
+	readonly checkRun?: { readonly state: 'passed' | 'failed' | 'notRun'; readonly tooltip: string };
+	readonly agent?: string;
+	/** UI-50: the Running chip of a child that runs now. */
+	readonly live?: { readonly state: 'running' | 'waiting'; readonly text: string; readonly tooltip: string };
+}
+
+export interface IBoardInput {
+	/** The board's lifecycle (the union of the children's template statuses). */
+	readonly statuses: { readonly statuses: readonly string[]; getCategory(status: string): string };
+	readonly labelDefs: readonly { readonly name: string; readonly color: string }[];
+	readonly cards: readonly IBoardCardInput[];
+	readonly parent: { readonly ticketId: string; readonly title: string; readonly status?: string; readonly category?: string; readonly breadcrumb: readonly string[] };
+}
+
+/**
+ * What getBoard answers: the parent (board header), the lifecycle (status → category, lifecycle order), the label
+ * colours and every direct child as a card. The website groups them with the same rules as the desktop board
+ * (ticketBoardModel.ts) so its filters work without asking again. `mask` hides secrets in the free text.
+ */
+export function boardForWeb(input: IBoardInput, mask: (text: string) => string): unknown {
+	const p = input.parent;
+	return {
+		parent: { ticket_id: p.ticketId, title: mask(p.title), status: p.status, category: p.category, breadcrumb: p.breadcrumb.map(mask) },
+		lifecycle: input.statuses.statuses.map(status => ({ status, category: input.statuses.getCategory(status) })),
+		label_defs: input.labelDefs.map(l => ({ name: mask(l.name), color: l.color })),
+		cards: input.cards.map(c => pick({
+			ticket_id: c.ticketId,
+			title: c.title !== undefined ? mask(c.title) : undefined,
+			type: c.type,
+			status: c.status,
+			removed: c.removed,
+			priority: c.priority,
+			labels: c.labels.map(mask),
+			subtasks: { done: c.subtasks.done, total: c.subtasks.total },
+			failure: c.failure ? c.failure.reasons.map(mask) : undefined,
+			check_run: c.checkRun ? { state: c.checkRun.state, tooltip: mask(c.checkRun.tooltip) } : undefined,
+			agent: c.agent !== undefined ? mask(c.agent) : undefined,
+			live: c.live ? { state: c.live.state, text: c.live.text, tooltip: mask(c.live.tooltip) } : undefined
+		}))
+	};
 }

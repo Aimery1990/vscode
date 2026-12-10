@@ -30,7 +30,7 @@ suite('AnyAgent Web: only read requests and chat are answered (ANYAG-0573)', () 
 	});
 
 	test('every other method, including the write tools and prototype names, is not allowed', () => {
-		for (const m of ['updateTicket', 'runTicket', 'deleteTicket', 'createTicket', 'anyagent_update_ticket', 'openTerminal', 'executeCommand', 'toString', '__proto__', 'constructor', '', 'chat.delete', 'GETTICKET']) {
+		for (const m of ['updateTicket', 'runTicketWithChildren', 'RUNTICKET', 'run', 'stopRun', 'deleteTicket', 'createTicket', 'anyagent_update_ticket', 'openTerminal', 'executeCommand', 'toString', '__proto__', 'constructor', '', 'chat.delete', 'GETTICKET']) {
 			assert.deepStrictEqual(planAnyAgentWebRequest(m, {}), { kind: 'error', error: NOT_ALLOWED_FROM_WEB }, m);
 		}
 	});

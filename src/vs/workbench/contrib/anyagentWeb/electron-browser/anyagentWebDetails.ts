@@ -17,7 +17,8 @@ import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeV
 import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure } from '../../workspacesExplorer/common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { parseWorklogEntries, worklogEntriesNewestFirst } from '../../workspacesExplorer/common/ticketWorklogPaging.js';
-import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { maskCardValuesForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetailEditor.js';
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IAnyAgentWebCountPill, IAnyAgentWebTreeNode } from '../common/anyagentWebRequests.js';
@@ -27,6 +28,19 @@ const WORKLOG_MAX_ENTRIES = 30;
 const WORKLOG_MAX_BODY = 6000;
 
 const NOTHING_HIDDEN = new Set<never>();
+
+/** The copied ticket JSON as the website may see it: card values masked by their keys, then the free text. */
+export function maskTicketJsonForWeb(json: string): string {
+	try {
+		const payload = JSON.parse(json) as Record<string, unknown>;
+		if (payload && typeof payload === 'object' && payload.fields && typeof payload.fields === 'object' && !Array.isArray(payload.fields)) {
+			payload.fields = maskCardValuesForAi(payload.fields as Record<string, unknown>);
+		}
+		return maskSecretsInTextForWeb(JSON.stringify(payload, null, 2));
+	} catch {
+		return maskSecretsInTextForWeb(json);
+	}
+}
 
 export interface IAnyAgentWebTypeVisual {
 	readonly icon: string;
@@ -39,6 +53,11 @@ export class AnyAgentWebDetails {
 		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
 		@IFileService private readonly fileService: IFileService
 	) { }
+
+	/** UI-113: the folder of a managed workspace by its ID (`CODE-0000` or the code), or undefined. */
+	workspaceUriOf(workspaceId: unknown): Promise<URI | undefined> {
+		return this.workspaceUri(workspaceId);
+	}
 
 	private async workspaceUri(workspaceId: unknown): Promise<URI | undefined> {
 		if (typeof workspaceId !== 'string' || !workspaceId) {
@@ -163,6 +182,15 @@ export class AnyAgentWebDetails {
 			return;
 		}
 		const folder = ticketPath === '/' ? wsUri : joinPath(wsUri, ...ticketPath.split('/').filter(Boolean));
+		// UI-113: what the copy buttons copy: the folder on the computer ("Copy Path") and the ticket JSON of the tree's
+		// "Copy Ticket Content (JSON)" (secrets masked, without the Voice Note recordings)
+		result.folder_path = folder.fsPath;
+		try {
+			const built = await EntityDetailEditor.buildTicketJsonAtUri(folder, String(result.ticket_id || ''), this.fileService, false);
+			result.ticket_json = maskTicketJsonForWeb(built.json);
+		} catch {
+			// no copy button content: the website hides the button
+		}
 		for (const uri of [joinPath(folder, '.agents', 'worklog.md'), joinPath(folder, '.agents', 'work_log.md'), joinPath(folder, 'worklog.md'), joinPath(folder, 'work_log.md')]) {
 			let text: string;
 			try {
