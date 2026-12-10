@@ -110,3 +110,34 @@ export function maskJsonTextForAi<T>(raw: T): T | string {
 	const masked = maskCardValueObjectForAi(parsed);
 	return masked === parsed ? raw : JSON.stringify(masked);
 }
+
+/**
+ * ANYAG-0586 (UI-111): free text (a Work Log entry, a label, a tooltip) as AnyAgent Web may see it. Card values are
+ * masked by their keys above; free text has no keys, so common token shapes are replaced with •••• instead: OpenAI-style
+ * `sk-…`, Google OAuth `GOCSPX-…`, GitHub `ghp_…` / `github_pat_…`, Slack `xoxb-…`, AWS `AKIA…`, `Bearer <token>`, and
+ * the value after `key=` / `token:` / `secret=` / `password=` (and similar names). Credential references
+ * {{credential:…}} and {variables} are kept. Conservative: ordinary words and IDs stay as they are.
+ */
+const TOKEN_SHAPES: readonly RegExp[] = [
+	/\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}/g,
+	/\bGOCSPX-[A-Za-z0-9_-]{10,}/g,
+	/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g,
+	/\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
+	/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+	/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g
+];
+const BEARER = /\b(Bearer|Basic)(\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+const NAMED_SECRET = /\b((?:[A-Za-z_-]*(?:api[-_]?key|apikey|token|secret|password|passwd|pwd|access[-_]?key|client[-_]?secret))\s*["']?\s*[=:]\s*["']?)([^\s"'&,;<>]{4,})/gi;
+
+export function maskSecretsInTextForWeb(text: string): string {
+	if (!text) {
+		return text;
+	}
+	let out = text;
+	for (const re of TOKEN_SHAPES) {
+		out = out.replace(re, CREDENTIAL_MASK);
+	}
+	out = out.replace(BEARER, (_m, kind: string, space: string) => `${kind}${space}${CREDENTIAL_MASK}`);
+	out = out.replace(NAMED_SECRET, (m, name: string, value: string) => (value.startsWith('{') || value === CREDENTIAL_MASK ? m : `${name}${CREDENTIAL_MASK}`));
+	return out;
+}

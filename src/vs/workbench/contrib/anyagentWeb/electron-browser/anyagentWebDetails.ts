@@ -17,6 +17,7 @@ import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeV
 import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure } from '../../workspacesExplorer/common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { parseWorklogEntries, worklogEntriesNewestFirst } from '../../workspacesExplorer/common/ticketWorklogPaging.js';
+import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IAnyAgentWebCountPill, IAnyAgentWebTreeNode } from '../common/anyagentWebRequests.js';
@@ -81,9 +82,9 @@ export class AnyAgentWebDetails {
 		const problemText = describeProblemsBelow(collectFailingDescendants(sub, NOTHING_HIDDEN, false));
 		const fraction = problemText ? describeFailingFraction(countFailing(sub, NOTHING_HIDDEN, false), 'all', counts) : undefined;
 		if (fraction) {
-			return { text: `${fraction.numerator}/${fraction.denominator}`, problems: fraction.numerator, total: fraction.denominator, tooltip: `${fraction.summary}\n\n${problemText}\n\n${pill.tooltip}` };
+			return { text: `${fraction.numerator}/${fraction.denominator}`, problems: fraction.numerator, total: fraction.denominator, tooltip: maskSecretsInTextForWeb(`${fraction.summary}\n\n${problemText}\n\n${pill.tooltip}`) };
 		}
-		return { text: pill.text, tooltip: problemText ? `${problemText}\n\n${pill.tooltip}` : pill.tooltip };
+		return { text: pill.text, tooltip: maskSecretsInTextForWeb(problemText ? `${problemText}\n\n${pill.tooltip}` : pill.tooltip) };
 	}
 
 	/** Adds the tree look to a getTree answer (`treeResultForWeb`); an unknown workspace leaves it as it is. */
@@ -120,15 +121,15 @@ export class AnyAgentWebDetails {
 						node.count_pill = pill;
 					}
 					if (s.failure) {
-						node.failure = describeTicketFailure({ reasons: s.failure.reasons });
+						node.failure = maskSecretsInTextForWeb(describeTicketFailure({ reasons: s.failure.reasons }));
 					}
 					if (s.checkRun) {
-						node.check_run = { state: s.checkRun.state, tooltip: s.checkRun.tooltip };
+						node.check_run = { state: s.checkRun.state, tooltip: maskSecretsInTextForWeb(s.checkRun.tooltip) };
 					}
 					if (s.resource) {
 						const resource = s.resource;
 						reads.push(this.fileService.readFile(joinPath(resource, '.agents', 'ticket.md')).then(c => {
-							node.labels = readTicketLabels(c.value.toString());
+							node.labels = readTicketLabels(c.value.toString()).map(maskSecretsInTextForWeb);
 						}, () => { /* no labels */ }));
 					}
 				}
@@ -139,7 +140,7 @@ export class AnyAgentWebDetails {
 		await Promise.all(reads);
 		result.type_visuals = Object.fromEntries([...types].map(t => [t, AnyAgentWebDetails.visualOf(t, map)]));
 		const labels = await this.workspacesService.getWorkspaceLabels(wsUri).catch(() => []);
-		result.workspace_labels = labels.map(l => ({ name: l.name, color: l.color }));
+		result.workspace_labels = labels.map(l => ({ name: maskSecretsInTextForWeb(l.name), color: l.color }));
 		const base = typeof result.base_ticket_path === 'string' ? result.base_ticket_path : '/';
 		if (base === '/' && summary) {
 			const pill = AnyAgentWebDetails.countPill(summary.children, summary.truncated);
@@ -170,7 +171,11 @@ export class AnyAgentWebDetails {
 				continue;
 			}
 			result.worklogs = worklogEntriesNewestFirst(parseWorklogEntries(text)).slice(0, WORKLOG_MAX_ENTRIES)
-				.map(e => ({ header: e.header, body: e.body.length > WORKLOG_MAX_BODY ? `${e.body.slice(0, WORKLOG_MAX_BODY)}…` : e.body }));
+				.map(e => {
+					// masked before it is cut, so a cut never leaves part of a token
+					const body = maskSecretsInTextForWeb(e.body);
+					return { header: maskSecretsInTextForWeb(e.header), body: body.length > WORKLOG_MAX_BODY ? `${body.slice(0, WORKLOG_MAX_BODY)}…` : body };
+				});
 			return;
 		}
 		result.worklogs = [];
