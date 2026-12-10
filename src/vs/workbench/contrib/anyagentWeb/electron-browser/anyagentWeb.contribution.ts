@@ -28,7 +28,8 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb } from '../common/anyagentWebRequests.js';
+import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, workspacesResultForWeb } from '../common/anyagentWebRequests.js';
+import { WORKSPACE_PINS_STORAGE_KEY } from '../../workspacesExplorer/common/workspacePins.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
 
 registerMainProcessRemoteService(IAnyAgentWebService, ANYAGENT_WEB_CHANNEL);
@@ -421,7 +422,10 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 					return { ok: false, error: typeof result.toolResultError === 'string' ? result.toolResultError : (text || 'The request failed.') };
 				}
 				const data = toolTextToResult(text);
-				const answer: unknown = method === 'getTree' ? treeResultForWeb(data) : data;
+				// UI-112: the workspaces in the Managed Workspaces panel's order (pinned first, like the panel; read only)
+				const answer: unknown = method === 'getTree' ? treeResultForWeb(data)
+					: method === 'listWorkspaces' ? workspacesResultForWeb(data, this.storageService.get(WORKSPACE_PINS_STORAGE_KEY, StorageScope.PROFILE))
+						: data;
 				// UI-111: what the website needs to draw the tree and the ticket page like this app (never fails the answer)
 				try {
 					this.details ??= this.instantiationService.createInstance(AnyAgentWebDetails);

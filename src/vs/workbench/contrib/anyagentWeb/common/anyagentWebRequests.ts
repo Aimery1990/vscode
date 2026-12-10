@@ -7,6 +7,8 @@
  * passes only its known parameters on (anything else in `params` is dropped), so a web request can never change a
  * ticket, run anything or call another tool.
  */
+import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
+
 export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll'];
 
 export const NOT_ALLOWED_FROM_WEB = 'Not allowed from the web';
@@ -184,4 +186,38 @@ export function treeResultForWeb(toolResult: unknown): unknown {
 	const basePath = typeof r.base_ticket_path === 'string' ? r.base_ticket_path : '/';
 	const treeView = typeof r.tree_view === 'string' ? r.tree_view : '';
 	return { workspace_id: r.workspace_id, base_ticket_path: basePath, max_depth: r.max_depth, nodes: treeViewToNodes(treeView, basePath), tree_view: treeView };
+}
+
+/** The id the Managed Workspaces panel pins a workspace by (its `getCanonicalId`): the lower-cased folder path. */
+function workspacePinId(entry: unknown): string {
+	const path = (entry && typeof entry === 'object') ? (entry as Record<string, unknown>).path : undefined;
+	return typeof path === 'string' ? path.toLowerCase() : '';
+}
+
+/**
+ * ANYAG-0588 (UI-112): what listWorkspaces answers, in the order of the desktop's Managed Workspaces panel: the pinned
+ * workspaces first (earliest pin on top, marked `pinned: true`), then the others in the panel's order. Workspaces whose
+ * folder is gone (`missing`) are not in the panel; they stay last and are never marked pinned. `pinsRaw` is the stored
+ * value of WORKSPACE_PINS_STORAGE_KEY. Anything that is not a workspace list is returned as it is.
+ */
+export function workspacesResultForWeb(toolResult: unknown, pinsRaw: string | undefined): unknown {
+	if (!toolResult || typeof toolResult !== 'object' || Array.isArray(toolResult)) {
+		return toolResult;
+	}
+	const r = toolResult as Record<string, unknown>;
+	if (!Array.isArray(r.workspaces)) {
+		return toolResult;
+	}
+	const isMissing = (w: unknown) => !!(w && typeof w === 'object' && (w as Record<string, unknown>).missing);
+	const shown = r.workspaces.filter(w => !isMissing(w));
+	const missing = r.workspaces.filter(w => isMissing(w));
+	const pins = parseWorkspacePins(pinsRaw);
+	const pinned = new Set(pins.map(p => p.id));
+	const ordered = orderByPins(shown, pins, workspacePinId).map(w => {
+		if (w && typeof w === 'object' && pinned.has(workspacePinId(w))) {
+			return { ...(w as Record<string, unknown>), pinned: true };
+		}
+		return w;
+	});
+	return { ...r, workspaces: [...ordered, ...missing] };
 }
