@@ -15,7 +15,7 @@ import {
 } from '../../../../platform/anyagentWeb/common/anyagentWeb.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
-import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { createDecorator, IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { registerMainProcessRemoteService } from '../../../../platform/ipc/electron-browser/services.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INativeHostService } from '../../../../platform/native/common/native.js';
@@ -29,6 +29,7 @@ import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '
 import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb } from '../common/anyagentWebRequests.js';
+import { AnyAgentWebDetails } from './anyagentWebDetails.js';
 
 registerMainProcessRemoteService(IAnyAgentWebService, ANYAGENT_WEB_CHANNEL);
 
@@ -94,6 +95,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	private status: IAnyAgentWebStatus = { state: 'off' };
 	private paired = false;
 	private waiting: IWaitingRequest | undefined;
+	private details: AnyAgentWebDetails | undefined;
 
 	constructor(
 		@IAnyAgentWebService private readonly webService: IAnyAgentWebService,
@@ -106,7 +108,8 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		@ICommandService private readonly commandService: ICommandService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
-		@ILogService private readonly logService: ILogService
+		@ILogService private readonly logService: ILogService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService
 	) {
 		super();
 		this._register(this.webService.onDidChangeStatus(status => {
@@ -418,7 +421,19 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 					return { ok: false, error: typeof result.toolResultError === 'string' ? result.toolResultError : (text || 'The request failed.') };
 				}
 				const data = toolTextToResult(text);
-				return { ok: true, result: method === 'getTree' ? treeResultForWeb(data) : data };
+				const answer: unknown = method === 'getTree' ? treeResultForWeb(data) : data;
+				// UI-111: what the website needs to draw the tree and the ticket page like this app (never fails the answer)
+				try {
+					this.details ??= this.instantiationService.createInstance(AnyAgentWebDetails);
+					if (method === 'getTree') {
+						await this.details.addTreeDetails(answer as Parameters<AnyAgentWebDetails['addTreeDetails']>[0]);
+					} else if (method === 'getTicket' && answer && typeof answer === 'object' && !Array.isArray(answer) && typeof (answer as Record<string, unknown>).ticket_id === 'string') {
+						await this.details.addTicketDetails(answer as Record<string, unknown>);
+					}
+				} catch {
+					this.logService.warn(`[AnyAgentWeb] ${method}: could not add the page details`);
+				}
+				return { ok: true, result: answer };
 			}
 			case 'chatSend':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId }) };

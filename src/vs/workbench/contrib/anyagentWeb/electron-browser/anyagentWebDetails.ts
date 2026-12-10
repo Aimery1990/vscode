@@ -1,0 +1,178 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * ANYAG-0586 (UI-111): the look of the Workspaces tree and the ticket page for AnyAgent Web, so the website draws them
+ * exactly like this app: each tree row's status category, labels, count pill (problems / all levels), failure and
+ * Check markers, removed flag, the type icons and colours (templates first), the workspace label colours, and the
+ * ticket page's type visual and Work Log entries. Read-only: nothing is written, and only what the app shows anyway.
+ */
+
+import { relativePath, joinPath } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
+import { ICustomModulesService } from '../../customModules/common/customModules.js';
+import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
+import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure } from '../../workspacesExplorer/common/ticketFailure.js';
+import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
+import { parseWorklogEntries, worklogEntriesNewestFirst } from '../../workspacesExplorer/common/ticketWorklogPaging.js';
+import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { IAnyAgentWebCountPill, IAnyAgentWebTreeNode } from '../common/anyagentWebRequests.js';
+
+/** At most this many Work Log entries (newest first) and characters per entry go to the website. */
+const WORKLOG_MAX_ENTRIES = 30;
+const WORKLOG_MAX_BODY = 6000;
+
+const NOTHING_HIDDEN = new Set<never>();
+
+export interface IAnyAgentWebTypeVisual {
+	readonly icon: string;
+	readonly color: string;
+}
+
+export class AnyAgentWebDetails {
+	constructor(
+		@IWorkspacesExplorerService private readonly workspacesService: IWorkspacesExplorerService,
+		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
+		@IFileService private readonly fileService: IFileService
+	) { }
+
+	private async workspaceUri(workspaceId: unknown): Promise<URI | undefined> {
+		if (typeof workspaceId !== 'string' || !workspaceId) {
+			return undefined;
+		}
+		const want = workspaceId.trim().toLowerCase();
+		const list: IWorkspaceItem[] = await this.workspacesService.getWorkspaces().catch(() => []);
+		for (const ws of list) {
+			if (ws.isMissing) {
+				continue;
+			}
+			const code = (ws.code || await this.workspacesService.resolveWorkspaceCode(ws.uri).catch(() => '') || '').toLowerCase();
+			if (code && (`${code}-0000` === want || code === want)) {
+				return ws.uri;
+			}
+		}
+		return undefined;
+	}
+
+	private async typeVisuals(wsUri: URI): Promise<CustomModulesVisualMap> {
+		try {
+			return buildCustomModulesVisualMap(await this.customModulesService.getCustomModules(wsUri));
+		} catch {
+			return buildCustomModulesVisualMap([]);
+		}
+	}
+
+	private static visualOf(type: string, map: CustomModulesVisualMap): IAnyAgentWebTypeVisual {
+		const v = resolveTicketTypeVisual(type, map);
+		return { icon: v.icon.id, color: v.color };
+	}
+
+	/** The count pill of a folder's sub-tree, like the tree draws it (mode All Levels, no status filter, no removed). */
+	private static countPill(children: readonly ITicketSubtreeNode[], truncated: boolean): IAnyAgentWebCountPill | undefined {
+		const sub: ITicketSubtreeSummary = { children, truncated };
+		const counts = countSubtree(sub, NOTHING_HIDDEN, false);
+		const pill = describeChildCountPill(counts, 'all');
+		if (!pill) {
+			return undefined;
+		}
+		const problemText = describeProblemsBelow(collectFailingDescendants(sub, NOTHING_HIDDEN, false));
+		const fraction = problemText ? describeFailingFraction(countFailing(sub, NOTHING_HIDDEN, false), 'all', counts) : undefined;
+		if (fraction) {
+			return { text: `${fraction.numerator}/${fraction.denominator}`, problems: fraction.numerator, total: fraction.denominator, tooltip: `${fraction.summary}\n\n${problemText}\n\n${pill.tooltip}` };
+		}
+		return { text: pill.text, tooltip: problemText ? `${problemText}\n\n${pill.tooltip}` : pill.tooltip };
+	}
+
+	/** Adds the tree look to a getTree answer (`treeResultForWeb`); an unknown workspace leaves it as it is. */
+	async addTreeDetails(result: { workspace_id?: unknown; base_ticket_path?: unknown; nodes: IAnyAgentWebTreeNode[] } & Record<string, unknown>): Promise<void> {
+		const wsUri = await this.workspaceUri(result.workspace_id);
+		if (!wsUri) {
+			return;
+		}
+		const map = await this.typeVisuals(wsUri);
+		const summary = await this.workspacesService.getTicketSubtreeSummary(wsUri).catch(() => undefined);
+		const byPath = new Map<string, ITicketSubtreeNode>();
+		const walk = (nodes: readonly ITicketSubtreeNode[]) => {
+			for (const n of nodes) {
+				const rel = n.resource ? relativePath(wsUri, n.resource) : undefined;
+				if (rel) {
+					byPath.set(`/${rel}`.toLowerCase(), n);
+				}
+				walk(n.children);
+			}
+		};
+		walk(summary?.children ?? []);
+
+		const types = new Set<string>();
+		const reads: Promise<void>[] = [];
+		const visit = (nodes: IAnyAgentWebTreeNode[]) => {
+			for (const node of nodes) {
+				types.add(node.ticket_type || 'task');
+				const s = byPath.get(String(node.ticket_path || '').toLowerCase());
+				if (s) {
+					node.status_category = s.category;
+					node.removed = s.removed;
+					const pill = AnyAgentWebDetails.countPill(s.children, !!summary?.truncated);
+					if (pill) {
+						node.count_pill = pill;
+					}
+					if (s.failure) {
+						node.failure = describeTicketFailure({ reasons: s.failure.reasons });
+					}
+					if (s.checkRun) {
+						node.check_run = { state: s.checkRun.state, tooltip: s.checkRun.tooltip };
+					}
+					if (s.resource) {
+						const resource = s.resource;
+						reads.push(this.fileService.readFile(joinPath(resource, '.agents', 'ticket.md')).then(c => {
+							node.labels = readTicketLabels(c.value.toString());
+						}, () => { /* no labels */ }));
+					}
+				}
+				visit(node.children);
+			}
+		};
+		visit(result.nodes);
+		await Promise.all(reads);
+		result.type_visuals = Object.fromEntries([...types].map(t => [t, AnyAgentWebDetails.visualOf(t, map)]));
+		const labels = await this.workspacesService.getWorkspaceLabels(wsUri).catch(() => []);
+		result.workspace_labels = labels.map(l => ({ name: l.name, color: l.color }));
+		const base = typeof result.base_ticket_path === 'string' ? result.base_ticket_path : '/';
+		if (base === '/' && summary) {
+			const pill = AnyAgentWebDetails.countPill(summary.children, summary.truncated);
+			if (pill) {
+				result.workspace_count_pill = pill;
+			}
+		}
+	}
+
+	/** Adds the type visual and the Work Log entries (newest first) to a getTicket answer. */
+	async addTicketDetails(result: Record<string, unknown>): Promise<void> {
+		const wsUri = await this.workspaceUri(result.workspace_id);
+		if (!wsUri) {
+			return;
+		}
+		const type = typeof result.ticket_type === 'string' ? result.ticket_type : 'task';
+		result.type_visual = AnyAgentWebDetails.visualOf(type, await this.typeVisuals(wsUri));
+		const ticketPath = typeof result.ticket_path === 'string' ? result.ticket_path : '';
+		if (!ticketPath || ticketPath.includes('..')) {
+			return;
+		}
+		const folder = ticketPath === '/' ? wsUri : joinPath(wsUri, ...ticketPath.split('/').filter(Boolean));
+		for (const uri of [joinPath(folder, '.agents', 'worklog.md'), joinPath(folder, '.agents', 'work_log.md'), joinPath(folder, 'worklog.md'), joinPath(folder, 'work_log.md')]) {
+			let text: string;
+			try {
+				text = (await this.fileService.readFile(uri)).value.toString();
+			} catch {
+				continue;
+			}
+			result.worklogs = worklogEntriesNewestFirst(parseWorklogEntries(text)).slice(0, WORKLOG_MAX_ENTRIES)
+				.map(e => ({ header: e.header, body: e.body.length > WORKLOG_MAX_BODY ? `${e.body.slice(0, WORKLOG_MAX_BODY)}…` : e.body }));
+			return;
+		}
+		result.worklogs = [];
+	}
+}

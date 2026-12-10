@@ -116,6 +116,26 @@ export interface IAnyAgentWebTreeNode {
 	/** how many child tickets it has; `children` is empty when they were not read (deeper than the asked depth) */
 	child_count: number;
 	children: IAnyAgentWebTreeNode[];
+	// UI-111 (ANYAG-0586): the tree look, added by the app when it knows the workspace (older apps send none of these)
+	/** the status category from the ticket's template (colours the status chip) */
+	status_category?: string;
+	/** hidden in the tree unless "show removed items" is on */
+	removed?: boolean;
+	labels?: string[];
+	/** the count pill (All Levels): `text`, plus `problems` / `total` when tickets below fail or are blocked */
+	count_pill?: IAnyAgentWebCountPill;
+	/** tooltip of the red failure marker */
+	failure?: string;
+	/** last run result of a ticket with Check cards */
+	check_run?: { state: 'passed' | 'failed' | 'notRun'; tooltip: string };
+}
+
+/** UI-111: the child count pill of a tree row, as the Workspaces tree shows it. */
+export interface IAnyAgentWebCountPill {
+	text: string;
+	problems?: string;
+	total?: string;
+	tooltip: string;
 }
 
 const TREE_LINE = /^(\s*(?:[\u2502 ]   )*)[\u251c\u2514]\u2500\u2500 \[[^\]]*\] (\S+) \[([^\]]*)\] (.*) \(Status: (.*?)(?:, (\d+) sub-items)?\)(?: \[CURRENT FOCUS\])?$/;
