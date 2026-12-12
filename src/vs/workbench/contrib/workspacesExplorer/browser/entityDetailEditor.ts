@@ -4,6 +4,11 @@
 
 import { $, addDisposableListener, append, clearNode, Dimension, DisposableResizeObserver, EventType, getActiveElement, getWindow, h, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement, isSVGElement, reset } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { getWCOTitlebarAreaRect, isFullscreen } from '../../../../base/browser/browser.js';
+import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT, hasNativeTitlebar } from '../../../../platform/window/common/window.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { computeWindowControlsInsets, IWindowControlsInsets, NO_WINDOW_CONTROLS_INSETS } from '../common/windowControlsInsets.js';
 import { Mutable } from '../../../../base/common/types.js';
 import { createTrustedTypesPolicy } from '../../../../base/browser/trustedTypes.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -38,7 +43,7 @@ import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagen
 import { hydrateVoiceClipList } from '../../workflowsManager/common/subWorkflowVoiceNoteFiles.js';
 import { inlineVoiceAudioForCopy } from '../common/ticketVoiceNotes.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
-import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
+import { isMacintosh, isNative, isWeb, isWindows } from '../../../../base/common/platform.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { resolveTicketPageLink } from '../common/ticketPageLinks.js';
@@ -15301,7 +15306,7 @@ ${rawErr}
 			const fullscreenBtn = document.createElement('button');
 			fullscreenBtn.type = 'button';
 			fullscreenBtn.style.cssText = 'background: transparent; border: none; color: #cbd5e1; cursor: pointer; display: none; align-items: center; justify-content: center; padding: 2px; opacity: 0.85; flex-shrink: 0;';
-			fullscreenBtn.title = 'Fullscreen Video';
+			fullscreenBtn.title = 'Fullscreen Player';
 			const fsIcon = document.createElement('span');
 			fsIcon.className = 'codicon codicon-screen-full';
 			fsIcon.style.fontSize = '13px';
@@ -15324,6 +15329,10 @@ ${rawErr}
 			let isScrubbing = false;
 			let isCardVideoFullscreen = false;
 			let cardFullscreenOverlayEl: HTMLElement | undefined;
+			/** Where the subtitle panel lives in the card (it moves into the fullscreen player and back, CI-139). */
+			let cardSubtitlesMount: HTMLElement | undefined;
+			const cardFsDisposables = new DisposableStore();
+			this._mediaCleanupFns.push(() => cardFsDisposables.dispose());
 
 			const onCardFsKeyDown = (ev: KeyboardEvent) => {
 				if (!isCardVideoFullscreen) { return; }
@@ -15334,73 +15343,137 @@ ${rawErr}
 				}
 			};
 
+			/** CI-139: room for the window buttons drawn over the page (macOS traffic lights; Windows / Linux controls). */
+			const readWindowControlsInsets = (): IWindowControlsInsets => {
+				const targetWindow = getWindow(mountEl);
+				if (isWeb) {
+					return computeWindowControlsInsets(getWCOTitlebarAreaRect(targetWindow), targetWindow.innerWidth, false, 0);
+				}
+				if (isMacintosh && isFullscreen(targetWindow)) {
+					return NO_WINDOW_CONTROLS_INSETS; // native fullscreen: macOS hides the traffic lights
+				}
+				const customTitlebar = !this._instantiationService.invokeFunction(acc => hasNativeTitlebar(acc.get(IConfigurationService)));
+				if (!customTitlebar) {
+					return NO_WINDOW_CONTROLS_INSETS; // the OS title bar sits above the page
+				}
+				return computeWindowControlsInsets(getWCOTitlebarAreaRect(targetWindow), targetWindow.innerWidth, isMacintosh && isNative, DEFAULT_CUSTOM_TITLEBAR_HEIGHT);
+			};
+
 			const exitCardVideoFullscreen = () => {
 				if (!isCardVideoFullscreen) { return; }
 				isCardVideoFullscreen = false;
+				cardFsDisposables.clear();
 				mainWindow.removeEventListener('keydown', onCardFsKeyDown, true);
 				if (mainWindow.document.fullscreenElement) {
 					mainWindow.document.exitFullscreen().catch(() => { });
 				}
-				const wasPlaying = !videoEl.paused && !videoEl.ended;
+				const activeMedia = getActiveEl();
+				const wasPlaying = !activeMedia.paused && !activeMedia.ended;
 				videoStageWrap.style.flex = '';
 				videoStageWrap.style.minHeight = '';
 				videoStageWrap.style.height = '';
+				videoStageWrap.style.width = '100%';
 				videoEl.style.maxHeight = '360px';
 				videoEl.style.height = '';
 				videoEl.style.objectFit = '';
+				customPlayerBar.style.flex = '';
+				customPlayerBar.style.minWidth = '';
 				try {
 					mountEl.insertBefore(videoStageWrap, audioEl);
 					mountEl.insertBefore(customPlayerBar, audioEl.nextSibling);
 				} catch { }
+				// The subtitle panel goes back under the player bar with its state (mode, current line, dictation answers).
+				if (cardSubtitlesPanel && cardSubtitlesMount) {
+					cardSubtitlesPanel.setFullscreen(undefined);
+					cardSubtitlesMount.appendChild(cardSubtitlesPanel.element);
+					mountEl.insertBefore(cardSubtitlesMount, customPlayerBar.nextSibling);
+				}
 				if (cardFullscreenOverlayEl && cardFullscreenOverlayEl.parentElement) {
 					cardFullscreenOverlayEl.parentElement.removeChild(cardFullscreenOverlayEl);
 				}
 				cardFullscreenOverlayEl = undefined;
 				fsIcon.className = 'codicon codicon-screen-full';
-				fullscreenBtn.title = 'Fullscreen Video';
+				fullscreenBtn.title = 'Fullscreen Player';
 				fullscreenBtn.style.color = '#cbd5e1';
-				if (wasPlaying && videoEl.paused) {
-					videoEl.play().catch(() => { });
+				if (wasPlaying && activeMedia.paused) {
+					activeMedia.play().catch(() => { });
 				}
 			};
 
+			const fsTextButton = (icon: string, label: string, title: string): HTMLButtonElement => {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'monaco-button media-fullscreen-btn';
+				btn.style.cssText = 'padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.22); color: #f8fafc; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; white-space: nowrap;';
+				btn.title = title;
+				const ic = document.createElement('span');
+				ic.className = `codicon codicon-${icon}`;
+				ic.style.fontSize = '12px';
+				const lbl = document.createElement('span');
+				lbl.textContent = label;
+				btn.appendChild(ic);
+				btn.appendChild(lbl);
+				return btn;
+			};
+			const setFsButtonPressed = (btn: HTMLButtonElement, pressed: boolean) => {
+				btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+				btn.style.background = pressed ? 'rgba(0, 122, 204, 0.55)' : 'rgba(255, 255, 255, 0.1)';
+				btn.style.borderColor = pressed ? 'rgba(56, 189, 248, 0.8)' : 'rgba(255, 255, 255, 0.22)';
+			};
+
 			const enterCardVideoFullscreen = () => {
-				if (isCardVideoFullscreen || activeKind !== 'video') { return; }
+				if (isCardVideoFullscreen || !getActiveEl().getAttribute('src')) { return; }
 				isCardVideoFullscreen = true;
-				const wasPlaying = !videoEl.paused && !videoEl.ended;
+				const activeMedia = getActiveEl();
+				const wasPlaying = !activeMedia.paused && !activeMedia.ended;
 				const hostRoot = this._layoutService.mainContainer || mainWindow.document.body;
 				const overlay = document.createElement('div');
 				overlay.className = 'media-player-fullscreen-overlay';
-				overlay.style.cssText = 'position: fixed; inset: 0; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 2147483647; background: rgba(5, 8, 15, 0.96); backdrop-filter: blur(8px); display: flex; flex-direction: column; justify-content: space-between; padding: 16px 24px 20px 24px; box-sizing: border-box; gap: 12px;';
+				// z-index: above the workbench, below notifications (2545), quick input (2550) and dialogs (2575),
+				// so a save dialog or a confirmation opened from the fullscreen player shows on top of it.
+				overlay.style.cssText = 'position: fixed; inset: 0; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 2535; background: rgba(5, 8, 15, 0.96); backdrop-filter: blur(8px); display: flex; flex-direction: column; justify-content: space-between; padding: 16px 24px 20px 24px; box-sizing: border-box; gap: 12px;';
 				hostRoot.appendChild(overlay);
 				cardFullscreenOverlayEl = overlay;
 
 				const topBar = document.createElement('div');
+				topBar.className = 'media-fullscreen-header';
 				topBar.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0;';
+				// CI-139: the overlay covers the custom title bar, where the OS draws the window buttons on top of the
+				// page. Keep the badge / file name and the exit button clear of them (no gap where there are none).
+				const applyInsets = () => {
+					const insets = readWindowControlsInsets();
+					topBar.style.paddingLeft = insets.left > 0 ? `${Math.max(0, insets.left - 24 + 8)}px` : '0px';
+					topBar.style.paddingRight = insets.right > 0 ? `${Math.max(0, insets.right - 24 + 8)}px` : '0px';
+					topBar.style.minHeight = insets.height > 0 ? `${Math.max(0, insets.height - 16)}px` : '';
+					topBar.dataset.windowControlsLeft = String(insets.left);
+					topBar.dataset.windowControlsRight = String(insets.right);
+				};
+				applyInsets();
+				const targetWindow = getWindow(mountEl);
+				cardFsDisposables.add(addDisposableListener(targetWindow, 'resize', applyInsets));
+				const wco = (targetWindow.navigator as Navigator & { windowControlsOverlay?: EventTarget }).windowControlsOverlay;
+				if (wco && typeof wco.addEventListener === 'function') {
+					cardFsDisposables.add(addDisposableListener(wco, 'geometrychange', applyInsets));
+				}
+
 				const titleWrap = document.createElement('div');
 				titleWrap.style.cssText = 'display: flex; align-items: center; gap: 8px; min-width: 0;';
 				const badgeSpan = document.createElement('span');
-				badgeSpan.style.cssText = 'font-size: 10px; font-weight: 700; text-transform: uppercase; padding: 2px 7px; border-radius: 4px; background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.45);';
-				badgeSpan.textContent = mediaKindBadge.textContent || 'VIDEO';
+				badgeSpan.className = 'media-fullscreen-badge';
+				badgeSpan.style.cssText = 'font-size: 10px; font-weight: 700; text-transform: uppercase; padding: 2px 7px; border-radius: 4px; flex-shrink: 0;';
+				badgeSpan.style.background = mediaKindBadge.style.background;
+				badgeSpan.style.color = mediaKindBadge.style.color;
+				badgeSpan.style.border = `1px solid ${mediaKindBadge.style.borderColor}`;
+				badgeSpan.textContent = mediaKindBadge.textContent || activeKind.toUpperCase();
 				const nameSpan = document.createElement('span');
+				nameSpan.className = 'media-fullscreen-name';
 				nameSpan.style.cssText = 'font-size: 13px; font-weight: 600; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
-				nameSpan.textContent = card.getAttribute('data-media-name') || fileNameLabel.textContent || 'Video Player';
+				nameSpan.textContent = card.getAttribute('data-media-name') || fileNameLabel.textContent || 'Media Player';
 				titleWrap.appendChild(badgeSpan);
 				titleWrap.appendChild(nameSpan);
 				topBar.appendChild(titleWrap);
 
-				const closeFsBtn = document.createElement('button');
-				closeFsBtn.type = 'button';
-				closeFsBtn.className = 'monaco-button';
-				closeFsBtn.style.cssText = 'padding: 4px 12px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.22); color: #f8fafc; display: inline-flex; align-items: center; gap: 6px;';
-				closeFsBtn.title = 'Exit Fullscreen (Esc)';
-				const closeIcon = document.createElement('span');
-				closeIcon.className = 'codicon codicon-screen-normal';
-				closeIcon.style.fontSize = '12px';
-				const closeLbl = document.createElement('span');
-				closeLbl.textContent = 'Exit Fullscreen (Esc)';
-				closeFsBtn.appendChild(closeIcon);
-				closeFsBtn.appendChild(closeLbl);
+				const closeFsBtn = fsTextButton('screen-normal', 'Exit Fullscreen (Esc)', 'Exit Fullscreen (Esc)');
 				closeFsBtn.onclick = (ev) => {
 					ev.stopPropagation();
 					exitCardVideoFullscreen();
@@ -15408,23 +15481,135 @@ ${rawErr}
 				topBar.appendChild(closeFsBtn);
 				overlay.appendChild(topBar);
 
-				videoStageWrap.style.flex = '1';
-				videoStageWrap.style.minHeight = '0';
-				videoStageWrap.style.height = '100%';
-				videoEl.style.maxHeight = 'calc(100vh - 130px)';
-				videoEl.style.height = '100%';
-				videoEl.style.objectFit = 'contain';
+				// Middle: the picture (or, for audio, a placeholder) with the caption line under it, and the side panel.
+				const body = document.createElement('div');
+				body.className = 'media-fullscreen-body';
+				body.style.cssText = 'display: flex; flex: 1; min-height: 0; gap: 12px;';
+				overlay.appendChild(body);
+				const stageCol = document.createElement('div');
+				stageCol.style.cssText = 'display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; gap: 10px;';
+				body.appendChild(stageCol);
 
-				overlay.appendChild(videoStageWrap);
-				overlay.appendChild(customPlayerBar);
+				if (activeKind === 'video') {
+					videoStageWrap.style.flex = '1';
+					videoStageWrap.style.minHeight = '0';
+					videoStageWrap.style.height = '';
+					videoEl.style.maxHeight = '100%';
+					videoEl.style.height = '100%';
+					videoEl.style.objectFit = 'contain';
+					stageCol.appendChild(videoStageWrap);
+				} else {
+					const audioStage = document.createElement('div');
+					audioStage.className = 'media-fullscreen-audio-stage';
+					audioStage.title = 'Play / Pause Media';
+					audioStage.style.cssText = 'flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(0, 0, 0, 0.45); cursor: pointer; color: #7dd3fc;';
+					const musicIcon = document.createElement('span');
+					musicIcon.className = 'codicon codicon-music';
+					musicIcon.style.cssText = 'font-size: 64px; opacity: 0.85;';
+					const audioName = document.createElement('span');
+					audioName.style.cssText = 'font-size: 14px; font-weight: 600; color: #e2e8f0; max-width: 80%; text-align: center; word-break: break-all;';
+					audioName.textContent = nameSpan.textContent;
+					audioStage.appendChild(musicIcon);
+					audioStage.appendChild(audioName);
+					audioStage.onclick = (ev) => {
+						ev.stopPropagation();
+						togglePlay();
+					};
+					stageCol.appendChild(audioStage);
+				}
+
+				const subsPanel = cardSubtitlesPanel;
+				let fsSubsButtons: HTMLElement | undefined;
+				if (subsPanel) {
+					const caption = document.createElement('div');
+					caption.className = 'media-fullscreen-caption';
+					caption.style.cssText = 'display: none; min-height: 46px; flex-shrink: 0; align-items: center; justify-content: center; padding: 8px 16px; border-radius: 6px; background: rgba(0, 0, 0, 0.55); font-size: 20px; line-height: 1.45; color: #f8fafc; text-align: center; font-weight: 500;';
+					stageCol.appendChild(caption);
+
+					const side = document.createElement('div');
+					side.className = 'media-fullscreen-side';
+					side.style.cssText = 'display: none; flex-direction: column; width: min(440px, 40vw); flex-shrink: 0; min-height: 0;';
+					body.appendChild(side);
+					side.appendChild(subsPanel.element);
+					subsPanel.setFullscreen(caption);
+					cardSubtitlesMount?.remove();
+
+					let sideOpen = subsPanel.getMode() !== 'single';
+					fsSubsButtons = document.createElement('div');
+					fsSubsButtons.className = 'media-fullscreen-subtitle-buttons';
+					fsSubsButtons.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0;';
+					const captionsBtn = fsTextButton('symbol-string', 'Subtitles', 'Show the current subtitle line under the picture');
+					const transcriptBtn = fsTextButton('list-flat', 'Transcript', 'Side panel with all subtitles; the current line is highlighted (click a line to jump)');
+					const dictationBtn = fsTextButton('keyboard', 'Dictation', 'Side panel for dictation practice: type what you hear and compare');
+					const downloadBtn = fsTextButton('desktop-download', 'Download Subtitles', 'Save the subtitles as an SRT or VTT file');
+					for (const b of [captionsBtn, transcriptBtn, dictationBtn, downloadBtn]) {
+						fsSubsButtons.appendChild(b);
+					}
+					const syncSubsButtons = () => {
+						const mode = subsPanel.getMode();
+						side.style.display = sideOpen ? 'flex' : 'none';
+						setFsButtonPressed(captionsBtn, subsPanel.captionsVisible());
+						captionsBtn.style.opacity = mode === 'dictation' ? '0.55' : '1';
+						captionsBtn.title = mode === 'dictation' ? 'Subtitle line under the picture (hidden during dictation)' : 'Show the current subtitle line under the picture';
+						setFsButtonPressed(transcriptBtn, sideOpen && mode === 'scroll');
+						setFsButtonPressed(dictationBtn, sideOpen && mode === 'dictation');
+						const hasSubs = subsPanel.hasSubtitles();
+						downloadBtn.disabled = !hasSubs;
+						downloadBtn.style.opacity = hasSubs ? '1' : '0.45';
+						downloadBtn.style.cursor = hasSubs ? 'pointer' : 'default';
+					};
+					const openSide = (mode: 'scroll' | 'dictation') => {
+						if (sideOpen && subsPanel.getMode() === mode) {
+							sideOpen = false;
+						} else {
+							sideOpen = true;
+							if (subsPanel.getMode() !== mode) {
+								subsPanel.setMode(mode);
+							}
+						}
+						syncSubsButtons();
+						// The list keeps the current line in view after the panel became visible.
+						subsPanel.setFullscreen(caption);
+					};
+					captionsBtn.onclick = (ev) => {
+						ev.stopPropagation();
+						subsPanel.setCaptionsVisible(!subsPanel.captionsVisible());
+					};
+					transcriptBtn.onclick = (ev) => {
+						ev.stopPropagation();
+						openSide('scroll');
+					};
+					dictationBtn.onclick = (ev) => {
+						ev.stopPropagation();
+						openSide('dictation');
+					};
+					downloadBtn.onclick = (ev) => {
+						ev.stopPropagation();
+						subsPanel.exportSubtitles().catch(() => { });
+					};
+					cardFsDisposables.add(subsPanel.onDidChangeState(syncSubsButtons));
+					syncSubsButtons();
+					subsPanel.setFullscreen(caption);
+				}
+
+				const bottom = document.createElement('div');
+				bottom.className = 'media-fullscreen-controls';
+				bottom.style.cssText = 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0;';
+				customPlayerBar.style.flex = '1';
+				customPlayerBar.style.minWidth = '320px';
+				bottom.appendChild(customPlayerBar);
+				if (fsSubsButtons) {
+					bottom.appendChild(fsSubsButtons);
+				}
+				overlay.appendChild(bottom);
 
 				fsIcon.className = 'codicon codicon-screen-normal';
 				fullscreenBtn.title = 'Exit Fullscreen (Esc)';
 				fullscreenBtn.style.color = '#38bdf8';
 
 				mainWindow.addEventListener('keydown', onCardFsKeyDown, true);
-				if (wasPlaying && videoEl.paused) {
-					videoEl.play().catch(() => { });
+				if (wasPlaying && activeMedia.paused) {
+					activeMedia.play().catch(() => { });
 				}
 			};
 
@@ -15557,6 +15742,7 @@ ${rawErr}
 				if (!info.isRecognizedMedia) {
 					videoStageWrap.style.display = 'none';
 					customPlayerBar.style.display = 'none';
+					fullscreenBtn.style.display = 'none';
 					showErr(`Unsupported file "${finalName}": Please select a supported audio or video format (MP3, MP4, WAV, M4A, AAC, OGG, FLAC, WebM, MOV, etc.).`);
 					return;
 				}
@@ -15565,13 +15751,9 @@ ${rawErr}
 				cardBlobUrl = URL.createObjectURL(typedBlob);
 
 				const targetEl = getActiveEl();
-				if (activeKind === 'video') {
-					videoStageWrap.style.display = 'flex';
-					fullscreenBtn.style.display = 'inline-flex';
-				} else {
-					videoStageWrap.style.display = 'none';
-					fullscreenBtn.style.display = 'none';
-				}
+				videoStageWrap.style.display = activeKind === 'video' ? 'flex' : 'none';
+				// CI-139: audio has a fullscreen player too (subtitles, transcript and dictation without the card around them)
+				fullscreenBtn.style.display = 'inline-flex';
 				customPlayerBar.style.display = 'flex';
 
 				targetEl.src = cardBlobUrl;
@@ -15950,6 +16132,7 @@ ${rawErr}
 				const ownerTicketFile = this._ticketFileUri?.toString();
 				const subsMount = $('div.media-subtitles-mount', { style: 'width: 100%;' });
 				mountEl.insertBefore(subsMount, customPlayerBar.nextSibling);
+				cardSubtitlesMount = subsMount;
 				const panel = this._instantiationService.createInstance(MediaSubtitlesPanel, subsMount, {
 					ticketFolder: this._isPreviewMode ? undefined : this._entityUri,
 					fieldKey,

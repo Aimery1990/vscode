@@ -4,6 +4,7 @@
 
 import { $, addDisposableListener, append, clearNode, getWindow, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -91,6 +92,8 @@ export class MediaSubtitlesPanel extends Disposable {
 	private units: IDictationUnit[] = [];
 	private unitIndex = 0;
 	private lastShownIndex = -2;
+	/** The scrolling row drawn as current (kept apart from lastShownIndex, which is reset to force a redraw). */
+	private highlightedRow = -1;
 	private revealed = false;
 	private checkedText: string | undefined;
 	private mode: SubtitleDisplayMode;
@@ -103,6 +106,13 @@ export class MediaSubtitlesPanel extends Disposable {
 	private readonly frame = this._register(new MutableDisposable());
 	private readonly rowListeners = this._register(new DisposableStore());
 	private readonly saveScheduler: RunOnceScheduler;
+	/** Fullscreen player (CI-139): the caption line under the picture, and whether the viewer wants it shown. */
+	private fsCaption: HTMLElement | undefined;
+	private captionsOn = true;
+	private lastCaptionIndex = -2;
+	private readonly _onDidChangeState = this._register(new Emitter<void>());
+	/** Fires when the mode, the subtitles or the caption setting changed (the fullscreen buttons follow it). */
+	readonly onDidChangeState: Event<void> = this._onDidChangeState.event;
 
 	constructor(
 		container: HTMLElement,
@@ -188,14 +198,7 @@ export class MediaSubtitlesPanel extends Disposable {
 		for (const mode of ['single', 'scroll', 'dictation'] as const) {
 			this._register(addDisposableListener(this.modeBtns[mode], 'click', e => {
 				e.stopPropagation();
-				this.mode = mode;
-				this.lastShownIndex = -2;
-				if (mode === 'dictation' && this.units.length > 0) {
-					this.selectUnit(findUnitAt(this.units, this.currentTime()));
-				}
-				this.syncControls();
-				this.render();
-				this.scheduleSave();
+				this.setMode(mode);
 			}));
 		}
 		this._register(addDisposableListener(this.prevBtn, 'click', e => { e.stopPropagation(); this.goToUnit(this.unitIndex - 1, true); }));
@@ -244,6 +247,67 @@ export class MediaSubtitlesPanel extends Disposable {
 			dictationAutoPause: this.autoPause,
 			dictation: this.answers
 		};
+	}
+
+	/** The panel's root element (CI-139: moved into the fullscreen player and back, so all state stays). */
+	get element(): HTMLElement {
+		return this.root;
+	}
+
+	getMode(): SubtitleDisplayMode {
+		return this.mode;
+	}
+
+	hasSubtitles(): boolean {
+		return this.segments.length > 0;
+	}
+
+	/** Same as clicking a mode button: Single line, Scrolling or Dictation. */
+	setMode(mode: SubtitleDisplayMode): void {
+		this.mode = mode;
+		this.lastShownIndex = -2;
+		if (mode === 'dictation' && this.units.length > 0) {
+			this.selectUnit(findUnitAt(this.units, this.currentTime()));
+		}
+		this.syncControls();
+		this.render();
+		this.scheduleSave();
+	}
+
+	/** Same as the Export button: saves the subtitles as SRT or VTT. */
+	exportSubtitles(): Promise<void> {
+		return this.onExport();
+	}
+
+	captionsVisible(): boolean {
+		return this.captionsOn;
+	}
+
+	/** Fullscreen caption line on / off (never shown in Dictation: it would give the answer away). */
+	setCaptionsVisible(visible: boolean): void {
+		this.captionsOn = visible;
+		this.lastCaptionIndex = -2;
+		this.syncControls();
+		this.render();
+	}
+
+	/**
+	 * CI-139: the player went fullscreen (`caption` = the line under the picture) or back (`undefined`).
+	 * The caller moves {@link element} into the fullscreen side panel; here the views adapt: the single line
+	 * is shown under the picture instead of in the panel, and the scrolling list takes the panel's full height.
+	 */
+	setFullscreen(caption: HTMLElement | undefined): void {
+		this.fsCaption = caption;
+		this.root.style.height = caption ? '100%' : '';
+		this.root.style.boxSizing = caption ? 'border-box' : '';
+		this.root.style.overflowY = caption ? 'auto' : '';
+		this.scrollView.style.maxHeight = caption ? 'none' : '240px';
+		this.scrollView.style.flex = caption ? '1 1 auto' : '';
+		this.scrollView.style.minHeight = caption ? '120px' : '';
+		this.lastShownIndex = -2;
+		this.lastCaptionIndex = -2;
+		this.syncControls();
+		this.render();
 	}
 
 	private scheduleSave(): void {
@@ -547,9 +611,37 @@ export class MediaSubtitlesPanel extends Disposable {
 		this.unitSelect.value = this.unitKind;
 		this.secondsInput.value = String(this.unitSeconds);
 		show(this.secondsInput, this.unitKind === 'seconds', 'inline-block');
-		show(this.singleView, hasSubs && this.mode === 'single');
+		show(this.singleView, hasSubs && this.mode === 'single' && !this.fsCaption);
 		show(this.scrollView, hasSubs && this.mode === 'scroll');
 		show(this.dictationView, hasSubs && this.mode === 'dictation');
+		if (this.fsCaption) {
+			show(this.fsCaption, hasSubs && this.captionsOn && this.mode !== 'dictation');
+		}
+		this._onDidChangeState.fire();
+	}
+
+	/** The line to show at `t`: the one playing, or the previous one during a short pause. */
+	private currentLineIndex(t: number): number {
+		const idx = findSegmentAt(this.segments, t);
+		if (idx >= 0) {
+			return idx;
+		}
+		const last = findLastStartedSegment(this.segments, t);
+		// Keep the previous line during short pauses.
+		return last >= 0 && t - this.segments[last].end < 0.8 ? last : -1;
+	}
+
+	private renderCaption(t: number): void {
+		const caption = this.fsCaption;
+		if (!caption || !this.captionsOn || this.mode === 'dictation') {
+			return;
+		}
+		const idx = this.currentLineIndex(t);
+		if (idx !== this.lastCaptionIndex) {
+			this.lastCaptionIndex = idx;
+			caption.textContent = idx >= 0 ? this.segments[idx].text : '\u2026';
+			caption.style.opacity = idx >= 0 ? '1' : '0.35';
+		}
 	}
 
 	private render(): void {
@@ -557,13 +649,9 @@ export class MediaSubtitlesPanel extends Disposable {
 			return;
 		}
 		const t = this.currentTime();
+		this.renderCaption(t);
 		if (this.mode === 'single') {
-			let idx = findSegmentAt(this.segments, t);
-			if (idx < 0) {
-				const last = findLastStartedSegment(this.segments, t);
-				// Keep the previous line during short pauses.
-				idx = last >= 0 && t - this.segments[last].end < 0.8 ? last : -1;
-			}
+			const idx = this.currentLineIndex(t);
 			if (idx !== this.lastShownIndex) {
 				this.lastShownIndex = idx;
 				this.singleText.textContent = idx >= 0 ? this.segments[idx].text : '\u2026';
@@ -572,11 +660,12 @@ export class MediaSubtitlesPanel extends Disposable {
 		} else if (this.mode === 'scroll') {
 			const idx = findLastStartedSegment(this.segments, t);
 			if (idx !== this.lastShownIndex) {
-				const prev = this.scrollRows[this.lastShownIndex];
-				if (prev) {
+				const prev = this.scrollRows[this.highlightedRow];
+				if (prev && this.highlightedRow !== idx) {
 					this.styleRow(prev, false);
 				}
 				this.lastShownIndex = idx;
+				this.highlightedRow = idx;
 				const row = this.scrollRows[idx];
 				if (row) {
 					this.styleRow(row, true);
@@ -597,6 +686,7 @@ export class MediaSubtitlesPanel extends Disposable {
 	private buildScrollRows(): void {
 		clearNode(this.scrollView);
 		this.rowListeners.clear();
+		this.highlightedRow = -1;
 		this.scrollRows = this.segments.map(seg => {
 			const row = append(this.scrollView, $('div.media-subs-row', { title: 'Click to play from here', style: 'display: flex; gap: 8px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 12.5px; line-height: 1.45; border-left: 2px solid transparent;' },
 				$('span', { style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; color: #7dd3fc; opacity: 0.8; flex-shrink: 0; padding-top: 2px;' }, formatClock(seg.start)),
