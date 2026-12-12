@@ -2902,7 +2902,7 @@ export class TicketDataEngine {
 					content = content.replace(propRegex, () => `  - **${listKey}**: ${updatedJson}`);
 				} else {
 					if (/^-\s*\*\*Self Defined Data Value\*\*:/m.test(content)) {
-						content = content.replace(/(^-\s*\*\*Self Defined Data Value\**:)/m, (_m, p1) => `${p1}\n  - **${listKey}**: ${updatedJson}`);
+						content = content.replace(/(^-\s*\*\*Self Defined Data Value\**:)(?:[ \t]*None[ \t]*$)?/m, (_m, p1) => `${p1}\n  - **${listKey}**: ${updatedJson}`);
 					} else if (/### Self Defined Data Value/m.test(content)) {
 						content = content.replace(/(### Self Defined Data Value:?\n)/m, (_m, p1) => `${p1}  - **${listKey}**: ${updatedJson}\n`);
 					} else {
@@ -2927,7 +2927,7 @@ export class TicketDataEngine {
 				content = content.replace(listRegex, (_m, p1, p2) => `${p1}${p2}${newCardBlock}`);
 			} else {
 				if (/^-\s*\*\*Self Defined Data Value\*\*:/m.test(content)) {
-					content = content.replace(/(^-\s*\*\*Self Defined Data Value\**:)/m, (_m, p1) => `${p1}\n  - **${listKey}**: ${newCardBlock}`);
+					content = content.replace(/(^-\s*\*\*Self Defined Data Value\**:)(?:[ \t]*None[ \t]*$)?/m, (_m, p1) => `${p1}\n  - **${listKey}**: ${newCardBlock}`);
 				} else if (/### Self Defined Data Value/m.test(content)) {
 					content = content.replace(/(### Self Defined Data Value:?\n)/m, (_m, p1) => `${p1}  - **${listKey}**: ${newCardBlock}`);
 				} else if (report) {
@@ -2998,7 +2998,7 @@ export class TicketDataEngine {
 				content = content.replace(propRegex, () => `  - **${key}**: ${valStr}`);
 			} else {
 				if (/^-\s*\*\*Self Defined Data Value\*\*:/m.test(content)) {
-					content = content.replace(/(^-\s*\*\*Self Defined Data Value\**:)/m, (_m, p1) => `${p1}\n  - **${key}**: ${valStr}`);
+					content = content.replace(/(^-\s*\*\*Self Defined Data Value\**:)(?:[ \t]*None[ \t]*$)?/m, (_m, p1) => `${p1}\n  - **${key}**: ${valStr}`);
 				} else if (/### Self Defined Data Value/m.test(content)) {
 					content = content.replace(/(### Self Defined Data Value:?\n)/m, (_m, p1) => `${p1}  - **${key}**: ${valStr}\n`);
 				} else {
@@ -3020,7 +3020,7 @@ export class TicketDataEngine {
 			return content.replace(propRegex, () => `  - **${key}**: ${valueText}`);
 		}
 		if (/^-\s*\*\*Self Defined Data Value\*\*:/m.test(content)) {
-			return content.replace(/(^-\s*\*\*Self Defined Data Value\**:)/m, (_m, p1) => `${p1}\n  - **${key}**: ${valueText}`);
+			return content.replace(/(^-\s*\*\*Self Defined Data Value\**:)(?:[ \t]*None[ \t]*$)?/m, (_m, p1) => `${p1}\n  - **${key}**: ${valueText}`);
 		}
 		if (/### Self Defined Data Value/m.test(content)) {
 			return content.replace(/(### Self Defined Data Value:?\n)/m, (_m, p1) => `${p1}  - **${key}**: ${valueText}\n`);

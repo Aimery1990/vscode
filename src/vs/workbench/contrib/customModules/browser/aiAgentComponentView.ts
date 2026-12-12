@@ -108,7 +108,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const modelBox = field(root, 'Model');
 	const modelRow = append(modelBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
 	const credSelect = append(modelRow, $('select.ai-agent-credential-select', { style: `${INPUT_STYLE} flex: 1 1 180px; width: auto;`, 'aria-label': 'Provider and credential' })) as HTMLSelectElement;
-	append(credSelect, $('option', { value: '' }, options.defaultModelLabel || 'Default model'));
+	append(credSelect, $('option', { value: '' }, fb.targetProvider || fb.targetCredentialId ? `Template setting (${fb.targetProvider || 'credential'})` : (options.defaultModelLabel || 'Default model')));
 	for (const c of options.modelChoices ?? []) {
 		append(credSelect, $('option', { value: c.credentialId }, `${c.name} (${c.providerId})`));
 	}
@@ -123,7 +123,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			append(datalist, $('option', { value: m }));
 		}
 		modelInput.disabled = ro || !credSelect.value;
-		modelInput.placeholder = credSelect.value ? 'Model ID (empty: the first model of this credential)' : 'Uses the default model';
+		modelInput.placeholder = credSelect.value ? 'Model ID (empty: the first model of this credential)' : (fb.targetModel ? `${fb.targetModel} (template)` : 'Uses the default model');
 	};
 	credSelect.value = config.targetCredentialId ?? '';
 	if (credSelect.value !== (config.targetCredentialId ?? '')) {
