@@ -1102,9 +1102,7 @@ export async function createOrEditAgentDialog(
 								'data-field-type': field.type,
 								style: 'display: flex; flex-direction: column; gap: 8px; border: 1px solid rgba(59, 130, 246, 0.25); background: rgba(59, 130, 246, 0.04); border-radius: 8px; padding: 10px 12px;'
 							}));
-							const targetDesc = field.targetMode === 'agent'
-								? `Agent: ${field.targetAgentName || field.targetAgentId || 'Default'}`
-								: `Model: ${field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash')}`;
+							const targetDesc = `Model: ${field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash')}`;
 							const topRow = append(promptBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px;' }));
 							append(topRow, $('span', { style: 'font-size: 10.5px; opacity: 0.85; font-weight: 600; color: #60a5fa;' }, `AI Instruction (${targetDesc})`));
 
@@ -1146,11 +1144,8 @@ export async function createOrEditAgentDialog(
 									userPrompt: userPromptVal,
 									preInjectedPrompt: preInjectedText,
 									prompt: combinedPrompt,
-									targetMode: field.targetMode || 'model',
 									targetProvider: field.targetProvider || (field.targetModel ? '' : (getGlobalDefaultModel()?.providerId || '')),
 									targetModel: field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash'),
-									targetAgentId: field.targetAgentId || '',
-									targetAgentName: field.targetAgentName || '',
 									output: '',
 									lastExecuted: ''
 								};
@@ -1512,7 +1507,7 @@ export async function createOrEditAgentDialog(
 						customMetadata[fieldLabel] = JSON.stringify(bData);
 					} else if (inputEl.classList.contains('prompt-field-container')) {
 						const getPData = fieldRefs.getPromptData;
-						const pData = getPData ? getPData() : { prompt: '', targetMode: 'model' };
+						const pData = getPData ? getPData() : { prompt: '' };
 						customMetadata[fieldLabel] = JSON.stringify(pData);
 					} else if (inputEl.classList.contains('tts-field-container')) {
 						const getTData = fieldRefs.getTtsData;

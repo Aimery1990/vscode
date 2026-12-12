@@ -13,6 +13,8 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
+import { ILanguageModelToolsService } from '../../../chat/common/tools/languageModelToolsService.js';
+import { FakeLlmTransport } from '../../../aiAgent/test/browser/fakeLlmTransport.js';
 import { COMPONENT_SPECS, IComponentSpec } from '../../../customModules/common/componentRegistry.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
 import { CustomFieldType, ICustomField, ICustomModule, IEntityPersistenceService, IGitRunResult, IShellRunResult } from '../../../entityPersistence/common/entityPersistence.js';
@@ -62,6 +64,7 @@ function componentOf(spec: IComponentSpec): ICustomField {
 		get_outputs: { wfTicketTarget: 'X-9' },
 		get_ticket: { wfTicketId: 'X-9', wfTicketTarget: 'X-9' },
 		prompt: { defaultContent: 'Summarize the notes.', defaultUserPrompt: '', defaultUserPrompts: [] },
+		ai_agent: { agentGoal: 'Summarize the notes.', targetProvider: 'custom-openai', targetModel: 'fake-model' },
 		// "Run in flow" on: a commentary-only Voice Note is skipped by both runs (the ticket run and the workflow engine)
 		voice_note: { voiceRunInFlow: true, voiceClips: [], voiceTranscript: 'note text' },
 		sub_workflow: { subWorkflowId: 'SW-1' },
@@ -96,7 +99,14 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 		module = { id: 'parity', name: 'Parity', color: '#06b6d4', fields: [] };
 		const services = new Map<unknown, unknown>([
 			[IHumanDecisionService, { request: async () => ({ ...DECISION }) }],
-			[IAgentCredentialService, { synthesizeSpeech: async () => ({ success: true, audioBuffer: new Uint8Array([1, 2, 3]), format: 'mp3' }) }]
+			[IAgentCredentialService, {
+				synthesizeSpeech: async () => ({ success: true, audioBuffer: new Uint8Array([1, 2, 3]), format: 'mp3' }),
+				// CI-140: the AI Agent card's model (a scripted local model, see aiAgentTransportForTests)
+				getCredentials: async () => [{ id: 'fake', name: 'Fake', providerId: 'custom-openai', customUrl: 'http://127.0.0.1:9/v1', createdAt: 0, cachedModels: ['fake-model'] }],
+				getDefaultModel: () => undefined,
+				getApiKey: async () => 'k'
+			}],
+			[ILanguageModelToolsService, { getTool: () => undefined, invokeTool: async () => ({ content: [] }) }]
 		]);
 		const accessor: ServicesAccessor = {
 			get: <T>(id: unknown): T => {
@@ -132,6 +142,7 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 		target._extractWebContentWithRetry = async () => ({ title: 'Page', content: PAGE, attempts: 1, retryLogs: [] });
 		target._ensureMediaSubtitles = async () => ({ doc: { segments: SUBTITLES.map(s => ({ ...s })) }, subtitlesFile: 'attachments/subtitles_media.json', extracted: false, log: 'Subtitles: using the saved file (stub).' });
 		target._executePrompt = async () => promptAnswer;
+		target.aiAgentTransportForTests = new FakeLlmTransport(() => ({ text: promptAnswer }));
 		target.executeGitComponent = async () => gitResult();
 		target.executeShellComponent = async () => shellResult();
 		target.executeHttpRequest = async () => ({ ok: true, status: 200, statusText: 'OK', headers: {}, data: { a: 1 }, body: { a: 1 }, rawText: '{"a":1}', method: 'GET', url: 'https://api.test', durationMs: 1 });

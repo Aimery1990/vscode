@@ -1,0 +1,164 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { listenStream } from '../../../../../base/common/stream.js';
+import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
+import { AgentEffort, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+
+/*
+ * CI-140: what the provider adapters share: the HTTP transport (the same request service Agent Central uses, so a test
+ * can pass a scripted fake), reading a streamed body, SSE `data:` lines and error texts. Error texts never contain the
+ * request headers (the API key is only sent there).
+ */
+
+/** The part of IRequestService the loop uses. */
+export interface ILlmTransport {
+	request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext>;
+}
+
+/** An HTTP error of a provider (status and the provider's message). */
+export class LlmHttpError extends Error {
+	constructor(readonly status: number | undefined, message: string) {
+		super(message);
+	}
+}
+
+/** Reads a whole response body; `onChunk` gets each piece as it arrives. Resolves (with what came) when cancelled. */
+export function readBody(response: IRequestContext, token: CancellationToken, onChunk?: (text: string) => void): Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		let body = '';
+		const store = new DisposableStore();
+		store.add(token.onCancellationRequested(() => { store.dispose(); resolve(body); }));
+		listenStream(response.stream, {
+			onData: (chunk: VSBuffer) => {
+				const text = chunk.toString();
+				body += text;
+				try { onChunk?.(text); } catch { /* a listener problem never breaks the read */ }
+			},
+			onError: err => { store.dispose(); reject(err); },
+			onEnd: () => { store.dispose(); resolve(body); }
+		}, token);
+	});
+}
+
+/** Splits SSE text into the JSON of its `data:` lines (`[DONE]` and lines that are not JSON are skipped). */
+export class SseParser {
+	private buffer = '';
+	constructor(private readonly onJson: (json: Record<string, unknown>) => void) { }
+
+	push(text: string): void {
+		this.buffer += text;
+		const lines = this.buffer.split('\n');
+		this.buffer = lines.pop() || '';
+		for (const line of lines) {
+			this.line(line);
+		}
+	}
+
+	end(): void {
+		if (this.buffer) {
+			this.line(this.buffer);
+			this.buffer = '';
+		}
+	}
+
+	private line(line: string): void {
+		const trimmed = line.trim();
+		if (!trimmed.startsWith('data:')) {
+			return;
+		}
+		const data = trimmed.slice(5).trim();
+		if (!data || data === '[DONE]') {
+			return;
+		}
+		try {
+			const json = JSON.parse(data);
+			if (json && typeof json === 'object') {
+				this.onJson(json);
+			}
+		} catch { /* not JSON */ }
+	}
+}
+
+/** The provider's error message of a failed response body. */
+export function errorMessageFromBody(status: number | undefined, body: string, providerName: string): string {
+	let detailed = '';
+	if (body) {
+		try {
+			const json = JSON.parse(body);
+			if (json?.error?.message) {
+				detailed = json.error.message;
+			} else if (typeof json?.error === 'string') {
+				detailed = json.error;
+			} else if (json?.message) {
+				detailed = json.message;
+			}
+		} catch {
+			detailed = body.slice(0, 300);
+		}
+	}
+	return detailed ? `HTTP ${status} Error from ${providerName}: ${detailed}` : `HTTP ${status} Error from ${providerName}.`;
+}
+
+export function isHttpOk(response: IRequestContext): boolean {
+	const s = response.res.statusCode;
+	return !s || (s >= 200 && s < 300);
+}
+
+/** POST JSON; a non-2xx answer becomes an {@link LlmHttpError} with the provider's message. */
+export async function postJson(transport: ILlmTransport, url: string, headers: Record<string, string>, body: object, token: CancellationToken, providerName: string, callSite: string): Promise<IRequestContext> {
+	const response = await transport.request({ type: 'POST', url, headers, data: JSON.stringify(body), callSite }, token);
+	if (!isHttpOk(response)) {
+		const text = await readBody(response, token);
+		throw new LlmHttpError(response.res.statusCode, errorMessageFromBody(response.res.statusCode, text, providerName));
+	}
+	return response;
+}
+
+/** What the loop asks an adapter to do in one step. */
+export interface ITurnContext {
+	readonly token: CancellationToken;
+	onText(text: string): void;
+	onThinking(text: string): void;
+	onNotice(text: string): void;
+}
+
+/** One model answer. */
+export interface IModelTurn {
+	readonly text: string;
+	readonly toolCalls: readonly IAgentToolCall[];
+	/** Reported by the provider; undefined when it did not report it. */
+	readonly usage?: { readonly input: number; readonly output: number };
+}
+
+/** A provider conversation: sends it, remembers the model's answers (with what the provider needs replayed). */
+export interface ILlmAdapter {
+	runTurn(ctx: ITurnContext): Promise<IModelTurn>;
+	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void;
+}
+
+export interface ILlmAdapterOptions {
+	readonly transport: ILlmTransport;
+	readonly provider: IAgentLoopProvider;
+	readonly systemPrompt: string;
+	readonly userMessage: string;
+	readonly tools: readonly IAgentLoopTool[];
+	readonly effort: AgentEffort;
+}
+
+export function parseArgs(text: string | undefined): Record<string, unknown> {
+	try {
+		const v = JSON.parse(text || '{}');
+		return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+	} catch {
+		return {};
+	}
+}
+
+export function newCallId(prefix = 'call'): string {
+	return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+}

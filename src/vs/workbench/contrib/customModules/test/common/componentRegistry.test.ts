@@ -206,7 +206,7 @@ suite('validateComponentConfig', () => {
 
 	test('AI / media family: prompt, tts, media_player', () => {
 		assert.deepStrictEqual(codes('prompt', { defaultUserPrompts: ['a', 'b'], targetModel: 'gpt-4o' }), []);
-		assert.deepStrictEqual(codes('prompt', { targetMode: 'agent' }), ['notWritable:targetMode']);
+		assert.deepStrictEqual(codes('prompt', { promptPreInjectedVisible: true }), ['notWritable:promptPreInjectedVisible']);
 		assert.deepStrictEqual(codes('tts', { ttsFormat: 'flac' }), ['enum:ttsFormat']);
 		assert.deepStrictEqual(codes('media_player', { mediaSubtitleDisplayMode: 'dictation', mediaDictationAutoPause: 'false', mediaSubtitleProvider: '' }), []);
 		assert.deepStrictEqual(codes('media_player', { mediaDictationUnit: 'words' }), ['enum:mediaDictationUnit']);

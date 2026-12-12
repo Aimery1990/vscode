@@ -1,0 +1,284 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
+import { IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
+import { errorMessageFromBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, parseArgs, readBody, SseParser } from './llmHttp.js';
+
+/*
+ * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
+ * OpenAI-compatible endpoint. Chat Completions (streamed) with the fallbacks Agent Central learned in real use (moved
+ * here unchanged): a model that wants `reasoning_effort: "none"` with tools, a model that rejects the system role, a
+ * model that only works on /v1/responses, and a model without tool calling. The Responses API path keeps the model's
+ * reasoning items and sends them back with the tool results.
+ */
+
+export const OPENAI_DEFAULT_BASE_URL = 'https://api.openai.com/v1';
+
+/** The base URL without a trailing /chat/completions, /responses or /completions. */
+export function cleanOpenAiBase(baseUrl: string | undefined): string {
+	return (baseUrl || OPENAI_DEFAULT_BASE_URL).replace(/\/chat\/completions\/?$/, '').replace(/\/responses\/?$/, '').replace(/\/completions\/?$/, '').replace(/\/$/, '');
+}
+
+interface IChatMessage {
+	role: 'system' | 'user' | 'assistant' | 'tool';
+	content: string;
+	tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
+	tool_call_id?: string;
+}
+
+function providerLabel(providerId: string): string {
+	return providerId === 'aliyun' ? 'ALIBABA CLOUD MODEL STUDIO' : 'OPENAI API';
+}
+
+export class OpenAiResponsesAdapter implements ILlmAdapter {
+	private readonly input: unknown[];
+	private disableTools = false;
+	private effort: IEffortParams;
+	private noticeSent = false;
+
+	constructor(private readonly options: ILlmAdapterOptions, effort?: IEffortParams) {
+		this.input = [{ role: 'user', content: options.userMessage }];
+		this.effort = effort ?? effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
+	}
+
+	private body(): object {
+		const tools = this.options.tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.inputSchema }));
+		return {
+			model: this.options.provider.model,
+			...(this.options.systemPrompt ? { instructions: this.options.systemPrompt } : {}),
+			input: this.input,
+			tools: (!this.disableTools && tools.length > 0) ? tools : undefined,
+			...(this.effort.responses ? { reasoning: this.effort.responses } : {})
+		};
+	}
+
+	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
+		const url = `${cleanOpenAiBase(this.options.provider.baseUrl)}/responses`;
+		const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.options.provider.apiKey}` };
+		const name = providerLabel(this.options.provider.providerId);
+		const send = (callSite: string) => this.options.transport.request({ type: 'POST', url, headers, data: JSON.stringify(this.body()), callSite }, ctx.token);
+		let resp = await send('aiAgent.openai.responses');
+		for (let attempt = 0; attempt < 3 && !isHttpOk(resp); attempt++) {
+			const err = errorMessageFromBody(resp.res.statusCode, await readBody(resp, ctx.token), name);
+			const lower = err.toLowerCase();
+			if (this.effort.responses && isEffortRejection(resp.res.statusCode, err)) {
+				this.effort = { support: 'no' };
+				this.noticeSent = true;
+				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
+				resp = await send('aiAgent.openai.responses.noEffort');
+			} else if (!this.disableTools && (lower.includes('tool') || lower.includes('function'))) {
+				this.disableTools = true;
+				resp = await send('aiAgent.openai.responsesRetry');
+			} else {
+				throw new LlmHttpError(resp.res.statusCode, err);
+			}
+		}
+		if (!isHttpOk(resp)) {
+			throw new LlmHttpError(resp.res.statusCode, errorMessageFromBody(resp.res.statusCode, await readBody(resp, ctx.token), name));
+		}
+		if (this.effort.support === 'no' && this.options.effort !== 'default' && !this.noticeSent) {
+			this.noticeSent = true;
+			ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
+		}
+		const raw = await readBody(resp, ctx.token);
+		let parsed: { output?: Record<string, unknown>[]; output_text?: string; usage?: { input_tokens?: number; output_tokens?: number } } | undefined;
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			if (raw.trim()) {
+				ctx.onText(raw);
+			}
+			return { text: raw, toolCalls: [] };
+		}
+		let text = '';
+		const calls: IAgentToolCall[] = [];
+		for (const item of Array.isArray(parsed?.output) ? parsed!.output! : []) {
+			if (item.type === 'message' && Array.isArray(item.content)) {
+				for (const c of item.content as { text?: string }[]) {
+					if (typeof c.text === 'string' && c.text) {
+						text += c.text;
+						ctx.onText(c.text);
+					}
+				}
+				this.input.push(item);
+			} else if (item.type === 'reasoning') {
+				for (const s of Array.isArray(item.summary) ? item.summary as { text?: string }[] : []) {
+					if (s.text) {
+						ctx.onThinking(s.text);
+					}
+				}
+				// reasoning items go back with the tool results (stateless use of the Responses API)
+				this.input.push(item);
+			} else if (item.type === 'function_call') {
+				const callId = String(item.call_id || item.id || newCallId());
+				const args = String(item.arguments || '{}');
+				this.input.push({ type: 'function_call', call_id: callId, name: String(item.name || ''), arguments: args });
+				calls.push({ id: callId, name: String(item.name || ''), args: parseArgs(args) });
+			}
+		}
+		if (!text && typeof parsed?.output_text === 'string' && parsed.output_text) {
+			text = parsed.output_text;
+			ctx.onText(parsed.output_text);
+		}
+		const usage = parsed?.usage;
+		return { text, toolCalls: calls, usage: usage ? { input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0 } : undefined };
+	}
+
+	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
+		for (const r of results) {
+			this.input.push({ type: 'function_call_output', call_id: r.call.id, output: r.outcome.text });
+		}
+	}
+}
+
+export class OpenAiChatAdapter implements ILlmAdapter {
+	private messages: IChatMessage[];
+	private effort: IEffortParams;
+	private noticeSent = false;
+	private useReasoningEffortNone = false;
+	private disableTools = false;
+	private responses: OpenAiResponsesAdapter | undefined;
+
+	constructor(private readonly options: ILlmAdapterOptions) {
+		this.messages = [{ role: 'system', content: options.systemPrompt }, { role: 'user', content: options.userMessage }];
+		this.effort = effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
+	}
+
+	private body(): object {
+		const tools = this.options.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
+		return {
+			model: this.options.provider.model,
+			stream: true,
+			messages: this.messages,
+			tools: (!this.disableTools && tools.length > 0) ? tools : undefined,
+			...(this.effort.chat && !this.useReasoningEffortNone ? this.effort.chat : {}),
+			...(this.useReasoningEffortNone ? { reasoning_effort: 'none' } : {})
+		};
+	}
+
+	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
+		if (this.responses) {
+			return this.responses.runTurn(ctx);
+		}
+		if (this.effort.support === 'no' && this.options.effort !== 'default' && !this.noticeSent) {
+			this.noticeSent = true;
+			ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
+		}
+		const url = `${cleanOpenAiBase(this.options.provider.baseUrl)}/chat/completions`;
+		const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.options.provider.apiKey}` };
+		const name = providerLabel(this.options.provider.providerId);
+		const send = (callSite: string) => this.options.transport.request({ type: 'POST', url, headers, data: JSON.stringify(this.body()), callSite }, ctx.token);
+
+		let response: IRequestContext = await send('aiAgent.openai.chat');
+		if (!isHttpOk(response)) {
+			let errMsg = errorMessageFromBody(response.res.statusCode, await readBody(response, ctx.token), name);
+			const retry = async (callSite: string) => {
+				response = await send(callSite);
+				if (!isHttpOk(response)) {
+					errMsg = errorMessageFromBody(response.res.statusCode, await readBody(response, ctx.token), name);
+				}
+			};
+			// The reasoning strength of this run is not accepted: once more without it, with a visible notice
+			if (this.effort.chat && isEffortRejection(response.res.statusCode, errMsg)) {
+				this.effort = { support: 'no' };
+				this.noticeSent = true;
+				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
+				await retry('aiAgent.openai.chat.noEffort');
+			}
+			// Fallback A: newer OpenAI reasoning models disallow function tools with the default reasoning_effort in /v1/chat/completions
+			if (!isHttpOk(response) && errMsg.toLowerCase().includes('reasoning_effort') && !this.useReasoningEffortNone) {
+				this.useReasoningEffortNone = true;
+				await retry('aiAgent.openai.chat.reasoningNone');
+			}
+			// Fallback B: the system role is rejected by some reasoning models (e.g. o1-mini / o1-preview)
+			if (!isHttpOk(response)) {
+				const lower = errMsg.toLowerCase();
+				if ((lower.includes('\'system\'') || (lower.includes('role') && lower.includes('messages[0]'))) && this.messages[0]?.role === 'system') {
+					const sysText = this.messages[0].content;
+					this.messages = this.messages.slice(1);
+					if (this.messages[0]?.role === 'user') {
+						this.messages[0] = { role: 'user', content: `${sysText}\n\n${this.messages[0].content}` };
+					}
+					await retry('aiAgent.openai.chat.noSystemRole');
+				}
+			}
+			// Fallback C: the model needs the /v1/responses endpoint (e.g. gpt-5-pro, o1-pro, codex)
+			if (!isHttpOk(response)) {
+				const lower = errMsg.toLowerCase();
+				if (lower.includes('/v1/responses') || lower.includes('v1/responses') || lower.includes('responses endpoint')) {
+					this.responses = new OpenAiResponsesAdapter(this.options, this.effort);
+					return this.responses.runTurn(ctx);
+				}
+			}
+			// Fallback D: the model has no function calling
+			if (!isHttpOk(response)) {
+				const lower = errMsg.toLowerCase();
+				if (!this.disableTools && (lower.includes('tools is not supported') || lower.includes('does not support tools') || lower.includes('function calling is not supported') || lower.includes('tools are not supported'))) {
+					this.disableTools = true;
+					await retry('aiAgent.openai.chat.noTools');
+				}
+			}
+			if (!isHttpOk(response)) {
+				throw new LlmHttpError(response.res.statusCode, errMsg);
+			}
+		}
+
+		const toolCallsMap = new Map<number, { id: string; name: string; arguments: string }>();
+		let text = '';
+		let usage: { input: number; output: number } | undefined;
+		const parser = new SseParser(json => {
+			const choice = (json.choices as { delta?: { content?: string; reasoning_content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
+			const delta = choice?.delta;
+			if (delta?.reasoning_content) {
+				ctx.onThinking(delta.reasoning_content);
+			}
+			if (delta?.content) {
+				text += delta.content;
+				ctx.onText(delta.content);
+			}
+			for (const tc of delta?.tool_calls ?? []) {
+				const idx = tc.index ?? 0;
+				const entry = toolCallsMap.get(idx) || { id: '', name: '', arguments: '' };
+				if (tc.id) { entry.id = tc.id; }
+				if (tc.function?.name) { entry.name += tc.function.name; }
+				if (tc.function?.arguments) { entry.arguments += tc.function.arguments; }
+				toolCallsMap.set(idx, entry);
+			}
+			const u = json.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+			if (u && (u.prompt_tokens || u.completion_tokens)) {
+				usage = { input: u.prompt_tokens ?? 0, output: u.completion_tokens ?? 0 };
+			}
+		});
+		await readBody(response, ctx.token, chunk => parser.push(chunk));
+		parser.end();
+
+		const toolCalls = Array.from(toolCallsMap.values()).map(tc => ({
+			id: tc.id || newCallId(),
+			type: 'function' as const,
+			function: { name: tc.name, arguments: tc.arguments }
+		}));
+		if (toolCalls.length > 0) {
+			this.messages.push({ role: 'assistant', content: text || '', tool_calls: toolCalls });
+		} else if (text) {
+			this.messages.push({ role: 'assistant', content: text });
+		}
+		return {
+			text,
+			toolCalls: toolCalls.map(tc => ({ id: tc.id, name: tc.function.name, args: parseArgs(tc.function.arguments) })),
+			usage
+		};
+	}
+
+	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
+		if (this.responses) {
+			this.responses.addToolResults(results);
+			return;
+		}
+		for (const r of results) {
+			this.messages.push({ role: 'tool', tool_call_id: r.call.id, content: r.outcome.text });
+		}
+	}
+}

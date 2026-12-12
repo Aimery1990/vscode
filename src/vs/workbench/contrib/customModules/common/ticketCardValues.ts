@@ -5,6 +5,8 @@
 import { parseSingleCredentialRef } from './credentialVault.js';
 import { GIT_COMMANDS, GIT_CONFIG_KEYS, IGitComponentConfig, validateGitConfig } from './gitComponent.js';
 import { IShellComponentConfig, SHELL_TYPES, validateShellConfig } from './shellComponent.js';
+import { AI_AGENT_RUN_KEYS, aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_TOOL_GROUPS } from '../../aiAgent/common/aiAgentToolGroups.js';
 
 /*
  * ANYAG-0384: the JSON a ticket stores for a runnable card (AI Prompt, Python, Shell, HTTP Request, Browser, Check,
@@ -165,14 +167,31 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			targetModel: { kind: 'text' },
 			userCustomizedTarget: { kind: 'boolean', note: 'true: the page shows this ticket\'s targetProvider / targetModel; runs use them whenever set' },
 			preInjectedPrompt: { kind: 'text', note: 'a run uses it instead of the template\'s pre-injected prompt when not empty; the page always shows (and saves back) the template\'s' },
-			targetMode: { kind: 'enum', values: ['model', 'agent'], note: 'the template\'s mode wins' },
-			targetAgentId: { kind: 'text' },
-			targetAgentName: { kind: 'text' },
 			userPromptsLocked: { kind: 'list', note: 'true / false per user prompt (page lock)', check: v => (v as unknown[]).every(x => x === null || typeof x === 'boolean') ? undefined : 'must be a list of true / false' },
 			preInjectedLocked: { kind: 'boolean', note: 'page lock' }
 		},
 		runKeys: ['output', 'lastExecuted', 'executedAt', 'lastSentPayload', 'prompt', 'interpolatedPrompt'],
 		plainText: 'read as the user prompt (the page shows it only when the template has no pre-injected prompt); write {userPrompts: [...]} instead'
+	},
+	ai_agent: {
+		keys: {
+			agentGoal: { kind: 'text', note: 'what it should do and when it is done; {variables} allowed, no credential references' },
+			agentInstructions: { kind: 'text', note: 'optional rules' },
+			agentContextCards: { kind: 'textList', note: 'titles of earlier cards whose values it is shown' },
+			targetProvider: { kind: 'text', note: 'e.g. openai, gemini, anthropic, aliyun, custom-openai' },
+			targetModel: { kind: 'text' },
+			targetCredentialId: { kind: 'text', note: 'wins over targetProvider' },
+			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], note: 'thinking strength; default = the model\'s own' },
+			agentTools: { kind: 'textList', note: `tool groups: ${AI_AGENT_TOOL_GROUPS.filter(g => g.available).map(g => g.id).join(', ')}` },
+			agentScope: { kind: 'enum', values: ['ticket', 'children', 'workspace'], note: 'where changes are allowed' },
+			agentMaxSteps: { kind: 'number', note: '1-50' },
+			agentTimeLimitSec: { kind: 'number', note: '10-1800' },
+			agentMaxTokens: { kind: 'number', note: '10000-2000000' },
+			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
+			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text given to the model' }
+		},
+		runKeys: [...AI_AGENT_RUN_KEYS],
+		checkAll: value => aiAgentConfigProblems(value)
 	},
 	python: {
 		keys: {

@@ -161,10 +161,8 @@ export function createComponentField(item: IComponentPaletteItem, fields: readon
 			break;
 		case 'prompt':
 			field.defaultContent = 'Please analyze the ticket details and execute instructions:';
-			field.targetMode = 'model';
 			field.targetProvider = context.defaultModel.providerId;
 			field.targetModel = context.defaultModel.modelId;
-			field.targetAgentId = '';
 			break;
 		case 'tts':
 			field.defaultContent = '';

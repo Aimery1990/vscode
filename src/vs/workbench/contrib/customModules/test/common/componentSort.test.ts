@@ -39,13 +39,13 @@ suite('componentSort (UI-72)', () => {
 	test('the designer / Freestyle toolbox is alphabetical by its label', () => {
 		const labels = BASE_COMPONENT_PALETTE.map(i => i.label);
 		assertAlphabetical(labels, 'toolbox');
-		assert.deepStrictEqual(labels.slice(0, 4), ['Action Buttons (Approval Gate)', 'AI Prompt (Model / Agent)', 'Attachment (Files)', 'Audio / TTS (Text-to-Speech)']);
+		assert.deepStrictEqual(labels.slice(0, 4), ['Action Buttons (Approval Gate)', 'AI Agent', 'AI Prompt', 'Attachment (Files)']);
 	});
 
 	test('the workflow Node Components palette is alphabetical by its label', () => {
 		const labels = getNodeComponentPalette().map(i => i.label);
 		assertAlphabetical(labels, 'node palette');
-		assert.deepStrictEqual(labels.slice(0, 4), ['AI Prompt', 'Approval Buttons', 'Audio / TTS', 'Browser']);
+		assert.deepStrictEqual(labels.slice(0, 4), ['AI Agent', 'AI Prompt', 'Approval Buttons', 'Audio / TTS']);
 		assert.ok(labels.indexOf('Shell') < labels.indexOf('SSH Terminal'));
 	});
 

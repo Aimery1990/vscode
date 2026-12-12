@@ -6111,9 +6111,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						}));
 						registerFieldControl(promptBox);
 
-						const targetDesc = field.targetMode === 'agent'
-							? `Agent: ${field.targetAgentName || field.targetAgentId || 'Default'}`
-							: `Model: ${field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash')}`;
+						const targetDesc = `Model: ${field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash')}`;
 
 						const topRow = append(promptBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px;' }));
 						append(topRow, $('span', { style: 'font-size: 10.5px; opacity: 0.85; font-weight: 600; color: #60a5fa;' }, `AI Instruction (${targetDesc})`));
@@ -6157,11 +6155,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 								userPrompt: userPromptVal,
 								preInjectedPrompt: preInjectedText,
 								prompt: combinedPrompt,
-								targetMode: field.targetMode || 'model',
 								targetProvider: field.targetProvider || (field.targetModel ? '' : (getGlobalDefaultModel()?.providerId || '')),
 								targetModel: field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash'),
-								targetAgentId: field.targetAgentId || '',
-								targetAgentName: field.targetAgentName || '',
 								output: '',
 								lastExecuted: ''
 							};
@@ -6433,12 +6428,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 							});
 						} else if (f.type === 'prompt') {
 							customMetadata[fKey] = JSON.stringify({
-								targetMode: f.targetMode || 'model',
 								targetProvider: f.targetProvider || (f.targetModel ? 'gemini' : resolveDefaultModel({ providerId: 'gemini', modelId: 'gemini-2.5-flash' }).providerId),
 								targetModel: f.targetModel || resolveDefaultModelId(f.targetProvider, 'gemini-2.5-flash'),
 								targetCredentialId: f.targetCredentialId || '',
-								targetAgentId: f.targetAgentId || '',
-								targetAgentName: f.targetAgentName || '',
 								preInjectedPrompt: f.defaultContent || '',
 								promptPreInjectedVisible: !!f.promptPreInjectedVisible,
 								userPrompt: f.defaultUserPrompt || '',

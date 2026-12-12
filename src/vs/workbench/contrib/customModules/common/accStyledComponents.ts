@@ -32,6 +32,8 @@ export const ACC_STYLED_SETTINGS_TYPES: ReadonlySet<string> = new Set([
 	'get_ticket',
 	'get_tickets',
 	'get_outputs',
+	// CI-140
+	'ai_agent',
 	// UI-80 group C (inputComponentDisplay.ts)
 	...ACC_INPUT_COMPONENT_TYPES,
 ]);
@@ -62,6 +64,7 @@ const TYPE_LABELS: Record<string, string> = {
 	get_ticket: 'Get ticket',
 	get_tickets: 'Get tickets',
 	get_outputs: 'Get outputs',
+	ai_agent: 'AI agent',
 };
 
 /** Short name of a component type in sentence case ("HTTP request"); unknown types: the type id with spaces. */

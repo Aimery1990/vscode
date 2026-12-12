@@ -856,7 +856,7 @@ export class RunTicketTool implements IToolImpl {
 			toolReferenceName: RunTicketToolReferenceName,
 			displayName: localize('workflow.tool.runTicket.displayName', "Run Ticket"),
 			userDescription: localize('workflow.tool.runTicket.userDescription', "Run a ticket exactly like its Run button"),
-			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page: its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), stepCounts (e.g. "7 steps: 5 succeeded, 2 skipped (disabled)"), and statusAfterRun. A step with status "skipped" (reason "disabled": the card is disabled) did NOT run: it produced no output and had no effect, it is neither a success nor a failure, and it does not fail the run; never tell the user a skipped card ran or executed normally. A workflow ticket (type workflow) runs its flowchart exactly like the Run button of the workflow editor: the result then has kind "workflow", nodes (each node that ran, in order, listed like steps) instead of steps, failedStep (the node that failed and why: a failing component or a Check in that node), and outcome (success, failed, waiting: a node waits for a person (Button Group / review) and the run goes on after the decision, or stopped). With include_children: true it runs the ticket\'s descendant tickets first, deepest first, then the ticket itself (like "Run Ticket and Its Children" in the Workspaces tree): every descendant ticket runs (a ticket without runnable cards runs too, with nothing to do), plus the tickets they depend on outside the tree (transitively), children before parents and dependencies before the tickets that depend on them (a ticket in a cycle may run twice); Removed ones are skipped, a failing ticket does not stop the others, a ticket waiting for a person (Button Group) is left waiting; it returns the plan (the numbered run order with notes) and each run\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s Status at the end. input_params apply only to the named ticket\'s run, never to its descendants or dependencies.',
+			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page (or, with only_card, only one of its cards): its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), stepCounts (e.g. "7 steps: 5 succeeded, 2 skipped (disabled)"), and statusAfterRun. A step with status "skipped" (reason "disabled": the card is disabled) did NOT run: it produced no output and had no effect, it is neither a success nor a failure, and it does not fail the run; never tell the user a skipped card ran or executed normally. A workflow ticket (type workflow) runs its flowchart exactly like the Run button of the workflow editor: the result then has kind "workflow", nodes (each node that ran, in order, listed like steps) instead of steps, failedStep (the node that failed and why: a failing component or a Check in that node), and outcome (success, failed, waiting: a node waits for a person (Button Group / review) and the run goes on after the decision, or stopped). With include_children: true it runs the ticket\'s descendant tickets first, deepest first, then the ticket itself (like "Run Ticket and Its Children" in the Workspaces tree): every descendant ticket runs (a ticket without runnable cards runs too, with nothing to do), plus the tickets they depend on outside the tree (transitively), children before parents and dependencies before the tickets that depend on them (a ticket in a cycle may run twice); Removed ones are skipped, a failing ticket does not stop the others, a ticket waiting for a person (Button Group) is left waiting; it returns the plan (the numbered run order with notes) and each run\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s Status at the end. input_params apply only to the named ticket\'s run, never to its descendants or dependencies.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.playCircle,
@@ -882,6 +882,10 @@ export class RunTicketTool implements IToolImpl {
 					include_children: {
 						type: 'boolean',
 						description: 'Optional: true runs the ticket\'s descendant tickets first (deepest first), then the ticket itself, and returns a summary of every run.'
+					},
+					only_card: {
+						type: 'string',
+						description: 'Optional: run ONLY this card of the ticket (its title or id), e.g. an AI Agent card. The other cards do not run (their saved values are used), Check cards are not judged, the ticket\'s Status and last run record do not change. The card\'s value is saved as in a whole run. Returns the card\'s output, and for an AI Agent card also stopReason, steps, toolCalls and the tools it used. Not together with include_children.'
 					}
 				},
 				required: ['ticket_id']
@@ -899,7 +903,7 @@ export class RunTicketTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { workspace_id, ticket_id, input_params, agent_name, include_children } = invocation.parameters || {};
+			const { workspace_id, ticket_id, input_params, agent_name, include_children, only_card } = invocation.parameters || {};
 			// CI-126: no parent_path: a ticket is named by its ID or Ticket Path
 			const parentPathError = removedParentPathError(invocation.parameters);
 			if (parentPathError) {
@@ -922,6 +926,10 @@ export class RunTicketTool implements IToolImpl {
 			const agentName = typeof agent_name === 'string' && agent_name.trim() ? agent_name.trim() : undefined;
 			const hasInputParams = !!input_params && typeof input_params === 'object' && !Array.isArray(input_params);
 			const inputParams: Record<string, unknown> | undefined = hasInputParams ? input_params : undefined;
+			const onlyCard = typeof only_card === 'string' && only_card.trim() ? only_card.trim() : undefined;
+			if (onlyCard && (include_children === true || include_children === 'true')) {
+				return toolError('only_card and include_children cannot be used together.');
+			}
 			if (include_children === true || include_children === 'true') {
 				if (!this.runWithChildren) {
 					return toolError('Running a ticket with its children is not available here.');
@@ -936,7 +944,8 @@ export class RunTicketTool implements IToolImpl {
 				ticketIdOrPath: paths.folderUri.toString(),
 				inputParams,
 				runBy: 'AI Agent',
-				runByName: agentName
+				runByName: agentName,
+				onlyFieldId: onlyCard
 			});
 			let statusAfterRun: string | undefined;
 			try {
@@ -946,6 +955,24 @@ export class RunTicketTool implements IToolImpl {
 				// the summary goes without it
 			}
 			const summary = summarizeTicketRunForTool({ ...res, ticketId: res.ticketId || paths.ticketId }, agentName ? `AI Agent (${agentName})` : 'AI Agent', statusAfterRun);
+			if (onlyCard) {
+				// CI-140: the one card's result (an AI Agent card: its stop reason, steps and the tools it used)
+				const step = res.stepResults.find(r => r.status !== 'skipped') ?? res.stepResults[0];
+				const details = (step?.details ?? {}) as Record<string, unknown>;
+				const card = {
+					only_card: onlyCard,
+					card: step ? {
+						title: step.fieldLabel,
+						type: step.fieldType,
+						status: step.status,
+						output: step.output,
+						...(step.error ? { error: step.error } : {}),
+						...(step.fieldType === 'ai_agent' ? { stopReason: details.stopReason, steps: details.steps, toolCalls: details.toolCalls, summary: details.summary, notices: details.notices } : {})
+					} : undefined
+				};
+				const merged = { ...summary, ...card };
+				return toolResult(merged, `${describeTicketRunForTool(summary)} (only card '${onlyCard}')`);
+			}
 			return toolResult(summary, describeTicketRunForTool(summary));
 		} catch (err) {
 			return toolError(err.message || String(err));

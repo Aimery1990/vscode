@@ -33,11 +33,8 @@ export function promptProviderShortLabel(providerId: string | undefined): string
 	return PROVIDER_SHORT_LABELS[id.toLowerCase()] ?? id;
 }
 
-/** The card's target line: "Aliyun / qwen3.7-flash", or "Agent / <name>" in agent mode. */
-export function formatPromptTargetLine(mode: string | undefined, providerId: string | undefined, model: string | undefined, agentName?: string): string {
-	if (mode === 'agent') {
-		return `Agent / ${agentName || 'Unassigned'}`;
-	}
+/** The card's target line: "Aliyun / qwen3.7-flash". */
+export function formatPromptTargetLine(providerId: string | undefined, model: string | undefined): string {
 	return `${promptProviderShortLabel(providerId)} / ${(model || '').trim() || 'default model'}`;
 }
 

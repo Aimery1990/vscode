@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
-import { basename as resourceBasename } from '../../../../base/common/resources.js';
+import { basename as resourceBasename, relativePath } from '../../../../base/common/resources.js';
 import { mediaSubtitlesFileName, pickMediaSubtitlesState, resolveMediaSubtitlesConfig } from '../../voiceModels/common/subtitleConfig.js';
 import { ISubtitleDocument, matchSubtitleDocument, toTimedText } from '../../voiceModels/common/subtitles.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
@@ -51,7 +51,13 @@ import { ITerminalInstance, ITerminalService } from '../../terminal/browser/term
 import { ISubWorkflowDefinition, hasWorkflowProperty, isWorkflowRecord } from '../common/workflowExecutionModel.js';
 import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
-import { ISubWorkflowCallChain, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
+import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
+import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
+import { buildAiAgentTicketValue, effectiveAiAgentConfig, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
+import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { ISubWorkflowInvocationResult, IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
@@ -89,6 +95,13 @@ export const ITicketWorkflowRuntimeService = createDecorator<ITicketWorkflowRunt
  * VALUE contains it (e.g. a table output that logs "resolved from {Table_Name}") is not reported as missing.
  * JSON-like text such as `{"en": "..."}` is never reported because a placeholder must start with an identifier.
  */
+/** CI-140: the card of "only this card": by id, else by title (case ignored). */
+export function findOnlyRunField<T extends { id: string; label?: string }>(fields: readonly T[], idOrLabel: string): T | undefined {
+	const want = (idOrLabel || '').trim();
+	const lower = want.toLowerCase();
+	return fields.find(f => f.id === want) ?? fields.find(f => (f.label || '').trim().toLowerCase() === lower) ?? fields.find(f => (f.id || '').toLowerCase() === lower);
+}
+
 export function findUnresolvedTemplateVariables(template: string, rendered: string): string[] {
 	if (!template) {
 		return [];
@@ -263,6 +276,12 @@ export interface ITicketRunOptions {
 	runBatchId?: string;
 	/** UI-51: the ID of the ticket "Run … and its children" was started on. */
 	runBatchRootId?: string;
+	/**
+	 * CI-140: run only this card (its id or title): the other cards do not run (their saved values are the context),
+	 * Check cards are not judged, the "After a run" status is not applied and the ticket's last run record (the tree's
+	 * failure marker) is not changed. The card's value is saved as in a whole run.
+	 */
+	onlyFieldId?: string;
 }
 
 
@@ -944,11 +963,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							userPrompts,
 							preInjectedPrompt,
 							prompt: String(preInjectedPrompt || userPrompt),
-							targetMode: f.targetMode || 'model',
 							targetProvider: f.targetProvider || (f.targetModel ? '' : (getGlobalDefaultModel()?.providerId || '')),
 							targetModel: f.targetModel || resolveDefaultModelId(f.targetProvider, 'gpt-4o'),
-							targetAgentId: f.targetAgentId || '',
-							targetAgentName: f.targetAgentName || '',
 							output: ''
 						});
 					} else if (f.type === 'tts') {
@@ -1833,8 +1849,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			// CI-72: every component's output variable, unique within the ticket (an automatic name never shadows another card's)
 			const runVarNames = resolveOutputVariableNames(fieldsToRun);
 
+			// CI-140: "only this card" (anyagent_run_ticket only_card, the card's own Run)
+			const onlyField = options.onlyFieldId ? findOnlyRunField(fieldsToRun, options.onlyFieldId) : undefined;
+			if (options.onlyFieldId && !onlyField) {
+				throw new Error(`Card '${options.onlyFieldId}' was not found on ticket '${ticketResult.ticketId}'. Cards: ${fieldsToRun.filter(f => f.id !== 'title' && f.id !== 'description').map(f => `'${f.label || f.id}'`).join(', ')}.`);
+			}
+
 			// UI-50 / UI-51: the ticket shows Running (step i of n counts the enabled cards) until the run ends
-			const runnableFieldCount = fieldsToRun.filter(f => f.id !== 'title' && f.id !== 'description' && !f.disabled).length;
+			const runnableFieldCount = onlyField ? 1 : fieldsToRun.filter(f => f.id !== 'title' && f.id !== 'description' && !f.disabled).length;
 			const enabledCheckCount = fieldsToRun.filter(f => f.type === 'check' && !f.disabled).length;
 			let runnableFieldIndex = 0;
 			if (activity) {
@@ -1917,6 +1939,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				fieldIndex++;
 				if (isCancelled()) {
 					throw new Error('Ticket execution cancelled by Stop request');
+				}
+				if (onlyField && field !== onlyField) {
+					continue;
 				}
 				const stepStart = Date.now();
 				const fieldLabel = field.label || field.id;
@@ -2402,7 +2427,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								preInjectedPrompt,
 								prompt: rawPrompt,
 								interpolatedPrompt: interpolatedPrompt,
-								targetMode: field.targetMode || 'model',
 								targetModel: promptModel,
 								targetProvider: promptProvider,
 								output: stepOutput,
@@ -2429,6 +2453,39 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							if (typeof stepOutput === 'string' && (stepOutput.startsWith('[AI Execution Error') || stepOutput.startsWith('[AI Service Error') || stepOutput.startsWith('[AI Execution Notice'))) {
 								throw new Error(stepOutput);
 							}
+							break;
+						}
+
+						case 'ai_agent': {
+							// CI-140: AI Agent card: the shared agent loop with the card's tools, limits and thinking strength
+							const agentTicketFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
+							const agentKey = aiAgentLiveRuns.cardKey(agentTicketFolder.fsPath, field.id || fieldLabel);
+							const agentRun = await this._runAiAgentField(field, fieldLabel, customMetadata[fieldLabel], contextVariables, {
+								ticket: { id: ticketResult.ticketId, title: ticketResult.title, folder: agentTicketFolder },
+								workspaceUri: wsUri,
+								callChain: ticketCallChain,
+								cardKey: agentKey,
+								storedValues: customMetadata
+							}, isCancelled, message => {
+								try { options.onStepMessage?.({ fieldId: field.id, fieldLabel, fieldType, message }); } catch { }
+							});
+							customMetadata[fieldLabel] = JSON.stringify(agentRun.ticketValue);
+							stepDetails = {
+								summary: summarizeAiAgentRun(agentRun.record),
+								steps: agentRun.record.steps,
+								toolCalls: agentRun.record.toolCalls,
+								stopReason: agentRun.record.stopReason,
+								usage: agentRun.record.usage,
+								model: agentRun.record.model,
+								provider: agentRun.record.provider,
+								notices: agentRun.record.notices
+							};
+							if (agentRun.error) {
+								throw new Error(agentRun.error);
+							}
+							stepOutput = agentRun.output;
+							contextVariables[fieldLabel] = stepOutput;
+							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 							break;
 						}
 
@@ -3891,7 +3948,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}
 			// UI-20: run outcome for the Workspaces tree's failure markers (before ticket.md, whose change triggers the rescan)
 			// a run stopped by a person at a gate is recorded as Stopped: not red, not a failure for dependents
-			await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser, runOrigin));
+			if (!onlyField) {
+				await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser, runOrigin));
+			}
 			// CI-58: the status after the run: a Button Group target status, else the "on successful / failed run"
 			// setting (Done / Blocked by default); a stopped run leaves it
 			const explicitStatus = hasFailedSteps ? undefined : decidedStatus;
@@ -3902,7 +3961,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				statusAtStart: ticketResult.status,
 				explicitStatus
 			});
-			const statusToWrite = explicitStatus || (statusDecision.action === 'set' ? statusDecision.status : undefined);
+			// CI-140: running one card never changes the ticket's status
+			const statusToWrite = onlyField ? undefined : (explicitStatus || (statusDecision.action === 'set' ? statusDecision.status : undefined));
 			this.logService.info(`[TicketWorkflowRuntime] Status after run of '${ticketResult.ticketId}': ${statusToWrite ? `'${statusToWrite}'` : 'not changed'} (${explicitStatus ? 'set by a step of the run' : statusDecision.reason})`);
 			// CI-106: the run's output is stored in an `Output` value only when the template has an Output component
 			const templateHasOutput = !!schema?.fields?.some(f => f.type === 'output' && /^output$/i.test((f.label || f.id || '').trim()));
@@ -4309,6 +4369,41 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						stepDetails.error = rawAiResp;
 						throw new Error(rawAiResp);
 					}
+					break;
+				}
+				case 'ai_agent': {
+					// CI-140: the same AI Agent run as in a ticket run (no ticket: changes need the "Whole workspace" scope)
+					let nodeWorkspace: URI | undefined;
+					try {
+						nodeWorkspace = await this.workspacesExplorerService.findWorkspaceRootUri(wsUri);
+					} catch {
+						nodeWorkspace = undefined;
+					}
+					const nodeKey = `workflow:${humanDecisionContext?.workflowRunId ?? 'run'}#${humanDecisionContext?.workflowNodeId ?? ''}#${field.id || fieldLabel}`;
+					const agentRun = await this._runAiAgentField(field, fieldLabel, undefined, contextVariables, {
+						workspaceUri: nodeWorkspace,
+						cardKey: nodeKey
+					}, () => this._cancelEpoch !== startEpoch);
+					const traceLines = agentRun.record.trace.map(t => `Step ${t.step} · ${t.kind === 'tool' ? `Used tool: ${t.tool}` : t.kind === 'blocked' ? `Not allowed: ${t.tool}` : t.kind === 'notice' ? `Note: ${t.text}` : t.kind === 'thinking' ? `Thinking: ${(t.text || '').slice(0, 160)}` : (t.text || '').slice(0, 160)}`);
+					field.lastExecutionLog = [`>>> AI Agent "${fieldLabel}": ${summarizeAiAgentRun(agentRun.record)}`, ...traceLines, '', typeof agentRun.output === 'string' ? agentRun.output : JSON.stringify(agentRun.output, null, 2)].join('\n').slice(0, 6000);
+					stepDetails = {
+						summary: summarizeAiAgentRun(agentRun.record),
+						steps: agentRun.record.steps,
+						toolCalls: agentRun.record.toolCalls,
+						stopReason: agentRun.record.stopReason,
+						usage: agentRun.record.usage,
+						model: agentRun.record.model,
+						provider: agentRun.record.provider,
+						notices: agentRun.record.notices
+					};
+					if (agentRun.error) {
+						stepDetails.error = agentRun.error;
+						throw new Error(agentRun.error);
+					}
+					stepOutput = agentRun.output;
+					field.lastExecutionOutput = stepOutput;
+					contextVariables[fieldLabel] = stepOutput;
+					contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 					break;
 				}
 				case 'python': {
@@ -5812,6 +5907,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						}
 						return this._formatTablePayloadAsMarkdown(parsed.columns, parsed.rows || []);
 					}
+					// CI-140: an AI Agent value: its last answer
+					if (typeof parsed.stopReason === 'string' && Array.isArray(parsed.trace)) {
+						return parsed.output !== null && typeof parsed.output === 'object' ? JSON.stringify(parsed.output) : String(parsed.output ?? '');
+					}
 					if (parsed.content !== undefined && String(parsed.content).trim() !== '') { return String(parsed.content); }
 					if (parsed.result !== undefined && parsed.result !== null && (typeof parsed.result !== 'string' || parsed.result.trim() !== '')) {
 						return typeof parsed.result === 'object' ? JSON.stringify(parsed.result) : String(parsed.result).trim();
@@ -6303,6 +6402,118 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			controller.signal.removeEventListener('abort', onAbort);
 			cts.dispose();
 		}
+	}
+
+	/** CI-140: tests replace the model transport (a scripted fake); otherwise the main-process request service. */
+	aiAgentTransportForTests: ILlmTransport | undefined;
+
+	private _aiAgentTransport(): ILlmTransport {
+		if (this.aiAgentTransportForTests) {
+			return this.aiAgentTransportForTests;
+		}
+		return this.instantiationService.invokeFunction(accessor => {
+			try {
+				return new RequestChannelClient(accessor.get(IMainProcessService).getChannel('request'));
+			} catch {
+				return accessor.get(IRequestService);
+			}
+		});
+	}
+
+	/**
+	 * CI-140: one run of an AI Agent card, the same for a ticket run (also "only this card") and a workflow node: the
+	 * ticket's own settings over the template, {variables} filled into goal and rules, the shared agent loop with only
+	 * the allowed tools (aiAgentCardRunner.ts). Returns the answer, the run record and the new ticket value; `error` is
+	 * set when the card failed (limit, error, Stop): the caller stores the value first, then fails the step.
+	 */
+	private async _runAiAgentField(field: IRuntimeCustomField, fieldLabel: string, storedValue: unknown, contextVariables: Record<string, unknown>, where: {
+		readonly ticket?: { readonly id: string; readonly title?: string; readonly folder: URI };
+		readonly workspaceUri?: URI;
+		readonly callChain?: ISubWorkflowCallChain;
+		readonly cardKey: string;
+		/** Stored values of the ticket (cards the agent is shown that have not run in this run). */
+		readonly storedValues?: Readonly<Record<string, unknown>>;
+	}, isCancelled: () => boolean, onMessage?: (message: string) => void): Promise<{ output: unknown; record: IAiAgentRunRecord; ticketValue: Record<string, unknown>; error?: string }> {
+		const ticketConfig = pickAiAgentConfig(parseAiAgentTicketValue(storedValue));
+		const config = effectiveAiAgentConfig(pickAiAgentConfig(field), ticketConfig);
+		if (hasCredentialReference(config.agentGoal) || hasCredentialReference(config.agentInstructions)) {
+			throw new Error(`AI Agent '${fieldLabel}' was not started: an AI Agent cannot receive credentials. Remove the {{credential:...}} reference from its goal or rules.`);
+		}
+		const goal = this._interpolateVariables(config.agentGoal, contextVariables);
+		const instructions = this._interpolateVariables(config.agentInstructions, contextVariables);
+		const missing = [...findUnresolvedTemplateVariables(config.agentGoal, goal), ...findUnresolvedTemplateVariables(config.agentInstructions, instructions)];
+		if (missing.length > 0) {
+			throw new Error(`AI Agent '${fieldLabel}' was not started: no value found for ${[...new Set(missing)].map(v => `{${v}}`).join(', ')}. Run the card that produces ${missing.length > 1 ? 'these variables' : 'this variable'} first, or fix the variable name.`);
+		}
+		const contextCards = config.agentContextCards.map(label => {
+			let raw: unknown = contextVariables[label];
+			if (raw === undefined && where.storedValues) {
+				raw = this._getCleanPrimitiveContent(where.storedValues[label]);
+			}
+			const text = raw === undefined || raw === null ? '(no value)' : (typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2));
+			const masked = maskSecretsInTextForWeb(String(maskJsonTextForAi(text)));
+			return { label, value: masked.length > 8000 ? `${masked.slice(0, 8000)}\n… [cut]` : masked };
+		});
+
+		const wsUri = where.workspaceUri;
+		const wsFolder = wsUri?.fsPath;
+		const ticketFolder = where.ticket?.folder;
+		const ticketPath = wsUri && ticketFolder ? relativePath(wsUri, ticketFolder) : undefined;
+		const services = this.instantiationService.invokeFunction(accessor => ({
+			credentials: accessor.get(IAgentCredentialService),
+			tools: accessor.get(ILanguageModelToolsService)
+		}));
+		const cts = new CancellationTokenSource();
+		const startEpoch = this._cancelEpoch;
+		const poll = mainWindow.setInterval(() => {
+			if (isCancelled() || this._cancelEpoch !== startEpoch) {
+				cts.cancel();
+			}
+		}, 250);
+		const frames = where.callChain?.frames ?? [];
+		let record: IAiAgentRunRecord;
+		try {
+			record = await runAiAgentCard({
+				credentials: services.credentials,
+				tools: services.tools,
+				transport: this._aiAgentTransport(),
+				resolveTicketFolder: async ref => {
+					if (!wsUri) {
+						return undefined;
+					}
+					try {
+						const t = await this.getTicket(wsUri, ref);
+						if (!t.success || !t.entityUri) {
+							return undefined;
+						}
+						const uri = URI.parse(t.entityUri);
+						return (uri.path.endsWith('.md') ? ticketFolderOfFile(uri) : uri).fsPath;
+					} catch {
+						return undefined;
+					}
+				}
+			}, {
+				config,
+				cardLabel: fieldLabel,
+				cardKey: where.cardKey,
+				ticket: where.ticket ? { id: where.ticket.id, title: where.ticket.title, path: ticketPath ? `/${ticketPath}` : undefined, folder: where.ticket.folder.fsPath } : undefined,
+				workspace: { folder: wsFolder, code: where.ticket ? where.ticket.id.replace(/-\d+$/, '') : undefined },
+				goal,
+				instructions,
+				contextCards,
+				chainTicketIds: callChainTicketIds(frames),
+				agentFramesOnChain: callChainAiAgentKeys(frames),
+				token: cts.token,
+				onProgress: onMessage
+			});
+		} finally {
+			mainWindow.clearInterval(poll);
+			cts.dispose();
+		}
+		this.logService.info(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': ${summarizeAiAgentRun(record)}`);
+		const ticketValue = buildAiAgentTicketValue(ticketConfig, record);
+		const failed = record.stopReason !== 'done';
+		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
 	}
 
 	private async _executePrompt(modelId: string, promptText: string, targetProviderId?: string): Promise<string> {
@@ -8154,7 +8365,7 @@ def _anyagent_unwrap_primitive_val(k, v):
                 pass
         return _anyagent_smart_parse(v)
     if isinstance(v, dict):
-        if any(pk in v for pk in ('preInjectedPrompt', 'userPrompts', 'targetModel', 'targetMode')):
+        if any(pk in v for pk in ('preInjectedPrompt', 'userPrompts', 'targetModel')):
             out = str(v.get('output') or '').strip()
             return _anyagent_smart_parse(out) if out else {}
         if any(pk in v for pk in ('pythonCode', 'pythonPath', 'pythonEnvMode', 'externalScripts')):

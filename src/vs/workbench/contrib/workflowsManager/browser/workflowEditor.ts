@@ -5920,9 +5920,7 @@ export class WorkflowEditor extends EditorPane {
 				}
 				case 'prompt': {
 					metadataLabel = 'Model';
-					metadataValue = comp.targetMode === 'agent'
-						? (comp.targetAgentName || comp.targetAgentId || 'AI Agent')
-						: (comp.targetModel || resolveDefaultModelId(comp.targetProvider, comp.targetProvider === 'gemini' ? 'gemini-2.5-flash' : comp.targetProvider === 'anthropic' ? 'claude-sonnet-4-5' : 'gpt-4o'));
+					metadataValue = comp.targetModel || resolveDefaultModelId(comp.targetProvider, comp.targetProvider === 'gemini' ? 'gemini-2.5-flash' : comp.targetProvider === 'anthropic' ? 'claude-sonnet-4-5' : 'gpt-4o');
 					break;
 				}
 				case 'browser': {

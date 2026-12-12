@@ -11,12 +11,10 @@ suite('aiPromptDisplay (UI-79)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('target line: "Provider / model", agent mode, unknown provider, no model', () => {
-		assert.strictEqual(formatPromptTargetLine('model', 'aliyun', 'qwen3.7-flash'), 'Aliyun / qwen3.7-flash');
-		assert.strictEqual(formatPromptTargetLine(undefined, 'custom-openai', 'm1'), 'Custom endpoint / m1');
-		assert.strictEqual(formatPromptTargetLine('agent', 'openai', 'gpt-4o', 'Reviewer'), 'Agent / Reviewer');
-		assert.strictEqual(formatPromptTargetLine('agent', 'openai', 'gpt-4o'), 'Agent / Unassigned');
+		assert.strictEqual(formatPromptTargetLine('aliyun', 'qwen3.7-flash'), 'Aliyun / qwen3.7-flash');
+		assert.strictEqual(formatPromptTargetLine('custom-openai', 'm1'), 'Custom endpoint / m1');
 		assert.strictEqual(promptProviderShortLabel('my-provider'), 'my-provider');
-		assert.strictEqual(formatPromptTargetLine('model', '', ''), 'Default / default model');
+		assert.strictEqual(formatPromptTargetLine('', ''), 'Default / default model');
 	});
 
 	test('prompt count', () => {

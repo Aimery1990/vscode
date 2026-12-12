@@ -371,8 +371,9 @@ export function formatSubWorkflowCycleError(cycle: readonly { label: string }[])
 
 /** One entry of a runtime call chain. */
 export interface ISubWorkflowCallFrame {
-	readonly kind: 'workflow' | 'sub_workflow' | 'ticket';
-	/** Workflow URI, canonical Sub-Workflow ticket ID, or ticket id. */
+	/** CI-140: `ai_agent` = an AI Agent card (key: its card key, see aiAgentLiveRuns.cardKey). */
+	readonly kind: 'workflow' | 'sub_workflow' | 'ticket' | 'ai_agent';
+	/** Workflow URI, canonical Sub-Workflow ticket ID, ticket id, or AI Agent card key. */
 	readonly key: string;
 	readonly label: string;
 	/** Other ids of the same Sub-Workflow (its legacy `subwf_...` id). */
@@ -412,7 +413,7 @@ export function getSubWorkflowCallDepth(frames: readonly ISubWorkflowCallFrame[]
 }
 
 function sameCallTarget(a: ISubWorkflowCallFrame, b: ISubWorkflowCallFrame): boolean {
-	if (a.kind !== b.kind || a.kind === 'ticket') {
+	if (a.kind !== b.kind || a.kind === 'ticket' || a.kind === 'ai_agent') {
 		return false;
 	}
 	if (a.key === b.key) {
@@ -464,4 +465,14 @@ export function findTemplateByTicketType<T extends { id: string; name: string }>
 	}
 	const norm = lower.replace(/[-_\s]+/g, '_');
 	return templates.find(t => (t.id || '').trim().toLowerCase().replace(/[-_\s]+/g, '_') === norm || (t.name || '').trim().toLowerCase().replace(/[-_\s]+/g, '_') === norm);
+}
+
+/** CI-140: the ticket IDs on a call chain (outermost first): an AI Agent may not run any of them. */
+export function callChainTicketIds(frames: readonly ISubWorkflowCallFrame[]): string[] {
+	return frames.filter(f => f.kind === 'ticket').map(f => f.key);
+}
+
+/** CI-140: the AI Agent card keys on a call chain (outermost first), for the nesting limit (aiAgentGuard.ts). */
+export function callChainAiAgentKeys(frames: readonly ISubWorkflowCallFrame[]): string[] {
+	return frames.filter(f => f.kind === 'ai_agent').map(f => f.key);
 }

@@ -1,0 +1,125 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+
+/*
+ * CI-140: the shared "model + tools" loop of AnyAgent (Agent Central and the AI Agent card use the same one).
+ * This file only holds the types of a loop run; the loop itself is browser/agentLoopEngine.ts and the provider
+ * adapters (Anthropic, Gemini, OpenAI chat / Responses incl. Alibaba Cloud and custom OpenAI-compatible endpoints)
+ * are browser/llmProviders/*.
+ */
+
+/** Reasoning strength of a run: `default` sends nothing (the model's own default). */
+export type AgentEffort = 'default' | 'low' | 'medium' | 'high';
+
+export const AGENT_EFFORTS: readonly AgentEffort[] = ['default', 'low', 'medium', 'high'];
+
+/** A tool the model may call (name, description and JSON Schema of the arguments). */
+export interface IAgentLoopTool {
+	readonly name: string;
+	readonly description: string;
+	readonly inputSchema: object;
+}
+
+/** One tool call the model asked for. */
+export interface IAgentToolCall {
+	readonly id: string;
+	readonly name: string;
+	readonly args: Record<string, unknown>;
+}
+
+/** What a tool call gave back (the text the model reads). */
+export interface IAgentToolOutcome {
+	readonly text: string;
+	readonly isError?: boolean;
+	/** Set when the call was not run (not allowed, outside the change scope, recursion ...): the reason. */
+	readonly blocked?: string;
+}
+
+/** The provider and model of a run. */
+export interface IAgentLoopProvider {
+	/** gemini | openai | anthropic | aliyun | custom-openai (anything else is called with the OpenAI protocol). */
+	readonly providerId: string;
+	readonly model: string;
+	/** Sent only in request headers, never in URLs, logs or error texts. */
+	readonly apiKey: string;
+	/** Endpoint of OpenAI-compatible providers (custom-openai, aliyun); `openai` defaults to api.openai.com. */
+	readonly baseUrl?: string;
+}
+
+export interface IAgentLoopRequest {
+	readonly provider: IAgentLoopProvider;
+	readonly systemPrompt: string;
+	readonly userMessage: string;
+	readonly tools: readonly IAgentLoopTool[];
+	readonly effort: AgentEffort;
+	/** One step = one model call. */
+	readonly maxSteps: number;
+	/** Undefined: no time limit. */
+	readonly timeLimitMs?: number;
+	/** Input + output tokens of the whole run. Undefined: no limit. */
+	readonly maxTotalTokens?: number;
+	/** A tool result longer than this is cut before the model reads it. Undefined: not cut. */
+	readonly toolResultLimit?: number;
+}
+
+export type AgentStopReason = 'done' | 'max_steps' | 'timeout' | 'token_budget' | 'cancelled' | 'error';
+
+export interface IAgentUsage {
+	readonly input: number;
+	readonly output: number;
+	/** True when the provider did not report a count and it was estimated from the text length. */
+	readonly estimated?: boolean;
+}
+
+export type AgentLoopEvent =
+	| { readonly kind: 'step_start'; readonly step: number }
+	| { readonly kind: 'text_delta'; readonly step: number; readonly text: string }
+	| { readonly kind: 'thinking'; readonly step: number; readonly text: string }
+	| { readonly kind: 'tool_call'; readonly step: number; readonly call: IAgentToolCall }
+	| { readonly kind: 'tool_result'; readonly step: number; readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome; readonly durationMs: number }
+	| { readonly kind: 'notice'; readonly text: string }
+	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage };
+
+export interface IAgentLoopResult {
+	/** Text of the last model turn that had text (the answer when `stopReason` is `done`, else the partial answer). */
+	readonly finalText: string;
+	readonly stopReason: AgentStopReason;
+	/** Model calls made. */
+	readonly steps: number;
+	readonly toolCalls: number;
+	readonly usage: IAgentUsage;
+	readonly notices: readonly string[];
+	/** `error` only: what went wrong (never contains the API key). */
+	readonly error?: string;
+}
+
+/** What the caller of a loop provides. */
+export interface IAgentLoopCallbacks {
+	/** Runs one tool call. The caller decides whether it may run (allow-list, scope, recursion). Must not throw. */
+	invokeTool(call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome>;
+	onEvent?(event: AgentLoopEvent): void;
+}
+
+/** Plain words for a stop reason (card status line, tool results). */
+export function describeStopReason(reason: AgentStopReason, error?: string): string {
+	switch (reason) {
+		case 'done': return 'Done';
+		case 'max_steps': return 'Stopped at step limit';
+		case 'timeout': return 'Time limit reached';
+		case 'token_budget': return 'Token limit reached';
+		case 'cancelled': return 'Stopped by you';
+		case 'error': return `Failed: ${error || 'unknown error'}`;
+	}
+}
+
+/** Removes an API key (and `key=` URL parameters) from a text before it is shown, logged or stored. */
+export function redactSecret(text: string, secret: string | undefined): string {
+	let out = String(text ?? '');
+	if (secret && secret.length >= 4) {
+		out = out.split(secret).join('••••');
+	}
+	return out.replace(/([?&]key=)[^&\s"']+/gi, '$1••••');
+}

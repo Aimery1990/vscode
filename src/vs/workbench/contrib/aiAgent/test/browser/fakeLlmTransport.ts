@@ -1,0 +1,125 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { bufferToStream, VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
+import { ILlmTransport } from '../../browser/llmProviders/llmHttp.js';
+
+/*
+ * CI-140: a scripted model for unit tests (no network, no key). Each request gets the next scripted answer, in the
+ * wire format of the provider: OpenAI chat SSE, Anthropic SSE, Gemini SSE or a Responses JSON body. Every request
+ * (URL, headers, parsed body) is recorded for assertions.
+ */
+
+export interface IRecordedRequest {
+	readonly url: string;
+	readonly headers: Record<string, string>;
+	readonly body: Record<string, unknown>;
+}
+
+export type ScriptedReply =
+	| { readonly status: number; readonly error: string }
+	| { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Record<string, unknown>; readonly id?: string; readonly signature?: string }[]; readonly thinking?: string; readonly signature?: string; readonly usage?: { input: number; output: number }; readonly delayMs?: number };
+
+function isError(r: ScriptedReply): r is { readonly status: number; readonly error: string } {
+	return typeof (r as { status?: unknown }).status === 'number';
+}
+
+function response(status: number, body: string): IRequestContext {
+	return { res: { statusCode: status, headers: {} }, stream: bufferToStream(VSBuffer.fromString(body)) };
+}
+
+const sse = (events: readonly object[]) => events.map(e => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n';
+
+export function openAiChatBody(r: Exclude<ScriptedReply, { status: number }>): string {
+	const events: object[] = [];
+	if (r.thinking) {
+		events.push({ choices: [{ index: 0, delta: { reasoning_content: r.thinking } }] });
+	}
+	if (r.text) {
+		events.push({ choices: [{ index: 0, delta: { role: 'assistant', content: r.text } }] });
+	}
+	(r.tools ?? []).forEach((t, i) => events.push({ choices: [{ index: 0, delta: { tool_calls: [{ index: i, id: t.id ?? `call_${i}`, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } }] } }] }));
+	if (r.usage) {
+		events.push({ choices: [], usage: { prompt_tokens: r.usage.input, completion_tokens: r.usage.output } });
+	}
+	return sse(events);
+}
+
+export function anthropicBody(r: Exclude<ScriptedReply, { status: number }>): string {
+	const events: object[] = [{ type: 'message_start', message: { usage: { input_tokens: r.usage?.input ?? 10, output_tokens: 1 } } }];
+	let i = 0;
+	if (r.thinking !== undefined) {
+		events.push({ type: 'content_block_start', index: i, content_block: { type: 'thinking', thinking: '' } });
+		events.push({ type: 'content_block_delta', index: i, delta: { type: 'thinking_delta', thinking: r.thinking } });
+		events.push({ type: 'content_block_delta', index: i, delta: { type: 'signature_delta', signature: r.signature ?? 'sig' } });
+		events.push({ type: 'content_block_stop', index: i++ });
+	}
+	if (r.text) {
+		events.push({ type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
+		events.push({ type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: r.text } });
+		events.push({ type: 'content_block_stop', index: i++ });
+	}
+	for (const t of r.tools ?? []) {
+		events.push({ type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: t.id ?? `toolu_${i}`, name: t.name, input: {} } });
+		events.push({ type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(t.args) } });
+		events.push({ type: 'content_block_stop', index: i++ });
+	}
+	events.push({ type: 'message_delta', delta: { stop_reason: r.tools?.length ? 'tool_use' : 'end_turn' }, usage: { output_tokens: r.usage?.output ?? 5 } });
+	events.push({ type: 'message_stop' });
+	return sse(events);
+}
+
+export function geminiBody(r: Exclude<ScriptedReply, { status: number }>): string {
+	const parts: object[] = [];
+	if (r.thinking) {
+		parts.push({ text: r.thinking, thought: true });
+	}
+	if (r.text) {
+		parts.push({ text: r.text });
+	}
+	(r.tools ?? []).forEach((t, i) => parts.push({ functionCall: { name: t.name, args: t.args }, ...(i === 0 && t.signature ? { thoughtSignature: t.signature } : {}) }));
+	return sse([{ candidates: [{ content: { role: 'model', parts } }], usageMetadata: { promptTokenCount: r.usage?.input ?? 10, candidatesTokenCount: r.usage?.output ?? 5 } }]);
+}
+
+export function responsesBody(r: Exclude<ScriptedReply, { status: number }>): string {
+	const output: object[] = [];
+	if (r.thinking) {
+		output.push({ type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: r.thinking }] });
+	}
+	if (r.text) {
+		output.push({ type: 'message', content: [{ type: 'output_text', text: r.text }] });
+	}
+	(r.tools ?? []).forEach((t, i) => output.push({ type: 'function_call', call_id: t.id ?? `fc_${i}`, name: t.name, arguments: JSON.stringify(t.args) }));
+	return JSON.stringify({ output, usage: { input_tokens: r.usage?.input ?? 10, output_tokens: r.usage?.output ?? 5 } });
+}
+
+/** A scripted transport: `replies[n]` answers request n (in the format of the request's URL). */
+export class FakeLlmTransport implements ILlmTransport {
+	readonly requests: IRecordedRequest[] = [];
+	constructor(private readonly replies: ScriptedReply[] | ((req: IRecordedRequest, n: number) => ScriptedReply)) { }
+
+	async request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
+		const req: IRecordedRequest = { url: options.url || '', headers: { ...(options.headers as Record<string, string>) }, body: JSON.parse(options.data || '{}') };
+		this.requests.push(req);
+		const n = this.requests.length - 1;
+		const reply = typeof this.replies === 'function' ? this.replies(req, n) : (this.replies[n] ?? { text: 'END' });
+		if (isError(reply)) {
+			return response(reply.status, JSON.stringify({ error: { message: reply.error } }));
+		}
+		if (reply.delayMs) {
+			await new Promise<void>(resolve => {
+				const sub = token.onCancellationRequested(() => { clearTimeout(t); sub.dispose(); resolve(); });
+				const t = setTimeout(() => { sub.dispose(); resolve(); }, reply.delayMs);
+			});
+		}
+		const url = req.url;
+		const body = url.includes('anthropic.com') ? anthropicBody(reply)
+			: url.includes('generativelanguage.googleapis.com') ? geminiBody(reply)
+				: url.endsWith('/responses') ? responsesBody(reply)
+					: openAiChatBody(reply);
+		return response(200, body);
+	}
+}

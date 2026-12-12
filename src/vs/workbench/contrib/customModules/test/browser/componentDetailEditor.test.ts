@@ -43,7 +43,7 @@ suite('componentDetailEditor (UI-77)', () => {
 		assert.ok(a.matches(b));
 		assert.ok(!a.matches(c));
 		assert.ok(!k1.matches(k2));
-		assert.strictEqual(a.getName(), 'AI Prompt (Model / Agent)');
+		assert.strictEqual(a.getName(), 'AI Prompt');
 		assert.strictEqual(k1.getName(), 'A');
 	});
 

@@ -1,0 +1,86 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { IAiAgentRunRecord, IAiAgentTraceEntry } from '../common/aiAgentConfig.js';
+
+/*
+ * CI-140: the AI Agent cards running in this window, whatever started them (the card's Run, a ticket run, a workflow
+ * node, an AI tool). The card shows the live steps from here (the ticket page may be re-rendered while a run goes on),
+ * its Stop button cancels the run here, and a card that is already running cannot be started again.
+ */
+
+export interface IAiAgentLiveRun {
+	readonly key: string;
+	readonly startedAt: number;
+	readonly maxSteps: number;
+	step: number;
+	toolCalls: number;
+	tokens: number;
+	/** The answer text of the current step, as it streams. */
+	text: string;
+	readonly trace: IAiAgentTraceEntry[];
+	readonly notices: string[];
+	/** Set when the run ended (kept until the next run of the card starts). */
+	result?: IAiAgentRunRecord;
+	readonly cts: CancellationTokenSource;
+}
+
+class AiAgentLiveRuns {
+	private readonly runs = new Map<string, IAiAgentLiveRun>();
+	private readonly _onDidChange = new Emitter<string>();
+	/** Fires with the card key whenever a run of that card changes. */
+	readonly onDidChange: Event<string> = this._onDidChange.event;
+
+	/** The key of a ticket card: the ticket folder and the card id. */
+	cardKey(ticketFolder: string, fieldIdOrLabel: string): string {
+		return `${ticketFolder.replace(/[/\\]+$/, '')}#${fieldIdOrLabel}`;
+	}
+
+	/** Keys of the cards running now. */
+	running(): Set<string> {
+		return new Set([...this.runs.values()].filter(r => !r.result).map(r => r.key));
+	}
+
+	get(key: string): IAiAgentLiveRun | undefined {
+		return this.runs.get(key);
+	}
+
+	isRunning(key: string): boolean {
+		const run = this.runs.get(key);
+		return !!run && !run.result;
+	}
+
+	start(key: string, maxSteps: number, cts: CancellationTokenSource): IAiAgentLiveRun {
+		const run: IAiAgentLiveRun = { key, startedAt: Date.now(), maxSteps, step: 0, toolCalls: 0, tokens: 0, text: '', trace: [], notices: [], cts };
+		this.runs.set(key, run);
+		this._onDidChange.fire(key);
+		return run;
+	}
+
+	changed(key: string): void {
+		this._onDidChange.fire(key);
+	}
+
+	finish(key: string, result: IAiAgentRunRecord): void {
+		const run = this.runs.get(key);
+		if (run) {
+			run.result = result;
+		}
+		this._onDidChange.fire(key);
+	}
+
+	/** Stops a running card. Returns false when it is not running. */
+	stop(key: string): boolean {
+		const run = this.runs.get(key);
+		if (!run || run.result) {
+			return false;
+		}
+		run.cts.cancel();
+		return true;
+	}
+}
+
+export const aiAgentLiveRuns = new AiAgentLiveRuns();

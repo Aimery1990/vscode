@@ -1,0 +1,144 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
+import { ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, parseArgs, postJson, readBody, SseParser } from './llmHttp.js';
+
+/*
+ * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
+ * redacted_thinking blocks included (with their signatures), and sent back unchanged in the next request: newer models
+ * always think, and a tool turn without its thinking blocks is rejected.
+ */
+
+export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
+export const ANTHROPIC_VERSION = '2023-06-01';
+const DEFAULT_MAX_TOKENS = 16384;
+
+interface IBlock { type: string;[key: string]: unknown }
+
+export class AnthropicAdapter implements ILlmAdapter {
+	private readonly messages: { role: 'user' | 'assistant'; content: string | IBlock[] }[];
+	private effort: IEffortParams;
+	private noticeSent = false;
+
+	constructor(private readonly options: ILlmAdapterOptions) {
+		this.messages = [{ role: 'user', content: options.userMessage }];
+		this.effort = effortParamsFor('anthropic', options.provider.model, options.effort);
+	}
+
+	private body(): object {
+		const thinking = this.effort.anthropic;
+		return {
+			model: this.options.provider.model,
+			max_tokens: Math.max(DEFAULT_MAX_TOKENS, thinking?.minMaxTokens ?? 0),
+			stream: true,
+			system: this.options.systemPrompt,
+			messages: this.messages,
+			...(this.options.tools.length > 0 ? { tools: this.options.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) } : {}),
+			...(thinking ? { thinking: thinking.thinking } : {}),
+			...(thinking?.output_config ? { output_config: thinking.output_config } : {})
+		};
+	}
+
+	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
+		if (this.effort.support === 'no' && !this.noticeSent) {
+			this.noticeSent = true;
+			ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
+		}
+		const headers = { 'Content-Type': 'application/json', 'x-api-key': this.options.provider.apiKey, 'anthropic-version': ANTHROPIC_VERSION };
+		let response;
+		try {
+			response = await postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', 'aiAgent.anthropic');
+		} catch (err) {
+			if (err instanceof LlmHttpError && this.effort.anthropic && isEffortRejection(err.status, err.message)) {
+				this.effort = { support: 'no' };
+				this.noticeSent = true;
+				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
+				response = await postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', 'aiAgent.anthropic.noThinking');
+			} else {
+				throw err;
+			}
+		}
+
+		const blocks: IBlock[] = [];
+		let current: IBlock | undefined;
+		let partialJson = '';
+		let text = '';
+		let input = 0;
+		let output = 0;
+		let streamError: string | undefined;
+		const parser = new SseParser(json => {
+			const type = json.type;
+			if (type === 'message_start') {
+				const usage = (json.message as { usage?: { input_tokens?: number; output_tokens?: number } } | undefined)?.usage;
+				input = usage?.input_tokens ?? input;
+				output = usage?.output_tokens ?? output;
+			} else if (type === 'content_block_start') {
+				const block = { ...(json.content_block as IBlock) };
+				if (block.type === 'tool_use') {
+					block.input = {};
+					partialJson = '';
+				} else if (block.type === 'text') {
+					block.text = String(block.text ?? '');
+				} else if (block.type === 'thinking') {
+					block.thinking = String(block.thinking ?? '');
+					block.signature = String(block.signature ?? '');
+				}
+				current = block;
+			} else if (type === 'content_block_delta' && current) {
+				const delta = json.delta as { type?: string; text?: string; partial_json?: string; thinking?: string; signature?: string } | undefined;
+				if (delta?.type === 'text_delta' && delta.text) {
+					current.text = String(current.text ?? '') + delta.text;
+					text += delta.text;
+					ctx.onText(delta.text);
+				} else if (delta?.type === 'input_json_delta' && delta.partial_json) {
+					partialJson += delta.partial_json;
+				} else if (delta?.type === 'thinking_delta' && delta.thinking) {
+					current.thinking = String(current.thinking ?? '') + delta.thinking;
+					ctx.onThinking(delta.thinking);
+				} else if (delta?.type === 'signature_delta' && delta.signature) {
+					current.signature = String(current.signature ?? '') + delta.signature;
+				}
+			} else if (type === 'content_block_stop' && current) {
+				if (current.type === 'tool_use') {
+					current.input = parseArgs(partialJson);
+				}
+				blocks.push(current);
+				current = undefined;
+			} else if (type === 'message_delta') {
+				const usage = json.usage as { output_tokens?: number; input_tokens?: number } | undefined;
+				output = usage?.output_tokens ?? output;
+				if (usage?.input_tokens) {
+					input = usage.input_tokens;
+				}
+			} else if (type === 'error') {
+				const e = json.error as { message?: string } | undefined;
+				streamError = e?.message || 'stream error';
+			}
+		});
+		await readBody(response, ctx.token, chunk => parser.push(chunk));
+		parser.end();
+		if (streamError) {
+			throw new LlmHttpError(undefined, `Error from ANTHROPIC API: ${streamError}`);
+		}
+		const toolCalls: IAgentToolCall[] = blocks.filter(b => b.type === 'tool_use').map(b => ({
+			id: String(b.id || newCallId('toolu')),
+			name: String(b.name || ''),
+			args: (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>
+		}));
+		if (blocks.length > 0) {
+			// every block exactly as the model sent it (thinking / redacted_thinking with their signatures)
+			this.messages.push({ role: 'assistant', content: blocks });
+		}
+		return { text, toolCalls, usage: input || output ? { input, output } : undefined };
+	}
+
+	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
+		this.messages.push({
+			role: 'user',
+			content: results.map(r => ({ type: 'tool_result', tool_use_id: r.call.id, content: r.outcome.text, ...(r.outcome.isError || r.outcome.blocked ? { is_error: true } : {}) }))
+		});
+	}
+}

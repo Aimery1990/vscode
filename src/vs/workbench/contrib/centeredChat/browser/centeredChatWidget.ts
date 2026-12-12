@@ -7,7 +7,7 @@ import { $, append, addDisposableListener, getWindow, isHTMLInputElement, isHTML
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
-import { IAgentCredentialService, IAgentCredential, resolveDefaultModelId } from '../../../contrib/agentsManager/common/agentsManager.js';
+import { IAgentCredentialService, IAgentCredential, getDefaultBaseUrl, isOpenAICompatibleProvider, resolveDefaultModelId } from '../../../contrib/agentsManager/common/agentsManager.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -17,15 +17,14 @@ import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { IRequestService } from '../../../../platform/request/common/request.js';
-import { IRequestContext } from '../../../../base/parts/request/common/request.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { listenStream } from '../../../../base/common/stream.js';
-import { VSBuffer } from '../../../../base/common/buffer.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
-import { describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
+import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { IVoiceModelService } from '../../../contrib/voiceModels/common/voiceModel.js';
@@ -202,48 +201,6 @@ export interface ICenteredChatOpenContext {
 	autoSend?: boolean;
 }
 
-interface IAnthropicTool {
-	name: string;
-	description: string;
-	input_schema: object;
-}
-
-interface IFunctionDeclaration {
-	name: string;
-	description: string;
-	parameters: object;
-}
-
-interface IOpenAITool {
-	type: 'function';
-	function: IFunctionDeclaration;
-}
-
-interface IGeminiToolGroup {
-	function_declarations: IFunctionDeclaration[];
-}
-
-interface ILlmChatMessage {
-	role: string;
-	content: unknown;
-	tool_calls?: unknown[];
-	tool_call_id?: string;
-}
-
-interface IOpenAIResponsesOutputItem {
-	type?: string;
-	content?: Array<{ text?: unknown }>;
-	call_id?: string;
-	id?: string;
-	name?: string;
-	arguments?: string;
-}
-
-interface IOpenAIResponsesResult {
-	output?: IOpenAIResponsesOutputItem[];
-	output_text?: unknown;
-}
-
 export interface IContextLocator {
 	workspaceId?: string;
 	ticketId?: string;
@@ -413,10 +370,10 @@ export class CenteredChatWidget extends Disposable {
 		const trimmed = val.trim();
 		if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
 			try {
-				const parsed: { userPrompt?: unknown; preInjectedPrompt?: unknown; targetMode?: unknown } | null = JSON.parse(trimmed);
+				const parsed: { userPrompt?: unknown; preInjectedPrompt?: unknown } | null = JSON.parse(trimmed);
 				// JSON.parse never yields `undefined` values or these keys on the prototype chain, so
 				// `!== undefined` is equivalent to an `in` check here.
-				if (parsed && typeof parsed === 'object' && (parsed.userPrompt !== undefined || parsed.preInjectedPrompt !== undefined || parsed.targetMode !== undefined)) {
+				if (parsed && typeof parsed === 'object' && (parsed.userPrompt !== undefined || parsed.preInjectedPrompt !== undefined)) {
 					if (typeof parsed.preInjectedPrompt === 'string' && parsed.preInjectedPrompt && !pre) {
 						pre = parsed.preInjectedPrompt;
 					}
@@ -3484,6 +3441,7 @@ When the user asks you to create, synthesize, design, or generate a new entity t
    - 'datetime_range': DateTime range.
    - 'dynamic_list': Container (Nested Subfields / Repeatable table). Contains 'itemFields' (array of sub-fields) or 'componentRef' (referencing reusable composite class). Use this whenever repeating items (such as expense line items, invoice lines, task milestones) are needed.
    - 'attachment': File upload for receipts, proof documents, PDF files, and image attachments.
+   - AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools. 'ai_agent' (AI Agent) lets the AI work on its own over several steps with AnyAgent tools (read tickets; with agentTools ["read", "edit_tickets"] also create and change tickets inside agentScope) and gives a final answer. To make the AI do a multi-step task itself, use an AI Agent card; for one answer, AI Prompt. Run just that card with anyagent_run_ticket only_card and read its result, steps (trace) and stopReason with anyagent_get_ticket_data.
 2. SYNTHESIS & EXTRACTION PROCESS:
    From the user's verbal or written description, you MUST extract and construct:
    - 'module_id': Unique kebab-case or snake-case identifier (e.g. 'expense_reimbursement', 'basic_approval_flow').
@@ -4096,81 +4054,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return web ? tools.filter(t => isAgentCentralWebTool(t.id)) : tools;
 	}
 
-	private getAnthropicTools(web = false): IAnthropicTool[] {
-		const tools: IAnthropicTool[] = [];
-		// CI-136: one shared list for every provider (centeredChat/common/agentCentralTools.ts)
-		for (const tool of this.chatToolData(web)) {
-			tools.push({
-				name: tool.id,
-				description: tool.modelDescription || tool.userDescription || tool.displayName,
-				input_schema: tool.inputSchema || { type: 'object', properties: {} }
-			});
-		}
-		return tools;
-	}
-
-	private getOpenAITools(web = false): IOpenAITool[] {
-		const tools: IOpenAITool[] = [];
-		// CI-136: one shared list for every provider (centeredChat/common/agentCentralTools.ts)
-		for (const tool of this.chatToolData(web)) {
-			tools.push({
-				type: 'function',
-				function: {
-					name: tool.id,
-					description: tool.modelDescription || tool.userDescription || tool.displayName,
-					parameters: tool.inputSchema || { type: 'object', properties: {} }
-				}
-			});
-		}
-		return tools;
-	}
-
-	private getGeminiTools(web = false): IGeminiToolGroup[] {
-		const declarations: IFunctionDeclaration[] = [];
-		// CI-136: one shared list for every provider (centeredChat/common/agentCentralTools.ts)
-		for (const tool of this.chatToolData(web)) {
-			declarations.push({
-				name: tool.id,
-				description: tool.modelDescription || tool.userDescription || tool.displayName,
-				parameters: tool.inputSchema || { type: 'object', properties: {} }
-			});
-		}
-		return declarations.length > 0 ? [{ function_declarations: declarations }] : [];
-	}
-
-	private async extractResponseErrorMessage(response: IRequestContext, providerName: string): Promise<string> {
-		let rawBody = '';
-		try {
-			await new Promise<void>((resolve) => {
-				listenStream(response.stream, {
-					onData: (chunk: VSBuffer) => { rawBody += chunk.toString(); },
-					onError: () => resolve(),
-					onEnd: () => resolve()
-				});
-			});
-		} catch { }
-
-		let detailed = '';
-		if (rawBody) {
-			try {
-				const json = JSON.parse(rawBody);
-				if (json.error?.message) {
-					detailed = json.error.message;
-				} else if (typeof json.error === 'string') {
-					detailed = json.error;
-				} else if (json.message) {
-					detailed = json.message;
-				}
-			} catch {
-				detailed = rawBody.slice(0, 300);
-			}
-		}
-
-		return detailed
-			? `HTTP ${response.res.statusCode} Error from ${providerName}: ${detailed}`
-			: `HTTP ${response.res.statusCode} Error from ${providerName}.`;
-	}
-
+	/**
+	 * CI-140: one Agent Central answer through the shared agent loop (contrib/aiAgent): the same five providers and
+	 * fallbacks as before, at most 5 model calls, every Agent Central tool (AnyAgent Web: the read tools only); each tool
+	 * call is shown in the AI bubble by {@link _runChatToolCall}. Throws the provider's error (never with the API key).
+	 */
 	private async executeLlmStreamRequest(options: {
 		providerId: string;
 		modelId: string;
@@ -4185,571 +4073,33 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
 		const sanitizedModel = modelId.replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
-
+		const model = sanitizedModel || resolveDefaultModelId(providerId, fallbackModelFor(providerId));
 		const systemPrompt = await this.getDynamicSystemPrompt(web);
-		const maxTurns = 5;
-
-		if (providerId === 'anthropic') {
-			const messages: ILlmChatMessage[] = [{ role: 'user', content: prompt }];
-			const tools = this.getAnthropicTools(web);
-			const cleanModel = sanitizedModel || resolveDefaultModelId(providerId, 'claude-3-5-sonnet-20241022');
-			const url = 'https://api.anthropic.com/v1/messages';
-			const headers = {
-				'Content-Type': 'application/json',
-				'x-api-key': apiKey,
-				'anthropic-version': '2023-06-01'
-			};
-
-			for (let turn = 0; turn < maxTurns; turn++) {
-				if (cancellationTokenSource.token.isCancellationRequested) { break; }
-
-				const data = JSON.stringify({
-					model: cleanModel,
-					max_tokens: 4096,
-					stream: true,
-					system: systemPrompt,
-					messages,
-					tools: tools.length > 0 ? tools : undefined
-				});
-
-				const pendingToolUses: { id: string; name: string; inputJson: string }[] = [];
-				let currentToolUse: { id: string; name: string; inputJson: string } | null = null;
-				let currentText = '';
-
-				const response = await this.requestService.request({
-					type: 'POST',
-					url,
-					headers,
-					data,
-					callSite: 'centeredChat.streamLlm'
-				}, cancellationTokenSource.token);
-
-				if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-					const errMsg = await this.extractResponseErrorMessage(response, 'ANTHROPIC API');
-					throw new Error(errMsg);
-				}
-
-				await new Promise<void>((resolve, reject) => {
-					const streamDisposables = new DisposableStore();
-					streamDisposables.add(cancellationTokenSource.token.onCancellationRequested(() => {
-						streamDisposables.dispose();
-						resolve();
-					}));
-
-					let buffer = '';
-					listenStream(response.stream, {
-						onData: (chunk: VSBuffer) => {
-							buffer += chunk.toString();
-							const lines = buffer.split('\n');
-							buffer = lines.pop() || '';
-
-							for (const line of lines) {
-								const trimmed = line.trim();
-								if (trimmed.startsWith('data: ')) {
-									const dataStr = trimmed.slice(6).trim();
-									if (dataStr === '[DONE]') { continue; }
-									try {
-										const json = JSON.parse(dataStr);
-										if (json.type === 'content_block_start') {
-											if (json.content_block?.type === 'tool_use') {
-												currentToolUse = {
-													id: json.content_block.id,
-													name: json.content_block.name,
-													inputJson: ''
-												};
-											}
-										} else if (json.type === 'content_block_delta') {
-											if (json.delta?.type === 'text_delta' && json.delta.text) {
-												currentText += json.delta.text;
-												onToken(json.delta.text);
-											} else if (json.delta?.type === 'input_json_delta' && json.delta.partial_json) {
-												if (currentToolUse) {
-													currentToolUse.inputJson += json.delta.partial_json;
-												}
-											}
-										} else if (json.type === 'content_block_stop') {
-											if (currentToolUse) {
-												pendingToolUses.push(currentToolUse);
-												currentToolUse = null;
-											}
-										}
-									} catch { }
-								}
-							}
-						},
-						onError: (err) => { streamDisposables.dispose(); reject(err); },
-						onEnd: () => { streamDisposables.dispose(); resolve(); }
-					}, cancellationTokenSource.token);
-				});
-
-				if (pendingToolUses.length === 0) {
-					break;
-				}
-
-				const assistantBlocks: object[] = [];
-				if (currentText) {
-					assistantBlocks.push({ type: 'text', text: currentText });
-				}
-				for (const tu of pendingToolUses) {
-					let parsedInput: Record<string, unknown> = {};
-					try { parsedInput = JSON.parse(tu.inputJson || '{}'); } catch { }
-					assistantBlocks.push({
-						type: 'tool_use',
-						id: tu.id,
-						name: tu.name,
-						input: parsedInput
-					});
-				}
-				messages.push({ role: 'assistant', content: assistantBlocks });
-
-				const toolResultBlocks: object[] = [];
-				for (const tu of pendingToolUses) {
-					let parsedInput: Record<string, unknown> = {};
-					try { parsedInput = JSON.parse(tu.inputJson || '{}'); } catch { }
-
-					const resultContent = await this._runChatToolCall(tu.id, tu.name, parsedInput, cancellationTokenSource.token, onToken, web);
-
-					toolResultBlocks.push({
-						type: 'tool_result',
-						tool_use_id: tu.id,
-						content: resultContent
-					});
-				}
-				messages.push({ role: 'user', content: toolResultBlocks });
-			}
-		} else if (providerId === 'gemini') {
-			const contents: Array<{ role: string; parts: object[] }> = [{ role: 'user', parts: [{ text: prompt }] }];
-			const tools = this.getGeminiTools(web);
-			const cleanModel = sanitizedModel || resolveDefaultModelId(providerId, 'gemini-2.5-flash');
-			const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:streamGenerateContent?key=${apiKey}&alt=sse`;
-			const headers = { 'Content-Type': 'application/json' };
-
-			for (let turn = 0; turn < maxTurns; turn++) {
-				if (cancellationTokenSource.token.isCancellationRequested) { break; }
-
-				const data = JSON.stringify({
-					contents,
-					system_instruction: { parts: [{ text: systemPrompt }] },
-					tools: tools.length > 0 ? tools : undefined
-				});
-
-				const functionCalls: { name: string; args: Record<string, unknown> }[] = [];
-				let currentText = '';
-
-				const response = await this.requestService.request({
-					type: 'POST',
-					url,
-					headers,
-					data,
-					callSite: 'centeredChat.streamLlm'
-				}, cancellationTokenSource.token);
-
-				if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-					const errMsg = await this.extractResponseErrorMessage(response, 'GEMINI API');
-					throw new Error(errMsg);
-				}
-
-				await new Promise<void>((resolve, reject) => {
-					const streamDisposables = new DisposableStore();
-					streamDisposables.add(cancellationTokenSource.token.onCancellationRequested(() => {
-						streamDisposables.dispose();
-						resolve();
-					}));
-
-					let buffer = '';
-					listenStream(response.stream, {
-						onData: (chunk: VSBuffer) => {
-							buffer += chunk.toString();
-							const lines = buffer.split('\n');
-							buffer = lines.pop() || '';
-
-							for (const line of lines) {
-								const trimmed = line.trim();
-								if (trimmed.startsWith('data: ')) {
-									const dataStr = trimmed.slice(6).trim();
-									if (dataStr === '[DONE]') { continue; }
-									try {
-										const json = JSON.parse(dataStr);
-										const candidate = json.candidates?.[0];
-										const parts = candidate?.content?.parts;
-										if (parts && Array.isArray(parts)) {
-											for (const p of parts) {
-												if (p.text) {
-													currentText += p.text;
-													onToken(p.text);
-												}
-												if (p.functionCall) {
-													functionCalls.push({
-														name: p.functionCall.name,
-														args: p.functionCall.args || {}
-													});
-												}
-											}
-										}
-									} catch { }
-								}
-							}
-						},
-						onError: (err) => { streamDisposables.dispose(); reject(err); },
-						onEnd: () => { streamDisposables.dispose(); resolve(); }
-					}, cancellationTokenSource.token);
-				});
-
-				if (functionCalls.length === 0) {
-					break;
-				}
-
-				contents.push({
-					role: 'model',
-					parts: [
-						...(currentText ? [{ text: currentText }] : []),
-						...functionCalls.map(fc => ({ functionCall: { name: fc.name, args: fc.args } }))
-					]
-				});
-
-				const responseParts: object[] = [];
-				for (const fc of functionCalls) {
-					const textVal = await this._runChatToolCall(`gemini_${Date.now()}`, fc.name, (fc.args || {}) as Record<string, unknown>, cancellationTokenSource.token, onToken, web);
-					let resultContent: unknown;
-					try { resultContent = JSON.parse(textVal); } catch { resultContent = { response: textVal }; }
-
-					responseParts.push({
-						functionResponse: {
-							name: fc.name,
-							response: resultContent
-						}
-					});
-				}
-
-				contents.push({
-					role: 'user',
-					parts: responseParts
-				});
-			}
-		} else {
-			// OpenAI & Custom-OpenAI
-			let messages: ILlmChatMessage[] = [
-				{ role: 'system', content: systemPrompt },
-				{ role: 'user', content: prompt }
-			];
-			const tools = this.getOpenAITools(web);
-			const baseEndpoint = customUrl || 'https://api.openai.com/v1';
-			const cleanBase = baseEndpoint.replace(/\/chat\/completions\/?$/, '').replace(/\/responses\/?$/, '').replace(/\/completions\/?$/, '').replace(/\/$/, '');
-			const url = `${cleanBase}/chat/completions`;
-			const headers = {
-				'Content-Type': 'application/json',
-				'Authorization': `Bearer ${apiKey}`
-			};
-
-			let useReasoningEffortNone = false;
-			let disableToolsForModel = false;
-			let useResponsesEndpoint = false;
-
-			const runViaResponsesEndpoint = async (): Promise<void> => {
-				const responsesUrl = `${cleanBase}/responses`;
-				const responsesTools = tools.map(t => ({
-					type: 'function',
-					name: t.function?.name,
-					description: t.function?.description,
-					parameters: t.function?.parameters
-				})).filter(t => Boolean(t.name));
-
-				const inputItems: unknown[] = [
-					{ role: 'user', content: prompt }
-				];
-				let disableResponsesTools = false;
-
-				for (let rTurn = 0; rTurn < maxTurns; rTurn++) {
-					if (cancellationTokenSource.token.isCancellationRequested) { break; }
-
-					const buildResponsesPayload = () => JSON.stringify({
-						model: sanitizedModel || resolveDefaultModelId(providerId, 'gpt-4o'),
-						...(systemPrompt ? { instructions: systemPrompt } : {}),
-						input: inputItems,
-						tools: (!disableResponsesTools && responsesTools.length > 0) ? responsesTools : undefined
-					});
-
-					let resp = await this.requestService.request({
-						type: 'POST',
-						url: responsesUrl,
-						headers,
-						data: buildResponsesPayload(),
-						callSite: 'centeredChat.streamLlm.responses'
-					}, cancellationTokenSource.token);
-
-					if (resp.res.statusCode && (resp.res.statusCode < 200 || resp.res.statusCode >= 300)) {
-						const rErr = await this.extractResponseErrorMessage(resp, 'OPENAI API');
-						if (!disableResponsesTools && (rErr.toLowerCase().includes('tool') || rErr.toLowerCase().includes('function'))) {
-							disableResponsesTools = true;
-							resp = await this.requestService.request({
-								type: 'POST',
-								url: responsesUrl,
-								headers,
-								data: buildResponsesPayload(),
-								callSite: 'centeredChat.streamLlm.responsesRetry'
-							}, cancellationTokenSource.token);
-							if (resp.res.statusCode && (resp.res.statusCode < 200 || resp.res.statusCode >= 300)) {
-								const retryErr = await this.extractResponseErrorMessage(resp, 'OPENAI API');
-								throw new Error(retryErr);
-							}
-						} else {
-							throw new Error(rErr);
-						}
-					}
-
-					let rawBody = '';
-					await new Promise<void>((resolve, reject) => {
-						const streamDisposables = new DisposableStore();
-						streamDisposables.add(cancellationTokenSource.token.onCancellationRequested(() => {
-							streamDisposables.dispose();
-							resolve();
-						}));
-						listenStream(resp.stream, {
-							onData: (chunk: VSBuffer) => { rawBody += chunk.toString(); },
-							onError: (err) => { streamDisposables.dispose(); reject(err); },
-							onEnd: () => { streamDisposables.dispose(); resolve(); }
-						}, cancellationTokenSource.token);
-					});
-
-					let parsedResp: IOpenAIResponsesResult | undefined;
-					try {
-						parsedResp = JSON.parse(rawBody);
-					} catch {
-						if (rawBody.trim()) {
-							onToken(rawBody);
-						}
-						break;
-					}
-
-					const functionCallItems: Array<{ call_id: string; name: string; arguments: string; rawItem: object }> = [];
-					let emittedAnyText = false;
-
-					if (Array.isArray(parsedResp?.output)) {
-						for (const item of parsedResp.output) {
-							if (item.type === 'message' && Array.isArray(item.content)) {
-								for (const c of item.content) {
-									if (typeof c.text === 'string' && c.text) {
-										onToken(c.text);
-										emittedAnyText = true;
-									}
-								}
-								inputItems.push(item);
-							} else if (item.type === 'function_call') {
-								const callId = item.call_id || item.id || `call_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-								functionCallItems.push({
-									call_id: callId,
-									name: item.name || '',
-									arguments: item.arguments || '{}',
-									rawItem: {
-										type: 'function_call',
-										call_id: callId,
-										name: item.name || '',
-										arguments: item.arguments || '{}'
-									}
-								});
-							}
-						}
-					}
-					if (!emittedAnyText && typeof parsedResp?.output_text === 'string' && parsedResp.output_text) {
-						onToken(parsedResp.output_text);
-					}
-
-					if (functionCallItems.length === 0) {
-						break;
-					}
-
-					for (const fc of functionCallItems) {
-						inputItems.push(fc.rawItem);
-						let parsedArgs: Record<string, unknown> = {};
-						try { parsedArgs = JSON.parse(fc.arguments || '{}'); } catch { }
-
-						const resultContent = await this._runChatToolCall(fc.call_id || `call_${Date.now()}`, fc.name, parsedArgs, cancellationTokenSource.token, onToken, web);
-
-						inputItems.push({
-							type: 'function_call_output',
-							call_id: fc.call_id,
-							output: resultContent
-						});
-					}
-				}
-			};
-
-			for (let turn = 0; turn < maxTurns; turn++) {
-				if (cancellationTokenSource.token.isCancellationRequested) { break; }
-				if (useResponsesEndpoint) {
-					await runViaResponsesEndpoint();
-					break;
-				}
-
-				const buildChatPayload = () => JSON.stringify({
-					model: sanitizedModel || resolveDefaultModelId(providerId, 'gpt-4o'),
-					stream: true,
-					messages,
-					tools: (!disableToolsForModel && tools.length > 0) ? tools : undefined,
-					...(useReasoningEffortNone ? { reasoning_effort: 'none' } : {})
-				});
-
-				const toolCallsMap = new Map<number, { id: string; name: string; arguments: string }>();
-				let currentText = '';
-
-				let response = await this.requestService.request({
-					type: 'POST',
-					url,
-					headers,
-					data: buildChatPayload(),
-					callSite: 'centeredChat.streamLlm'
-				}, cancellationTokenSource.token);
-
-				if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-					let errMsg = await this.extractResponseErrorMessage(response, 'OPENAI API');
-					const errLower = errMsg.toLowerCase();
-
-					// Fallback A: Newer OpenAI reasoning models (e.g. gpt-5.6-sol) disallow function tools with default reasoning_effort in /v1/chat/completions
-					if (errLower.includes('reasoning_effort') && !useReasoningEffortNone) {
-						useReasoningEffortNone = true;
-						response = await this.requestService.request({
-							type: 'POST',
-							url,
-							headers,
-							data: buildChatPayload(),
-							callSite: 'centeredChat.streamLlm.reasoningNone'
-						}, cancellationTokenSource.token);
-						if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-							errMsg = await this.extractResponseErrorMessage(response, 'OPENAI API');
-						}
-					}
-
-					// Fallback B: System role rejected by reasoning models (e.g. o1-mini / o1-preview)
-					if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-						const latestLower = errMsg.toLowerCase();
-						if (latestLower.includes('\'system\'') || (latestLower.includes('role') && latestLower.includes('messages[0]'))) {
-							if (messages.length > 0 && messages[0].role === 'system') {
-								const sysText = messages[0].content;
-								messages = messages.slice(1);
-								if (messages.length > 0 && messages[0].role === 'user') {
-									messages[0] = { role: 'user', content: `${sysText}\n\n${messages[0].content}` };
-								}
-								response = await this.requestService.request({
-									type: 'POST',
-									url,
-									headers,
-									data: buildChatPayload(),
-									callSite: 'centeredChat.streamLlm.noSystemRole'
-								}, cancellationTokenSource.token);
-								if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-									errMsg = await this.extractResponseErrorMessage(response, 'OPENAI API');
-								}
-							}
-						}
-					}
-
-					// Fallback C: Model requires /v1/responses endpoint (e.g. gpt-5-pro, o1-pro, codex, or if reasoning_effort='none' was rejected)
-					if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-						const latestLower = errMsg.toLowerCase();
-						if (latestLower.includes('/v1/responses') || latestLower.includes('v1/responses') || latestLower.includes('responses endpoint')) {
-							useResponsesEndpoint = true;
-							await runViaResponsesEndpoint();
-							break;
-						}
-					}
-
-					// Fallback D: Model does not support function calling / tools at all
-					if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-						const latestLower = errMsg.toLowerCase();
-						if (!disableToolsForModel && (latestLower.includes('tools is not supported') || latestLower.includes('does not support tools') || latestLower.includes('function calling is not supported') || latestLower.includes('tools are not supported'))) {
-							disableToolsForModel = true;
-							response = await this.requestService.request({
-								type: 'POST',
-								url,
-								headers,
-								data: buildChatPayload(),
-								callSite: 'centeredChat.streamLlm.noTools'
-							}, cancellationTokenSource.token);
-							if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-								errMsg = await this.extractResponseErrorMessage(response, 'OPENAI API');
-							}
-						}
-					}
-
-					if (response.res.statusCode && (response.res.statusCode < 200 || response.res.statusCode >= 300)) {
-						throw new Error(errMsg);
-					}
-				}
-
-				await new Promise<void>((resolve, reject) => {
-					const streamDisposables = new DisposableStore();
-					streamDisposables.add(cancellationTokenSource.token.onCancellationRequested(() => {
-						streamDisposables.dispose();
-						resolve();
-					}));
-
-					let buffer = '';
-					listenStream(response.stream, {
-						onData: (chunk: VSBuffer) => {
-							buffer += chunk.toString();
-							const lines = buffer.split('\n');
-							buffer = lines.pop() || '';
-
-							for (const line of lines) {
-								const trimmed = line.trim();
-								if (trimmed.startsWith('data: ')) {
-									const dataStr = trimmed.slice(6).trim();
-									if (dataStr === '[DONE]') { continue; }
-									try {
-										const json = JSON.parse(dataStr);
-										const delta = json.choices?.[0]?.delta;
-										if (delta?.content) {
-											currentText += delta.content;
-											onToken(delta.content);
-										}
-										if (delta?.tool_calls) {
-											for (const tc of delta.tool_calls) {
-												const idx = tc.index ?? 0;
-												const entry = toolCallsMap.get(idx) || { id: '', name: '', arguments: '' };
-												if (tc.id) { entry.id = tc.id; }
-												if (tc.function?.name) { entry.name += tc.function.name; }
-												if (tc.function?.arguments) { entry.arguments += tc.function.arguments; }
-												toolCallsMap.set(idx, entry);
-											}
-										}
-									} catch { }
-								}
-							}
-						},
-						onError: (err) => { streamDisposables.dispose(); reject(err); },
-						onEnd: () => { streamDisposables.dispose(); resolve(); }
-					}, cancellationTokenSource.token);
-				});
-
-				if (toolCallsMap.size === 0) {
-					break;
-				}
-
-				const toolCalls = Array.from(toolCallsMap.values()).map(tc => ({
-					id: tc.id || `call_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-					type: 'function' as const,
-					function: { name: tc.name, arguments: tc.arguments }
-				}));
-
-				messages.push({
-					role: 'assistant',
-					content: currentText || '',
-					tool_calls: toolCalls
-				});
-
-				for (const tc of toolCalls) {
-					let parsedArgs: Record<string, unknown> = {};
-					try { parsedArgs = JSON.parse(tc.function.arguments || '{}'); } catch { }
-
-					const resultContent = await this._runChatToolCall(tc.id, tc.function.name, parsedArgs, cancellationTokenSource.token, onToken, web);
-
-					messages.push({
-						role: 'tool',
-						tool_call_id: tc.id,
-						content: resultContent
-					});
+		const tools = this.chatToolData(web).map(tool => ({
+			name: tool.id,
+			description: tool.modelDescription || tool.userDescription || tool.displayName,
+			inputSchema: tool.inputSchema || { type: 'object', properties: {} }
+		}));
+		const baseUrl = providerId === 'anthropic' || providerId === 'gemini'
+			? undefined
+			: (customUrl || (isOpenAICompatibleProvider(providerId) ? getDefaultBaseUrl(providerId) : undefined));
+		const result = await runAgentLoop(this.requestService, {
+			provider: { providerId, model, apiKey, baseUrl },
+			systemPrompt,
+			userMessage: prompt,
+			tools,
+			effort: 'default',
+			maxSteps: AGENT_CENTRAL_MAX_STEPS
+		}, {
+			invokeTool: async (call, token) => ({ text: await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web) }),
+			onEvent: e => {
+				if (e.kind === 'text_delta') {
+					onToken(e.text);
 				}
 			}
+		}, cancellationTokenSource.token);
+		if (result.stopReason === 'error') {
+			throw new Error(result.error || 'The AI model call failed.');
 		}
 	}
 

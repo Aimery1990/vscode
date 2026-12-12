@@ -297,7 +297,7 @@ export const COMPONENT_SPECS = {
 
 	prompt: {
 		type: 'prompt',
-		displayName: 'AI Prompt (Model / Agent)',
+		displayName: 'AI Prompt',
 		icon: AI_PROMPT_ICON,
 		category: 'processing',
 		usableIn: ['ticket', 'node'],
@@ -312,9 +312,6 @@ export const COMPONENT_SPECS = {
 			{ name: 'targetProvider', kind: 'string', description: 'Model provider id (e.g. gemini, openai, anthropic). Default: provider of the global default model.' },
 			{ name: 'targetModel', kind: 'string', description: 'Model id. Default: the global default model.' },
 			{ name: 'targetCredentialId', kind: 'string', description: 'Credential to use. Default: matched automatically (aliyun: the first Alibaba Cloud credential whose region has text-to-speech, e.g. Singapore).' },
-			{ name: 'targetMode', kind: 'string', role: 'editor', enum: ['model', 'agent'], default: 'model', description: 'model or agent. Agent mode is not implemented yet (CI-28): the model is called directly.' },
-			{ name: 'targetAgentId', kind: 'string', role: 'editor', description: 'Agent id when targetMode is agent (not used at run time yet).' },
-			{ name: 'targetAgentName', kind: 'string', role: 'editor', description: 'Agent display name when targetMode is agent.' },
 			{ name: 'promptPreInjectedVisible', kind: 'boolean', role: 'editor', description: 'Show the pre-injected instruction on the ticket card.' },
 			{ name: 'promptUserInputVisible', kind: 'boolean', role: 'editor', description: 'Show the user prompt box on the ticket card.' },
 			{ name: 'debugPromptOutput', kind: 'string', role: 'state', description: 'Last reply of a node run (capped).' }
@@ -332,10 +329,10 @@ export const COMPONENT_SPECS = {
 			targetProvider: 'gemini',
 			targetModel: 'gemini-2.5-flash'
 		},
-		notes: ['Agent mode (targetMode: agent) is not implemented yet: the run calls the model directly (CI-28).', 'An unresolved {variable} in the prompt is an error.'],
+		notes: ['One model call per run, no tools. For an AI that uses tools over several steps, use the AI Agent component (ai_agent).', 'An unresolved {variable} in the prompt is an error.'],
 		help: {
-			badge: 'AI Reasoning & Agent Execution',
-			summary: 'Sends a prompt (pre-injected instruction plus user prompts, with {variables} filled in) to the selected language model and stores the reply. Agent mode can be selected but is not implemented yet: the run calls the model directly.',
+			badge: 'AI Reasoning',
+			summary: 'Sends a prompt (pre-injected instruction plus user prompts, with {variables} filled in) to the selected language model and stores the reply. One call, no tools: to let the AI use tools over several steps, use the AI Agent component.',
 			designerConfig: [
 				{ name: 'Target Model', desc: 'Provider and model (e.g. Gemini 2.5 Flash, GPT-4o, Claude). Default: the global default model.' },
 				{ name: 'Pre-injected Prompt', desc: 'Core persona, behavioral boundaries, and system-level instructions.' },
@@ -358,6 +355,82 @@ export const COMPONENT_SPECS = {
 		},
 		templatePalette: { defaultName: 'AI Prompt' },
 		nodePalette: { label: 'AI Prompt', accent: '#2dd4bf', tooltip: 'AI Prompt execution component. Supports {Component Title} and {workflow_var} interpolation.' }
+	},
+
+	ai_agent: {
+		type: 'ai_agent',
+		displayName: 'AI Agent',
+		icon: Codicon.robot,
+		category: 'processing',
+		usableIn: ['ticket', 'node'],
+		ai: 'exposed',
+		purpose: 'Gives an AI a goal; it works on its own over several steps with the tools you allow, then gives an answer.',
+		description: 'AI Agent primitive (CI-140). The model gets agentGoal (what to do and when it is done; supports {var}), the optional agentInstructions (rules; supports {var}) and the current values of the cards named in agentContextCards (secrets masked). It then works step by step: it calls the AnyAgent tools of the ticked tool groups (agentTools: read = read tickets and templates, the default; edit_tickets = create and change tickets), reads the results and decides the next step, until it answers without a tool call. Only the ticked groups can be used: the model is given only those tools and every call is checked again when it runs; tools that change things only work inside agentScope (ticket = this ticket only, children = this ticket and its children (default), workspace = the whole workspace; always this workspace only). Changes are made right away (no approval step). It can never change its own card, run its own ticket or a ticket that is running it, or read credential values. agentEffort sets the thinking strength (default = the model\'s own, low, medium (default), high), sent in each provider\'s own way; a model without that setting runs with its default and the card shows a notice. Limits: agentMaxSteps (default 20, 1-50; one step = one model call), agentTimeLimitSec (default 600, 10-1800), agentMaxTokens (default 400000, 10000-2000000, input + output of the whole run). Reaching a limit fails the card (the partial answer is kept on the card). agentAnswerFormat text (default) or json (the answer must be JSON; agentAnswerSchema is passed to the model as the shape to follow, not checked).',
+		runtime: 'Merges the ticket\'s own settings over the template, fills {variables} into the goal and rules (an unresolved {variable} or a {{credential:...}} reference is an error), resolves the model (targetCredentialId first, then targetProvider / targetModel, then the global default model) and runs the shared AnyAgent agent loop (the same as Agent Central) with only the allowed tools. Each step and tool call is shown live on the card and stored in the ticket value (trace, usage, stopReason, notices). The final answer is the card\'s output: text, or the parsed value for json. Stop on the card, the ticket or the workflow stops it. A limit, an error or Stop fails the step. In a workflow node it is never retried automatically when a group that changes things is ticked.',
+		props: [
+			{ name: 'agentGoal', kind: 'string', required: true, ticketValue: true, description: 'What the agent should do and when it is done. Supports {var}. No credential references.' },
+			{ name: 'agentInstructions', kind: 'string', ticketValue: true, description: 'Optional rules for how to work (added to its system prompt). Supports {var}.' },
+			{ name: 'agentContextCards', kind: 'stringArray', ticketValue: true, description: 'Titles of earlier cards of the ticket whose current values (secrets masked) the agent is shown with the goal.' },
+			{ name: 'targetProvider', kind: 'string', ticketValue: true, description: 'Model provider id (gemini, openai, anthropic, aliyun, custom-openai). Default: provider of the global default model.' },
+			{ name: 'targetModel', kind: 'string', ticketValue: true, description: 'Model id. Default: the global default model.' },
+			{ name: 'targetCredentialId', kind: 'string', ticketValue: true, description: 'Credential to use (wins over targetProvider). Default: the default model\'s credential, else the first credential of the provider.' },
+			{ name: 'agentEffort', kind: 'string', enum: ['default', 'low', 'medium', 'high'], default: 'medium', ticketValue: true, description: 'Thinking strength: default (the model\'s own), low, medium or high. Higher thinks longer and costs more.' },
+			{ name: 'agentTools', kind: 'stringArray', default: ['read'], ticketValue: true, description: 'Tool groups it may use: read (read tickets and templates) and edit_tickets (create and change tickets). Other tools are never given to it and are refused when called.' },
+			{ name: 'agentScope', kind: 'string', enum: ['ticket', 'children', 'workspace'], default: 'children', ticketValue: true, description: 'Where tools that change things may act: ticket (this ticket only), children (this ticket and its children), workspace (the whole workspace). Reading is not limited.' },
+			{ name: 'agentMaxSteps', kind: 'number', default: 20, ticketValue: true, description: 'Most model calls of one run (1-50).' },
+			{ name: 'agentTimeLimitSec', kind: 'number', default: 600, ticketValue: true, description: 'Time limit of one run in seconds (10-1800).' },
+			{ name: 'agentMaxTokens', kind: 'number', default: 400000, ticketValue: true, description: 'Token limit of one run, input + output (10000-2000000).' },
+			{ name: 'agentAnswerFormat', kind: 'string', enum: ['text', 'json'], default: 'text', ticketValue: true, description: 'text, or json (the answer must be JSON and becomes an object / list for later cards).' },
+			{ name: 'agentAnswerSchema', kind: 'string', ticketValue: true, description: 'json only: the JSON Schema the answer should follow (given to the model; not checked).' }
+		],
+		outputs: [
+			{ name: '{var}', type: 'string | object', when: 'both', description: 'the final answer (text; the parsed JSON value when agentAnswerFormat is json)', example: '"Ticket ANYAG-0012 has 3 open tasks: ..."' },
+			{ name: '{Label}', type: 'string | object', when: 'both', description: 'same value in Python, by the card title' }
+		],
+		example: {
+			id: 'ai_agent',
+			label: 'AI Agent',
+			type: 'ai_agent',
+			agentGoal: 'Read this ticket and its child tickets and list the ones that are not Done, with one line each on what is missing.',
+			agentTools: ['read'],
+			agentEffort: 'medium'
+		},
+		notes: [
+			'Tool groups available now: read, edit_tickets. Not yet: delete_tickets, edit_templates, run, workspaces.',
+			'Changes (edit_tickets) are made without asking; keep agentScope as small as the task allows.',
+			'Reaching the step, time or token limit fails the card; the partial answer stays on the card.',
+			'The run steps (trace), token usage and stop reason are stored in the ticket value; read them with anyagent_get_ticket_data. Run only this card with anyagent_run_ticket only_card.'
+		],
+		help: {
+			badge: 'AI Agent',
+			summary: 'Give the AI a goal. It works on its own over several steps: it uses the AnyAgent tools you allow (read tickets, and if you tick it, create and change tickets), reads the results, and decides what to do next until it has an answer. You see every step on the card.',
+			designerConfig: [
+				{ name: 'Goal', desc: 'What it should do and when it is done. {variables} are filled in.' },
+				{ name: 'Rules', desc: 'Optional: how it should work.' },
+				{ name: 'Show it these cards', desc: 'Earlier cards whose values it gets with the goal.' },
+				{ name: 'Model', desc: 'Provider, credential and model (default: the global default model).' },
+				{ name: 'Thinking strength', desc: 'Model default, Low, Medium (default) or High.' },
+				{ name: 'Tools it may use', desc: 'Read tickets and templates (default); Create and change tickets, inside the change scope.' },
+				{ name: 'Limits', desc: 'Max steps (20), time limit (600 s), token limit (400000).' },
+				{ name: 'Answer format', desc: 'Text or JSON.' }
+			],
+			headline: 'How RUN_TICKETS Executes an AI Agent',
+			steps: [
+				{ step: '1. Prepare', detail: 'Ticket settings win over the template; {variables} are filled into the goal and rules; the chosen cards are added (secrets masked).' },
+				{ step: '2. Work', detail: 'The model gets only the allowed tools. Each step: it calls tools (each call is checked: allowed group, change scope), reads the results, decides the next step.' },
+				{ step: '3. Stop', detail: 'It ends when it answers without a tool call, or at the step / time / token limit (the card then fails, the partial answer is kept), or when you press Stop.' },
+				{ step: '4. Publish', detail: 'The answer is the card\'s output: {output_var} in the ticket or workflow, TICKET_CONTEXT["<Title>"] or output_var in Python.' }
+			],
+			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python: the final answer.',
+			downstreamPassing: 'The card\'s output is the final answer (text, or the parsed JSON value). ' + CARD_OUTPUT_RULES,
+			syntaxExamples: ['{ai_agent}', 'TICKET_CONTEXT["AI Agent"]'],
+			tips: [
+				'For one answer without tools use AI Prompt; use AI Agent when the AI should look things up or change tickets itself.',
+				'Tick "Create and change tickets" only when needed, and keep the change scope small.'
+			]
+		},
+		templatePalette: { defaultName: 'AI Agent' },
+		nodePalette: { label: 'AI Agent', accent: '#a78bfa', icon: Codicon.robot, tooltip: 'An AI that works over several steps with the AnyAgent tools you allow, then answers.' }
 	},
 
 	tts: {
@@ -1939,7 +2012,7 @@ export type ComponentType = keyof typeof COMPONENT_SPECS;
 
 /** Components of the template designer / Freestyle toolbox ("Base Primitives"); shown alphabetically by label (UI-72). Every entry needs `templatePalette`. */
 export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
-	'parameters', 'prompt', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'check', 'python', 'http_request', 'table', 'output',
+	'parameters', 'prompt', 'ai_agent', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'check', 'python', 'http_request', 'table', 'output',
 	'create_tickets', 'run_tickets', 'get_outputs', 'display', 'sub_workflow', 'ssh',
 	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range',
 	'dynamic_list', 'attachment', 'button_group'
@@ -1948,7 +2021,7 @@ export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
 /** Components of the workflow editor "Node Components" palette; shown alphabetically by label (UI-72). Every entry needs `nodePalette`. */
 export const NODE_PALETTE_ORDER: readonly ComponentType[] = [
 	'parameters', 'output', 'python', 'create_tickets', 'run_tickets', 'get_outputs', 'get_tickets', 'display',
-	'prompt', 'table', 'browser', 'tts', 'media_player', 'voice_note', 'ssh', 'shell', 'http_request', 'git', 'button_group'
+	'prompt', 'ai_agent', 'table', 'browser', 'tts', 'media_player', 'voice_note', 'ssh', 'shell', 'http_request', 'git', 'button_group'
 ];
 
 /** Help of a Reusable Class instance (a Container bound to a composite class); not a component type of its own. */

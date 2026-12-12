@@ -49,7 +49,7 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
 import { renderVariableTable } from './variableTableView.js';
-import { IAgentsManagerService, IAgentCredentialService, IAgentItem, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { IAgentCredentialService, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { openComponentDetail } from './componentDetailEditorInput.js';
@@ -78,6 +78,8 @@ import { SHELL_CONFIG_KEYS, pickShellConfig, shellMainOutput } from '../common/s
 import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
+import { IAiAgentModelChoice, renderAiAgentConfigForm } from './aiAgentComponentView.js';
+import { AI_AGENT_CONFIG_KEYS, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
@@ -4279,6 +4281,36 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}
 
 				// Shell Primitive Configuration Box (CI-55): script, folder, shell, environment, timeout + confirmation
+				if (field.type === 'ai_agent') {
+					// CI-140: AI Agent settings (the same form as the ticket card); a test run is a P2 item
+					const agentBox = append(fieldCard, $('.ai-agent-schema-config.acc-panel'));
+					append(agentBox, $('div.acc-section-header', undefined, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'AI agent'))));
+					append(agentBox, $('div.acc-section-subtitle', { style: 'margin-top: 0;' }, 'Give it a goal. It works on its own over several steps with the tools you tick, then answers. Run it on a ticket to see the steps.'));
+					const cardChoices = fields.slice(0, fIdx).filter(f => f.id !== 'title' && f.id !== 'description').map(f => f.label || f.id).filter(Boolean);
+					const formMount = append(agentBox, $('div'));
+					const renderAgentForm = (modelChoices: readonly IAiAgentModelChoice[], defaultModelLabel: string | undefined) => {
+						clearNode(formMount);
+						renderAiAgentConfigForm(formMount, pickAiAgentConfig(field), next => {
+							for (const key of AI_AGENT_CONFIG_KEYS) {
+								const val = next[key];
+								Reflect.set(field, key, val === '' ? undefined : val);
+							}
+							this._syncDraft();
+						}, { cardChoices, modelChoices, defaultModelLabel });
+					};
+					renderAgentForm([], undefined);
+					void (async () => {
+						try {
+							const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));
+							const creds = (await credService.getCredentials()).filter(c => c.isEnabled !== false);
+							const def = credService.getDefaultModel();
+							renderAgentForm(creds.map(c => ({ credentialId: c.id, name: c.name, providerId: c.providerId, models: c.cachedModels ?? [] })), def ? `Default model (${def.modelId})` : undefined);
+						} catch {
+							// default model only
+						}
+					})();
+				}
+
 				if (field.type === 'shell') {
 					// UI-80: "Script" section of the shared settings style, then "Test preview"
 					const shellSchemaBox = append(fieldCard, $('.shell-schema-config.acc-panel'));
@@ -4747,9 +4779,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 				// Prompt Primitive Configuration Box
 				if (field.type === 'prompt') {
-					if (!field.targetMode) {
-						field.targetMode = 'model';
-					}
 					if (!field.targetModel) {
 						field.targetModel = resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash');
 						if (!field.targetProvider) {
@@ -4761,73 +4790,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: flex; flex-direction: column; gap: 12px;'
 					}));
 
-					// Top Description (UI-79: not shown)
-					const promptNotice = append(promptSchemaBox, $(`div.${ACC_HIDDEN_CLASS}`, { style: 'font-size: 11px; opacity: 0.85; line-height: 1.4; color: #60a5fa; display: flex; align-items: center; gap: 6px;' }));
-					append(promptNotice, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkle)));
-					append(promptNotice, $('span', {}, 'AI Prompt Primitive: configure instruction prompt and choose whether it is processed by an AI Model or an autonomous AI Agent.'));
-
-					// Target Mode Switcher (Model vs Agent). UI-79: not shown (agent mode is not implemented, CI-28); a
-					// prompt saved in agent mode still shows its agent selection below
-					const modeRow = append(promptSchemaBox, $(`div.${ACC_HIDDEN_CLASS}`, { style: 'display: flex; flex-direction: column; gap: 6px;' }));
-					append(modeRow, $('label', { style: 'font-size: 11px; font-weight: 600; opacity: 0.85;' }, 'Processing Target Mode:'));
-					const modeButtons = append(modeRow, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
-
-					const modelModeBtn = append(modeButtons, $('button.monaco-button', {
-						type: 'button',
-						style: `padding: 6px 14px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; ${field.targetMode !== 'agent' ? 'background: rgba(59, 130, 246, 0.18); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.5);' : 'background: rgba(255, 255, 255, 0.05); color: #ccc; border: 1px solid rgba(255, 255, 255, 0.15);'}`
-					})) as HTMLButtonElement;
-					append(modelModeBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.zap)));
-					append(modelModeBtn, $('span', {}, 'Large Language Model (Direct)'));
-
-					const agentModeBtn = append(modeButtons, $('button.monaco-button', {
-						type: 'button',
-						style: `padding: 6px 14px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; ${field.targetMode === 'agent' ? 'background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.5);' : 'background: rgba(255, 255, 255, 0.05); color: #ccc; border: 1px solid rgba(255, 255, 255, 0.15);'}`
-					})) as HTMLButtonElement;
-					append(agentModeBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.robot)));
-					append(agentModeBtn, $('span', {}, 'AI Agent (Role-based Autonomous)'));
+					// CI-140: AI Prompt is one model call; the multi-step AI with tools is the AI Agent component
+					append(promptSchemaBox, $('div.prompt-agent-hint', { style: 'font-size: 11px; opacity: 0.8; line-height: 1.4; display: flex; align-items: center; gap: 6px;' },
+						$('span' + ThemeIcon.asCSSSelector(Codicon.info)),
+						$('span', {}, 'Need the AI to use tools over several steps? Use the AI Agent component.')
+					));
 
 					// Target Selector Container (UI-79: the "Provider / Model / Credential" section)
 					const targetSelectContainer = append(promptSchemaBox, accPanel('prompt-settings-model'));
 
 					const renderTargetSelector = async () => {
 						clearNode(targetSelectContainer);
-						if (field.targetMode === 'agent') {
-							const agentSelect = $<HTMLSelectElement>('select.monaco-select-box.acc-select', { style: 'width: 100%;' });
-							append(targetSelectContainer, accField('Target AI agent', accSelectWrap(agentSelect)));
-
-							let agentsList: IAgentItem[] = [];
-							try {
-								const agentsMgr = this._instantiationService.invokeFunction(accessor => {
-									try { return accessor.get(IAgentsManagerService); } catch { return undefined; }
-								});
-								if (agentsMgr) {
-									agentsList = await agentsMgr.getAgents();
-								}
-							} catch { }
-
-							if (agentsList.length === 0) {
-								const opt = append(agentSelect, $('option', { value: '' }, '-- No AI Agents configured yet --')) as HTMLOptionElement;
-								opt.selected = true;
-							} else {
-								const defaultOpt = append(agentSelect, $('option', { value: '' }, '-- Select AI Agent --')) as HTMLOptionElement;
-								if (!field.targetAgentId) { defaultOpt.selected = true; }
-
-								agentsList.forEach(ag => {
-									const opt = append(agentSelect, $('option', { value: ag.id }, `${ag.name} (${ag.role || 'Agent'})`)) as HTMLOptionElement;
-									if (field.targetAgentId === ag.id) {
-										opt.selected = true;
-									}
-								});
-							}
-
-							agentSelect.onchange = () => {
-								field.targetAgentId = agentSelect.value;
-								const selAgent = agentsList.find(a => a.id === agentSelect.value);
-								field.targetAgentName = selAgent?.name || '';
-								this._syncDraft();
-								this._persistCurrentModule().catch(() => { });
-							};
-						} else {
+						{
 							// UI-79: "Provider" and "Model" fields, then "Credential: ..." with "Manage credentials"
 							// Provider / Credential Selector (consistent with Agent Central & Settings)
 							const providerSelect = $<HTMLSelectElement>('select.monaco-select-box.acc-select.prompt-settings-provider', {
@@ -5108,31 +5082,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 
-					modelModeBtn.onclick = () => {
-						field.targetMode = 'model';
-						modelModeBtn.style.background = 'rgba(59, 130, 246, 0.18)';
-						modelModeBtn.style.color = '#60a5fa';
-						modelModeBtn.style.borderColor = 'rgba(59, 130, 246, 0.5)';
-						agentModeBtn.style.background = 'rgba(255, 255, 255, 0.05)';
-						agentModeBtn.style.color = '#ccc';
-						agentModeBtn.style.borderColor = 'rgba(255, 255, 255, 0.15)';
-						renderTargetSelector();
-						this._syncDraft();
-						this._persistCurrentModule().catch(() => { });
-					};
-
-					agentModeBtn.onclick = () => {
-						field.targetMode = 'agent';
-						agentModeBtn.style.background = 'rgba(56, 189, 248, 0.2)';
-						agentModeBtn.style.color = '#38bdf8';
-						agentModeBtn.style.borderColor = 'rgba(56, 189, 248, 0.5)';
-						modelModeBtn.style.background = 'rgba(255, 255, 255, 0.05)';
-						modelModeBtn.style.color = '#ccc';
-						modelModeBtn.style.borderColor = 'rgba(255, 255, 255, 0.15)';
-						renderTargetSelector();
-						this._syncDraft();
-						this._persistCurrentModule().catch(() => { });
-					};
 
 					renderTargetSelector();
 
@@ -17495,7 +17444,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		append(titleRow, $('span' + ThemeIcon.asCSSSelector(Codicon.eye), { style: 'font-size: 15px; color: #38bdf8;' }));
 		append(titleRow, $('span', { style: 'font-size: 14px; font-weight: 700; color: #f8fafc;' }, `Sent Prompt Inspector (Template Preview) — ${field.label || field.id}`));
 		append(headerLeft, $('div', { style: 'font-size: 11px; opacity: 0.72;' },
-			`Target: ${field.targetMode === 'agent' ? (field.targetAgentName || 'AI Agent') : (field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash'))} · Total: ${fullInterpolated.length.toLocaleString()} chars · User Segments: ${segsInterpolated.length}`
+			`Target: ${field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash')} · Total: ${fullInterpolated.length.toLocaleString()} chars · User Segments: ${segsInterpolated.length}`
 		));
 
 		const headerRight = append(header, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
@@ -17845,26 +17794,10 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 				throw new Error(`Prompt was not sent: no value found for ${missingVars.map(v => `{${v}}`).join(', ')}. Run the upstream node that produces ${missingVars.length > 1 ? 'these variables' : 'this variable'} first, or fix the variable name.`);
 			}
 
-			let targetModel = field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash');
-			let systemPrompt: string | undefined = undefined;
-
-			if (field.targetMode === 'agent' && field.targetAgentId) {
-				try {
-					const agentsMgr = this._instantiationService.invokeFunction(accessor => {
-						try { return accessor.get(IAgentsManagerService); } catch { return undefined; }
-					});
-					if (agentsMgr) {
-						const ag = await agentsMgr.getAgent(field.targetAgentId);
-						if (ag) {
-							if (ag.modelName) { targetModel = ag.modelName; }
-							systemPrompt = ag.systemPrompt || (ag.role ? `You are a helpful ${ag.role}.` : undefined);
-						}
-					}
-				} catch { }
-			}
+			const targetModel = field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash');
 
 			const promptDefaultModel = getGlobalDefaultModel();
-			const res = await credService.executePrompt(targetModel, interpolatedPrompt, systemPrompt, field.targetProvider || (promptDefaultModel && targetModel === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined));
+			const res = await credService.executePrompt(targetModel, interpolatedPrompt, undefined, field.targetProvider || (promptDefaultModel && targetModel === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined));
 			const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 
 			if (res.success && res.text) {
@@ -18029,14 +17962,8 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 					lines.push(`- **Configured Credential Keys**: ${creds.map(c => `\`${c.key}\``).join(', ')}`);
 				}
 			} else if (f.type === 'prompt') {
-				const mode = f.targetMode || 'model';
-				lines.push(`- **Execution Target Mode**: \`${mode === 'agent' ? 'AI Agent' : 'Large Language Model (LLM)'}\``);
-				if (mode === 'agent') {
-					lines.push(`- **Target Agent**: \`${f.targetAgentName || f.targetAgentId || 'default'}\``);
-				} else {
-					lines.push(`- **Target Provider**: \`${f.targetProvider || 'default'}\``);
-					lines.push(`- **Target Model**: \`${f.targetModel || resolveDefaultModelId(f.targetProvider, 'gemini-2.5-flash')}\``);
-				}
+				lines.push(`- **Target Provider**: \`${f.targetProvider || 'default'}\``);
+				lines.push(`- **Target Model**: \`${f.targetModel || resolveDefaultModelId(f.targetProvider, 'gemini-2.5-flash')}\``);
 				lines.push(`- **Pre-Injected Prompt Visible in Ticket**: \`${f.promptPreInjectedVisible !== false}\``);
 				const promptText = (f.defaultContent || '').trim();
 				if (promptText) {

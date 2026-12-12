@@ -68,6 +68,26 @@ export function maskCardValueObjectForAi(value: IJsonRecord): IJsonRecord {
 			set(key, next);
 		}
 	}
+	// CI-140: an AI Agent card's steps (tool arguments / results, thinking) and answer: token-like texts are masked
+	if (typeof value.stopReason === 'string' && Array.isArray(value.trace)) {
+		const trace = value.trace.map(t => {
+			if (!isRecord(t)) {
+				return t;
+			}
+			const args = typeof t.args === 'string' ? maskSecretsInTextForWeb(t.args) : t.args;
+			const text = typeof t.text === 'string' ? maskSecretsInTextForWeb(t.text) : t.text;
+			return args === t.args && text === t.text ? t : { ...t, args, text };
+		});
+		if (trace.some((t, i) => t !== (value.trace as unknown[])[i])) {
+			set('trace', trace);
+		}
+		if (typeof value.output === 'string') {
+			const output = maskSecretsInTextForWeb(value.output);
+			if (output !== value.output) {
+				set('output', output);
+			}
+		}
+	}
 	if (typeof value.shellEnv === 'string' && value.shellEnv) {
 		const rows = parseShellEnvRows(value.shellEnv);
 		if (rows.some(shouldHintCredential)) {

@@ -671,6 +671,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/aiAgent",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/agentGroups",
 			"project": "vscode-workbench"
 		},

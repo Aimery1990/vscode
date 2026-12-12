@@ -56,7 +56,8 @@ export type CustomFieldType =
 	| 'http_request'
 	| 'shell'
 	| 'check'
-	| 'sub_workflow';
+	| 'sub_workflow'
+	| 'ai_agent';
 
 /**
  * Component type ids that were renamed. Old saved data (template YAML, workflow JSON) is migrated to the current id
@@ -760,12 +761,26 @@ export interface ICustomField {
 	/** Result of the last shell run (stdout / stderr truncated when stored). */
 	shellLastResult?: IShellRunResult;
 	parameters?: IParameterDefinition[];
-	targetMode?: 'model' | 'agent';
 	targetModel?: string;
 	targetProvider?: string;
 	targetCredentialId?: string;
-	targetAgentId?: string;
-	targetAgentName?: string;
+	/** AI Agent component (CI-140): what it should do and its rules ({variables} filled in at run time). */
+	agentGoal?: string;
+	agentInstructions?: string;
+	/** Titles of earlier cards of the ticket whose values the agent is shown. */
+	agentContextCards?: string[];
+	/** Reasoning strength: default (the model's own) | low | medium | high. */
+	agentEffort?: string;
+	/** Tool group IDs it may use (aiAgent/common/aiAgentToolGroups.ts). */
+	agentTools?: string[];
+	/** Where it may change things: ticket | children | workspace. */
+	agentScope?: string;
+	agentMaxSteps?: number | string;
+	agentTimeLimitSec?: number | string;
+	agentMaxTokens?: number | string;
+	/** text | json */
+	agentAnswerFormat?: string;
+	agentAnswerSchema?: string;
 	promptPreInjectedVisible?: boolean;
 	promptUserInputVisible?: boolean;
 	defaultUserPrompt?: string;

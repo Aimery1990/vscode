@@ -82,7 +82,10 @@ import { checkTicketAttachments, readTicketAttachmentManifest, withTicketAttachm
 import { attachmentTamperTooltip, IAttachmentManifest } from '../common/ticketAttachmentIntegrity.js';
 import { clampFocusSelection, findFocusRestoreIndex, focusKindOf, focusOrdinalOf, IEditableFocusKey, IFocusTargetInfo, isStrayKeyboardClick, TICKET_PAGE_DESTRUCTIVE_BUTTON_SELECTOR, wasFocusedByTab } from '../common/ticketPageFocus.js';
 import { TicketMentionController } from './ticketMentionChips.js';
-import { readTicketFileResolved } from './ticketFieldFiles.js';
+import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
+import { AI_AGENT_SETTINGS_TITLE, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -259,7 +262,6 @@ interface IEditorParts {
 	outputItemViewport?: HTMLElement;
 	outputPrimitiveCard?: HTMLElement;
 	outputSpecItems?: HTMLElement[];
-	promptAgentSelect?: HTMLSelectElement;
 	promptCtxHiddenGroup?: HTMLElement;
 	promptDropdownProviderBadge?: HTMLElement;
 	promptExpandBottomPill?: HTMLButtonElement;
@@ -364,6 +366,8 @@ interface IEditorParts {
 	gitCardMount?: HTMLElement;
 	gitPrimitiveCards?: HTMLElement[];
 	shellCardMount?: HTMLElement;
+	aiAgentPrimitiveCards?: HTMLElement[];
+	aiAgentCardMount?: HTMLElement;
 	shellPrimitiveCards?: HTMLElement[];
 	httpPrimitiveCards?: HTMLElement[];
 	httpCardMount?: HTMLElement;
@@ -426,7 +430,7 @@ const SHOW_TICKET_INSTRUCTIONS = false;
 type EditorPartRole = keyof IEditorParts;
 
 /** Roles that keep every element built for them (in build order). */
-const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'httpPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'checkPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
+const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'httpPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'aiAgentPrimitiveCards', 'checkPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
 
 const partRolesOf = new WeakMap<Element, readonly EditorPartRole[]>();
 const builtParts = new WeakMap<Element, IEditorParts>();
@@ -2682,19 +2686,17 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 			const badge = (partsOf(card).promptTargetBadge as HTMLElement | null)?.textContent || '';
-			const mode = card.getAttribute('data-target-mode') || 'model';
-			const agent = /^Agent:\s*(.*)$/.exec(badge)?.[1];
 			const badgeModel = /^Model:\s*(.*)$/.exec(badge)?.[1];
 			const model = badgeModel || card.getAttribute('data-target-model') || '';
 			const provider = card.getAttribute('data-target-provider') || (partsOf(card).promptProviderSelect as HTMLSelectElement | null)?.value || '';
-			const text = formatPromptTargetLine(agent !== undefined ? 'agent' : mode, provider, model, agent);
+			const text = formatPromptTargetLine(provider, model);
 			if (line.textContent !== text) {
 				line.textContent = text;
 			}
 		};
 		const win = getWindow(card);
 		const observer = new win.MutationObserver(sync);
-		observer.observe(card, { attributes: true, attributeFilter: ['data-target-provider', 'data-target-model', 'data-target-mode'] });
+		observer.observe(card, { attributes: true, attributeFilter: ['data-target-provider', 'data-target-model'] });
 		const badge = partsOf(card).promptTargetBadge as HTMLElement | null;
 		if (badge) {
 			observer.observe(badge, { childList: true, characterData: true, subtree: true });
@@ -3557,12 +3559,9 @@ export class EntityDetailEditor extends EditorPane {
 				});
 			} else if (fType === 'prompt') {
 				customMetadata[fLabel] = JSON.stringify({
-					targetMode: f.targetMode || 'model',
 					targetProvider: f.targetProvider || (f.targetModel ? 'gemini' : resolveDefaultModel({ providerId: 'gemini', modelId: 'gemini-2.5-flash' }).providerId),
 					targetModel: f.targetModel || resolveDefaultModelId(f.targetProvider, 'gemini-2.5-flash'),
 					targetCredentialId: f.targetCredentialId || '',
-					targetAgentId: f.targetAgentId || '',
-					targetAgentName: f.targetAgentName || '',
 					preInjectedPrompt: f.defaultContent || '',
 					promptPreInjectedVisible: !!f.promptPreInjectedVisible,
 					userPrompt: f.defaultUserPrompt || '',
@@ -3728,6 +3727,7 @@ export class EntityDetailEditor extends EditorPane {
 		await this._hydrateSshPrimitiveCards();
 		this._hydrateGitPrimitiveCards();
 		this._hydrateShellPrimitiveCards();
+		this._hydrateAiAgentPrimitiveCards();
 		this._hydrateHttpPrimitiveCards();
 		this._hydrateCheckPrimitiveCards();
 		this._syncButtonGroupDecisionState();
@@ -4010,6 +4010,7 @@ export class EntityDetailEditor extends EditorPane {
 			await this._hydrateSshPrimitiveCards();
 			this._hydrateGitPrimitiveCards();
 			this._hydrateShellPrimitiveCards();
+			this._hydrateAiAgentPrimitiveCards();
 			this._hydrateHttpPrimitiveCards();
 			this._hydrateCheckPrimitiveCards();
 			this._syncButtonGroupDecisionState();
@@ -4736,20 +4737,6 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 
-			// 0.4 Prompt Primitive: Toggle Target Mode (Model vs Agent)
-			const promptModeBtn = target.closest('.prompt-mode-btn') as HTMLElement | null;
-			if (promptModeBtn) {
-				e.preventDefault();
-				e.stopPropagation();
-				const fieldKey = promptModeBtn.getAttribute('data-field-key') || '';
-				const mode = promptModeBtn.getAttribute('data-mode') as 'model' | 'agent';
-				const card = promptModeBtn.closest('.prompt-primitive-card') as HTMLElement | null;
-				if (card) {
-					this._togglePromptMode(card, fieldKey, mode);
-				}
-				return;
-			}
-
 			// 0.41 Prompt Primitive: Run Prompt with Model
 			const runPromptBtn = target.closest('.prompt-run-model-btn') as HTMLElement | null;
 			if (runPromptBtn) {
@@ -4759,19 +4746,6 @@ export class EntityDetailEditor extends EditorPane {
 				const card = runPromptBtn.closest('.prompt-primitive-card') as HTMLElement | null;
 				if (card) {
 					await this._executePromptWithModel(card, fieldKey);
-				}
-				return;
-			}
-
-			// 0.42 Prompt Primitive: Dispatch Task to AI Agent
-			const dispatchAgentBtn = target.closest('.prompt-dispatch-agent-btn') as HTMLElement | null;
-			if (dispatchAgentBtn) {
-				e.preventDefault();
-				e.stopPropagation();
-				const fieldKey = dispatchAgentBtn.getAttribute('data-field-key') || '';
-				const card = dispatchAgentBtn.closest('.prompt-primitive-card') as HTMLElement | null;
-				if (card) {
-					await this._dispatchPromptToAgent(card, fieldKey);
 				}
 				return;
 			}
@@ -6067,22 +6041,6 @@ export class EntityDetailEditor extends EditorPane {
 					const targetBadge = partsOf(card).promptTargetBadge as HTMLElement | null;
 					if (targetBadge) {
 						targetBadge.textContent = `Model: ${effectiveModel}`;
-					}
-					card.setAttribute('data-user-customized-target', 'true');
-					await this._savePromptDataFromCard(card, fieldKey);
-				}
-				return;
-			}
-
-			const promptAgentSelect = target?.closest('.prompt-agent-select') as HTMLSelectElement | null;
-			if (promptAgentSelect) {
-				const fieldKey = promptAgentSelect.getAttribute('data-field-key') || '';
-				const card = promptAgentSelect.closest('.prompt-primitive-card') as HTMLElement | null;
-				if (card && fieldKey) {
-					const agName = promptAgentSelect.selectedOptions[0]?.textContent?.split('(')[0]?.trim() || '';
-					const targetBadge = partsOf(card).promptTargetBadge as HTMLElement | null;
-					if (targetBadge) {
-						targetBadge.textContent = `Agent: ${promptAgentSelect.value ? (agName || promptAgentSelect.value) : 'Unassigned'}`;
 					}
 					card.setAttribute('data-user-customized-target', 'true');
 					await this._savePromptDataFromCard(card, fieldKey);
@@ -10402,7 +10360,7 @@ export class EntityDetailEditor extends EditorPane {
 					const rawVal = v !== undefined && v !== null ? String(v).trim() : '';
 					const isValEmpty = !rawVal || rawVal === 'None' || rawVal === 'null' || rawVal === 'undefined' || rawVal === 'N/A';
 					let strVal = isValEmpty ? 'None' : rawVal;
-					const isPromptJson = rawVal.startsWith('{') && (rawVal.includes('"targetMode"') || rawVal.includes('"preInjectedPrompt"') || rawVal.includes('"userPrompt"'));
+					const isPromptJson = rawVal.startsWith('{') && (rawVal.includes('"preInjectedPrompt"') || rawVal.includes('"userPrompt"'));
 					const isRange = strVal !== 'None' && !rawVal.startsWith('{') && rawVal.length < 60 && (strVal.includes('~') || /^\d{4}-\d{2}-\d{2}/.test(strVal));
 					const isMultiline = strVal.length > 80 || strVal.includes('\n');
 
@@ -12941,11 +12899,8 @@ ${rawErr}
 	private _buildSentPromptSnapshot(card: HTMLElement, fieldKey: string, markAsExecutedNow: boolean = false): {
 		fieldKey: string;
 		executedAt: string;
-		targetMode: 'model' | 'agent';
 		targetProvider: string;
 		targetModel: string;
-		targetAgentId: string;
-		targetAgentName: string;
 		preInjectedRaw: string;
 		preInjectedInterpolated: string;
 		userPromptsRaw: string[];
@@ -12965,19 +12920,12 @@ ${rawErr}
 		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
 		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
 		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
-		const agentSelect = partsOf(card).promptAgentSelect as HTMLSelectElement | null;
 
-		const lockedMode = card.getAttribute('data-target-mode') as 'model' | 'agent' | null;
-		const targetMode: 'model' | 'agent' = lockedMode === 'agent' ? 'agent' : 'model';
 		const targetProvider = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || 'openai';
 		let targetModel = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(targetProvider, 'gemini-2.5-flash');
 		if (targetModel === 'custom' && customModelInput) {
 			targetModel = customModelInput.value.trim() || resolveDefaultModelId(targetProvider, 'gpt-4o');
 		}
-		const targetAgentId = agentSelect?.value.trim() || '';
-		const targetAgentName = targetAgentId
-			? (agentSelect?.selectedOptions[0]?.textContent?.split('(')[0]?.trim() || '')
-			: '';
 
 		const { preInjectedPrompt, userPrompts, combinedRawPrompt, interpolatedPrompt } = this._resolveCombinedPromptFromCard(card);
 		const paramMap = this._buildInterpolationParamMap();
@@ -13064,11 +13012,8 @@ ${rawErr}
 		return {
 			fieldKey,
 			executedAt,
-			targetMode,
 			targetProvider,
 			targetModel,
-			targetAgentId,
-			targetAgentName,
 			preInjectedRaw: preInjectedPrompt,
 			preInjectedInterpolated,
 			userPromptsRaw: nonEmptyRawSegments,
@@ -13083,10 +13028,8 @@ ${rawErr}
 	private _formatSentPromptSnapshotAsMarkdown(snapshot: {
 		fieldKey: string;
 		executedAt: string;
-		targetMode: 'model' | 'agent';
 		targetProvider: string;
 		targetModel: string;
-		targetAgentName: string;
 		preInjectedRaw: string;
 		preInjectedInterpolated: string;
 		userPromptsRaw: string[];
@@ -13102,9 +13045,7 @@ ${rawErr}
 		fullInterpolatedPrompt: string;
 		isFromSavedRun: boolean;
 	}): string {
-		const targetDesc = snapshot.targetMode === 'agent'
-			? `AI Agent: ${snapshot.targetAgentName || 'Assigned Agent'}`
-			: `AI Model: ${snapshot.targetModel} (${(snapshot.targetProvider || 'openai').toUpperCase()})`;
+		const targetDesc = `AI Model: ${snapshot.targetModel} (${(snapshot.targetProvider || 'openai').toUpperCase()})`;
 		const totalChars = (snapshot.fullInterpolatedPrompt || '').length;
 		const approxTokens = Math.max(1, Math.round(totalChars / 3.8));
 		const lines: string[] = [
@@ -13213,9 +13154,7 @@ ${rawErr}
 		const renderModalContent = () => {
 			const totalChars = (activeSnapshot.fullInterpolatedPrompt || '').length;
 			const approxTokens = Math.max(1, Math.round(totalChars / 3.8));
-			const targetLabel = activeSnapshot.targetMode === 'agent'
-				? `Agent: ${activeSnapshot.targetAgentName || 'AI Agent'}`
-				: `Model: ${activeSnapshot.targetModel || resolveDefaultModelId(activeSnapshot.targetProvider || 'openai', 'gpt-4o')} (${(activeSnapshot.targetProvider || 'openai').toUpperCase()})`;
+			const targetLabel = `Model: ${activeSnapshot.targetModel || resolveDefaultModelId(activeSnapshot.targetProvider || 'openai', 'gpt-4o')} (${(activeSnapshot.targetProvider || 'openai').toUpperCase()})`;
 			const refVars: Array<{ token: string; name: string; resolvedValue: string; charCount: number; sourceLocations: string[] }> = Array.isArray(activeSnapshot.referencedVariables)
 				? activeSnapshot.referencedVariables
 				: [];
@@ -13548,21 +13487,14 @@ ${rawErr}
 		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
 		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
 		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
-		const agentSelect = partsOf(card).promptAgentSelect as HTMLSelectElement | null;
 		const rawOutputTa = partsOf(card).promptRawOutput as HTMLTextAreaElement | null;
 		const outputDisplay = partsOf(card).promptOutputDisplay as HTMLElement | null;
 
-		const lockedMode = card.getAttribute('data-target-mode') as 'model' | 'agent' | null;
-		const targetMode: 'model' | 'agent' = lockedMode === 'agent' ? 'agent' : 'model';
 		const targetProvider = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || 'openai';
 		let targetModel = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(targetProvider, 'gemini-2.5-flash');
 		if (targetModel === 'custom' && customModelInput) {
 			targetModel = customModelInput.value.trim() || resolveDefaultModelId(targetProvider, 'gpt-4o');
 		}
-		const targetAgentId = agentSelect?.value.trim() || '';
-		const targetAgentName = targetAgentId
-			? (agentSelect?.selectedOptions[0]?.textContent?.split('(')[0]?.trim() || '')
-			: '';
 		const userCustomizedTarget = card.getAttribute('data-user-customized-target') === 'true';
 		const userTextareas = Array.from((partsOf(card).promptUserTextareas ?? [])) as HTMLTextAreaElement[];
 		const userPrompts = userTextareas.length > 0
@@ -13594,11 +13526,8 @@ ${rawErr}
 			userPromptsLocked,
 			preInjectedPrompt,
 			prompt: combinedPrompt,
-			targetMode,
 			targetProvider,
 			targetModel,
-			targetAgentId,
-			targetAgentName,
 			userCustomizedTarget,
 			output,
 			lastExecuted
@@ -13615,11 +13544,6 @@ ${rawErr}
 
 		await this._savePromptPrimitiveData(fieldKey, promptData);
 		return promptData;
-	}
-
-	private _togglePromptMode(card: HTMLElement, fieldKey: string, mode: 'model' | 'agent'): void {
-		// Target mode (Model vs AI Agent) is locked to the module template definition and cannot be switched by ticket users.
-		this._savePromptDataFromCard(card, fieldKey).catch(() => { });
 	}
 
 	private _inFlightPromptRuns = new Map<string, { modelId: string; startedAt: number }>();
@@ -13994,10 +13918,6 @@ ${rawErr}
 				if (liveOutput) {
 					liveOutput.textContent = `Processing prompt with ${inFlight.modelId}... (${elapsedSec}s elapsed — reasoning models may take 20~90s for long inputs)`;
 				}
-			}
-			const mode = card.getAttribute('data-target-mode') || 'model';
-			if (mode === 'agent') {
-				continue;
 			}
 			card.setAttribute('data-prompt-hydrated', 'true');
 			const fieldKey = card.getAttribute('data-field-key') || '';
@@ -19941,6 +19861,161 @@ ${rawErr}
 		}
 	}
 
+	/**
+	 * CI-140: AI Agent cards: the settings (collapsible; the ticket's own settings win over the template), Run / Stop,
+	 * the live steps of a run (from aiAgentLiveRuns, whatever started it) and the last answer. Run is the runtime's
+	 * "only this card" run, the same path as a whole ticket run.
+	 */
+	private _hydrateAiAgentPrimitiveCards(): void {
+		if (!this._container) { return; }
+		const cards = Array.from((this._pageParts.aiAgentPrimitiveCards ?? [])) as HTMLElement[];
+		for (const card of cards) {
+			const fieldKey = card.getAttribute('data-field-key') || '';
+			const fieldId = card.getAttribute('data-field-id') || '';
+			const fieldLabel = card.getAttribute('data-field-label') || fieldKey;
+			const mount = partsOf(card).aiAgentCardMount as HTMLElement | null;
+			if (!mount || !fieldKey) { continue; }
+			clearNode(mount);
+			const fields = this._lastCustomModule?.fields ?? [];
+			const schemaField = fields.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
+			const templateConfig = pickAiAgentConfig(schemaField);
+			const stored = parseAiAgentTicketValue(card.getAttribute('data-ai-agent-json') || '');
+			let ticketConfig: IAiAgentConfig = pickAiAgentConfig(stored);
+			let record = pickAiAgentRunRecord(stored);
+			const entityUri = this._entityUri;
+			const ticketFolder = entityUri ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
+			const key = ticketFolder ? aiAgentLiveRuns.cardKey(ticketFolder.fsPath, fieldId || fieldLabel) : '';
+			const index = schemaField ? fields.indexOf(schemaField) : -1;
+			const cardChoices = (index >= 0 ? fields.slice(0, index) : fields).filter(f => f.id !== 'title' && f.id !== 'description' && f !== schemaField).map(f => f.label || f.id).filter(Boolean);
+
+			const persist = () => {
+				const str = JSON.stringify(buildAiAgentTicketValue(ticketConfig, record));
+				card.setAttribute('data-ai-agent-json', str);
+				if (!this._isPreviewMode) {
+					void this._persistCustomFieldQuietly(fieldKey, str);
+				}
+			};
+
+			// Settings (collapsed once the card has a goal)
+			const settings = append(mount, $('details.ai-agent-settings', { ...((ticketConfig.agentGoal || templateConfig.agentGoal) ? {} : { open: '' }) })) as HTMLDetailsElement;
+			append(settings, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; padding: 2px 0;' }, AI_AGENT_SETTINGS_TITLE));
+			const formBox = append(settings, $('div.ai-agent-settings-body', { style: 'padding-top: 8px;' }));
+			let saveTimer: ReturnType<typeof setTimeout> | undefined;
+			const flushSave = () => {
+				if (saveTimer) {
+					clearTimeout(saveTimer);
+					saveTimer = undefined;
+					persist();
+				}
+			};
+			this._mediaCleanupFns.push(flushSave);
+			const renderForm = (modelChoices: readonly IAiAgentModelChoice[], defaultModelLabel: string | undefined) => {
+				clearNode(formBox);
+				renderAiAgentConfigForm(formBox, ticketConfig, next => {
+					const own: IAiAgentConfig = {};
+					for (const k of AI_AGENT_CONFIG_KEYS) {
+						const val = next[k];
+						if (val !== undefined && !(typeof val === 'string' && val === '')) {
+							Reflect.set(own, k, val);
+						}
+					}
+					ticketConfig = own;
+					if (saveTimer) { clearTimeout(saveTimer); }
+					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
+				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode });
+			};
+			renderForm([], undefined);
+			void (async () => {
+				const credService = this._agentCredentialService();
+				if (!credService) {
+					return;
+				}
+				try {
+					const creds = (await credService.getCredentials()).filter(c => c.isEnabled !== false);
+					const def = credService.getDefaultModel();
+					renderForm(creds.map(c => ({ credentialId: c.id, name: c.name, providerId: c.providerId, models: c.cachedModels ?? [] })), def ? `Default model (${def.modelId})` : undefined);
+				} catch {
+					// the form stays with the default model only
+				}
+			})();
+
+			append(mount, accDivider());
+			const actions = append(mount, $('div.acc-row', { style: 'display: flex; align-items: center; gap: 8px;' }));
+			const runBtn = append(actions, accButton('Run', 'primary', { icon: Codicon.play, className: 'ai-agent-run-btn', attrs: { title: 'Run this AI Agent now (only this card)', 'aria-label': 'Run AI Agent' } })) as HTMLButtonElement;
+			const stopBtn = append(actions, accButton('Stop', 'secondary', { icon: Codicon.debugStop, className: 'ai-agent-stop-btn', attrs: { title: 'Stop this AI Agent', 'aria-label': 'Stop AI Agent' } })) as HTMLButtonElement;
+			if (this._isPreviewMode) {
+				append(actions, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, 'Node view: edit the settings in the node\'s component editor.'));
+			}
+			append(mount, accDivider());
+			const runMount = append(mount, $('div.ai-agent-run-mount'));
+			const copy = (text: string) => {
+				this._clipboardService.writeText(text);
+				this._notificationService.info('Copied to clipboard.');
+			};
+			const showRun = () => {
+				const live = key ? aiAgentLiveRuns.get(key) : undefined;
+				const running = !!live && !live.result;
+				if (live?.result) {
+					record = live.result;
+				}
+				runBtn.disabled = running || this._isPreviewMode;
+				stopBtn.style.display = running ? '' : 'none';
+				const maxSteps = live?.maxSteps ?? (ticketConfig.agentMaxSteps ?? templateConfig.agentMaxSteps ?? AI_AGENT_DEFAULTS.agentMaxSteps);
+				renderAiAgentRunView(runMount, running && live ? {
+					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, startedAt: live.startedAt,
+					trace: live.trace, notices: live.notices, streamingText: live.text
+				} : { running: false, maxSteps, trace: [], notices: [], record }, copy);
+			};
+			showRun();
+			if (key) {
+				const listener = aiAgentLiveRuns.onDidChange(k => {
+					if (k === key && card.isConnected) {
+						showRun();
+					}
+				});
+				const ticker = mainWindow.setInterval(() => {
+					if (card.isConnected && aiAgentLiveRuns.isRunning(key)) {
+						showRun();
+					}
+				}, 1000);
+				this._mediaCleanupFns.push(() => { listener.dispose(); mainWindow.clearInterval(ticker); });
+			}
+			stopBtn.onclick = e => {
+				e.preventDefault();
+				e.stopPropagation();
+				if (key) {
+					aiAgentLiveRuns.stop(key);
+				}
+			};
+			runBtn.onclick = async e => {
+				e.preventDefault();
+				e.stopPropagation();
+				const runtime = this._instantiationService.invokeFunction(accessor => {
+					try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+				});
+				if (!runtime || !entityUri || !ticketFolder) {
+					this._notificationService.error('Ticket workflow runtime service is not available.');
+					return;
+				}
+				flushSave();
+				runBtn.disabled = true;
+				try {
+					// the value just typed must be on disk before the run reads the ticket
+					await this._persistCustomFieldQuietly(fieldKey, card.getAttribute('data-ai-agent-json') || '{}');
+					const wsRootUri = await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri);
+					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User' });
+					const step = result.stepResults.find(r => r.fieldType === 'ai_agent');
+					this._markCardOwnRun(card, result.success, step?.durationMs ?? result.durationMs, result.success ? undefined : (step?.error || result.error));
+					if (!result.success) {
+						this._notificationService.warn(`AI Agent '${fieldLabel}' failed: ${step?.error || result.error || 'unknown error'}`);
+					}
+				} finally {
+					showRun();
+				}
+			};
+		}
+	}
+
 	private _hydrateShellPrimitiveCards(): void {
 		if (!this._container) { return; }
 		const cards = Array.from((this._pageParts.shellPrimitiveCards ?? [])) as HTMLElement[];
@@ -23398,70 +23473,6 @@ ${rawErr}
 		}] : []);
 	}
 
-	private async _dispatchPromptToAgent(card: HTMLElement, fieldKey: string): Promise<void> {
-		const textarea = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
-		const { combinedRawPrompt, interpolatedPrompt } = this._resolveCombinedPromptFromCard(card);
-		if (!combinedRawPrompt) {
-			this._notificationService.warn('Please enter a prompt instruction before dispatching.');
-			textarea?.focus();
-			return;
-		}
-
-		const agentSelect = partsOf(card).promptAgentSelect as HTMLSelectElement | null;
-		const agentId = agentSelect?.value.trim();
-		if (!agentId) {
-			this._notificationService.warn('Please select a target AI Agent.');
-			agentSelect?.focus();
-			return;
-		}
-
-		const agentName = agentSelect?.selectedOptions?.[0]?.textContent?.split('(')[0]?.trim() || 'AI Agent';
-		const taskTitle = `Task (${fieldKey}): ${this._lastParsedData?.title || 'Ticket Task'}`;
-		const sentSnapshot = this._buildSentPromptSnapshot(card, fieldKey, true);
-		card.setAttribute('data-last-sent-payload', JSON.stringify(sentSnapshot));
-
-		const statusText = partsOf(card).promptStatusText as HTMLElement | null;
-		const outputDisplay = partsOf(card).promptOutputDisplay as HTMLElement | null;
-
-		if (statusText) {
-			statusText.textContent = `Dispatching to ${agentName}...`;
-			statusText.style.color = '#38bdf8';
-		}
-
-		try {
-			await this._agentsManagerService.assignTaskToAgent(agentId, taskTitle, interpolatedPrompt);
-			const timeStr = new Date().toLocaleTimeString();
-			const dispatchOutput = `[Task Dispatched to AI Agent]
-Agent Name: ${agentName}
-Agent ID: ${agentId}
-Dispatched At: ${timeStr}
-Status: Agent set to 'busy'. Task appended to agent work_log.md.
-
---- [INSTRUCTION PAYLOAD] ---
-${interpolatedPrompt}`;
-
-			if (outputDisplay) {
-				outputDisplay.textContent = dispatchOutput;
-			}
-			if (statusText) {
-				statusText.textContent = `Dispatched to ${agentName} at ${timeStr}`;
-				statusText.style.color = '#38bdf8';
-			}
-
-			await this._savePromptDataFromCard(card, fieldKey, dispatchOutput);
-			this._notificationService.info(`Task successfully assigned to Agent '${agentName}'.`);
-		} catch (err) {
-			const errMsg = (err as Error | undefined)?.message || String(err);
-			if (outputDisplay) {
-				outputDisplay.textContent = `[Dispatch Error]\n${errMsg}`;
-			}
-			if (statusText) {
-				statusText.textContent = `Failed: ${errMsg.slice(0, 30)}`;
-				statusText.style.color = '#ef4444';
-			}
-		}
-	}
-
 	/**
 	 * Re-hashes the ticket's attachments in the background (only files whose size / mtime changed) and logs changes made
 	 * outside the app as `System (detected)`; then refreshes the tamper warnings.
@@ -24126,12 +24137,9 @@ ${interpolatedPrompt}`;
 			promptUserInputVisible?: boolean;
 			defaultUserPrompt?: string;
 			defaultUserPrompts?: string[];
-			targetMode?: 'model' | 'agent';
 			targetModel?: string;
 			targetProvider?: string;
 			targetCredentialId?: string;
-			targetAgentId?: string;
-			targetAgentName?: string;
 			ttsFormat?: string;
 			ttsVoice?: string;
 			ttsLanguage?: string;
@@ -24299,12 +24307,9 @@ ${interpolatedPrompt}`;
 					defaultContent: f.defaultContent,
 					promptPreInjectedVisible: f.promptPreInjectedVisible,
 					defaultUserPrompt: f.defaultUserPrompt,
-					targetMode: f.targetMode,
 					targetModel: f.targetModel,
 					targetProvider: f.targetProvider,
 					targetCredentialId: f.targetCredentialId,
-					targetAgentId: f.targetAgentId,
-					targetAgentName: f.targetAgentName,
 					ttsFormat: f.ttsFormat,
 					ttsVoice: f.ttsVoice,
 					ttsLanguage: f.ttsLanguage,
@@ -24402,7 +24407,7 @@ ${interpolatedPrompt}`;
 					try {
 						const parsedCheck = JSON.parse(v.trim());
 						if (parsedCheck && typeof parsedCheck === 'object') {
-							if (parsedCheck.targetMode !== undefined && (parsedCheck.userPrompt !== undefined || parsedCheck.prompt !== undefined)) {
+							if ((parsedCheck.targetModel !== undefined || parsedCheck.preInjectedPrompt !== undefined) && (parsedCheck.userPrompt !== undefined || parsedCheck.prompt !== undefined)) {
 								fType = 'prompt';
 							} else if (parsedCheck.ttsFormat !== undefined || parsedCheck.ttsVoice !== undefined) {
 								fType = 'tts';
@@ -25329,13 +25334,8 @@ ${interpolatedPrompt}`;
 					let userPromptsLockedList: (boolean | undefined)[] = [];
 					let preInjectedLockedState: boolean | undefined = undefined;
 					let hasSavedUserPromptsArray = false;
-					// Target Mode (Model vs AI Agent) is locked to the module template creator's choice
-					const templateMode: 'model' | 'agent' | undefined = fieldItem.targetMode;
-					let promptMode: 'model' | 'agent' = templateMode || 'model';
 					let promptProvider = fieldItem.targetProvider || '';
 					let promptModel = fieldItem.targetModel || resolveDefaultModelId(fieldItem.targetProvider, 'gemini-2.5-flash');
-					let promptAgentId = fieldItem.targetAgentId || '';
-					let promptAgentName = fieldItem.targetAgentName || '';
 					let userCustomizedTarget = false;
 					let promptOutput = '';
 					let lastExecutedText = '';
@@ -25362,20 +25362,13 @@ ${interpolatedPrompt}`;
 									} else if (pObj.prompt !== undefined && !preInjectedPrompt) {
 										userPromptText = String(pObj.prompt);
 									}
-									if (!templateMode && pObj.targetMode) {
-										promptMode = pObj.targetMode;
-									}
 									if (pObj.userCustomizedTarget) {
 										userCustomizedTarget = true;
 										if (pObj.targetProvider) { promptProvider = String(pObj.targetProvider); }
 										if (pObj.targetModel) { promptModel = String(pObj.targetModel); }
-										if (pObj.targetAgentId !== undefined) { promptAgentId = typeof pObj.targetAgentId === 'string' ? pObj.targetAgentId : String((pObj.targetAgentId as { id?: unknown } | undefined)?.id || ''); }
-										if (pObj.targetAgentName !== undefined) { promptAgentName = typeof pObj.targetAgentName === 'string' ? pObj.targetAgentName : String((pObj.targetAgentName as { name?: unknown } | undefined)?.name || ''); }
 									} else {
 										if (!fieldItem.targetProvider && pObj.targetProvider) { promptProvider = String(pObj.targetProvider); }
 										if (!fieldItem.targetModel && pObj.targetModel) { promptModel = String(pObj.targetModel); }
-										if (!fieldItem.targetAgentId && pObj.targetAgentId) { promptAgentId = typeof pObj.targetAgentId === 'string' ? pObj.targetAgentId : String((pObj.targetAgentId as { id?: unknown } | undefined)?.id || ''); }
-										if (!fieldItem.targetAgentName && pObj.targetAgentName) { promptAgentName = typeof pObj.targetAgentName === 'string' ? pObj.targetAgentName : String((pObj.targetAgentName as { name?: unknown } | undefined)?.name || ''); }
 									}
 									if (pObj.output) { promptOutput = typeof pObj.output === 'string' ? pObj.output : JSON.stringify(pObj.output); }
 									if (pObj.lastExecuted) { lastExecutedText = String(pObj.lastExecuted); }
@@ -25407,18 +25400,13 @@ ${interpolatedPrompt}`;
 							} else if (obj.prompt !== undefined && !preInjectedPrompt) {
 								userPromptText = String(obj.prompt);
 							}
-							if (!templateMode && obj.targetMode) { promptMode = obj.targetMode as 'model' | 'agent'; }
 							if (obj.userCustomizedTarget) {
 								userCustomizedTarget = true;
 								if (obj.targetProvider) { promptProvider = String(obj.targetProvider); }
 								if (obj.targetModel) { promptModel = String(obj.targetModel); }
-								if (obj.targetAgentId !== undefined) { promptAgentId = typeof obj.targetAgentId === 'string' ? obj.targetAgentId : String((obj.targetAgentId as { id?: unknown } | undefined)?.id || ''); }
-								if (obj.targetAgentName !== undefined) { promptAgentName = typeof obj.targetAgentName === 'string' ? obj.targetAgentName : String((obj.targetAgentName as { name?: unknown } | undefined)?.name || ''); }
 							} else {
 								if (!fieldItem.targetProvider && obj.targetProvider) { promptProvider = String(obj.targetProvider); }
 								if (!fieldItem.targetModel && obj.targetModel) { promptModel = String(obj.targetModel); }
-								if (!fieldItem.targetAgentId && obj.targetAgentId) { promptAgentId = typeof obj.targetAgentId === 'string' ? obj.targetAgentId : String((obj.targetAgentId as { id?: unknown } | undefined)?.id || ''); }
-								if (!fieldItem.targetAgentName && obj.targetAgentName) { promptAgentName = typeof obj.targetAgentName === 'string' ? obj.targetAgentName : String((obj.targetAgentName as { name?: unknown } | undefined)?.name || ''); }
 							}
 							if (obj.output) { promptOutput = typeof obj.output === 'string' ? obj.output : JSON.stringify(obj.output); }
 							if (obj.lastExecuted) { lastExecutedText = String(obj.lastExecuted); }
@@ -25435,11 +25423,6 @@ ${interpolatedPrompt}`;
 						userPromptsList = [];
 					} else if (!hasSavedUserPromptsArray && !Array.isArray(fieldItem.defaultUserPrompts) && userPromptsList.length === 0) {
 						userPromptsList = [userPromptText];
-					}
-
-					if (promptAgentId && !promptAgentName) {
-						const matchingAg = agents.find(a => a.id === promptAgentId);
-						if (matchingAg) { promptAgentName = matchingAg.name; }
 					}
 
 					const promptDefaultModel = getGlobalDefaultModel();
@@ -25459,23 +25442,7 @@ ${interpolatedPrompt}`;
 						promptModel = activeProviderModels[0]?.id || 'gpt-4o';
 					}
 
-					const isAgentMode = promptMode === 'agent';
-					const targetBadgeText = isAgentMode
-						? `Agent: ${promptAgentName || promptAgentId || 'Unassigned'}`
-						: `Model: ${promptModel || resolveDefaultModelId(promptProvider, 'gemini-2.5-flash')}`;
-
-					const agentOptionsNodes = [
-						$<HTMLOptionElement>('option', { value: '', selected: !promptAgentId ? true : undefined }, '-- Select AI Agent --'),
-						...(
-							agents.length > 0
-								? agents.map(ag => $<HTMLOptionElement>('option', { value: textOf(ag.id), selected: ag.id === promptAgentId ? true : undefined },
-									textOf(ag.name),
-									' (',
-									textOf(ag.role || 'Agent'),
-									')'
-								))
-								: [$<HTMLOptionElement>('option', { value: '', disabled: '' }, '-- No AI Agents configured --')])
-					];
+					const targetBadgeText = `Model: ${promptModel || resolveDefaultModelId(promptProvider, 'gemini-2.5-flash')}`;
 
 					const standardProviders = [
 						{ id: 'openai', label: 'OpenAI' },
@@ -25583,12 +25550,7 @@ ${interpolatedPrompt}`;
 
 					// The provider / model selection of this ticket (hidden; "..." > "Change model" shows it). UI-79: the card
 					// shows the target as text ("Aliyun / qwen3.7-flash") under its title.
-					const targetSelectorRow = isAgentMode ? $('div.acc-field', undefined,
-						$('label.acc-field-label', undefined, 'Target AI agent'),
-						accSelectWrap(part('promptAgentSelect', $<HTMLSelectElement>('select.prompt-agent-select.monaco-select.acc-select', { 'data-field-key': textOf(rawKey) },
-							...agentOptionsNodes
-						)))
-					) : $('div.acc-field', undefined,
+					const targetSelectorRow = $('div.acc-field', undefined,
 						$('label.acc-field-label', undefined, 'Provider and model for this ticket'),
 						$('div.acc-row', undefined,
 							$('div', { style: 'flex: 1 1 170px; min-width: 0; display: flex;' }, accSelectWrap(part('promptProviderSelect', $<HTMLSelectElement>('select.prompt-provider-select.monaco-select.acc-select', { 'data-field-key': textOf(rawKey), title: 'Select AI Provider / Configured Credential' },
@@ -25632,10 +25594,10 @@ ${interpolatedPrompt}`;
 
 					// UI-81: the "..." button only when the card has a settings target
 					const promptCardMenuBtn = this._componentSettingsMenuItem(fieldItem.id || '') ? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': textOf(rawKey) }, 'acc-card-menu-btn prompt-card-menu-btn') : undefined;
-					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptMode, promptProvider, promptModel, promptAgentName || promptAgentId))));
+					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-target-mode': textOf(promptMode), 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -25661,8 +25623,7 @@ ${interpolatedPrompt}`;
 							...(userPromptSection ? [userPromptSection] : []),
 							accDivider(),
 							$('div.acc-row.prompt-card-actions', undefined,
-								accButton('Run with model', 'primary', { className: `prompt-run-model-btn${isAgentMode ? ` ${ACC_HIDDEN_CLASS}` : ''}`, attrs: { 'data-field-key': textOf(rawKey), title: 'Execute prompt with selected model' } }),
-								accButton('Dispatch to agent', 'primary', { className: `prompt-dispatch-agent-btn${!isAgentMode ? ` ${ACC_HIDDEN_CLASS}` : ''}`, attrs: { 'data-field-key': textOf(rawKey), title: 'Dispatch task to selected AI Agent' } }),
+								accButton('Run with model', 'primary', { className: 'prompt-run-model-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Execute prompt with selected model' } }),
 								accButton('View sent prompt', 'secondary', { className: 'prompt-inspect-sent-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Inspect the complete prompt sent to AI (Structured breakdown + Full verbatim prompt)' } }),
 								// kept for the "..." menu (Open in Agent Central, Save prompt); not shown (UI-79)
 								$(`span.${ACC_HIDDEN_CLASS}`, undefined,
@@ -26241,6 +26202,17 @@ ${interpolatedPrompt}`;
 						accFrame.subline,
 						accDivider(),
 						part('httpCardMount', $('div.http-card-mount', { style: 'display: flex; flex-direction: column; gap: 8px; padding: 4px 0;' })),
+						accFrame.footer
+					))));
+				} else if (fType === 'ai_agent') {
+					// AI Agent card (CI-140): settings + Run / Stop + live steps + answer; hydrated by _hydrateAiAgentPrimitiveCards
+					const agentStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
+					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'ai_agent', title: k, typeLabel: 'AI Agent', actions: stepBadge() });
+					customFieldsContent.push(part(['sectionCards', 'aiAgentPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card ai-agent-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'ai_agent', 'data-ai-agent-json': textOf(agentStored) },
+						accFrame.header,
+						accFrame.subline,
+						accDivider(),
+						part('aiAgentCardMount', $('div.ai-agent-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' })),
 						accFrame.footer
 					))));
 				} else if (fType === 'shell') {
