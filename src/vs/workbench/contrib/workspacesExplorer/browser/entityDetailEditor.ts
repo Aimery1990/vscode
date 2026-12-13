@@ -26,7 +26,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { EntityDetailEditorInput, IEntityPreviewModule } from './entityDetailEditorInput.js';
 import { TicketBoardController } from './ticketBoardView.js';
-import { isWorkflowTicketType, TICKET_VIEW_SWITCH_CSS } from './ticketViewSwitch.js';
+import { isWorkflowTicketType, TICKET_ACTION_ICON_BTN_STYLE, TICKET_ACTION_PLAIN_BTN_STYLE, TICKET_VIEW_SWITCH_CSS } from './ticketViewSwitch.js';
 import { SubWorkflowCanvasEditorInput } from '../../workflowsManager/browser/subWorkflowLiveView.js';
 import { appendTicketRunningChip } from './ticketRowVisuals.js';
 import { ITicketRunActivityService, liveRunChipInput, ticketRunKey } from '../../workflowsManager/common/ticketRunActivity.js';
@@ -754,7 +754,7 @@ const COMPONENT_DRAG_MIME = 'application/vnd.anyagent.ticket-component';
 const COMPONENT_TOOLBOX_ICON = Codicon.tools;
 
 /** Base style of the ticket page's icon-only header action buttons (UI-26): uniform 28px squares. */
-const ENTITY_DETAIL_ICON_BTN_STYLE = 'display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; padding: 0; border-radius: 6px; cursor: pointer;';
+const ENTITY_DETAIL_ICON_BTN_STYLE = TICKET_ACTION_ICON_BTN_STYLE;
 
 /** A change of a Freestyle ticket's structure, applied by `_applyFreestyleStructure`. */
 interface IFreestyleStructureEdit {
@@ -3323,7 +3323,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._canvasLockState = { fileUri, lock: await readCanvasFileLock(this._fileService, fileUri) };
 	}
 
-	/** CI-100: the "Lock" / "Unlock" text button (and the "Locked" badge) of a workflow / Sub-Workflow ticket page. */
+	/** CI-100: the Lock / Unlock button (UI-117: an icon-only square of the action row) and the "Locked" badge of a workflow / Sub-Workflow ticket page. */
 	private _buildCanvasLockControls(): HTMLElement[] {
 		const state = this._canvasLockState;
 		if (!state) {
@@ -3331,18 +3331,22 @@ export class EntityDetailEditor extends EditorPane {
 		}
 		const locked = state.lock.locked;
 		const warn = 'var(--vscode-editorWarning-foreground, #cca700)';
+		const by = `${state.lock.lockedBy ? ` by ${state.lock.lockedBy}` : ''}${state.lock.lockedAt ? ` at ${new Date(state.lock.lockedAt).toLocaleString()}` : ''}`;
 		const badge = locked ? [$('span.entity-detail-lock-badge', {
 			role: 'status',
-			title: `Locked${state.lock.lockedBy ? ` by ${state.lock.lockedBy}` : ''}${state.lock.lockedAt ? ` at ${new Date(state.lock.lockedAt).toLocaleString()}` : ''}: the canvas is read-only; AI tools, scripts, migrations and template updates can not change it. Runs still work.`,
+			title: `Locked${by}: the canvas is read-only; AI tools, scripts, migrations and template updates can not change it. Runs still work.`,
 			style: `display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 10px; font-size: 0.8em; font-weight: 600; color: ${warn}; border: 1px solid ${warn};`
 		}, $(`span${ThemeIcon.asCSSSelector(Codicon.lock)}`, { style: 'font-size: 12px;' }), $('span', undefined, 'Locked'))] : [];
+		const title = locked
+			? `Locked${by}: the canvas is read-only. Click to unlock it.`
+			: 'Unlocked: the canvas can be edited. Click to lock it (read-only; AI tools, scripts, migrations and template updates can not change it; runs still work).';
 		const btn = $<HTMLButtonElement>('button#entity-detail-lock-btn.btn-secondary', {
 			type: 'button',
 			'aria-pressed': String(locked),
-			'aria-label': locked ? 'Locked: click to unlock' : 'Lock the canvas',
-			title: locked ? 'Locked: click to unlock' : 'Lock the canvas: read-only; AI tools, scripts, migrations and template updates can not change it. Runs still work.',
-			style: `display: inline-flex; flex: none; align-items: center; gap: 6px; padding: 5px 12px; font-size: 0.84em; border-radius: 6px; cursor: pointer; background: ${locked ? 'rgba(245, 158, 11, 0.14)' : 'var(--vscode-button-secondaryBackground)'}; color: ${locked ? warn : 'var(--vscode-button-secondaryForeground)'}; border: 1px solid ${locked ? warn : 'var(--vscode-widget-border, rgba(128, 128, 128, 0.35))'};`
-		}, $(`span${ThemeIcon.asCSSSelector(locked ? Codicon.lock : Codicon.unlock)}`, { style: 'font-size: 12px;' }), $('span', { style: 'white-space: nowrap;' }, locked ? 'Unlock' : 'Lock'));
+			'aria-label': locked ? 'Locked: click to unlock' : 'Unlocked: click to lock the canvas',
+			title,
+			style: locked ? `${ENTITY_DETAIL_ICON_BTN_STYLE} background: rgba(245, 158, 11, 0.14); border: 1px solid ${warn}; color: ${warn};` : TICKET_ACTION_PLAIN_BTN_STYLE
+		}, $(`span${ThemeIcon.asCSSSelector(locked ? Codicon.lock : Codicon.unlock)}`, { style: 'font-size: 14px;' }));
 		return [...badge, btn];
 	}
 
@@ -26959,7 +26963,7 @@ ${rawErr}
 						)
 					] : []),
 					' ',
-					// CI-100: Lock / Unlock (text button) and the "Locked" badge of a workflow / Sub-Workflow ticket
+					// CI-100: Lock / Unlock (UI-117: icon only) and the "Locked" badge of a workflow / Sub-Workflow ticket
 					...(!wfNode ? this._buildCanvasLockControls().flatMap(el => [el, ' ']) : []),
 					...(isFreestyleTicket ? [
 						part('componentToolboxToggleBtn', this._buildComponentToolboxToggleButton()),
@@ -26982,7 +26986,7 @@ ${rawErr}
 						$(`span${ThemeIcon.asCSSSelector(Codicon.refresh)}`, { style: 'font-size: 14px;' })
 					),
 					' ',
-					// UI-116: Details / Board (and Workflow for a workflow ticket) text switch, where the Board toggle was
+					// UI-116 / UI-117: Details / Board (and Workflow for a workflow ticket) icon squares, where the Board toggle was
 					this._ticketBoard.createViewSwitch(),
 					' ',
 					part('entityDetailToggleAttributesBtn', $<HTMLButtonElement>('button#entity-detail-toggle-attributes-btn.btn-secondary.toggle-attributes-panel-btn', { type: 'button', style: `${ENTITY_DETAIL_ICON_BTN_STYLE} background: ${this._isAttributesCollapsed ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.06)'}; border: 1px solid ${this._isAttributesCollapsed ? 'rgba(56, 189, 248, 0.4)' : 'rgba(255, 255, 255, 0.1)'}; color: ${this._isAttributesCollapsed ? '#38bdf8' : 'var(--vscode-foreground)'};`, title: (this._isAttributesCollapsed ? 'Show Attributes Panel' : 'Hide Attributes Panel') },

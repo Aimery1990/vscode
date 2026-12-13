@@ -244,7 +244,7 @@ export class TicketBoardController extends Disposable {
 			return;
 		}
 		el.style.display = this._enabled ? 'inline-flex' : 'none';
-		renderTicketViewSwitch({ isWorkflowTicket: !!this._showWorkflow, active: this._mode, onPick: view => this._pickView(view) }, el);
+		renderTicketViewSwitch({ isWorkflowTicket: !!this._showWorkflow, active: this._mode, variant: 'row', onPick: view => this._pickView(view) }, el);
 	}
 
 	// ---------------------------------------------------------------------------------------------------------
@@ -423,7 +423,7 @@ export class TicketBoardController extends Disposable {
 				const run = this._runActivityService.getLiveRun(card.uri);
 				return run ? liveRunChipInput(run) : undefined;
 			},
-			viewSwitch: renderTicketViewSwitch({ isWorkflowTicket: !!this._showWorkflow, active: 'board', onPick: view => this._pickView(view) }),
+			viewSwitch: renderTicketViewSwitch({ isWorkflowTicket: !!this._showWorkflow, active: 'board', variant: 'board', onPick: view => this._pickView(view) }),
 			onQuery: query => {
 				this._query = query;
 				this._render();

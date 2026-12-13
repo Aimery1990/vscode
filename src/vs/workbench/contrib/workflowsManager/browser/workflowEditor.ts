@@ -1978,12 +1978,13 @@ export class WorkflowEditor extends EditorPane {
 		updateFloatingZoomCollapsedState();
 
 		// UI-116: the ticket's view switch (Workflow / Details / Board) at the top right of the canvas; Details and Board
-		// show the ticket page in this editor (one tab per ticket), the choice is remembered per ticket
+		// show the ticket page in this editor (one tab per ticket), the choice is remembered per ticket. UI-117: one
+		// button (Board) like the layers button; hover or keyboard focus reveals Details and Workflow to its left
 		this._container.classList.toggle('has-ticket-view-switch', !this._isPureDiagram);
 		if (!this._isPureDiagram) {
 			append(canvasViewport, $('style', undefined, TICKET_VIEW_SWITCH_CSS));
 			const switchHost = append(canvasViewport, $('.workflow-canvas-view-switch'));
-			renderTicketViewSwitch({ isWorkflowTicket: true, active: 'workflow', onPick: view => this._pickTicketView(view) }, append(switchHost, $('div.ticket-view-switch')));
+			renderTicketViewSwitch({ isWorkflowTicket: true, active: 'workflow', variant: 'canvas', onPick: view => this._pickTicketView(view) }, append(switchHost, $('div.ticket-view-switch')));
 		}
 
 		// Permanent Floating Trigger Pill at top-right of drawing viewport when inspector is collapsed

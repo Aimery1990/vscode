@@ -9148,15 +9148,14 @@ Node Component Palette & Configuration Modal
 	display: none;
 }
 
-/* UI-116: the ticket's view switch (Workflow / Details / Board) at the top right of a workflow canvas */
+/* UI-116 / UI-117: the ticket's view switch at the top right of a workflow canvas: one layers-style button (Board) that expands to the left on hover (ticketViewSwitch.ts, variant canvas) */
 .workflow-canvas-view-switch {
 	position: absolute;
 	top: 12px;
 	right: 14px;
 	z-index: 121;
 	display: flex;
-	border-radius: 8px;
-	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+	justify-content: flex-end;
 }
 
 /* the other floating items of the canvas's top edge move one row down, below the switch */

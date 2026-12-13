@@ -12,12 +12,22 @@ import { parseBoardModeKeys, resolveRememberedTicketView, TicketView, ticketView
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 
 /**
- * UI-116: the view switch of a ticket ("Workflow" / "Details" / "Board" text buttons). It sits at the top right of
- * every view of a ticket: in the action row of the Details page, in the head of the Board, and at the top right of a
- * workflow canvas. Normal tickets show Details and Board only.
+ * UI-116 / UI-117: the view switch of a ticket (Workflow / Details / Board). It sits at the top right of every view of a
+ * ticket: in the action row of the Details page, in the head of the Board, and at the top right of a workflow canvas.
+ * Normal tickets show Details and Board only.
  *
- * DOM: `div.ticket-view-switch[role=group]` > `button.ticket-view-switch-btn[data-view=workflow|details|board]`
- * (`.active` + `aria-pressed="true"` on the shown view), each a codicon and its text label.
+ * UI-117: the buttons are icon-only squares that look like their neighbours (the tooltip carries the words), one style
+ * per place (`variant`):
+ * - `row`: the Details page's action row, the 28px squares of Refresh (same inline style); the shown view looks like the
+ *   pressed Attributes toggle;
+ * - `board`: the Board head, the 32px `ticket-board-btn icon` squares; the shown view has `.active`;
+ * - `canvas`: the workflow canvas, the Workflow Outline (layers) button's look. Collapsed it is one button (Board, a click
+ *   goes straight to the Board); hover or keyboard focus expands it to the left with the other views (Workflow, the shown
+ *   one, and Details). On a touch screen without hover the first tap expands it and a tap on a revealed button switches.
+ *
+ * DOM: `div.ticket-view-switch.ticket-view-switch-{variant}[role=group]` >
+ * `button.ticket-view-switch-btn[data-view=workflow|details|board]` (a codicon only; `.active` + `aria-pressed="true"`
+ * on the shown view; `title` / `aria-label` "Workflow view", "Details view", "Board view").
  */
 
 export const TICKET_VIEW_LABELS: { readonly [view in TicketView]: string } = { workflow: 'Workflow', details: 'Details', board: 'Board' };
@@ -25,59 +35,135 @@ export const TICKET_VIEW_LABELS: { readonly [view in TicketView]: string } = { w
 const TICKET_VIEW_ICONS: { readonly [view in TicketView]: ThemeIcon } = { workflow: Codicon.typeHierarchySub, details: Codicon.layoutPanelLeft, board: Codicon.project };
 
 const TICKET_VIEW_TITLES: { readonly [view in TicketView]: string } = {
-	workflow: 'Show the workflow canvas',
-	details: 'Show the ticket details (fields, cards, attributes, work log)',
-	board: 'Show the child tickets as a board, by status'
+	workflow: 'Workflow view: the workflow canvas',
+	details: 'Details view: the ticket\'s fields, cards, attributes and work log',
+	board: 'Board view: the child tickets by status'
 };
+
+/** The tooltip of a view button ("Board view: ...", "(shown now)" on the shown view). */
+export function ticketViewTitle(view: TicketView, active: boolean): string {
+	return active ? `${TICKET_VIEW_LABELS[view]} view (shown now)` : TICKET_VIEW_TITLES[view];
+}
 
 /** Workflow and Sub-Workflow tickets have a canvas (the Workflow view). */
 export function isWorkflowTicketType(ticketType: string | undefined): boolean {
 	return (ticketType || '').trim().toLowerCase() === 'workflow' || isSubWorkflowTicketType(ticketType);
 }
 
-/** The switch's styles: each host (ticket page, workflow editor) adds them in a `style` element. */
+/** The 28px icon-only square of the ticket page's action row (UI-26: Run, Copy, Paste, Refresh, Attributes, Lock). */
+export const TICKET_ACTION_ICON_BTN_STYLE = 'display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; padding: 0; border-radius: 6px; cursor: pointer;';
+/** A plain action-row button (the Refresh button's tint). */
+export const TICKET_ACTION_PLAIN_BTN_STYLE = `${TICKET_ACTION_ICON_BTN_STYLE} background: rgba(255, 255, 255, 0.06); border: 1px solid var(--vscode-widget-border, rgba(255, 255, 255, 0.1)); color: var(--vscode-foreground);`;
+/** A pressed action-row toggle (the Attributes toggle while the panel is hidden). */
+export const TICKET_ACTION_PRESSED_BTN_STYLE = `${TICKET_ACTION_ICON_BTN_STYLE} background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.4); color: #38bdf8;`;
+
+/** The switch's styles: each host (ticket page, board, workflow editor) adds them in a `style` element. */
 export const TICKET_VIEW_SWITCH_CSS = `
-.ticket-view-switch { display: inline-flex; align-items: center; gap: 2px; flex: none; padding: 2px; border-radius: 7px; box-sizing: border-box;
-	background: color-mix(in srgb, var(--vscode-foreground, #cccccc) 6%, var(--vscode-editor-background, #1e1e1e));
-	border: 1px solid color-mix(in srgb, var(--vscode-foreground, #cccccc) 16%, var(--vscode-editor-background, #1e1e1e)); }
-.ticket-view-switch-btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px; margin: 0; border: none; border-radius: 5px;
-	background: transparent; color: var(--vscode-descriptionForeground, #9ca3af); font-family: var(--vscode-font-family, system-ui, sans-serif);
-	font-size: 12px; font-weight: 500; line-height: 1; cursor: pointer; white-space: nowrap; }
-.ticket-view-switch .ticket-view-switch-btn .codicon { font-size: 13px; color: inherit !important; }
-.ticket-view-switch-btn:hover { color: var(--vscode-foreground, #e5e5e5); background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31)); }
+.ticket-view-switch { display: inline-flex; align-items: center; gap: 8px; flex: none; box-sizing: border-box; }
+.ticket-view-switch-btn { margin: 0; }
+.ticket-view-switch-btn.active { cursor: default; }
 .ticket-view-switch-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: 1px; }
-.ticket-view-switch-btn.active, .ticket-view-switch-btn.active:hover { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #ffffff); cursor: default; }
+.ticket-view-switch-canvas { gap: 6px; }
+.ticket-view-switch-canvas .ticket-view-switch-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 30px; padding: 0;
+	font-size: 14px; border-radius: 7px; box-sizing: border-box; background: rgba(10, 28, 22, 0.88); border: 1px solid rgba(52, 211, 153, 0.45); color: #6ee7b7;
+	cursor: pointer; backdrop-filter: blur(8px); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+	transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease; }
+.ticket-view-switch-canvas .ticket-view-switch-btn .codicon { font-size: 14px; color: inherit; }
+.ticket-view-switch-canvas .ticket-view-switch-btn.active { background: rgba(16, 185, 129, 0.24); border-color: #34d399; color: #ffffff; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.25); }
+.ticket-view-switch-canvas:not(.expanded):not(:has(.ticket-view-switch-btn:focus-visible)) > .ticket-view-switch-btn:not([data-view="board"]) { display: none; }
+@media (hover: hover) {
+	.ticket-view-switch-canvas:hover > .ticket-view-switch-btn:not([data-view="board"]) { display: inline-flex !important; }
+	.ticket-view-switch-canvas .ticket-view-switch-btn:hover { background: rgba(16, 185, 129, 0.24); border-color: #34d399; color: #ffffff; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.25); }
+}
 `;
+
+export type TicketViewSwitchVariant = 'row' | 'board' | 'canvas';
 
 export interface ITicketViewSwitchOptions {
 	readonly isWorkflowTicket: boolean;
 	readonly active: TicketView;
+	/** Where the switch sits (its buttons look like their neighbours there); `row` when omitted. */
+	readonly variant?: TicketViewSwitchVariant;
 	onPick(view: TicketView): void;
 }
 
+/** Canvas switches listening for a tap outside them. */
+const outsideListening = new WeakSet<HTMLElement>();
+
 /** Fills `host` (a `div.ticket-view-switch`, created when omitted) with the buttons and returns it. */
 export function renderTicketViewSwitch(opts: ITicketViewSwitchOptions, host?: HTMLElement): HTMLElement {
+	const variant = opts.variant ?? 'row';
 	const el = host ?? $('div.ticket-view-switch');
 	el.classList.add('ticket-view-switch');
+	el.classList.remove('ticket-view-switch-row', 'ticket-view-switch-board', 'ticket-view-switch-canvas', 'expanded');
+	el.classList.add(`ticket-view-switch-${variant}`);
 	el.setAttribute('role', 'group');
 	el.setAttribute('aria-label', 'Ticket view');
 	el.replaceChildren();
+	let lastPointerType = '';
 	for (const view of ticketViewsOf(opts.isWorkflowTicket)) {
 		const active = view === opts.active;
-		const btn = append(el, $<HTMLButtonElement>(`button.ticket-view-switch-btn${active ? '.active' : ''}`, {
-			type: 'button', 'data-view': view, title: TICKET_VIEW_TITLES[view], 'aria-pressed': active ? 'true' : 'false'
+		const title = ticketViewTitle(view, active);
+		const classes = variant === 'row' ? '.btn-secondary' : variant === 'board' ? '.ticket-board-btn.icon' : '';
+		const btn = append(el, $<HTMLButtonElement>(`button.ticket-view-switch-btn${classes}${active ? '.active' : ''}`, {
+			type: 'button', 'data-view': view, title, 'aria-label': `${TICKET_VIEW_LABELS[view]} view`, 'aria-pressed': active ? 'true' : 'false'
 		}));
-		append(btn, $(`span${ThemeIcon.asCSSSelector(TICKET_VIEW_ICONS[view])}`));
-		append(btn, $('span.ticket-view-switch-label', undefined, TICKET_VIEW_LABELS[view]));
+		if (variant === 'row') {
+			btn.setAttribute('style', active ? TICKET_ACTION_PRESSED_BTN_STYLE : TICKET_ACTION_PLAIN_BTN_STYLE);
+		}
+		append(btn, $(`span${ThemeIcon.asCSSSelector(TICKET_VIEW_ICONS[view])}`, variant === 'row' ? { style: 'font-size: 14px;' } : undefined));
 		btn.addEventListener('click', e => {
 			e.preventDefault();
 			e.stopPropagation();
+			// (a keyboard click, detail 0, comes from a focused button: the switch is already shown expanded)
+			if (variant === 'canvas' && !el.classList.contains('expanded') && e.detail !== 0 && !canHover(el, lastPointerType)) {
+				// touch: the first tap shows the other views, a tap on one of them switches
+				el.classList.add('expanded');
+				return;
+			}
 			if (view !== opts.active) {
 				opts.onPick(view);
 			}
 		});
 	}
+	if (variant === 'canvas') {
+		el.onpointerdown = e => { lastPointerType = e.pointerType; };
+		el.onpointerleave = e => {
+			if (e.pointerType === 'mouse') {
+				el.classList.remove('expanded');
+			}
+		};
+		// a tap anywhere else collapses it again (one listener per switch, gone once the switch left the page)
+		const doc = el.ownerDocument;
+		if (outsideListening.has(el)) {
+			return el;
+		}
+		outsideListening.add(el);
+		let wasConnected = false;
+		const outside = (e: PointerEvent) => {
+			wasConnected ||= el.isConnected;
+			if (wasConnected && !el.isConnected) {
+				doc.removeEventListener('pointerdown', outside, true);
+				outsideListening.delete(el);
+			} else if (!el.contains(e.target as Node)) {
+				el.classList.remove('expanded');
+			}
+		};
+		doc.addEventListener('pointerdown', outside, true);
+	}
 	return el;
+}
+
+/** Whether the pointer that clicked can hover (a mouse or pen; a touch, or a screen without hover, can not). */
+function canHover(el: HTMLElement, pointerType: string): boolean {
+	if (pointerType === 'touch') {
+		return false;
+	}
+	if (pointerType === 'mouse' || pointerType === 'pen') {
+		return true;
+	}
+	const win = el.ownerDocument.defaultView;
+	return !win?.matchMedia || win.matchMedia('(hover: hover)').matches;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
