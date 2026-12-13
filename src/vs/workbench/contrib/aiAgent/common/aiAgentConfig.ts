@@ -4,7 +4,7 @@
 
 import { AGENT_EFFORTS, AgentEffort, AgentStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
-import { AI_AGENT_TOOL_GROUPS, AiAgentToolGroupId, DEFAULT_AI_AGENT_TOOL_GROUPS, normalizeToolGroups } from './aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions } from './aiAgentToolGroups.js';
 
 /*
  * CI-140: settings, defaults, limits and the stored result of the AI Agent card (`ai_agent`). The template keeps the
@@ -20,7 +20,7 @@ export const AI_AGENT_ANSWER_FORMATS: readonly AiAgentAnswerFormat[] = ['text', 
 
 export const AI_AGENT_DEFAULTS = {
 	agentEffort: 'medium' as AgentEffort,
-	agentTools: DEFAULT_AI_AGENT_TOOL_GROUPS,
+	agentTools: DEFAULT_AI_AGENT_PERMISSIONS,
 	agentScope: 'children' as AiAgentScope,
 	agentMaxSteps: 20,
 	agentTimeLimitSec: 600,
@@ -29,7 +29,7 @@ export const AI_AGENT_DEFAULTS = {
 } as const;
 
 export const AI_AGENT_LIMITS = {
-	agentMaxSteps: { min: 1, max: 50 },
+	agentMaxSteps: { min: 1, max: 100 },
 	agentTimeLimitSec: { min: 10, max: 1800 },
 	agentMaxTokens: { min: 10000, max: 2000000 }
 } as const;
@@ -57,7 +57,7 @@ export interface IAiAgentConfig {
 	targetModel?: string;
 	targetCredentialId?: string;
 	agentEffort?: AgentEffort;
-	agentTools?: AiAgentToolGroupId[];
+	agentTools?: AiAgentPermissionId[];
 	agentScope?: AiAgentScope;
 	agentMaxSteps?: number;
 	agentTimeLimitSec?: number;
@@ -75,7 +75,7 @@ export interface IResolvedAiAgentConfig {
 	readonly targetModel?: string;
 	readonly targetCredentialId?: string;
 	readonly agentEffort: AgentEffort;
-	readonly agentTools: readonly AiAgentToolGroupId[];
+	readonly agentTools: readonly AiAgentPermissionId[];
 	readonly agentScope: AiAgentScope;
 	readonly agentMaxSteps: number;
 	readonly agentTimeLimitSec: number;
@@ -157,7 +157,7 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (str(source.targetCredentialId)) { out.targetCredentialId = str(source.targetCredentialId); }
 	const effort = enumOf(source.agentEffort, AGENT_EFFORTS);
 	if (effort) { out.agentEffort = effort; }
-	if (source.agentTools !== undefined && source.agentTools !== null) { out.agentTools = normalizeToolGroups(source.agentTools); }
+	if (source.agentTools !== undefined && source.agentTools !== null) { out.agentTools = normalizePermissions(source.agentTools); }
 	const scope = enumOf(source.agentScope, AI_AGENT_SCOPES);
 	if (scope) { out.agentScope = scope; }
 	const steps = num(source.agentMaxSteps);
@@ -222,16 +222,14 @@ export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>):
 	range('agentTimeLimitSec');
 	range('agentMaxTokens');
 	if (value.agentTools !== undefined && value.agentTools !== null) {
+		// CI-143: the permission IDs of the grid (tickets.read ...); anything else is an error that lists them
+		const known = AI_AGENT_PERMISSION_IDS.join(', ');
 		if (!Array.isArray(value.agentTools)) {
-			problems.push(`'agentTools' must be a list of tool group IDs (${AI_AGENT_TOOL_GROUPS.filter(g => g.available).map(g => g.id).join(', ')})`);
+			problems.push(`'agentTools' must be a list of permission IDs (${known})`);
 		} else {
-			for (const raw of value.agentTools) {
-				const group = AI_AGENT_TOOL_GROUPS.find(g => g.id === String(raw ?? '').trim().toLowerCase());
-				if (!group) {
-					problems.push(`'agentTools' has an unknown tool group ${JSON.stringify(raw)} (groups: ${AI_AGENT_TOOL_GROUPS.filter(g => g.available).map(g => g.id).join(', ')})`);
-				} else if (!group.available) {
-					problems.push(`'agentTools': the tool group '${group.id}' is not available for AI Agent cards yet (groups: ${AI_AGENT_TOOL_GROUPS.filter(g => g.available).map(g => g.id).join(', ')})`);
-				}
+			const unknown = value.agentTools.filter(raw => !AI_AGENT_PERMISSION_IDS.includes(String(raw ?? '').trim().toLowerCase() as AiAgentPermissionId));
+			if (unknown.length > 0) {
+				problems.push(`'agentTools' has unknown permission ID${unknown.length === 1 ? '' : 's'} ${unknown.map(u => JSON.stringify(u)).join(', ')}. Use these IDs: ${known}`);
 			}
 		}
 	}

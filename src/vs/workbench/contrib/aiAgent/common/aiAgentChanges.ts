@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 /*
- * CI-141: "What it changed" of an AI Agent run. Built ONLY from the results of tool calls that really ran and
+ * CI-141: "What the agent changed" of an AI Agent run. Built ONLY from the results of tool calls that really ran and
  * succeeded (never from the model's text): tickets created / changed / removed, templates changed, tickets and
  * workflows run (with their result), workspaces added. Stored in the card value as `changes` (read with
  * anyagent_get_ticket_data); the card's output variable stays the answer only.
@@ -33,7 +33,7 @@ export interface IAiAgentChange {
 	readonly tool: string;
 }
 
-/** The headings of the card's "What it changed" section, in order. */
+/** The headings of the card's "What the agent changed" section, in order. */
 export const AI_AGENT_CHANGE_GROUPS: readonly { readonly kind: AiAgentChangeKind; readonly label: string }[] = [
 	{ kind: 'created', label: 'Created tickets' },
 	{ kind: 'changed', label: 'Changed tickets' },
@@ -227,7 +227,7 @@ export function answerIdWarning(missing: readonly string[]): string | undefined 
 		return undefined;
 	}
 	const names = missing.join(', ');
-	return `Check the answer: it names ${names}, but no tool in this run touched ${missing.length === 1 ? 'that ticket' : 'these tickets'} and ${missing.length === 1 ? 'it does' : 'they do'} not exist.`;
+	return `Check the answer: the answer names ${names}, but no tool in this run touched ${missing.length === 1 ? 'that ticket' : 'these tickets'}, and ${missing.length === 1 ? 'that ticket does' : 'these tickets do'} not exist.`;
 }
 
 /**

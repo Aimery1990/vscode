@@ -6477,6 +6477,17 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				transport: this._aiAgentTransport(),
 				invokeWithCallChain,
 				ticketExists: host ? id => this._aiAgentTicketExists(host.resolver, id) : undefined,
+				// CI-143: templates.create vs templates.change: does the template exist for this workspace?
+				templateExists: async moduleId => {
+					try {
+						const modules = await this.customModulesService.getCustomModules(wsUri, { preferGlobal: true });
+						// the same id cleaning as anyagent_generate_custom_module
+						const clean = moduleId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+						return modules.some(m => m.id.toLowerCase() === clean);
+					} catch {
+						return undefined;
+					}
+				},
 				resolveTicketFolder: async ref => {
 					if (!wsUri) {
 						return undefined;

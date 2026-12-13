@@ -23,7 +23,7 @@ suite('CI-141 AI Agent tools, changes, answer check', () => {
 		'ANYAG-0009': `${WS}/ANYAG-0009`, 'ANYAG-0010': `${WS}/ANYAG-0010`
 	};
 	const ctx = (over: Partial<IAiAgentGuardContext> = {}): IAiAgentGuardContext => ({
-		groups: ['read', 'delete_tickets', 'edit_templates', 'run', 'workspaces'], scope: 'children', cardLabel: 'AI Agent',
+		permissions: ['tickets.read', 'tickets.delete', 'templates.create', 'templates.change', 'templates.delete', 'tickets.run', 'workspaces.add'], scope: 'children', cardLabel: 'AI Agent',
 		ticketId: 'ANYAG-0002', ticketFolder: `${WS}/ANYAG-0001/ANYAG-0002`, workspaceFolder: WS, workspaceCode: 'ANYAG', chainTicketIds: [],
 		resolveTicketFolder: async ref => folders[ref.split('/').filter(Boolean).pop() ?? ''],
 		...over
@@ -32,14 +32,14 @@ suite('CI-141 AI Agent tools, changes, answer check', () => {
 
 	test('each new group: works when ticked, refused when not ticked', async () => {
 		const calls: [string, string, Record<string, unknown>][] = [
-			['delete_tickets', 'anyagent_delete_ticket', { ticket_id: 'ANYAG-0003', worklog_record: WL }],
-			['edit_templates', 'anyagent_generate_custom_module', { module_id: 'bug', module_name: 'Bug' }],
-			['run', 'anyagent_run_ticket', { ticket_id: 'ANYAG-0003' }],
-			['workspaces', 'anyagent_create_workspace', { name: 'New', parent_folder: '/tmp' }]
+			['tickets.delete', 'anyagent_delete_ticket', { ticket_id: 'ANYAG-0003', worklog_record: WL }],
+			['templates.create', 'anyagent_generate_custom_module', { module_id: 'bug', module_name: 'Bug' }],
+			['tickets.run', 'anyagent_run_ticket', { ticket_id: 'ANYAG-0003' }],
+			['workspaces.add', 'anyagent_create_workspace', { name: 'New', parent_folder: '/tmp' }]
 		];
 		for (const [group, tool, args] of calls) {
 			assert.strictEqual(await checkAiAgentToolCall(ctx(), tool, args), undefined, `${tool} ticked`);
-			const refused = await checkAiAgentToolCall(ctx({ groups: ['read'] }), tool, args);
+			const refused = await checkAiAgentToolCall(ctx({ permissions: ['tickets.read', 'templates.read'] }), tool, args);
 			assert.match(refused!, /is not ticked on the card/, `${group} not ticked`);
 		}
 	});
@@ -115,7 +115,7 @@ suite('CI-141 AI Agent tools, changes, answer check', () => {
 		const exists = async (id: string) => id.startsWith('ANYAG-') ? id === 'ANYAG-0050' : undefined;
 		const missing = await findUntouchedMissingIds('I created ANYAG-0011, ANYAG-0050 and ANYAG-0099 (ISO-8601).', new Set(['ANYAG-0011']), exists);
 		assert.deepStrictEqual(missing, ['ANYAG-0099']);
-		assert.match(answerIdWarning(missing)!, /^Check the answer: it names ANYAG-0099, but no tool in this run touched that ticket and it does not exist\./);
+		assert.match(answerIdWarning(missing)!, /^Check the answer: the answer names ANYAG-0099, but no tool in this run touched that ticket, and that ticket does not exist\./);
 		assert.strictEqual(answerIdWarning([]), undefined);
 	});
 

@@ -3,15 +3,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AiAgentScope } from './aiAgentConfig.js';
-import { allowedToolIds, AiAgentToolGroupId, notAllowedToolText, toolGroupOf } from './aiAgentToolGroups.js';
+import { allowedToolIds, AiAgentPermissionId, notAllowedToolText, permissionsOfTool, TEMPLATE_WRITE_TOOL } from './aiAgentToolGroups.js';
 
 /*
  * CI-140: the runtime check of every tool call of an AI Agent card (the model only sees the allowed tools; each call is
  * checked again here before it runs):
  * 1. never: changing this card's own value (/Custom/<card>), running (or deleting) this ticket or a ticket on the call
  *    chain, running a workflow on the call chain;
- * 2. the tool must be in a ticked tool group;
- * 3. a tool of a `scoped` group must stay inside the change scope (this ticket / this ticket and its children / the
+ * 2. the tool must be in a ticked permission (CI-143: anyagent_generate_custom_module needs templates.change for a
+ *    template that exists and templates.create for a new one);
+ * 3. a tool of a `scoped` permission must stay inside the change scope (this ticket / this ticket and its children / the
  *    whole workspace; always this workspace only). CI-141: delete and run tools are scoped like the edit tools;
  *    continuing / stopping a workflow run is allowed only for runs the agent started itself in this run. Template
  *    tools are not scoped (templates are not tickets) but only for its own workspace; workspace tools are not limited.
@@ -19,7 +20,8 @@ import { allowedToolIds, AiAgentToolGroupId, notAllowedToolText, toolGroupOf } f
 
 /** Where the card runs. */
 export interface IAiAgentGuardContext {
-	readonly groups: readonly AiAgentToolGroupId[];
+	/** CI-143: the ticked permissions (agentTools). */
+	readonly permissions: readonly AiAgentPermissionId[];
 	readonly scope: AiAgentScope;
 	/** The card's title (its ticket value key). */
 	readonly cardLabel: string;
@@ -35,6 +37,8 @@ export interface IAiAgentGuardContext {
 	readonly startedWorkflowRunIds?: ReadonlySet<string>;
 	/** The folder (file system path) of a ticket named by ID or Ticket Path, or undefined when it does not exist. */
 	resolveTicketFolder(ref: string): Promise<string | undefined>;
+	/** CI-143: whether a template (module ID) exists for this workspace (undefined: cannot tell). */
+	templateExists?(moduleId: string): Promise<boolean | undefined>;
 }
 
 /** Undefined: the call may run. Otherwise the text the model gets (the call is not run). */
@@ -47,18 +51,49 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 	if (own) {
 		return own;
 	}
-	if (!allowedToolIds(ctx.groups).has(toolId)) {
+	if (!allowedToolIds(ctx.permissions).has(toolId)) {
 		return notAllowedToolText(toolId);
 	}
-	const group = toolGroupOf(toolId);
-	if (!group?.changes) {
+	const template = await templateWriteProblem(ctx, toolId, args);
+	if (template) {
+		return template;
+	}
+	const perm = permissionsOfTool(toolId)[0];
+	if (!perm?.changes) {
 		return undefined;
 	}
-	if (!group.scoped) {
+	if (!perm.scoped) {
 		// templates: only its own workspace (a missing workspace_id is filled in by the runner); workspaces: not limited
-		return group.id === 'edit_templates' ? workspaceArgProblem(ctx, args, 'templates') : undefined;
+		return perm.subject === 'templates' ? workspaceArgProblem(ctx, args, 'templates') : undefined;
 	}
 	return scopeProblem(ctx, toolId, args);
+}
+
+/** CI-143: anyagent_generate_custom_module creates a new template (templates.create) or changes one (templates.change). */
+async function templateWriteProblem(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<string | undefined> {
+	if (toolId !== TEMPLATE_WRITE_TOOL) {
+		return undefined;
+	}
+	const canCreate = ctx.permissions.includes('templates.create');
+	const canChange = ctx.permissions.includes('templates.change');
+	if (canCreate && canChange) {
+		return undefined;
+	}
+	const moduleId = texts(args.module_id)[0];
+	if (!moduleId) {
+		return undefined; // the tool itself reports the missing module_id
+	}
+	const exists = ctx.templateExists ? await ctx.templateExists(moduleId) : undefined;
+	if (exists === undefined) {
+		return `Not run: could not tell whether the template '${moduleId}' exists, and this AI Agent may only ${canCreate ? 'create new templates ("Create templates")' : 'change existing templates ("Change templates")'}.`;
+	}
+	if (exists && !canChange) {
+		return `Not run: the template '${moduleId}' exists, and this AI Agent may not change templates ("Change templates" is not ticked on the card).`;
+	}
+	if (!exists && !canCreate) {
+		return `Not run: the template '${moduleId}' does not exist, and this AI Agent may not create templates ("Create templates" is not ticked on the card).`;
+	}
+	return undefined;
 }
 
 /** The ticket IDs of the call chain ending with this ticket (once). */

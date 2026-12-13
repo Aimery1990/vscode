@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
 import { findPlaintextBrowserCredentials, normalizeBrowserCredentials } from './browserCredentials.js';
 import { ConfigPropRole, IComponentConfigProp, getComponentProps, getComponentSpec } from './componentRegistry.js';
 import { IGitComponentConfig, validateGitConfig } from './gitComponent.js';
@@ -144,6 +145,16 @@ export function validateComponentConfig(type: string, config: Readonly<Record<st
 		for (const problem of validateShellConfig(config as IShellComponentConfig, false)) {
 			if (!errors.some(e => e.prop === problem.prop)) {
 				errors.push({ code: problem.code, prop: problem.prop, message: `'${label}.${problem.prop}': ${problem.message}` });
+			}
+		}
+	}
+
+	if (spec.type === 'ai_agent') {
+		// CI-143: permission IDs of agentTools (an unknown or old ID is an error listing the IDs) and the limits
+		for (const problem of aiAgentConfigProblems(config)) {
+			const prop = /^'(\w+)'/.exec(problem)?.[1] ?? '';
+			if (!errors.some(e => e.prop === prop)) {
+				errors.push({ code: 'invalidValue', prop, message: `'${label}.${problem.slice(1)}` });
 			}
 		}
 	}

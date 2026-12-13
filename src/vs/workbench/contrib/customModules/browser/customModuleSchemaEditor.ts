@@ -4285,7 +4285,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					// CI-140: AI Agent settings (the same form as the ticket card); a test run is a P2 item
 					const agentBox = append(fieldCard, $('.ai-agent-schema-config.acc-panel'));
 					append(agentBox, $('div.acc-section-header', undefined, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'AI agent'))));
-					append(agentBox, $('div.acc-section-subtitle', { style: 'margin-top: 0;' }, 'Give it a goal. It works on its own over several steps with the tools you tick, then answers. Run it on a ticket to see the steps.'));
+					append(agentBox, $('div.acc-section-subtitle', { style: 'margin-top: 0;' }, 'Give the agent a goal. The agent works on its own over several steps with the tools you tick, then answers. Run the card on a ticket to see the steps.'));
 					const cardChoices = fields.slice(0, fIdx).filter(f => f.id !== 'title' && f.id !== 'description').map(f => f.label || f.id).filter(Boolean);
 					const formMount = append(agentBox, $('div'));
 					const renderAgentForm = (modelChoices: readonly IAiAgentModelChoice[], defaultModelLabel: string | undefined) => {

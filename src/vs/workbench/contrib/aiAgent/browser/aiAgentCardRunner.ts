@@ -13,7 +13,7 @@ import { AI_AGENT_TOOL_RESULT_LIMIT, AI_AGENT_TRACE_RESULT_LIMIT, AiAgentScope, 
 import { answerIdWarning, changesFromToolResult, findUntouchedMissingIds, mergeAiAgentChanges, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { aiAgentStartProblem, checkAiAgentToolCall } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
-import { AI_AGENT_TOOL_GROUPS, allowedToolIds, toolGroupOf, toolGroupsChangeThings } from '../common/aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSIONS, allowedToolIds, isTemplateChangeTool, permissionsChangeThings } from '../common/aiAgentToolGroups.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
@@ -37,6 +37,8 @@ export interface IAiAgentCardDeps {
 	readonly transport: ILlmTransport;
 	/** The folder (file system path) of a ticket named by ID or Ticket Path, or undefined. */
 	resolveTicketFolder(ref: string): Promise<string | undefined>;
+	/** CI-143: whether a template (module ID) exists for the card's workspace (undefined: cannot tell). */
+	templateExists?(moduleId: string): Promise<boolean | undefined>;
 	/**
 	 * CI-141: whether a ticket ID exists in any managed workspace (undefined: cannot tell, e.g. no workspace has that
 	 * code). Used to warn about an answer that names tickets that do not exist.
@@ -92,17 +94,18 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	}
 	lines.push(`Limits: at most ${c.agentMaxSteps} steps (one step = one reply of yours), ${c.agentTimeLimitSec} seconds and ${c.agentMaxTokens} tokens in total. Finish well before them.`);
 	lines.push(toolIds.length > 0 ? `Tools you may use (no others):\n${toolIds.map(id => `- ${id}: ${uses.get(id) ?? ''}`).join('\n')}` : 'You have no tools: answer from the goal and the card values you were given.');
-	const ticked = c.agentTools.filter(g => AI_AGENT_TOOL_GROUPS.find(x => x.id === g)?.available);
-	if (toolGroupsChangeThings(ticked)) {
-		const scoped = ticked.some(g => AI_AGENT_TOOL_GROUPS.find(x => x.id === g)?.scoped && g !== 'read');
+	const ticked = c.agentTools;
+	if (permissionsChangeThings(ticked)) {
+		const scoped = AI_AGENT_PERMISSIONS.some(p => p.scoped && ticked.includes(p.id));
 		if (scoped) {
 			lines.push(`Tickets you may change, delete or run: ${SCOPE_WORDS[c.agentScope]}. A change anywhere else is refused.`);
 		}
-		if (ticked.includes('run')) {
+		if (ticked.includes('tickets.run')) {
 			lines.push('You may continue or stop only the workflow runs you started yourself in this run. A run of a ticket that contains another AI Agent may start it, but AI Agents never run inside each other more than 2 deep.');
 		}
-		if (ticked.includes('edit_templates')) {
-			lines.push('Templates you change are the templates of your own workspace (the change scope does not apply to templates).');
+		const tpl = (['templates.create', 'templates.change', 'templates.delete'] as const).filter(p => ticked.includes(p)).map(p => p.split('.')[1]);
+		if (tpl.length > 0) {
+			lines.push(`Templates: you may ${tpl.join(', ')} templates of your own workspace only (the change scope does not apply to templates).${ticked.includes('templates.create') && !ticked.includes('templates.change') ? ' You may not change a template that already exists.' : ''}${ticked.includes('templates.change') && !ticked.includes('templates.create') ? ' You may not create a new template.' : ''}`);
 		}
 	} else {
 		lines.push('You may only read: you cannot change anything.');
@@ -170,7 +173,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			return record;
 		}
 		const allowed = allowedToolIds(c.agentTools);
-		const toolData = AI_AGENT_TOOL_GROUPS.flatMap(g => g.tools).filter(id => allowed.has(id)).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
+		const toolData = [...allowed].map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
 		const tools: IAgentLoopTool[] = toolData.map(t => ({ name: t.id, description: t.modelDescription || t.userDescription || t.displayName, inputSchema: t.inputSchema || { type: 'object', properties: {} } }));
 		// CI-141: a JSON answer is given with submit_final_answer and checked against the card's JSON Schema
 		const json = c.agentAnswerFormat === 'json';
@@ -206,7 +209,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			return undefined;
 		};
 		const guardCtx = {
-			groups: c.agentTools,
+			permissions: c.agentTools,
 			scope: c.agentScope,
 			cardLabel: input.cardLabel,
 			ticketId: input.ticket?.id,
@@ -215,7 +218,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			workspaceCode: input.workspace?.code,
 			chainTicketIds: input.chainTicketIds,
 			startedWorkflowRunIds,
-			resolveTicketFolder: (ref: string) => deps.resolveTicketFolder(ref)
+			resolveTicketFolder: (ref: string) => deps.resolveTicketFolder(ref),
+			templateExists: deps.templateExists ? (moduleId: string) => deps.templateExists!(moduleId) : undefined
 		};
 		const trace: IAiAgentTraceEntry[] = live.trace;
 		const thinking = new Map<number, string>();
@@ -236,7 +240,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				return { text: refused, blocked: refused, isError: true };
 			}
 			let parameters = call.args;
-			if (toolGroupOf(call.name)?.id === 'edit_templates') {
+			if (isTemplateChangeTool(call.name)) {
 				// CI-141: templates of its own workspace; the designer is not opened during a run
 				parameters = { ...parameters, ...(parameters.workspace_id === undefined && input.workspace?.code ? { workspace_id: input.workspace.code } : {}), ...(call.name === 'anyagent_generate_custom_module' && parameters.auto_open === undefined ? { auto_open: false } : {}) };
 			}
@@ -249,7 +253,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					touchedIds.add(id.toUpperCase());
 				}
 				if (!isError) {
-					// CI-141: "What it changed" comes only from calls that ran and succeeded
+					// CI-141: "What the agent changed" comes only from calls that ran and succeeded
 					const found = changesFromToolResult(call.name, parameters, text);
 					if (found.length > 0) {
 						live.changes = mergeAiAgentChanges(live.changes, found);

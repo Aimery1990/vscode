@@ -41,7 +41,7 @@ export interface IEffortParams {
 const BUDGETS: Readonly<Record<'low' | 'medium' | 'high', number>> = { low: 1024, medium: 8192, high: 24576 };
 
 /** The notice shown when a model has no reasoning setting (or rejected it). */
-export const EFFORT_NOT_SUPPORTED_NOTICE = 'This model has no thinking setting; it ran with its default.';
+export const EFFORT_NOT_SUPPORTED_NOTICE = 'This model has no thinking setting, so the run used the model\'s default.';
 
 type AnthropicThinking = 'adaptive' | 'budget' | 'none' | 'unknown';
 

@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { DEFAULT_AI_AGENT_TOOL_GROUPS, normalizeToolGroups, toolGroupsChangeThings } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionsChangeThings } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { dirname } from '../../../../base/common/resources.js';
@@ -4871,7 +4871,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				const isSubWorkflowStep = stepComp?.type === 'sub_workflow';
 				// A git command (commit, push, clone ...), a shell script (CI-55) or a human decision (CI-25) is never retried automatically
 				// CI-140: an AI Agent that may change things is never retried automatically (a read-only one may be)
-				const isChangingAiAgent = stepComp?.type === 'ai_agent' && toolGroupsChangeThings(stepComp.agentTools === undefined ? [...DEFAULT_AI_AGENT_TOOL_GROUPS] : normalizeToolGroups(stepComp.agentTools));
+				const isChangingAiAgent = stepComp?.type === 'ai_agent' && permissionsChangeThings(stepComp.agentTools === undefined ? [...DEFAULT_AI_AGENT_PERMISSIONS] : normalizePermissions(stepComp.agentTools));
 				const isTicketSideEffectStep = isSubWorkflowStep || isChangingAiAgent || stepComp?.type === 'git' || stepComp?.type === 'shell' || stepComp?.type === 'button_group' || isRunTicketStep || /\b(CREATE_TICKETS|RUN_TICKETS|create_tickets|run_tickets)\s*\(/.test(step.expression || '');
 				// CI-81: a Check judges a value: the same value gives the same verdict, so it is never retried either
 				const maxStepAttempts = isTicketSideEffectStep || stepComp?.type === 'check' ? 1 : 3;

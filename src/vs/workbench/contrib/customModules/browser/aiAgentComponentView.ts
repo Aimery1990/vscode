@@ -8,15 +8,15 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_LIMITS, AiAgentConfigKey, AiAgentScope, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
-import { AI_AGENT_TOOL_GROUPS, AiAgentToolGroupId } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
-import { accButton, accPill } from './componentCardStyles.js';
+import { accButton, accPill, accSelectWrap } from './componentCardStyles.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
- * - the settings form (goal, rules, cards to show, model, thinking strength, tools, change scope, limits, answer
- *   format);
- * - the run view (status line, notices, what it changed (CI-141: from the successful tool calls, each item opens what
+ * - the settings form (goal, rules, cards the agent can read, model, thinking strength, tools (CI-143: a dropdown with
+ *   the permission grid), change scope, limits, answer format);
+ * - the run view (status line, notices, what the agent changed (CI-141: from the successful tool calls, each item opens what
  *   it names), the steps (collapsed, expandable), the final answer with Copy).
  * Plain-language labels, codicons only, text buttons for the less known actions.
  */
@@ -43,7 +43,7 @@ export interface IAiAgentConfigFormOptions {
 	/** Template values shown as placeholders / defaults on a ticket. */
 	readonly fallback?: IAiAgentConfig;
 	readonly readOnly?: boolean;
-	/** Titles of the cards before this one (for "Show it these cards"). */
+	/** Titles of the cards before this one (for "Cards the agent can read"). */
 	readonly cardChoices?: readonly string[];
 	readonly modelChoices?: readonly IAiAgentModelChoice[];
 	/** Shown for "Model default" in the model picker, e.g. "Default model (gpt-5.5)". */
@@ -59,6 +59,32 @@ function field(parent: HTMLElement, label: string, hint?: string): HTMLElement {
 	return box;
 }
 
+/** A native select drawn like the other component settings (UI-79 acc-select with its chevron). */
+function select(parent: HTMLElement, className: string, ariaLabel: string): HTMLSelectElement {
+	const el = $(`select.${className}`, { 'aria-label': ariaLabel }) as HTMLSelectElement;
+	append(parent, accSelectWrap(el));
+	return el;
+}
+
+/**
+ * CI-143: an option with a checkbox: the title and the description below it start at the same left edge (a two-column
+ * grid: the checkbox, then title over description).
+ */
+function checkOption(parent: HTMLElement, className: string, title: string, description: string | undefined, attrs: Record<string, string> = {}): { checkbox: HTMLInputElement; titleEl: HTMLElement } {
+	const row = append(parent, $(`label.ai-agent-option.${className}`, { ...attrs, style: 'display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; row-gap: 1px; align-items: center; cursor: pointer;' }));
+	const checkbox = append(row, $('input', { type: 'checkbox', style: 'width: 14px; height: 14px; margin: 0; accent-color: var(--vscode-button-background); grid-column: 1; grid-row: 1;' })) as HTMLInputElement;
+	const titleEl = append(row, $('span.ai-agent-option-title', { style: 'font-size: 12px; grid-column: 2; grid-row: 1; min-width: 0;' }, title));
+	if (description) {
+		append(row, $('span.ai-agent-option-desc', { style: `${HINT_STYLE} grid-column: 2; grid-row: 2; min-width: 0;` }, description));
+	}
+	return { checkbox, titleEl };
+}
+
+/** CI-143: the small mark of a permission that changes things (grid columns, Add workspaces, the legend). */
+function changesMark(): HTMLElement {
+	return $(`span.ai-agent-changes-mark${ThemeIcon.asCSSSelector(Codicon.circleSmallFilled)}`, { title: 'Changes things', 'aria-label': 'changes things', style: 'font-size: 12px; color: var(--vscode-editorWarning-foreground, #d7ba7d); vertical-align: middle;' });
+}
+
 /** Renders the settings form; `onChange` gets the new settings and the changed key after every edit. */
 export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentConfig, onChange: (config: IAiAgentConfig, changed: AiAgentConfigKey) => void, options: IAiAgentConfigFormOptions = {}): void {
 	const config: IAiAgentConfig = { ...initial };
@@ -71,7 +97,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const goalBox = field(root, 'Goal');
 	const goal = append(goalBox, $('textarea.ai-agent-goal-input', { rows: '4', spellcheck: 'true', style: `${INPUT_STYLE} resize: vertical; line-height: 1.45;` })) as HTMLTextAreaElement;
 	goal.value = config.agentGoal ?? '';
-	goal.placeholder = fb.agentGoal ? `${fb.agentGoal}\n(template)` : 'What should the agent do? Say when it is done. You can use {variables}.';
+	goal.placeholder = fb.agentGoal ? `${fb.agentGoal}\n(template)` : 'What should the agent do, and when is it done? You can use {variables}.';
 	goal.readOnly = ro;
 	goal.oninput = () => { config.agentGoal = goal.value; emit('agentGoal'); };
 
@@ -79,25 +105,23 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const rulesBox = field(root, 'Rules (optional)');
 	const rules = append(rulesBox, $('textarea.ai-agent-rules-input', { rows: '2', style: `${INPUT_STYLE} resize: vertical; line-height: 1.45;` })) as HTMLTextAreaElement;
 	rules.value = config.agentInstructions ?? '';
-	rules.placeholder = fb.agentInstructions ? `${fb.agentInstructions} (template)` : 'How it should work, e.g. "Only look at tickets with status In Progress."';
+	rules.placeholder = fb.agentInstructions ? `${fb.agentInstructions} (template)` : 'How the agent should work, e.g. "Only look at tickets with status In Progress."';
 	rules.readOnly = ro;
 	rules.oninput = () => { config.agentInstructions = rules.value; emit('agentInstructions'); };
 
-	// 3. Show it these cards
-	const cardsBox = field(root, 'Show it these cards', 'Their current values are given to it with the goal (secrets hidden).');
-	const cardList = append(cardsBox, $('div.ai-agent-context-cards', { style: 'display: flex; flex-wrap: wrap; gap: 4px 12px;' }));
+	// 3. Cards the agent can read
+	const cardsBox = field(root, 'Cards the agent can read', 'The agent gets the current values of these cards together with the goal. Secrets are hidden.');
+	const cardList = append(cardsBox, $('div.ai-agent-context-cards', { style: 'display: flex; flex-wrap: wrap; gap: 4px 16px;' }));
 	const chosenCards = () => config.agentContextCards ?? fb.agentContextCards ?? [];
 	const choices = [...new Set([...(options.cardChoices ?? []), ...chosenCards()])];
 	if (choices.length === 0) {
-		append(cardList, $('span', { style: HINT_STYLE }, 'No earlier cards.'));
+		append(cardList, $('span', { style: HINT_STYLE }, 'There are no earlier cards on this ticket.'));
 	}
 	for (const title of choices) {
-		const row = append(cardList, $('label', { style: 'display: inline-flex; align-items: center; gap: 4px; font-size: 12px;' }));
-		const cb = append(row, $('input', { type: 'checkbox' })) as HTMLInputElement;
+		const { checkbox: cb } = checkOption(cardList, 'ai-agent-context-card', title, undefined);
 		cb.checked = chosenCards().includes(title);
 		cb.disabled = ro;
 		cb.setAttribute('data-card', title);
-		append(row, $('span', undefined, title));
 		cb.onchange = () => {
 			const set = new Set(chosenCards());
 			if (cb.checked) { set.add(title); } else { set.delete(title); }
@@ -109,12 +133,13 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	// 4. Model
 	const modelBox = field(root, 'Model');
 	const modelRow = append(modelBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
-	const credSelect = append(modelRow, $('select.ai-agent-credential-select', { style: `${INPUT_STYLE} flex: 1 1 180px; width: auto;`, 'aria-label': 'Provider and credential' })) as HTMLSelectElement;
+	const credSlot = append(modelRow, $('div', { style: 'flex: 1 1 180px; min-width: 0; display: flex;' }));
+	const credSelect = select(credSlot, 'ai-agent-credential-select', 'Provider and credential');
 	append(credSelect, $('option', { value: '' }, fb.targetProvider || fb.targetCredentialId ? `Template setting (${fb.targetProvider || 'credential'})` : (options.defaultModelLabel || 'Default model')));
 	for (const c of options.modelChoices ?? []) {
 		append(credSelect, $('option', { value: c.credentialId }, `${c.name} (${c.providerId})`));
 	}
-	const modelInput = append(modelRow, $('input.ai-agent-model-input', { type: 'text', style: `${INPUT_STYLE} flex: 1 1 180px; width: auto;`, 'aria-label': 'Model ID', list: '' })) as HTMLInputElement;
+	const modelInput = append(modelRow, $('input.acc-input.ai-agent-model-input', { type: 'text', style: 'flex: 1 1 180px; width: auto;', 'aria-label': 'Model ID', list: '' })) as HTMLInputElement;
 	const datalist = append(modelRow, $('datalist')) as HTMLDataListElement;
 	datalist.id = `ai-agent-models-${Math.random().toString(36).slice(2, 9)}`;
 	modelInput.setAttribute('list', datalist.id);
@@ -157,63 +182,109 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		emit('targetModel');
 	};
 
-	// 5. Thinking strength
+	// 5. Thinking strength (CI-143: the app's select, like Model and the change scope)
 	const effortBox = field(root, 'Thinking strength');
-	const segment = append(effortBox, $('div.acc-segment.ai-agent-effort', { role: 'group', 'aria-label': 'Thinking strength' }));
+	const effortSelect = select(effortBox, 'ai-agent-effort-select', 'Thinking strength');
+	for (const e of AGENT_EFFORTS) {
+		append(effortSelect, $('option', { value: e }, EFFORT_LABELS[e]));
+	}
 	const effortHint = append(effortBox, $('div.ai-agent-effort-hint', { style: HINT_STYLE }));
-	const effortButtons = AGENT_EFFORTS.map(e => {
-		const b = append(segment, $('button', { type: 'button', 'data-effort': e }, EFFORT_LABELS[e])) as HTMLButtonElement;
-		b.onclick = ev => {
-			ev.preventDefault();
-			if (ro || b.disabled) {
-				return;
-			}
-			config.agentEffort = e;
-			updateEffort();
-			emit('agentEffort');
-		};
-		return b;
-	});
+	effortSelect.onchange = () => {
+		if (ro) {
+			return;
+		}
+		config.agentEffort = effortSelect.value as AgentEffort;
+		updateEffort();
+		emit('agentEffort');
+	};
 	function updateEffort(): void {
 		const current = config.agentEffort ?? fb.agentEffort ?? AI_AGENT_DEFAULTS.agentEffort;
 		const provider = config.targetProvider ?? fb.targetProvider;
 		const model = config.targetModel ?? fb.targetModel;
 		const unsupported = isEffortKnownUnsupported(provider, model);
-		for (const b of effortButtons) {
-			const e = b.getAttribute('data-effort') as AgentEffort;
-			b.setAttribute('aria-pressed', String(e === current));
-			b.disabled = ro || (unsupported && e !== 'default');
+		for (const o of Array.from(effortSelect.options)) {
+			o.disabled = unsupported && o.value !== 'default';
 		}
-		effortHint.textContent = unsupported ? 'This model has no thinking setting.' : 'Higher thinks longer and costs more.';
+		effortSelect.value = current;
+		effortSelect.disabled = ro;
+		effortHint.textContent = unsupported ? 'This model has no thinking setting.' : 'Higher: the agent thinks longer, and the run costs more.';
 	}
 	updateEffort();
 
-	// 6. Tools it may use + change scope
-	const toolsBox = field(root, 'Tools it may use');
-	const groups = (): AiAgentToolGroupId[] => [...(config.agentTools ?? fb.agentTools ?? AI_AGENT_DEFAULTS.agentTools)];
-	for (const g of AI_AGENT_TOOL_GROUPS) {
-		const row = append(toolsBox, $('div.ai-agent-tool-group', { style: 'display: flex; flex-direction: column; gap: 1px; padding: 2px 0;', 'data-group': g.id }));
-		const line = append(row, $('label', { style: `display: inline-flex; align-items: center; gap: 6px; font-size: 12px;${g.available ? '' : ' opacity: 0.55;'}` }));
-		const cb = append(line, $('input', { type: 'checkbox' })) as HTMLInputElement;
-		cb.checked = g.available && groups().includes(g.id);
-		cb.disabled = ro || !g.available;
-		append(line, $('span', undefined, g.label));
-		if (g.changes) {
-			append(line, accPill('changes things', 'warning'));
+	// 6. Tools the agent may use (CI-143: an inline collapsible section, collapsed by default: one header row with the
+	// chevron, the title and a summary line; open: the permission grid in place below it)
+	const toolsBox = append(root, $('div.ai-agent-field.ai-agent-tools', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
+	const permissions = (): AiAgentPermissionId[] => [...(config.agentTools ?? fb.agentTools ?? AI_AGENT_DEFAULTS.agentTools)];
+	const toggle = append(toolsBox, $('button.ai-agent-tools-toggle', { type: 'button', 'aria-expanded': 'false', style: 'display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0;' }));
+	const chevron = append(toggle, $(`span.ai-agent-tools-chevron${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true', style: 'font-size: 14px; flex: none;' }));
+	append(toggle, $('span.ai-agent-tools-title', { style: 'font-size: 12px; font-weight: 600; white-space: nowrap; flex: none;' }, 'Tools the agent may use'));
+	const summaryText = append(toggle, $('span.ai-agent-tools-summary', { style: `${HINT_STYLE} overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;` }));
+	const panel = append(toolsBox, $('div.ai-agent-tools-panel', { style: 'display: none; flex-direction: column; gap: 6px; padding: 4px 0 2px 20px;' }));
+	const setOpen = (open: boolean) => {
+		panel.style.display = open ? 'flex' : 'none';
+		toggle.setAttribute('aria-expanded', String(open));
+		chevron.className = `ai-agent-tools-chevron ${ThemeIcon.asClassName(open ? Codicon.chevronDown : Codicon.chevronRight)}`;
+	};
+	toggle.onclick = ev => { ev.preventDefault(); setOpen(panel.style.display === 'none'); };
+	const boxes = new Map<AiAgentPermissionId, HTMLInputElement>();
+	const refresh = () => {
+		const now = permissions();
+		summaryText.textContent = summarizePermissions(now);
+		summaryText.title = summarizePermissions(now);
+		boxes.forEach((cb, id) => cb.checked = now.includes(id));
+	};
+	const tick = (id: AiAgentPermissionId, on: boolean) => {
+		const set = new Set(permissions());
+		if (on) { set.add(id); } else { set.delete(id); }
+		config.agentTools = AI_AGENT_PERMISSIONS.filter(p => set.has(p.id)).map(p => p.id);
+		refresh();
+		emit('agentTools');
+	};
+	const table = append(panel, $('table.ai-agent-tools-grid', { role: 'grid', style: 'border-collapse: collapse; font-size: 12px; width: 100%; max-width: 420px;' }));
+	const headRow = append(append(table, $('thead')), $('tr'));
+	append(headRow, $('th', { style: 'text-align: left; font-weight: 400; padding: 2px 6px 4px 0;' }));
+	for (const col of AI_AGENT_GRID_COLUMNS) {
+		const th = append(headRow, $('th.ai-agent-grid-col', { 'data-action': col.action, style: 'font-weight: 600; font-size: 11.5px; padding: 2px 4px 4px; text-align: center; white-space: nowrap;' }, col.label));
+		if (col.changes) {
+			append(th, changesMark());
 		}
-		if (!g.available) {
-			append(line, accPill('not available', 'neutral'));
-		}
-		append(row, $('div', { style: `${HINT_STYLE} padding-left: 20px;` }, g.help));
-		cb.onchange = () => {
-			const set = new Set(groups());
-			if (cb.checked) { set.add(g.id); } else { set.delete(g.id); }
-			config.agentTools = AI_AGENT_TOOL_GROUPS.filter(x => set.has(x.id)).map(x => x.id);
-			emit('agentTools');
-		};
 	}
-	const scopeBox = field(root, 'It may change', 'Which tickets it may change, delete or run. Templates and workspaces are not tickets: this does not limit them. Reading is not limited. Ticked tools act without asking.');
-	const scopeSelect = append(scopeBox, $('select.ai-agent-scope-select', { style: INPUT_STYLE, 'aria-label': 'Change scope' })) as HTMLSelectElement;
+	const body = append(table, $('tbody'));
+	for (const row of AI_AGENT_GRID_ROWS) {
+		const tr = append(body, $('tr.ai-agent-grid-row', { 'data-subject': row.subject }));
+		append(tr, $('th', { scope: 'row', style: 'text-align: left; font-weight: 600; font-size: 11.5px; padding: 3px 6px 3px 0; white-space: nowrap;' }, row.label));
+		for (const col of AI_AGENT_GRID_COLUMNS) {
+			const td = append(tr, $('td', { style: 'text-align: center; padding: 3px 4px;' }));
+			const perm = permissionAt(row.subject, col.action);
+			if (!perm) {
+				td.setAttribute('data-empty', 'true');
+				td.title = `No tool can ${col.action} ${row.label.toLowerCase()}.`;
+				append(td, $('span', { style: 'opacity: 0.4;', 'aria-label': 'not possible' }, '-'));
+				continue;
+			}
+			const cb = append(td, $('input.ai-agent-permission', { type: 'checkbox', 'data-permission': perm.id, 'aria-label': perm.label, title: perm.help, style: 'width: 14px; height: 14px; margin: 0; accent-color: var(--vscode-button-background); cursor: pointer;' })) as HTMLInputElement;
+			cb.disabled = ro;
+			cb.onchange = () => tick(perm.id, cb.checked);
+			boxes.set(perm.id, cb);
+		}
+	}
+	const ws = permissionById('workspaces.add')!;
+	const wsOption = checkOption(panel, 'ai-agent-workspaces-option', ws.label, 'The agent can create a new workspace, or add an existing workspace folder.', { 'data-permission-row': ws.id });
+	wsOption.checkbox.classList.add('ai-agent-permission');
+	wsOption.checkbox.setAttribute('data-permission', ws.id);
+	wsOption.checkbox.disabled = ro;
+	wsOption.checkbox.onchange = () => tick(ws.id, wsOption.checkbox.checked);
+	append(wsOption.titleEl, changesMark());
+	boxes.set(ws.id, wsOption.checkbox);
+	append(panel, $('div.ai-agent-tools-legend', { style: `${HINT_STYLE} display: flex; flex-direction: column; gap: 2px;` },
+		$('div', undefined, changesMark(), ' Changes things. Ticked tools run without asking.'),
+		$('div', undefined, '1. Tickets: create, change, delete and run only inside the change scope below.'),
+		$('div', undefined, '2. Templates: only the templates of the agent\'s own workspace. No tool can run a template.'),
+		$('div', undefined, '3. If the agent runs a ticket that has its own AI Agent card, that one may not start a third. A ticket can have any number of AI Agent cards.')));
+	refresh();
+
+	const scopeBox = field(root, 'Tickets the agent may change', 'Limits creating, changing, deleting and running tickets. Reading is not limited. Templates and workspaces are not tickets, so this does not limit them.');
+	const scopeSelect = select(scopeBox, 'ai-agent-scope-select', 'Change scope');
 	for (const [value, label] of Object.entries(SCOPE_LABELS)) {
 		append(scopeSelect, $('option', { value }, label));
 	}
@@ -222,60 +293,66 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
 
 	// 7. Limits
-	const limitsBox = field(root, 'Limits', 'Reaching a limit stops the run and the card fails (the partial answer is kept).');
+	const limitsBox = field(root, 'Limits', 'When a limit is reached, the run stops and the card fails. The partial answer is kept.');
 	const limitsRow = append(limitsBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
 	const limit = (key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', label: string) => {
+		const r = AI_AGENT_LIMITS[key];
 		const box = append(limitsRow, $('label', { style: 'display: flex; flex-direction: column; gap: 2px; flex: 1 1 110px; font-size: 11px;' }, label));
-		const input = append(box, $('input', { type: 'number', style: INPUT_STYLE, min: String(AI_AGENT_LIMITS[key].min), max: String(AI_AGENT_LIMITS[key].max), 'data-limit': key })) as HTMLInputElement;
+		const input = append(box, $('input.acc-input', { type: 'number', style: 'width: 100%;', min: String(r.min), max: String(r.max), 'data-limit': key, title: `${r.min} to ${r.max}` })) as HTMLInputElement;
+		const problem = append(box, $('span.ai-agent-limit-problem', { style: 'font-size: 11px; color: var(--vscode-errorForeground); display: none;' }));
 		input.value = config[key] !== undefined ? String(config[key]) : '';
 		input.placeholder = String(fb[key] ?? AI_AGENT_DEFAULTS[key]);
 		input.readOnly = ro;
 		input.onchange = () => {
 			const n = Number(input.value);
+			problem.style.display = 'none';
 			if (input.value.trim() === '' || !Number.isFinite(n)) {
 				config[key] = undefined;
 			} else {
-				const r = AI_AGENT_LIMITS[key];
-				config[key] = Math.min(r.max, Math.max(r.min, Math.round(n)));
-				input.value = String(config[key]);
+				const v = Math.min(r.max, Math.max(r.min, Math.round(n)));
+				if (v !== Math.round(n)) {
+					// CI-143: out of range: set to the nearest allowed value and say so
+					problem.textContent = `Allowed: ${r.min} to ${r.max}. Set to ${v}.`;
+					problem.style.display = 'block';
+				}
+				config[key] = v;
+				input.value = String(v);
 			}
 			emit(key);
 		};
 	};
-	limit('agentMaxSteps', 'Max steps');
+	limit('agentMaxSteps', `Max steps (${AI_AGENT_LIMITS.agentMaxSteps.min}-${AI_AGENT_LIMITS.agentMaxSteps.max})`);
 	limit('agentTimeLimitSec', 'Time limit (seconds)');
 	limit('agentMaxTokens', 'Token limit');
 
-	// 8. Answer format
+	// 8. Answer format (CI-143: the app's select)
 	const formatBox = field(root, 'Answer format');
 	append(formatBox, $('div.ai-agent-format-help', { style: HINT_STYLE },
-		$('div', undefined, 'The answer is what later cards get from {variable}. The real work is done with the tools; the card lists what they changed.'),
+		$('div', undefined, 'The answer is what later cards get from {variable}. The agent does the real work with its tools; the card lists what they changed.'),
 		$('div', undefined, '1. Text: a written summary of the result.'),
 		$('div', undefined, '2. JSON: a structured result for later cards, checked against the JSON Schema below.')));
-	const formatSegment = append(formatBox, $('div.acc-segment.ai-agent-format', { role: 'group', 'aria-label': 'Answer format' }));
+	const formatSelect = select(formatBox, 'ai-agent-format-select', 'Answer format');
+	append(formatSelect, $('option', { value: 'text' }, 'Text'));
+	append(formatSelect, $('option', { value: 'json' }, 'JSON'));
+	formatSelect.disabled = ro;
 	const schemaBox = append(formatBox, $('div', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
-	append(schemaBox, $('div', { style: HINT_STYLE }, 'JSON Schema (optional): the shape the answer must have. An answer that does not match goes back to the AI to fix (within the step limit); if it still does not match, the card fails.'));
+	append(schemaBox, $('div', { style: HINT_STYLE }, 'JSON Schema (optional): the shape the answer must have. If the answer does not match, it goes back to the agent to fix (within the step limit). If it still does not match, the card fails.'));
 	const schema = append(schemaBox, $('textarea.ai-agent-schema-input', { rows: '3', spellcheck: 'false', style: `${INPUT_STYLE} ${MONO} resize: vertical;` })) as HTMLTextAreaElement;
 	schema.value = config.agentAnswerSchema ?? '';
 	schema.placeholder = fb.agentAnswerSchema || '{"type": "object", "properties": {...}}';
 	schema.readOnly = ro;
 	schema.oninput = () => { config.agentAnswerSchema = schema.value; emit('agentAnswerSchema'); };
-	const formatButtons = (['text', 'json'] as const).map(f => {
-		const b = append(formatSegment, $('button', { type: 'button', 'data-format': f }, f === 'text' ? 'Text' : 'JSON')) as HTMLButtonElement;
-		b.onclick = ev => {
-			ev.preventDefault();
-			if (ro) {
-				return;
-			}
-			config.agentAnswerFormat = f;
-			updateFormat();
-			emit('agentAnswerFormat');
-		};
-		return b;
-	});
+	formatSelect.onchange = () => {
+		if (ro) {
+			return;
+		}
+		config.agentAnswerFormat = formatSelect.value as 'text' | 'json';
+		updateFormat();
+		emit('agentAnswerFormat');
+	};
 	function updateFormat(): void {
 		const current = config.agentAnswerFormat ?? fb.agentAnswerFormat ?? AI_AGENT_DEFAULTS.agentAnswerFormat;
-		formatButtons.forEach(b => b.setAttribute('aria-pressed', String(b.getAttribute('data-format') === current)));
+		formatSelect.value = current;
 		schemaBox.style.display = current === 'json' ? 'flex' : 'none';
 	}
 	updateFormat();
@@ -313,14 +390,14 @@ const OPEN_TITLES: Readonly<Record<IAiAgentChange['open'], string>> = {
 	workspace: 'Open the workspace'
 };
 
-/** CI-141: "What it changed": the changes of the successful tool calls, grouped; each item opens what it names. */
+/** CI-141: "What the agent changed": the changes of the successful tool calls, grouped; each item opens what it names. */
 function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], running: boolean, onOpen: ((change: IAiAgentChange) => void) | undefined): void {
 	const box = append(root, $('div.ai-agent-changes', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
 	const head = append(box, $('div', { style: 'display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;' }));
-	append(head, $('span', { style: LABEL_STYLE }, 'What it changed'));
+	append(head, $('span', { style: LABEL_STYLE }, 'What the agent changed'));
 	append(head, $('span', { style: HINT_STYLE }, 'From the tool calls that ran and succeeded, not from the answer.'));
 	if (changes.length === 0) {
-		append(box, $('div.ai-agent-changes-empty', { style: HINT_STYLE }, running ? 'Nothing yet.' : 'Nothing was changed in this run.'));
+		append(box, $('div.ai-agent-changes-empty', { style: HINT_STYLE }, running ? 'Nothing yet.' : 'The agent changed nothing in this run.'));
 		return;
 	}
 	for (const group of AI_AGENT_CHANGE_GROUPS) {
@@ -409,7 +486,7 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto;` }, t.args));
 			}
 			if (t.text) {
-				append(body, $('div', { style: LABEL_STYLE }, t.kind === 'blocked' ? 'Why it was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
+				append(body, $('div', { style: LABEL_STYLE }, t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 240px; overflow: auto;` }, t.text));
 				const copy = append(body, accButton('Copy', 'secondary', { small: true, icon: Codicon.copy })) as HTMLButtonElement;
 				copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(t.text || ''); };

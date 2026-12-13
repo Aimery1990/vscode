@@ -88,7 +88,7 @@ suite('CI-140 AI Agent card run', () => {
 	});
 
 	test('change tools work when ticked, only inside the change scope (no approval step)', async () => {
-		const { record, invoked } = await runCard({ agentGoal: 'g', agentTools: ['read', 'edit_tickets'] }, [
+		const { record, invoked } = await runCard({ agentGoal: 'g', agentTools: ['tickets.read', 'tickets.change'] }, [
 			{ tools: [{ name: 'anyagent_update_ticket', args: { ticket_id: 'ANYAG-0002', updates: { '/Status': 'Done' } } }, { name: 'anyagent_update_ticket', args: { ticket_id: 'ANYAG-0009', updates: { '/Status': 'Done' } } }] },
 			{ text: 'Updated the child.' }
 		]);

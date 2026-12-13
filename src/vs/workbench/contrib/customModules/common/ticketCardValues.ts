@@ -6,7 +6,7 @@ import { parseSingleCredentialRef } from './credentialVault.js';
 import { GIT_COMMANDS, GIT_CONFIG_KEYS, IGitComponentConfig, validateGitConfig } from './gitComponent.js';
 import { IShellComponentConfig, SHELL_TYPES, validateShellConfig } from './shellComponent.js';
 import { AI_AGENT_RUN_KEYS, aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
-import { AI_AGENT_TOOL_GROUPS } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSION_IDS } from '../../aiAgent/common/aiAgentToolGroups.js';
 
 /*
  * ANYAG-0384: the JSON a ticket stores for a runnable card (AI Prompt, Python, Shell, HTTP Request, Browser, Check,
@@ -182,7 +182,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			targetModel: { kind: 'text' },
 			targetCredentialId: { kind: 'text', note: 'wins over targetProvider' },
 			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], note: 'thinking strength; default = the model\'s own' },
-			agentTools: { kind: 'textList', note: `tool groups: ${AI_AGENT_TOOL_GROUPS.filter(g => g.available).map(g => g.id).join(', ')}` },
+			agentTools: { kind: 'textList', note: `permission IDs: ${AI_AGENT_PERMISSION_IDS.join(', ')}` },
 			agentScope: { kind: 'enum', values: ['ticket', 'children', 'workspace'], note: 'where changes are allowed' },
 			agentMaxSteps: { kind: 'number', note: '1-50' },
 			agentTimeLimitSec: { kind: 'number', note: '10-1800' },

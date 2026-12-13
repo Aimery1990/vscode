@@ -86,7 +86,7 @@ suite('CI-141 AI Agent card: new tool groups, changes, answer check, JSON Schema
 			},
 			{ text: 'Created ANYAG-0011, removed ANYAG-0002.' }
 		];
-		const all = await runCard({ agentTools: ['read', 'edit_tickets', 'delete_tickets', 'edit_templates', 'workspaces'] }, script);
+		const all = await runCard({ agentTools: ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'templates.create', 'templates.change', 'workspaces.add'] }, script);
 		assert.strictEqual(all.record.stopReason, 'done');
 		assert.deepStrictEqual(all.invoked.map(i => i.toolId), ['anyagent_create_ticket', 'anyagent_delete_ticket', 'anyagent_generate_custom_module', 'anyagent_create_workspace', 'anyagent_update_ticket']);
 		// the template tool gets its own workspace and does not open the designer
@@ -97,18 +97,18 @@ suite('CI-141 AI Agent card: new tool groups, changes, answer check, JSON Schema
 		assert.match(JSON.stringify(aiAgentStepDetails(all.record).changes), /ANYAG-0011/);
 		assert.match(String((all.transport.requests[0].body.messages as { content: string }[])[0].content), /never describe the work in your answer instead of doing it/);
 
-		const none = await runCard({ agentTools: ['read'] }, script);
+		const none = await runCard({ agentTools: ['tickets.read'] }, script);
 		assert.deepStrictEqual(toolsOf(none.transport), ['anyagent_get_ticket_data']);
 		assert.deepStrictEqual(none.invoked, []);
 		assert.strictEqual(none.record.trace.filter(t => t.kind === 'blocked').length, 5);
 		assert.deepStrictEqual(none.record.changes, []);
 		// the answer names tickets no tool touched: ANYAG-0011 does not exist -> warning; ANYAG-0002 exists -> none
-		assert.deepStrictEqual(none.record.notices, ['Check the answer: it names ANYAG-0011, but no tool in this run touched that ticket and it does not exist.']);
+		assert.deepStrictEqual(none.record.notices, ['Check the answer: the answer names ANYAG-0011, but no tool in this run touched that ticket, and that ticket does not exist.']);
 	});
 
 	test('run tools go through the call-chain invoker (recursion / nesting guard); the result is a change', async () => {
 		const chained: string[] = [];
-		const { record, invoked } = await runCard({ agentTools: ['read', 'run'] }, [
+		const { record, invoked } = await runCard({ agentTools: ['tickets.read', 'tickets.run'] }, [
 			{ tools: [{ name: 'anyagent_run_ticket', args: { ticket_id: 'ANYAG-0002' } }, { name: 'anyagent_run_ticket', args: { ticket_id: 'ANYAG-0001' } }] },
 			{ text: 'Ran ANYAG-0002.' }
 		], {

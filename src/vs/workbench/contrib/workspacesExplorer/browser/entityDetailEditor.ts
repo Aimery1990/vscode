@@ -19892,7 +19892,7 @@ ${rawErr}
 	 * the live steps of a run (from aiAgentLiveRuns, whatever started it) and the last answer. Run is the runtime's
 	 * "only this card" run, the same path as a whole ticket run.
 	 */
-	/** CI-141: opens what an item of an AI Agent card's "What it changed" names (ticket, template, workflow, workspace). */
+	/** CI-141: opens what an item of an AI Agent card's "What the agent changed" names (ticket, template, workflow, workspace). */
 	private async _openAiAgentChange(change: IAiAgentChange): Promise<void> {
 		try {
 			const wsRoot = this._entityUri ? await this._workspacesExplorerService?.findWorkspaceRootUri(this._entityUri) : undefined;

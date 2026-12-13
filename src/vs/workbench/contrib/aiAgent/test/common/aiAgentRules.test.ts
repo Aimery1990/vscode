@@ -8,7 +8,8 @@ import { AGENT_CENTRAL_TOOL_IDS } from '../../../centeredChat/common/agentCentra
 import { anthropicThinkingKind, effortParamsFor, geminiThinkingKind, isEffortKnownUnsupported, isEffortRejection } from '../../common/agentEffort.js';
 import { aiAgentConfigProblems, effectiveAiAgentConfig, parseJsonAnswer, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, IAiAgentGuardContext } from '../../common/aiAgentGuard.js';
-import { AI_AGENT_TOOL_GROUPS, allowedToolIds, toolGroupOf, toolGroupsChangeThings } from '../../common/aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSIONS, allowedToolIds, DEFAULT_AI_AGENT_PERMISSIONS, permissionAt, permissionsChangeThings, permissionsOfTool, summarizePermissions } from '../../common/aiAgentToolGroups.js';
+import { validateComponentConfig } from '../../../customModules/common/componentConfigSchema.js';
 import { checkRunnableCardValue, runnableCardValuesToolText } from '../../../customModules/common/ticketCardValues.js';
 import { getComponentSpec } from '../../../customModules/common/componentRegistry.js';
 import { callChainAiAgentKeys, callChainTicketIds, checkSubWorkflowCall } from '../../../workflowsManager/common/subWorkflowCallGraph.js';
@@ -21,37 +22,61 @@ import { callChainAiAgentKeys, callChainTicketIds, checkSubWorkflowCall } from '
 suite('CI-140 AI Agent rules', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('tool groups: every Agent Central tool is in exactly one group; read is the only default', () => {
+	test('permissions (CI-143): every Agent Central tool is in a permission; only the template write tool is in two; defaults', () => {
 		for (const id of AGENT_CENTRAL_TOOL_IDS) {
-			const groups = AI_AGENT_TOOL_GROUPS.filter(g => g.tools.includes(id));
-			assert.strictEqual(groups.length, 1, `${id} is in ${groups.length} groups`);
+			const perms = permissionsOfTool(id);
+			assert.strictEqual(perms.length, id === 'anyagent_generate_custom_module' ? 2 : 1, `${id} is in ${perms.length} permissions`);
 		}
-		const all = AI_AGENT_TOOL_GROUPS.flatMap(g => g.tools);
-		assert.strictEqual(new Set(all).size, all.length);
+		const all = AI_AGENT_PERMISSIONS.flatMap(p => p.tools);
 		assert.deepStrictEqual(all.filter(id => !AGENT_CENTRAL_TOOL_IDS.includes(id)), []);
-		// CI-141: all six groups are available; scoped = the change scope limits them
-		assert.deepStrictEqual(AI_AGENT_TOOL_GROUPS.filter(g => g.available).map(g => g.id), ['read', 'edit_tickets', 'delete_tickets', 'edit_templates', 'run', 'workspaces']);
-		assert.deepStrictEqual(AI_AGENT_TOOL_GROUPS.filter(g => g.scoped).map(g => g.id), ['edit_tickets', 'delete_tickets', 'run']);
-		assert.strictEqual(toolGroupOf('anyagent_delete_ticket')?.id, 'delete_tickets');
-		assert.ok(!toolGroupsChangeThings(['read']) && toolGroupsChangeThings(['read', 'edit_tickets']));
-		const allowed = allowedToolIds(['read', 'delete_tickets']);
-		assert.ok(allowed.has('anyagent_get_ticket_data') && allowed.has('anyagent_delete_ticket') && !allowed.has('anyagent_update_ticket') && !allowed.has('anyagent_run_ticket'));
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.add']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => p.scoped).map(p => p.id), ['tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => !p.changes).map(p => p.id), ['tickets.read', 'templates.read']);
+		assert.deepStrictEqual([...DEFAULT_AI_AGENT_PERMISSIONS], ['tickets.read', 'templates.read']);
+		// no tool runs a template: the grid cell Templates / Run stays empty
+		assert.strictEqual(permissionAt('templates', 'run'), undefined);
+		assert.strictEqual(permissionsOfTool('anyagent_delete_ticket')[0].id, 'tickets.delete');
+		assert.ok(!permissionsChangeThings(['tickets.read', 'templates.read']) && permissionsChangeThings(['tickets.read', 'tickets.change']));
+		const allowed = allowedToolIds(['tickets.read', 'tickets.delete']);
+		assert.ok(allowed.has('anyagent_get_ticket_data') && allowed.has('anyagent_delete_ticket') && !allowed.has('anyagent_update_ticket') && !allowed.has('anyagent_run_ticket') && !allowed.has('anyagent_list_custom_modules'));
+		assert.strictEqual(summarizePermissions(['tickets.read', 'tickets.create', 'tickets.change', 'templates.read']), 'Tickets: read, create, change · Templates: read');
+		assert.strictEqual(summarizePermissions(['templates.delete', 'workspaces.add']), 'Templates: delete · Add workspaces');
+		assert.match(summarizePermissions([]), /^No tools/);
 	});
 
 	const WS = '/ws';
 	const folders: Record<string, string> = { 'ANYAG-0001': `${WS}/ANYAG-0001`, 'ANYAG-0002': `${WS}/ANYAG-0001/ANYAG-0002`, 'ANYAG-0009': `${WS}/ANYAG-0009` };
 	const ctx = (over: Partial<IAiAgentGuardContext> = {}): IAiAgentGuardContext => ({
-		groups: ['read', 'edit_tickets'], scope: 'children', cardLabel: 'AI Agent', ticketId: 'ANYAG-0001', ticketFolder: `${WS}/ANYAG-0001`,
+		permissions: ['tickets.read', 'tickets.create', 'tickets.change'], scope: 'children', cardLabel: 'AI Agent', ticketId: 'ANYAG-0001', ticketFolder: `${WS}/ANYAG-0001`,
 		workspaceFolder: WS, workspaceCode: 'ANYAG', chainTicketIds: [],
 		resolveTicketFolder: async ref => folders[ref.split('/').filter(Boolean).pop() ?? ''],
 		...over
 	});
 
-	test('allow-list at run time: a tool of a group that is not ticked (or not available) is refused', async () => {
-		assert.strictEqual(await checkAiAgentToolCall(ctx({ groups: ['read'] }), 'anyagent_get_ticket_data', { ticket_id: 'ANYAG-0009' }), undefined);
-		assert.match((await checkAiAgentToolCall(ctx({ groups: ['read'] }), 'anyagent_update_ticket', { ticket_id: 'ANYAG-0001' }))!, /not allowed .*"Create and change tickets" is not ticked/);
+	test('allow-list at run time: a tool of a permission that is not ticked is refused', async () => {
+		assert.strictEqual(await checkAiAgentToolCall(ctx({ permissions: ['tickets.read'] }), 'anyagent_get_ticket_data', { ticket_id: 'ANYAG-0009' }), undefined);
+		assert.match((await checkAiAgentToolCall(ctx({ permissions: ['tickets.read'] }), 'anyagent_list_custom_modules', {}))!, /"Read templates" is not ticked/);
+		assert.match((await checkAiAgentToolCall(ctx({ permissions: ['tickets.read'] }), 'anyagent_update_ticket', { ticket_id: 'ANYAG-0001' }))!, /not allowed .*"Change tickets" is not ticked/);
+		assert.match((await checkAiAgentToolCall(ctx({ permissions: ['tickets.read', 'tickets.change'] }), 'anyagent_create_ticket', { parent_ticket: 'ANYAG-0001', title: 'x' }))!, /"Create tickets" is not ticked/);
 		assert.match((await checkAiAgentToolCall(ctx(), 'anyagent_delete_ticket', { ticket_id: 'ANYAG-0002' }))!, /"Delete tickets" is not ticked/);
-		assert.match((await checkAiAgentToolCall(ctx(), 'vscode_editFile', {}))!, /in no tool group/);
+		assert.match((await checkAiAgentToolCall(ctx(), 'vscode_editFile', {}))!, /no AI Agent card can use it/);
+	});
+
+	test('templates (CI-143): Create needs a new template, Change an existing one; Delete and turn off are separate', async () => {
+		const existing = new Set(['bug']);
+		const t = (permissions: IAiAgentGuardContext['permissions'], known = true) => ctx({ permissions, templateExists: async id => known ? existing.has(id.toLowerCase()) : undefined });
+		const gen = (id: string) => ({ module_id: id, module_name: id });
+		assert.strictEqual(await checkAiAgentToolCall(t(['templates.create']), 'anyagent_generate_custom_module', gen('feature')), undefined);
+		assert.match((await checkAiAgentToolCall(t(['templates.create']), 'anyagent_generate_custom_module', gen('Bug')))!, /template 'Bug' exists.*"Change templates" is not ticked/);
+		assert.strictEqual(await checkAiAgentToolCall(t(['templates.change']), 'anyagent_generate_custom_module', gen('bug')), undefined);
+		assert.match((await checkAiAgentToolCall(t(['templates.change']), 'anyagent_generate_custom_module', gen('feature')))!, /does not exist.*"Create templates" is not ticked/);
+		assert.match((await checkAiAgentToolCall(t(['templates.change'], false), 'anyagent_generate_custom_module', gen('bug')))!, /could not tell whether the template 'bug' exists/);
+		assert.strictEqual(await checkAiAgentToolCall(t(['templates.create', 'templates.change'], false), 'anyagent_generate_custom_module', gen('x')), undefined);
+		assert.match((await checkAiAgentToolCall(t(['templates.create']), 'anyagent_generate_custom_module', { ...gen('feature'), workspace_id: 'OTHER' }))!, /only change templates of its own workspace/);
+		assert.strictEqual(await checkAiAgentToolCall(t(['templates.change']), 'anyagent_toggle_custom_module_status', { module_id: 'bug', action: 'disable' }), undefined);
+		assert.match((await checkAiAgentToolCall(t(['templates.change']), 'anyagent_delete_custom_module', { module_id: 'bug' }))!, /"Delete templates" is not ticked/);
+		assert.strictEqual(await checkAiAgentToolCall(t(['templates.delete']), 'anyagent_delete_custom_module', { module_id: 'bug' }), undefined);
+		assert.match((await checkAiAgentToolCall(t(['templates.delete']), 'anyagent_toggle_custom_module_status', { module_id: 'bug', action: 'disable' }))!, /"Change templates" is not ticked/);
 	});
 
 	test('change scope: this ticket / this ticket and its children / whole workspace; always this workspace', async () => {
@@ -72,7 +97,7 @@ suite('CI-140 AI Agent rules', () => {
 
 	test('never: changing its own card, or running its own ticket or a ticket on the call chain', async () => {
 		assert.match((await checkAiAgentToolCall(ctx({ scope: 'workspace' }), 'anyagent_update_ticket', { ticket_id: 'ANYAG-0001', updates: { '/Custom/AI Agent': '{}' } }))!, /cannot change its own card/);
-		assert.match((await checkAiAgentToolCall(ctx({ groups: ['read', 'edit_tickets', 'run'] }), 'anyagent_run_ticket', { ticket_id: '/ANYAG-0001' }))!, /cannot run the ticket it runs in.*Call chain: ANYAG-0001 -> ANYAG-0001/);
+		assert.match((await checkAiAgentToolCall(ctx({ permissions: ['tickets.read', 'tickets.change', 'tickets.run'] }), 'anyagent_run_ticket', { ticket_id: '/ANYAG-0001' }))!, /cannot run the ticket it runs in.*Call chain: ANYAG-0001 -> ANYAG-0001/);
 		assert.match((await checkAiAgentToolCall(ctx({ chainTicketIds: ['ANYAG-0009'] }), 'anyagent_run_ticket', { ticket_id: 'ANYAG-0009' }))!, /Call chain: ANYAG-0009 -> ANYAG-0001 -> ANYAG-0009/);
 	});
 
@@ -87,16 +112,18 @@ suite('CI-140 AI Agent rules', () => {
 		assert.strictEqual(checkSubWorkflowCall(frames, { kind: 'ai_agent', key: '/ws/T-1#agent', label: 'AI Agent' }), undefined);
 	});
 
-	test('settings: defaults (Medium, read, children, 20 / 600 / 400000, text); ticket wins; limits clamped', () => {
+	test('settings: defaults (Medium, tickets.read + templates.read, children, 20 / 600 / 400000, text); ticket wins; limits clamped', () => {
 		const d = effectiveAiAgentConfig({}, {});
-		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['read'], 'children', 20, 600, 400000, 'text']);
-		const t = effectiveAiAgentConfig(pickAiAgentConfig({ agentGoal: 'T', agentEffort: 'low', agentMaxSteps: 99, targetModel: 'm1', targetProvider: 'openai' }), pickAiAgentConfig({ agentGoal: 'mine', agentEffort: 'HIGH', agentTools: ['read', 'edit_tickets', 'bogus'], agentMaxSteps: '5', targetCredentialId: 'c2' }));
-		assert.deepStrictEqual([t.agentGoal, t.agentEffort, [...t.agentTools], t.agentMaxSteps], ['mine', 'high', ['read', 'edit_tickets'], 5]);
+		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['tickets.read', 'templates.read'], 'children', 20, 600, 400000, 'text']);
+		const t = effectiveAiAgentConfig(pickAiAgentConfig({ agentGoal: 'T', agentEffort: 'low', agentMaxSteps: 199, targetModel: 'm1', targetProvider: 'openai' }), pickAiAgentConfig({ agentGoal: 'mine', agentEffort: 'HIGH', agentTools: ['tickets.read', 'tickets.change', 'bogus'], agentMaxSteps: '5', targetCredentialId: 'c2' }));
+		assert.deepStrictEqual([t.agentGoal, t.agentEffort, [...t.agentTools], t.agentMaxSteps], ['mine', 'high', ['tickets.read', 'tickets.change'], 5]);
 		// the ticket's own model choice is kept together (credential without the template's model)
 		assert.deepStrictEqual([t.targetCredentialId, t.targetModel, t.targetProvider], ['c2', undefined, undefined]);
-		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 99 }), {}).agentMaxSteps, 50);
-		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 0, agentTools: ['read', 'run', 'bogus'], agentGoal: 'use {{credential:Mail/password}}' }).map(p => p.split(' ')[0]), ['\'agentMaxSteps\'', '\'agentTools\'', '\'agentGoal\'']);
-		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 10, agentTools: ['read', 'edit_tickets'] }), []);
+		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 199 }), {}).agentMaxSteps, 100);
+		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 100 }), {}).agentMaxSteps, 100);
+		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 0, agentTools: ['tickets.read', 'tickets.run', 'bogus'], agentGoal: 'use {{credential:Mail/password}}' }).map(p => p.split(' ')[0]), ['\'agentMaxSteps\'', '\'agentTools\'', '\'agentGoal\'']);
+		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 100, agentTools: ['tickets.read', 'tickets.change'] }), []);
+		assert.match(aiAgentConfigProblems({ agentMaxSteps: 101 })[0], /from 1 to 100/);
 		assert.deepStrictEqual(parseJsonAnswer('```json\n{"a": 1}\n```').value, { a: 1 });
 		assert.match(parseJsonAnswer('not json').error!, /not valid JSON/);
 	});
@@ -125,15 +152,21 @@ suite('CI-140 AI Agent rules', () => {
 	});
 
 	test('ticket value of an AI Agent card (updateTicket /Custom, createTicket custom_values): checked keys; run keys accepted', () => {
-		const ok = { agentGoal: 'g', agentEffort: 'high', agentTools: ['read', 'edit_tickets'], agentScope: 'ticket', agentMaxSteps: 5 };
+		const ok = { agentGoal: 'g', agentEffort: 'high', agentTools: ['tickets.read', 'tickets.change'], agentScope: 'ticket', agentMaxSteps: 5 };
 		assert.strictEqual(checkRunnableCardValue('ai_agent', ok, '/Custom/AI Agent'), ok);
 		const withRun = { ...ok, output: 'x', trace: [], usage: { input: 1, output: 1, total: 2 }, stopReason: 'done', notices: [], lastExecuted: 'now' };
 		assert.strictEqual(checkRunnableCardValue('ai_agent', withRun, '/Custom/AI Agent'), withRun);
 		assert.throws(() => checkRunnableCardValue('ai_agent', { agentEffort: 'max' }, 'X'), /'agentEffort' must be one of default \| low \| medium \| high/);
 		assert.throws(() => checkRunnableCardValue('ai_agent', { agentGol: 'typo' }, 'X'), /unknown key\(s\) 'agentGol'/);
-		assert.strictEqual((checkRunnableCardValue('ai_agent', { agentTools: ['delete_tickets', 'edit_templates', 'run', 'workspaces'] }, 'X') as { agentTools: string[] }).agentTools.length, 4);
-		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['web'] }, 'X'), /unknown tool group "web"/);
-		assert.throws(() => checkRunnableCardValue('ai_agent', { agentMaxSteps: 500 }, 'X'), /from 1 to 50/);
+		assert.strictEqual((checkRunnableCardValue('ai_agent', { agentTools: ['tickets.delete', 'templates.change', 'tickets.run', 'workspaces.add'] }, 'X') as { agentTools: string[] }).agentTools.length, 4);
+		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['web'] }, 'X'), /unknown permission ID "web"/);
+		// CI-143: the IDs before CI-143 are errors that list the new IDs (updateTicket and generateCustomModule)
+		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['read', 'edit_tickets'] }, 'X'), /unknown permission IDs "read", "edit_tickets"\. Use these IDs: tickets\.read, tickets\.create, tickets\.change, tickets\.delete, tickets\.run, templates\.read, templates\.create, templates\.change, templates\.delete, workspaces\.add/);
+		const tplErrors = validateComponentConfig('ai_agent', { agentTools: ['read', 'run'], agentMaxSteps: 101 }, { writableRoles: ['config'], checkRequired: false, aiWrite: true, label: 'AI Agent' });
+		assert.deepStrictEqual(tplErrors.map(e => e.prop), ['agentMaxSteps', 'agentTools']);
+		assert.match(tplErrors[1].message, /^'AI Agent\.agentTools' has unknown permission IDs "read", "run"\. Use these IDs: tickets\.read/);
+		assert.deepStrictEqual(validateComponentConfig('ai_agent', { agentTools: ['tickets.read', 'templates.create'], agentMaxSteps: 100 }, { writableRoles: ['config'], checkRequired: false, aiWrite: true }), []);
+		assert.throws(() => checkRunnableCardValue('ai_agent', { agentMaxSteps: 500 }, 'X'), /from 1 to 100/);
 		assert.match(runnableCardValuesToolText(), /- ai_agent: agentGoal \(text/);
 		// the prompt card has no Agent mode any more
 		assert.throws(() => checkRunnableCardValue('prompt', { targetMode: 'agent' }, 'X'), /unknown key\(s\) 'targetMode'/);
