@@ -2574,7 +2574,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						}
 					}
 					const existing = this._runs.get(r.runId);
-					if (!existing || existing.status !== 'running') {
+					// CI-145: a live run of this window (running, paused or waiting at Action Buttons) is never replaced by its
+					// saved copy: the engine keeps updating the live object, so the canvas must show that one
+					if (!existing || !isActiveRunStatus(existing.status)) {
 						// CI-103: a run saved as running that no process executes any more (this window does not have it) is
 						// marked Interrupted; unfinished nodes / steps of a loaded run never stay "running"
 						if ((!existing || !isActiveRunStatus(r.status)) && markStaleRunInterrupted(r, Date.now())) {

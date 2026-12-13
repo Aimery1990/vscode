@@ -6,6 +6,7 @@ import assert from 'assert';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
@@ -210,6 +211,21 @@ suite('CI-145 a run waits for a person only at Action Buttons; the AI presses on
 		const input = { config, cardLabel: 'Bot', instructions: '' };
 		assert.ok(buildAiAgentSystemPrompt(input, ['anyagent_resume_workflow_step']).includes(AI_BUTTON_PRESS_RULE));
 		assert.ok(!buildAiAgentSystemPrompt(input, ['anyagent_get_ticket']).includes(AI_BUTTON_PRESS_RULE));
+	});
+
+	test('opening the canvas keeps the live waiting run (its saved copy does not replace it)', async () => {
+		const { engine, fileService, svc } = setup();
+		(svc as unknown as { _getAnyAgentGlobalFolders(): unknown })._getAnyAgentGlobalFolders = () => ({ workflowHistory: URI.parse('file:///global/workflow_history') });
+		const live = run('w', 'waiting_human');
+		live.workflowUri = 'file:///ws/WF-0001';
+		engine._runs.set('w', live);
+		const saved = { ...JSON.parse(JSON.stringify(live)), nodeStates: {} };
+		await fileService.writeFile(URI.parse('file:///ws/WF-0001/.agents/workflow_runs.json'), VSBuffer.fromString(JSON.stringify([saved])));
+		await (svc as unknown as { loadRunsForWorkflow(u: string): Promise<unknown> }).loadRunsForWorkflow('file:///ws/WF-0001');
+		assert.strictEqual(engine._runs.get('w'), live, 'the live object stays');
+		live.status = 'completed';
+		await (svc as unknown as { loadRunsForWorkflow(u: string): Promise<unknown> }).loadRunsForWorkflow('file:///ws/WF-0001');
+		assert.notStrictEqual(engine._runs.get('w'), live, 'an ended run may be replaced by its saved copy (as before)');
 	});
 
 	test('work log record and ticket folder helpers', () => {
