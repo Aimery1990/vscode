@@ -34,8 +34,6 @@ import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEdit
 import { ITicketMentionService, TicketMentionService } from './ticketMentionChips.js';
 import { openSubWorkflowTicketCanvas } from '../../workflowsManager/browser/subWorkflowLiveView.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { ActiveEditorContext } from '../../../common/contextkeys.js';
-import { WorkflowEditor } from '../../workflowsManager/browser/workflowEditor.js';
 import { describeTicketRevealProblem, findMovedTicket, planTicketReveal, REVEAL_ACTIVE_TICKET_COMMAND_ID, REVEAL_TICKET_COMMAND_ID, WORKSPACES_AUTO_REVEAL_SETTING } from '../common/ticketReveal.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 
@@ -424,32 +422,15 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	}
 });
 
-// `activeEditor` is the editor pane id; the workflow pane also shows Sub-Workflow canvases (a WorkflowEditorInput)
-const activeTicketEditorContext = ContextKeyExpr.or(
-	ActiveEditorContext.isEqualTo(EntityDetailEditor.ID),
-	ActiveEditorContext.isEqualTo(WorkflowEditor.ID)
-);
-
+// UI-115 (ANYAG-0607): no buttons. With `anyagent.workspaces.autoReveal` on (the default) the tree already follows the
+// active ticket editor; the command stays in the Command Palette for users who turned the setting off.
 registerAction2(class RevealActiveTicketAction extends Action2 {
 	constructor() {
 		super({
 			id: REVEAL_ACTIVE_TICKET_COMMAND_ID,
 			title: localize2('revealActiveTicket', "Reveal Active Ticket in Workspaces"),
-			tooltip: localize('revealActiveTicketTooltip', "Reveal and select the ticket of the active editor in the Workspaces tree"),
 			category: localize2('anyAgentCategory', "AnyAgent"),
-			icon: Codicon.target,
-			f1: true,
-			menu: [{
-				id: MenuId.ViewTitle,
-				when: ContextKeyExpr.equals('view', WORKSPACE_PANE_VIEW_ID),
-				group: 'navigation',
-				order: 3
-			}, {
-				id: MenuId.EditorTitle,
-				when: activeTicketEditorContext,
-				group: 'navigation',
-				order: 100
-			}]
+			f1: true
 		});
 	}
 

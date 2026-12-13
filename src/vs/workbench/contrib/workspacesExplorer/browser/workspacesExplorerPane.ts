@@ -1578,14 +1578,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	 */
 	async revealTicket(entry: ITicketSearchEntry, open: boolean): Promise<void> {
 		this._clearFilter();
-		const pathKeys = [entry.workspaceKey, ...entry.ancestors.map(a => a.key)];
-		const REVEAL_LIMIT = 100000;
-		for (const key of [...pathKeys, this.getCanonicalId(entry.workspaceResource)]) {
-			this.expandedWorkspaces.add(key);
-			if ((this.nodeVisibleLimitMap.get(key) ?? 0) < REVEAL_LIMIT) {
-				this.nodeVisibleLimitMap.set(key, REVEAL_LIMIT); // the ticket may be past the first page of its level
-			}
-		}
+		this._expandRevealPath([entry.workspaceKey, ...entry.ancestors.map(a => a.key), this.getCanonicalId(entry.workspaceResource)]);
 		this.selectedWorkspaceId = entry.workspaceKey;
 		this.selectedItemId = entry.key;
 		this.lastSelectedAnchorId = entry.key;
@@ -1674,7 +1667,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	/**
 	 * Selects the active editor's ticket in the tree: expands its workspace and ancestors (loading every child along
 	 * the path), highlights the row and scrolls it to the middle if it is off-screen. Never moves keyboard focus.
-	 * Automatic reveals do nothing when the row is selected already and keep a typed filter; `manual` (the Reveal
+	 * Automatic reveals do nothing when the row is selected and on screen already and keep a typed filter; `manual` (the Reveal
 	 * Active Ticket command) clears the filter first. A row hidden by the status filter stays hidden: the
 	 * selection is kept and a short inline hint says so. Returns whether a ticket was found for the editor.
 	 */
@@ -1709,19 +1702,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 			const ws = workspaces[path.workspaceIndex];
 			const wsKey = this.getCanonicalId(ws.id);
 			const ticketKey = this.getCanonicalId(path.ticket);
-			if (!manual && this.selectedItemId === ticketKey && this.selectedItemIds.has(ticketKey)) {
-				return true; // already selected (e.g. the editor was opened by a click on this row): no re-render
+			if (!manual && this.selectedItemId === ticketKey && this.selectedItemIds.has(ticketKey) && this._isSelectedRowShown(ticketKey)) {
+				return true; // already selected and on screen (e.g. the editor was opened by a click on this row): no re-render
 			}
 			if (manual) {
 				this._clearFilter();
 			}
-			const REVEAL_LIMIT = 100000;
-			for (const key of [wsKey, this.getCanonicalId(ws.uri), ...path.ancestors.map(a => this.getCanonicalId(a))]) {
-				this.expandedWorkspaces.add(key);
-				if ((this.nodeVisibleLimitMap.get(key) ?? 0) < REVEAL_LIMIT) {
-					this.nodeVisibleLimitMap.set(key, REVEAL_LIMIT); // the ticket may be past the first page of its level
-				}
-			}
+			this._expandRevealPath([wsKey, this.getCanonicalId(ws.uri), ...path.ancestors.map(a => this.getCanonicalId(a))]);
 			this.selectedWorkspaceId = wsKey;
 			this.selectedItemId = ticketKey;
 			this.lastSelectedAnchorId = ticketKey;
@@ -1746,6 +1733,27 @@ export class MainWorkspaceViewPane extends ViewPane {
 		} catch {
 			return false; // never let a reveal break the view
 		}
+	}
+
+	/**
+	 * Expands every key of a reveal path (workspace card and ancestors) and lifts their first-page limit. UI-115: a
+	 * dimmed status-filter path row the user collapsed is opened too (it has its own collapsed state).
+	 */
+	private _expandRevealPath(keys: readonly string[]): void {
+		const REVEAL_LIMIT = 100000;
+		for (const key of keys) {
+			this.expandedWorkspaces.add(key);
+			this._filterPathCollapsed.delete(key);
+			if ((this.nodeVisibleLimitMap.get(key) ?? 0) < REVEAL_LIMIT) {
+				this.nodeVisibleLimitMap.set(key, REVEAL_LIMIT); // the ticket may be past the first page of its level
+			}
+		}
+	}
+
+	/** UI-115: whether the row of `key` is in the live tree and fully in view (a collapsed ancestor removes it). */
+	private _isSelectedRowShown(key: string): boolean {
+		const row = this.renderedOrder.find(r => r.canonicalId === key)?.rowEl;
+		return !!row && row.isConnected && this._isRowInView(row);
 	}
 
 	/** Whether the row is fully visible in every scrolling container between it and the tree box. */
