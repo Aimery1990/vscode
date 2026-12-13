@@ -83,6 +83,8 @@ export class WorkflowCanvasSyncController implements IDisposable {
 	private _overlay: { badge: HTMLElement; note: HTMLElement; banner: HTMLElement } | undefined;
 	private _noteTimer: ReturnType<typeof setTimeout> | undefined;
 	private _lockBusy = false;
+	/** CI-147: the Lock / Unlock button rendered last (re-rendered while busy, it must be enabled again afterwards). */
+	private _lockButton: HTMLButtonElement | undefined;
 
 	constructor(private readonly _host: ICanvasSyncHost) { }
 
@@ -367,6 +369,7 @@ export class WorkflowCanvasSyncController implements IDisposable {
 		}));
 		append(btn, $('span' + ThemeIcon.asCSSSelector(locked ? Codicon.lock : Codicon.unlock)));
 		btn.disabled = this._lockBusy;
+		this._lockButton = btn;
 		this._lockButtonStore.add(addDisposableListener(btn, 'click', e => {
 			e.stopPropagation();
 			void this.setLocked(!this.isLocked());
@@ -407,6 +410,10 @@ export class WorkflowCanvasSyncController implements IDisposable {
 			this._host.notificationService.error(`Could not ${locked ? 'lock' : 'unlock'} the workflow: ${err instanceof Error ? err.message : String(err)}`);
 		} finally {
 			this._lockBusy = false;
+			// the toolbox was rendered again (onLockChanged) while busy: its new button was made disabled
+			if (this._lockButton?.isConnected) {
+				this._lockButton.disabled = false;
+			}
 		}
 	}
 
