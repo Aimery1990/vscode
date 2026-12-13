@@ -101,7 +101,7 @@ registerAction2(class NewDiagramAction extends Action2 {
 				const uri = await diagramsManagerService.createDiagram(result);
 				const editorInput = new DiagramEditorInput(uri, result.name);
 				await editorService.openEditor(editorInput);
-				notificationService.info(`Created diagram '${result.name}'`);
+				notificationService.status(`Created diagram '${result.name}'`, { hideAfter: 3000 });
 			} catch (err) {
 				notificationService.error(`Failed to create diagram: ${err}`);
 			}

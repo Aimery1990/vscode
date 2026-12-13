@@ -1413,7 +1413,7 @@ export async function createOrEditAgentDialog(
 				};
 
 				await agentsService.updateAgent(updatedAgent);
-				notificationService.info(`AI Agent '${nameVal}' updated successfully!`);
+				notificationService.status(`AI Agent '${nameVal}' updated successfully!`, { hideAfter: 3000 });
 
 				focusTargetPane(existingAgent.scopeType);
 
@@ -1604,7 +1604,7 @@ export async function createOrEditAgentDialog(
 				const createdAgent = allAgents.find(a => a.folderPath === createdFolderUri.fsPath) || allAgents.find(a => a.ticketId === resolvedTicketId);
 				const finalScopeType: AgentScopeType = createdAgent ? createdAgent.scopeType : 'workspace';
 
-				notificationService.info(`AI Agent '${nameVal}' (${resolvedTicketId}) created successfully!`);
+				notificationService.status(`AI Agent '${nameVal}' (${resolvedTicketId}) created successfully!`, { hideAfter: 3000 });
 				focusTargetPane(finalScopeType);
 				closeModal(createdAgent);
 

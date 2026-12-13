@@ -175,7 +175,7 @@ registerAction2(class NewWorkspaceAction extends Action2 {
 			};
 			const content = JSON.stringify(wsConfig, null, 2);
 			await fileService.writeFile(wsFileUri, VSBuffer.fromString(content));
-			notificationService.info(`Workspace '${name}' created!`);
+			notificationService.status(`Workspace '${name}' created!`, { hideAfter: 3000 });
 			await commandService.executeCommand('vscode.openFolder', wsFileUri, { forceNewWindow: false });
 		}
 	}

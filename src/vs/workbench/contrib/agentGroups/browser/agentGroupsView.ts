@@ -270,7 +270,7 @@ export class AgentGroupsView extends ViewPane {
 				});
 
 				await this.agentsManagerService.assignTaskToAgent(agent.id, taskTitle, taskDescription || '');
-				this.notificationService.info(`Task '${taskTitle}' assigned to Agent '${agent.name}'! Logged in work_log.md.`);
+				this.notificationService.status(`Task '${taskTitle}' assigned to Agent '${agent.name}'! Logged in work_log.md.`, { hideAfter: 3000 });
 			}
 		};
 
@@ -312,7 +312,7 @@ export class AgentGroupsView extends ViewPane {
 		deleteBtn.title = 'Delete Agent';
 		deleteBtn.onclick = async () => {
 			await this.agentsManagerService.removeAgent(agent.id);
-			this.notificationService.info(`Agent '${agent.name}' removed.`);
+			this.notificationService.status(`Agent '${agent.name}' removed.`, { hideAfter: 3000 });
 		};
 
 		// Role Subtitle

@@ -2323,7 +2323,7 @@ export class WorkflowEditor extends EditorPane {
 						this._saveFlowchartData();
 						this._renderNodes();
 						this._drawLinks();
-						this._notificationService.info(`Created new node for ${type} '${name}'`);
+						this._notificationService.status(`Created new node for ${type} '${name}'`, { hideAfter: 3000 });
 						return;
 					}
 
@@ -3074,7 +3074,7 @@ export class WorkflowEditor extends EditorPane {
 				if (runtimeVal !== undefined) {
 					valBadge.onclick = () => {
 						navigator.clipboard?.writeText(rawValStr).then(() => {
-							this._notificationService.info(`Copied runtime value of '${item.variable.name}' (${rawValStr.length} chars).`);
+							this._notificationService.status(`Copied runtime value of '${item.variable.name}' (${rawValStr.length} chars).`, { hideAfter: 3000 });
 						}).catch(() => { });
 					};
 				}
@@ -3250,7 +3250,7 @@ export class WorkflowEditor extends EditorPane {
 		this._refreshVariablesDrawer();
 
 		const remaining = this._collectVariableOccurrences(findName).length;
-		this._notificationService.info(localize('replacedNextInfo', "Replaced occurrence in {0}. ({1} remaining)", occ.description, remaining));
+		this._notificationService.status(localize('replacedNextInfo', "Replaced occurrence in {0}. ({1} remaining)", occ.description, remaining), { hideAfter: 3000 });
 	}
 
 	private _replaceAllVariableOccurrences(findName: string, replaceWith: string): void {
@@ -3297,7 +3297,7 @@ export class WorkflowEditor extends EditorPane {
 		if (this._inspectorEl) { this._renderInspector(this._inspectorEl); }
 		this._refreshVariablesDrawer();
 
-		this._notificationService.info(localize('replacedAllInfo', "Replaced all {0} occurrences of variable '{1}' with '{2}'.", count, findName, replaceWith));
+		this._notificationService.status(localize('replacedAllInfo', "Replaced all {0} occurrences of variable '{1}' with '{2}'.", count, findName, replaceWith), { hideAfter: 3000 });
 	}
 
 	private _openVarsFindReplaceBar(initialFindQuery?: string): void {
@@ -3580,7 +3580,7 @@ export class WorkflowEditor extends EditorPane {
 				append(copyReportBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.check)));
 				append(copyReportBtn, $('span')).textContent = 'Copied Report!';
 				copyReportBtn.style.color = '#10b981';
-				this._notificationService.info('Full build report with all component traces copied to clipboard.');
+				this._notificationService.status('Full build report with all component traces copied to clipboard.', { hideAfter: 3000 });
 				setTimeout(() => {
 					if (copyReportBtn.isConnected) {
 						clearNode(copyReportBtn);
@@ -3602,7 +3602,7 @@ export class WorkflowEditor extends EditorPane {
 		copyJsonBtn.onclick = async () => {
 			const jsonStr = JSON.stringify(run, null, 2);
 			await this._clipboardService.writeText(jsonStr);
-			this._notificationService.info('Run snapshot JSON copied to clipboard.');
+			this._notificationService.status('Run snapshot JSON copied to clipboard.', { hideAfter: 3000 });
 		};
 
 		// 2. Sections Container
@@ -4546,7 +4546,7 @@ export class WorkflowEditor extends EditorPane {
 				clearNode(copyLogsBtn);
 				append(copyLogsBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.check)));
 				copyLogsBtn.style.color = '#10b981';
-				this._notificationService.info(localize('logsCopied', 'All execution logs copied to clipboard.'));
+				this._notificationService.status(localize('logsCopied', 'All execution logs copied to clipboard.'), { hideAfter: 3000 });
 				setTimeout(() => {
 					if (copyLogsBtn.isConnected) {
 						clearNode(copyLogsBtn);
@@ -4710,7 +4710,7 @@ export class WorkflowEditor extends EditorPane {
 			clearNode(this._logBodyEl);
 		}
 		this._refreshVariablesDrawer();
-		this._notificationService.info(localize('workflowResetInfo', 'All workflow execution data reset to IDLE.'));
+		this._notificationService.status(localize('workflowResetInfo', 'All workflow execution data reset to IDLE.'), { hideAfter: 3000 });
 	}
 
 	/** The workflow's "status after a run" settings (CI-58), saved in workflow_flowchart.json. */
@@ -6552,7 +6552,7 @@ export class WorkflowEditor extends EditorPane {
 			this._renderPipelinePanel(this._pipelinePanelEl, node);
 		}
 		if (!silent) {
-			this._notificationService.info(`Synced from node '${node.label}': ${node.pipeline.length} step(s) aligned.`);
+			this._notificationService.status(`Synced from node '${node.label}': ${node.pipeline.length} step(s) aligned.`, { hideAfter: 3000 });
 		}
 	}
 
@@ -6614,7 +6614,7 @@ export class WorkflowEditor extends EditorPane {
 		this._saveFlowchartData();
 		this._renderNodes();
 		if (!silent) {
-			this._notificationService.info(`Synced to node '${node.label}': ${updatedTickets} ticket(s) and ${updatedVars} variable(s) updated.`);
+			this._notificationService.status(`Synced to node '${node.label}': ${updatedTickets} ticket(s) and ${updatedVars} variable(s) updated.`, { hideAfter: 3000 });
 		}
 	}
 
@@ -7154,7 +7154,7 @@ export class WorkflowEditor extends EditorPane {
 				this._saveFlowchartData();
 				this._renderNodes();
 				this._renderPipelinePanel(panel, node);
-				this._notificationService.info(`Imported ${type} '${name}' and added execution step.`);
+				this._notificationService.status(`Imported ${type} '${name}' and added execution step.`, { hideAfter: 3000 });
 			}
 		};
 
@@ -8072,7 +8072,7 @@ export class WorkflowEditor extends EditorPane {
 				}
 				this._renderInspector(parent);
 				if (includeTitle) {
-					this._notificationService.info(`Aligned all elements (including node title) to ${ac.label}.`);
+					this._notificationService.status(`Aligned all elements (including node title) to ${ac.label}.`, { hideAfter: 3000 });
 				}
 			};
 
@@ -12122,7 +12122,7 @@ export class WorkflowEditor extends EditorPane {
 						if (this._pipelinePanelEl && this._activePipelineNodeId === node.id) {
 							this._renderPipelinePanel(this._pipelinePanelEl, node);
 						}
-						this._notificationService.info(`Successfully imported ${type} '${name}' into '${node.label}'`);
+						this._notificationService.status(`Successfully imported ${type} '${name}' into '${node.label}'`, { hideAfter: 3000 });
 					}
 				}
 			};
@@ -15002,7 +15002,7 @@ export class WorkflowEditor extends EditorPane {
 			this._renderInspector(this._inspectorEl);
 		}
 		this._refreshVariablesDrawer();
-		this._notificationService.info(localize('varBound', "Bound context variable '{0}' (initial: {1}) to node '{2}'.", name, initialValue, targetNode.label));
+		this._notificationService.status(localize('varBound', "Bound context variable '{0}' (initial: {1}) to node '{2}'.", name, initialValue, targetNode.label), { hideAfter: 3000 });
 	}
 
 	private _drawTempLink(
@@ -17342,7 +17342,7 @@ export class WorkflowEditor extends EditorPane {
 										if (this._pipelinePanelEl && this._activePipelineNodeId === node.id) {
 											this._renderPipelinePanel(this._pipelinePanelEl, node);
 										}
-										this._notificationService.info(`Successfully created and imported ${type} '${name}' into '${node.label}'`);
+										this._notificationService.status(`Successfully created and imported ${type} '${name}' into '${node.label}'`, { hideAfter: 3000 });
 									}
 								}
 							});
@@ -17912,7 +17912,7 @@ export class WorkflowEditor extends EditorPane {
 								this._saveFlowchartData();
 								this._renderNodes();
 								this._drawLinks();
-								this._notificationService.info(`Created new node for ${type} '${name}'`);
+								this._notificationService.status(`Created new node for ${type} '${name}'`, { hideAfter: 3000 });
 							});
 						}
 					});
@@ -18268,7 +18268,7 @@ export class WorkflowEditor extends EditorPane {
 				capsules: payloads
 			}));
 		} catch { }
-		this._notificationService.info(`Copied ${payloads.length} capsules. Select any node (including in split view) and press Cmd/Ctrl+V to paste.`);
+		this._notificationService.status(`Copied ${payloads.length} capsules. Select any node (including in split view) and press Cmd/Ctrl+V to paste.`, { hideAfter: 3000 });
 	}
 
 	private _insertCapsulePayloadIntoNode(
@@ -18455,7 +18455,7 @@ export class WorkflowEditor extends EditorPane {
 			? `capsule '${payloads[0].step.targetVariable || payloads[0].step.component?.label || payloads[0].step.label || 'Capsule'}'`
 			: `${payloads.length} capsules`;
 		const splitNote = targetEditor !== this ? ' (across split view)' : '';
-		targetEditor._notificationService.info(`${verb} ${countText} into '${targetNode.label || 'Node'}'${splitNote}.`);
+		targetEditor._notificationService.status(`${verb} ${countText} into '${targetNode.label || 'Node'}'${splitNote}.`, { hideAfter: 3000 });
 	}
 
 	private _copyCapsuleStep(node: IFlowchartNode, step: INodePipelineStep): void {
@@ -18504,7 +18504,7 @@ export class WorkflowEditor extends EditorPane {
 			|| clonedStep.label
 			|| clonedStep.functionName
 			|| 'Capsule';
-		this._notificationService.info(`Copied capsule '${displayName}'. Right-click any node or press Cmd/Ctrl+V to paste.`);
+		this._notificationService.status(`Copied capsule '${displayName}'. Right-click any node or press Cmd/Ctrl+V to paste.`, { hideAfter: 3000 });
 	}
 
 	private async _pasteCapsuleIntoNode(targetNode: IFlowchartNode, insertIndex?: number): Promise<void> {
@@ -18548,7 +18548,7 @@ export class WorkflowEditor extends EditorPane {
 				}
 			}
 			this._refreshNodeAfterPipelineMutation(targetNode);
-			this._notificationService.info(`Pasted ${payloads.length} capsules into '${targetNode.label || 'Node'}'.`);
+			this._notificationService.status(`Pasted ${payloads.length} capsules into '${targetNode.label || 'Node'}'.`, { hideAfter: 3000 });
 			return;
 		}
 		const payload = payloads[0];
@@ -18658,7 +18658,7 @@ export class WorkflowEditor extends EditorPane {
 
 		const capLabel = clonedStep.targetVariable || clonedStep.component?.label || clonedStep.ticketName || clonedStep.label || 'Capsule';
 		const varNote = createdVarNames.length > 0 ? ` (synced variable: ${createdVarNames.join(', ')})` : '';
-		this._notificationService.info(`Pasted capsule '${capLabel}' into '${targetNode.label}'${varNote}.`);
+		this._notificationService.status(`Pasted capsule '${capLabel}' into '${targetNode.label}'${varNote}.`, { hideAfter: 3000 });
 	}
 
 	private _moveCapsuleBetweenNodes(
@@ -18839,7 +18839,7 @@ export class WorkflowEditor extends EditorPane {
 
 		const capLabel = movedStep.targetVariable || movedStep.component?.label || movedStep.ticketName || movedStep.label || 'Capsule';
 		const varNote = movedVarNames.length > 0 ? ` (moved variable: ${movedVarNames.join(', ')})` : '';
-		this._notificationService.info(`Moved capsule '${capLabel}' from '${sourceNode.label}' to '${targetNode.label}'${varNote}.`);
+		this._notificationService.status(`Moved capsule '${capLabel}' from '${sourceNode.label}' to '${targetNode.label}'${varNote}.`, { hideAfter: 3000 });
 	}
 
 	private _showCapsuleContextMenu(x: number, y: number, node: IFlowchartNode, stepIndex: number): void {
@@ -19681,8 +19681,7 @@ export class WorkflowEditor extends EditorPane {
 
 	private async _undo(): Promise<void> {
 		if (this._undoStack.length === 0) {
-			this._notificationService.info('Nothing to undo');
-			return;
+			return; // UI-120: like VS Code, nothing to undo / redo shows nothing
 		}
 
 		const prevStateJson = this._undoStack.pop()!;
@@ -19718,7 +19717,6 @@ export class WorkflowEditor extends EditorPane {
 			if (this._inspectorEl) {
 				this._renderInspector(this._inspectorEl);
 			}
-			this._notificationService.info('Undo');
 		} finally {
 			this._isUndoingOrRedoing = false;
 		}
@@ -19726,8 +19724,7 @@ export class WorkflowEditor extends EditorPane {
 
 	private async _redo(): Promise<void> {
 		if (this._redoStack.length === 0) {
-			this._notificationService.info('Nothing to redo');
-			return;
+			return; // UI-120: like VS Code, nothing to undo / redo shows nothing
 		}
 
 		const nextStateJson = this._redoStack.pop()!;
@@ -19763,7 +19760,6 @@ export class WorkflowEditor extends EditorPane {
 			if (this._inspectorEl) {
 				this._renderInspector(this._inspectorEl);
 			}
-			this._notificationService.info('Redo');
 		} finally {
 			this._isUndoingOrRedoing = false;
 		}
@@ -19793,7 +19789,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		const linkMsg = this._copiedLinks.length > 0 ? ` and ${this._copiedLinks.length} connection(s)` : '';
-		this._notificationService.info(`Copied ${this._copiedNodes.length} node(s)${linkMsg}`);
+		this._notificationService.status(`Copied ${this._copiedNodes.length} node(s)${linkMsg}`, { hideAfter: 3000 });
 	}
 
 	private _groupSelectedNodes(): void {
@@ -19821,7 +19817,7 @@ export class WorkflowEditor extends EditorPane {
 		this._saveFlowchartData(true);
 		this._renderNodes();
 		this._drawLinks();
-		this._notificationService.info(`Grouped ${this._selectedNodeIds.size} nodes`);
+		this._notificationService.status(`Grouped ${this._selectedNodeIds.size} nodes`, { hideAfter: 3000 });
 	}
 
 	private _ungroupSelectedNodes(): void {
@@ -19859,7 +19855,7 @@ export class WorkflowEditor extends EditorPane {
 		this._saveFlowchartData(true);
 		this._renderNodes();
 		this._drawLinks();
-		this._notificationService.info(`Ungrouped nodes`);
+		this._notificationService.status(`Ungrouped nodes`, { hideAfter: 3000 });
 	}
 
 	private _pasteNodes(anchorCanvasPos?: { x: number; y: number }): void {
@@ -19947,7 +19943,7 @@ export class WorkflowEditor extends EditorPane {
 		this._renderNodes();
 		this._drawLinks();
 		const linkMsg = this._copiedLinks.length > 0 ? ` and ${this._copiedLinks.length} connection(s)` : '';
-		this._notificationService.info(`Pasted ${newPastedIds.size} node(s)${linkMsg}`);
+		this._notificationService.status(`Pasted ${newPastedIds.size} node(s)${linkMsg}`, { hideAfter: 3000 });
 	}
 
 	private async _importIntoNode(nodeId: string): Promise<void> {
@@ -20104,7 +20100,7 @@ export class WorkflowEditor extends EditorPane {
 			// If target is a standalone file (e.g. .md, .json, .yaml), open directly in text editor
 			if (!stat.isDirectory) {
 				await this._editorService.openEditor({ resource: targetUri, options: { pinned: true } });
-				this._notificationService.info(`Opened ${imp.type} '${imp.name}' in editor.`);
+				this._notificationService.status(`Opened ${imp.type} '${imp.name}' in editor.`, { hideAfter: 3000 });
 				return;
 			}
 
@@ -20114,7 +20110,7 @@ export class WorkflowEditor extends EditorPane {
 			} else {
 				await this._editorService.openEditor(new EntityDetailEditorInput(targetUri, imp.name), { pinned: true });
 			}
-			this._notificationService.info(`Opened ${imp.type} '${imp.name}' in editor.`);
+			this._notificationService.status(`Opened ${imp.type} '${imp.name}' in editor.`, { hideAfter: 3000 });
 		} catch (err) {
 			this._notificationService.error(`Failed to open ${imp.type} '${imp.name}': ${err}`);
 		}
@@ -20258,7 +20254,7 @@ export class WorkflowEditor extends EditorPane {
 			if (targetUri) {
 				const buffer = typeof dataBuffer === 'string' ? VSBuffer.fromString(dataBuffer) : VSBuffer.wrap(dataBuffer);
 				await this._fileService.writeFile(targetUri, buffer);
-				this._notificationService.info(`Successfully exported to '${targetUri.fsPath}'`);
+				this._notificationService.status(`Successfully exported to '${targetUri.fsPath}'`, { hideAfter: 3000 });
 			}
 		} catch (err) {
 			// Fallback to direct download via browser anchor
@@ -20273,7 +20269,7 @@ export class WorkflowEditor extends EditorPane {
 				a.click();
 				this._targetWindow.document.body.removeChild(a);
 				URL.revokeObjectURL(url);
-				this._notificationService.info(`Exported diagram '${fileName}'`);
+				this._notificationService.status(`Exported diagram '${fileName}'`, { hideAfter: 3000 });
 			} catch (downloadErr) {
 				this._notificationService.error(`Failed to export diagram: ${err}`);
 			}

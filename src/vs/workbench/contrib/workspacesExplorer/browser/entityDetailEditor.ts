@@ -3376,7 +3376,7 @@ export class EntityDetailEditor extends EditorPane {
 				await this._instantiationService.invokeFunction(accessor => accessor.get(IWorkflowExecutionService)).loadSubWorkflowTicket(this._entityUri);
 			}
 			if (lock) {
-				this._notificationService.info(lock.locked ? 'Locked: the canvas is read-only until it is unlocked.' : 'Unlocked: the canvas can be edited again.');
+				this._notificationService.status(lock.locked ? 'Locked: the canvas is read-only until it is unlocked.' : 'Unlocked: the canvas can be edited again.', { hideAfter: 3000 });
 			}
 		} catch (err) {
 			this._notificationService.error(`Could not change the lock: ${err instanceof Error ? err.message : String(err)}`);
@@ -4375,11 +4375,11 @@ export class EntityDetailEditor extends EditorPane {
 				if (this._isPreviewMode) {
 					await this._reloadPreviewModuleFromDisk();
 					await this._resolvePathsAndLoadData();
-					this._notificationService.info(`Refreshed template preview for '${this._previewModule?.name || this._entityName || 'ticket'}'.`);
+					this._notificationService.status(`Refreshed template preview for '${this._previewModule?.name || this._entityName || 'ticket'}'.`, { hideAfter: 3000 });
 					return;
 				}
 				await this._resolvePathsAndLoadData();
-				this._notificationService.info(`Refreshed ticket data for '${this._entityName || 'ticket'}'.`);
+				this._notificationService.status(`Refreshed ticket data for '${this._entityName || 'ticket'}'.`, { hideAfter: 3000 });
 				return;
 			}
 
@@ -4479,7 +4479,7 @@ export class EntityDetailEditor extends EditorPane {
 					this._lastParsedData = this._buildPreviewParsedData(this._previewModule);
 					this._previewWorkLog = '';
 					await this._renderPreviewModeData();
-					this._notificationService.info('Preview reset to template default values.');
+					this._notificationService.status('Preview reset to template default values.', { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -4574,7 +4574,7 @@ export class EntityDetailEditor extends EditorPane {
 				const token = copyParamTag.getAttribute('data-token') || '';
 				if (token) {
 					await this._clipboardService.writeText(token);
-					this._notificationService.info(`Copied '${token}' to clipboard.`);
+					this._notificationService.status(`Copied '${token}' to clipboard.`, { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -4589,7 +4589,7 @@ export class EntityDetailEditor extends EditorPane {
 				const text = contentEl?.textContent || '';
 				if (text && !text.includes('No webpage content extracted yet.')) {
 					await this._clipboardService.writeText(text);
-					this._notificationService.info('Webpage content copied to clipboard.');
+					this._notificationService.status('Webpage content copied to clipboard.', { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -4736,7 +4736,7 @@ export class EntityDetailEditor extends EditorPane {
 					const span = partsOf(copyGitBtn).copyGitUrlLabel;
 					if (span) { span.textContent = 'Copied!'; }
 					setTimeout(() => { if (span) { span.textContent = 'Copy'; } }, 1500);
-					this._notificationService.info('Copied Git repository URL to clipboard.');
+					this._notificationService.status('Copied Git repository URL to clipboard.', { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -4755,7 +4755,7 @@ export class EntityDetailEditor extends EditorPane {
 					// A run waits at this gate (CI-25): the run records the choice and sets the target status
 					const decision = this._humanDecisionService.resolve(pendingDecision.id, { buttonId: actionId, label: btnLabel }, 'User');
 					if (decision) {
-						this._notificationService.info(`'${decision.label}' chosen for ${pendingDecision.fieldLabel}; the run continues.`);
+						this._notificationService.status(`'${decision.label}' chosen for ${pendingDecision.fieldLabel}; the run continues.`, { hideAfter: 3000 });
 					}
 					return;
 				}
@@ -4814,7 +4814,7 @@ export class EntityDetailEditor extends EditorPane {
 				const card = savePromptBtn.closest('.prompt-primitive-card') as HTMLElement | null;
 				if (card) {
 					await this._savePromptDataFromCard(card, fieldKey);
-					this._notificationService.info(`Prompt settings for '${fieldKey}' saved.`);
+					this._notificationService.status(`Prompt settings for '${fieldKey}' saved.`, { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -4858,7 +4858,7 @@ export class EntityDetailEditor extends EditorPane {
 				const fullOut = rawTa?.value || display?.textContent || '';
 				if (fullOut) {
 					this._clipboardService.writeText(fullOut);
-					this._notificationService.info('Copied AI execution output to clipboard.');
+					this._notificationService.status('Copied AI execution output to clipboard.', { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -5205,7 +5205,7 @@ export class EntityDetailEditor extends EditorPane {
 				const card = savePyBtn.closest('.python-primitive-card') as HTMLElement | null;
 				if (card) {
 					await this._savePythonDataFromCard(card, fieldKey);
-					this._notificationService.info('Saved Python automation script.');
+					this._notificationService.status('Saved Python automation script.', { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -5233,7 +5233,7 @@ export class EntityDetailEditor extends EditorPane {
 					}
 					copyPyCodeBtn.style.color = 'var(--vscode-foreground)';
 				}, 1500);
-				this._notificationService.info('Copied Python source code to clipboard.');
+				this._notificationService.status('Copied Python source code to clipboard.', { hideAfter: 3000 });
 				return;
 			}
 
@@ -5393,7 +5393,7 @@ export class EntityDetailEditor extends EditorPane {
 						$('span', { style: 'color: #4ade80;' }, 'Copied!')
 					);
 					setTimeout(() => { if (copyPyResBtn.isConnected) { reset(copyPyResBtn, ...prevContent); } }, 1500);
-					this._notificationService.info('Complete Python Return Value (Output) copied to clipboard.');
+					this._notificationService.status('Complete Python Return Value (Output) copied to clipboard.', { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No return value to copy.');
 				}
@@ -5414,7 +5414,7 @@ export class EntityDetailEditor extends EditorPane {
 					// UI-80: an icon button: the check icon alone says "copied"
 					reset(copyPyOutBtn, part('codicon', $('span.codicon.codicon-check')));
 					setTimeout(() => { if (copyPyOutBtn.isConnected) { reset(copyPyOutBtn, ...prevContent); } }, 1500);
-					this._notificationService.info('Complete Python console logs copied to clipboard.');
+					this._notificationService.status('Complete Python console logs copied to clipboard.', { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No console logs to copy.');
 				}
@@ -5467,7 +5467,7 @@ export class EntityDetailEditor extends EditorPane {
 						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
 						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
 					setTimeout(() => { if (copyOutputItemBtn.isConnected) { reset(copyOutputItemBtn, ...prevContent); } }, 1500);
-					this._notificationService.info(`Output '${specKey}' copied to clipboard.`);
+					this._notificationService.status(`Output '${specKey}' copied to clipboard.`, { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No content to copy.');
 				}
@@ -5541,7 +5541,7 @@ export class EntityDetailEditor extends EditorPane {
 						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
 						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
 					setTimeout(() => { if (copyAllOutputBtn.isConnected) { reset(copyAllOutputBtn, ...prevContent); } }, 1500);
-					this._notificationService.info('All output items copied as JSON.');
+					this._notificationService.status('All output items copied as JSON.', { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -5595,7 +5595,7 @@ export class EntityDetailEditor extends EditorPane {
 							reset(copyCustomFieldBtn, ...originalContent);
 						}
 					}, 1500);
-					this._notificationService.info(`Copied full content of "${fieldKey}" to clipboard.`);
+					this._notificationService.status(`Copied full content of "${fieldKey}" to clipboard.`, { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No content to copy.');
 				}
@@ -5618,7 +5618,7 @@ export class EntityDetailEditor extends EditorPane {
 						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
 						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
 					setTimeout(() => { if (copyResultBtn.isConnected) { reset(copyResultBtn, ...prevContent); } }, 1500);
-					this._notificationService.info('Result content copied to clipboard.');
+					this._notificationService.status('Result content copied to clipboard.', { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No content to copy.');
 				}
@@ -5654,7 +5654,7 @@ export class EntityDetailEditor extends EditorPane {
 						return;
 					}
 					await this._setResultCardContent(card, fieldKey, text);
-					this._notificationService.info(`Synced output from AI Prompt into '${fieldKey}'.`);
+					this._notificationService.status(`Synced output from AI Prompt into '${fieldKey}'.`, { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -5929,7 +5929,7 @@ export class EntityDetailEditor extends EditorPane {
 				const promptText = copyPromptBtn.getAttribute('data-prompt') || '';
 				if (promptText) {
 					await this._clipboardService.writeText(promptText);
-					this._notificationService.info(localize('promptCopied', "System Prompt copied to clipboard!"));
+					this._notificationService.status(localize('promptCopied', "System Prompt copied to clipboard!"), { hideAfter: 3000 });
 				}
 				return;
 			}
@@ -5951,7 +5951,7 @@ export class EntityDetailEditor extends EditorPane {
 							placeHolder: 'e.g. Ensure unit tests pass and work_log is updated.'
 						});
 						await this._agentsManagerService.assignTaskToAgent(agentId, taskTitle, taskDescription || '');
-						this._notificationService.info(`Task '${taskTitle}' assigned to Agent '${agentName}'! Logged in work_log.md.`);
+						this._notificationService.status(`Task '${taskTitle}' assigned to Agent '${agentName}'! Logged in work_log.md.`, { hideAfter: 3000 });
 						await this._resolvePathsAndLoadData();
 					}
 				}
@@ -8213,7 +8213,7 @@ export class EntityDetailEditor extends EditorPane {
 		let failedStepsCount = 0;
 
 		try {
-			this._notificationService.info(`Running Ticket '${ticketId}'...`);
+			this._notificationService.status(`Running Ticket '${ticketId}'...`, { hideAfter: 3000 });
 			const result = await runtimeService.runTicket({
 				workspaceUri: wsUri,
 				ticketIdOrPath: {
@@ -8286,7 +8286,7 @@ export class EntityDetailEditor extends EditorPane {
 				// CI-80: a workflow ticket ran its flowchart; the results are its nodes
 				const nodes = describeStepCounts(countStepOutcomes(result.stepResults)).replace(/^(\d+) steps?:/, (_m, n) => `${n} node${n === '1' ? '' : 's'}:`);
 				if (result.success) {
-					this._notificationService.info(`Workflow '${ticketId}' ran successfully (${nodes}).`);
+					this._notificationService.status(`Workflow '${ticketId}' ran successfully (${nodes}).`, { hideAfter: 3000 });
 				} else if (result.status === 'waiting') {
 					this._notificationService.info(`Workflow '${ticketId}' is waiting for a person at '${result.waitingAt ?? 'a decision'}'. It goes on after the decision.`);
 				} else if (result.status === 'stopped') {
@@ -8298,7 +8298,7 @@ export class EntityDetailEditor extends EditorPane {
 					setRunBtnState(liveBtn, result.success ? Codicon.check : Codicon.warning, result.success ? 'font-size: 14px;' : 'font-size: 14px; color: var(--vscode-editorWarning-foreground, #f87171);', result.success ? 'Workflow run done' : result.status === 'waiting' ? 'Workflow waiting for a person' : 'Workflow run did not succeed');
 				}
 			} else if (result.success && failedStepsCount === 0) {
-				this._notificationService.info(`Ticket '${ticketId}' executed successfully (${describeStepCounts(countStepOutcomes(result.stepResults))}).`);
+				this._notificationService.status(`Ticket '${ticketId}' executed successfully (${describeStepCounts(countStepOutcomes(result.stepResults))}).`, { hideAfter: 3000 });
 				if (liveBtn) {
 					setRunBtnState(liveBtn, Codicon.check, 'font-size: 14px;', 'Ticket run done');
 				}
@@ -8385,7 +8385,7 @@ export class EntityDetailEditor extends EditorPane {
 
 			const ticketLabel = this._lastParsedData.title || this._lastParsedData.ticketId || this._entityName || 'Ticket';
 			const fieldCount = Object.keys(payload.fields || {}).length;
-			this._notificationService.info(`Copied ticket "${ticketLabel}" content (${fieldCount} field${fieldCount === 1 ? '' : 's'}) as JSON to clipboard.`);
+			this._notificationService.status(`Copied ticket "${ticketLabel}" content (${fieldCount} field${fieldCount === 1 ? '' : 's'}) as JSON to clipboard.`, { hideAfter: 3000 });
 		} catch (err) {
 			console.error('Failed to copy ticket as JSON:', err);
 			this._notificationService.error(`Failed to copy ticket JSON: ${String(err)}`);
@@ -8737,7 +8737,7 @@ export class EntityDetailEditor extends EditorPane {
 			}
 
 			const fieldCount = Object.keys(overwrittenCustom).filter(k => !internalKeys.has(k.toLowerCase())).length;
-			this._notificationService.info(`Successfully pasted and overwritten ${fieldCount} field${fieldCount === 1 ? '' : 's'} from "${sourceLabel}" into "${targetLabel}".`);
+			this._notificationService.status(`Successfully pasted and overwritten ${fieldCount} field${fieldCount === 1 ? '' : 's'} from "${sourceLabel}" into "${targetLabel}".`, { hideAfter: 3000 });
 		} catch (err) {
 			console.error('Failed to paste ticket JSON:', err);
 			this._notificationService.error(`Failed to paste ticket JSON: ${String(err)}`);
@@ -9555,7 +9555,7 @@ export class EntityDetailEditor extends EditorPane {
 			const { json: jsonStr, label, fieldCount } = await EntityDetailEditor.buildTicketJsonAtUri(entityUri, entityName, fileService, true);
 			EntityDetailEditor._copiedTicketJsonCache = jsonStr;
 			await clipboardService.writeText(jsonStr);
-			notificationService.info(`Copied ticket "${label}" content (${fieldCount} field${fieldCount === 1 ? '' : 's'}) as JSON to clipboard.`);
+			notificationService.status(`Copied ticket "${label}" content (${fieldCount} field${fieldCount === 1 ? '' : 's'}) as JSON to clipboard.`, { hideAfter: 3000 });
 		} catch (err) {
 			notificationService.error(`Failed to copy ticket JSON: ${String(err)}`);
 		}
@@ -9736,7 +9736,7 @@ export class EntityDetailEditor extends EditorPane {
 				await writeTicketFile(fileService, instructionUri, updatedInst, 'User');
 			}
 
-			notificationService.info(`Pasted ticket JSON content into "${newTitle || existingParsed.title || entityName}".`);
+			notificationService.status(`Pasted ticket JSON content into "${newTitle || existingParsed.title || entityName}".`, { hideAfter: 3000 });
 			return true;
 		} catch (err) {
 			notificationService.error(`Failed to paste ticket JSON: ${String(err)}`);
@@ -10523,7 +10523,7 @@ export class EntityDetailEditor extends EditorPane {
 			if (e.type === 'addWorkLog') {
 				const baseLog = this._previewWorkLog || '# Work Log\n';
 				this._previewWorkLog = this._addLogToContent(baseLog, e.log);
-				this._notificationService.info('Preview work log recorded (in-memory).');
+				this._notificationService.status('Preview work log recorded (in-memory).', { hideAfter: 3000 });
 				await this._renderPreviewModeData();
 				return;
 			}
@@ -10644,7 +10644,7 @@ export class EntityDetailEditor extends EditorPane {
 							await this._agentsManagerService.updateAgent(updatedAgent);
 						}
 					}
-					this._notificationService.info(localize('descSaved', "Saved entity details successfully."));
+					this._notificationService.status(localize('descSaved', "Saved entity details successfully."), { hideAfter: 3000 });
 					await this._resolvePathsAndLoadData();
 				} catch (err) {
 					console.error('Failed to save entity details:', err);
@@ -10702,7 +10702,7 @@ export class EntityDetailEditor extends EditorPane {
 							await this._agentsManagerService.updateAgent(updatedAgent);
 						}
 					}
-					this._notificationService.info(localize('metaSaved', "Attributes updated successfully."));
+					this._notificationService.status(localize('metaSaved', "Attributes updated successfully."), { hideAfter: 3000 });
 					await this._resolvePathsAndLoadData();
 				} catch (err) {
 					this._notificationService.error(localize('saveMetaFailed', "Failed to save attributes: {0}", String(err)));
@@ -10739,7 +10739,7 @@ export class EntityDetailEditor extends EditorPane {
 						const content = await this._safeReadFile(this._workLogUri);
 						const updated = this._addLogToContent(content, e.log);
 						await this._fileService.writeFile(this._workLogUri, VSBuffer.fromString(updated));
-						this._notificationService.info(localize('logAdded', "Work log recorded successfully."));
+						this._notificationService.status(localize('logAdded', "Work log recorded successfully."), { hideAfter: 3000 });
 						await this._resolvePathsAndLoadData();
 					}
 				} catch (err) {
@@ -10756,7 +10756,7 @@ export class EntityDetailEditor extends EditorPane {
 					const fileUri = URI.joinPath(attachmentsDir, e.name);
 					const buffer = new Uint8Array(e.data);
 					await withTicketAttachmentChange(this._fileService, this._entityUri, 'User', () => this._fileService.writeFile(fileUri, VSBuffer.wrap(buffer)));
-					this._notificationService.info(localize('fileUploaded', "Attachment '{0}' uploaded.", e.name));
+					this._notificationService.status(localize('fileUploaded', "Attachment '{0}' uploaded.", e.name), { hideAfter: 3000 });
 					await this._resolvePathsAndLoadData();
 				} catch (err) {
 					this._notificationService.error(localize('uploadFailed', "Failed to upload attachment: {0}", String(err)));
@@ -10781,7 +10781,7 @@ export class EntityDetailEditor extends EditorPane {
 						});
 						if (saveUri) {
 							await this._fileService.writeFile(saveUri, content.value);
-							this._notificationService.info(localize('downloadSuccess', "Attachment downloaded."));
+							this._notificationService.status(localize('downloadSuccess', "Attachment downloaded."), { hideAfter: 3000 });
 						}
 					}
 				} catch (err) {
@@ -10794,7 +10794,7 @@ export class EntityDetailEditor extends EditorPane {
 					const fileUri = URI.joinPath(this._entityUri, 'attachments', e.name);
 					if (await this._fileService.exists(fileUri)) {
 						await withTicketAttachmentChange(this._fileService, this._entityUri, 'User', () => this._fileService.del(fileUri));
-						this._notificationService.info(localize('attachmentDeleted', "Attachment deleted."));
+						this._notificationService.status(localize('attachmentDeleted', "Attachment deleted."), { hideAfter: 3000 });
 						await this._resolvePathsAndLoadData();
 					}
 				} catch (err) {
@@ -10860,7 +10860,7 @@ export class EntityDetailEditor extends EditorPane {
 	private async _executeActionTransition(targetStatus: string, actionLabel: string): Promise<void> {
 		const currentStatus = this._lastParsedData?.status || 'Todo';
 		if (!targetStatus || targetStatus.trim() === '') {
-			this._notificationService.info(`Action '${actionLabel}' triggered.`);
+			this._notificationService.status(`Action '${actionLabel}' triggered.`, { hideAfter: 3000 });
 			if (this._workLogUri || this._isPreviewMode) {
 				const logEntry = `- **Action**: Clicked '${actionLabel}'\n- **Status Transition**: None configured. Current status remains **${currentStatus}**.`;
 				await this._handleMessage({ type: 'addWorkLog', log: logEntry });
@@ -10885,7 +10885,7 @@ export class EntityDetailEditor extends EditorPane {
 				await this._handleMessage({ type: 'addWorkLog', log: logEntry });
 			}
 
-			this._notificationService.info(`Ticket status updated to '${targetStatus}' via '${actionLabel}'.`);
+			this._notificationService.status(`Ticket status updated to '${targetStatus}' via '${actionLabel}'.`, { hideAfter: 3000 });
 		} catch (err) {
 			console.error('Failed to execute action transition:', err);
 			this._notificationService.error(`Failed to transition status: ${String(err)}`);
@@ -13492,7 +13492,7 @@ ${rawErr}
 						label = `User Input #${idx + 1}`;
 					}
 					this._clipboardService.writeText(textToCopy);
-					this._notificationService.info(`Copied ${label} to clipboard (${textToCopy.length.toLocaleString()} chars).`);
+					this._notificationService.status(`Copied ${label} to clipboard (${textToCopy.length.toLocaleString()} chars).`, { hideAfter: 3000 });
 				};
 			});
 		};
@@ -14874,7 +14874,7 @@ ${rawErr}
 						});
 						if (saveUri) {
 							await this._fileService.writeFile(saveUri, VSBuffer.wrap(cardAudioBytes));
-							this._notificationService.info(`Audio downloaded to ${saveUri.fsPath}`);
+							this._notificationService.status(`Audio downloaded to ${saveUri.fsPath}`, { hideAfter: 3000 });
 						}
 					} catch {
 						if (cardBlobUrl) {
@@ -16240,7 +16240,7 @@ ${rawErr}
 				statusText.textContent = `Saved: ${audioFileName} (${nowStr})`;
 				statusText.style.color = '#4ade80';
 			}
-			this._notificationService.info(`Generated and saved audio file '${audioFileName}' in ticket.`);
+			this._notificationService.status(`Generated and saved audio file '${audioFileName}' in ticket.`, { hideAfter: 3000 });
 		} catch (err) {
 			const errMsg = (err as Error | undefined)?.message || String(err);
 			if (statusText) {
@@ -16319,7 +16319,7 @@ ${rawErr}
 			lastGenerated: '',
 			lastSynthesizedText: ''
 		});
-		this._notificationService.info(alsoClearText ? `Cleared text and deleted audio file for '${fieldKey}'.` : `Deleted saved audio file for '${fieldKey}'.`);
+		this._notificationService.status(alsoClearText ? `Cleared text and deleted audio file for '${fieldKey}'.` : `Deleted saved audio file for '${fieldKey}'.`, { hideAfter: 3000 });
 	}
 
 	private async _saveTableDataFromCard(card: HTMLElement, fieldKey: string, payload: {
@@ -16617,7 +16617,7 @@ ${rawErr}
 					return `${c.name} | Type: ${typeDesc}${pkDesc}`;
 				});
 				await this._clipboardService.writeText(lines.join('\n'));
-				this._notificationService.info(`Copied ${columns.length} column(s) and their attributes to clipboard.`);
+				this._notificationService.status(`Copied ${columns.length} column(s) and their attributes to clipboard.`, { hideAfter: 3000 });
 			};
 			colHeaderBtns.appendChild(copyColsBtn);
 
@@ -17425,12 +17425,12 @@ ${rawErr}
 				const sep = `| ${colNames.map(() => '---').join(' | ')} |`;
 				const body = rows.map(r => `| ${colNames.map(cn => String(r?.[cn] ?? '').replace(/\|/g, '\\|')).join(' | ')} |`);
 				await this._clipboardService.writeText([header, sep, ...body].join('\n'));
-				this._notificationService.info('Table Markdown copied to clipboard.');
+				this._notificationService.status('Table Markdown copied to clipboard.', { hideAfter: 3000 });
 			};
 
 			copyJsonBtn.onclick = async () => {
 				await this._clipboardService.writeText(JSON.stringify(rows, null, 2));
-				this._notificationService.info('Table JSON rows copied to clipboard.');
+				this._notificationService.status('Table JSON rows copied to clipboard.', { hideAfter: 3000 });
 			};
 
 			// SQLite Database Storage & Operations Panel
@@ -17990,7 +17990,7 @@ ${rawErr}
 						return { nextCols: cloneColumnsList(newDbCols), nextDirty: false };
 					}
 				} else {
-					this._notificationService.info(`Synchronized SQLite schema changes for '${tblLabel}' while preserving your unsaved local column edits.`);
+					this._notificationService.status(`Synchronized SQLite schema changes for '${tblLabel}' while preserving your unsaved local column edits.`, { hideAfter: 3000 });
 				}
 
 				const stillDirty = !areSchemasEqual(mergedCols, newDbCols);
@@ -18371,7 +18371,7 @@ ${rawErr}
 					const labelDesc = isParamExpr ? `${rawExpr} -> '${resolvedTable}'` : `'${resolvedTable}'`;
 					dbStatusSpan.textContent = `Confirmed existing table ${labelDesc} (${actualCols.length} cols, ${inspectRes.rowCount ?? 0} rows) as active query scope.`;
 					dbStatusSpan.style.color = '#34d399';
-					this._notificationService.info(`Selected existing table ${labelDesc} (${actualCols.length} columns, ${inspectRes.rowCount ?? 0} rows).`);
+					this._notificationService.status(`Selected existing table ${labelDesc} (${actualCols.length} columns, ${inspectRes.rowCount ?? 0} rows).`, { hideAfter: 3000 });
 				} else if (isParamExpr) {
 					const createRes = await runtime.executeSqliteTableOperation({
 						workspaceUri: wsRoot || this._entityUri,
@@ -18403,7 +18403,7 @@ ${rawErr}
 						persistNow();
 						dbStatusSpan.textContent = `Bound INPUTS parameter ${rawExpr} -> created/verified table '${resolvedTable}' in SQLite.`;
 						dbStatusSpan.style.color = '#34d399';
-						this._notificationService.info(`Confirmed INPUTS parameter ${rawExpr}: table '${resolvedTable}' is ready in SQLite.`);
+						this._notificationService.status(`Confirmed INPUTS parameter ${rawExpr}: table '${resolvedTable}' is ready in SQLite.`, { hideAfter: 3000 });
 					} else {
 						persistNow();
 						dbStatusSpan.textContent = `Bound INPUTS parameter ${rawExpr} (resolved: '${resolvedTable}').`;
@@ -18501,7 +18501,7 @@ ${rawErr}
 							if (diff.removed.length > 0) { diffNotes.push(`In DB (+loaded): ${diff.removed.join(', ')}`); }
 							if (diff.added.length > 0) { diffNotes.push(`Local only (-replaced): ${diff.added.join(', ')}`); }
 							if (diff.modified.length > 0) { diffNotes.push(`Type/PK changes: ${diff.modified.join(', ')}`); }
-							this._notificationService.info(`Synced ${loadedCols.length} column(s) from '${curTableName}'${diffNotes.length > 0 ? ` — ${diffNotes.join(' | ')}` : ''}.`);
+							this._notificationService.status(`Synced ${loadedCols.length} column(s) from '${curTableName}'${diffNotes.length > 0 ? ` — ${diffNotes.join(' | ')}` : ''}.`, { hideAfter: 3000 });
 						} else {
 							this._notificationService.info(res.message || `Queried ${loadedCols.length} column(s) from '${curTableName}' (matches current header).`);
 						}
@@ -18592,7 +18592,7 @@ ${rawErr}
 					persistNow();
 					dbStatusSpan.textContent = res.message || `SQLite ${action} completed (${lastSynced}).`;
 					dbStatusSpan.style.color = '#34d399';
-					this._notificationService.info(res.message || `SQLite ${action} completed.`);
+					this._notificationService.status(res.message || `SQLite ${action} completed.`, { hideAfter: 3000 });
 				} else {
 					dbStatusSpan.textContent = `Error: ${res.error || 'Operation failed'}`;
 					dbStatusSpan.style.color = '#f87171';
@@ -18709,7 +18709,7 @@ ${rawErr}
 					persistNow();
 					dbStatusSpan.textContent = updateRes.message || `Updated header for '${curTableName}'.`;
 					dbStatusSpan.style.color = '#34d399';
-					this._notificationService.info(updateRes.message || `Updated table header for '${curTableName}'.`);
+					this._notificationService.status(updateRes.message || `Updated table header for '${curTableName}'.`, { hideAfter: 3000 });
 				} else {
 					dbStatusSpan.textContent = `Error: ${updateRes.error || 'Header update failed'}`;
 					dbStatusSpan.style.color = '#f87171';
@@ -18829,7 +18829,7 @@ ${rawErr}
 						persistNow();
 						dbStatusSpan.textContent = res.message || `Saved ${n} change(s).`;
 						dbStatusSpan.style.color = '#34d399';
-						this._notificationService.info(`Saved ${describeTableRowCounts(plan)} to '${rowEditTable}'. The SQL is in the work log.`);
+						this._notificationService.status(`Saved ${describeTableRowCounts(plan)} to '${rowEditTable}'. The SQL is in the work log.`, { hideAfter: 3000 });
 					} else {
 						const why = res.error || 'The database refused the change.';
 						dbStatusSpan.textContent = `Not saved: ${why}`;
@@ -18866,7 +18866,7 @@ ${rawErr}
 					runSqliteAction('load', currentPage, pageSize, true, true);
 				} else {
 					renderGrid();
-					this._notificationService.info(`Showing page ${currentPage} (${pageSize} rows/page) of local table data.`);
+					this._notificationService.status(`Showing page ${currentPage} (${pageSize} rows/page) of local table data.`, { hideAfter: 3000 });
 				}
 			};
 
@@ -19337,7 +19337,7 @@ ${rawErr}
 					$('span', { style: 'color: #4ade80;' }, 'Copied!')
 				);
 				setTimeout(() => { if (copySqlOutBtn.isConnected) { reset(copySqlOutBtn, ...prevContent); } }, 1500);
-				this._notificationService.info('SQL execution output copied to clipboard.');
+				this._notificationService.status('SQL execution output copied to clipboard.', { hideAfter: 3000 });
 			};
 
 			clearSqlOutBtn.onclick = () => {
@@ -19590,7 +19590,7 @@ ${rawErr}
 										$('span', { style: 'color: #4ade80;' }, 'Copied!')
 									);
 									setTimeout(() => { if (copyQueryJsonBtn.isConnected) { reset(copyQueryJsonBtn, ...prevContent); } }, 1500);
-									this._notificationService.info(`Copied all ${(allQueryRows || []).length} query result row(s) as JSON.`);
+									this._notificationService.status(`Copied all ${(allQueryRows || []).length} query result row(s) as JSON.`, { hideAfter: 3000 });
 								};
 								qRightControls.appendChild(copyQueryJsonBtn);
 
@@ -19602,7 +19602,7 @@ ${rawErr}
 									rows = allQueryRows || [];
 									renderGrid();
 									persistNow();
-									this._notificationService.info('Applied query result rows to table grid.');
+									this._notificationService.status('Applied query result rows to table grid.', { hideAfter: 3000 });
 								};
 								qRightControls.appendChild(applyResultBtn);
 
@@ -19841,7 +19841,7 @@ ${rawErr}
 				const body = responseOf()?.body;
 				if (body) {
 					this._clipboardService.writeText(body);
-					this._notificationService.info('HTTP response copied to clipboard.');
+					this._notificationService.status('HTTP response copied to clipboard.', { hideAfter: 3000 });
 				}
 			}, () => {
 				for (const key of ['httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders', 'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs']) {
@@ -20021,7 +20021,7 @@ ${rawErr}
 			const runMount = append(mount, $('div.ai-agent-run-mount'));
 			const copy = (text: string) => {
 				this._clipboardService.writeText(text);
-				this._notificationService.info('Copied to clipboard.');
+				this._notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
 			};
 			const showRun = () => {
 				const live = key ? aiAgentLiveRuns.get(key) : undefined;
@@ -20178,7 +20178,7 @@ ${rawErr}
 				if (lastResult) {
 					const text = [lastResult.command ? `$ ${lastResult.command}` : '', lastResult.stdout, lastResult.stderr].filter(Boolean).join('\n') || shellMainOutput(lastResult);
 					this._clipboardService.writeText(text);
-					this._notificationService.info('Shell output copied to clipboard.');
+					this._notificationService.status('Shell output copied to clipboard.', { hideAfter: 3000 });
 				}
 			}, () => {
 				lastResult = undefined;
@@ -20190,7 +20190,7 @@ ${rawErr}
 				emptyText: 'Not run yet. Click Run, or run the ticket.',
 				onCopy: text => {
 					this._clipboardService.writeText(text);
-					this._notificationService.info('Shell output copied to clipboard.');
+					this._notificationService.status('Shell output copied to clipboard.', { hideAfter: 3000 });
 				}
 			});
 			showResult();
@@ -20383,7 +20383,7 @@ ${rawErr}
 				if (lastResult) {
 					const text = [lastResult.command ? `$ ${lastResult.command}` : '', lastResult.stdout, lastResult.stderr].filter(Boolean).join('\n') || gitMainOutput(lastResult);
 					this._clipboardService.writeText(text);
-					this._notificationService.info('Git output copied to clipboard.');
+					this._notificationService.status('Git output copied to clipboard.', { hideAfter: 3000 });
 				}
 			}, () => {
 				lastResult = undefined;
@@ -20395,7 +20395,7 @@ ${rawErr}
 				emptyText: 'Not run yet. Click Run, or run the ticket.',
 				onCopy: text => {
 					this._clipboardService.writeText(text);
-					this._notificationService.info('Git output copied to clipboard.');
+					this._notificationService.status('Git output copied to clipboard.', { hideAfter: 3000 });
 				}
 			});
 			showResult();
@@ -21649,7 +21649,7 @@ ${rawErr}
 				activeCategory = 'All';
 				renderQuickCommands();
 				persistState(true);
-				this._notificationService.info('Restored default common Linux quick commands.');
+				this._notificationService.status('Restored default common Linux quick commands.', { hideAfter: 3000 });
 			};
 
 			runAllCmdsBtn.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); executeCommandSequence('all'); };
@@ -21693,7 +21693,7 @@ ${rawErr}
 					return;
 				}
 				await this._clipboardService.writeText(text);
-				this._notificationService.info('Terminal screen content copied to clipboard.');
+				this._notificationService.status('Terminal screen content copied to clipboard.', { hideAfter: 3000 });
 			};
 
 			clearTermBtn.onclick = (ev) => {
@@ -21713,7 +21713,7 @@ ${rawErr}
 					return;
 				}
 				await this._clipboardService.writeText(out);
-				this._notificationService.info(`SSH JSON Output copied to clipboard (Last ${sshOutputLines} lines/cmd).`);
+				this._notificationService.status(`SSH JSON Output copied to clipboard (Last ${sshOutputLines} lines/cmd).`, { hideAfter: 3000 });
 			};
 
 			clearSshOutBtn.onclick = () => {
@@ -21974,7 +21974,7 @@ ${rawErr}
 						copyCodeBtn.style.borderColor = 'rgba(255, 255, 255, 0.16)';
 						copyCodeBtn.style.background = 'rgba(255, 255, 255, 0.07)';
 					}, 1500);
-					this._notificationService.info('Copied Python source code to clipboard.');
+					this._notificationService.status('Copied Python source code to clipboard.', { hideAfter: 3000 });
 				};
 			}
 
@@ -22035,7 +22035,7 @@ ${rawErr}
 						pasteCodeBtn.style.borderColor = 'rgba(255, 255, 255, 0.16)';
 						pasteCodeBtn.style.background = 'rgba(255, 255, 255, 0.07)';
 					}, 1500);
-					this._notificationService.info('Pasted clipboard content into Python source code.');
+					this._notificationService.status('Pasted clipboard content into Python source code.', { hideAfter: 3000 });
 				};
 			}
 
@@ -22461,7 +22461,7 @@ ${rawErr}
 					statusEl.textContent = `Venv created: ${res.pythonPath} ✓`;
 					statusEl.style.color = '#4ade80';
 				}
-				this._notificationService.info(`Virtual environment successfully created at ${res.pythonPath}`);
+				this._notificationService.status(`Virtual environment successfully created at ${res.pythonPath}`, { hideAfter: 3000 });
 				await this._savePythonDataFromCard(card, fieldKey);
 			} else {
 				if (statusEl) {
@@ -22624,7 +22624,7 @@ ${rawErr}
 					statusEl.textContent = `${res.version} ✓`;
 					statusEl.style.color = '#4ade80';
 				}
-				this._notificationService.info(`Python interpreter verified: ${res.version}`);
+				this._notificationService.status(`Python interpreter verified: ${res.version}`, { hideAfter: 3000 });
 			} else {
 				if (statusEl) {
 					statusEl.textContent = 'Interpreter not found / failed \u2717';
@@ -22893,7 +22893,7 @@ ${rawErr}
 			const text = rawPromptTa?.value || promptOut?.textContent || '';
 			if (text && !text.includes('No execution output yet.')) {
 				await this._setResultCardContent(card, fieldKey, text);
-				this._notificationService.info(`Output synced from AI Prompt into '${fieldKey}'.`);
+				this._notificationService.status(`Output synced from AI Prompt into '${fieldKey}'.`, { hideAfter: 3000 });
 			} else {
 				this._notificationService.warn('No AI Prompt output available to sync.');
 			}
@@ -23056,7 +23056,7 @@ ${rawErr}
 		}
 
 		await this._persistCustomFieldQuietly(fieldKey, JSON.stringify(currentData));
-		this._notificationService.info(`Output items synchronized from live primitives.`);
+		this._notificationService.status(`Output items synchronized from live primitives.`, { hideAfter: 3000 });
 	}
 
 	private async _setResultCardContent(card: HTMLElement, fieldKey: string, output: string): Promise<void> {
@@ -23473,7 +23473,7 @@ ${rawErr}
 		a.download = `result_${fieldKey.replace(/\s+/g, '_')}_${Date.now()}.csv`;
 		a.click();
 		URL.revokeObjectURL(url);
-		this._notificationService.info(`CSV exported for '${fieldKey}'.`);
+		this._notificationService.status(`CSV exported for '${fieldKey}'.`, { hideAfter: 3000 });
 	}
 
 	/**

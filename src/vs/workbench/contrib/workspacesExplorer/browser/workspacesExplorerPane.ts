@@ -765,7 +765,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		try {
 			const res = await ops.moveTicket(item.uri, pick.target, 'User', root);
 			if (res.success) {
-				this.notificationService.info(`Moved ${ticketId}: ${res.from} -> ${res.to}.`);
+				this.notificationService.status(`Moved ${ticketId}: ${res.from} -> ${res.to}.`, { hideAfter: 3000 });
 			} else {
 				this.notificationService.warn(`Moved ${ticketId} to ${res.to}, but: ${res.failed.map(f => `${f.ticket_id}: ${f.error}`).join('; ')}`);
 			}
@@ -855,7 +855,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 		const carried = res.carried.length > 0 ? ` (${res.carried.map(c => `${c.ticket_id} with ${c.with}`).join(', ')})` : '';
 		if (res.success) {
-			this.notificationService.info(`Moved ${res.moved.length} ticket(s) to ${targetName}${carried}.`);
+			this.notificationService.status(`Moved ${res.moved.length} ticket(s) to ${targetName}${carried}.`, { hideAfter: 3000 });
 		} else {
 			const moved = res.moved.map(m => m.ticket_id);
 			this.notificationService.error(`Move stopped: ${res.error}. Moved: ${moved.length > 0 ? moved.join(', ') : 'none'}. Not moved: ${res.not_moved.length > 0 ? res.not_moved.map(m => m.ticket_id).join(', ') : 'none'}.`);
@@ -906,7 +906,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		});
 		if (result === 'copy') {
 			await this.clipboardService.writeText(fullText);
-			this.notificationService.info(`Copied the relation report of '${ws.name}'.`);
+			this.notificationService.status(`Copied the relation report of '${ws.name}'.`, { hideAfter: 3000 });
 			return;
 		}
 		if (result !== 'fix') {
@@ -1079,7 +1079,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			return;
 		}
 		await this.workspacesExplorerService.removeWorkspace(ws.uri);
-		this.notificationService.info(`Moved '${ws.name}' to the Trash.`);
+		this.notificationService.status(`Moved '${ws.name}' to the Trash.`, { hideAfter: 3000 });
 	}
 
 	private async markSelectedItemsRemoved(explicitItems?: IWorkspaceChildItem[]): Promise<void> {
@@ -2427,7 +2427,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							if (activeEditor && isRefreshablePane(activeEditor)) {
 								await activeEditor.refresh();
 							}
-							this.notificationService.info(`Refreshed workspace '${ws.name}'.`);
+							this.notificationService.status(`Refreshed workspace '${ws.name}'.`, { hideAfter: 3000 });
 						}),
 						new Action('show_in_explorer', 'Show in Explorer', ThemeIcon.asClassName(Codicon.folderLibrary), true, async () => {
 							await this.showInExplorer(ws.uri);
@@ -2451,7 +2451,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						// UI-91: removing and trashing are done by the user directly, not through Agent Central
 						new Action('remove_entry', 'Remove Entry from Explorer', ThemeIcon.asClassName(Codicon.close), true, async () => {
 							await this.workspacesExplorerService.removeWorkspace(ws.uri);
-							this.notificationService.info(`Removed '${ws.name}' from the list. The folder is unchanged; add it again any time.`);
+							this.notificationService.status(`Removed '${ws.name}' from the list. The folder is unchanged; add it again any time.`, { hideAfter: 3000 });
 						}),
 						new Action('move_to_trash', 'Move to Trash...', ThemeIcon.asClassName(Codicon.trash), true, async () => {
 							await this._moveWorkspaceToTrash(ws);
@@ -2959,7 +2959,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						if (activeEditor && isRefreshablePane(activeEditor)) {
 							await activeEditor.refresh();
 						}
-						this.notificationService.info(`Refreshed '${child.name}'.`);
+						this.notificationService.status(`Refreshed '${child.name}'.`, { hideAfter: 3000 });
 					})
 				);
 
@@ -4112,7 +4112,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		copyDiagnosticBtn.onclick = () => {
 			if (lastGitDiagnosticText) {
 				this.clipboardService.writeText(lastGitDiagnosticText);
-				this.notificationService.info('Copied Git diagnostic information to clipboard.');
+				this.notificationService.status('Copied Git diagnostic information to clipboard.', { hideAfter: 3000 });
 			}
 		};
 
@@ -4215,7 +4215,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				if (res.alreadyExists) {
 					this.notificationService.warn(`Workspace already exists at '${res.uri.fsPath}'. Opening workspace...`);
 				} else {
-					this.notificationService.info(`Created new workspace '${name}' with workspace.md & standard files.`);
+					this.notificationService.status(`Created new workspace '${name}' with workspace.md & standard files.`, { hideAfter: 3000 });
 				}
 
 				this.expandedWorkspaces.add(res.uri.toString());
@@ -4902,7 +4902,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		copyDiagnosticBtn.onclick = () => {
 			if (lastGitDiagnosticText) {
 				this.clipboardService.writeText(lastGitDiagnosticText);
-				this.notificationService.info('Copied Git diagnostic information to clipboard.');
+				this.notificationService.status('Copied Git diagnostic information to clipboard.', { hideAfter: 3000 });
 			}
 		};
 
@@ -6675,7 +6675,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				if (createResult.alreadyExists) {
 					this.notificationService.info(`'${name}' already exists in ${targetName}. Opened existing ${selectedType} files.`);
 				} else {
-					this.notificationService.info(`Created ${selectedType} '${name}' standard files in ${targetName}`);
+					this.notificationService.status(`Created ${selectedType} '${name}' standard files in ${targetName}`, { hideAfter: 3000 });
 					// UI-95: the template was deleted from the global templates; the workspace copy was used
 					if (deletedStatus?.kind === 'globalDeleted') {
 						this.notificationService.warn(globalDeletedTemplateNotice(matchingModule?.name || deletedStatus.entry.name || selectedType));

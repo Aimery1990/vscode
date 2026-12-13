@@ -1420,3 +1420,32 @@ Streaming & Markdown Output Styles
 		max-width: 220px;
 	}
 }
+
+/* UI-120: a short confirmation just above the chat input, instead of a toast */
+.centered-chat-popup-input-area {
+	position: relative;
+}
+
+.centered-chat-inline-notice {
+	position: absolute;
+	left: 12px;
+	bottom: calc(100% + 4px);
+	max-width: calc(100% - 24px);
+	padding: 2px 8px;
+	border-radius: 4px;
+	font-size: 11px;
+	line-height: 16px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--vscode-descriptionForeground);
+	background: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-widget-border, transparent);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 200ms ease;
+}
+
+.centered-chat-inline-notice.visible {
+	opacity: 1;
+}

@@ -9,7 +9,7 @@ import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -17,6 +17,15 @@ import { ILanguageModelToolsService } from '../../../chat/common/tools/languageM
 
 /** CI-113: the dev-build command that runs one AnyAgent AI tool exactly as the in-app AI calls it (no model involved). */
 export const DEV_INVOKE_AI_TOOL_COMMAND_ID = 'workbench.action.anyagent.dev.invokeAiTool';
+
+/** UI-120: the dev-build command that shows a notification, so automated tests can check how toasts behave. */
+export const DEV_SHOW_TEST_NOTIFICATION_COMMAND_ID = 'workbench.action.anyagent.dev.showTestNotification';
+
+interface IDevTestNotification {
+	readonly severity?: 'info' | 'warning' | 'error' | 'status';
+	readonly message?: string;
+	readonly buttons?: readonly string[];
+}
 
 /**
  * CI-113: "AnyAgent (Dev): Invoke AI Tool..." - development builds only. Asks for `{"tool": "<tool id>", "parameters":
@@ -79,6 +88,51 @@ class AiToolDevInvokeContribution extends Disposable implements IWorkbenchContri
 					notificationService.info(localize('devInvokeAiToolDone', "AI tool {0}: {1}", toolId, message ?? 'done'));
 				}
 				return { error: result.toolResultError ?? null, content: text };
+			}
+		}));
+		this._register(registerAction2(class DevShowTestNotificationAction extends Action2 {
+			constructor() {
+				super({
+					id: DEV_SHOW_TEST_NOTIFICATION_COMMAND_ID,
+					title: localize2('devShowTestNotification', "Show Test Notification..."),
+					category: localize2('anyAgentDevCategory', "AnyAgent (Dev)"),
+					f1: true
+				});
+			}
+
+			async run(accessor: ServicesAccessor, call?: IDevTestNotification): Promise<void> {
+				const quickInputService = accessor.get(IQuickInputService);
+				const notificationService = accessor.get(INotificationService);
+				let request = call;
+				if (!request) {
+					const text = await quickInputService.input({
+						title: localize('devShowTestNotificationTitle', "Show Test Notification"),
+						placeHolder: '{"severity": "info", "message": "Hello", "buttons": ["OK"]}',
+						prompt: localize('devShowTestNotificationPrompt', "Severity (info, warning, error or status), message and optional buttons as JSON")
+					});
+					if (!text) {
+						return;
+					}
+					try {
+						request = JSON.parse(text);
+					} catch {
+						notificationService.error(localize('devInvokeAiToolBadJson', "The text is not valid JSON."));
+						return;
+					}
+				}
+				if (request?.severity === 'status') {
+					// the short status bar confirmation that small confirmations use instead of a toast
+					notificationService.status(String(request.message ?? 'Test status message'), { hideAfter: 3000 });
+					return;
+				}
+				const severity = request?.severity === 'error' ? Severity.Error : request?.severity === 'warning' ? Severity.Warning : Severity.Info;
+				const message = String(request?.message ?? 'Test notification');
+				const buttons = (request?.buttons ?? []).map(label => ({ label: String(label), run: () => { } }));
+				if (buttons.length > 0) {
+					notificationService.prompt(severity, message, buttons);
+				} else {
+					notificationService.notify({ severity, message });
+				}
 			}
 		}));
 	}

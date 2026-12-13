@@ -156,7 +156,7 @@ export class DiagramsManagerPane extends ViewPane {
 					const uri = await this.diagramsManagerService.createDiagram(result);
 					const editorInput = this.instantiationService.createInstance(DiagramEditorInput, uri, result.name);
 					await this.editorService.openEditor(editorInput);
-					this.notificationService.info(`Created diagram '${result.name}'`);
+					this.notificationService.status(`Created diagram '${result.name}'`, { hideAfter: 3000 });
 				} catch (err) {
 					this.notificationService.error(`Failed to create diagram: ${err}`);
 				}
@@ -276,7 +276,7 @@ export class DiagramsManagerPane extends ViewPane {
 				});
 				if (confirm.confirmed) {
 					await this.diagramsManagerService.deleteDiagram(diagram.uri);
-					this.notificationService.info(`Deleted diagram '${diagram.name}'`);
+					this.notificationService.status(`Deleted diagram '${diagram.name}'`, { hideAfter: 3000 });
 				}
 			};
 
@@ -325,7 +325,7 @@ export class DiagramsManagerPane extends ViewPane {
 								});
 								if (confirm.confirmed) {
 									await this.diagramsManagerService.deleteDiagram(diagram.uri);
-									this.notificationService.info(`Deleted diagram '${diagram.name}'`);
+									this.notificationService.status(`Deleted diagram '${diagram.name}'`, { hideAfter: 3000 });
 								}
 							}
 						}

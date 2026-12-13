@@ -6,8 +6,8 @@
 import './media/notificationsToasts.css';
 import { localize } from '../../../../nls.js';
 import { INotificationsModel, NotificationChangeType, INotificationChangeEvent, INotificationViewItem, NotificationViewItemContentChangeKind, NotificationsSettings, NotificationsPosition, getNotificationsPosition } from '../../../common/notifications.js';
-import { IDisposable, dispose, toDisposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { addDisposableListener, EventType, Dimension, scheduleAtNextAnimationFrame, isAncestorOfActiveElement, getWindow, $, isHTMLElement, isEditableElement, getActiveElement, getDomNodePagePosition, getClientArea } from '../../../../base/browser/dom.js';
+import { IDisposable, dispose, toDisposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { addDisposableListener, EventType, Dimension, scheduleAtNextAnimationFrame, isAncestorOfActiveElement, getWindow, $, isHTMLElement, isEditableElement, getActiveElement, getDomNodePagePosition, getClientArea, DisposableResizeObserver } from '../../../../base/browser/dom.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { NotificationsList } from './notificationsList.js';
 import { Event, Emitter } from '../../../../base/common/event.js';
@@ -20,7 +20,6 @@ import { IContextKey, IContextKeyService } from '../../../../platform/contextkey
 import { Severity, NotificationsFilter, NotificationPriority, withSeverityPrefix } from '../../../../platform/notification/common/notification.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { ILifecycleService, LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
-import { IHostService } from '../../../services/host/browser/host.js';
 import { IntervalCounter } from '../../../../base/common/async.js';
 import { assertReturnsDefined } from '../../../../base/common/types.js';
 import { NotificationsToastsVisibleContext } from '../../../common/contextkeys.js';
@@ -28,6 +27,7 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT } from '../../../../platform/window/common/window.js';
+import { computeToastSideOffset, getToastAutoHideDelay } from './notificationsToastPolicy.js';
 
 interface INotificationToast {
 	readonly item: INotificationViewItem;
@@ -46,12 +46,7 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 
 	private static readonly MAX_WIDTH = 450;
 	private static readonly MAX_NOTIFICATIONS = 3;
-
-	private static readonly PURGE_TIMEOUT: { [severity: number]: number } = {
-		[Severity.Info]: 10000,
-		[Severity.Warning]: 12000,
-		[Severity.Error]: 15000
-	};
+	private static readonly STAY_RECHECK_MS = 1000;
 
 	private static readonly SPAM_PROTECTION = {
 		// Count for the number of notifications over 800ms...
@@ -75,6 +70,8 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 
 	private readonly notificationsToastsVisibleContextKey: IContextKey<boolean>;
 
+	private readonly sideBarLayoutScheduler = this._register(new MutableDisposable());
+
 	private readonly addedToastsIntervalCounter = new IntervalCounter(NotificationsToasts.SPAM_PROTECTION.interval);
 
 	constructor(
@@ -86,7 +83,6 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 		@IEditorGroupsService private readonly editorGroupService: IEditorGroupsService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@ILifecycleService private readonly lifecycleService: ILifecycleService,
-		@IHostService private readonly hostService: IHostService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IConfigurationService private readonly configurationService: IConfigurationService
 	) {
@@ -101,6 +97,13 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 
 		// Layout
 		this._register(this.layoutService.onDidLayoutMainContainer(dimension => this.layout(Dimension.lift(dimension))));
+
+		// Secondary side bar shown / hidden: move toasts out of its way (UI-120)
+		this._register(this.layoutService.onDidChangePartVisibility(e => {
+			if (e.partId === Parts.AUXILIARYBAR_PART) {
+				this.sideBarLayoutScheduler.value = scheduleAtNextAnimationFrame(getWindow(this.container), () => this.layout(this.workbenchDimensions));
+			}
+		}));
 
 		// Position changes
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
@@ -144,6 +147,36 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 		this.notificationsToastsContainer.classList.add(position);
 
 		this.updateTopOffset();
+		this.updateSideOffset();
+	}
+
+	/**
+	 * Keeps toasts out of the secondary side bar (UI-120): the AnyAgent chat
+	 * is docked there and toasts must not cover its input box.
+	 */
+	private computeSideOffset(): { right?: number; left?: number } {
+		const position = getNotificationsPosition(this.configurationService);
+		const windowWidth = this.workbenchDimensions?.width ?? getClientArea(this.container).width;
+		let sideBar: { left: number; width: number } | undefined;
+		if (this.layoutService.isVisible(Parts.AUXILIARYBAR_PART, mainWindow)) {
+			const sideBarContainer = this.layoutService.getContainer(mainWindow, Parts.AUXILIARYBAR_PART);
+			if (sideBarContainer) {
+				const box = getDomNodePagePosition(sideBarContainer);
+				const containerLeft = getDomNodePagePosition(this.container).left;
+				sideBar = { left: box.left - containerLeft, width: box.width };
+			}
+		}
+		return computeToastSideOffset(position, windowWidth, sideBar);
+	}
+
+	private updateSideOffset(): void {
+		if (!this.notificationsToastsContainer) {
+			return;
+		}
+
+		const offset = this.computeSideOffset();
+		this.notificationsToastsContainer.style.right = offset.right !== undefined ? `${offset.right}px` : '';
+		this.notificationsToastsContainer.style.left = offset.left !== undefined ? `${offset.left}px` : '';
 	}
 
 	private updateTopOffset(): void {
@@ -237,6 +270,17 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 			notificationsToastsContainer = this.notificationsToastsContainer = $('.notifications-toasts');
 
 			this.container.appendChild(notificationsToastsContainer);
+
+			// Follow the secondary side bar when its width changes (UI-120)
+			const sideBarContainer = this.layoutService.getContainer(mainWindow, Parts.AUXILIARYBAR_PART);
+			if (sideBarContainer) {
+				const sideBarObserver = this._register(new DisposableResizeObserver('notificationsToasts.secondarySideBar', () => {
+					if (this._isVisible) {
+						this.layout(this.workbenchDimensions);
+					}
+				}, mainWindow));
+				sideBarObserver.observe(sideBarContainer);
+			}
 		}
 
 		// Apply position class
@@ -351,32 +395,25 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 		disposables.add(addDisposableListener(notificationToastContainer, EventType.MOUSE_OVER, () => isMouseOverToast = true));
 		disposables.add(addDisposableListener(notificationToastContainer, EventType.MOUSE_OUT, () => isMouseOverToast = false));
 
-		// Install Timers to Purge Notification
-		let purgeTimeoutHandle: Timeout;
-		let listener: IDisposable;
+		// Install Timers to Purge Notification (UI-120: plain info hides after
+		// 5 s and plain warnings after 8 s, also while the window is not focused;
+		// errors and notifications with buttons stay until they are handled.
+		// Every notification stays in the notification center either way.)
+		let purgeTimeoutHandle: Timeout | undefined;
+		const autoHideDelay = () => getToastAutoHideDelay({ severity: item.severity, sticky: item.sticky, hasPrimaryActions: !!item.actions?.primary?.length });
 
 		const hideAfterTimeout = () => {
+			const delay = autoHideDelay();
+			if (delay === undefined) {
+				// Stays until handled; look again later in case it changes
+				// (for example when a progress finishes or buttons are removed).
+				purgeTimeoutHandle = setTimeout(hideAfterTimeout, NotificationsToasts.STAY_RECHECK_MS);
+				return;
+			}
 
 			purgeTimeoutHandle = setTimeout(() => {
-
-				// If the window does not have focus, we wait for the window to gain focus
-				// again before triggering the timeout again. This prevents an issue where
-				// focussing the window could immediately hide the notification because the
-				// timeout was triggered again.
-				if (!this.hostService.hasFocus) {
-					if (!listener) {
-						listener = this.hostService.onDidChangeFocus(focus => {
-							if (focus) {
-								hideAfterTimeout();
-							}
-						});
-						disposables.add(listener);
-					}
-				}
-
-				// Otherwise...
-				else if (
-					item.sticky ||								// never hide sticky notifications
+				if (
+					autoHideDelay() === undefined ||			// became sticky or got buttons meanwhile
 					notificationList.hasFocus() ||				// never hide notifications with focus
 					isMouseOverToast							// never hide notifications under mouse
 				) {
@@ -384,7 +421,7 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 				} else {
 					this.removeToast(item);
 				}
-			}, NotificationsToasts.PURGE_TIMEOUT[item.severity]);
+			}, delay);
 		};
 
 		hideAfterTimeout();
@@ -588,6 +625,7 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 
 		// Update position offset
 		this.updateTopOffset();
+		this.updateSideOffset();
 
 		// Hide toasts that exceed height
 		if (maxDimensions.height) {
@@ -609,6 +647,10 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 			// Make sure notifications are not exceding available width
 			availableWidth = this.workbenchDimensions.width;
 			availableWidth -= (2 * 8); // adjust for paddings left and right
+
+			// Leave room for the secondary side bar the toasts move away from (UI-120)
+			const sideOffset = this.computeSideOffset();
+			availableWidth -= Math.max(0, (sideOffset.right ?? sideOffset.left ?? 0) - 3);
 
 			// Make sure notifications are not exceeding available height
 			availableHeight = this.workbenchDimensions.height;

@@ -5,7 +5,7 @@
 import './media/centeredChat.css';
 import { $, append, addDisposableListener, getWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { IAgentCredentialService, IAgentCredential, getDefaultBaseUrl, isOpenAICompatibleProvider, resolveDefaultModelId } from '../../../contrib/agentsManager/common/agentsManager.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -154,6 +154,8 @@ function cutForChat(text: string): string {
 const STORAGE_KEY_MODEL_ID = 'anyagent.centeredChat.activeModelId';
 const STORAGE_KEY_SESSIONS = 'anyagent.centeredChat.sessions.v1';
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
+/** How long a small confirmation stays above the chat input (UI-120). */
+const CENTERED_CHAT_NOTICE_MS = 2500;
 
 /**
  * CI-147: the conversations are shared by every Agent Central (the centered one and the one in the side bar): one list
@@ -279,6 +281,8 @@ export class CenteredChatWidget extends Disposable {
 	/** ANYAG-0573: the reply being written for each AnyAgent Web conversation (by session id) */
 	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean }>();
 	private historyDropdown: HTMLElement | undefined;
+	private inlineNotice: HTMLElement | undefined;
+	private readonly inlineNoticeTimer = this._register(new MutableDisposable());
 	private isHistoryOpen = false;
 
 	// Scoped Disposables to prevent any memory leaks
@@ -2417,6 +2421,12 @@ export class CenteredChatWidget extends Disposable {
 		// Input Section - Rounded bubble following Antigravity layout
 		const inputArea = append(this.element, $('.centered-chat-popup-input-area'));
 
+		// UI-120: small confirmations ("Started a new conversation", "Copied")
+		// show here for a moment instead of a notification toast.
+		this.inlineNotice = append(inputArea, $('.centered-chat-inline-notice'));
+		this.inlineNotice.setAttribute('role', 'status');
+		this.inlineNotice.setAttribute('aria-live', 'polite');
+
 		// Track active editable element & caret position for speech-to-text dictation
 		const updateActiveEditable = (e: Event) => {
 			const target = e.target;
@@ -2648,6 +2658,8 @@ export class CenteredChatWidget extends Disposable {
 			this.element = undefined;
 			this.messagesContainer = undefined;
 			this.historyDropdown = undefined;
+			this.inlineNoticeTimer.clear();
+			this.inlineNotice = undefined;
 			this.inputField = undefined;
 			this.attachmentsContainer = undefined;
 			this.providerSelect = undefined;
@@ -3006,7 +3018,24 @@ export class CenteredChatWidget extends Disposable {
 		this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, newSession.id, StorageScope.PROFILE, StorageTarget.USER);
 		this.closeHistoryDropdown();
 		this.renderSessionMessages(newSession);
-		this.notificationService.info('Started a new conversation');
+		this.showInlineNotice('Started a new conversation');
+	}
+
+	/**
+	 * Shows a short confirmation just above the input for a few seconds
+	 * (UI-120). Small confirmations must not open a notification toast;
+	 * when the chat is not on screen the status bar shows it briefly instead.
+	 */
+	private showInlineNotice(text: string): void {
+		const notice = this.inlineNotice;
+		if (!notice || !notice.isConnected) {
+			this.notificationService.status(text, { hideAfter: CENTERED_CHAT_NOTICE_MS });
+			return;
+		}
+		notice.textContent = text;
+		notice.classList.add('visible');
+		const handle = setTimeout(() => notice.classList.remove('visible'), CENTERED_CHAT_NOTICE_MS);
+		this.inlineNoticeTimer.value = toDisposable(() => clearTimeout(handle));
 	}
 
 	private switchSession(sessionId: string): void {
@@ -3105,10 +3134,11 @@ export class CenteredChatWidget extends Disposable {
 		try {
 			await this.clipboardService.writeText(text);
 			if (labelSpan) {
-				labelSpan.textContent = '✓ Copied!';
+				labelSpan.textContent = 'Copied';
 				setTimeout(() => { labelSpan.textContent = 'Copy'; }, 2000);
+			} else {
+				this.showInlineNotice('Copied to clipboard');
 			}
-			this.notificationService.info('Copied to clipboard');
 		} catch (err) {
 			try {
 				const targetDocument = mainWindow.document;
@@ -3122,10 +3152,11 @@ export class CenteredChatWidget extends Disposable {
 				targetDocument.execCommand('copy');
 				ta.remove();
 				if (labelSpan) {
-					labelSpan.textContent = '✓ Copied!';
+					labelSpan.textContent = 'Copied';
 					setTimeout(() => { labelSpan.textContent = 'Copy'; }, 2000);
+				} else {
+					this.showInlineNotice('Copied to clipboard');
 				}
-				this.notificationService.info('Copied to clipboard');
 			} catch (fallbackErr) {
 				console.error('Failed to copy text:', fallbackErr);
 			}

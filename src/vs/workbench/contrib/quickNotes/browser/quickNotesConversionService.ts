@@ -337,7 +337,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 		const fileUri = joinPath(folder, name);
 		await this.fileService.createFile(fileUri, VSBuffer.fromString(buildNoteFileContent(title, note.content, format)), { overwrite: false });
 		this.workspacesExplorerService.refreshCaches(folder);
-		this.notificationService.info(`Created ${name} in ${location.fileFolderLabel}.`);
+		this.notificationService.status(`Created ${name} in ${location.fileFolderLabel}.`, { hideAfter: 3000 });
 		return { kind: 'file', uri: fileUri.toString(), label: name };
 	}
 
@@ -378,7 +378,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 			// asking again after a conversion is useful again once the user set a default on purpose
 			this.quickNotesService.setRememberPromptSuppressed(false);
 		}
-		this.notificationService.info(result.conversion ? `Default conversion: ${describeConversion(result.conversion, result.conversion.kind === 'ticket' ? types.find(t => result.conversion?.kind === 'ticket' && t.id.toLowerCase() === result.conversion.ticketType.toLowerCase())?.name : undefined)}.` : 'Default conversion cleared: notes are converted to Task · To Do unless you choose a type.');
+		this.notificationService.status(result.conversion ? `Default conversion: ${describeConversion(result.conversion, result.conversion.kind === 'ticket' ? types.find(t => result.conversion?.kind === 'ticket' && t.id.toLowerCase() === result.conversion.ticketType.toLowerCase())?.name : undefined)}.` : 'Default conversion cleared: notes are converted to Task · To Do unless you choose a type.', { hideAfter: 3000 });
 	}
 
 	// ----- ticket -> note -----
@@ -430,7 +430,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 			const removed = (await this.workspacesExplorerService.getStatusInfoForTicket(ticketUri)).removedStatus;
 			await this.workspacesExplorerService.setEntityStatus(ticketUri, removed, 'User');
 			this.workspacesExplorerService.refreshCaches(dirname(ticketUri));
-			this.notificationService.info(`${ticketId} was marked ${removed}.`);
+			this.notificationService.status(`${ticketId} was marked ${removed}.`, { hideAfter: 3000 });
 		} catch (err) {
 			this.notificationService.error(`Could not mark ${ticketId} as Removed: ${err instanceof Error ? err.message : String(err)}`);
 		}

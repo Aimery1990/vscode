@@ -1046,7 +1046,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				copyModuleBtn.style.color = '#34d399';
 				copyModuleBtn.style.borderColor = 'rgba(52, 211, 153, 0.45)';
 				copyModuleBtn.style.background = 'rgba(52, 211, 153, 0.14)';
-				this.notificationService.info(`Copied template "${activeMod.name}" (LLM-ready blueprint & schema) to clipboard.`);
+				this.notificationService.status(`Copied template "${activeMod.name}" (LLM-ready blueprint & schema) to clipboard.`, { hideAfter: 3000 });
 				setTimeout(() => {
 					copyModuleIcon.className = ThemeIcon.asClassName(Codicon.copy);
 					copyModuleBtn.style.color = '#c084fc';
@@ -1242,7 +1242,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}
 				// CI-87: part of the editing session (a new version comes with "Save Module Schema")
 				await this.customModulesService.saveCustomModules(currentModules, input.workspaceUri, { autoSave: true });
-				this.notificationService.info(`Module "${activeMod.name}" is now ${activeMod.isDeprecated ? 'Disabled' : 'Active'}`);
+				this.notificationService.status(`Module "${activeMod.name}" is now ${activeMod.isDeprecated ? 'Disabled' : 'Active'}`, { hideAfter: 3000 });
 			} catch (e) {
 				this.notificationService.error(`Failed to update module status: ${e}`);
 			}
@@ -1271,7 +1271,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						this.input.draftModule = undefined;
 					}
 					await this.customModulesService.deleteCustomModule(activeMod.id, scopeWorkspace);
-					this.notificationService.info(`Module "${activeMod.name}" has been deleted.`);
+					this.notificationService.status(`Module "${activeMod.name}" has been deleted.`, { hideAfter: 3000 });
 					this.group.closeEditor(this.input!);
 				} catch (e) {
 					this.notificationService.error(`Failed to delete module: ${e}`);
@@ -1461,7 +1461,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						syncHeaderAndIconVisuals();
 						closeIconPopover();
 						await this._persistCurrentModule();
-						this.notificationService.info(`Updated icon for "${activeMod.name}" to ${item.label}.`);
+						this.notificationService.status(`Updated icon for "${activeMod.name}" to ${item.label}.`, { hideAfter: 3000 });
 					};
 				}
 			};
@@ -3000,7 +3000,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							e.stopPropagation();
 							const varToCopy = field.outputVariableName || generateUniqueOutputVariableName(field, fields);
 							this._clipboardService.writeText(varToCopy);
-							this.notificationService.info(`Copied output variable: ${varToCopy}`);
+							this.notificationService.status(`Copied output variable: ${varToCopy}`, { hideAfter: 3000 });
 						};
 						if (isAccSettingsCard) {
 							// UI-79: "Output variable" field: name, "Auto", copy icon
@@ -3321,7 +3321,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								storageScope: activeMod.storageScope
 							};
 							await this.customModulesService.saveCompositeComponent(newClass, input.workspaceUri);
-							this.notificationService.info(`Saved composite class "${className}" to Component Library!`);
+							this.notificationService.status(`Saved composite class "${className}" to Component Library!`, { hideAfter: 3000 });
 							await this._loadAndRender(input);
 						};
 					};
@@ -4154,7 +4154,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const text = contentDisplay.textContent || '';
 						if (text && !text.startsWith('No webpage content')) {
 							this._clipboardService.writeText(text);
-							this.notificationService.info('Web content copied to clipboard.');
+							this.notificationService.status('Web content copied to clipboard.', { hideAfter: 3000 });
 						}
 					};
 
@@ -4209,7 +4209,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						emptyText: 'Not run yet.',
 						onCopy: text => {
 							this._clipboardService.writeText(text);
-							this.notificationService.info('Git output copied to clipboard.');
+							this.notificationService.status('Git output copied to clipboard.', { hideAfter: 3000 });
 						}
 					});
 					showGitResult(field.gitLastResult);
@@ -4384,7 +4384,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						emptyText: 'Not run yet.',
 						onCopy: text => {
 							this._clipboardService.writeText(text);
-							this.notificationService.info('Shell output copied to clipboard.');
+							this.notificationService.status('Shell output copied to clipboard.', { hideAfter: 3000 });
 						}
 					});
 					showShellResult(field.shellLastResult);
@@ -4463,7 +4463,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							copyTag.onclick = () => {
 								const token = `{{${param.name || 'param'}}}`;
 								this._clipboardService.writeText(token);
-								this.notificationService.info(`Copied '${token}' to clipboard.`);
+								this.notificationService.status(`Copied '${token}' to clipboard.`, { hideAfter: 3000 });
 							};
 
 							nameInput.oninput = () => {
@@ -4780,7 +4780,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const txt = (field as IRuntimeCustomField).lastExecutionLog || paramExecPre.textContent || '';
 						if (txt) {
 							this._clipboardService.writeText(txt);
-							this.notificationService.info('Inputs execution log copied to clipboard.');
+							this.notificationService.status('Inputs execution log copied to clipboard.', { hideAfter: 3000 });
 						}
 					};
 					paramExecClearBtn.onclick = async () => {
@@ -6308,7 +6308,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const text = promptOutputDisplay.textContent || '';
 						if (text && !text.startsWith('No test response')) {
 							this._clipboardService.writeText(text);
-							this.notificationService.info('Prompt output copied to clipboard.');
+							this.notificationService.status('Prompt output copied to clipboard.', { hideAfter: 3000 });
 						}
 					};
 
@@ -7242,7 +7242,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							});
 							if (saveUri) {
 								await fileService.writeFile(saveUri, VSBuffer.wrap(currentAudioBytes));
-								this.notificationService.info(`Audio downloaded to ${saveUri.fsPath}`);
+								this.notificationService.status(`Audio downloaded to ${saveUri.fsPath}`, { hideAfter: 3000 });
 							}
 						} catch {
 							if (currentBlobUrl) {
@@ -7470,7 +7470,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							delete (field as IRuntimeCustomField).lastExecutedAt;
 							this._syncDraft();
 							renderCanvas();
-							this.notificationService.info(`Refreshed Sub-Workflow '${fresh.name}' (${fresh.inputs.length} in · ${fresh.outputs.length} out).`);
+							this.notificationService.status(`Refreshed Sub-Workflow '${fresh.name}' (${fresh.inputs.length} in · ${fresh.outputs.length} out).`, { hideAfter: 3000 });
 						} catch (err) {
 							this.notificationService.error(`Failed to refresh Sub-Workflow: ${(err as Error | undefined)?.message || err}`);
 						}
@@ -9430,7 +9430,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						renderSpecsList();
 						this._syncDraft();
 						const count = field.outputSpecs?.length || 0;
-						this.notificationService.info(`Synced ${count} output item(s) into Output Manifest.`);
+						this.notificationService.status(`Synced ${count} output item(s) into Output Manifest.`, { hideAfter: 3000 });
 					};
 
 					// Last Execution Exported Outputs Box (Output Component)
@@ -9481,7 +9481,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const txt = (field as IRuntimeCustomField).lastExecutionLog || outExecPre.textContent || '';
 						if (txt) {
 							this._clipboardService.writeText(txt);
-							this.notificationService.info('Output execution log copied to clipboard.');
+							this.notificationService.status('Output execution log copied to clipboard.', { hideAfter: 3000 });
 						}
 					};
 					outExecClearBtn.onclick = async () => {
@@ -9664,7 +9664,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								statusBadge.style.color = '#4ade80';
 								statusBadge.style.background = 'rgba(74, 222, 128, 0.12)';
 								statusBadge.style.border = '1px solid rgba(74, 222, 128, 0.3)';
-								this.notificationService.info(`Python interpreter verified: ${res.version}`);
+								this.notificationService.status(`Python interpreter verified: ${res.version}`, { hideAfter: 3000 });
 							} else {
 								statusBadge.textContent = 'Interpreter test failed \u2717';
 								statusBadge.style.color = '#f87171';
@@ -9698,7 +9698,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const targetName = interpInput.value.trim() || '.venv';
 							const res = await runtime.createVirtualEnv(wsUri, targetName);
 							if (res.success) {
-								this.notificationService.info(`Virtualenv created at ${res.venvPath}`);
+								this.notificationService.status(`Virtualenv created at ${res.venvPath}`, { hideAfter: 3000 });
 								if (!interpInput.value.trim()) {
 									interpInput.value = '.venv';
 								}
@@ -9933,7 +9933,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							copyCodeBtn.style.borderColor = 'rgba(255, 255, 255, 0.16)';
 							copyCodeBtn.style.background = 'rgba(255, 255, 255, 0.07)';
 						}, 1400);
-						this.notificationService.info('Copied Python source code to clipboard.');
+						this.notificationService.status('Copied Python source code to clipboard.', { hideAfter: 3000 });
 					};
 
 					const syncScrollPositions = () => {
@@ -10421,7 +10421,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						copyLogsCardIcon.className = ThemeIcon.asClassName(Codicon.check);
 						copyLogsCardBtn.style.color = '#4ade80';
 						copyLogsCardLabel.textContent = 'Copied!';
-						this.notificationService.info('Complete Console Logs copied to clipboard.');
+						this.notificationService.status('Complete Console Logs copied to clipboard.', { hideAfter: 3000 });
 						setTimeout(() => {
 							if (copyLogsCardBtn.isConnected) {
 								copyLogsCardIcon.className = ThemeIcon.asClassName(Codicon.copy);
@@ -10479,7 +10479,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						copyResultCardBtn.style.color = '#4ade80';
 						copyResultCardBtn.style.borderColor = 'rgba(74, 222, 128, 0.5)';
 						copyResultCardLabel.textContent = 'Copied!';
-						this.notificationService.info('Complete Python Output copied to clipboard.');
+						this.notificationService.status('Complete Python Output copied to clipboard.', { hideAfter: 3000 });
 						setTimeout(() => {
 							if (copyResultCardBtn.isConnected) {
 								copyResultCardIcon.className = ThemeIcon.asClassName(Codicon.copy);
@@ -10664,7 +10664,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							this._syncDraft();
 							await this._persistCurrentModule();
 							if (res.success) {
-								this.notificationService.info(`Script pipeline executed successfully (${durationStr})`);
+								this.notificationService.status(`Script pipeline executed successfully (${durationStr})`, { hideAfter: 3000 });
 							} else {
 								this.notificationService.warn(`Script pipeline finished with exit code ${res.exitCode}`);
 							}
@@ -10697,7 +10697,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						if (!textToCopy) { return; }
 						try {
 							await this._clipboardService.writeText(textToCopy);
-							this.notificationService.info('Output copied to clipboard.');
+							this.notificationService.status('Output copied to clipboard.', { hideAfter: 3000 });
 						} catch {
 							this.notificationService.warn('Could not copy output to clipboard.');
 						}
@@ -11266,7 +11266,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								const parsed = JSON.parse(raw);
 								bodyTextarea.value = JSON.stringify(parsed, null, 2);
 								field.httpBodyContent = bodyTextarea.value;
-								this.notificationService.info('JSON formatted successfully.');
+								this.notificationService.status('JSON formatted successfully.', { hideAfter: 3000 });
 								this._syncDraft();
 							} catch (err) {
 								this.notificationService.warn(`JSON Format Warning: ${(err as Error | undefined)?.message || 'Invalid JSON syntax. Note that variable placeholders like {var} may make JSON temporarily non-standard until interpolated.'}`);
@@ -11359,7 +11359,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							copyHttpRespIcon.className = ThemeIcon.asClassName(Codicon.check);
 							copyHttpRespBtn.style.color = '#4ade80';
 							copyHttpRespLabel.textContent = 'Copied!';
-							this.notificationService.info(respSubTab === 'headers' ? 'HTTP response headers copied to clipboard.' : 'Complete HTTP response copied to clipboard.');
+							this.notificationService.status(respSubTab === 'headers' ? 'HTTP response headers copied to clipboard.' : 'Complete HTTP response copied to clipboard.', { hideAfter: 3000 });
 							setTimeout(() => {
 								if (copyHttpRespBtn.isConnected) {
 									copyHttpRespIcon.className = ThemeIcon.asClassName(Codicon.copy);
@@ -11502,7 +11502,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							await this._persistCurrentModule();
 
 							if (res.ok) {
-								this.notificationService.info(`HTTP Request Success: ${res.status} ${res.statusText} (${res.durationMs}ms)`);
+								this.notificationService.status(`HTTP Request Success: ${res.status} ${res.statusText} (${res.durationMs}ms)`, { hideAfter: 3000 });
 							} else {
 								this.notificationService.warn(`HTTP Request: ${res.status || 'Error'} ${res.statusText || res.error || ''} (${res.durationMs}ms)`);
 							}
@@ -11657,7 +11657,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							return `${c.name} | Type: ${typeDesc}${pkDesc}`;
 						});
 						await this._clipboardService.writeText(lines.join('\n'));
-						this.notificationService.info(`Copied ${cols.length} column(s) and their attributes to clipboard.`);
+						this.notificationService.status(`Copied ${cols.length} column(s) and their attributes to clipboard.`, { hideAfter: 3000 });
 					};
 
 					const addColBtn = append(colHeaderBtns, $('button.monaco-button', {
@@ -12129,7 +12129,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const sep = `| ${colNames.map(() => '---').join(' | ')} |`;
 						const body = rows.map(r => `| ${colNames.map(cn => String(r[cn] ?? '').replace(/\|/g, '\\|')).join(' | ')} |`);
 						await this._clipboardService.writeText([header, sep, ...body].join('\n'));
-						this.notificationService.info('Table Markdown copied to clipboard.');
+						this.notificationService.status('Table Markdown copied to clipboard.', { hideAfter: 3000 });
 					};
 
 					renderColumnsBuilder();
@@ -12680,7 +12680,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								return { nextCols: cloneColumnsList(newDbCols), nextDirty: false };
 							}
 						} else {
-							this.notificationService.info(`Synchronized SQLite schema changes for '${tblLabel}' while preserving your unsaved local column edits.`);
+							this.notificationService.status(`Synchronized SQLite schema changes for '${tblLabel}' while preserving your unsaved local column edits.`, { hideAfter: 3000 });
 						}
 
 						const stillDirty = !areSchemasEqual(mergedCols, newDbCols);
@@ -13070,7 +13070,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const labelDesc = isParamExpr ? `${rawExpr} -> '${resolvedTable}'` : `'${resolvedTable}'`;
 							dbOpStatusEl.textContent = `Confirmed existing table ${labelDesc} (${actualCols.length} cols, ${inspectRes.rowCount ?? 0} rows) as active query scope.`;
 							dbOpStatusEl.style.color = '#34d399';
-							this.notificationService.info(`Selected existing table ${labelDesc} (${actualCols.length} columns, ${inspectRes.rowCount ?? 0} rows).`);
+							this.notificationService.status(`Selected existing table ${labelDesc} (${actualCols.length} columns, ${inspectRes.rowCount ?? 0} rows).`, { hideAfter: 3000 });
 						} else if (isParamExpr) {
 							// Use or create by INPUTS parameter: create table immediately with current header columns if not existing yet
 							const createRes = await runtime.executeSqliteTableOperation({
@@ -13100,7 +13100,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								await this._persistCurrentModule();
 								dbOpStatusEl.textContent = `Bound INPUTS parameter ${rawExpr} -> created/verified table '${resolvedTable}' in SQLite.${sqlLoggedNote(createRes)}`;
 								dbOpStatusEl.style.color = '#34d399';
-								this.notificationService.info(`Confirmed INPUTS parameter ${rawExpr}: table '${resolvedTable}' is ready in SQLite.`);
+								this.notificationService.status(`Confirmed INPUTS parameter ${rawExpr}: table '${resolvedTable}' is ready in SQLite.`, { hideAfter: 3000 });
 							} else {
 								await this._persistCurrentModule();
 								dbOpStatusEl.textContent = `Bound INPUTS parameter ${rawExpr} (resolved: '${resolvedTable}').`;
@@ -13193,7 +13193,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									if (diff.removed.length > 0) { diffNotes.push(`In DB (+loaded): ${diff.removed.join(', ')}`); }
 									if (diff.added.length > 0) { diffNotes.push(`Local only (-replaced): ${diff.added.join(', ')}`); }
 									if (diff.modified.length > 0) { diffNotes.push(`Type/PK changes: ${diff.modified.join(', ')}`); }
-									this.notificationService.info(`Synced ${loadedCols.length} column(s) from '${tblName}'${diffNotes.length > 0 ? ` — ${diffNotes.join(' | ')}` : ''}.`);
+									this.notificationService.status(`Synced ${loadedCols.length} column(s) from '${tblName}'${diffNotes.length > 0 ? ` — ${diffNotes.join(' | ')}` : ''}.`, { hideAfter: 3000 });
 								} else {
 									this.notificationService.info(res.message || `Queried ${loadedCols.length} column(s) from '${tblName}' (matches current header).`);
 								}
@@ -13284,7 +13284,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							await this._persistCurrentModule();
 							dbOpStatusEl.textContent = res.message || `SQLite ${action} completed (${new Date().toLocaleTimeString()}).`;
 							dbOpStatusEl.style.color = '#34d399';
-							this.notificationService.info(res.message || `SQLite ${action} completed.`);
+							this.notificationService.status(res.message || `SQLite ${action} completed.`, { hideAfter: 3000 });
 						} else {
 							dbOpStatusEl.textContent = `Error: ${res.error || 'Operation failed'}`;
 							dbOpStatusEl.style.color = '#f87171';
@@ -13395,7 +13395,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							await this._persistCurrentModule();
 							dbOpStatusEl.textContent = (updateRes.message || `Updated header for '${tblName}'.`) + sqlLoggedNote(updateRes);
 							dbOpStatusEl.style.color = '#34d399';
-							this.notificationService.info((updateRes.message || `Updated table header for '${tblName}'.`) + sqlLoggedNote(updateRes));
+							this.notificationService.status((updateRes.message || `Updated table header for '${tblName}'.`) + sqlLoggedNote(updateRes), { hideAfter: 3000 });
 						} else {
 							dbOpStatusEl.textContent = `Error: ${updateRes.error || 'Header update failed'}`;
 							dbOpStatusEl.style.color = '#f87171';
@@ -13423,7 +13423,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							runSqliteOp('load', currentPage, pageSize, true, true);
 						} else {
 							renderGridTable();
-							this.notificationService.info(`Showing page ${currentPage} (${pageSize} rows/page) of local table data.`);
+							this.notificationService.status(`Showing page ${currentPage} (${pageSize} rows/page) of local table data.`, { hideAfter: 3000 });
 						}
 					};
 
@@ -13978,7 +13978,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							return;
 						}
 						await this._clipboardService.writeText(currentOut);
-						this.notificationService.info('SQL execution output copied to clipboard.');
+						this.notificationService.status('SQL execution output copied to clipboard.', { hideAfter: 3000 });
 					};
 
 					clearSqlOutputBtn.onclick = async () => {
@@ -14214,7 +14214,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										copyQueryJsonIcon.className = ThemeIcon.asClassName(Codicon.check);
 										copyQueryJsonBtn.style.color = '#4ade80';
 										copyQueryJsonLabel.textContent = 'Copied!';
-										this.notificationService.info(`Copied all ${(allQueryRows || []).length} query result row(s) as JSON.`);
+										this.notificationService.status(`Copied all ${(allQueryRows || []).length} query result row(s) as JSON.`, { hideAfter: 3000 });
 										setTimeout(() => {
 											if (copyQueryJsonBtn.isConnected) {
 												copyQueryJsonIcon.className = ThemeIcon.asClassName(Codicon.copy);
@@ -14235,7 +14235,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										updateStatsBadge();
 										this._syncDraft();
 										await this._persistCurrentModule();
-										this.notificationService.info('Applied query result rows to table grid.');
+										this.notificationService.status('Applied query result rows to table grid.', { hideAfter: 3000 });
 									};
 
 									if (allQueryRows.length === 0) {
@@ -16092,7 +16092,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						wfExecCopyIcon.className = ThemeIcon.asClassName(Codicon.check);
 						wfExecCopyBtn.style.color = '#4ade80';
 						wfExecCopyLabel.textContent = 'Copied!';
-						this.notificationService.info('Complete execution result copied to clipboard.');
+						this.notificationService.status('Complete execution result copied to clipboard.', { hideAfter: 3000 });
 						setTimeout(() => {
 							if (wfExecCopyBtn.isConnected) {
 								wfExecCopyIcon.className = ThemeIcon.asClassName(Codicon.copy);
@@ -16768,7 +16768,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						saveBtn.style.background = '#007acc';
 					}
 				}, 1800);
-				this.notificationService.info(`Saved components for Flowchart Node "${activeMod.name}"`);
+				this.notificationService.status(`Saved components for Flowchart Node "${activeMod.name}"`, { hideAfter: 3000 });
 				return;
 			}
 			try {
@@ -16784,7 +16784,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						saveBtn.style.background = '#007acc';
 					}
 				}, 1800);
-				this.notificationService.info(`Successfully saved schema for module "${activeMod.name}"`);
+				this.notificationService.status(`Successfully saved schema for module "${activeMod.name}"`, { hideAfter: 3000 });
 			} catch (e) {
 				this.notificationService.error(`Failed to save schema: ${e}`);
 			}
@@ -17501,7 +17501,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 				copyAllBtn.style.color = '#34d399';
 				copyAllBtn.style.borderColor = 'rgba(52, 211, 153, 0.55)';
 				showModalCopyToast(`✓ Copied full prompt (${fullInterpolated.length.toLocaleString()} chars)`, false);
-				this.notificationService.info(`Copied full prompt (${fullInterpolated.length.toLocaleString()} chars).`);
+				this.notificationService.status(`Copied full prompt (${fullInterpolated.length.toLocaleString()} chars).`, { hideAfter: 3000 });
 			} catch (err) {
 				const reason = (err as Error | undefined)?.message || String(err || 'Unknown clipboard error');
 				copyIconEl.className = ThemeIcon.asClassName(Codicon.error);

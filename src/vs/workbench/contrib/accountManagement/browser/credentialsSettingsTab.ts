@@ -343,7 +343,7 @@ export class CredentialsSettingsTab extends Disposable {
 			this.editing = undefined;
 			this.draftError = '';
 			this.revealed.clear();
-			this.notificationService.info(`Credential '${input.title}' saved.`);
+			this.notificationService.status(`Credential '${input.title}' saved.`, { hideAfter: 3000 });
 		} catch (err) {
 			this.draftError = err instanceof Error ? err.message : String(err);
 		}
@@ -378,7 +378,7 @@ export class CredentialsSettingsTab extends Disposable {
 			return;
 		}
 		await this.vault.deleteEntry(entry.id);
-		this.notificationService.info(`Credential '${entry.title}' deleted.`);
+		this.notificationService.status(`Credential '${entry.title}' deleted.`, { hideAfter: 3000 });
 		await this.rerender();
 	}
 

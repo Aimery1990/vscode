@@ -317,7 +317,7 @@ export class AccountManagementDialog extends Disposable {
 		append(planRow, $('div.aas-row-main', undefined, $('div.aas-label', undefined, 'Active Plan'), $('div.aas-name', undefined, 'Any Agent AI Pro Plan')));
 		const planBtn = append(planRow, $('div.aas-row-actions')).appendChild(settingsButton('Upgrade Plan', 'primary'));
 		planBtn.onclick = () => {
-			this.notificationService.info('Any Agent Pro Plan is active.');
+			this.notificationService.status('Any Agent Pro Plan is active.', { hideAfter: 3000 });
 		};
 
 		// Identity Providers
@@ -441,7 +441,7 @@ export class AccountManagementDialog extends Disposable {
 		select.onchange = async () => {
 			const ref = select.value ? JSON.parse(select.value) as IAgentModelReference : undefined;
 			this.agentCredentialService.setDefaultModel(ref);
-			this.notificationService.info(ref ? `Default model set to ${ref.modelId}.` : 'Default model cleared.');
+			this.notificationService.status(ref ? `Default model set to ${ref.modelId}.` : 'Default model cleared.', { hideAfter: 3000 });
 			await this.renderContent(container, targetDocument);
 		};
 		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
@@ -542,7 +542,7 @@ export class AccountManagementDialog extends Disposable {
 					const btn = append(actionCell, settingsButton('Set default', 'secondary', { small: true }));
 					btn.onclick = async () => {
 						this.agentCredentialService.setDefaultModel({ providerId: cred.providerId, modelId: row.id, credentialId: cred.id });
-						this.notificationService.info(`Default model set to ${row.id}.`);
+						this.notificationService.status(`Default model set to ${row.id}.`, { hideAfter: 3000 });
 						await this.renderContent(container, targetDocument);
 					};
 				} else {
@@ -623,7 +623,7 @@ export class AccountManagementDialog extends Disposable {
 			append(toggleContainer, $('span', undefined, enabled ? 'Enabled' : 'Disabled'));
 			toggleInput.onchange = async () => {
 				await this.agentCredentialService.updateCredential({ ...cred, isEnabled: toggleInput.checked });
-				this.notificationService.info(`Credential '${cred.name}' is now ${toggleInput.checked ? 'Enabled' : 'Disabled'}.`);
+				this.notificationService.status(`Credential '${cred.name}' is now ${toggleInput.checked ? 'Enabled' : 'Disabled'}.`, { hideAfter: 3000 });
 				await this.renderContent(container, targetDocument);
 			};
 
@@ -633,7 +633,7 @@ export class AccountManagementDialog extends Disposable {
 				refreshBtn.disabled = true;
 				try {
 					await this.agentCredentialService.refreshCredential(cred.id);
-					this.notificationService.info(`Credential '${cred.name}' verified successfully!`);
+					this.notificationService.status(`Credential '${cred.name}' verified successfully!`, { hideAfter: 3000 });
 				} catch (err) {
 					this.notificationService.error(`Verification failed: ${err.message || err}`);
 				}
@@ -644,7 +644,7 @@ export class AccountManagementDialog extends Disposable {
 			delBtn.onclick = async () => {
 				if (confirm(`Are you sure you want to delete the API key '${cred.name}'?`)) {
 					await this.agentCredentialService.removeCredential(cred.id);
-					this.notificationService.info(`Credential '${cred.name}' deleted successfully.`);
+					this.notificationService.status(`Credential '${cred.name}' deleted successfully.`, { hideAfter: 3000 });
 					await this.renderContent(container, targetDocument);
 				}
 			};
@@ -946,7 +946,7 @@ export class AccountManagementDialog extends Disposable {
 				});
 			}
 
-			this.notificationService.info(`Credential '${finalName}' saved securely!`);
+			this.notificationService.status(`Credential '${finalName}' saved securely!`, { hideAfter: 3000 });
 			await this.renderContent(container, targetDocument);
 		};
 	}
@@ -1065,7 +1065,7 @@ export class AccountManagementDialog extends Disposable {
 				const setDefaultBtn = append(actionsRow, settingsButton('Set as Default', 'secondary'));
 				setDefaultBtn.onclick = async () => {
 					await this.voiceModelService.setActiveVoiceModel(model.id);
-					this.notificationService.info(`Default voice model set to: ${model.name}`);
+					this.notificationService.status(`Default voice model set to: ${model.name}`, { hideAfter: 3000 });
 					await this.renderContent(container, targetDocument);
 				};
 			}
@@ -1096,7 +1096,7 @@ export class AccountManagementDialog extends Disposable {
 					return;
 				}
 				await this.voiceModelService.removeVoiceModel(model.id);
-				this.notificationService.info(`Removed voice model '${model.name}'.`);
+				this.notificationService.status(`Removed voice model '${model.name}'.`, { hideAfter: 3000 });
 				await this.renderContent(container, targetDocument);
 			};
 		}
@@ -1274,7 +1274,7 @@ export class AccountManagementDialog extends Disposable {
 				return;
 			}
 
-			this.notificationService.info(`Voice model "${name}" registered successfully!`);
+			this.notificationService.status(`Voice model "${name}" registered successfully!`, { hideAfter: 3000 });
 			await this.renderContent(container, targetDocument);
 		};
 	}
@@ -1372,7 +1372,7 @@ export class AccountManagementDialog extends Disposable {
 			};
 
 			await this.voiceModelService.updateVoiceModel(updated);
-			this.notificationService.info(`Voice model '${updated.name}' updated successfully!`);
+			this.notificationService.status(`Voice model '${updated.name}' updated successfully!`, { hideAfter: 3000 });
 			editOverlay.remove();
 			await this.renderContent(container, targetDocument);
 		};
@@ -1481,7 +1481,7 @@ export class AccountManagementDialog extends Disposable {
 				}
 			}
 			updateHints();
-			this.notificationService.info('AnyAgent global folder settings saved.');
+			this.notificationService.status('AnyAgent global folder settings saved.', { hideAfter: 3000 });
 		}));
 	}
 

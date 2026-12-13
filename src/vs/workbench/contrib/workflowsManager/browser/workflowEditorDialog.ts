@@ -1140,7 +1140,7 @@ export async function createWorkflowDialog(
 						createdAt: new Date().toISOString()
 					});
 
-					notificationService.info(`Workflow '${workflowName}' opened and registered successfully!`);
+					notificationService.status(`Workflow '${workflowName}' opened and registered successfully!`, { hideAfter: 3000 });
 					closeModal();
 					await editorService.openEditor(new WorkflowEditorInput(locationUri, workflowName), { pinned: true });
 				} catch (err) {
@@ -1285,7 +1285,7 @@ export async function createWorkflowDialog(
 					createdAt: new Date().toISOString()
 				});
 
-				notificationService.info(`Workflow '${name}' created successfully!`);
+				notificationService.status(`Workflow '${name}' created successfully!`, { hideAfter: 3000 });
 				workflowsManagerService.notifyPaneExpanded('workbench.view.workflowsManager.workspace');
 				closeModal();
 				await editorService.openEditor(new WorkflowEditorInput(targetFolderUri, name), { pinned: true });

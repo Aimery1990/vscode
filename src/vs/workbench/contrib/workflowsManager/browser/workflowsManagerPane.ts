@@ -320,7 +320,7 @@ export class WorkflowsManagerPane extends ViewPane {
 					const folderUri = URI.parse(workflow.id);
 					await this.workflowsManagerService.removeSavedWorkflow(folderUri);
 					await this.entityPersistenceService.removeSnapshot(folderUri);
-					this.notificationService.info(`Workflow '${workflow.name}' removed from list.`);
+					this.notificationService.status(`Workflow '${workflow.name}' removed from list.`, { hideAfter: 3000 });
 				}
 			};
 		} else {
@@ -332,7 +332,7 @@ export class WorkflowsManagerPane extends ViewPane {
 			runBtn.title = 'Run Workflow';
 			runBtn.onclick = (e) => {
 				e.stopPropagation();
-				this.notificationService.info(`Workflow '${workflow.name}' run started successfully!`);
+				this.notificationService.status(`Workflow '${workflow.name}' run started successfully!`, { hideAfter: 3000 });
 			};
 		}
 
@@ -355,7 +355,7 @@ export class WorkflowsManagerPane extends ViewPane {
 					if (confirm.confirmed) {
 						await this.workflowsManagerService.removeSavedWorkflow(folderUri);
 						await this.entityPersistenceService.removeSnapshot(folderUri);
-						this.notificationService.info(`Workflow '${workflow.name}' removed from list.`);
+						this.notificationService.status(`Workflow '${workflow.name}' removed from list.`, { hideAfter: 3000 });
 					}
 				}));
 			} else {
@@ -406,7 +406,7 @@ export class WorkflowsManagerPane extends ViewPane {
 							}
 							await this.workflowsManagerService.removeSavedWorkflow(folderUri);
 							await this.entityPersistenceService.removeSnapshot(folderUri);
-							this.notificationService.info(`Removed '${workflow.name}' from workflows.`);
+							this.notificationService.status(`Removed '${workflow.name}' from workflows.`, { hideAfter: 3000 });
 						} catch (err) {
 							this.notificationService.error(`Failed to remove from workflows: ${err}`);
 						}
@@ -424,7 +424,7 @@ export class WorkflowsManagerPane extends ViewPane {
 					if (confirm.confirmed) {
 						try {
 							await this.workflowsManagerService.deleteWorkflow(workflow.id);
-							this.notificationService.info(`Moved '${workflow.name}' to trash.`);
+							this.notificationService.status(`Moved '${workflow.name}' to trash.`, { hideAfter: 3000 });
 						} catch (err) {
 							this.notificationService.error(`Failed to delete workflow: ${err}`);
 						}

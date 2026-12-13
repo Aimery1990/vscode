@@ -858,7 +858,7 @@ export class WorkflowNotebookEditor extends EditorPane {
 						}
 					}
 				}
-				this._notificationService.info('Notebook Python kernel restarted.');
+				this._notificationService.status('Notebook Python kernel restarted.', { hideAfter: 3000 });
 			} finally {
 				this._setKernelBusy(false, 'Idle');
 			}
