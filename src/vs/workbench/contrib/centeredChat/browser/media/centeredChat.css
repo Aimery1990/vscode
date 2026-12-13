@@ -1173,12 +1173,6 @@ Streaming & Markdown Output Styles
 	margin: 8px;
 }
 
-.agent-central-docked .centered-chat-popup-toolbar {
-	flex-wrap: wrap;
-	gap: 4px;
-	height: auto;
-	min-height: 32px;
-}
 
 /* CI-147: the chips of the current tab and of the selection, above the input */
 .agent-central-focus-chips {
@@ -1257,26 +1251,172 @@ Streaming & Markdown Output Styles
 	font-size: 13px;
 }
 
+/*
+ * CI-147: the side bar header: the full title, then New Chat / History as icon buttons (tooltips) when the side bar is
+ * narrow; with their labels again when it is wide. The view is the container the header and the composer query.
+ */
+.centered-chat-popup-container.agent-central-docked {
+	container-type: inline-size;
+	container-name: agent-central-side;
+}
+
+.agent-central-docked .centered-chat-popup-header {
+	gap: 8px;
+	min-width: 0;
+	overflow: hidden;
+}
+
 .agent-central-docked .centered-chat-popup-title {
+	flex: 1 1 auto;
+	min-width: 0;
 	white-space: nowrap;
+	overflow: hidden;
+}
+
+.agent-central-docked .centered-chat-popup-title > span:not(.centered-chat-popup-title-icon) {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
 
-.agent-central-docked .centered-chat-popup-header-btn,
+.agent-central-docked .centered-chat-popup-controls {
+	flex: none;
+	gap: 2px !important;
+}
+
 .agent-central-docked .centered-chat-header-btn {
+	justify-content: center;
+	min-width: 24px;
+	height: 24px;
+	padding: 0 4px;
+	box-sizing: border-box;
 	white-space: nowrap;
+	background: transparent;
+	border: 1px solid transparent;
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+}
+
+.agent-central-docked .centered-chat-header-btn:hover {
+	background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
+	border-color: transparent;
+	color: var(--vscode-foreground);
+}
+
+.agent-central-docked .centered-chat-header-btn:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.agent-central-docked .centered-chat-header-btn .codicon {
+	font-size: 16px;
+}
+
+.agent-central-docked .centered-chat-header-btn-label {
+	display: none;
+}
+
+@container agent-central-side (min-width: 480px) {
+	.agent-central-docked .centered-chat-header-btn {
+		padding: 0 6px;
+	}
+
+	.agent-central-docked .centered-chat-header-btn .codicon {
+		font-size: 14px;
+	}
+
+	.agent-central-docked .centered-chat-header-btn-label {
+		display: inline;
+	}
+}
+
+/*
+ * CI-147: the side bar composer: provider and model share the first row, + on the left and mic / send on the right of
+ * the second; one row (+, provider, model ... mic, send) when the side bar is wide. Nothing overflows the input box.
+ */
+.agent-central-docked .centered-chat-popup-toolbar {
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	grid-template-areas:
+		"provider model"
+		"attach right";
+	align-items: center;
+	gap: 6px;
+	height: auto;
+	min-width: 0;
 }
 
 .agent-central-docked .centered-chat-popup-toolbar-left {
-	flex-wrap: wrap;
-	min-width: 0;
-	gap: 4px;
+	display: contents;
 }
 
-.agent-central-docked .centered-chat-provider-select,
-.agent-central-docked .centered-chat-model-picker-btn {
+.agent-central-docked .centered-chat-popup-attach-btn {
+	grid-area: attach;
+	justify-self: start;
+}
+
+.agent-central-docked .centered-chat-provider-select {
+	grid-area: provider;
+	width: 100%;
 	max-width: 100%;
 	min-width: 0;
+	box-sizing: border-box;
+	text-overflow: ellipsis;
+}
+
+.agent-central-docked .centered-chat-model-picker-wrapper {
+	grid-area: model;
+	position: static;
+	display: flex;
+	min-width: 0;
+}
+
+.agent-central-docked .centered-chat-model-picker-btn {
+	width: 100%;
+	max-width: 100%;
+	min-width: 0;
+	box-sizing: border-box;
+}
+
+.agent-central-docked .centered-chat-model-picker-label {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.agent-central-docked .centered-chat-model-picker-btn > .codicon {
+	flex: none;
+}
+
+.agent-central-docked .centered-chat-popup-toolbar-right {
+	grid-area: right;
+	justify-self: end;
+	gap: 6px;
+}
+
+.agent-central-docked .centered-chat-model-dropdown {
+	left: 0;
+	width: min(280px, 100%);
+}
+
+/* theme colours for the side bar controls (readable in light themes too) */
+.agent-central-docked .centered-chat-provider-select,
+.agent-central-docked .centered-chat-model-picker-btn {
+	background: var(--vscode-dropdown-background, rgba(255, 255, 255, 0.05));
+	border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+}
+
+@container agent-central-side (min-width: 460px) {
+	.agent-central-docked .centered-chat-popup-toolbar {
+		grid-template-columns: auto minmax(0, max-content) minmax(0, max-content) 1fr auto;
+		grid-template-areas: "attach provider model . right";
+	}
+
+	.agent-central-docked .centered-chat-provider-select {
+		max-width: 170px;
+	}
+
+	.agent-central-docked .centered-chat-model-picker-btn {
+		max-width: 220px;
+	}
 }

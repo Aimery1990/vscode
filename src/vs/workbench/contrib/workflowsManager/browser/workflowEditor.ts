@@ -12795,7 +12795,7 @@ export class WorkflowEditor extends EditorPane {
 		const tip = locked
 			? 'This workflow is locked. Unlock it to build or change it with AI.'
 			: 'Build with AI (describe in the AI chat on the right what to create or change; the AI draws it on this canvas)';
-		// CI-147: an accent tile (the theme's primary button colours) with a single-star icon, so it is easy to find
+		// CI-147: a highlighted tile (accent-tinted background and border) with the AnyAgent logo, so it is easy to find
 		const btn = append(grid, $<HTMLButtonElement>(`button.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent${this._isToolbarCompact ? '.compact-item' : ''}`, {
 			type: 'button',
 			'data-role': 'workflow-build-with-ai-btn',
@@ -12803,7 +12803,7 @@ export class WorkflowEditor extends EditorPane {
 			title: tip
 		}));
 		btn.disabled = locked;
-		append(btn, $('span' + ThemeIcon.asCSSSelector(Codicon.starFull)));
+		append(btn, $('span.wf-build-ai-logo', { 'aria-hidden': 'true' }));
 		if (!this._isToolbarCompact) {
 			append(btn, $('.item-label')).textContent = 'Build with AI';
 		}

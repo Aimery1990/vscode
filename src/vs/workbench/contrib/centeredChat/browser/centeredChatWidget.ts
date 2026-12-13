@@ -2349,8 +2349,10 @@ export class CenteredChatWidget extends Disposable {
 		// New Chat Button
 		const newChatBtn = append(controls, $('button.centered-chat-header-btn'));
 		append(newChatBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.add)));
-		append(newChatBtn, $('span', {}, 'New Chat'));
-		newChatBtn.title = 'Start a fresh conversation';
+		append(newChatBtn, $('span.centered-chat-header-btn-label', {}, 'New Chat'));
+		// CI-147: in the side bar the label hides when narrow (icon only), so the tooltip names the action
+		newChatBtn.title = this.dockedHost ? 'New Chat' : 'Start a fresh conversation';
+		newChatBtn.setAttribute('aria-label', 'New Chat');
 		this.viewDisposables.add(addDisposableListener(newChatBtn, 'click', (e) => {
 			e.stopPropagation();
 			this.startNewSession();
@@ -2359,8 +2361,9 @@ export class CenteredChatWidget extends Disposable {
 		// History Button
 		const historyBtn = append(controls, $('button.centered-chat-header-btn'));
 		append(historyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.history)));
-		append(historyBtn, $('span', {}, 'History'));
-		historyBtn.title = 'View and switch conversation history';
+		append(historyBtn, $('span.centered-chat-header-btn-label', {}, 'History'));
+		historyBtn.title = this.dockedHost ? 'History' : 'View and switch conversation history';
+		historyBtn.setAttribute('aria-label', 'History');
 		this.viewDisposables.add(addDisposableListener(historyBtn, 'click', (e) => {
 			e.stopPropagation();
 			this.toggleHistoryDropdown();
@@ -2368,11 +2371,9 @@ export class CenteredChatWidget extends Disposable {
 
 		// Zen Toggle (Collapse) Button
 		const toggleZenBtn = append(controls, $('.centered-chat-popup-zen-btn'));
-		if (this.dockedHost) {
-			toggleZenBtn.style.display = 'none';
-		}
 		toggleZenBtn.style.cursor = 'pointer';
-		toggleZenBtn.style.display = 'flex';
+		// CI-147: the side bar view has no zen (collapse) mode
+		toggleZenBtn.style.display = this.dockedHost ? 'none' : 'flex';
 		toggleZenBtn.style.alignItems = 'center';
 		toggleZenBtn.style.justifyContent = 'center';
 		const zenIcon = append(toggleZenBtn, $('span.codicon.codicon-chrome-minimize'));

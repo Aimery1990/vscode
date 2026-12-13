@@ -9105,23 +9105,36 @@ Node Component Palette & Configuration Modal
 	grid-column: 1 / -1;
 }
 
-/* CI-147: the accent tile (the theme's primary button colours: readable in dark and light themes) */
+/*
+ * CI-147: the highlighted tile with the AnyAgent logo (resources/AnyAgent-logo-squircle.svg): a subtle accent-tinted
+ * background and an accent border, so the logo keeps its own colours in dark and light themes
+ */
 .workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent {
-	background: var(--vscode-button-background, #0e639c);
-	border: 1px solid var(--vscode-button-background, #0e639c);
-	color: var(--vscode-button-foreground, #ffffff);
+	background: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 14%, transparent);
+	border: 1px solid color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 70%, transparent);
+	color: var(--vscode-foreground, #cccccc);
 	font-weight: 600;
-	box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-button-background, #0e639c) 35%, transparent), 0 2px 8px color-mix(in srgb, var(--vscode-button-background, #0e639c) 35%, transparent);
+	box-shadow: 0 1px 6px color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 22%, transparent);
 }
 
-.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent .codicon,
 .workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent .item-label {
-	color: var(--vscode-button-foreground, #ffffff);
+	color: var(--vscode-foreground, #cccccc);
 }
 
 .workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent:not(:disabled):hover {
-	background: var(--vscode-button-hoverBackground, #1177bb);
-	border-color: var(--vscode-button-hoverBackground, #1177bb);
+	background: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 24%, transparent);
+	border-color: var(--vscode-focusBorder, #3b82f6);
+}
+
+.workflow-toolbar-item.wf-build-ai-btn .wf-build-ai-logo {
+	display: block;
+	flex: none;
+	width: 20px;
+	height: 20px;
+	background-image: url('./AnyAgent-logo-squircle.svg');
+	background-repeat: no-repeat;
+	background-position: center;
+	background-size: contain;
 }
 
 .workflow-toolbar-item.wf-build-ai-btn:disabled,
@@ -9134,9 +9147,13 @@ Node Component Palette & Configuration Modal
 	color: var(--vscode-disabledForeground, #888888);
 }
 
-.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent:disabled .codicon,
 .workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent:disabled .item-label {
 	color: var(--vscode-disabledForeground, #888888);
+}
+
+.workflow-toolbar-item.wf-build-ai-btn:disabled .wf-build-ai-logo {
+	filter: grayscale(1);
+	opacity: 0.6;
 }
 
 .wf-canvas-lock-badge {
