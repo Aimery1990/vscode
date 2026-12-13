@@ -18,6 +18,7 @@ import { runAgentLoop } from './agentLoopEngine.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
+import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 
 /*
  * CI-140: one run of an AI Agent card (ticket run, the card's Run, a workflow node). Builds the card's own system
@@ -109,6 +110,10 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 		}
 	} else {
 		lines.push('You may only read: you cannot change anything.');
+	}
+	if (toolIds.includes('anyagent_edit_workflow')) {
+		// CI-144: building a workflow from a description
+		lines.push(WORKFLOW_BUILD_GUIDANCE);
 	}
 	lines.push(`You cannot run this ticket, change your own card ("${input.cardLabel}") or read credential values.`);
 	lines.push('Do the real work with your tools. If the goal asks you to create, change, delete or run something, call the tool that does it; never describe the work in your answer instead of doing it. Never say you created, changed, deleted or ran something unless a tool call for it succeeded in this run (a call that returned an error or "Not run" did nothing). Name tickets, templates and workflows by the real IDs the tool results gave you; never invent an ID. The card itself lists what your tool calls changed, so your answer is a short summary of the result for the people and the later cards that read it.');
@@ -260,6 +265,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					}
 					if (call.name === 'anyagent_execute_workflow') {
 						found.forEach(f => startedWorkflowRunIds.add(f.id));
+					} else if (call.name === 'anyagent_run_ticket') {
+						// CI-144: a workflow ticket's run (its runId) was started by this agent too
+						const runId = /"runId":\s*"([^"]+)"/.exec(text)?.[1];
+						if (runId) {
+							startedWorkflowRunIds.add(runId);
+						}
 					}
 				}
 				return { text: maskToolText(text), isError };

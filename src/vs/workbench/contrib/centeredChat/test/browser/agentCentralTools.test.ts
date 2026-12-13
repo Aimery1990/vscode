@@ -22,6 +22,7 @@ suite('CI-136 Agent Central tool list', () => {
 		'anyagent_check_ticket_relations', 'anyagent_run_ticket', 'anyagent_operate_ticket_table', 'anyagent_manage_attachments',
 		'anyagent_list_custom_modules', 'anyagent_generate_custom_module', 'anyagent_toggle_custom_module_status',
 		'anyagent_delete_custom_module', 'anyagent_list_credentials',
+		'anyagent_get_workflow_context', 'anyagent_get_workflow', 'anyagent_edit_workflow',
 		'anyagent_execute_workflow', 'anyagent_get_workflow_state', 'anyagent_resume_workflow_step', 'anyagent_stop_workflow',
 		'CREATE_TICKETS', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'GET_PRIMITIVES_CATALOG'
 	];
@@ -32,9 +33,9 @@ suite('CI-136 Agent Central tool list', () => {
 		return { getTool: id => map.get(id), getAllToolsIncludingDisabled: () => map.values() };
 	};
 
-	test('the list has all 29 AnyAgent tools, each once', () => {
+	test('the list has all 32 AnyAgent tools, each once', () => {
 		assert.deepStrictEqual([...AGENT_CENTRAL_TOOL_IDS].sort(), [...EXPECTED].sort());
-		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 29);
+		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 32);
 	});
 
 	test('every registered listed tool is given; an unregistered one is skipped; another anyagent_* tool is added; other tools are not', () => {
@@ -54,5 +55,9 @@ suite('CI-136 Agent Central tool list', () => {
 		assert.match(prompt, /Files in a ticket's Attachment card: anyagent_manage_attachments/);
 		assert.match(prompt, /Workflow runs: anyagent_execute_workflow to start, anyagent_get_workflow_state to watch, anyagent_resume_workflow_step .*anyagent_stop_workflow to stop/);
 		assert.match(prompt, /They need no running workflow, but they take workspace_uri = the absolute workspace folder path/);
+		// CI-144: building a workflow from a description
+		assert.match(prompt, /Workflow canvases: anyagent_get_workflow_context .* anyagent_edit_workflow to build or change/);
+		assert.match(prompt, /BUILDING A WORKFLOW FROM A DESCRIPTION/);
+		assert.match(prompt, /What I added that you didn't mention/);
 	});
 });

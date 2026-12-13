@@ -100,6 +100,12 @@ export function changesFromToolResult(tool: string, args: Readonly<Record<string
 			const what = status ? `Status ${status}` : (keys.length ? keys.slice(0, 3).join(', ') + (keys.length > 3 ? ', ...' : '') : 'changed');
 			return [ticket('changed', id, tool, undefined, what, str(r.ticket_path))];
 		}
+		case 'anyagent_edit_workflow': {
+			// CI-144: the workflow canvas of a ticket
+			const id = str(r.ticket_id) ?? str(args.ticket_id);
+			const n = Array.isArray(r.done) ? r.done.length : 0;
+			return id ? [ticket('changed', id, tool, undefined, `workflow canvas (${n} change${n === 1 ? '' : 's'})`)] : [];
+		}
 		case 'anyagent_manage_attachments':
 		case 'anyagent_operate_ticket_table': {
 			const id = str(r.ticket_id) ?? str(args.ticket_id);

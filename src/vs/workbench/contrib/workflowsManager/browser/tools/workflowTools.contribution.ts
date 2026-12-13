@@ -15,6 +15,9 @@ import { ICustomModulesService } from '../../../customModules/common/customModul
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { runTicketWithChildren } from '../runTicketWithChildren.js';
 import { setAiAgentRunToolHost } from '../aiAgentRunTools.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { ICredentialVaultService } from '../../../customModules/common/credentialVault.js';
+import { EditWorkflowTool, GetWorkflowContextTool, GetWorkflowTool, IWorkflowCanvasToolDeps } from './workflowCanvasTools.js';
 import {
 	ExecuteWorkflowTool,
 	GetWorkflowStateTool,
@@ -90,6 +93,21 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 		// anyagent_run_ticket (reference name RUN_TICKETS): offered to the in-app AI (centeredChatWidget)
 		registerSafe(runTicketTool.getToolData(), runTicketTool);
 		registerSafe(getCatalogTool.getToolData(), getCatalogTool);
+
+		// CI-144: read, build and change a workflow canvas; read what is around it first
+		instantiationService.invokeFunction(accessor => {
+			const vault = accessor.get(ICredentialVaultService);
+			const canvasDeps: IWorkflowCanvasToolDeps = {
+				resolver: ticketEngine,
+				fileService: accessor.get(IFileService),
+				notificationService: accessor.get(INotificationService),
+				resolveIOContract: data => executionService.resolveWorkflowIOContract(data),
+				listCredentialNames: () => vault.listNames()
+			};
+			for (const tool of [new GetWorkflowContextTool(canvasDeps), new GetWorkflowTool(canvasDeps), new EditWorkflowTool(canvasDeps)]) {
+				registerSafe(tool.getToolData(), tool);
+			}
+		});
 	}
 }
 

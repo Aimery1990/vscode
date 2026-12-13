@@ -21,6 +21,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
@@ -3369,7 +3370,10 @@ WHICH TOOL FOR WHAT:
 - Rows of a Data Table card: anyagent_operate_ticket_table.
 - Files in a ticket's Attachment card: anyagent_manage_attachments.
 - Workflow runs: anyagent_execute_workflow to start, anyagent_get_workflow_state to watch, anyagent_resume_workflow_step to continue a paused or waiting run, anyagent_stop_workflow to stop. Only start or stop a run when the user asks.
+- Workflow canvases: anyagent_get_workflow_context (what is around it) and anyagent_get_workflow (the canvas) to read, anyagent_edit_workflow to build or change nodes, links, conditions and cards. A run of a workflow ticket through anyagent_run_ticket returns its runId for anyagent_get_workflow_state / anyagent_stop_workflow.
 - CREATE_TICKETS, GET_TICKET, GET_TICKETS, GET_OUTPUTS, GET_PRIMITIVES_CATALOG: the same functions Python steps use. They need no running workflow, but they take workspace_uri = the absolute workspace folder path (from anyagent_list_workspaces), not a code or name.
+
+${WORKFLOW_BUILD_GUIDANCE}
 
 CRITICAL PARAMETER DISCIPLINE:
 When the user context contains a structured tag like [Workspace: <WSP> | Ticket: <TICKET_ID> | Target: <FIELD>] or [Ticket: <TICKET_ID> | Target: <FIELD>]:

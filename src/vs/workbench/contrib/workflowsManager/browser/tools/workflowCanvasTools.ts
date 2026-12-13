@@ -1,0 +1,417 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { localize } from '../../../../../nls.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
+import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
+import { TicketWorklogStorage } from '../../../workspacesExplorer/browser/ticketWorklogStorage.js';
+import { readCanvasLock } from '../../common/workflowCanvasLock.js';
+import { IWorkflowIOContract } from '../../common/workflowExecutionModel.js';
+import { isWorkflowTicketType } from '../../common/workflowTicketRun.js';
+import { applySubWorkflowMetadataToTicketMd, buildSubWorkflowTicketMetadata, getSubWorkflowDefinitionUri, normalizeSubWorkflowDefinition, serializeSubWorkflowDefinition } from '../../common/subWorkflowTicket.js';
+import { aiWorkflowCardTypes, applyWorkflowEdits, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, HUMAN_PAUSE_TITLE_WORDS, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
+import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
+import { guardCanvasWrite, reportBlockedCanvasWrite } from '../workflowCanvasLockGuard.js';
+
+/*
+ * CI-144 (ANYAG-0628): the AI reads, builds and changes a workflow's canvas:
+ * - anyagent_get_workflow_context: what is around the workflow (its files, the tickets next to it, Sub-Workflows, card
+ *   types, credential names) before it plans a flow;
+ * - anyagent_get_workflow: the canvas (nodes, links, cards, variables, the lock and the problems of the graph);
+ * - anyagent_edit_workflow: a list of operations, all or nothing, refused on a locked canvas, written the way the
+ *   canvas writes its file (an open canvas reloads it).
+ */
+
+export const GetWorkflowToolId = 'anyagent_get_workflow';
+export const EditWorkflowToolId = 'anyagent_edit_workflow';
+export const GetWorkflowContextToolId = 'anyagent_get_workflow_context';
+
+/** Who the tools write as (work log, lock warnings). */
+const SOURCE = 'AI tool anyagent_edit_workflow';
+
+/** Finds a workspace and a ticket folder the way the other anyagent_* tools do (TicketDataEngine). */
+export interface IWorkflowTicketResolver {
+	findWorkspaceUri(workspaceId?: string, ticketId?: string): Promise<URI | undefined>;
+	resolveTicketPaths(workspaceUri: URI, ticketIdOrPath: string): Promise<{ readonly folderUri: URI; readonly ticketId: string; readonly ticketType: string } | undefined>;
+}
+
+export interface IWorkflowCanvasToolDeps {
+	readonly resolver: IWorkflowTicketResolver;
+	readonly fileService: IFileService;
+	readonly notificationService?: INotificationService;
+	/** The inputs / outputs of a Sub-Workflow from its nodes (the run engine's `resolveWorkflowIOContract`). */
+	readonly resolveIOContract?: (data: { nodes: unknown[]; links: unknown[] }) => Pick<IWorkflowIOContract, 'inputs' | 'outputs'>;
+	readonly listCredentialNames?: () => Promise<readonly IWorkflowContextCredentialNames[]>;
+}
+
+const WORKSPACE_ID_DESCRIPTION = 'The workspace: its code (e.g. \'FNDJ1\'), root ticket ID, name or absolute folder path. Optional: left out, it is found from the ticket ID\'s prefix, else the current workspace is used.';
+const TICKET_ID_DESCRIPTION = 'The workflow ticket (type workflow) or Sub-Workflow ticket (type sub_workflow): its ID (e.g. \'DEMO-0005\') or Ticket Path (e.g. \'DEMO-0001/DEMO-0005\').';
+
+function toolResult(data: unknown, message?: string): IToolResult {
+	return { content: [{ kind: 'text', value: JSON.stringify(data, undefined, 2) }], toolResultMessage: message };
+}
+
+function toolError(errorMessage: string, data?: Record<string, unknown>): IToolResult {
+	return {
+		content: [{ kind: 'text', value: JSON.stringify({ error: errorMessage, ...(data ?? {}) }, undefined, 2) }],
+		toolResultError: errorMessage,
+		toolResultMessage: `Error: ${errorMessage}`
+	};
+}
+
+function errorText(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}
+
+interface IWorkflowTarget {
+	readonly workspaceUri: URI;
+	readonly folder: URI;
+	readonly ticketId: string;
+	readonly ticketType: string;
+	readonly kind: 'workflow' | 'sub_workflow';
+	readonly fileUri: URI;
+}
+
+/** The workflow ticket a call names, or the error text. */
+async function resolveWorkflowTarget(resolver: IWorkflowTicketResolver, params: Record<string, unknown> | undefined): Promise<IWorkflowTarget | string> {
+	const ticketRef = typeof params?.ticket_id === 'string' ? params.ticket_id.trim() : '';
+	if (!ticketRef) {
+		return '\'ticket_id\' is required: the workflow ticket\'s ID or Ticket Path.';
+	}
+	const workspaceId = typeof params?.workspace_id === 'string' && params.workspace_id.trim() ? params.workspace_id.trim() : undefined;
+	const workspaceUri = await resolver.findWorkspaceUri(workspaceId, ticketRef);
+	if (!workspaceUri) {
+		return `Workspace '${workspaceId ?? ''}' was not found.`;
+	}
+	const paths = await resolver.resolveTicketPaths(workspaceUri, ticketRef);
+	if (!paths) {
+		return `Ticket '${ticketRef}' was not found in workspace '${workspaceId ?? workspaceUri.fsPath}'.`;
+	}
+	const sub = isSubWorkflowTicketType(paths.ticketType);
+	if (!sub && !isWorkflowTicketType(paths.ticketType)) {
+		return `${paths.ticketId} is a ${paths.ticketType || 'plain'} ticket, not a workflow: only tickets of type workflow or sub_workflow have a canvas. Create one with anyagent_create_ticket (ticket_type 'workflow').`;
+	}
+	return {
+		workspaceUri,
+		folder: paths.folderUri,
+		ticketId: paths.ticketId,
+		ticketType: paths.ticketType,
+		kind: sub ? 'sub_workflow' : 'workflow',
+		fileUri: sub ? getSubWorkflowDefinitionUri(paths.folderUri) : URI.joinPath(paths.folderUri, '.agents', 'workflow_flowchart.json')
+	};
+}
+
+async function readCanvas(fileService: IFileService, fileUri: URI): Promise<{ exists: boolean; raw: unknown; unreadable?: boolean }> {
+	if (!await fileService.exists(fileUri)) {
+		return { exists: false, raw: undefined };
+	}
+	const text = (await fileService.readFile(fileUri)).value.toString();
+	try {
+		return { exists: true, raw: JSON.parse(text) };
+	} catch {
+		return { exists: true, raw: undefined, unreadable: true };
+	}
+}
+
+// -------------------------------------------------------------
+// anyagent_get_workflow
+// -------------------------------------------------------------
+export class GetWorkflowTool implements IToolImpl {
+
+	constructor(private readonly deps: IWorkflowCanvasToolDeps) { }
+
+	getToolData(): IToolData {
+		return {
+			id: GetWorkflowToolId,
+			toolReferenceName: 'getWorkflow',
+			displayName: localize('workflow.tool.getWorkflow.displayName', "Read Workflow Canvas"),
+			userDescription: localize('workflow.tool.getWorkflow.userDescription', "Read the nodes, links and cards of a workflow canvas (read-only)"),
+			modelDescription: 'Read the canvas of a workflow ticket (or Sub-Workflow ticket) from its file; nothing needs to be open on screen and nothing is changed. Returns: kind (workflow / sub_workflow), locked (true: the canvas is locked and cannot be changed until a person unlocks it), start_node (the id of the Start node or null), nodes (id, title, shape: start / end / step / decision / rect / circle, description: the plain words of what the step should do, position {x, y}, size, cards: the components of the node in run order, each {id, title, type, variable: its output variable, settings: its key settings (secrets masked), disabled, ignore_error}, other_steps: older Python lines or variable steps that are not cards, variables: the node variables {name, initial_value, expression}, imported_tickets, waits_for_person_by_title: true when the title makes every run stop there for a person), links (id, from, to, condition) and warnings (unreachable nodes, dead ends, loops without an exit, missing Start, links to missing nodes, nodes that wait for a person because of their title, cards missing a required setting, two cards with the same variable). Read it before you change a canvas with anyagent_edit_workflow, and to explain what a workflow does.',
+			source: ToolDataSource.Internal,
+			canBeReferencedInPrompt: true,
+			icon: Codicon.typeHierarchy,
+			inputSchema: {
+				type: 'object',
+				properties: {
+					workspace_id: { type: 'string', description: WORKSPACE_ID_DESCRIPTION },
+					ticket_id: { type: 'string', description: TICKET_ID_DESCRIPTION }
+				},
+				required: ['ticket_id']
+			}
+		};
+	}
+
+	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
+		const tid = String(context.parameters?.ticket_id ?? '');
+		return {
+			invocationMessage: localize('workflow.tool.getWorkflow.invoking', "Reading workflow {0}...", tid),
+			pastTenseMessage: localize('workflow.tool.getWorkflow.done', "Read workflow {0}", tid)
+		};
+	}
+
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
+		try {
+			const target = await resolveWorkflowTarget(this.deps.resolver, invocation.parameters);
+			if (typeof target === 'string') {
+				return toolError(target);
+			}
+			const file = await readCanvas(this.deps.fileService, target.fileUri);
+			if (file.unreadable) {
+				return toolError(`The canvas file of ${target.ticketId} (${target.fileUri.path.split('/').slice(-2).join('/')}) is not valid JSON; open the workflow on the canvas to repair it.`);
+			}
+			const described = describeWorkflowForAi(file.raw ?? { nodes: [], links: [] }, target.kind);
+			return toolResult({
+				ticket_id: target.ticketId,
+				...(file.exists ? {} : { note: 'This workflow has no canvas file yet: it is empty. anyagent_edit_workflow creates it (with a Start node when you add none).' }),
+				...described
+			}, `Workflow ${target.ticketId}: ${described.node_count} node(s), ${described.link_count} link(s)${described.locked ? ' (locked)' : ''}`);
+		} catch (err) {
+			return toolError(errorText(err));
+		}
+	}
+}
+
+// -------------------------------------------------------------
+// anyagent_edit_workflow
+// -------------------------------------------------------------
+
+const EDIT_DESCRIPTION = [
+	'Build or change the canvas of a workflow ticket (or Sub-Workflow ticket) with a list of operations, applied ALL OR NOTHING: every operation is checked first; if one is wrong, nothing is changed and the error names the operation. The canvas is written the way the canvas itself saves it; a canvas open on screen shows the change right away.',
+	'Read the canvas first (anyagent_get_workflow) and, for a new flow, the context (anyagent_get_workflow_context).',
+	'A LOCKED canvas (locked: true) is refused: nothing is changed; tell the user to unlock it with the Lock button on the canvas toolbar.',
+	`Operations (field "op"): ${WORKFLOW_EDIT_OPS.join(', ')}.`,
+	'- add_node {id?, title, shape?, description?, position?, variables?, cards?}: shape start / end / step / decision (default step; a title "Start" or "End" without shape makes a circle). id: your own id for the new node (letters, digits, _, -), so later operations of the SAME call can link it (e.g. add_node id "fetch", then add_link from "start" to "fetch"). description: the plain words of what this step should do; it is shown under the title on the canvas and people can edit it. position {x, y}: leave it out and the node is placed under the node that links to it (top to bottom, never on another node). variables: node variables [{name, initial_value, expression}], e.g. a loop counter {name: "attempt", initial_value: "0", expression: "+= 1"} (updated each time the node runs). cards: like add_card without node.',
+	'- update_node {node, title?, shape?, description? ("" clears it), position?, variables? (replaces them)}. remove_node {node}: also removes its links.',
+	'- add_link {from, to, condition?, id?}. remove_link {link} or {from, to}. set_link_condition {link} or {from, to}, condition ("" removes it).',
+	'- add_card {node, type, title, variable?, settings?, ignore_error?, disabled?, index?}. update_card {node, card (id or title), title?, variable?, settings?, ignore_error?, disabled?}. remove_card {node, card}. type: one of ' + aiWorkflowCardTypes().join(', ') + ' (one-line help and settings of each: anyagent_get_workflow_context card_types). variable: the card\'s output variable (a Python name; default from the title, e.g. title "Fetch Jobs" -> fetch_jobs); later nodes use it as {fetch_jobs}, in Python as fetch_jobs or TICKET_CONTEXT["Fetch Jobs"]. settings: the card\'s settings, e.g. python {"pythonCode": "OUTPUT = len(jobs)"}, shell {"shellScript": "ls"}, http_request {"httpUrl": "https://...", "httpMethod": "GET"}, prompt {"defaultContent": "Summarize {fetch_jobs}"}, sub_workflow {"subWorkflowId": "DEMO-0007", "subWorkflowInputs": {"query": "{query}"}}; Inputs (type parameters) {"parameters": [{"name": "city", "default_value": "Boston"}]}; Output (type output) {"outputSpecs": [{"name": "summary", "value": "{summary_text}"}]}; Action Buttons (type button_group, a person decides) {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "..."}. Secrets only as {{credential:Title/item}} or a {variable}. ignore_error true: a reported error of the card does not fail the node.',
+	'Node ids are given by anyagent_get_workflow; a node may also be named by its title when the title is unique.',
+	'SKELETON: when the user asks only for the flow / the frame / the logic, add nodes with a title and a description and link them, without cards; the cards can be added later.',
+	'Link conditions: no condition on all outgoing links of a node = they all run at the same time; "fail" / "no" / "reject" / "false" = only when the node before failed or was rejected (the error branch); "yes" / "ok" / "always" / "success" / "true" / "pass" / "continue" always pass; other text is a Python expression over the variables, e.g. "attempt < 3". A loop is a link back to an earlier node: give it an exit (a conditioned link out, e.g. "attempt >= 3") and a conditioned link back (e.g. "attempt < 3").',
+	`IMPORTANT run rule: a node whose title contains ${HUMAN_PAUSE_TITLE_WORDS.map(w => `"${w}"`).join(', ')} (any case, also inside words like "Reviewer") stops EVERY run at that node and waits for a person to click Approve, Reject or Proceed, before its cards run. Use these words in a title only where a person should approve; otherwise say e.g. "Check results" instead of "Review results".`,
+	'Returns: done (what each operation did), created (the ids of new nodes, links and cards with their variables), the nodes and links after the change, and warnings (no Start, unreachable nodes, dead ends, loops without an exit or without conditions, nodes that wait for a person because of their title, cards missing a required setting, two cards with the same variable). Fix the warnings that are mistakes with another call.'
+].join('\n');
+
+export class EditWorkflowTool implements IToolImpl {
+
+	constructor(private readonly deps: IWorkflowCanvasToolDeps) { }
+
+	getToolData(): IToolData {
+		return {
+			id: EditWorkflowToolId,
+			toolReferenceName: 'editWorkflow',
+			displayName: localize('workflow.tool.editWorkflow.displayName', "Edit Workflow Canvas"),
+			userDescription: localize('workflow.tool.editWorkflow.userDescription', "Add, change or remove nodes, links and cards of a workflow canvas"),
+			modelDescription: EDIT_DESCRIPTION,
+			source: ToolDataSource.Internal,
+			canBeReferencedInPrompt: true,
+			icon: Codicon.editSession,
+			inputSchema: {
+				type: 'object',
+				properties: {
+					workspace_id: { type: 'string', description: WORKSPACE_ID_DESCRIPTION },
+					ticket_id: { type: 'string', description: TICKET_ID_DESCRIPTION },
+					operations: {
+						type: 'array',
+						description: 'The operations, applied in order, all or nothing (see the tool description).',
+						items: {
+							type: 'object',
+							properties: {
+								op: { type: 'string', enum: [...WORKFLOW_EDIT_OPS] },
+								id: { type: 'string', description: 'add_node / add_link: your own id for the new node or link.' },
+								node: { type: 'string', description: 'The node id (or its unique title).' },
+								title: { type: 'string' },
+								shape: { type: 'string', enum: ['start', 'end', 'step', 'decision', 'rect', 'circle', 'round-rect', 'diamond'] },
+								description: { type: 'string', description: 'What the step should do, in plain words (shown on the canvas under the title).' },
+								position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+								variables: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, initial_value: { type: 'string' }, expression: { type: 'string' } } } },
+								cards: { type: 'array', items: { type: 'object' }, description: 'add_node: cards to put into the new node ({type, title, variable, settings, ignore_error, disabled}).' },
+								from: { type: 'string' },
+								to: { type: 'string' },
+								link: { type: 'string', description: 'A link id.' },
+								condition: { type: 'string' },
+								card: { type: 'string', description: 'A card id or title within the node.' },
+								type: { type: 'string', enum: aiWorkflowCardTypes() },
+								variable: { type: 'string' },
+								settings: { type: 'object' },
+								ignore_error: { type: 'boolean' },
+								disabled: { type: 'boolean' },
+								index: { type: 'number', description: 'add_card: the place in the node (0 = first); default last.' }
+							},
+							required: ['op']
+						}
+					},
+					worklog_record: { type: 'object', description: 'Optional: {user_request, update_summary, update_details, update_conclusion} for the ticket\'s work log. Each change is written to the work log anyway.' }
+				},
+				required: ['ticket_id', 'operations']
+			}
+		};
+	}
+
+	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
+		const tid = String(context.parameters?.ticket_id ?? '');
+		const n = Array.isArray(context.parameters?.operations) ? context.parameters.operations.length : 0;
+		return {
+			invocationMessage: localize('workflow.tool.editWorkflow.invoking', "Changing workflow {0} ({1} operation(s))...", tid, n),
+			pastTenseMessage: localize('workflow.tool.editWorkflow.done', "Changed workflow {0}", tid)
+		};
+	}
+
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
+		try {
+			const params = invocation.parameters as Record<string, unknown> | undefined;
+			const target = await resolveWorkflowTarget(this.deps.resolver, params);
+			if (typeof target === 'string') {
+				return toolError(target);
+			}
+			const { fileService } = this.deps;
+			const file = await readCanvas(fileService, target.fileUri);
+			if (file.unreadable) {
+				return toolError(`The canvas file of ${target.ticketId} is not valid JSON; nothing was changed. Open the workflow on the canvas to repair it.`);
+			}
+			const lock = readCanvasLock(file.raw);
+			if (lock.locked) {
+				await reportBlockedCanvasWrite(fileService, target.fileUri, { source: SOURCE, change: 'edit the canvas', notificationService: this.deps.notificationService });
+				return toolError(`Workflow ${target.ticketId} is locked${lock.lockedBy ? ` (locked by ${lock.lockedBy}${lock.lockedAt ? ` at ${lock.lockedAt}` : ''})` : ''}, so its canvas cannot be changed; nothing was changed. Ask the user to unlock it with the Lock button on the canvas toolbar, then try again.`, { locked: true, ticket_id: target.ticketId });
+			}
+			let base: unknown = file.raw;
+			if (target.kind === 'workflow' && !file.exists) {
+				base = emptyWorkflowCanvas();
+			}
+			const canvasPart = target.kind === 'sub_workflow' ? { nodes: (base as { nodes?: unknown })?.nodes ?? [], links: (base as { links?: unknown })?.links ?? [] } : base;
+			const result = applyWorkflowEdits(canvasPart, params?.operations);
+			if (!result.ok || !result.data) {
+				return toolError(result.error ?? 'The operations could not be applied; nothing was changed.', { ticket_id: target.ticketId });
+			}
+			const next = result.data;
+			if (target.kind === 'workflow') {
+				await guardCanvasWrite(fileService, target.fileUri, next, { source: SOURCE, notificationService: this.deps.notificationService });
+				await fileService.writeFile(target.fileUri, VSBuffer.fromString(JSON.stringify(next)));
+			} else {
+				await this._writeSubWorkflow(target, base, next);
+			}
+			await this._log(target, params?.worklog_record, result.done);
+			const warnings = checkWorkflowGraph(next);
+			const summary = {
+				success: true,
+				ticket_id: target.ticketId,
+				kind: target.kind,
+				done: result.done,
+				created: result.created,
+				...(result.placed.length ? { placed_automatically: result.placed } : {}),
+				nodes: next.nodes.map(n => ({ id: String(n.id), title: String(n.label), shape: n.type === 'diamond' ? 'decision' : n.type === 'circle' ? String(n.label).trim().toLowerCase() === 'start' ? 'start' : 'end' : 'step', cards: Array.isArray(n.pipeline) ? n.pipeline.length : 0, ...(typeof n.description === 'string' ? { description: n.description } : {}) })),
+				links: next.links.map(l => ({ id: String(l.id), from: String(l.from), to: String(l.to), ...(typeof l.label === 'string' && l.label ? { condition: l.label } : {}) })),
+				warnings
+			};
+			return toolResult(summary, `Changed workflow ${target.ticketId}: ${result.done.length} operation(s), ${next.nodes.length} node(s), ${next.links.length} link(s)${warnings.length ? `, ${warnings.length} warning(s)` : ''}`);
+		} catch (err) {
+			return toolError(`${errorText(err)} Nothing was changed.`);
+		}
+	}
+
+	/** A Sub-Workflow keeps its canvas in its definition: nodes, links and the inputs / outputs they give, plus the ticket.md summary. */
+	private async _writeSubWorkflow(target: IWorkflowTarget, base: unknown, next: { nodes: unknown[]; links: unknown[] }): Promise<void> {
+		const { fileService } = this.deps;
+		const def = normalizeSubWorkflowDefinition(base ?? { nodes: [] }, target.ticketId) ?? normalizeSubWorkflowDefinition({ nodes: [] }, target.ticketId)!;
+		def.nodes = next.nodes;
+		def.links = next.links;
+		def.nodeIds = next.nodes.map(n => String((n as { id?: unknown }).id));
+		if (this.deps.resolveIOContract) {
+			const io = this.deps.resolveIOContract({ nodes: next.nodes, links: next.links });
+			def.inputs = io.inputs;
+			def.outputs = io.outputs;
+		}
+		def.updatedAt = Date.now();
+		const text = serializeSubWorkflowDefinition(def);
+		await guardCanvasWrite(fileService, target.fileUri, JSON.parse(text), { source: SOURCE, notificationService: this.deps.notificationService });
+		await fileService.writeFile(target.fileUri, VSBuffer.fromString(text));
+		const ticketMd = URI.joinPath(target.folder, '.agents', 'ticket.md');
+		try {
+			const content = (await fileService.readFile(ticketMd)).value.toString();
+			const updated = applySubWorkflowMetadataToTicketMd(content, buildSubWorkflowTicketMetadata(def));
+			if (updated !== content) {
+				await fileService.writeFile(ticketMd, VSBuffer.fromString(updated));
+			}
+		} catch {
+			// the summary in ticket.md is refreshed by the next canvas save
+		}
+	}
+
+	private async _log(target: IWorkflowTarget, record: unknown, done: readonly string[]): Promise<void> {
+		const r = (record && typeof record === 'object' ? record : {}) as Record<string, unknown>;
+		const text = (v: unknown) => Array.isArray(v) ? v.map(x => `- ${String(x)}`).join('\n') : typeof v === 'string' ? v : undefined;
+		try {
+			await new TicketWorklogStorage(this.deps.fileService).saveWorklog(target.folder, {
+				...(text(r.user_request) ? { user_request: text(r.user_request) } : {}),
+				update_summary: text(r.update_summary) ?? `AI changed the workflow canvas of ${target.ticketId}`,
+				update_details: [text(r.update_details), ...done.map(d => `- ${d}`)].filter(Boolean).join('\n'),
+				...(text(r.update_conclusion) ? { update_conclusion: text(r.update_conclusion) } : {}),
+				update_by: 'AI Agent'
+			});
+		} catch {
+			// the canvas is saved; the work log entry is best effort
+		}
+	}
+}
+
+// -------------------------------------------------------------
+// anyagent_get_workflow_context
+// -------------------------------------------------------------
+export class GetWorkflowContextTool implements IToolImpl {
+
+	constructor(private readonly deps: IWorkflowCanvasToolDeps) { }
+
+	getToolData(): IToolData {
+		return {
+			id: GetWorkflowContextToolId,
+			toolReferenceName: 'getWorkflowContext',
+			displayName: localize('workflow.tool.getWorkflowContext.displayName', "Read Workflow Context"),
+			userDescription: localize('workflow.tool.getWorkflowContext.userDescription', "Read what is around a workflow: its files, nearby tickets, sub-workflows, card types and credential names"),
+			modelDescription: 'Read what you need to know BEFORE you plan or build a workflow (read-only): the files in the workflow ticket\'s folder (name, size, a short preview of small text files; files that usually hold secrets, such as .env or keys, are listed by name only and never read), its parent ticket, the tickets next to it (siblings) and its child tickets, the Sub-Workflows inside it with their inputs and outputs and how to call them, the card types a node can hold (card_types: type, name, what it is for, its settings; * = needed to run), the NAMES of the user\'s credentials with their {{credential:Title/item}} reference (never a value), and the rules of a run (rules: Start, link conditions, loops, variables, the titles that make a run wait for a person). Call it first, then anyagent_get_workflow, then plan, then anyagent_edit_workflow.',
+			source: ToolDataSource.Internal,
+			canBeReferencedInPrompt: true,
+			icon: Codicon.compass,
+			inputSchema: {
+				type: 'object',
+				properties: {
+					workspace_id: { type: 'string', description: WORKSPACE_ID_DESCRIPTION },
+					ticket_id: { type: 'string', description: TICKET_ID_DESCRIPTION }
+				},
+				required: ['ticket_id']
+			}
+		};
+	}
+
+	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
+		const tid = String(context.parameters?.ticket_id ?? '');
+		return {
+			invocationMessage: localize('workflow.tool.getWorkflowContext.invoking', "Reading what is around workflow {0}...", tid),
+			pastTenseMessage: localize('workflow.tool.getWorkflowContext.done', "Read what is around workflow {0}", tid)
+		};
+	}
+
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
+		try {
+			const target = await resolveWorkflowTarget(this.deps.resolver, invocation.parameters);
+			if (typeof target === 'string') {
+				return toolError(target);
+			}
+			const context = await buildWorkflowContextForAi({ fileService: this.deps.fileService, listCredentialNames: this.deps.listCredentialNames }, {
+				workspaceFolder: target.workspaceUri,
+				ticketFolder: target.folder,
+				ticketId: target.ticketId,
+				ticketType: target.ticketType
+			});
+			const files = Array.isArray(context.files) ? context.files.length : 0;
+			return toolResult(context, `Context of workflow ${target.ticketId}: ${files} file(s)`);
+		} catch (err) {
+			return toolError(errorText(err));
+		}
+	}
+}

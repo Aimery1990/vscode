@@ -11,7 +11,8 @@ import { getSubWorkflowDefinitionUri } from '../common/subWorkflowTicket.js';
 import { voiceNoteClipHasAudio } from '../common/subWorkflowVoiceNotes.js';
 import { hydrateVoiceNoteAudio, readVoiceNoteAudioDataUrl } from '../common/subWorkflowVoiceNoteFiles.js';
 import { WorkflowCanvasSyncController, isLockedCanvasKeyAllowed } from './workflowCanvasSync.js';
-import { reportBlockedCanvasWrite } from './workflowCanvasLockGuard.js';
+import { readCanvasTicketId, reportBlockedCanvasWrite } from './workflowCanvasLockGuard.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { $, append, clearNode, h, addDisposableListener, getActiveWindow, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
@@ -114,6 +115,8 @@ interface IFlowchartNode {
 	width: number;
 	height: number;
 	label: string;
+	/** CI-144: what the step should do, in plain words (shown under the title; "Edit Description..."; the AI's skeleton nodes). */
+	description?: string;
 	imports?: { type: 'agent' | 'task' | 'job' | 'project' | 'case' | 'issue' | 'analysis' | 'workflow' | string; name: string; uri?: string; parameters?: string }[];
 	outputVariable?: INodeVariable;
 	outputVariables?: INodeVariable[];
@@ -183,6 +186,7 @@ interface IRawFlowchartNode {
 	height?: unknown;
 	label?: unknown;
 	name?: unknown;
+	description?: unknown;
 	imports?: unknown;
 	outputVariable?: INodeVariable;
 	outputVariables?: unknown;
@@ -1124,6 +1128,7 @@ export class WorkflowEditor extends EditorPane {
 					width: typeof n.width === 'number' ? n.width : (n.type === 'circle' || n.type === 'start') ? 64 : (n.type === 'diamond' || n.type === 'decision') ? 120 : 180,
 					height: typeof n.height === 'number' ? n.height : (n.type === 'circle' || n.type === 'start') ? 64 : (n.type === 'diamond' || n.type === 'decision') ? 120 : 80,
 					label: String(n.label || n.name || n.id || 'Node'),
+					...(typeof n.description === 'string' && n.description.trim() ? { description: n.description } : {}),
 					imports: Array.isArray(n.imports) ? n.imports : undefined,
 					outputVariable: n.outputVariable ? { ...n.outputVariable } : undefined,
 					outputVariables: Array.isArray(n.outputVariables)
@@ -4744,6 +4749,8 @@ export class WorkflowEditor extends EditorPane {
 		// CI-100: Lock / Unlock (a text button: a special function)
 		if (!this._isPureDiagram) {
 			this._canvasSync.renderLockButton(parent, this._isToolbarCompact);
+			// CI-144: describe the process in words and let the AI build the flowchart
+			this._renderBuildWithAiButton(parent, toolbarTooltipItems);
 		}
 
 		// Section 0: Workflow Execution Controls
@@ -12154,6 +12161,14 @@ export class WorkflowEditor extends EditorPane {
 			const textAlign = node.textAlign || 'center';
 			labelWrapper.style.textAlign = textAlign;
 
+			// CI-144: the step's description (what it should do), under the title; "Edit Description..." changes it
+			if (node.description?.trim()) {
+				const descEl = append(contentWrapper, $('.node-description'));
+				descEl.textContent = node.description.trim();
+				descEl.style.textAlign = textAlign;
+				nodeEl.title = `${node.label || ''}\n\n${node.description.trim()}`;
+			}
+
 			// 1. Attached Modules & Execution Pipeline Steps
 			const visiblePipelineEntries = (node.pipeline || [])
 				.map((step, index) => ({ step, index }))
@@ -12736,6 +12751,115 @@ export class WorkflowEditor extends EditorPane {
 			}
 			saveText();
 		};
+	}
+
+	/**
+	 * CI-144: "Build with AI" in the toolbox: opens Agent Central on this workflow ticket, ready for the user to describe
+	 * the process. Disabled (with the reason as tooltip) while the canvas is locked.
+	 */
+	private _renderBuildWithAiButton(parent: HTMLElement, tooltipItems: HTMLElement[]): void {
+		const folder = this._workflowUri;
+		if (!folder) {
+			return;
+		}
+		const locked = this._canvasSync.isLocked();
+		const section = append(parent, $('.workflow-toolbar-section.wf-build-ai-section', { 'data-wf-lock-allow': '' }));
+		const grid = append(section, $(`.workflow-shape-grid${this._isToolbarCompact ? '.compact-1col' : ''}`));
+		const tip = locked
+			? 'This workflow is locked. Unlock it to build or change it with AI.'
+			: 'Build with AI: describe the process in your own words and the AI draws the flowchart on this canvas';
+		const btn = append(grid, $<HTMLButtonElement>(`button.workflow-toolbar-item.wf-build-ai-btn${this._isToolbarCompact ? '.compact-item' : ''}`, {
+			type: 'button',
+			'data-role': 'workflow-build-with-ai-btn',
+			'aria-label': tip,
+			title: tip
+		}));
+		btn.disabled = locked;
+		append(btn, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkle)));
+		if (!this._isToolbarCompact) {
+			append(btn, $('.item-label')).textContent = 'Build with AI';
+		}
+		btn.onmousedown = e => e.stopPropagation();
+		btn.onclick = async e => {
+			e.stopPropagation();
+			if (this._canvasSync.isLocked()) {
+				return;
+			}
+			const ticketId = this._subWorkflowTicket?.id ?? await readCanvasTicketId(this._fileService, folder);
+			await this._instantiationService.invokeFunction(accessor => accessor.get(ICommandService).executeCommand('workbench.action.chat.toggleCenteredChatPopup', {
+				ticketId,
+				entityUri: folder.toString(),
+				field: '/Workflow Canvas',
+				label: 'Workflow Canvas',
+				prompt: ''
+			})).catch(err => this._notificationService.error(`Could not open Agent Central: ${err instanceof Error ? err.message : String(err)}`));
+		};
+		if (!locked) {
+			tooltipItems.push(btn);
+		}
+	}
+
+	/**
+	 * CI-144: edits a node's description (the plain words of what the step should do) in a box under the node.
+	 * Cmd/Ctrl+Enter or leaving the box saves, Escape cancels; an empty text removes the description.
+	 */
+	private _showDescriptionEditor(node: IFlowchartNode): void {
+		const nodeEl = this._getNodeDom(node.id)?.nodeEl;
+		if (!nodeEl || this._canvasSync.isLocked()) {
+			return;
+		}
+		const textarea = append(nodeEl, $('textarea.node-description-editor')) as HTMLTextAreaElement;
+		this._inlineNodeEditorEls.add(textarea);
+		textarea.value = node.description ?? '';
+		textarea.placeholder = 'What should this step do? (Cmd/Ctrl+Enter to save, Esc to cancel)';
+		textarea.setAttribute('aria-label', 'Node description');
+		textarea.style.width = `${Math.max(node.width, 260)}px`;
+		textarea.onmousedown = e => e.stopPropagation();
+		textarea.onmouseup = e => e.stopPropagation();
+		textarea.onclick = e => e.stopPropagation();
+		textarea.ondblclick = e => e.stopPropagation();
+		let finished = false;
+		const finish = (save: boolean) => {
+			if (finished) {
+				return;
+			}
+			finished = true;
+			const text = textarea.value.trim();
+			if (save && text !== (node.description ?? '').trim()) {
+				if (text) {
+					node.description = text;
+					if (node.type !== 'circle' && node.type !== 'diamond') {
+						// room for the text under the title (about 38 characters per line, at most 5 lines)
+						const lines = Math.min(5, text.split(/\n/).reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 38)), 0));
+						node.height = Math.max(node.height, 44 + lines * 15 + ((node.pipeline?.length ?? 0) > 0 ? 26 + (node.pipeline?.length ?? 0) * 28 : 0));
+					}
+				} else {
+					delete node.description;
+				}
+				this._saveFlowchartData();
+			}
+			this._renderNodes();
+			this._drawLinks();
+		};
+		textarea.onkeydown = e => {
+			e.stopPropagation();
+			if (e.isComposing || e.keyCode === 229) {
+				return;
+			}
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				finish(false);
+			} else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+				e.preventDefault();
+				finish(true);
+			}
+		};
+		textarea.onblur = () => {
+			if (textarea.isConnected) {
+				finish(true);
+			}
+		};
+		this._targetWindow.requestAnimationFrame(() => textarea.focus());
 	}
 
 	/**
@@ -16978,6 +17102,18 @@ export class WorkflowEditor extends EditorPane {
 					const targetNode = this._data.nodes.find(n => n.id === targetId);
 					if (targetNode) {
 						this._openNodeFunctionInlineEditor(targetNode);
+					}
+				};
+
+				// CI-144: the plain-words description shown under the node title
+				const descItem = append(menu, $('.context-menu-item'));
+				descItem.textContent = 'Edit Description...';
+				descItem.setAttribute('data-role', 'workflow-edit-description');
+				descItem.onclick = () => {
+					this._closeContextMenu();
+					const targetNode = this._data.nodes.find(n => n.id === targetId);
+					if (targetNode) {
+						this._showDescriptionEditor(targetNode);
 					}
 				};
 

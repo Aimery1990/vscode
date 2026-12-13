@@ -1,0 +1,1179 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * CI-144 (ANYAG-0628): the pure part of the AI canvas tools (anyagent_get_workflow, anyagent_edit_workflow).
+ *
+ * - `describeWorkflowForAi`: the canvas file of a workflow / Sub-Workflow ticket as the AI reads it: nodes (title, shape,
+ *   description, position, cards with their key settings and output variable, node variables), links (from, to,
+ *   condition), the Start node, the lock, and the problems of the graph.
+ * - `applyWorkflowEdits`: a list of operations applied to a copy, all or nothing (the first bad operation stops
+ *   everything and nothing is written). New nodes may carry the AI's own ids so one call can add nodes and link them.
+ *   New nodes without a position are placed top to bottom under the node that links to them, never on another node.
+ * - `checkWorkflowGraph`: the warnings after an edit (no Start, unreachable nodes, dead ends, loops without an exit,
+ *   links to missing nodes, titles that make a run wait for a person, cards missing a required setting).
+ *
+ * Everything the AI writes is a field the canvas shows and lets people edit: the node title, its `description` (shown
+ * under the title, editable with "Edit Description..."), its cards (the node's pipeline), its variables and the link
+ * conditions. Nothing here reads or writes files.
+ */
+
+import { getComponentSpec, getAiConfigProps, IComponentConfigProp } from '../../customModules/common/componentRegistry.js';
+import { coerceComponentConfigValue, validateComponentConfig } from '../../customModules/common/componentConfigSchema.js';
+import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
+import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { readCanvasLock } from './workflowCanvasLock.js';
+
+type Json = Record<string, unknown>;
+
+function isRecord(v: unknown): v is Json {
+	return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function str(v: unknown): string | undefined {
+	return typeof v === 'string' ? v : undefined;
+}
+
+function cut(text: string, max: number): string {
+	return text.length > max ? `${text.slice(0, max)}… [${text.length - max} more characters]` : text;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Shapes, titles and the rules of the run engine the AI must know
+// ---------------------------------------------------------------------------------------------------------------------
+
+export type WorkflowNodeShape = 'circle' | 'round-rect' | 'rect' | 'diamond';
+
+/** The plain names the AI may use for a node's shape, and the canvas shape each one is. */
+export const AI_NODE_SHAPES: Readonly<Record<string, WorkflowNodeShape>> = {
+	start: 'circle', end: 'circle', circle: 'circle',
+	step: 'round-rect', 'round-rect': 'round-rect', rect: 'rect',
+	decision: 'diamond', diamond: 'diamond'
+};
+
+/** Words in a node title that make the run engine stop at that node and wait for a person (Approve / Reject / Proceed). */
+export const HUMAN_PAUSE_TITLE_WORDS: readonly string[] = ['human', 'approval', 'review', 'manual'];
+
+/** Link conditions that always pass / pass only when the node before failed or was rejected (`_evaluateCondition`). */
+export const ALWAYS_CONDITIONS: readonly string[] = ['true', 'yes', 'success', 'pass', 'continue', 'ok', 'always'];
+export const FAILED_CONDITIONS: readonly string[] = ['false', 'no', 'fail', 'reject'];
+
+/** The node titles the run engine treats as the end of a run. */
+const END_TITLES = new Set(['end', 'stop', 'exit', 'finish', 'quit']);
+
+export function isStartNode(n: { type?: unknown; label?: unknown }): boolean {
+	return n.type === 'circle' && String(n.label ?? '').trim().toLowerCase() === 'start';
+}
+
+export function isEndNode(n: { type?: unknown; label?: unknown }): boolean {
+	return END_TITLES.has(String(n.label ?? '').trim().toLowerCase());
+}
+
+/** The words of HUMAN_PAUSE_TITLE_WORDS in a title (empty: the node does not wait for a person by its title). */
+export function humanPauseWords(title: string): string[] {
+	const lower = title.toLowerCase();
+	return HUMAN_PAUSE_TITLE_WORDS.filter(w => lower.includes(w));
+}
+
+/** The plain shape name the AI reads (start / end / step / decision / rect / circle). */
+function aiShapeName(n: Json): string {
+	switch (n.type) {
+		case 'circle': return isStartNode(n) ? 'start' : isEndNode(n) ? 'end' : 'circle';
+		case 'diamond': return 'decision';
+		case 'rect': return 'rect';
+		default: return 'step';
+	}
+}
+
+/** Card types the AI may put into a node: the components usable in workflow nodes (component registry). */
+export function aiWorkflowCardTypes(): string[] {
+	return NODE_CARD_TYPES.filter(t => !!getComponentSpec(t));
+}
+
+const NODE_CARD_TYPES = [
+	'parameters', 'output', 'python', 'shell', 'http_request', 'prompt', 'ai_agent', 'browser', 'git', 'ssh', 'button_group',
+	'sub_workflow', 'table', 'tts', 'display', 'run_tickets', 'create_tickets', 'get_outputs', 'get_ticket', 'get_tickets'
+];
+
+/** Cards that run as a built-in Python call (their step carries the call; see the canvas' `_syncComponentStepMetadata`). */
+const BUILTIN_CALL_TYPES = new Set(['create_tickets', 'run_tickets', 'get_outputs', 'get_ticket', 'get_tickets', 'display']);
+/** Cards with no output variable of their own. */
+const NO_VARIABLE_TYPES = new Set(['parameters', 'output', 'display']);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Card settings the AI reads: the settings it may write plus the structured ones it needs to understand a card. */
+const STRUCTURED_SETTINGS = ['parameters', 'outputSpecs', 'buttons'];
+const SETTING_TEXT_MAX = 600;
+
+function cardSettingsForAi(comp: Json): Json {
+	const type = String(comp.type || '');
+	const names = new Set<string>([...getAiConfigProps(type).map(p => p.name), ...STRUCTURED_SETTINGS]);
+	['outputVariableName', 'disabled', 'ignoreError', 'required'].forEach(n => names.delete(n));
+	const masked = maskCardValueObjectForAi(comp) as Json;
+	const out: Json = {};
+	for (const name of names) {
+		const v = masked[name];
+		if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || (isRecord(v) && Object.keys(v).length === 0)) {
+			continue;
+		}
+		if (typeof v === 'string') {
+			out[name] = cut(v, SETTING_TEXT_MAX);
+		} else {
+			const text = JSON.stringify(v);
+			out[name] = text.length > SETTING_TEXT_MAX * 2 ? cut(text, SETTING_TEXT_MAX * 2) : v;
+		}
+	}
+	return out;
+}
+
+export interface IAiWorkflowCard {
+	readonly id: string;
+	readonly title: string;
+	readonly type: string;
+	readonly variable?: string;
+	readonly disabled?: boolean;
+	readonly ignore_error?: boolean;
+	readonly settings: Json;
+}
+
+export interface IAiWorkflowNode {
+	readonly id: string;
+	readonly title: string;
+	readonly shape: string;
+	readonly description?: string;
+	readonly position: { readonly x: number; readonly y: number };
+	readonly size: { readonly width: number; readonly height: number };
+	readonly cards: IAiWorkflowCard[];
+	/** Pipeline steps that are not cards (older Python lines / variable steps), shown as the canvas shows them. */
+	readonly other_steps?: { readonly id: string; readonly kind: string; readonly text: string; readonly disabled?: boolean }[];
+	readonly variables?: { readonly name: string; readonly initial_value?: string; readonly expression?: string }[];
+	readonly imported_tickets?: { readonly type: string; readonly name: string }[];
+	readonly waits_for_person_by_title?: true;
+}
+
+export interface IAiWorkflowLink {
+	readonly id: string;
+	readonly from: string;
+	readonly to: string;
+	readonly condition?: string;
+}
+
+export interface IAiWorkflowWarning {
+	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'waits_for_person' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step';
+	readonly message: string;
+	readonly node?: string;
+	readonly link?: string;
+}
+
+/** A node of the canvas file as the canvas loads it (same defaults as `_loadFlowchartData`). */
+function normalizeNode(n: Json, idx: number): Json {
+	const t = n.type;
+	const circle = t === 'circle' || t === 'start';
+	const diamond = t === 'diamond' || t === 'decision';
+	const pos = isRecord(n.position) ? n.position : {};
+	return {
+		...n,
+		id: String(n.id || `node-${idx}`),
+		type: circle ? 'circle' : diamond ? 'diamond' : t === 'rect' ? 'rect' : 'round-rect',
+		x: typeof n.x === 'number' ? n.x : typeof pos.x === 'number' ? pos.x : 80 + idx * 150,
+		y: typeof n.y === 'number' ? n.y : typeof pos.y === 'number' ? pos.y : 150,
+		width: typeof n.width === 'number' ? n.width : circle ? 64 : diamond ? 120 : 180,
+		height: typeof n.height === 'number' ? n.height : circle ? 64 : diamond ? 120 : 80,
+		label: String(n.label ?? n.name ?? n.id ?? 'Node')
+	};
+}
+
+function normalizeLink(l: Json, idx: number): Json {
+	const label = str(l.label) ?? str(l.condition);
+	const out: Json = {
+		...l,
+		id: String(l.id || `link-${idx}`),
+		from: String(l.from || l.fromNodeId || l.source || ''),
+		to: String(l.to || l.toNodeId || l.target || ''),
+		style: (l.style === 'arrow-double' || l.style === 'arrow-none' || l.style === 'dashed') ? l.style : 'arrow-single'
+	};
+	delete out.fromNodeId; delete out.toNodeId; delete out.source; delete out.target;
+	if (label !== undefined && label !== '') {
+		out.label = label;
+		out.condition = label;
+	} else {
+		delete out.label;
+		delete out.condition;
+	}
+	return out;
+}
+
+/** The canvas file normalized the way the canvas loads it (`links` / `connections` / `edges`), other keys kept. */
+export function normalizeCanvasFile(raw: unknown): Json & { nodes: Json[]; links: Json[] } {
+	const parsed: Json = isRecord(raw) ? JSON.parse(JSON.stringify(raw)) : {};
+	normalizeLegacyFieldTypes(parsed);
+	const rawNodes = Array.isArray(parsed.nodes) ? parsed.nodes.filter(isRecord) : [];
+	const rawLinks = (Array.isArray(parsed.links) ? parsed.links : Array.isArray(parsed.connections) ? parsed.connections : Array.isArray(parsed.edges) ? parsed.edges : []).filter(isRecord);
+	delete parsed.connections;
+	delete parsed.edges;
+	return { ...parsed, nodes: rawNodes.map(normalizeNode), links: rawLinks.map(normalizeLink) };
+}
+
+function cardOfStep(step: Json): IAiWorkflowCard | undefined {
+	const comp = isRecord(step.component) ? step.component : undefined;
+	if (!comp) {
+		return undefined;
+	}
+	const type = String(comp.type || '');
+	const variable = NO_VARIABLE_TYPES.has(type) ? undefined : (str(comp.outputVariableName) || generateSmartPythonVarName(String(comp.label || comp.id || ''), type));
+	return {
+		id: String(comp.id || step.id || ''),
+		title: String(comp.label || step.label || ''),
+		type,
+		...(variable ? { variable } : {}),
+		...((step.disabled === true || comp.disabled === true) ? { disabled: true } : {}),
+		...(comp.ignoreError === true ? { ignore_error: true } : {}),
+		settings: cardSettingsForAi(comp)
+	};
+}
+
+/** The canvas as the AI reads it. `kind`: which file it came from. */
+export function describeWorkflowForAi(raw: unknown, kind: 'workflow' | 'sub_workflow'): Json {
+	const data = normalizeCanvasFile(raw);
+	const lock = readCanvasLock(raw);
+	const nodes: IAiWorkflowNode[] = data.nodes.map(n => {
+		const pipeline = Array.isArray(n.pipeline) ? n.pipeline.filter(isRecord) : [];
+		const cards: IAiWorkflowCard[] = [];
+		const other: { id: string; kind: string; text: string; disabled?: boolean }[] = [];
+		for (const step of pipeline) {
+			const card = cardOfStep(step);
+			if (card) {
+				cards.push(card);
+			} else {
+				const text = step.type === 'run_ticket' ? `run ticket ${String(step.ticketName || '')}${step.parameters ? ` (${String(step.parameters)})` : ''}` : String(step.expression || step.label || step.functionName || '');
+				other.push({ id: String(step.id || ''), kind: String(step.type || 'step'), text: cut(text, SETTING_TEXT_MAX), ...(step.disabled === true ? { disabled: true } : {}) });
+			}
+		}
+		const vars = (Array.isArray(n.outputVariables) ? n.outputVariables : isRecord(n.outputVariable) ? [n.outputVariable] : []).filter(isRecord);
+		const imports = (Array.isArray(n.imports) ? n.imports : []).filter(isRecord);
+		const title = String(n.label);
+		const pause = n.type !== 'circle' && humanPauseWords(title).length > 0;
+		return {
+			id: String(n.id),
+			title,
+			shape: aiShapeName(n),
+			...(str(n.description)?.trim() ? { description: str(n.description) } : {}),
+			position: { x: Math.round(Number(n.x)), y: Math.round(Number(n.y)) },
+			size: { width: Math.round(Number(n.width)), height: Math.round(Number(n.height)) },
+			cards,
+			...(other.length ? { other_steps: other } : {}),
+			...(vars.length ? { variables: vars.map(v => ({ name: String(v.name || '').replace(/^@/, ''), ...(str(v.initialValue) ? { initial_value: str(v.initialValue) } : {}), ...(str(v.expression) ? { expression: str(v.expression) } : {}) })) } : {}),
+			...(imports.length ? { imported_tickets: imports.map(i => ({ type: String(i.type || 'ticket'), name: String(i.name || '') })) } : {}),
+			...(pause ? { waits_for_person_by_title: true as const } : {})
+		};
+	});
+	const links: IAiWorkflowLink[] = data.links.map(l => ({ id: String(l.id), from: String(l.from), to: String(l.to), ...(str(l.label) ? { condition: str(l.label) } : {}) }));
+	const start = data.nodes.find(isStartNode);
+	return {
+		kind,
+		locked: lock.locked,
+		...(lock.locked && lock.lockedBy ? { locked_by: lock.lockedBy } : {}),
+		...(lock.locked && lock.lockedAt ? { locked_at: lock.lockedAt } : {}),
+		start_node: start ? String(start.id) : null,
+		node_count: nodes.length,
+		link_count: links.length,
+		nodes,
+		links,
+		warnings: checkWorkflowGraph(data)
+	};
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Graph check
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Strongly connected components (Tarjan) of the node graph; only the ones that are loops (2+ nodes, or a self link). */
+function loopsOf(ids: readonly string[], out: ReadonlyMap<string, readonly string[]>): string[][] {
+	let index = 0;
+	const idx = new Map<string, number>();
+	const low = new Map<string, number>();
+	const stack: string[] = [];
+	const on = new Set<string>();
+	const result: string[][] = [];
+	const visit = (v: string) => {
+		idx.set(v, index);
+		low.set(v, index);
+		index++;
+		stack.push(v);
+		on.add(v);
+		for (const w of out.get(v) ?? []) {
+			if (!idx.has(w)) {
+				visit(w);
+				low.set(v, Math.min(low.get(v)!, low.get(w)!));
+			} else if (on.has(w)) {
+				low.set(v, Math.min(low.get(v)!, idx.get(w)!));
+			}
+		}
+		if (low.get(v) === idx.get(v)) {
+			const comp: string[] = [];
+			let w: string;
+			do {
+				w = stack.pop()!;
+				on.delete(w);
+				comp.push(w);
+			} while (w !== v);
+			if (comp.length > 1 || (out.get(v) ?? []).includes(v)) {
+				result.push(comp.reverse());
+			}
+		}
+	};
+	for (const id of ids) {
+		if (!idx.has(id)) {
+			visit(id);
+		}
+	}
+	return result;
+}
+
+/** The problems of a canvas a person should know about (none of them stops a save). */
+export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
+	const data = normalizeCanvasFile(raw);
+	const warnings: IAiWorkflowWarning[] = [];
+	const byId = new Map(data.nodes.map(n => [String(n.id), n]));
+	const title = (id: string) => `'${String(byId.get(id)?.label ?? id)}' (${id})`;
+	const out = new Map<string, string[]>();
+	const incoming = new Map<string, number>();
+	for (const l of data.links) {
+		const from = String(l.from);
+		const to = String(l.to);
+		if (!byId.has(from) || !byId.has(to)) {
+			warnings.push({ problem: 'dangling_link', link: String(l.id), message: `Link ${String(l.id)} connects ${from || '(nothing)'} -> ${to || '(nothing)'}, but ${!byId.has(from) ? from || 'its start' : to || 'its end'} is not a node of this canvas; remove it.` });
+			continue;
+		}
+		out.set(from, [...(out.get(from) ?? []), to]);
+		incoming.set(to, (incoming.get(to) ?? 0) + 1);
+	}
+	if (data.nodes.length === 0) {
+		return warnings;
+	}
+	const starts = data.nodes.filter(isStartNode);
+	if (starts.length === 0) {
+		warnings.push({ problem: 'no_start', message: 'There is no Start node (a circle titled "Start"). A run then starts at the first node. Add one and link it to the first step.' });
+	} else if (starts.length > 1) {
+		warnings.push({ problem: 'several_starts', message: `There are ${starts.length} Start nodes (${starts.map(s => String(s.id)).join(', ')}); a run uses only one of them. Keep one.` });
+	}
+	// reachable from the Start node (or, without one, from the nodes no link points to)
+	const roots = starts.length > 0 ? [String(starts[0].id)] : data.nodes.filter(n => !incoming.get(String(n.id))).map(n => String(n.id));
+	const seen = new Set<string>(roots);
+	const queue = [...roots];
+	while (queue.length) {
+		const v = queue.shift()!;
+		for (const w of out.get(v) ?? []) {
+			if (!seen.has(w)) {
+				seen.add(w);
+				queue.push(w);
+			}
+		}
+	}
+	for (const n of data.nodes) {
+		const id = String(n.id);
+		if (!seen.has(id) && !isStartNode(n)) {
+			warnings.push({ problem: 'unreachable', node: id, message: `Node ${title(id)} can never run: no path from Start leads to it. Link a node to it, or remove it.` });
+		}
+	}
+	for (const n of data.nodes) {
+		const id = String(n.id);
+		if (!(out.get(id)?.length) && !isEndNode(n) && !(isStartNode(n) && data.nodes.length === 1)) {
+			warnings.push({ problem: 'dead_end', node: id, message: `Node ${title(id)} has no outgoing link, so the run stops there. Link it to the next step or to an End node.` });
+		}
+	}
+	// loops: every loop needs a way out, and the way out needs a condition (otherwise the loop and the exit both run)
+	const linkLabel = new Map<string, string[]>();
+	for (const l of data.links) {
+		const key = `${String(l.from)}\u0000${String(l.to)}`;
+		linkLabel.set(key, [...(linkLabel.get(key) ?? []), String(l.label ?? '').trim()]);
+	}
+	for (const loop of loopsOf(data.nodes.map(n => String(n.id)), out)) {
+		const inLoop = new Set(loop);
+		const names = loop.map(id => String(byId.get(id)?.label ?? id)).join(' -> ');
+		const exits = loop.flatMap(v => (out.get(v) ?? []).filter(w => !inLoop.has(w)).map(w => ({ v, w })));
+		if (exits.length === 0) {
+			warnings.push({ problem: 'loop_without_exit', node: loop[0], message: `The loop ${names} -> ${String(byId.get(loop[0])?.label ?? loop[0])} has no way out: no link leaves it, so it runs until the step limit. Add a link out of it with an exit condition (e.g. "i >= 3").` });
+			continue;
+		}
+		const conditioned = loop.some(v => (out.get(v) ?? []).some(w => (linkLabel.get(`${v}\u0000${w}`) ?? []).some(lbl => lbl && !ALWAYS_CONDITIONS.includes(lbl.toLowerCase()))));
+		if (!conditioned) {
+			warnings.push({ problem: 'loop_without_condition', node: loop[0], message: `The loop ${names} has no condition on its links: the way back and the way out both run every time, so it never stops. Put a condition on the link back (e.g. "i < 3") and the opposite one on the way out (e.g. "i >= 3").` });
+		}
+	}
+	for (const n of data.nodes) {
+		const id = String(n.id);
+		const outs = data.links.filter(l => String(l.from) === id && byId.has(String(l.to)));
+		if (n.type === 'diamond' && outs.length >= 2 && outs.every(l => !String(l.label ?? '').trim())) {
+			warnings.push({ problem: 'decision_without_conditions', node: id, message: `Decision ${title(id)} has ${outs.length} outgoing links without conditions: all of them run at the same time. Write a condition on each link.` });
+		}
+		if (n.type !== 'circle') {
+			const words = humanPauseWords(String(n.label));
+			if (words.length > 0) {
+				warnings.push({ problem: 'waits_for_person', node: id, message: `Node ${title(id)} has "${words.join('", "')}" in its title: every run stops at this node and waits for a person to click Approve, Reject or Proceed, before its cards run. If no person should decide here, choose a title without these words.` });
+			}
+		}
+	}
+	// cards: required settings, one output variable per name in the whole workflow
+	const varOwner = new Map<string, string>();
+	for (const n of data.nodes) {
+		const id = String(n.id);
+		for (const step of (Array.isArray(n.pipeline) ? n.pipeline : []).filter(isRecord)) {
+			const comp = isRecord(step.component) ? step.component : undefined;
+			if (!comp || step.disabled === true || comp.disabled === true) {
+				continue;
+			}
+			const type = String(comp.type || '');
+			const settings: Json = {};
+			for (const p of getAiConfigProps(type)) {
+				if (comp[p.name] !== undefined) {
+					settings[p.name] = comp[p.name];
+				}
+			}
+			const missing = validateComponentConfig(type, settings, { writableRoles: ['config'], checkRequired: true }).filter(e => e.code === 'required');
+			for (const m of missing) {
+				warnings.push({ problem: 'missing_setting', node: id, message: `Card '${String(comp.label || '')}' in node ${title(id)} has no ${m.prop} yet; it fails when it runs. Fill it in (update_card) or leave the node as a plan for now.` });
+			}
+			const card = cardOfStep(step);
+			if (card?.variable) {
+				const other = varOwner.get(card.variable);
+				if (other && other !== `${id}#${card.id}`) {
+					warnings.push({ problem: 'duplicate_variable', node: id, message: `Two cards publish the variable {${card.variable}} (one of them in node ${title(id)}); the later one overwrites the other. Give one of them another variable.` });
+				} else {
+					varOwner.set(card.variable, `${id}#${card.id}`);
+				}
+			}
+		}
+	}
+	return warnings;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Editing
+// ---------------------------------------------------------------------------------------------------------------------
+
+export type WorkflowEditOpName = 'add_node' | 'update_node' | 'remove_node' | 'add_link' | 'remove_link' | 'set_link_condition' | 'add_card' | 'update_card' | 'remove_card';
+export const WORKFLOW_EDIT_OPS: readonly WorkflowEditOpName[] = ['add_node', 'update_node', 'remove_node', 'add_link', 'remove_link', 'set_link_condition', 'add_card', 'update_card', 'remove_card'];
+
+export interface IWorkflowEditResult {
+	readonly ok: boolean;
+	/** The first problem (with the operation number); nothing was changed. */
+	readonly error?: string;
+	/** The new canvas content (ok only). */
+	readonly data?: Json & { nodes: Json[]; links: Json[] };
+	/** What each operation did, in order. */
+	readonly done: string[];
+	/** The ids the new nodes / links / cards got (the AI's own id for a node when it gave one). */
+	readonly created: { readonly nodes: Record<string, string>; readonly links: string[]; readonly cards: { readonly node: string; readonly card: string; readonly title: string; readonly variable?: string }[] };
+	/** Node ids placed automatically (no position given). */
+	readonly placed: string[];
+}
+
+export interface IWorkflowEditOptions {
+	/** Unique id generator (tests pass a counter). */
+	readonly newId?: (prefix: string) => string;
+}
+
+class EditError extends Error { }
+
+const ID_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+const PY_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Node sizes the AI's nodes get (the canvas grows a node only when people resize it). */
+const STEP_WIDTH = 240;
+const DESCRIPTION_CHARS_PER_LINE = 38;
+
+function stepHeight(n: Json): number {
+	const desc = str(n.description)?.trim() ?? '';
+	const descLines = desc ? Math.min(5, desc.split(/\n/).reduce((s, line) => s + Math.max(1, Math.ceil(line.length / DESCRIPTION_CHARS_PER_LINE)), 0)) : 0;
+	const cards = Array.isArray(n.pipeline) ? n.pipeline.length : 0;
+	return Math.max(80, 44 + descLines * 15 + cards * 28 + (cards ? 26 : 0));
+}
+
+function sizeFor(n: Json): { width: number; height: number } {
+	switch (n.type) {
+		case 'circle': return { width: 64, height: 64 };
+		case 'diamond': return { width: 140, height: 140 };
+		default: return { width: STEP_WIDTH, height: stepHeight(n) };
+	}
+}
+
+function shapeOf(raw: unknown, title: string): WorkflowNodeShape {
+	const key = String(raw ?? '').trim().toLowerCase();
+	if (!key) {
+		const t = title.trim().toLowerCase();
+		return t === 'start' || END_TITLES.has(t) ? 'circle' : 'round-rect';
+	}
+	const shape = AI_NODE_SHAPES[key];
+	if (!shape) {
+		throw new EditError(`shape '${String(raw)}' is not one of: ${Object.keys(AI_NODE_SHAPES).join(', ')}.`);
+	}
+	return shape;
+}
+
+function variablesOf(raw: unknown): Json[] {
+	if (!Array.isArray(raw)) {
+		throw new EditError('"variables" must be a list of {name, initial_value, expression}.');
+	}
+	return raw.map((v, i) => {
+		if (!isRecord(v) || typeof v.name !== 'string' || !PY_IDENT.test(v.name.replace(/^@/, '').trim())) {
+			throw new EditError(`variables[${i}] needs a "name" that is a Python name (letters, digits, _), e.g. "attempt".`);
+		}
+		const initial = v.initial_value ?? v.initialValue;
+		return {
+			name: v.name.replace(/^@/, '').trim(),
+			initialValue: initial === undefined || initial === null ? 'None' : String(initial),
+			...(v.expression !== undefined && String(v.expression).trim() ? { expression: String(v.expression).trim() } : {})
+		};
+	});
+}
+
+function positionOf(raw: unknown): { x: number; y: number } | undefined {
+	if (raw === undefined || raw === null) {
+		return undefined;
+	}
+	if (!isRecord(raw) || typeof raw.x !== 'number' || typeof raw.y !== 'number' || !Number.isFinite(raw.x) || !Number.isFinite(raw.y)) {
+		throw new EditError('"position" must be {x: number, y: number} (canvas pixels).');
+	}
+	return { x: Math.round(raw.x), y: Math.round(raw.y) };
+}
+
+function formatPythonArg(raw: string): string {
+	const t = (raw || '').trim();
+	if (!t) {
+		return '""';
+	}
+	const single = t.match(/^\{([a-zA-Z_][a-zA-Z0-9_]*)\}$/);
+	if (single) {
+		return single[1];
+	}
+	if (/^-?\d+(\.\d+)?$/.test(t) || t === 'True' || t === 'False' || t === 'None') {
+		return t;
+	}
+	return JSON.stringify(t);
+}
+
+function paramsArg(raw: unknown): string {
+	const entries = isRecord(raw) ? Object.entries(raw).filter(([k, v]) => k.trim() && v !== undefined && v !== '') : [];
+	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}: ${formatPythonArg(String(v))}`).join(', ')}}`;
+}
+
+/** The Python call a built-in card's step carries (the same text the canvas writes, `_buildBuiltinComponentPythonExpression`). */
+export function builtinCardExpression(comp: Json, variable: string | undefined): string {
+	const v = variable || 'res';
+	switch (comp.type) {
+		case 'create_tickets': return `${v} = CREATE_TICKETS(\n    ticket_type=${JSON.stringify(String(comp.wfTicketType || ''))},\n    title=${JSON.stringify(String(comp.wfTicketTitle || ''))},\n    path=${JSON.stringify(String(comp.wfTicketPath || '.'))},\n    params=${paramsArg(comp.wfTicketParams)}\n)`;
+		case 'run_tickets': return `${v} = RUN_TICKETS(ticket=${formatPythonArg(String(comp.wfTicketTarget || ''))}, params=${paramsArg(comp.wfTicketParams)})`;
+		case 'get_outputs':
+		case 'get_ticket': {
+			const args = [`ticket=${formatPythonArg(String(comp.wfTicketTarget || ''))}`];
+			if (String(comp.wfTicketField || '').trim()) {
+				args.push(`field=${formatPythonArg(String(comp.wfTicketField))}`);
+			}
+			return `${v} = ${comp.type === 'get_outputs' ? 'GET_OUTPUTS' : 'GET_TICKET'}(${args.join(', ')})`;
+		}
+		case 'get_tickets': {
+			const args: string[] = [];
+			for (const [key, prop] of [['ticket_type', 'wfTicketType'], ['status', 'wfTicketStatus'], ['title', 'wfTicketTitle'], ['path', 'wfTicketPath']] as const) {
+				if (comp[prop]) {
+					args.push(`${key}=${JSON.stringify(String(comp[prop]))}`);
+				}
+			}
+			return `${v} = GET_TICKETS(${args.join(', ')})`;
+		}
+		case 'display': {
+			const raw = String(comp.wfDisplayValue || '').trim();
+			return `DISPLAY(${raw.replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g, '$1')})`;
+		}
+		default: return '';
+	}
+}
+
+/** The step fields the canvas derives from its card (`_syncComponentStepMetadata`). */
+function syncStep(step: Json): void {
+	const comp = step.component as Json;
+	const type = String(comp.type);
+	const variable = NO_VARIABLE_TYPES.has(type) ? undefined : String(comp.outputVariableName || generateSmartPythonVarName(String(comp.label || comp.id), type));
+	if (variable && !comp.outputVariableName) {
+		comp.outputVariableName = variable;
+	}
+	step.label = comp.label;
+	step.functionName = type.toUpperCase();
+	if (variable) {
+		step.targetVariable = variable;
+	} else {
+		delete step.targetVariable;
+	}
+	if (BUILTIN_CALL_TYPES.has(type)) {
+		step.type = 'call_function';
+		step.expression = builtinCardExpression(comp, variable);
+	} else {
+		step.type = 'component';
+		step.expression = variable ? `${variable} = ${String(comp.label)} (${getComponentSpec(type)?.displayName ?? type})` : `${String(comp.label)} (${getComponentSpec(type)?.displayName ?? type})`;
+	}
+	if (comp.disabled === true) {
+		step.disabled = true;
+	} else {
+		delete step.disabled;
+	}
+}
+
+/** Defaults a new card of a type starts with (as the canvas' "Node Components" palette adds it). */
+function cardDefaults(type: string, newId: (p: string) => string): Json {
+	switch (type) {
+		case 'python': return { pythonCode: '# Write Python automation script here\nOUTPUT = None\n' };
+		case 'shell': return { shellScript: '', shellTimeoutSec: 120 };
+		case 'http_request': return { httpUrl: '', httpMethod: 'GET', httpAuthType: 'none', httpBodyType: 'none', httpBodyContent: '', httpHeaders: [{ key: 'Accept', value: 'application/json', enabled: true }], httpParams: [], httpTimeoutMs: 30000 };
+		case 'git': return { gitCommand: 'status', gitRepoPath: '' };
+		case 'button_group': return { buttons: [{ id: newId('btn'), label: 'Approve', color: '#10b981' }, { id: newId('btn'), label: 'Reject', color: '#ef4444' }] };
+		case 'parameters': return { parameters: [] };
+		case 'output': return { outputSpecs: [] };
+		case 'table': return { tableColumns: [{ id: newId('col'), name: 'id', label: 'id', dataType: 'INTEGER', primaryKey: true, nullable: false }, { id: newId('col'), name: 'name', label: 'name', dataType: 'TEXT', primaryKey: false, nullable: true }], tableRows: [], tableDbEngine: 'sqlite', tableAutoSyncDb: false, tableAutoWriteDb: false };
+		case 'ssh': return { sshHost: '', sshPort: 22, sshUser: 'root', sshCwd: '~', sshCommands: ['pwd'], sshOutputLines: 50 };
+		case 'create_tickets': return { wfTicketType: '', wfTicketTitle: 'New Ticket', wfTicketPath: '.', wfTicketParams: {} };
+		case 'run_tickets': case 'get_outputs': case 'get_ticket': return { wfTicketTarget: '', wfTicketParams: {} };
+		case 'display': return { wfDisplayValue: '' };
+		default: return {};
+	}
+}
+
+/**
+ * Applies the card `settings` the AI gave: the writable settings of the type (validated like the template tool: secrets
+ * only as {{credential:...}} or {variables}) plus the structured lists `parameters` (Inputs), `outputSpecs` (Output) and
+ * `buttons` (Action Buttons) in plain form.
+ */
+function applySettings(comp: Json, type: string, settings: unknown, newId: (p: string) => string): void {
+	if (settings === undefined || settings === null) {
+		return;
+	}
+	if (!isRecord(settings)) {
+		throw new EditError('"settings" must be an object of card settings, e.g. {"pythonCode": "OUTPUT = 1"}.');
+	}
+	const plain: Json = {};
+	for (const [k, v] of Object.entries(settings)) {
+		if (k === 'parameters' && type === 'parameters') {
+			if (!Array.isArray(v)) {
+				throw new EditError('Inputs "parameters" must be a list of {name, default_value, description}.');
+			}
+			comp.parameters = v.map((p, i) => {
+				if (!isRecord(p) || typeof p.name !== 'string' || !PY_IDENT.test(p.name.trim())) {
+					throw new EditError(`parameters[${i}] needs a "name" that is a Python name.`);
+				}
+				const def = p.default_value ?? p.defaultValue;
+				return { id: newId('param'), name: p.name.trim(), defaultValue: def === undefined || def === null ? '' : String(def), description: String(p.description ?? '') };
+			});
+		} else if (k === 'outputSpecs' && type === 'output') {
+			if (!Array.isArray(v)) {
+				throw new EditError('Output "outputSpecs" must be a list of {name, value}, e.g. {"name": "summary", "value": "{summary_text}"}.');
+			}
+			comp.outputSpecs = v.map((s, i) => {
+				const name = isRecord(s) ? String(s.name ?? s.varName ?? s.fieldKey ?? s.label ?? '').trim() : '';
+				if (!PY_IDENT.test(name)) {
+					throw new EditError(`outputSpecs[${i}] needs a "name" that is a Python name.`);
+				}
+				const value = isRecord(s) ? String(s.value ?? s.sourceExpression ?? `{${name}}`) : '';
+				return { fieldKey: name, label: name, varName: name, enabled: true, isCustom: true, defaultFormat: 'text', sourceExpression: value };
+			});
+		} else if (k === 'buttons' && type === 'button_group') {
+			if (!Array.isArray(v) || v.length === 0) {
+				throw new EditError('Action Buttons "buttons" must be a list of {label, color}.');
+			}
+			comp.buttons = v.map((b, i) => {
+				const label = isRecord(b) ? String(b.label ?? '').trim() : String(b ?? '').trim();
+				if (!label) {
+					throw new EditError(`buttons[${i}] needs a "label".`);
+				}
+				return { id: newId('btn'), label, ...(isRecord(b) && typeof b.color === 'string' ? { color: b.color } : {}) };
+			});
+		} else {
+			plain[k] = v;
+		}
+	}
+	const errors = validateComponentConfig(type, plain, { writableRoles: ['config'], checkRequired: false, aiWrite: true, label: String(comp.label || type) });
+	if (errors.length > 0) {
+		throw new EditError(errors.map(e => e.message).join(' '));
+	}
+	const props = new Map<string, IComponentConfigProp>(getAiConfigProps(type).map(p => [p.name, p]));
+	for (const [k, v] of Object.entries(plain)) {
+		const prop = props.get(k);
+		if (prop && v !== undefined && v !== null) {
+			comp[k] = coerceComponentConfigValue(prop, v);
+		}
+	}
+}
+
+/** Top to bottom placement of new nodes: under the node that links to them, beside its other new children, on no other node. */
+const GAP_Y = 60;
+const GAP_X = 50;
+const MARGIN = 24;
+
+function overlaps(a: Json, b: Json): boolean {
+	const ax = Number(a.x), ay = Number(a.y), aw = Number(a.width), ah = Number(a.height);
+	const bx = Number(b.x), by = Number(b.y), bw = Number(b.width), bh = Number(b.height);
+	return ax < bx + bw + MARGIN && bx < ax + aw + MARGIN && ay < by + bh + MARGIN && by < ay + ah + MARGIN;
+}
+
+function placeNewNodes(data: { nodes: Json[]; links: Json[] }, pending: Set<string>): string[] {
+	const placed: string[] = [];
+	const byId = new Map(data.nodes.map(n => [String(n.id), n]));
+	const fixed = data.nodes.filter(n => !pending.has(String(n.id)));
+	// new nodes in the order a run reaches them (breadth first from the placed nodes), then the rest in list order
+	const order: string[] = [];
+	const seen = new Set<string>();
+	const frontier = fixed.map(n => String(n.id));
+	while (frontier.length) {
+		const v = frontier.shift()!;
+		for (const l of data.links.filter(x => String(x.from) === v)) {
+			const w = String(l.to);
+			if (pending.has(w) && !seen.has(w)) {
+				seen.add(w);
+				order.push(w);
+				frontier.push(w);
+			}
+		}
+	}
+	data.nodes.forEach(n => { const id = String(n.id); if (pending.has(id) && !seen.has(id)) { seen.add(id); order.push(id); } });
+	const done: Json[] = [...fixed];
+	const childCount = new Map<string, number>();
+	for (const id of order) {
+		const node = byId.get(id)!;
+		const parentLink = data.links.find(l => String(l.to) === id && done.includes(byId.get(String(l.from))!));
+		const parent = parentLink ? byId.get(String(parentLink.from)) : undefined;
+		let x: number;
+		let y: number;
+		if (parent) {
+			const k = childCount.get(String(parent.id)) ?? 0;
+			childCount.set(String(parent.id), k + 1);
+			const pcx = Number(parent.x) + Number(parent.width) / 2;
+			x = Math.round(pcx - Number(node.width) / 2 + k * (STEP_WIDTH + GAP_X));
+			y = Math.round(Number(parent.y) + Number(parent.height) + GAP_Y);
+		} else {
+			const bottom = done.length ? Math.max(...done.map(n => Number(n.y) + Number(n.height))) : 40;
+			x = 120;
+			y = Math.round(done.length ? bottom + GAP_Y : 60);
+		}
+		node.x = x;
+		node.y = y;
+		let guard = 0;
+		while (done.some(n => overlaps(n, node)) && guard++ < 200) {
+			node.x = Number(node.x) + STEP_WIDTH + GAP_X;
+		}
+		done.push(node);
+		placed.push(id);
+	}
+	return placed;
+}
+
+function findNode(data: { nodes: Json[] }, ref: unknown, what = 'node'): Json {
+	const key = String(ref ?? '').trim();
+	if (!key) {
+		throw new EditError(`"${what}" is missing (a node id from anyagent_get_workflow, or the id you gave a new node).`);
+	}
+	const byId = data.nodes.find(n => String(n.id) === key);
+	if (byId) {
+		return byId;
+	}
+	const byTitle = data.nodes.filter(n => String(n.label).trim().toLowerCase() === key.toLowerCase());
+	if (byTitle.length === 1) {
+		return byTitle[0];
+	}
+	if (byTitle.length > 1) {
+		throw new EditError(`${byTitle.length} nodes are titled '${key}' (${byTitle.map(n => String(n.id)).join(', ')}); name the node by its id.`);
+	}
+	throw new EditError(`no node '${key}'. Nodes: ${data.nodes.map(n => `${String(n.id)} '${String(n.label)}'`).join(', ') || '(none)'}.`);
+}
+
+function findLink(data: { links: Json[]; nodes: Json[] }, op: Json): Json {
+	if (op.link !== undefined) {
+		const l = data.links.find(x => String(x.id) === String(op.link));
+		if (!l) {
+			throw new EditError(`no link '${String(op.link)}'. Links: ${data.links.map(x => `${String(x.id)} (${String(x.from)} -> ${String(x.to)})`).join(', ') || '(none)'}.`);
+		}
+		return l;
+	}
+	const from = String(findNode(data, op.from, 'from').id);
+	const to = String(findNode(data, op.to, 'to').id);
+	const found = data.links.filter(x => String(x.from) === from && String(x.to) === to);
+	if (found.length === 0) {
+		throw new EditError(`no link from ${from} to ${to}.`);
+	}
+	if (found.length > 1) {
+		throw new EditError(`${found.length} links go from ${from} to ${to} (${found.map(x => String(x.id)).join(', ')}); name one with "link".`);
+	}
+	return found[0];
+}
+
+function findCard(node: Json, ref: unknown): { step: Json; comp: Json; index: number } {
+	const key = String(ref ?? '').trim();
+	const pipeline = (Array.isArray(node.pipeline) ? node.pipeline : []).filter(isRecord);
+	if (!key) {
+		throw new EditError(`"card" is missing (the card id or title in node ${String(node.id)}).`);
+	}
+	const cards = pipeline.map((step, index) => ({ step, comp: step.component as Json, index })).filter(c => isRecord(c.comp));
+	const hit = cards.find(c => String(c.comp.id) === key || String(c.step.id) === key) ?? (() => {
+		const byTitle = cards.filter(c => String(c.comp.label ?? '').trim().toLowerCase() === key.toLowerCase());
+		if (byTitle.length > 1) {
+			throw new EditError(`${byTitle.length} cards in node ${String(node.id)} are titled '${key}'; name the card by its id.`);
+		}
+		return byTitle[0];
+	})();
+	if (!hit) {
+		throw new EditError(`node ${String(node.id)} has no card '${key}'. Its cards: ${cards.map(c => `${String(c.comp.id)} '${String(c.comp.label)}' (${String(c.comp.type)})`).join(', ') || '(none)'}.`);
+	}
+	return hit;
+}
+
+function cardTitleTaken(node: Json, title: string, exceptId?: string): boolean {
+	return (Array.isArray(node.pipeline) ? node.pipeline : []).filter(isRecord).some(s => isRecord(s.component) && String(s.component.id) !== exceptId && String(s.component.label ?? '').trim().toLowerCase() === title.trim().toLowerCase());
+}
+
+function setVariable(comp: Json, raw: unknown): void {
+	if (raw === undefined) {
+		return;
+	}
+	const v = String(raw ?? '').trim().replace(/^\{|\}$/g, '');
+	if (NO_VARIABLE_TYPES.has(String(comp.type))) {
+		throw new EditError(`a ${String(comp.type)} card has no output variable.`);
+	}
+	if (!PY_IDENT.test(v)) {
+		throw new EditError(`variable '${String(raw)}' must be a Python name (letters, digits, _; not starting with a digit), e.g. "job_list".`);
+	}
+	comp.outputVariableName = v;
+	comp.outputVariableManual = true;
+}
+
+function addCard(node: Json, op: Json, newId: (p: string) => string, i: number): { card: string; title: string; variable?: string } {
+	if (node.type === 'circle') {
+		throw new EditError(`node ${String(node.id)} is a ${isStartNode(node) ? 'Start' : 'circle'} node; put cards into a step node.`);
+	}
+	const type = String(op.type ?? '').trim().toLowerCase();
+	if (!aiWorkflowCardTypes().includes(type)) {
+		throw new EditError(`card type '${String(op.type ?? '')}' cannot go into a workflow node. Use one of: ${aiWorkflowCardTypes().join(', ')}.`);
+	}
+	const title = String(op.title ?? '').trim() || (getComponentSpec(type)?.displayName ?? type);
+	if (cardTitleTaken(node, title)) {
+		throw new EditError(`node ${String(node.id)} already has a card titled '${title}'; card titles of a node must differ.`);
+	}
+	const comp: Json = { id: newId('comp'), label: title, type, required: false, ...cardDefaults(type, newId) };
+	applySettings(comp, type, op.settings, newId);
+	setVariable(comp, op.variable);
+	if (op.ignore_error !== undefined) {
+		comp.ignoreError = op.ignore_error === true;
+	}
+	if (op.disabled !== undefined) {
+		comp.disabled = op.disabled === true;
+	}
+	const step: Json = { id: newId('step'), type: 'component', label: title, component: comp };
+	syncStep(step);
+	const pipeline = Array.isArray(node.pipeline) ? node.pipeline : (node.pipeline = []) as unknown[];
+	const at = op.index;
+	if (typeof at === 'number' && Number.isInteger(at) && at >= 0 && at <= pipeline.length) {
+		pipeline.splice(at, 0, step);
+	} else if (at !== undefined) {
+		throw new EditError(`operation ${i + 1}: "index" must be a whole number from 0 to ${pipeline.length}.`);
+	} else {
+		pipeline.push(step);
+	}
+	return { card: String(comp.id), title, ...(comp.outputVariableName ? { variable: String(comp.outputVariableName) } : {}) };
+}
+
+const KNOWN_KEYS: Readonly<Record<WorkflowEditOpName, readonly string[]>> = {
+	add_node: ['op', 'id', 'title', 'shape', 'description', 'position', 'variables', 'cards'],
+	update_node: ['op', 'node', 'title', 'shape', 'description', 'position', 'variables'],
+	remove_node: ['op', 'node'],
+	add_link: ['op', 'id', 'from', 'to', 'condition'],
+	remove_link: ['op', 'link', 'from', 'to'],
+	set_link_condition: ['op', 'link', 'from', 'to', 'condition'],
+	add_card: ['op', 'node', 'type', 'title', 'variable', 'settings', 'ignore_error', 'disabled', 'index'],
+	update_card: ['op', 'node', 'card', 'title', 'variable', 'settings', 'ignore_error', 'disabled'],
+	remove_card: ['op', 'node', 'card']
+};
+
+/**
+ * Applies `operations` to a copy of the canvas `raw`. All or nothing: every operation is checked while it is applied to
+ * the copy; the first problem returns `{ok: false, error}` naming the operation, and the caller writes nothing.
+ */
+export function applyWorkflowEdits(raw: unknown, operations: unknown, options: IWorkflowEditOptions = {}): IWorkflowEditResult {
+	let counter = 0;
+	const stamp = Date.now().toString(36);
+	const newId = options.newId ?? ((p: string) => `${p}_${stamp}_${(++counter).toString(36)}`);
+	const createdNodes: Record<string, string> = {};
+	const createdLinks: string[] = [];
+	const createdCards: { node: string; card: string; title: string; variable?: string }[] = [];
+	const created = { nodes: createdNodes, links: createdLinks, cards: createdCards };
+	const done: string[] = [];
+	if (!Array.isArray(operations) || operations.length === 0) {
+		return { ok: false, error: '"operations" must be a non-empty list, e.g. [{"op": "add_node", "id": "fetch", "title": "Fetch data"}].', done, created, placed: [] };
+	}
+	const data = normalizeCanvasFile(raw);
+	const pending = new Set<string>();
+	for (let i = 0; i < operations.length; i++) {
+		const op = operations[i];
+		try {
+			if (!isRecord(op) || typeof op.op !== 'string' || !(WORKFLOW_EDIT_OPS as readonly string[]).includes(op.op)) {
+				throw new EditError(`"op" must be one of: ${WORKFLOW_EDIT_OPS.join(', ')}.`);
+			}
+			const name = op.op as WorkflowEditOpName;
+			const unknown = Object.keys(op).filter(k => !KNOWN_KEYS[name].includes(k));
+			if (unknown.length > 0) {
+				throw new EditError(`${name} does not take ${unknown.map(k => `"${k}"`).join(', ')}. It takes: ${KNOWN_KEYS[name].filter(k => k !== 'op').join(', ')}.`);
+			}
+			switch (name) {
+				case 'add_node': {
+					const title = String(op.title ?? '').trim();
+					if (!title) {
+						throw new EditError('add_node needs a "title".');
+					}
+					let id: string;
+					if (op.id !== undefined) {
+						id = String(op.id).trim();
+						if (!ID_PATTERN.test(id)) {
+							throw new EditError(`node id '${String(op.id)}' may only use letters, digits, _, - and . (at most 64).`);
+						}
+						if (data.nodes.some(n => String(n.id) === id)) {
+							throw new EditError(`a node with id '${id}' already exists; give the new node another id.`);
+						}
+					} else {
+						id = newId('node');
+					}
+					const type = shapeOf(op.shape, title);
+					const node: Json = { id, type, label: title, x: 0, y: 0, width: 0, height: 0, pipeline: [] };
+					if (op.description !== undefined && String(op.description).trim()) {
+						node.description = String(op.description).trim();
+					}
+					if (op.variables !== undefined) {
+						node.outputVariables = variablesOf(op.variables);
+					}
+					data.nodes.push(node);
+					if (op.cards !== undefined) {
+						if (!Array.isArray(op.cards)) {
+							throw new EditError('"cards" must be a list of cards ({type, title, variable, settings}).');
+						}
+						op.cards.forEach((c, k) => {
+							if (!isRecord(c)) {
+								throw new EditError(`cards[${k}] must be an object {type, title, variable, settings}.`);
+							}
+							const r = addCard(node, { ...c, op: 'add_card' }, newId, i);
+							created.cards.push({ node: id, ...r });
+						});
+					}
+					if (!(node.pipeline as unknown[]).length) {
+						delete node.pipeline;
+					}
+					Object.assign(node, sizeFor(node));
+					const pos = positionOf(op.position);
+					if (pos) {
+						node.x = pos.x;
+						node.y = pos.y;
+					} else {
+						pending.add(id);
+					}
+					created.nodes[op.id !== undefined ? String(op.id) : id] = id;
+					done.push(`added node ${id} '${title}'`);
+					break;
+				}
+				case 'update_node': {
+					const node = findNode(data, op.node);
+					const changed: string[] = [];
+					if (op.title !== undefined) {
+						const t = String(op.title).trim();
+						if (!t) {
+							throw new EditError('"title" cannot be empty.');
+						}
+						node.label = t;
+						changed.push('title');
+					}
+					if (op.shape !== undefined) {
+						node.type = shapeOf(op.shape, String(node.label));
+						if (node.type === 'circle' && Array.isArray(node.pipeline) && node.pipeline.length > 0) {
+							throw new EditError(`node ${String(node.id)} has cards; a circle (Start / End) node cannot hold cards.`);
+						}
+						changed.push('shape');
+					}
+					if (op.description !== undefined) {
+						const d = String(op.description ?? '').trim();
+						if (d) {
+							node.description = d;
+						} else {
+							delete node.description;
+						}
+						changed.push(d ? 'description' : 'description (cleared)');
+					}
+					if (op.variables !== undefined) {
+						node.outputVariables = variablesOf(op.variables);
+						delete node.outputVariable;
+						changed.push('variables');
+					}
+					const pos = positionOf(op.position);
+					if (pos) {
+						node.x = pos.x;
+						node.y = pos.y;
+						changed.push('position');
+					}
+					if (changed.length === 0) {
+						throw new EditError('update_node changes nothing: give title, shape, description, position or variables.');
+					}
+					if (op.shape !== undefined) {
+						Object.assign(node, sizeFor(node));
+					} else if (op.description !== undefined && node.type !== 'circle' && node.type !== 'diamond') {
+						node.height = Math.max(Number(node.height), stepHeight(node));
+					}
+					done.push(`changed node ${String(node.id)}: ${changed.join(', ')}`);
+					break;
+				}
+				case 'remove_node': {
+					const node = findNode(data, op.node);
+					const id = String(node.id);
+					const before = data.links.length;
+					data.links = data.links.filter(l => String(l.from) !== id && String(l.to) !== id);
+					data.nodes = data.nodes.filter(n => n !== node);
+					pending.delete(id);
+					done.push(`removed node ${id} '${String(node.label)}' and its ${before - data.links.length} link(s)`);
+					break;
+				}
+				case 'add_link': {
+					const from = findNode(data, op.from, 'from');
+					const to = findNode(data, op.to, 'to');
+					let id: string;
+					if (op.id !== undefined) {
+						id = String(op.id).trim();
+						if (!ID_PATTERN.test(id) || data.links.some(l => String(l.id) === id)) {
+							throw new EditError(`link id '${String(op.id)}' is not valid or already used.`);
+						}
+					} else {
+						id = newId('link');
+					}
+					const cond = String(op.condition ?? '').trim();
+					if (data.links.some(l => String(l.from) === String(from.id) && String(l.to) === String(to.id) && String(l.label ?? '').trim() === cond)) {
+						throw new EditError(`a link from ${String(from.id)} to ${String(to.id)}${cond ? ` with condition '${cond}'` : ''} already exists.`);
+					}
+					const link: Json = { id, from: String(from.id), to: String(to.id), style: 'arrow-single' };
+					if (cond) {
+						link.label = cond;
+						link.condition = cond;
+					}
+					data.links.push(link);
+					created.links.push(id);
+					done.push(`linked ${String(from.id)} -> ${String(to.id)}${cond ? ` when '${cond}'` : ''}`);
+					break;
+				}
+				case 'remove_link': {
+					const link = findLink(data, op);
+					data.links = data.links.filter(l => l !== link);
+					done.push(`removed link ${String(link.id)} (${String(link.from)} -> ${String(link.to)})`);
+					break;
+				}
+				case 'set_link_condition': {
+					const link = findLink(data, op);
+					if (op.condition === undefined) {
+						throw new EditError('set_link_condition needs "condition" ("" removes it).');
+					}
+					const cond = String(op.condition ?? '').trim();
+					if (cond) {
+						link.label = cond;
+						link.condition = cond;
+					} else {
+						delete link.label;
+						delete link.condition;
+					}
+					done.push(cond ? `link ${String(link.id)} runs when '${cond}'` : `link ${String(link.id)} has no condition now`);
+					break;
+				}
+				case 'add_card': {
+					const node = findNode(data, op.node);
+					const r = addCard(node, op, newId, i);
+					created.cards.push({ node: String(node.id), ...r });
+					if (!pending.has(String(node.id))) {
+						node.height = Math.max(Number(node.height), sizeFor(node).height);
+					} else {
+						Object.assign(node, sizeFor(node));
+					}
+					done.push(`added card '${r.title}' (${String(op.type)}) to node ${String(node.id)}`);
+					break;
+				}
+				case 'update_card': {
+					const node = findNode(data, op.node);
+					const { step, comp } = findCard(node, op.card);
+					const type = String(comp.type);
+					const changed: string[] = [];
+					if (op.title !== undefined) {
+						const t = String(op.title).trim();
+						if (!t) {
+							throw new EditError('"title" cannot be empty.');
+						}
+						if (cardTitleTaken(node, t, String(comp.id))) {
+							throw new EditError(`node ${String(node.id)} already has a card titled '${t}'.`);
+						}
+						comp.label = t;
+						if (!comp.outputVariableManual && op.variable === undefined && !NO_VARIABLE_TYPES.has(type)) {
+							comp.outputVariableName = generateSmartPythonVarName(t, type);
+						}
+						changed.push('title');
+					}
+					if (op.settings !== undefined) {
+						applySettings(comp, type, op.settings, newId);
+						changed.push(`settings ${Object.keys(isRecord(op.settings) ? op.settings : {}).join(', ')}`);
+					}
+					if (op.variable !== undefined) {
+						setVariable(comp, op.variable);
+						changed.push('variable');
+					}
+					if (op.ignore_error !== undefined) {
+						comp.ignoreError = op.ignore_error === true;
+						changed.push('ignore_error');
+					}
+					if (op.disabled !== undefined) {
+						comp.disabled = op.disabled === true;
+						changed.push(op.disabled === true ? 'turned off' : 'turned on');
+					}
+					if (changed.length === 0) {
+						throw new EditError('update_card changes nothing: give title, variable, settings, ignore_error or disabled.');
+					}
+					syncStep(step);
+					done.push(`changed card '${String(comp.label)}' in node ${String(node.id)}: ${changed.join(', ')}`);
+					break;
+				}
+				case 'remove_card': {
+					const node = findNode(data, op.node);
+					const { comp, index } = findCard(node, op.card);
+					(node.pipeline as unknown[]).splice(index, 1);
+					if (!(node.pipeline as unknown[]).length) {
+						delete node.pipeline;
+					}
+					done.push(`removed card '${String(comp.label)}' from node ${String(node.id)}`);
+					break;
+				}
+			}
+		} catch (err) {
+			const msg = err instanceof EditError ? err.message : (err instanceof Error ? err.message : String(err));
+			return { ok: false, error: `Operation ${i + 1} (${isRecord(op) ? String(op.op ?? '?') : '?'}): ${msg} Nothing was changed.`, done: [], created: { nodes: {}, links: [], cards: [] }, placed: [] };
+		}
+	}
+	const placed = placeNewNodes(data, pending);
+	return { ok: true, data, done, created, placed };
+}
+
+/** A new canvas for a workflow ticket that has no canvas file yet: a Start node only. */
+export function emptyWorkflowCanvas(): Json & { nodes: Json[]; links: Json[] } {
+	return { nodes: [{ id: 'start', type: 'circle', x: 200, y: 40, width: 64, height: 64, label: 'Start' }], links: [], routingMode: 'orthogonal' };
+}
+
+/**
+ * How the AI builds a workflow from a description (Agent Central's system prompt and the AI Agent card's, when they have
+ * anyagent_edit_workflow): gather context, plan, build (skeleton when asked), cover what the user did not say, and list
+ * what it added so the user can accept or remove each item.
+ */
+export const WORKFLOW_BUILD_GUIDANCE = [
+	'BUILDING A WORKFLOW FROM A DESCRIPTION (anyagent_get_workflow_context, anyagent_get_workflow, anyagent_edit_workflow):',
+	'1. Gather first: call anyagent_get_workflow_context (files, nearby tickets, sub-workflows, card types, credential names) and anyagent_get_workflow (what is on the canvas now). If the canvas is locked, do not try to change it: tell the user to unlock it first.',
+	'2. Plan: the steps, the decisions (with the condition on each link), loops (with a counter variable and an exit condition), the inputs (an Inputs card in the first step) and the result (an Output card in the last step).',
+	'3. Build with as few anyagent_edit_workflow calls as you can (one call can add nodes with your own ids and link them). Keep the Start node; link Start to the first step and the last steps to an End node. Give every step a short title and a description of what it does.',
+	'4. If the user asks only for the flow, the frame, the outline or the logic: build the SKELETON only (nodes with title and description, links with conditions), no cards.',
+	'5. Cover what the user did not say, where it fits: a failure / error branch (a link with condition "fail" to a step that handles or reports the error), empty or missing input (a check right after the input), retries with a limit (counter variable + "attempt < 3" back / "attempt >= 3" out), an exit condition for every loop, a person approving risky or irreversible steps (an Action Buttons card), timeouts on long steps (e.g. shellTimeoutSec, httpTimeoutMs), telling the user the result at the end, and steps that are safe to run again (rerunning the workflow does not duplicate tickets, files or messages).',
+	'6. A node title with "human", "approval", "review" or "manual" makes every run stop there for a person: use these words only where a person should decide.',
+	'7. After building, read the warnings of the result and fix the mistakes. Then answer with a short summary of the flow, followed by a numbered list titled "What I added that you didn\'t mention" (each item on its own line: what and why), so the user can keep or remove each one.'
+].join('\n');

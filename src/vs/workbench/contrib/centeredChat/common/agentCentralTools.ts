@@ -36,6 +36,10 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 	{ id: 'anyagent_toggle_custom_module_status', use: 'Disable (deactivate) or re-enable an existing custom module so it hides or shows in ticket type options.' },
 	{ id: 'anyagent_delete_custom_module', use: 'Permanently delete a custom module\'s template file from one scope (the global template, or one workspace\'s own copy).' },
 	{ id: 'anyagent_list_credentials', use: 'List the user\'s credentials (Settings → Credentials) by Title and item name only, with the {{credential:Title/item}} reference to put into secret component settings. You can never read credential values.' },
+	// Workflow canvases (CI-144): read what is around a workflow, read its canvas, build or change it
+	{ id: 'anyagent_get_workflow_context', use: 'Before you plan or build a workflow: its folder\'s files (names, sizes, short previews; secret files by name only), the tickets around it, its Sub-Workflows with inputs / outputs, the card types a node can hold and the credential NAMES.' },
+	{ id: 'anyagent_get_workflow', use: 'Read a workflow (or Sub-Workflow) canvas: nodes with title, shape, description, position, cards and variables; links with conditions; the Start node; whether it is locked; and its problems (warnings).' },
+	{ id: 'anyagent_edit_workflow', use: 'Build or change a workflow canvas with a list of operations, all or nothing: add / update / remove nodes, links, link conditions and cards. New nodes take your own ids so one call can add and link them; nodes without a position are laid out top to bottom. Refused on a locked canvas. Returns warnings (unreachable nodes, dead ends, loops without an exit, ...).' },
 	// Workflow runs (they need no running workflow: you start, watch, continue or stop one yourself)
 	{ id: 'anyagent_execute_workflow', use: 'Start a run of a flowchart workflow (workflow_uri = its absolute folder path or file:// URI). It returns right away with a runId; it does not wait for the end.' },
 	{ id: 'anyagent_get_workflow_state', use: 'See how a workflow run is going: status, current node, recent log lines and variables (by run_id, or the latest run of a workflow_uri).' },
@@ -49,8 +53,11 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 	{ id: 'GET_PRIMITIVES_CATALOG', use: 'Read the live catalog of every component type and reusable class (what each one takes and returns).' },
 ];
 
-/** CI-140: model calls of one Agent Central answer (the shared agent loop's step limit; unchanged from before). */
-export const AGENT_CENTRAL_MAX_STEPS = 5;
+/**
+ * CI-140: model calls of one Agent Central answer (the shared agent loop's step limit). CI-144: 8 (was 5): building a
+ * workflow reads its context and canvas, edits it, may fix a warning, then answers.
+ */
+export const AGENT_CENTRAL_MAX_STEPS = 8;
 
 /** The fixed tool IDs, in the order the model sees them. */
 export const AGENT_CENTRAL_TOOL_IDS: readonly string[] = AGENT_CENTRAL_TOOLS.map(t => t.id);

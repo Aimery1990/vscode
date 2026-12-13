@@ -451,6 +451,54 @@
 	flex: 0 1 auto;
 }
 
+/* CI-144: what the step should do (plain words under the title) */
+.workflow-node .node-description {
+	width: 100%;
+	max-width: 100%;
+	box-sizing: border-box;
+	margin-top: 3px;
+	padding: 0 4px;
+	font-size: 10.5px;
+	font-weight: 400;
+	line-height: 1.4;
+	opacity: 0.78;
+	white-space: pre-wrap;
+	overflow-wrap: break-word;
+	display: -webkit-box;
+	-webkit-line-clamp: 5;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	pointer-events: none;
+	user-select: none;
+	flex: 0 0 auto;
+}
+
+.workflow-node.diamond .node-description,
+.workflow-node.circle .node-description {
+	-webkit-line-clamp: 2;
+	font-size: 9.5px;
+}
+
+.workflow-node .node-description-editor {
+	position: absolute;
+	left: 0;
+	top: calc(100% + 8px);
+	min-height: 84px;
+	box-sizing: border-box;
+	padding: 6px 8px;
+	font-family: inherit;
+	font-size: 12px;
+	line-height: 1.4;
+	text-align: left;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-focusBorder);
+	border-radius: 4px;
+	outline: none;
+	resize: vertical;
+	z-index: 1000;
+}
+
 .workflow-node:hover {
 	border-color: rgba(34, 211, 238, 0.7);
 	background: rgba(13, 148, 136, 0.22);
@@ -9037,6 +9085,29 @@ Node Component Palette & Configuration Modal
 .workflow-toolbar-item.wf-canvas-lock-btn:disabled {
 	opacity: 0.6;
 	cursor: progress;
+}
+
+/* CI-144: "Build with AI" (opens Agent Central on this workflow); a <button> like the Lock button */
+.wf-build-ai-section {
+	gap: 6px;
+}
+
+.workflow-toolbar-item.wf-build-ai-btn {
+	box-sizing: content-box;
+	min-width: 0;
+	margin: 0;
+	font: inherit;
+	color: var(--vscode-foreground, #cccccc);
+}
+
+.workflow-toolbar-item.wf-build-ai-btn:not(.compact-item) {
+	min-height: 40px;
+	grid-column: 1 / -1;
+}
+
+.workflow-toolbar-item.wf-build-ai-btn:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
 }
 
 .wf-canvas-lock-badge {

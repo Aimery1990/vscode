@@ -722,6 +722,8 @@ export interface IRunTicketToolSummary {
 	readonly waitingAt?: string;
 	/** CI-80: a workflow ticket's run outcome: success, failed, waiting (for a person) or stopped. */
 	readonly outcome?: 'success' | 'failed' | 'waiting' | 'stopped';
+	/** CI-144: a workflow ticket's run ID (for anyagent_get_workflow_state / anyagent_stop_workflow). */
+	readonly runId?: string;
 	readonly output?: string;
 	/** The ticket's Status after the run (the "After a run" setting may have changed it), when it could be read. */
 	readonly statusAfterRun?: string;
@@ -738,6 +740,8 @@ export interface IRunTicketResultLike {
 	readonly failedStep?: string;
 	/** CI-80: the node a waiting workflow run waits at. */
 	readonly waitingAt?: string;
+	/** CI-144: the workflow run's ID (a workflow ticket only). */
+	readonly workflowRunId?: string;
 	readonly title?: string;
 	readonly durationMs: number;
 	readonly output?: unknown;
@@ -801,6 +805,9 @@ export function summarizeTicketRunForTool(result: IRunTicketResultLike, runBy: s
 	if (isWorkflow && result.status) {
 		summary.outcome = result.status;
 	}
+	if (isWorkflow && result.workflowRunId) {
+		summary.runId = result.workflowRunId;
+	}
 	if (result.waitingAt) {
 		summary.waitingAt = result.waitingAt;
 	}
@@ -858,7 +865,7 @@ export class RunTicketTool implements IToolImpl {
 			toolReferenceName: RunTicketToolReferenceName,
 			displayName: localize('workflow.tool.runTicket.displayName', "Run Ticket"),
 			userDescription: localize('workflow.tool.runTicket.userDescription', "Run a ticket exactly like its Run button"),
-			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page (or, with only_card, only one of its cards): its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), stepCounts (e.g. "7 steps: 5 succeeded, 2 skipped (disabled)"), and statusAfterRun. A step with status "skipped" (reason "disabled": the card is disabled) did NOT run: it produced no output and had no effect, it is neither a success nor a failure, and it does not fail the run; never tell the user a skipped card ran or executed normally. A workflow ticket (type workflow) runs its flowchart exactly like the Run button of the workflow editor: the result then has kind "workflow", nodes (each node that ran, in order, listed like steps) instead of steps, failedStep (the node that failed and why: a failing component or a Check in that node), and outcome (success, failed, waiting: a node waits for a person (Button Group / review) and the run goes on after the decision, or stopped). With include_children: true it runs the ticket\'s descendant tickets first, deepest first, then the ticket itself (like "Run Ticket and Its Children" in the Workspaces tree): every descendant ticket runs (a ticket without runnable cards runs too, with nothing to do), plus the tickets they depend on outside the tree (transitively), children before parents and dependencies before the tickets that depend on them (a ticket in a cycle may run twice); Removed ones are skipped, a failing ticket does not stop the others, a ticket waiting for a person (Button Group) is left waiting; it returns the plan (the numbered run order with notes) and each run\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s Status at the end. input_params apply only to the named ticket\'s run, never to its descendants or dependencies.',
+			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page (or, with only_card, only one of its cards): its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), stepCounts (e.g. "7 steps: 5 succeeded, 2 skipped (disabled)"), and statusAfterRun. A step with status "skipped" (reason "disabled": the card is disabled) did NOT run: it produced no output and had no effect, it is neither a success nor a failure, and it does not fail the run; never tell the user a skipped card ran or executed normally. A workflow ticket (type workflow) runs its flowchart exactly like the Run button of the workflow editor: the result then has kind "workflow", nodes (each node that ran, in order, listed like steps) instead of steps, failedStep (the node that failed and why: a failing component or a Check in that node), outcome (success, failed, waiting: a node waits for a person (Button Group / review) and the run goes on after the decision, or stopped) and runId (the workflow run, for anyagent_get_workflow_state and anyagent_stop_workflow). With include_children: true it runs the ticket\'s descendant tickets first, deepest first, then the ticket itself (like "Run Ticket and Its Children" in the Workspaces tree): every descendant ticket runs (a ticket without runnable cards runs too, with nothing to do), plus the tickets they depend on outside the tree (transitively), children before parents and dependencies before the tickets that depend on them (a ticket in a cycle may run twice); Removed ones are skipped, a failing ticket does not stop the others, a ticket waiting for a person (Button Group) is left waiting; it returns the plan (the numbered run order with notes) and each run\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s Status at the end. input_params apply only to the named ticket\'s run, never to its descendants or dependencies.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.playCircle,

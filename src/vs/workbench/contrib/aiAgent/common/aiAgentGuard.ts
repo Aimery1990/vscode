@@ -237,6 +237,7 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 	const parents: string[] = [];
 	switch (toolId) {
 		case 'anyagent_update_ticket':
+		case 'anyagent_edit_workflow':
 		case 'anyagent_manage_attachments':
 		case 'anyagent_operate_ticket_table':
 		case 'anyagent_delete_ticket':

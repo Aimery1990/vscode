@@ -44,8 +44,8 @@ export const TEMPLATE_WRITE_TOOL = 'anyagent_generate_custom_module';
 export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = [
 	{
 		id: 'tickets.read', subject: 'tickets', action: 'read', label: 'Read tickets', changes: false, scoped: false,
-		help: 'The agent can look at tickets, their history, the workspace tree and workflow runs. It changes nothing.',
-		tools: ['anyagent_list_workspaces', 'anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_query_workspace_tree', 'anyagent_check_ticket_relations', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'anyagent_get_workflow_state']
+		help: 'The agent can look at tickets, their history, the workspace tree, workflow canvases and workflow runs. It changes nothing.',
+		tools: ['anyagent_list_workspaces', 'anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_query_workspace_tree', 'anyagent_check_ticket_relations', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'anyagent_get_workflow_state', 'anyagent_get_workflow', 'anyagent_get_workflow_context']
 	},
 	{
 		id: 'tickets.create', subject: 'tickets', action: 'create', label: 'Create tickets', changes: true, scoped: true,
@@ -54,8 +54,8 @@ export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = [
 	},
 	{
 		id: 'tickets.change', subject: 'tickets', action: 'change', label: 'Change tickets', changes: true, scoped: true,
-		help: 'The agent can change ticket fields, links, attachments and table rows, and move tickets, only inside the change scope.',
-		tools: ['anyagent_update_ticket', 'anyagent_manage_links', 'anyagent_manage_attachments', 'anyagent_operate_ticket_table', 'anyagent_move_ticket']
+		help: 'The agent can change ticket fields, links, attachments, table rows and workflow canvases, and move tickets, only inside the change scope.',
+		tools: ['anyagent_update_ticket', 'anyagent_manage_links', 'anyagent_manage_attachments', 'anyagent_operate_ticket_table', 'anyagent_move_ticket', 'anyagent_edit_workflow']
 	},
 	{
 		id: 'tickets.delete', subject: 'tickets', action: 'delete', label: 'Delete tickets', changes: true, scoped: true,

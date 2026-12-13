@@ -100,7 +100,10 @@ const TICKET_ID_TOOLS = new Set([
 	'anyagent_delete_ticket',
 	'anyagent_operate_ticket_table',
 	'anyagent_run_ticket',
-	'anyagent_move_ticket'
+	'anyagent_move_ticket',
+	'anyagent_get_workflow',
+	'anyagent_get_workflow_context',
+	'anyagent_edit_workflow'
 ]);
 
 /**
