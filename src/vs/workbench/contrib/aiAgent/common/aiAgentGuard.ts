@@ -8,10 +8,13 @@ import { allowedToolIds, AiAgentToolGroupId, notAllowedToolText, toolGroupOf } f
 /*
  * CI-140: the runtime check of every tool call of an AI Agent card (the model only sees the allowed tools; each call is
  * checked again here before it runs):
- * 1. never: changing this card's own value (/Custom/<card>), and running this ticket or a ticket on the call chain;
+ * 1. never: changing this card's own value (/Custom/<card>), running (or deleting) this ticket or a ticket on the call
+ *    chain, running a workflow on the call chain;
  * 2. the tool must be in a ticked tool group;
- * 3. a tool that changes things must stay inside the change scope (this ticket / this ticket and its children / the
- *    whole workspace; always this workspace only).
+ * 3. a tool of a `scoped` group must stay inside the change scope (this ticket / this ticket and its children / the
+ *    whole workspace; always this workspace only). CI-141: delete and run tools are scoped like the edit tools;
+ *    continuing / stopping a workflow run is allowed only for runs the agent started itself in this run. Template
+ *    tools are not scoped (templates are not tickets) but only for its own workspace; workspace tools are not limited.
  */
 
 /** Where the card runs. */
@@ -28,27 +31,55 @@ export interface IAiAgentGuardContext {
 	readonly workspaceCode?: string;
 	/** Ticket IDs on the call chain (the tickets running this one, outermost first). */
 	readonly chainTicketIds: readonly string[];
+	/** CI-141: the workflow run IDs this agent started in this run (it may continue / stop only these). */
+	readonly startedWorkflowRunIds?: ReadonlySet<string>;
 	/** The folder (file system path) of a ticket named by ID or Ticket Path, or undefined when it does not exist. */
 	resolveTicketFolder(ref: string): Promise<string | undefined>;
 }
 
 /** Undefined: the call may run. Otherwise the text the model gets (the call is not run). */
 export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<string | undefined> {
-	const recursion = recursionProblem(ctx, toolId, args);
+	const recursion = await recursionProblem(ctx, toolId, args);
 	if (recursion) {
 		return recursion;
 	}
-	const own = ownCardWriteProblem(ctx, toolId, args);
+	const own = ownCardWriteProblem(ctx, toolId, args) ?? await ownTicketDeleteProblem(ctx, toolId, args);
 	if (own) {
 		return own;
 	}
 	if (!allowedToolIds(ctx.groups).has(toolId)) {
 		return notAllowedToolText(toolId);
 	}
-	if (!toolGroupOf(toolId)?.changes) {
+	const group = toolGroupOf(toolId);
+	if (!group?.changes) {
 		return undefined;
 	}
+	if (!group.scoped) {
+		// templates: only its own workspace (a missing workspace_id is filled in by the runner); workspaces: not limited
+		return group.id === 'edit_templates' ? workspaceArgProblem(ctx, args, 'templates') : undefined;
+	}
 	return scopeProblem(ctx, toolId, args);
+}
+
+/** The ticket IDs of the call chain ending with this ticket (once). */
+function callChainWithOwn(ctx: IAiAgentGuardContext): string[] {
+	const chain = [...ctx.chainTicketIds];
+	if (ctx.ticketId && chain[chain.length - 1]?.toLowerCase() !== ctx.ticketId.toLowerCase()) {
+		chain.push(ctx.ticketId);
+	}
+	return chain;
+}
+
+/** CI-141: the folder (file system path) a workflow_uri names (file:// URI or path; its flowchart file -> its folder). */
+export function workflowFolderOf(raw: unknown): string | undefined {
+	const text = typeof raw === 'string' ? raw.trim() : '';
+	if (!text) {
+		return undefined;
+	}
+	let p = text.replace(/^file:\/\//, '');
+	try { p = decodeURIComponent(p); } catch { /* keep */ }
+	p = p.replace(/[/\\]+$/, '').replace(/[/\\]\.agents[/\\]workflow_flowchart\.json$/, '');
+	return p.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(p) ? p : undefined;
 }
 
 const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
@@ -67,7 +98,18 @@ function texts(value: unknown): string[] {
 	return list.filter((v): v is string => typeof v === 'string' && !!v.trim()).map(v => v.trim());
 }
 
-function recursionProblem(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): string | undefined {
+async function recursionProblem(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<string | undefined> {
+	const chain = callChainWithOwn(ctx);
+	const loop = (target: string) => `Not run: an AI Agent cannot run the ticket it runs in, or a ticket that is running it (that would never end). Call chain: ${[...chain, target].join(' -> ')}.`;
+	if (toolId === 'anyagent_execute_workflow') {
+		// CI-141: a workflow ticket on the call chain (or this ticket) would start this agent again
+		const folder = workflowFolderOf(args.workflow_uri);
+		const id = folder ? lastSegment(folder) : '';
+		if (id && (chain.some(t => t.toLowerCase() === id.toLowerCase()) || (ctx.ticketFolder && folder === ctx.ticketFolder.replace(/[/\\]+$/, '')))) {
+			return loop(id);
+		}
+		return undefined;
+	}
 	if (toolId !== 'anyagent_run_ticket') {
 		return undefined;
 	}
@@ -76,9 +118,33 @@ function recursionProblem(ctx: IAiAgentGuardContext, toolId: string, args: Recor
 		return undefined;
 	}
 	const id = lastSegment(target).toLowerCase();
-	const chain = [...ctx.chainTicketIds, ...(ctx.ticketId ? [ctx.ticketId] : [])];
 	if (chain.some(t => t.toLowerCase() === id)) {
-		return `Not run: an AI Agent cannot run the ticket it runs in, or a ticket that is running it (that would never end). Call chain: ${[...chain, lastSegment(target)].join(' -> ')}.`;
+		return loop(lastSegment(target));
+	}
+	// CI-141: "and its children" of a ticket above this one would run this ticket again
+	if ((args.include_children === true || args.include_children === 'true') && ctx.ticketFolder) {
+		const folder = await ctx.resolveTicketFolder(target);
+		if (folder && isInside(ctx.ticketFolder, folder)) {
+			return `Not run: running ${lastSegment(target)} with its children would run this AI Agent's own ticket ${ctx.ticketId ?? ''} again (that would never end).`;
+		}
+	}
+	return undefined;
+}
+
+/** CI-141: an AI Agent never deletes its own ticket, a ticket above it, or a ticket on the call chain. */
+async function ownTicketDeleteProblem(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<string | undefined> {
+	if (toolId !== 'anyagent_delete_ticket') {
+		return undefined;
+	}
+	const target = texts(args.ticket_id)[0];
+	if (!target) {
+		return undefined;
+	}
+	const id = lastSegment(target).toLowerCase();
+	const chain = callChainWithOwn(ctx);
+	const folder = ctx.ticketFolder ? await ctx.resolveTicketFolder(target) : undefined;
+	if (chain.some(t => t.toLowerCase() === id) || (folder && ctx.ticketFolder && isInside(ctx.ticketFolder, folder))) {
+		return `Not run: an AI Agent cannot delete the ticket it runs in, a ticket above it, or a ticket that is running it (${lastSegment(target)}).`;
 	}
 	return undefined;
 }
@@ -103,7 +169,7 @@ function isInside(folder: string, root: string): boolean {
 	return f === r || f.startsWith(`${r}/`) || f.startsWith(`${r}\\`);
 }
 
-function workspaceArgProblem(ctx: IAiAgentGuardContext, args: Record<string, unknown>): string | undefined {
+function workspaceArgProblem(ctx: IAiAgentGuardContext, args: Record<string, unknown>, what = 'tickets'): string | undefined {
 	const raw = texts(args.workspace_id)[0] ?? texts(args.workspace_uri)[0];
 	if (!raw || raw === '/' || raw.toLowerCase() === 'current' || (!ctx.workspaceCode && !ctx.workspaceFolder)) {
 		return undefined;
@@ -114,11 +180,16 @@ function workspaceArgProblem(ctx: IAiAgentGuardContext, args: Record<string, unk
 	const code = (ctx.workspaceCode || '').toLowerCase();
 	const ok = (code && (decoded.toLowerCase() === code || decoded.toLowerCase() === `${code}-0000`))
 		|| (ctx.workspaceFolder && decoded === ctx.workspaceFolder.replace(/[/\\]+$/, ''));
-	return ok ? undefined : `Not run: this AI Agent may only change tickets of its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode})` : ''}, not '${raw}'.`;
+	return ok ? undefined : `Not run: this AI Agent may only change ${what} of its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode})` : ''}, not '${raw}'.`;
 }
 
 async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<string | undefined> {
 	const outside = (what: string) => `Not run: ${what} is outside this AI Agent's change scope (${SCOPE_WORDS[ctx.scope]}).`;
+	if (toolId === 'anyagent_resume_workflow_step' || toolId === 'anyagent_stop_workflow') {
+		// CI-141: a workflow run is no ticket: only the runs this agent started itself
+		const runId = texts(args.run_id)[0] ?? '';
+		return ctx.startedWorkflowRunIds?.has(runId) ? undefined : `Not run: this AI Agent may only continue or stop workflow runs it started itself in this run${runId ? ` (run '${runId}' was not started by it)` : ''}.`;
+	}
 	const wsProblem = workspaceArgProblem(ctx, args);
 	if (wsProblem) {
 		return wsProblem;
@@ -133,8 +204,21 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 		case 'anyagent_update_ticket':
 		case 'anyagent_manage_attachments':
 		case 'anyagent_operate_ticket_table':
+		case 'anyagent_delete_ticket':
+		case 'anyagent_run_ticket':
 			changed.push(...texts(args.ticket_id));
 			break;
+		case 'anyagent_execute_workflow': {
+			const folder = workflowFolderOf(args.workflow_uri);
+			if (!folder) {
+				return undefined; // the tool itself reports a bad workflow_uri
+			}
+			const root = ctx.scope === 'workspace' ? ctx.workspaceFolder : (ctx.scope === 'children' ? ctx.ticketFolder : undefined);
+			if (ctx.scope === 'workspace' && !root) {
+				return undefined;
+			}
+			return root && isInside(folder, root) ? undefined : outside(`running the workflow '${lastSegment(folder)}'`);
+		}
 		case 'anyagent_move_ticket':
 			changed.push(...texts(args.ticket_id));
 			parents.push(...texts(args.target_parent_id));
@@ -170,7 +254,7 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 		}
 		const ok = ctx.scope === 'ticket' ? isInside(own, folder) && isInside(folder, own) : isInside(folder, own);
 		if (!ok) {
-			return outside(`changing ${lastSegment(ref)}`);
+			return outside(`${toolId === 'anyagent_run_ticket' ? 'running' : toolId === 'anyagent_delete_ticket' ? 'deleting' : 'changing'} ${lastSegment(ref)}`);
 		}
 	}
 	for (const ref of parents) {
@@ -185,6 +269,16 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 	return undefined;
 }
 
+/** A card key for people: "<ticket folder>#<card>" -> "<ticket ID>#<card>". */
+export function shortCardKey(key: string): string {
+	const i = key.indexOf('#');
+	if (i < 0) {
+		return key;
+	}
+	const head = key.slice(0, i);
+	return `${head.split(/[/\\]/).filter(Boolean).pop() ?? head}${key.slice(i)}`;
+}
+
 /** CI-140: at most this many AI Agent cards may run inside each other (an agent's ticket may run one more agent). */
 export const MAX_AI_AGENT_NESTING = 2;
 
@@ -193,11 +287,15 @@ export const MAX_AI_AGENT_NESTING = 2;
  * {@link MAX_AI_AGENT_NESTING} AI Agent cards inside each other. `running` = keys of the cards running now.
  */
 export function aiAgentStartProblem(cardKey: string, running: ReadonlySet<string>, agentFramesOnChain: readonly string[]): string | undefined {
+	if (agentFramesOnChain.includes(cardKey)) {
+		// CI-141: a ticket or workflow it started (directly or further down) would start this same card again
+		return `This AI Agent would start itself again (it is already on the call chain): ${[...agentFramesOnChain, cardKey].map(shortCardKey).join(' -> ')}. The run was stopped.`;
+	}
 	if (running.has(cardKey)) {
 		return 'This AI Agent card is already running. Wait for it to finish (or stop it) before starting it again.';
 	}
 	if (agentFramesOnChain.length >= MAX_AI_AGENT_NESTING) {
-		return `AI Agent cards nest too deep (more than ${MAX_AI_AGENT_NESTING} inside each other): ${[...agentFramesOnChain, cardKey].join(' -> ')}. The run was stopped.`;
+		return `AI Agent cards nest too deep (more than ${MAX_AI_AGENT_NESTING} inside each other): ${[...agentFramesOnChain, cardKey].map(shortCardKey).join(' -> ')}. The run was stopped.`;
 	}
 	return undefined;
 }

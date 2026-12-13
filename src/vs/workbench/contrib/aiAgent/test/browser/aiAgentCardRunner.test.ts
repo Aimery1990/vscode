@@ -118,9 +118,10 @@ suite('CI-140 AI Agent card run', () => {
 	test('JSON answer: parsed into an object; not JSON: the card fails', async () => {
 		const ok = await runCard({ agentGoal: 'g', agentAnswerFormat: 'json' }, [{ text: '```json\n{"open": 2}\n```' }]);
 		assert.deepStrictEqual(ok.record.output, { open: 2 });
-		const bad = await runCard({ agentGoal: 'g', agentAnswerFormat: 'json' }, [{ text: 'two open' }]);
-		assert.strictEqual(bad.record.stopReason, 'error');
-		assert.match(bad.record.error!, /not valid JSON/);
+		// CI-141: an answer that is not JSON goes back to the model; still not JSON at the step limit: the card fails
+		const bad = await runCard({ agentGoal: 'g', agentAnswerFormat: 'json', agentMaxSteps: 2 }, [{ text: 'two open' }, { text: 'still two' }]);
+		assert.strictEqual(bad.record.stopReason, 'max_steps');
+		assert.match(bad.record.error!, /answer is still not valid \(The answer is not valid JSON/);
 	});
 
 	test('no goal, a missing credential, the same card running, nesting too deep: not started', async () => {

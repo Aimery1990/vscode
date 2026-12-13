@@ -4971,7 +4971,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 									wsUri,
 									stepComp,
 									run.contextVariables,
-									{ workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label }
+									{ workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
+									// CI-141: an AI Agent node passes the run's call chain on to the runs it starts
+									this._callChainOf(run)
 								);
 							} finally {
 								if (voiceFolder) {

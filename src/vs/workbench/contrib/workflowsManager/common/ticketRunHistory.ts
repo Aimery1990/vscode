@@ -35,7 +35,8 @@ export const RUN_HISTORY_RETENTION_TEXT = `Keeps the last ${RUN_HISTORY_MAX_RUNS
 export const RUN_DETAIL_TRUNCATION_TEXT = 'Outputs longer than 4 KB are shortened.';
 
 export type TicketRunOutcome = 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopped';
-export type TicketRunKind = 'ticket' | 'workflow';
+/** CI-141: `card` = only one card of the ticket ran (its Run button, anyagent_run_ticket only_card). */
+export type TicketRunKind = 'ticket' | 'workflow' | 'card';
 
 /** One run in the index. Times are ISO strings. */
 export interface ITicketRunRecord {
@@ -71,6 +72,8 @@ export interface ITicketRunRecord {
 	readonly parentRunId?: string;
 	/** Where the run happened: the app, or the CLI script. */
 	readonly source?: 'app' | 'cli';
+	/** CI-141: kind `card`: the title of the one card that ran. */
+	readonly onlyCard?: string;
 }
 
 export interface IRunHistoryIndex {
@@ -94,6 +97,8 @@ export interface IRunStepDetail {
 	readonly logTruncated?: boolean;
 	/** Check cards: what was expected and what the value was. */
 	readonly check?: { readonly passed: boolean; readonly expected?: string; readonly actual?: string };
+	/** CI-141: AI Agent cards: model steps, the tools used, why it stopped and how many things it changed. */
+	readonly agent?: { readonly steps: number; readonly tools: readonly string[]; readonly stopReason: string; readonly changes: number };
 }
 
 export interface IRunNodeDetail {
@@ -142,9 +147,9 @@ function parseRecord(value: unknown): ITicketRunRecord | undefined {
 		return undefined;
 	}
 	const rec: { -readonly [K in keyof ITicketRunRecord]: ITicketRunRecord[K] } = {
-		id, kind: raw.kind === 'workflow' ? 'workflow' : 'ticket', ticketPath, ticketId: str(raw, 'ticketId') || ticketPath.split('/').filter(Boolean).pop() || ticketPath, startedAt, outcome
+		id, kind: raw.kind === 'workflow' ? 'workflow' : raw.kind === 'card' ? 'card' : 'ticket', ticketPath, ticketId: str(raw, 'ticketId') || ticketPath.split('/').filter(Boolean).pop() || ticketPath, startedAt, outcome
 	};
-	for (const k of ['workspace', 'title', 'type', 'endedAt', 'failedStep', 'error', 'waitingAt', 'checkFailed', 'runBy', 'runByName', 'batchId', 'batchRootId', 'parentRunId'] as const) {
+	for (const k of ['workspace', 'title', 'type', 'endedAt', 'failedStep', 'error', 'waitingAt', 'checkFailed', 'runBy', 'runByName', 'batchId', 'batchRootId', 'parentRunId', 'onlyCard'] as const) {
 		const v = str(raw, k);
 		if (v) {
 			rec[k] = v;
@@ -270,6 +275,10 @@ export function runStepDetailsFromResults(steps: readonly IRunStepResultLike[] |
 		const check = type === 'check' && typeof d.passed === 'boolean'
 			? { passed: d.passed, ...(typeof d.expected === 'string' && d.expected ? { expected: d.expected } : {}), ...(typeof d.actual === 'string' ? { actual: truncateRunText(d.actual).text ?? '' } : {}) }
 			: undefined;
+		// CI-141: an AI Agent step: steps / tools used / stop reason / number of changes
+		const agent = type === 'ai_agent' && typeof d.stopReason === 'string'
+			? { steps: typeof d.steps === 'number' ? d.steps : 0, tools: Array.isArray(d.toolsUsed) ? d.toolsUsed.map(String) : [], stopReason: d.stopReason, changes: Array.isArray(d.changes) ? d.changes.length : 0 }
+			: undefined;
 		return {
 			label: s.fieldLabel || type || 'Step',
 			type,
@@ -280,7 +289,8 @@ export function runStepDetailsFromResults(steps: readonly IRunStepResultLike[] |
 			...(err.text !== undefined ? { error: err.text } : {}),
 			...(log.text !== undefined ? { log: log.text } : {}),
 			...(log.truncated ? { logTruncated: true } : {}),
-			...(check ? { check } : {})
+			...(check ? { check } : {}),
+			...(agent ? { agent } : {})
 		};
 	});
 }

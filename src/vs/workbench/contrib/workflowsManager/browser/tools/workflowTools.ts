@@ -90,7 +90,8 @@ export function normalizeWorkflowUri(raw: unknown): { readonly ok: true; readonl
 // -------------------------------------------------------------
 export class ExecuteWorkflowTool implements IToolImpl {
 	constructor(
-		private readonly executionService: IWorkflowExecutionService
+		// CI-141: only these two (an AI Agent card passes a wrapper that adds its call chain)
+		private readonly executionService: Pick<IWorkflowExecutionService, 'executeWorkflow' | 'getActiveRun'>
 	) { }
 
 	getToolData(): IToolData {
@@ -845,7 +846,8 @@ export type RunTicketWithChildrenRunner = (args: { readonly workspaceUri: URI; r
 
 export class RunTicketTool implements IToolImpl {
 	constructor(
-		private readonly ticketRuntimeService: ITicketWorkflowRuntimeService,
+		// CI-141: only these two (an AI Agent card passes a wrapper that adds its call chain)
+		private readonly ticketRuntimeService: Pick<ITicketWorkflowRuntimeService, 'runTicket' | 'getTicket'>,
 		private readonly resolver: IRunTicketTargetResolver,
 		private readonly runWithChildren?: RunTicketWithChildrenRunner
 	) { }
@@ -885,7 +887,7 @@ export class RunTicketTool implements IToolImpl {
 					},
 					only_card: {
 						type: 'string',
-						description: 'Optional: run ONLY this card of the ticket (its title or id), e.g. an AI Agent card. The other cards do not run (their saved values are used), Check cards are not judged, the ticket\'s Status and last run record do not change. The card\'s value is saved as in a whole run. Returns the card\'s output, and for an AI Agent card also stopReason, steps, toolCalls and the tools it used. Not together with include_children.'
+						description: 'Optional: run ONLY this card of the ticket (its title or id), e.g. an AI Agent card. The other cards do not run (their saved values are used), Check cards are not judged, the ticket\'s Status and last run record do not change. The card\'s value is saved as in a whole run. Returns the card\'s output, and for an AI Agent card also stopReason, steps, toolCalls, the tools it used and changes (what its successful tool calls changed: tickets created / changed / removed, templates changed, tickets and workflows run, workspaces added). Not together with include_children.'
 					}
 				},
 				required: ['ticket_id']
@@ -967,7 +969,7 @@ export class RunTicketTool implements IToolImpl {
 						status: step.status,
 						output: step.output,
 						...(step.error ? { error: step.error } : {}),
-						...(step.fieldType === 'ai_agent' ? { stopReason: details.stopReason, steps: details.steps, toolCalls: details.toolCalls, summary: details.summary, notices: details.notices } : {})
+						...(step.fieldType === 'ai_agent' ? { stopReason: details.stopReason, steps: details.steps, toolCalls: details.toolCalls, summary: details.summary, notices: details.notices, changes: details.changes } : {})
 					} : undefined
 				};
 				const merged = { ...summary, ...card };

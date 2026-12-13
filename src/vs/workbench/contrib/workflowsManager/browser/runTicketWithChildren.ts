@@ -202,7 +202,7 @@ export interface IRunWithChildrenArgs {
  * waits for a person stays waiting (its run ends later, like any run) and the queue goes on. Never throws for a single
  * ticket's failure.
  */
-export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, deps: IRunCompletionStatusDeps, rootId: string, plan: IRunPlan, args: IRunWithChildrenArgs): Promise<IRunWithChildrenSummary> {
+export async function executeRunPlan(runtime: Pick<ITicketWorkflowRuntimeService, 'runTicket'>, deps: IRunCompletionStatusDeps, rootId: string, plan: IRunPlan, args: IRunWithChildrenArgs): Promise<IRunWithChildrenSummary> {
 	const runBy = args.runByName ? `${args.runBy} (${args.runByName})` : args.runBy;
 	const items: IRunWithChildrenItem[] = [];
 	const batchId = args.batchId ?? `batch_${Date.now().toString(36)}_${generateUuid().slice(0, 8)}`;
@@ -301,7 +301,7 @@ export async function executeRunPlan(runtime: ITicketWorkflowRuntimeService, dep
 }
 
 /** The whole thing without a panel (the AI tool): the default selection (everything, every needed dependency). */
-export async function runTicketWithChildren(runtime: ITicketWorkflowRuntimeService, deps: IRunCompletionStatusDeps, args: IRunWithChildrenArgs): Promise<IRunWithChildrenSummary> {
+export async function runTicketWithChildren(runtime: Pick<ITicketWorkflowRuntimeService, 'runTicket'>, deps: IRunCompletionStatusDeps, args: IRunWithChildrenArgs): Promise<IRunWithChildrenSummary> {
 	const prepared = await prepareRunWithChildren(deps, args.folder);
 	const plan = new RunWithChildrenSelection(prepared.tree, prepared.infoById).plan();
 	return executeRunPlan(runtime, deps, prepared.tree.id, plan, args);

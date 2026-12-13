@@ -139,6 +139,8 @@ export interface IModelTurn {
 export interface ILlmAdapter {
 	runTurn(ctx: ITurnContext): Promise<IModelTurn>;
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void;
+	/** CI-141: a user message after the model's last answer (e.g. "the answer does not match the schema"). */
+	addUserMessage(text: string): void;
 }
 
 export interface ILlmAdapterOptions {

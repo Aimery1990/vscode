@@ -798,8 +798,13 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		}
 	}
 
-	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string): Promise<{ success: boolean; text?: string; error?: string }> {
+	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string): Promise<{ success: boolean; text?: string; error?: string }> {
 		await this.initializationPromise;
+		// CI-141: the card's own credential first (it used to be ignored: the first credential of the provider was taken)
+		const ownCred = credentialId ? this._credentials.find(c => c.id === credentialId && c.isEnabled !== false && (!targetProviderId || c.providerId === targetProviderId)) : undefined;
+		if (ownCred) {
+			targetProviderId = ownCred.providerId;
+		}
 		if (!modelId?.trim() && this._defaultModel && (!targetProviderId || targetProviderId === this._defaultModel.providerId)) {
 			// Nothing chosen: use the user's Default Model (and its provider unless the caller pinned one)
 			modelId = this._defaultModel.modelId;
@@ -820,8 +825,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		}
 
 		const enabledCreds = this._credentials.filter(c => c.isEnabled !== false);
-		let cred: IAgentCredential | undefined;
-		if (!targetProviderId) {
+		let cred: IAgentCredential | undefined = ownCred;
+		if (!cred && !targetProviderId) {
 			// Provider not given: prefer a key that actually lists this model, then the Default Model's key for its own model
 			const lowerModel = sanitizedModel.toLowerCase();
 			cred = enabledCreds.find(c => c.cachedModels?.some(m => m.toLowerCase() === lowerModel));

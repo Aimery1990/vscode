@@ -132,6 +132,10 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			this.input.push({ type: 'function_call_output', call_id: r.call.id, output: r.outcome.text });
 		}
 	}
+
+	addUserMessage(text: string): void {
+		this.input.push({ role: 'user', content: text });
+	}
 }
 
 export class OpenAiChatAdapter implements ILlmAdapter {
@@ -280,5 +284,13 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		for (const r of results) {
 			this.messages.push({ role: 'tool', tool_call_id: r.call.id, content: r.outcome.text });
 		}
+	}
+
+	addUserMessage(text: string): void {
+		if (this.responses) {
+			this.responses.addUserMessage(text);
+			return;
+		}
+		this.messages.push({ role: 'user', content: text });
 	}
 }

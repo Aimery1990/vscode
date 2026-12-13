@@ -29,11 +29,13 @@ suite('CI-140 AI Agent rules', () => {
 		const all = AI_AGENT_TOOL_GROUPS.flatMap(g => g.tools);
 		assert.strictEqual(new Set(all).size, all.length);
 		assert.deepStrictEqual(all.filter(id => !AGENT_CENTRAL_TOOL_IDS.includes(id)), []);
-		assert.deepStrictEqual(AI_AGENT_TOOL_GROUPS.filter(g => g.available).map(g => g.id), ['read', 'edit_tickets']);
+		// CI-141: all six groups are available; scoped = the change scope limits them
+		assert.deepStrictEqual(AI_AGENT_TOOL_GROUPS.filter(g => g.available).map(g => g.id), ['read', 'edit_tickets', 'delete_tickets', 'edit_templates', 'run', 'workspaces']);
+		assert.deepStrictEqual(AI_AGENT_TOOL_GROUPS.filter(g => g.scoped).map(g => g.id), ['edit_tickets', 'delete_tickets', 'run']);
 		assert.strictEqual(toolGroupOf('anyagent_delete_ticket')?.id, 'delete_tickets');
 		assert.ok(!toolGroupsChangeThings(['read']) && toolGroupsChangeThings(['read', 'edit_tickets']));
 		const allowed = allowedToolIds(['read', 'delete_tickets']);
-		assert.ok(allowed.has('anyagent_get_ticket_data') && !allowed.has('anyagent_delete_ticket') && !allowed.has('anyagent_update_ticket'));
+		assert.ok(allowed.has('anyagent_get_ticket_data') && allowed.has('anyagent_delete_ticket') && !allowed.has('anyagent_update_ticket') && !allowed.has('anyagent_run_ticket'));
 	});
 
 	const WS = '/ws';
@@ -48,7 +50,7 @@ suite('CI-140 AI Agent rules', () => {
 	test('allow-list at run time: a tool of a group that is not ticked (or not available) is refused', async () => {
 		assert.strictEqual(await checkAiAgentToolCall(ctx({ groups: ['read'] }), 'anyagent_get_ticket_data', { ticket_id: 'ANYAG-0009' }), undefined);
 		assert.match((await checkAiAgentToolCall(ctx({ groups: ['read'] }), 'anyagent_update_ticket', { ticket_id: 'ANYAG-0001' }))!, /not allowed .*"Create and change tickets" is not ticked/);
-		assert.match((await checkAiAgentToolCall(ctx(), 'anyagent_delete_ticket', { ticket_id: 'ANYAG-0002' }))!, /not available for AI Agent cards yet/);
+		assert.match((await checkAiAgentToolCall(ctx(), 'anyagent_delete_ticket', { ticket_id: 'ANYAG-0002' }))!, /"Delete tickets" is not ticked/);
 		assert.match((await checkAiAgentToolCall(ctx(), 'vscode_editFile', {}))!, /in no tool group/);
 	});
 
@@ -93,7 +95,7 @@ suite('CI-140 AI Agent rules', () => {
 		// the ticket's own model choice is kept together (credential without the template's model)
 		assert.deepStrictEqual([t.targetCredentialId, t.targetModel, t.targetProvider], ['c2', undefined, undefined]);
 		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 99 }), {}).agentMaxSteps, 50);
-		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 0, agentTools: ['read', 'run'], agentGoal: 'use {{credential:Mail/password}}' }).map(p => p.split(' ')[0]), ['\'agentMaxSteps\'', '\'agentTools\':', '\'agentGoal\'']);
+		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 0, agentTools: ['read', 'run', 'bogus'], agentGoal: 'use {{credential:Mail/password}}' }).map(p => p.split(' ')[0]), ['\'agentMaxSteps\'', '\'agentTools\'', '\'agentGoal\'']);
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 10, agentTools: ['read', 'edit_tickets'] }), []);
 		assert.deepStrictEqual(parseJsonAnswer('```json\n{"a": 1}\n```').value, { a: 1 });
 		assert.match(parseJsonAnswer('not json').error!, /not valid JSON/);
@@ -129,7 +131,8 @@ suite('CI-140 AI Agent rules', () => {
 		assert.strictEqual(checkRunnableCardValue('ai_agent', withRun, '/Custom/AI Agent'), withRun);
 		assert.throws(() => checkRunnableCardValue('ai_agent', { agentEffort: 'max' }, 'X'), /'agentEffort' must be one of default \| low \| medium \| high/);
 		assert.throws(() => checkRunnableCardValue('ai_agent', { agentGol: 'typo' }, 'X'), /unknown key\(s\) 'agentGol'/);
-		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['delete_tickets'] }, 'X'), /not available for AI Agent cards yet/);
+		assert.strictEqual((checkRunnableCardValue('ai_agent', { agentTools: ['delete_tickets', 'edit_templates', 'run', 'workspaces'] }, 'X') as { agentTools: string[] }).agentTools.length, 4);
+		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['web'] }, 'X'), /unknown tool group "web"/);
 		assert.throws(() => checkRunnableCardValue('ai_agent', { agentMaxSteps: 500 }, 'X'), /from 1 to 50/);
 		assert.match(runnableCardValuesToolText(), /- ai_agent: agentGoal \(text/);
 		// the prompt card has no Agent mode any more

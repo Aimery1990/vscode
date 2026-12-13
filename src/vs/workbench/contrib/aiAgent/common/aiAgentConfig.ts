@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AGENT_EFFORTS, AgentEffort, AgentStopReason, IAgentUsage } from './agentLoop.js';
+import { IAiAgentChange } from './aiAgentChanges.js';
 import { AI_AGENT_TOOL_GROUPS, AiAgentToolGroupId, DEFAULT_AI_AGENT_TOOL_GROUPS, normalizeToolGroups } from './aiAgentToolGroups.js';
 
 /*
@@ -46,7 +47,7 @@ export const AI_AGENT_CONFIG_KEYS = [
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
 /** The keys a run writes into the ticket value. */
-export const AI_AGENT_RUN_KEYS = ['output', 'trace', 'usage', 'stopReason', 'notices', 'lastExecuted', 'error', 'steps', 'toolCalls', 'durationMs', 'model', 'provider'] as const;
+export const AI_AGENT_RUN_KEYS = ['output', 'trace', 'usage', 'stopReason', 'notices', 'lastExecuted', 'error', 'steps', 'toolCalls', 'durationMs', 'model', 'provider', 'changes'] as const;
 
 export interface IAiAgentConfig {
 	agentGoal?: string;
@@ -115,6 +116,8 @@ export interface IAiAgentRunRecord {
 	readonly model?: string;
 	readonly provider?: string;
 	readonly error?: string;
+	/** CI-141: what the run really changed (from successful tool results only, see aiAgentChanges.ts). */
+	readonly changes?: readonly IAiAgentChange[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -294,7 +297,8 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		durationMs: num(obj.durationMs) ?? 0,
 		model: str(obj.model),
 		provider: str(obj.provider),
-		error: str(obj.error)
+		error: str(obj.error),
+		changes: Array.isArray(obj.changes) ? (obj.changes as unknown[]).filter((c): c is IAiAgentChange => isRecord(c) && typeof c.kind === 'string' && typeof c.id === 'string') : []
 	};
 }
 

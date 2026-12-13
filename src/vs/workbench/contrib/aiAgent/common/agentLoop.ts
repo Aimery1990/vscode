@@ -36,6 +36,8 @@ export interface IAgentToolOutcome {
 	readonly isError?: boolean;
 	/** Set when the call was not run (not allowed, outside the change scope, recursion ...): the reason. */
 	readonly blocked?: string;
+	/** CI-141: the call gave the final answer (submit_final_answer accepted): the run ends after this step. */
+	readonly final?: boolean;
 }
 
 /** The provider and model of a run. */
@@ -101,6 +103,12 @@ export interface IAgentLoopCallbacks {
 	/** Runs one tool call. The caller decides whether it may run (allow-list, scope, recursion). Must not throw. */
 	invokeTool(call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome>;
 	onEvent?(event: AgentLoopEvent): void;
+	/**
+	 * CI-141: called with a reply that has no tool call (the final answer). Undefined: the run ends ('done'). A text:
+	 * the answer is not accepted; the text goes back to the model as a user message and the run goes on (within the
+	 * step limit).
+	 */
+	onAnswer?(text: string): string | undefined;
 }
 
 /** Plain words for a stop reason (card status line, tool results). */

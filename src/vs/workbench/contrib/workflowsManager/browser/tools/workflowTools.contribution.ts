@@ -14,6 +14,7 @@ import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { runTicketWithChildren } from '../runTicketWithChildren.js';
+import { setAiAgentRunToolHost } from '../aiAgentRunTools.js';
 import {
 	ExecuteWorkflowTool,
 	GetWorkflowStateTool,
@@ -55,6 +56,18 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 			customModulesService: accessor.get(ICustomModulesService),
 			logService: accessor.get(ILogService)
 		}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams })));
+		// CI-141: an AI Agent card's run tools: the same tools, with the agent's call chain on every run they start
+		const ticketEngine = instantiationService.createInstance(TicketDataEngine);
+		this._register(setAiAgentRunToolHost({
+			executionService,
+			resolver: ticketEngine,
+			runWithChildren: chainedRuntime => args => instantiationService.invokeFunction(accessor => runTicketWithChildren(chainedRuntime, {
+				fileService: accessor.get(IFileService),
+				workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
+				customModulesService: accessor.get(ICustomModulesService),
+				logService: accessor.get(ILogService)
+			}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams }))
+		}));
 		const getCatalogTool = new GetPrimitivesCatalogTool(ticketRuntimeService);
 		const getTicketsTool = new GetTicketsTool(ticketRuntimeService);
 

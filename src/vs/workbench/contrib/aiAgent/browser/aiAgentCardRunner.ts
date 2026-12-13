@@ -10,8 +10,10 @@ import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AI_AGENT_TRACE_RESULT_LIMIT, AiAgentScope, cutText, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
+import { answerIdWarning, changesFromToolResult, findUntouchedMissingIds, mergeAiAgentChanges, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { aiAgentStartProblem, checkAiAgentToolCall } from '../common/aiAgentGuard.js';
-import { AI_AGENT_TOOL_GROUPS, allowedToolIds, toolGroupsChangeThings } from '../common/aiAgentToolGroups.js';
+import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
+import { AI_AGENT_TOOL_GROUPS, allowedToolIds, toolGroupOf, toolGroupsChangeThings } from '../common/aiAgentToolGroups.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
@@ -35,7 +37,20 @@ export interface IAiAgentCardDeps {
 	readonly transport: ILlmTransport;
 	/** The folder (file system path) of a ticket named by ID or Ticket Path, or undefined. */
 	resolveTicketFolder(ref: string): Promise<string | undefined>;
+	/**
+	 * CI-141: whether a ticket ID exists in any managed workspace (undefined: cannot tell, e.g. no workspace has that
+	 * code). Used to warn about an answer that names tickets that do not exist.
+	 */
+	ticketExists?(id: string): Promise<boolean | undefined>;
+	/**
+	 * CI-141: runs anyagent_run_ticket / anyagent_execute_workflow with this agent on the call chain (so the runs it
+	 * starts know who started them: recursion and nesting guard). Undefined for other tools (they go to `tools`).
+	 */
+	invokeWithCallChain?(toolId: string, parameters: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> | undefined;
 }
+
+/** CI-141: the tool a JSON-format AI Agent gives its final answer with. */
+export const SUBMIT_FINAL_ANSWER_TOOL = 'submit_final_answer';
 
 export interface IAiAgentCardRunInput {
 	readonly config: IResolvedAiAgentConfig;
@@ -77,14 +92,25 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	}
 	lines.push(`Limits: at most ${c.agentMaxSteps} steps (one step = one reply of yours), ${c.agentTimeLimitSec} seconds and ${c.agentMaxTokens} tokens in total. Finish well before them.`);
 	lines.push(toolIds.length > 0 ? `Tools you may use (no others):\n${toolIds.map(id => `- ${id}: ${uses.get(id) ?? ''}`).join('\n')}` : 'You have no tools: answer from the goal and the card values you were given.');
-	if (toolGroupsChangeThings(c.agentTools.filter(g => AI_AGENT_TOOL_GROUPS.find(x => x.id === g)?.available))) {
-		lines.push(`You may change: ${SCOPE_WORDS[c.agentScope]}. A change anywhere else is refused.`);
+	const ticked = c.agentTools.filter(g => AI_AGENT_TOOL_GROUPS.find(x => x.id === g)?.available);
+	if (toolGroupsChangeThings(ticked)) {
+		const scoped = ticked.some(g => AI_AGENT_TOOL_GROUPS.find(x => x.id === g)?.scoped && g !== 'read');
+		if (scoped) {
+			lines.push(`Tickets you may change, delete or run: ${SCOPE_WORDS[c.agentScope]}. A change anywhere else is refused.`);
+		}
+		if (ticked.includes('run')) {
+			lines.push('You may continue or stop only the workflow runs you started yourself in this run. A run of a ticket that contains another AI Agent may start it, but AI Agents never run inside each other more than 2 deep.');
+		}
+		if (ticked.includes('edit_templates')) {
+			lines.push('Templates you change are the templates of your own workspace (the change scope does not apply to templates).');
+		}
 	} else {
 		lines.push('You may only read: you cannot change anything.');
 	}
 	lines.push(`You cannot run this ticket, change your own card ("${input.cardLabel}") or read credential values.`);
+	lines.push('Do the real work with your tools. If the goal asks you to create, change, delete or run something, call the tool that does it; never describe the work in your answer instead of doing it. Never say you created, changed, deleted or ran something unless a tool call for it succeeded in this run (a call that returned an error or "Not run" did nothing). Name tickets, templates and workflows by the real IDs the tool results gave you; never invent an ID. The card itself lists what your tool calls changed, so your answer is a short summary of the result for the people and the later cards that read it.');
 	if (c.agentAnswerFormat === 'json') {
-		lines.push(`Final answer format: ONLY a JSON value, no other text.${c.agentAnswerSchema.trim() ? ` It must follow this JSON Schema:\n${c.agentAnswerSchema.trim()}` : ''}`);
+		lines.push(`Final answer format: JSON. When you are done, call the tool ${SUBMIT_FINAL_ANSWER_TOOL} once with {"answer": <your JSON answer>}${c.agentAnswerSchema.trim() ? `; the answer must match this JSON Schema:\n${c.agentAnswerSchema.trim()}\n` : '. '}If the answer is not accepted, the result says why: fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`);
 	} else {
 		lines.push('Final answer format: plain text (Markdown allowed). Keep it to what the goal asks for.');
 	}
@@ -146,8 +172,39 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const allowed = allowedToolIds(c.agentTools);
 		const toolData = AI_AGENT_TOOL_GROUPS.flatMap(g => g.tools).filter(id => allowed.has(id)).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
 		const tools: IAgentLoopTool[] = toolData.map(t => ({ name: t.id, description: t.modelDescription || t.userDescription || t.displayName, inputSchema: t.inputSchema || { type: 'object', properties: {} } }));
-		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name));
+		// CI-141: a JSON answer is given with submit_final_answer and checked against the card's JSON Schema
+		const json = c.agentAnswerFormat === 'json';
+		const schema = json ? parseJsonSchemaText(c.agentAnswerSchema) : { schema: {} };
+		if (schema.error) {
+			record = emptyRecord('error', `${schema.error} Fix "JSON Schema" in the AI Agent settings.`, startedAt, model.provider.model, model.provider.providerId);
+			return record;
+		}
+		if (json) {
+			tools.push({
+				name: SUBMIT_FINAL_ANSWER_TOOL,
+				description: 'Give your final answer (call it once, when you are done). The answer is checked against the card\'s JSON Schema; if it does not match, the result says what is wrong: fix it and call this tool again.',
+				inputSchema: { type: 'object', properties: { answer: schema.schema && Object.keys(schema.schema).length > 0 ? schema.schema : { description: 'Your answer as a JSON value (object, list, text, number ...).' } }, required: ['answer'] }
+			});
+		}
+		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL));
 		const userMessage = buildAiAgentUserMessage(input.goal, input.contextCards);
+		const startedWorkflowRunIds = new Set<string>();
+		/** The parameters each call was really run with (the trace shows these). */
+		const sentParameters = new Map<string, Record<string, unknown>>();
+		/** IDs seen in this run's tool calls and results (an answer may name them). */
+		const touchedIds = new Set<string>();
+		let jsonAnswer: { value: unknown } | undefined;
+		let schemaProblem: string | undefined;
+		const acceptJson = (value: unknown): string | undefined => {
+			const problems = checkJsonSchema(value, schema.schema ?? {});
+			if (problems.length > 0) {
+				schemaProblem = problems.join('; ');
+				return schemaProblem;
+			}
+			jsonAnswer = { value };
+			schemaProblem = undefined;
+			return undefined;
+		};
 		const guardCtx = {
 			groups: c.agentTools,
 			scope: c.agentScope,
@@ -157,19 +214,50 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			workspaceFolder: input.workspace?.folder,
 			workspaceCode: input.workspace?.code,
 			chainTicketIds: input.chainTicketIds,
+			startedWorkflowRunIds,
 			resolveTicketFolder: (ref: string) => deps.resolveTicketFolder(ref)
 		};
 		const trace: IAiAgentTraceEntry[] = live.trace;
 		const thinking = new Map<number, string>();
 		const changed = () => aiAgentLiveRuns.changed(input.cardKey);
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
+			if (json && call.name === SUBMIT_FINAL_ANSWER_TOOL) {
+				if (!Object.prototype.hasOwnProperty.call(call.args, 'answer')) {
+					schemaProblem = 'the call has no "answer"';
+					return { text: `Not accepted: call ${SUBMIT_FINAL_ANSWER_TOOL} with {"answer": <your JSON answer>}.`, isError: true };
+				}
+				const problem = acceptJson(call.args.answer);
+				return problem
+					? { text: `Not accepted: the answer does not match the JSON Schema: ${problem}. Fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`, isError: true }
+					: { text: 'Answer accepted.', final: true };
+			}
 			const refused = await checkAiAgentToolCall(guardCtx, call.name, call.args);
 			if (refused) {
 				return { text: refused, blocked: refused, isError: true };
 			}
+			let parameters = call.args;
+			if (toolGroupOf(call.name)?.id === 'edit_templates') {
+				// CI-141: templates of its own workspace; the designer is not opened during a run
+				parameters = { ...parameters, ...(parameters.workspace_id === undefined && input.workspace?.code ? { workspace_id: input.workspace.code } : {}), ...(call.name === 'anyagent_generate_custom_module' && parameters.auto_open === undefined ? { auto_open: false } : {}) };
+			}
 			try {
-				const result = await deps.tools.invokeTool({ callId: call.id || generateUuid(), toolId: call.name, parameters: call.args, context: undefined }, async t => Math.ceil(t.length / 4), token);
+				sentParameters.set(call.id, parameters);
+				const invocation = { callId: call.id || generateUuid(), toolId: call.name, parameters, context: undefined };
+				const result = await (deps.invokeWithCallChain?.(call.name, parameters, token) ?? deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token));
 				const { text, isError } = toolResultText(result);
+				for (const id of ticketIdsInText(`${JSON.stringify(parameters)}\n${text}`)) {
+					touchedIds.add(id.toUpperCase());
+				}
+				if (!isError) {
+					// CI-141: "What it changed" comes only from calls that ran and succeeded
+					const found = changesFromToolResult(call.name, parameters, text);
+					if (found.length > 0) {
+						live.changes = mergeAiAgentChanges(live.changes, found);
+					}
+					if (call.name === 'anyagent_execute_workflow') {
+						found.forEach(f => startedWorkflowRunIds.add(f.id));
+					}
+				}
 				return { text: maskToolText(text), isError };
 			} catch (err) {
 				return { text: `Tool execution error: ${maskToolText(err instanceof Error ? err.message : String(err))}`, isError: true };
@@ -187,6 +275,19 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT
 		}, {
 			invokeTool,
+			...(json ? {
+				onAnswer: (text: string) => {
+					if (jsonAnswer) {
+						return undefined;
+					}
+					const parsed = parseJsonAnswer(text);
+					const problem = parsed.error ?? acceptJson(parsed.value);
+					if (parsed.error) {
+						schemaProblem = parsed.error;
+					}
+					return problem === undefined ? undefined : `Your answer was not accepted: ${problem}. Give the final answer by calling ${SUBMIT_FINAL_ANSWER_TOOL} with {"answer": <your JSON answer>}.`;
+				}
+			} : {}),
 			onEvent: e => {
 				switch (e.kind) {
 					case 'step_start':
@@ -219,7 +320,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 							step: e.step,
 							kind: e.outcome.blocked ? 'blocked' : 'tool',
 							tool: e.call.name,
-							args: cutText(maskToolText(JSON.stringify(e.call.args)), 1000),
+							args: cutText(maskToolText(JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args)), 1000),
 							text: cutText(e.outcome.blocked ?? e.outcome.text, AI_AGENT_TRACE_RESULT_LIMIT),
 							...(e.outcome.isError && !e.outcome.blocked ? { isError: true } : {}),
 							durationMs: e.durationMs
@@ -240,30 +341,45 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		let output: unknown = result.finalText;
 		let stopReason = result.stopReason;
 		let error = result.error ? redactSecret(result.error, model.provider.apiKey) : undefined;
-		if (stopReason === 'done' && c.agentAnswerFormat === 'json') {
-			const parsed = parseJsonAnswer(result.finalText);
-			if (parsed.error) {
+		if (json) {
+			if (jsonAnswer) {
+				output = jsonAnswer.value;
+			} else if (stopReason === 'done') {
 				stopReason = 'error';
-				error = parsed.error;
-			} else {
-				output = parsed.value;
+				error = `The answer is not valid: ${schemaProblem ?? 'no answer was given'}.`;
+			} else if (stopReason === 'max_steps' && schemaProblem) {
+				error = `Stopped at step limit: the answer is still not valid (${schemaProblem}).`;
 			}
 		}
 		if (stopReason !== 'done' && !error) {
 			error = describeStopReason(stopReason);
+		}
+		// CI-141: an answer that names tickets this run never touched and that do not exist gets a visible warning
+		const notices = [...result.notices];
+		if (deps.ticketExists) {
+			const answerText = typeof output === 'string' ? output : JSON.stringify(output ?? '');
+			for (const c2 of live.changes) {
+				touchedIds.add(c2.id.toUpperCase());
+			}
+			const warning = answerIdWarning(await findUntouchedMissingIds(answerText, touchedIds, id => deps.ticketExists!(id)));
+			if (warning) {
+				notices.push(warning);
+				trace.push({ step: result.steps, kind: 'notice', text: warning });
+			}
 		}
 		record = {
 			output,
 			trace: [...trace],
 			usage: { input: result.usage.input, output: result.usage.output, total: result.usage.input + result.usage.output, ...(result.usage.estimated ? { estimated: true } : {}) },
 			stopReason,
-			notices: result.notices,
+			notices,
 			lastExecuted: new Date().toISOString(),
 			steps: result.steps,
 			toolCalls: result.toolCalls,
 			durationMs: Date.now() - startedAt,
 			model: model.provider.model,
 			provider: model.provider.providerId,
+			changes: [...live.changes],
 			...(error ? { error } : {})
 		};
 		return record;
@@ -282,5 +398,36 @@ export function summarizeAiAgentRun(record: IAiAgentRunRecord): string {
 		}
 	}
 	const tools = [...counts.entries()].map(([id, n]) => n > 1 ? `${id} x${n}` : id).join(', ');
-	return `${record.steps} step${record.steps === 1 ? '' : 's'}, ${record.toolCalls} tool call${record.toolCalls === 1 ? '' : 's'}${tools ? ` (${tools})` : ''}, ${describeStopReason(record.stopReason, record.error)}, ${record.usage.total} tokens`;
+	const changes = record.changes?.length ? `, ${record.changes.length} change${record.changes.length === 1 ? '' : 's'}` : '';
+	return `${record.steps} step${record.steps === 1 ? '' : 's'}, ${record.toolCalls} tool call${record.toolCalls === 1 ? '' : 's'}${tools ? ` (${tools})` : ''}, ${describeStopReason(record.stopReason, record.error)}, ${record.usage.total} tokens${changes}`;
+}
+
+/** The tools a run used, in the order first used, with counts ("anyagent_get_ticket_data x2"). */
+export function aiAgentToolsUsed(record: IAiAgentRunRecord): string[] {
+	const counts = new Map<string, number>();
+	for (const t of record.trace) {
+		if (t.tool && t.kind === 'tool') {
+			counts.set(t.tool, (counts.get(t.tool) ?? 0) + 1);
+		}
+	}
+	return [...counts.entries()].map(([id, n]) => n > 1 ? `${id} x${n}` : id);
+}
+
+/**
+ * CI-141: the step details of an AI Agent run (the run record of the ticket / workflow and the anyagent_run_ticket
+ * result): summary, steps, tool calls, tools used, stop reason, usage, model, notices and what it changed.
+ */
+export function aiAgentStepDetails(record: IAiAgentRunRecord): Record<string, unknown> {
+	return {
+		summary: summarizeAiAgentRun(record),
+		steps: record.steps,
+		toolCalls: record.toolCalls,
+		toolsUsed: aiAgentToolsUsed(record),
+		stopReason: record.stopReason,
+		usage: record.usage,
+		model: record.model,
+		provider: record.provider,
+		notices: record.notices,
+		changes: record.changes ?? []
+	};
 }

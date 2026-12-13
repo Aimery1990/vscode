@@ -9,13 +9,15 @@ import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/co
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_LIMITS, AiAgentConfigKey, AiAgentScope, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_TOOL_GROUPS, AiAgentToolGroupId } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { accButton, accPill } from './componentCardStyles.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
  * - the settings form (goal, rules, cards to show, model, thinking strength, tools, change scope, limits, answer
  *   format);
- * - the run view (status line, notices, the steps (collapsed, expandable), the final answer with Copy).
+ * - the run view (status line, notices, what it changed (CI-141: from the successful tool calls, each item opens what
+ *   it names), the steps (collapsed, expandable), the final answer with Copy).
  * Plain-language labels, codicons only, text buttons for the less known actions.
  */
 
@@ -200,7 +202,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			append(line, accPill('changes things', 'warning'));
 		}
 		if (!g.available) {
-			append(line, accPill('not available yet', 'neutral'));
+			append(line, accPill('not available', 'neutral'));
 		}
 		append(row, $('div', { style: `${HINT_STYLE} padding-left: 20px;` }, g.help));
 		cb.onchange = () => {
@@ -210,7 +212,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			emit('agentTools');
 		};
 	}
-	const scopeBox = field(root, 'It may change', 'Only for tools that change things. Reading is not limited. Changes are made without asking.');
+	const scopeBox = field(root, 'It may change', 'Which tickets it may change, delete or run. Templates and workspaces are not tickets: this does not limit them. Reading is not limited. Ticked tools act without asking.');
 	const scopeSelect = append(scopeBox, $('select.ai-agent-scope-select', { style: INPUT_STYLE, 'aria-label': 'Change scope' })) as HTMLSelectElement;
 	for (const [value, label] of Object.entries(SCOPE_LABELS)) {
 		append(scopeSelect, $('option', { value }, label));
@@ -246,9 +248,13 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 
 	// 8. Answer format
 	const formatBox = field(root, 'Answer format');
+	append(formatBox, $('div.ai-agent-format-help', { style: HINT_STYLE },
+		$('div', undefined, 'The answer is what later cards get from {variable}. The real work is done with the tools; the card lists what they changed.'),
+		$('div', undefined, '1. Text: a written summary of the result.'),
+		$('div', undefined, '2. JSON: a structured result for later cards, checked against the JSON Schema below.')));
 	const formatSegment = append(formatBox, $('div.acc-segment.ai-agent-format', { role: 'group', 'aria-label': 'Answer format' }));
 	const schemaBox = append(formatBox, $('div', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
-	append(schemaBox, $('div', { style: HINT_STYLE }, 'JSON format (optional): a JSON Schema the answer should follow. It is given to the model, not checked.'));
+	append(schemaBox, $('div', { style: HINT_STYLE }, 'JSON Schema (optional): the shape the answer must have. An answer that does not match goes back to the AI to fix (within the step limit); if it still does not match, the card fails.'));
 	const schema = append(schemaBox, $('textarea.ai-agent-schema-input', { rows: '3', spellcheck: 'false', style: `${INPUT_STYLE} ${MONO} resize: vertical;` })) as HTMLTextAreaElement;
 	schema.value = config.agentAnswerSchema ?? '';
 	schema.placeholder = fb.agentAnswerSchema || '{"type": "object", "properties": {...}}';
@@ -287,6 +293,60 @@ export interface IAiAgentRunViewState {
 	readonly notices: readonly string[];
 	readonly streamingText?: string;
 	readonly record?: IAiAgentRunRecord;
+	/** CI-141: what the running run changed so far (a finished run: `record.changes`). */
+	readonly changes?: readonly IAiAgentChange[];
+}
+
+const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
+	created: Codicon.add,
+	changed: Codicon.edit,
+	removed: Codicon.trash,
+	template: Codicon.symbolClass,
+	ran: Codicon.play,
+	workspace: Codicon.folder
+};
+
+const OPEN_TITLES: Readonly<Record<IAiAgentChange['open'], string>> = {
+	ticket: 'Open the ticket',
+	template: 'Open the template',
+	workflow: 'Open the workflow',
+	workspace: 'Open the workspace'
+};
+
+/** CI-141: "What it changed": the changes of the successful tool calls, grouped; each item opens what it names. */
+function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], running: boolean, onOpen: ((change: IAiAgentChange) => void) | undefined): void {
+	const box = append(root, $('div.ai-agent-changes', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
+	const head = append(box, $('div', { style: 'display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;' }));
+	append(head, $('span', { style: LABEL_STYLE }, 'What it changed'));
+	append(head, $('span', { style: HINT_STYLE }, 'From the tool calls that ran and succeeded, not from the answer.'));
+	if (changes.length === 0) {
+		append(box, $('div.ai-agent-changes-empty', { style: HINT_STYLE }, running ? 'Nothing yet.' : 'Nothing was changed in this run.'));
+		return;
+	}
+	for (const group of AI_AGENT_CHANGE_GROUPS) {
+		const items = changes.filter(c => c.kind === group.kind);
+		if (items.length === 0) {
+			continue;
+		}
+		const section = append(box, $('div.ai-agent-change-group', { 'data-kind': group.kind, style: 'display: flex; flex-direction: column; gap: 2px;' }));
+		append(section, $('div', { style: 'font-size: 11.5px; opacity: 0.85;' }, `${group.label} (${items.length})`));
+		for (const c of items) {
+			const row = append(section, $('div.ai-agent-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; padding-left: 8px; min-width: 0;' }));
+			append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75;' }));
+			const label = `${c.id}${c.title ? ` · ${c.title}` : ''}`;
+			if (onOpen && c.target) {
+				const link = append(row, $('a.ai-agent-change-open', { role: 'button', tabindex: '0', title: OPEN_TITLES[c.open], style: 'cursor: pointer; color: var(--vscode-textLink-foreground); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, label));
+				const open = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); onOpen(c); };
+				link.onclick = open;
+				link.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { open(ev); } };
+			} else {
+				append(row, $('span', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, label));
+			}
+			if (c.what) {
+				append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap;` }, c.what));
+			}
+		}
+	}
 }
 
 function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
@@ -300,7 +360,7 @@ function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
 }
 
 /** Renders the run part of the card (status line, notices, steps, answer) into `parent` (replaces its content). */
-export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunViewState, onCopy: (text: string) => void): void {
+export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunViewState, onCopy: (text: string) => void, onOpen?: (change: IAiAgentChange) => void): void {
 	clearNode(parent);
 	const root = append(parent, $('div.ai-agent-run-view', { style: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;' }));
 	const rec = state.record;
@@ -323,14 +383,17 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	}
 	// notices
 	for (const n of (state.running ? state.notices : (rec?.notices ?? []))) {
-		append(root, $('div.ai-agent-notice', { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
-			$(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, n)));
+		const answerWarning = n.startsWith('Check the answer:');
+		append(root, $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
+			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, n)));
 	}
+	renderChanges(root, state.running ? (state.changes ?? []) : (rec?.changes ?? []), state.running, onOpen);
 	// steps (collapsed list; each step expands)
 	const trace = state.running ? state.trace : (rec?.trace ?? []);
 	if (trace.length > 0) {
 		const steps = append(root, $('details.ai-agent-steps', { ...(state.running ? { open: '' } : {}) })) as HTMLDetailsElement;
-		append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600;' }, `Steps (${trace.filter(t => t.kind === 'tool' || t.kind === 'blocked').length} tool call${trace.length === 1 ? '' : 's'})`));
+		const callCount = trace.filter(t => t.kind === 'tool' || t.kind === 'blocked').length;
+		append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600;' }, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`));
 		const list = append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
 		for (const t of trace) {
 			const head = stepTitle(t);

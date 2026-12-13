@@ -8,7 +8,9 @@
  * it: the model is given only those tools and every call is checked again before it runs. A registered tool that is in
  * no group is never given to a card (Agent Central still gets it).
  *
- * Groups that are not `available` yet (P2) cannot be ticked: the settings check refuses them.
+ * CI-141: all six groups are available (unticked by default except `read`). Ticked = the agent acts without asking;
+ * unticked = the tools are not given to the model and refused if called. `scoped` groups act only inside the card's change
+ * scope; templates and workspaces are not tickets, so the change scope does not limit them (see aiAgentGuard.ts).
  */
 
 export type AiAgentToolGroupId = 'read' | 'edit_tickets' | 'delete_tickets' | 'edit_templates' | 'run' | 'workspaces';
@@ -22,39 +24,41 @@ export interface IAiAgentToolGroup {
 	readonly tools: readonly string[];
 	/** The group's tools change tickets, templates or workspaces (the card marks it "changes things"). */
 	readonly changes: boolean;
-	/** False: not offered yet (CI-140 P2). */
+	/** False: not offered yet (the settings check refuses it). CI-141: every group is available. */
 	readonly available: boolean;
+	/** CI-141: the change scope (this ticket / and its children / whole workspace) limits the group's tools. */
+	readonly scoped: boolean;
 }
 
 export const AI_AGENT_TOOL_GROUPS: readonly IAiAgentToolGroup[] = [
 	{
-		id: 'read', label: 'Read tickets and templates', changes: false, available: true,
+		id: 'read', label: 'Read tickets and templates', changes: false, available: true, scoped: false,
 		help: 'Look at tickets, their history, the workspace tree, templates and component types. Changes nothing.',
 		tools: ['anyagent_list_workspaces', 'anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_query_workspace_tree', 'anyagent_check_ticket_relations', 'anyagent_list_custom_modules', 'anyagent_list_credentials', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'GET_PRIMITIVES_CATALOG', 'anyagent_get_workflow_state']
 	},
 	{
-		id: 'edit_tickets', label: 'Create and change tickets', changes: true, available: true,
+		id: 'edit_tickets', label: 'Create and change tickets', changes: true, available: true, scoped: true,
 		help: 'Create tickets, change their fields, links, attachments and table rows, move tickets. Only inside the change scope below.',
 		tools: ['anyagent_create_ticket', 'anyagent_update_ticket', 'anyagent_manage_links', 'anyagent_manage_attachments', 'anyagent_operate_ticket_table', 'anyagent_move_ticket', 'CREATE_TICKETS']
 	},
 	{
-		id: 'delete_tickets', label: 'Delete tickets', changes: true, available: false,
-		help: 'Mark tickets as Removed.',
+		id: 'delete_tickets', label: 'Delete tickets', changes: true, available: true, scoped: true,
+		help: 'Remove tickets (they get the Removed status, or go to the Trash). Only inside the change scope below; never its own ticket or a ticket above it.',
 		tools: ['anyagent_delete_ticket']
 	},
 	{
-		id: 'edit_templates', label: 'Change templates', changes: true, available: false,
-		help: 'Create, change, turn off or delete templates.',
+		id: 'edit_templates', label: 'Change templates', changes: true, available: true, scoped: false,
+		help: 'Create, change, turn off or delete templates of its own workspace. Not limited by the change scope: templates are not tickets.',
 		tools: ['anyagent_generate_custom_module', 'anyagent_toggle_custom_module_status', 'anyagent_delete_custom_module']
 	},
 	{
-		id: 'run', label: 'Run tickets and workflows', changes: true, available: false,
-		help: 'Run other tickets and workflows (they may have real effects).',
+		id: 'run', label: 'Run tickets and workflows', changes: true, available: true, scoped: true,
+		help: 'Run tickets and workflows inside the change scope, and continue or stop the workflow runs it started. Runs may have real effects. Never its own ticket or a ticket that is running it; at most 2 AI Agents inside each other.',
 		tools: ['anyagent_run_ticket', 'anyagent_execute_workflow', 'anyagent_resume_workflow_step', 'anyagent_stop_workflow']
 	},
 	{
-		id: 'workspaces', label: 'Add workspaces', changes: true, available: false,
-		help: 'Create workspaces or add existing workspace folders.',
+		id: 'workspaces', label: 'Add workspaces', changes: true, available: true, scoped: false,
+		help: 'Create a new workspace or add an existing workspace folder to the Workspaces pane. Not limited by the change scope.',
 		tools: ['anyagent_create_workspace', 'anyagent_add_existing_workspace']
 	}
 ];

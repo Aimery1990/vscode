@@ -175,7 +175,8 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 			...(info.runByName ? { runByName: info.runByName } : {}),
 			...(info.batchId ? { batchId: info.batchId } : {}),
 			...(info.batchRootId ? { batchRootId: info.batchRootId } : {}),
-			...(info.parentRunId ? { parentRunId: info.parentRunId } : {})
+			...(info.parentRunId ? { parentRunId: info.parentRunId } : {}),
+			...(info.onlyCard ? { onlyCard: info.onlyCard } : {})
 		};
 		this._track(this._history.append(record, { recordId: runId, ...(info.previousStatus ? { statusBefore: info.previousStatus } : {}) }), 'record a run start');
 		this._fire(run);

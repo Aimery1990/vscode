@@ -133,7 +133,8 @@ export interface IAgentCredentialService {
 	testConnection(providerId: string, apiKey: string, modelId: string, customUrl?: string): Promise<{ success: boolean; message: string }>;
 	fetchModels(providerId: string, apiKey: string, customUrl?: string): Promise<string[]>;
 	refreshCredential(id: string): Promise<void>;
-	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string): Promise<{ success: boolean; text?: string; error?: string }>;
+	/** CI-141: `credentialId` (the card's credential) wins when it exists, is turned on and fits `targetProviderId`. */
+	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string): Promise<{ success: boolean; text?: string; error?: string }>;
 	synthesizeSpeech(options: {
 		text: string;
 		modelId?: string;

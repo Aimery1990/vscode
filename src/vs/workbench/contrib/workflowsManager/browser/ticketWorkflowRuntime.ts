@@ -54,8 +54,9 @@ import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf,
 import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { buildAiAgentTicketValue, effectiveAiAgentConfig, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
-import { runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
+import { aiAgentStepDetails, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { ISubWorkflowInvocationResult, IWorkflowExecutionService } from '../common/workflowExecutionService.js';
@@ -712,7 +713,9 @@ export interface ITicketWorkflowRuntimeService {
 		workingDirUri: string | URI,
 		field: IRuntimeCustomField,
 		contextVariables: Record<string, unknown>,
-		humanDecisionContext?: IHumanDecisionContext
+		humanDecisionContext?: IHumanDecisionContext,
+		/** CI-141: the workflow run's call chain (an AI Agent node passes it on to the runs it starts). */
+		callChain?: ISubWorkflowCallChain
 	): Promise<IPrimitiveExecutionStepResult>;
 
 	/**
@@ -1862,6 +1865,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			if (activity) {
 				try {
 					activityRunId = activity.beginRun({
+						// CI-141: only one card ran: a "card" run record
+						...(onlyField ? { kind: 'card' as const, onlyCard: onlyField.label || onlyField.id } : {}),
 						ticketUri: ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri,
 						workspace: wsUri,
 						ticketId: ticketResult.ticketId,
@@ -2406,7 +2411,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							} else {
 								this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
 								try {
-									aiResponse = await this._executePrompt(promptModel, interpolatedPrompt, promptProvider);
+									aiResponse = await this._executePrompt(promptModel, interpolatedPrompt, promptProvider, field.targetCredentialId);
 								} catch (promptErr) {
 									this.logService.warn(`[TicketWorkflowRuntime] AI Prompt call failed, checking for existing output:`, promptErr);
 								}
@@ -2470,16 +2475,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								try { options.onStepMessage?.({ fieldId: field.id, fieldLabel, fieldType, message }); } catch { }
 							});
 							customMetadata[fieldLabel] = JSON.stringify(agentRun.ticketValue);
-							stepDetails = {
-								summary: summarizeAiAgentRun(agentRun.record),
-								steps: agentRun.record.steps,
-								toolCalls: agentRun.record.toolCalls,
-								stopReason: agentRun.record.stopReason,
-								usage: agentRun.record.usage,
-								model: agentRun.record.model,
-								provider: agentRun.record.provider,
-								notices: agentRun.record.notices
-							};
+							stepDetails = aiAgentStepDetails(agentRun.record);
 							if (agentRun.error) {
 								throw new Error(agentRun.error);
 							}
@@ -4191,7 +4187,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		workingDirUri: string | URI,
 		field: IRuntimeCustomField,
 		contextVariables: Record<string, unknown>,
-		humanDecisionContext?: IHumanDecisionContext
+		humanDecisionContext?: IHumanDecisionContext,
+		callChain?: ISubWorkflowCallChain
 	): Promise<IPrimitiveExecutionStepResult> {
 		const stepStart = Date.now();
 		const executedAt = new Date().toLocaleTimeString();
@@ -4333,7 +4330,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						rawAiResp = directTableJson;
 					} else {
 						this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
-						rawAiResp = await this._executePrompt(promptModel, interpolatedPrompt, promptProvider);
+						rawAiResp = await this._executePrompt(promptModel, interpolatedPrompt, promptProvider, field.targetCredentialId);
 						if (!rawAiResp || /"error"\s*:\s*"[^"]*(?:rows|records|preview|omitted|batches)/i.test(rawAiResp) || rawAiResp.startsWith('[AI ')) {
 							const fallbackTableJson = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, undefined, true);
 							if (fallbackTableJson !== undefined) {
@@ -4382,20 +4379,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const nodeKey = `workflow:${humanDecisionContext?.workflowRunId ?? 'run'}#${humanDecisionContext?.workflowNodeId ?? ''}#${field.id || fieldLabel}`;
 					const agentRun = await this._runAiAgentField(field, fieldLabel, undefined, contextVariables, {
 						workspaceUri: nodeWorkspace,
+						callChain,
 						cardKey: nodeKey
 					}, () => this._cancelEpoch !== startEpoch);
 					const traceLines = agentRun.record.trace.map(t => `Step ${t.step} · ${t.kind === 'tool' ? `Used tool: ${t.tool}` : t.kind === 'blocked' ? `Not allowed: ${t.tool}` : t.kind === 'notice' ? `Note: ${t.text}` : t.kind === 'thinking' ? `Thinking: ${(t.text || '').slice(0, 160)}` : (t.text || '').slice(0, 160)}`);
-					field.lastExecutionLog = [`>>> AI Agent "${fieldLabel}": ${summarizeAiAgentRun(agentRun.record)}`, ...traceLines, '', typeof agentRun.output === 'string' ? agentRun.output : JSON.stringify(agentRun.output, null, 2)].join('\n').slice(0, 6000);
-					stepDetails = {
-						summary: summarizeAiAgentRun(agentRun.record),
-						steps: agentRun.record.steps,
-						toolCalls: agentRun.record.toolCalls,
-						stopReason: agentRun.record.stopReason,
-						usage: agentRun.record.usage,
-						model: agentRun.record.model,
-						provider: agentRun.record.provider,
-						notices: agentRun.record.notices
-					};
+					const changeLines = (agentRun.record.changes ?? []).map(ch => `Changed · ${ch.kind} ${ch.id}${ch.title ? ` "${ch.title}"` : ''}${ch.what ? `: ${ch.what}` : ''}`);
+					field.lastExecutionLog = [`>>> AI Agent "${fieldLabel}": ${summarizeAiAgentRun(agentRun.record)}`, ...traceLines, ...changeLines, ...agentRun.record.notices.map(n => `Note: ${n}`), '', typeof agentRun.output === 'string' ? agentRun.output : JSON.stringify(agentRun.output, null, 2)].join('\n').slice(0, 6000);
+					stepDetails = aiAgentStepDetails(agentRun.record);
 					if (agentRun.error) {
 						stepDetails.error = agentRun.error;
 						throw new Error(agentRun.error);
@@ -6471,12 +6461,22 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}
 		}, 250);
 		const frames = where.callChain?.frames ?? [];
+		// CI-141: the runs this agent starts carry the chain with the agent on it (recursion / nesting guard)
+		const agentChain = extendSubWorkflowCallChain(where.callChain ?? createSubWorkflowCallChain(), {
+			kind: 'ai_agent',
+			key: where.cardKey,
+			label: `AI Agent '${fieldLabel}'${where.ticket ? ` of ${where.ticket.id}` : ''}`
+		});
+		const host = getAiAgentRunToolHost();
+		const invokeWithCallChain = host ? createAiAgentRunToolInvoker({ runtime: this, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, agentChain) : undefined;
 		let record: IAiAgentRunRecord;
 		try {
 			record = await runAiAgentCard({
 				credentials: services.credentials,
 				tools: services.tools,
 				transport: this._aiAgentTransport(),
+				invokeWithCallChain,
+				ticketExists: host ? id => this._aiAgentTicketExists(host.resolver, id) : undefined,
 				resolveTicketFolder: async ref => {
 					if (!wsUri) {
 						return undefined;
@@ -6516,7 +6516,30 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
 	}
 
-	private async _executePrompt(modelId: string, promptText: string, targetProviderId?: string): Promise<string> {
+	/**
+	 * CI-141: whether a ticket ID exists in the managed workspace whose code is the ID's prefix (undefined: no workspace
+	 * has that code, so it cannot tell; e.g. "ISO-8601" in an answer is not reported).
+	 */
+	private async _aiAgentTicketExists(resolver: { resolveTicketPaths(workspaceUri: URI, ticketIdOrPath: string): Promise<unknown> }, id: string): Promise<boolean | undefined> {
+		const code = id.replace(/-\d+$/, '').toLowerCase();
+		let workspaces: { uri: URI; code?: string }[] = [];
+		try {
+			workspaces = await this.workspacesExplorerService.getWorkspaces();
+		} catch {
+			return undefined;
+		}
+		const ws = workspaces.find(w => (w.code || '').replace(/-0000$/i, '').toLowerCase() === code);
+		if (!ws) {
+			return undefined;
+		}
+		try {
+			return !!(await resolver.resolveTicketPaths(ws.uri, id));
+		} catch {
+			return undefined;
+		}
+	}
+
+	private async _executePrompt(modelId: string, promptText: string, targetProviderId?: string, credentialId?: string): Promise<string> {
 		const startEpoch = this._cancelEpoch;
 		const controller = new AbortController();
 		this._activeAbortControllers.add(controller);
@@ -6537,7 +6560,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 			if (credService && credService.executePrompt) {
 				const res = await Promise.race([
-					credService.executePrompt(modelId, promptText, undefined, targetProviderId),
+					credService.executePrompt(modelId, promptText, undefined, targetProviderId, credentialId || undefined),
 					abortPromise
 				]);
 				if (res.success && res.text) {

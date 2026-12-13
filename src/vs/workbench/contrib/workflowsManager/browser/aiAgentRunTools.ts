@@ -1,0 +1,76 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
+import { ISubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
+import { IWorkflowExecutionService } from '../common/workflowExecutionService.js';
+import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
+import { ExecuteWorkflowTool, ExecuteWorkflowToolId, IRunTicketTargetResolver, RunTicketTool, RunTicketToolId, RunTicketWithChildrenRunner } from './tools/workflowTools.js';
+
+/*
+ * CI-141: the "Run tickets and workflows" tools of an AI Agent card. They are the same tools Agent Central uses
+ * (anyagent_run_ticket, anyagent_execute_workflow: same parameters, same results), but every run they start carries the
+ * agent's call chain (the tickets / workflows / AI Agent cards that led to it). So a ticket the agent runs that holds
+ * another AI Agent knows it is nested (at most 2 AI Agents inside each other), and a ticket or workflow already on the
+ * chain is not started again. The other tools of the group (resume / stop a workflow run) need no chain.
+ */
+
+/** What the app provides (set by workflowTools.contribution.ts; absent in unit tests: the plain tools are used). */
+export interface IAiAgentRunToolHost {
+	readonly executionService: Pick<IWorkflowExecutionService, 'executeWorkflow' | 'getActiveRun'>;
+	readonly resolver: IRunTicketTargetResolver;
+	readonly runWithChildren: (chainedRuntime: Pick<ITicketWorkflowRuntimeService, 'runTicket'>) => RunTicketWithChildrenRunner;
+}
+
+let currentHost: IAiAgentRunToolHost | undefined;
+
+export function setAiAgentRunToolHost(host: IAiAgentRunToolHost): IDisposable {
+	currentHost = host;
+	return toDisposable(() => {
+		if (currentHost === host) {
+			currentHost = undefined;
+		}
+	});
+}
+
+export function getAiAgentRunToolHost(): IAiAgentRunToolHost | undefined {
+	return currentHost;
+}
+
+export interface IAiAgentRunToolDeps {
+	readonly runtime: Pick<ITicketWorkflowRuntimeService, 'runTicket' | 'getTicket'>;
+	readonly executionService?: Pick<IWorkflowExecutionService, 'executeWorkflow' | 'getActiveRun'>;
+	readonly resolver: IRunTicketTargetResolver;
+	/** "Run ticket and its children" with the chain (runs each ticket through `runtime.runTicket`). */
+	readonly runWithChildren?: (chainedRuntime: Pick<ITicketWorkflowRuntimeService, 'runTicket'>) => RunTicketWithChildrenRunner;
+}
+
+/** The invoker the AI Agent card runner uses for the two run tools (undefined for any other tool). */
+export function createAiAgentRunToolInvoker(deps: IAiAgentRunToolDeps, callChain: ISubWorkflowCallChain): (toolId: string, parameters: Record<string, unknown>, token: CancellationToken) => Promise<IToolResult> | undefined {
+	const runtime: Pick<ITicketWorkflowRuntimeService, 'runTicket' | 'getTicket'> = {
+		runTicket: options => deps.runtime.runTicket({ ...options, callChain }),
+		getTicket: (workspaceUri, ticketIdOrPath) => deps.runtime.getTicket(workspaceUri, ticketIdOrPath)
+	};
+	const runTool = new RunTicketTool(runtime, deps.resolver, deps.runWithChildren?.(runtime));
+	const executionService = deps.executionService;
+	const workflowTool = executionService ? new ExecuteWorkflowTool({
+		getActiveRun: uri => executionService.getActiveRun(uri),
+		executeWorkflow: (uri, options) => executionService.executeWorkflow(uri, { ...options, callChain })
+	}) : undefined;
+	const noProgress = { report: () => { } };
+	const countTokens = async (text: string) => Math.ceil(text.length / 4);
+	return (toolId, parameters, token) => {
+		const invocation = { callId: generateUuid(), toolId, parameters, context: undefined };
+		if (toolId === RunTicketToolId) {
+			return runTool.invoke(invocation, countTokens, noProgress, token);
+		}
+		if (toolId === ExecuteWorkflowToolId && workflowTool) {
+			return workflowTool.invoke(invocation, countTokens, noProgress, token);
+		}
+		return undefined;
+	};
+}

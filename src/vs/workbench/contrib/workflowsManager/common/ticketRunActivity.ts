@@ -56,6 +56,8 @@ export interface ITicketRunStateChange {
 
 export interface ITicketRunBeginInfo {
 	readonly kind?: TicketRunKind;
+	/** CI-141: kind `card`: the card that runs. */
+	readonly onlyCard?: string;
 	readonly ticketUri: URI | string;
 	readonly workspace?: URI | string;
 	readonly ticketId: string;

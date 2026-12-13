@@ -129,4 +129,8 @@ export class GeminiAdapter implements ILlmAdapter {
 			})
 		});
 	}
+
+	addUserMessage(text: string): void {
+		this.contents.push({ role: 'user', parts: [{ text }] });
+	}
 }

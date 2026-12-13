@@ -109,8 +109,15 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				finalText = turn.text;
 			}
 			if (turn.toolCalls.length === 0) {
-				stopReason = 'done';
-				break;
+				const retry = callbacks.onAnswer?.(turn.text);
+				if (retry === undefined) {
+					stopReason = 'done';
+					break;
+				}
+				// CI-141: the answer was not accepted (e.g. a JSON answer that does not match the schema): tell the model
+				adapter.addUserMessage(retry);
+				sentChars += retry.length;
+				continue;
 			}
 
 			const results: { call: IAgentToolCall; outcome: IAgentToolOutcome }[] = [];
@@ -136,6 +143,11 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			}
 			if (results.length > 0) {
 				adapter.addToolResults(results);
+			}
+			if (results.some(r => r.outcome.final)) {
+				// CI-141: the final answer was given with a tool (submit_final_answer)
+				stopReason = 'done';
+				break;
 			}
 			if (cts.token.isCancellationRequested) {
 				stopReason = stoppedReason();

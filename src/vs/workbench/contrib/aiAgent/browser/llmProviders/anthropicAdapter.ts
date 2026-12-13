@@ -141,4 +141,8 @@ export class AnthropicAdapter implements ILlmAdapter {
 			content: results.map(r => ({ type: 'tool_result', tool_use_id: r.call.id, content: r.outcome.text, ...(r.outcome.isError || r.outcome.blocked ? { is_error: true } : {}) }))
 		});
 	}
+
+	addUserMessage(text: string): void {
+		this.messages.push({ role: 'user', content: text });
+	}
 }

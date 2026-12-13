@@ -86,6 +86,8 @@ import { clampFocusSelection, findFocusRestoreIndex, focusKindOf, focusOrdinalOf
 import { TicketMentionController } from './ticketMentionChips.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { AI_AGENT_SETTINGS_TITLE, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
+import { TicketDataEngine } from './tools/ticketDataEngine.js';
 import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -19886,6 +19888,44 @@ ${rawErr}
 	 * the live steps of a run (from aiAgentLiveRuns, whatever started it) and the last answer. Run is the runtime's
 	 * "only this card" run, the same path as a whole ticket run.
 	 */
+	/** CI-141: opens what an item of an AI Agent card's "What it changed" names (ticket, template, workflow, workspace). */
+	private async _openAiAgentChange(change: IAiAgentChange): Promise<void> {
+		try {
+			const wsRoot = this._entityUri ? await this._workspacesExplorerService?.findWorkspaceRootUri(this._entityUri) : undefined;
+			switch (change.open) {
+				case 'ticket': {
+					const engine = this._instantiationService.createInstance(TicketDataEngine);
+					const wsUri = (await engine.findWorkspaceUri(undefined, change.id)) ?? wsRoot;
+					const paths = wsUri ? await engine.resolveTicketPaths(wsUri, change.target || change.id) ?? await engine.resolveTicketPaths(wsUri, change.id) : undefined;
+					if (!paths) {
+						this._notificationService.warn(`Ticket ${change.id} was not found (it may have been moved to the Trash).`);
+						return;
+					}
+					const label = change.title || paths.ticketId;
+					if (await this._fileService.exists(URI.joinPath(paths.folderUri, '.agents', 'workflow_flowchart.json'))) {
+						await this._editorService.openEditor(new WorkflowEditorInput(paths.folderUri, label), { pinned: true });
+					} else {
+						await this._editorService.openEditor(new EntityDetailEditorInput(paths.folderUri, label), { pinned: true });
+					}
+					return;
+				}
+				case 'template':
+					await this._customModulesService.openModuleTicketPreview(change.target, wsRoot);
+					return;
+				case 'workflow': {
+					const uri = change.target.startsWith('/') ? URI.file(change.target) : URI.parse(change.target);
+					await this._editorService.openEditor(new WorkflowEditorInput(uri, change.title || 'Workflow'), { pinned: true });
+					return;
+				}
+				case 'workspace':
+					await this._editorService.openEditor(new EntityDetailEditorInput(URI.file(change.target), change.title || change.id), { pinned: true });
+					return;
+			}
+		} catch (err) {
+			this._notificationService.warn(`Could not open ${change.id}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
 	private _hydrateAiAgentPrimitiveCards(): void {
 		if (!this._container) { return; }
 		const cards = Array.from((this._pageParts.aiAgentPrimitiveCards ?? [])) as HTMLElement[];
@@ -19983,8 +20023,8 @@ ${rawErr}
 				const maxSteps = live?.maxSteps ?? (ticketConfig.agentMaxSteps ?? templateConfig.agentMaxSteps ?? AI_AGENT_DEFAULTS.agentMaxSteps);
 				renderAiAgentRunView(runMount, running && live ? {
 					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, startedAt: live.startedAt,
-					trace: live.trace, notices: live.notices, streamingText: live.text
-				} : { running: false, maxSteps, trace: [], notices: [], record }, copy);
+					trace: live.trace, notices: live.notices, streamingText: live.text, changes: live.changes
+				} : { running: false, maxSteps, trace: [], notices: [], record }, copy, change => { void this._openAiAgentChange(change); });
 			};
 			showRun();
 			if (key) {

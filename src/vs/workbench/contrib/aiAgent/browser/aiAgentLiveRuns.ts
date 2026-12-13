@@ -4,6 +4,7 @@
 
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { IAiAgentChange } from '../common/aiAgentChanges.js';
 import { IAiAgentRunRecord, IAiAgentTraceEntry } from '../common/aiAgentConfig.js';
 
 /*
@@ -23,6 +24,8 @@ export interface IAiAgentLiveRun {
 	text: string;
 	readonly trace: IAiAgentTraceEntry[];
 	readonly notices: string[];
+	/** CI-141: what the run changed so far (successful tool results only). */
+	changes: readonly IAiAgentChange[];
 	/** Set when the run ended (kept until the next run of the card starts). */
 	result?: IAiAgentRunRecord;
 	readonly cts: CancellationTokenSource;
@@ -54,7 +57,7 @@ class AiAgentLiveRuns {
 	}
 
 	start(key: string, maxSteps: number, cts: CancellationTokenSource): IAiAgentLiveRun {
-		const run: IAiAgentLiveRun = { key, startedAt: Date.now(), maxSteps, step: 0, toolCalls: 0, tokens: 0, text: '', trace: [], notices: [], cts };
+		const run: IAiAgentLiveRun = { key, startedAt: Date.now(), maxSteps, step: 0, toolCalls: 0, tokens: 0, text: '', trace: [], notices: [], changes: [], cts };
 		this.runs.set(key, run);
 		this._onDidChange.fire(key);
 		return run;

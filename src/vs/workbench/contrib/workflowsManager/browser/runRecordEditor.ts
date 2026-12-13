@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { AgentStopReason, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { $, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
 import { createStyleSheet } from '../../../../base/browser/domStylesheets.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -203,7 +204,7 @@ export class RunRecordEditor extends EditorPane {
 		const ticketLink = $<HTMLButtonElement>('button.anyag-runrec-link', { type: 'button', title: `Open ${r.ticketId}` }, `${r.ticketId}${r.title ? ` ${r.title}` : ''}`);
 		ticketLink.onclick = () => { void this._openTicket(r); };
 		row('Ticket', ticketLink);
-		row('Type', r.kind === 'workflow' ? 'Workflow run' : r.type || 'Ticket');
+		row('Type', r.kind === 'workflow' ? 'Workflow run' : r.kind === 'card' ? `Only one card ran: ${r.onlyCard || 'a card'}` : r.type || 'Ticket');
 		const outcome = $(`span.anyag-runrec-status.${r.outcome}`);
 		append(outcome, $('span' + ThemeIcon.asCSSSelector(r.outcome === 'failed' ? Codicon.error : r.outcome === 'succeeded' ? Codicon.check : r.outcome === 'waiting' ? Codicon.person : r.outcome === 'stopped' ? Codicon.debugStop : ThemeIcon.modify(Codicon.loading, 'spin')), { 'aria-hidden': 'true' }));
 		append(outcome, $('span.anyag-runrec-outcome-text', undefined, describeRunRecordOutcome(r)));
@@ -298,6 +299,18 @@ export class RunRecordEditor extends EditorPane {
 					append(dl, $('dt', undefined, 'Actual'));
 					append(dl, $('dd', undefined, s.check.actual || '(empty)'));
 				}
+			}
+			if (s.agent) {
+				// CI-141: an AI Agent step: how it worked
+				const dl = append(card, $('dl.anyag-runrec-check.anyag-runrec-agent'));
+				append(dl, $('dt', undefined, 'Steps'));
+				append(dl, $('dd', undefined, String(s.agent.steps)));
+				append(dl, $('dt', undefined, 'Tools used'));
+				append(dl, $('dd', undefined, s.agent.tools.length ? s.agent.tools.join(', ') : 'None'));
+				append(dl, $('dt', undefined, 'Stop reason'));
+				append(dl, $('dd', undefined, describeStopReason(s.agent.stopReason as AgentStopReason)));
+				append(dl, $('dt', undefined, 'Changed'));
+				append(dl, $('dd', undefined, s.agent.changes === 0 ? 'Nothing' : `${s.agent.changes} item${s.agent.changes === 1 ? '' : 's'} (listed on the card)`));
 			}
 			this._appendText(card, 'Output', s.output, s.outputTruncated ? 'shortened to 4 KB' : undefined, false);
 			this._appendText(card, 'Error', s.error, undefined, true);
