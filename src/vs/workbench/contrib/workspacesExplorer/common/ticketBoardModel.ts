@@ -194,6 +194,44 @@ export function updateBoardModeKeys(keys: readonly string[], key: string, mode: 
 	return next.length > cap ? next.slice(next.length - cap) : next;
 }
 
+/**
+ * UI-116: the views of a ticket. A workflow / Sub-Workflow ticket has three (Workflow canvas, Details page, Board of
+ * its children); every other ticket has Details and Board.
+ */
+export type TicketView = 'workflow' | 'details' | 'board';
+
+/** The views a ticket offers, in switch order. */
+export function ticketViewsOf(isWorkflowTicket: boolean): readonly TicketView[] {
+	return isWorkflowTicket ? ['workflow', 'details', 'board'] : ['details', 'board'];
+}
+
+/**
+ * The remembered view of a ticket. `pageKeys` lists the workflow tickets last shown as a page (Details or Board; the
+ * default of a workflow ticket is its canvas), `boardKeys` the tickets last shown as a Board.
+ */
+export function resolveRememberedTicketView(isWorkflowTicket: boolean, key: string, pageKeys: readonly string[], boardKeys: readonly string[]): TicketView {
+	if (isWorkflowTicket && !pageKeys.includes(key)) {
+		return 'workflow';
+	}
+	return boardKeys.includes(key) ? 'board' : 'details';
+}
+
+/** Both lists after `key` was switched to `view` (the page list only changes for a workflow ticket). */
+export function updateTicketViewKeys(isWorkflowTicket: boolean, key: string, view: TicketView, pageKeys: readonly string[], boardKeys: readonly string[], cap = MAX_REMEMBERED_BOARD_TICKETS): { pageKeys: string[]; boardKeys: string[] } {
+	const page = isWorkflowTicket ? setRememberedKey(pageKeys, key, view !== 'workflow', cap) : [...pageKeys];
+	// the canvas keeps the page's last mode (Details / Board) for the next time the page is shown
+	const board = view === 'workflow' ? [...boardKeys] : setRememberedKey(boardKeys, key, view === 'board', cap);
+	return { pageKeys: page, boardKeys: board };
+}
+
+function setRememberedKey(keys: readonly string[], key: string, include: boolean, cap: number): string[] {
+	const next = keys.filter(k => k !== key);
+	if (include) {
+		next.push(key);
+	}
+	return next.length > cap ? next.slice(next.length - cap) : next;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Filtering and card text (board redesign)
 // ---------------------------------------------------------------------------------------------------------------

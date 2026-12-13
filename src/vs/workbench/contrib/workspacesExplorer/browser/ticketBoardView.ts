@@ -12,7 +12,7 @@ import { basename, isEqualOrParent } from '../../../../base/common/resources.js'
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
@@ -22,8 +22,9 @@ import { ITicketRunActivityService, liveRunChipInput, ticketRunKey } from '../..
 import { appendTicketRunningChip, ITicketLiveRunChipInput } from './ticketRowVisuals.js';
 import {
 	buildTicketBoard, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority,
-	filterBoardCards, IBoardGroup, IBoardStatusColumn, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, TicketPageMode, updateBoardModeKeys
+	filterBoardCards, IBoardGroup, IBoardStatusColumn, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, pluralize, TicketPageMode, TicketView
 } from '../common/ticketBoardModel.js';
+import { readRememberedTicketView, rememberTicketView, renderTicketViewSwitch, TICKET_VIEW_SWITCH_CSS } from './ticketViewSwitch.js';
 import { getLabelColor, ITicketLabelDefinition } from '../common/ticketLabels.js';
 import { findStatusOption, IStatusLifecycleLike } from '../common/ticketStatusPicker.js';
 import { buildTemplateStatusUnion, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../common/templateStatuses.js';
@@ -37,9 +38,10 @@ import { openWorkspaceLabelsDialog } from './workspaceLabelsEditor.js';
 /**
  * Board (kanban) mode of the ticket page (UI-25): the ticket's direct child tickets grouped by category and status.
  *
- * The ticket page owns one controller: it puts {@link createToggleButton} in its action bar and calls {@link mount}
+ * The ticket page owns one controller: it puts {@link createViewSwitch} in its action bar and calls {@link mount}
  * after each render with the details layout element; the controller adds its own host next to it and, in Board mode,
- * hides the details layout and the page header (the board draws its own header). The mode is remembered per ticket.
+ * hides the details layout and the page header (the board draws its own header, with the same view switch). The mode
+ * is remembered per ticket. UI-116: a workflow ticket's switch also has "Workflow" (its canvas), see {@link mount}.
  *
  * Logic (data, filters, refresh, drag and drop, create, open) lives in the controller; everything visual is in
  * {@link renderTicketBoard} and {@link TICKET_BOARD_CSS} so the look can be replaced on its own.
@@ -73,7 +75,6 @@ export interface ITicketBoardParent {
 	readonly breadcrumb: readonly string[];
 }
 
-const BOARD_MODE_STORAGE_KEY = 'anyagent.ticketPage.boardModeTickets';
 const CARD_DRAG_MIME = 'application/vnd.anyagent.ticket-board-card';
 const REFRESH_DEBOUNCE_MS = 300;
 
@@ -92,7 +93,9 @@ export class TicketBoardController extends Disposable {
 	private _query = '';
 	private _labelFilter: string[] = [];
 	private readonly _collapsed = new Set<string>();
-	private _toggleBtn: HTMLButtonElement | undefined;
+	private _switchEl: HTMLElement | undefined;
+	/** UI-116: shows the workflow canvas of a workflow ticket (undefined for other tickets: no "Workflow" button). */
+	private _showWorkflow: (() => void) | undefined;
 	private _detailsEl: HTMLElement | undefined;
 	private _pageHeaderEl: HTMLElement | undefined;
 	private readonly _host: HTMLElement;
@@ -138,30 +141,26 @@ export class TicketBoardController extends Disposable {
 	// Ticket page integration
 	// ---------------------------------------------------------------------------------------------------------
 
-	/** The Details / Board toggle of the page's action bar (a new one per page render). */
-	createToggleButton(): HTMLButtonElement {
-		const btn = $<HTMLButtonElement>('button.btn-secondary.ticket-board-toggle-btn', { type: 'button' });
-		// same 28px square as the other icon-only buttons of the ticket page action bar (UI-26)
-		btn.style.cssText = 'display: none; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; padding: 0; border-radius: 6px; cursor: pointer;';
-		btn.addEventListener('click', e => {
-			e.preventDefault();
-			e.stopPropagation();
-			this._setMode(this._mode === 'board' ? 'details' : 'board');
-		});
-		this._toggleBtn = btn;
+	/** The view switch (Details / Board, and Workflow for a workflow ticket) of the page's action bar (a new one per page render). */
+	createViewSwitch(): HTMLElement {
+		const el = $('div.ticket-view-switch');
+		el.style.display = 'none';
+		this._switchEl = el;
 		// shown by mount() once the page knows it has a board (previews never call it)
 		this._enabled = false;
 		this._syncToggle();
-		return btn;
+		return el;
 	}
 
 	/**
 	 * Called after each page render. `detailsEl` is the page's details layout (hidden in Board mode); the board is
-	 * put right after it. `enabled` is false for pages without a board (preview, workflow node, agent).
+	 * put right after it. `enabled` is false for pages without a board (preview, workflow node, agent). `showWorkflow`
+	 * (UI-116) is given for a workflow / Sub-Workflow ticket: its switch gets "Workflow", which calls it.
 	 */
-	mount(detailsEl: HTMLElement | undefined, ticketUri: URI | undefined, enabled: boolean): void {
+	mount(detailsEl: HTMLElement | undefined, ticketUri: URI | undefined, enabled: boolean, showWorkflow?: () => void): void {
 		const changedTicket = ticketUri?.toString() !== this._ticketUri?.toString();
 		this._ticketUri = ticketUri;
+		this._showWorkflow = showWorkflow;
 		this._enabled = enabled && !!ticketUri && !!detailsEl;
 		this._detailsEl = detailsEl;
 		// the page header (breadcrumb, title, action bar) is the element right before the details layout
@@ -203,6 +202,17 @@ export class TicketBoardController extends Disposable {
 		this._host.remove();
 	}
 
+	private _pickView(view: TicketView): void {
+		if (view === 'workflow') {
+			if (this._showWorkflow && this._ticketUri) {
+				rememberTicketView(this._storageService, this._workspacesExplorerService, this._ticketUri, true, 'workflow');
+				this._showWorkflow();
+			}
+			return;
+		}
+		this._setMode(view);
+	}
+
 	private _setMode(mode: TicketPageMode): void {
 		if (!this._enabled || !this._ticketUri) {
 			return;
@@ -229,43 +239,31 @@ export class TicketBoardController extends Disposable {
 	}
 
 	private _syncToggle(): void {
-		const btn = this._toggleBtn;
-		if (!btn) {
+		const el = this._switchEl;
+		if (!el) {
 			return;
 		}
-		btn.style.display = this._enabled ? 'inline-flex' : 'none';
-		const board = this._mode === 'board';
-		clearNode(btn);
-		append(btn, $('span', { class: ThemeIcon.asClassName(board ? Codicon.layoutPanelLeft : Codicon.project), style: 'font-size: 14px;' }));
-		btn.title = board ? 'Switch to Details view' : 'Switch to Board view (child tickets by status)';
-		btn.setAttribute('aria-label', btn.title);
-		btn.setAttribute('aria-pressed', board ? 'true' : 'false');
+		el.style.display = this._enabled ? 'inline-flex' : 'none';
+		renderTicketViewSwitch({ isWorkflowTicket: !!this._showWorkflow, active: this._mode, onPick: view => this._pickView(view) }, el);
 	}
 
 	// ---------------------------------------------------------------------------------------------------------
 	// Remembered mode (per ticket, workspace storage, per user)
 	// ---------------------------------------------------------------------------------------------------------
 
-	private _storageKey(): string {
-		const email = this._workspacesExplorerService.getActiveUserEmail();
-		return email ? `${BOARD_MODE_STORAGE_KEY}:${email}` : BOARD_MODE_STORAGE_KEY;
-	}
-
 	private _readRememberedMode(): TicketPageMode {
 		if (!this._ticketUri) {
 			return 'details';
 		}
-		const keys = parseBoardModeKeys(this._storageService.get(this._storageKey(), StorageScope.WORKSPACE));
-		return keys.includes(this._ticketUri.toString()) ? 'board' : 'details';
+		// a workflow ticket's page is shown because Details / Board was picked: its last page mode
+		const view = readRememberedTicketView(this._storageService, this._workspacesExplorerService, this._ticketUri, false);
+		return view === 'board' ? 'board' : 'details';
 	}
 
 	private _rememberMode(mode: TicketPageMode): void {
-		if (!this._ticketUri) {
-			return;
+		if (this._ticketUri) {
+			rememberTicketView(this._storageService, this._workspacesExplorerService, this._ticketUri, !!this._showWorkflow, mode);
 		}
-		const key = this._storageKey();
-		const keys = updateBoardModeKeys(parseBoardModeKeys(this._storageService.get(key, StorageScope.WORKSPACE)), this._ticketUri.toString(), mode);
-		this._storageService.store(key, JSON.stringify(keys), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 	}
 
 	// ---------------------------------------------------------------------------------------------------------
@@ -425,7 +423,7 @@ export class TicketBoardController extends Disposable {
 				const run = this._runActivityService.getLiveRun(card.uri);
 				return run ? liveRunChipInput(run) : undefined;
 			},
-			onShowDetails: () => this._setMode('details'),
+			viewSwitch: renderTicketViewSwitch({ isWorkflowTicket: !!this._showWorkflow, active: 'board', onPick: view => this._pickView(view) }),
 			onQuery: query => {
 				this._query = query;
 				this._render();
@@ -496,7 +494,8 @@ export interface ITicketBoardRenderOptions {
 	isDragging(): boolean;
 	/** UI-50: the Running chip of a card whose ticket runs now. */
 	liveRunOf?(card: ITicketBoardCard): ITicketLiveRunChipInput | undefined;
-	onShowDetails(): void;
+	/** UI-116: the view switch (Board active), first of the head's actions. */
+	readonly viewSwitch: HTMLElement;
 	onQuery(query: string): void;
 	onLabelsMenu(anchor: HTMLElement): void;
 	onViewOptions(anchor: HTMLElement): void;
@@ -652,7 +651,7 @@ export function renderTicketBoard(host: HTMLElement, opts: ITicketBoardRenderOpt
 	const selection = searchFocused ? [oldSearch.selectionStart, oldSearch.selectionEnd] : undefined;
 
 	clearNode(host);
-	append(host, $('style', undefined, TICKET_BOARD_CSS));
+	append(host, $('style', undefined, TICKET_BOARD_CSS), $('style', undefined, TICKET_VIEW_SWITCH_CSS));
 	const root = append(host, $('div.ticket-board'));
 	renderHeader(root, opts);
 	searchInputs.set(host, renderToolbar(root, opts));
@@ -708,7 +707,7 @@ function renderHeader(root: HTMLElement, opts: ITicketBoardRenderOptions): void 
 	append(left, $('div.ticket-board-subtitle', undefined, opts.totalChildren === undefined ? '' : pluralize(opts.totalChildren, 'child ticket')));
 
 	const actions = append(head, $('div.ticket-board-head-actions'));
-	append(actions, button('ticket-board-btn icon', undefined, Codicon.layoutPanelLeft, 'Switch to Details view', () => opts.onShowDetails()));
+	append(actions, opts.viewSwitch);
 	append(actions, button('ticket-board-btn', 'Edit Labels', Codicon.tag, 'Edit the labels tickets of this workspace can carry (statuses come from each ticket\'s template)', btn => opts.onEditLabels(btn)));
 	append(actions, button('ticket-board-btn primary', 'Create ticket', Codicon.add, 'Create a child ticket', () => opts.onCreate()));
 }

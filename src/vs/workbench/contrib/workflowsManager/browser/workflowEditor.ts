@@ -55,6 +55,8 @@ import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetailEditor.js';
+import { readRememberedTicketView, rememberTicketView, renderTicketViewSwitch, TICKET_VIEW_SWITCH_CSS } from '../../workspacesExplorer/browser/ticketViewSwitch.js';
+import { TicketView } from '../../workspacesExplorer/common/ticketBoardModel.js';
 import { MainWorkspaceViewPane } from '../../workspacesExplorer/browser/workspacesExplorerPane.js';
 import { IWorkflowExecutionService, IWorkflowDisplayCard } from '../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
@@ -753,7 +755,6 @@ export class WorkflowEditor extends EditorPane {
 	private _viewMode: 'flowchart' | 'fields' = 'flowchart';
 	private _fieldsViewContainerEl?: HTMLElement;
 	private _embeddedDetailEditor?: EntityDetailEditor;
-	private _floatingFieldsToggleBtn?: HTMLElement;
 	private _floatingZoomBarEl?: HTMLElement;
 	private _floatingPythonEnvBtn?: HTMLElement;
 	private _isFloatingToolbarExpanded: boolean = false;
@@ -994,6 +995,10 @@ export class WorkflowEditor extends EditorPane {
 		} else {
 			this._workflowUri = (input as WorkflowEditorInput).workflowUri;
 			this._flowchartJsonUri = URI.joinPath(this._workflowUri, '.agents', 'workflow_flowchart.json');
+		}
+		// UI-116: a workflow ticket opens in the view it was last shown in (Workflow, Details or Board)
+		if (!this._isPureDiagram && this._rememberedTicketView(this._workflowUri) !== 'workflow') {
+			this._viewMode = 'fields';
 		}
 		this._subWorkflowTicket = undefined;
 		if (input instanceof SubWorkflowCanvasEditorInput) {
@@ -1953,22 +1958,6 @@ export class WorkflowEditor extends EditorPane {
 		};
 		this._updatePythonEnvButtonLabel();
 
-		if (!this._isPureDiagram) {
-			const fFieldsDivider = append(floatingZoom, $('.floating-zoom-divider.floating-zoom-expandable'));
-			fFieldsDivider.style.width = '1px';
-			fFieldsDivider.style.height = '12px';
-			fFieldsDivider.style.background = 'rgba(255, 255, 255, 0.15)';
-			fFieldsDivider.style.margin = '0 2px';
-
-			this._floatingFieldsToggleBtn = append(floatingZoom, $('.floating-zoom-btn.fields-toggle-btn.floating-zoom-expandable'));
-			append(this._floatingFieldsToggleBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.listSelection)));
-			this._floatingFieldsToggleBtn.title = 'Switch to Ticket Fields View (Template & Metadata)';
-			this._floatingFieldsToggleBtn.onclick = (e) => {
-				e.stopPropagation();
-				this._setViewMode(this._viewMode === 'flowchart' ? 'fields' : 'flowchart');
-			};
-		}
-
 		const fCollapseDivider = append(floatingZoom, $('.floating-zoom-divider.floating-zoom-expandable'));
 		fCollapseDivider.style.width = '1px';
 		fCollapseDivider.style.height = '12px';
@@ -1985,6 +1974,15 @@ export class WorkflowEditor extends EditorPane {
 		};
 
 		updateFloatingZoomCollapsedState();
+
+		// UI-116: the ticket's view switch (Workflow / Details / Board) at the top right of the canvas; Details and Board
+		// show the ticket page in this editor (one tab per ticket), the choice is remembered per ticket
+		this._container.classList.toggle('has-ticket-view-switch', !this._isPureDiagram);
+		if (!this._isPureDiagram) {
+			append(canvasViewport, $('style', undefined, TICKET_VIEW_SWITCH_CSS));
+			const switchHost = append(canvasViewport, $('.workflow-canvas-view-switch'));
+			renderTicketViewSwitch({ isWorkflowTicket: true, active: 'workflow', onPick: view => this._pickTicketView(view) }, append(switchHost, $('div.ticket-view-switch')));
+		}
 
 		// Permanent Floating Trigger Pill at top-right of drawing viewport when inspector is collapsed
 		this._inspectorTogglePill = append(canvasViewport, $('.workflow-inspector-toggle-pill'));
@@ -2363,6 +2361,21 @@ export class WorkflowEditor extends EditorPane {
 		this._applyViewMode();
 	}
 
+	/** UI-116: the workflow ticket's remembered view (its canvas unless Details / Board was picked last). */
+	private _rememberedTicketView(ticketUri: URI): TicketView {
+		const explorer = this._instantiationService.invokeFunction(accessor => accessor.get(IWorkspacesExplorerService));
+		return readRememberedTicketView(this._storageService, explorer, ticketUri, true);
+	}
+
+	/** UI-116: a view picked in the canvas's switch (Details / Board show the ticket page in this editor). */
+	private _pickTicketView(view: TicketView): void {
+		if (this._workflowUri && !this._isPureDiagram) {
+			const explorer = this._instantiationService.invokeFunction(accessor => accessor.get(IWorkspacesExplorerService));
+			rememberTicketView(this._storageService, explorer, this._workflowUri, true, view);
+		}
+		this._setViewMode(view === 'workflow' ? 'flowchart' : 'fields');
+	}
+
 	private _setViewMode(mode: 'flowchart' | 'fields'): void {
 		if (this._isPureDiagram) {
 			mode = 'flowchart';
@@ -2397,11 +2410,9 @@ export class WorkflowEditor extends EditorPane {
 			this._floatingZoomBarEl.classList.toggle('fields-mode-active', isFields);
 		}
 
-		if (this._floatingFieldsToggleBtn) {
-			this._floatingFieldsToggleBtn.classList.toggle('active', isFields);
-			this._floatingFieldsToggleBtn.title = isFields
-				? 'Switch to Workflow Flowchart View (Drawing Canvas)'
-				: 'Switch to Ticket Fields View (Template & Metadata)';
+		if (this._floatingZoomBarEl) {
+			// UI-116: the ticket page has its own view switch; the canvas zoom capsule would only cover its header
+			this._floatingZoomBarEl.style.display = isFields ? 'none' : '';
 		}
 
 		if (isFields && this._workflowUri && this._fieldsViewContainerEl) {

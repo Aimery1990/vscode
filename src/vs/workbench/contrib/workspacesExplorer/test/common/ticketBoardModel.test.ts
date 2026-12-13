@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
 import { IStatusLifecycleLike } from '../../common/ticketStatusPicker.js';
-import { boardCategoryOffersCreate, buildTicketBoard, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority, filterBoardCards, groupLifecycleStatuses, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, updateBoardModeKeys } from '../../common/ticketBoardModel.js';
+import { boardCategoryOffersCreate, buildTicketBoard, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority, filterBoardCards, groupLifecycleStatuses, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, resolveRememberedTicketView, ticketViewsOf, updateBoardModeKeys, updateTicketViewKeys } from '../../common/ticketBoardModel.js';
 
 function lifecycle(mapping: { [status: string]: CanonicalStatusCategory }): IStatusLifecycleLike {
 	return {
@@ -165,5 +165,30 @@ suite('ticketBoardModel', () => {
 		assert.strictEqual(pluralize(3, 'status', 'statuses'), '3 statuses');
 		assert.strictEqual(cleanAgentName(' None '), undefined);
 		assert.strictEqual(cleanAgentName('`Coder`'), 'Coder');
+	});
+
+	test('UI-116: views of a ticket and the remembered view', () => {
+		assert.deepStrictEqual(ticketViewsOf(true), ['workflow', 'details', 'board']);
+		assert.deepStrictEqual(ticketViewsOf(false), ['details', 'board']);
+		// a workflow ticket starts on its canvas; a normal ticket on Details
+		assert.strictEqual(resolveRememberedTicketView(true, 'w', [], []), 'workflow');
+		assert.strictEqual(resolveRememberedTicketView(false, 'n', [], []), 'details');
+		// a Board entry alone does not move a workflow ticket off its canvas
+		assert.strictEqual(resolveRememberedTicketView(true, 'w', [], ['w']), 'workflow');
+		assert.strictEqual(resolveRememberedTicketView(true, 'w', ['w'], ['w']), 'board');
+		assert.strictEqual(resolveRememberedTicketView(true, 'w', ['w'], []), 'details');
+		assert.strictEqual(resolveRememberedTicketView(false, 'n', ['n'], ['n']), 'board');
+
+		let lists = updateTicketViewKeys(true, 'w', 'board', [], []);
+		assert.deepStrictEqual(lists, { pageKeys: ['w'], boardKeys: ['w'] });
+		lists = updateTicketViewKeys(true, 'w', 'workflow', lists.pageKeys, lists.boardKeys);
+		assert.deepStrictEqual(lists, { pageKeys: [], boardKeys: ['w'] });
+		assert.strictEqual(resolveRememberedTicketView(true, 'w', lists.pageKeys, lists.boardKeys), 'workflow');
+		lists = updateTicketViewKeys(true, 'w', 'details', lists.pageKeys, lists.boardKeys);
+		assert.deepStrictEqual(lists, { pageKeys: ['w'], boardKeys: [] });
+		// normal tickets never touch the page list
+		assert.deepStrictEqual(updateTicketViewKeys(false, 'n', 'board', ['x'], []), { pageKeys: ['x'], boardKeys: ['n'] });
+		assert.deepStrictEqual(updateTicketViewKeys(false, 'n', 'details', [], ['n']), { pageKeys: [], boardKeys: [] });
+		assert.deepStrictEqual(updateTicketViewKeys(true, 'd', 'details', ['a', 'b', 'c'], [], 3).pageKeys, ['b', 'c', 'd']);
 	});
 });

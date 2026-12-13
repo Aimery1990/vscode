@@ -26,6 +26,8 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { EntityDetailEditorInput, IEntityPreviewModule } from './entityDetailEditorInput.js';
 import { TicketBoardController } from './ticketBoardView.js';
+import { isWorkflowTicketType, TICKET_VIEW_SWITCH_CSS } from './ticketViewSwitch.js';
+import { SubWorkflowCanvasEditorInput } from '../../workflowsManager/browser/subWorkflowLiveView.js';
 import { appendTicketRunningChip } from './ticketRowVisuals.js';
 import { ITicketRunActivityService, liveRunChipInput, ticketRunKey } from '../../workflowsManager/common/ticketRunActivity.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
@@ -1655,7 +1657,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._entityType = 'workflow';
 		this.createEditor(parent);
 		if (this._container) {
-			this._container.style.padding = ticketPagePadding(0, 54);
+			this._container.style.padding = ticketPagePadding(0);
 			this._container.style.userSelect = 'none';
 			this._container.style.webkitUserSelect = 'none';
 		}
@@ -1676,6 +1678,33 @@ export class EntityDetailEditor extends EditorPane {
 		if (visible && this._entityUri) {
 			this._resolvePathsAndLoadData();
 		}
+	}
+
+	/**
+	 * UI-116: "Workflow" of the view switch. Inside the workflow editor it goes back to the canvas; a workflow ticket's
+	 * page opened on its own is replaced, in place, by the ticket's canvas (one tab per ticket).
+	 */
+	private async _showWorkflowView(): Promise<void> {
+		if (this._isEmbeddedInWorkflow && this._onSwitchToFlowchart) {
+			this._onSwitchToFlowchart();
+			return;
+		}
+		const uri = this._entityUri;
+		const current = this.input;
+		const group = this.group;
+		if (!uri || !current) {
+			return;
+		}
+		const name = this._entityName || basename(uri) || 'Workflow';
+		const canvas = isSubWorkflowTicketType(this._lastParsedData?.ticketType ?? this._entityType) ? new SubWorkflowCanvasEditorInput(uri, name) : new WorkflowEditorInput(uri, name);
+		const open = this._editorService.findEditors(canvas.resource)[0];
+		if (open) {
+			// the canvas is already open: show it and close this page
+			await this._editorService.openEditor(open.editor, { pinned: true }, open.groupId);
+			await group.closeEditor(current);
+			return;
+		}
+		await group.replaceEditors([{ editor: current, replacement: canvas, options: { pinned: true } }]);
 	}
 
 	protected override createEditor(parent: HTMLElement): void {
@@ -1709,6 +1738,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._register(this._instantiationService.createInstance(TicketMentionController, this._rootEl, { selfId: () => this._lastParsedData?.ticketId }));
 		// UI-106: the related tickets' chips (Depends On, Link To, Linked By)
 		append(this._rootEl, $('style.ticket-relation-chip-style', undefined, TICKET_RELATION_CHIP_CSS));
+		append(this._rootEl, $('style.ticket-view-switch-style', undefined, TICKET_VIEW_SWITCH_CSS));
 
 		if (this._entityUri) {
 			this._resolvePathsAndLoadData();
@@ -1735,7 +1765,7 @@ export class EntityDetailEditor extends EditorPane {
 		for (const c of TICKET_PAGE_WIDTH_CLASSES) {
 			root.classList.toggle(c, classes.includes(c));
 		}
-		const padding = ticketPagePadding(width, this._isEmbeddedInWorkflow ? 54 : undefined);
+		const padding = ticketPagePadding(width);
 		if (container.style.padding !== padding) {
 			container.style.padding = padding;
 		}
@@ -3999,7 +4029,9 @@ export class EntityDetailEditor extends EditorPane {
 			this._pageParts = parts;
 			const focusKey = this._captureEditableFocus();
 			reset(this._container, ...content);
-			this._ticketBoard.mount(this._pageParts.layoutContainer, this._entityUri, !this._isEmbeddedInWorkflow && (parsed.ticketType || '').toLowerCase() !== 'agent');
+			// UI-116: a workflow / Sub-Workflow ticket (also inside its workflow editor) has Board too, and a Workflow view
+			const hasWorkflowView = this._isEmbeddedInWorkflow || isWorkflowTicketType(parsed.ticketType);
+			this._ticketBoard.mount(this._pageParts.layoutContainer, this._entityUri, (parsed.ticketType || '').toLowerCase() !== 'agent', hasWorkflowView ? () => this._showWorkflowView() : undefined);
 			this._syncComponentToolbox();
 			this._applySavedScrollPosition(scrollKey);
 			this._hydratePythonPrimitiveCards();
@@ -4447,18 +4479,6 @@ export class EntityDetailEditor extends EditorPane {
 					const modId = this._previewModule.id || this._entityName;
 					const modName = this._previewModule.name || modId;
 					await this._editorService.openEditor(new CustomModuleSchemaEditorInput(modId, modName, this._entityUri), { pinned: true });
-				}
-				return;
-			}
-
-			// 0.02 Switch to Workflow Flowchart Button click
-			if (target.id === 'entity-detail-switch-flowchart-btn' || target.closest('#entity-detail-switch-flowchart-btn')) {
-				e.preventDefault();
-				e.stopPropagation();
-				if (this._onSwitchToFlowchart) {
-					this._onSwitchToFlowchart();
-				} else if (this._entityUri) {
-					await this._editorService.openEditor(new WorkflowEditorInput(this._entityUri, this._entityName || 'Workflow'), { pinned: true });
 				}
 				return;
 			}
@@ -26901,13 +26921,6 @@ ${rawErr}
 					' ',
 					// CI-100: Lock / Unlock (text button) and the "Locked" badge of a workflow / Sub-Workflow ticket
 					...(!wfNode ? this._buildCanvasLockControls().flatMap(el => [el, ' ']) : []),
-					...((this._isEmbeddedInWorkflow || (data.ticketType && data.ticketType.toLowerCase() === 'workflow')) ? [
-						$<HTMLButtonElement>('button#entity-detail-switch-flowchart-btn.btn-secondary', { type: 'button', style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 0.84em; border-radius: 6px; cursor: pointer; background: rgba(13, 148, 136, 0.16); border: 1px solid rgba(45, 212, 191, 0.35); color: #2dd4bf;', title: 'Switch back to Workflow Flowchart View' },
-							part('codicon', $('span.codicon.codicon-type-hierarchy-sub', { style: 'font-size: 12px;' })),
-							$('span', undefined, 'Flowchart')
-						)
-					] : []),
-					' ',
 					...(isFreestyleTicket ? [
 						part('componentToolboxToggleBtn', this._buildComponentToolboxToggleButton()),
 						' '
@@ -26929,7 +26942,8 @@ ${rawErr}
 						$(`span${ThemeIcon.asCSSSelector(Codicon.refresh)}`, { style: 'font-size: 14px;' })
 					),
 					' ',
-					this._ticketBoard.createToggleButton(),
+					// UI-116: Details / Board (and Workflow for a workflow ticket) text switch, where the Board toggle was
+					this._ticketBoard.createViewSwitch(),
 					' ',
 					part('entityDetailToggleAttributesBtn', $<HTMLButtonElement>('button#entity-detail-toggle-attributes-btn.btn-secondary.toggle-attributes-panel-btn', { type: 'button', style: `${ENTITY_DETAIL_ICON_BTN_STYLE} background: ${this._isAttributesCollapsed ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.06)'}; border: 1px solid ${this._isAttributesCollapsed ? 'rgba(56, 189, 248, 0.4)' : 'rgba(255, 255, 255, 0.1)'}; color: ${this._isAttributesCollapsed ? '#38bdf8' : 'var(--vscode-foreground)'};`, title: (this._isAttributesCollapsed ? 'Show Attributes Panel' : 'Hide Attributes Panel') },
 						$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', style: 'display:inline-block;' },

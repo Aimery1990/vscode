@@ -1344,17 +1344,6 @@
 	font-weight: 600;
 }
 
-.floating-zoom-btn.fields-toggle-btn {
-	font-size: 13px;
-}
-
-.floating-zoom-btn.fields-toggle-btn.active {
-	background: rgba(13, 148, 136, 0.28);
-	color: #2dd4bf;
-	border: 1px solid rgba(45, 212, 191, 0.45);
-	box-shadow: 0 0 8px rgba(45, 212, 191, 0.25);
-}
-
 .workflow-floating-zoom-control.fields-mode-active .canvas-only-item {
 	opacity: 0.32;
 	pointer-events: none;
@@ -9157,4 +9146,29 @@ Node Component Palette & Configuration Modal
 
 .workflow-editor-container.wf-canvas-locked .node-resize-handle {
 	display: none;
+}
+
+/* UI-116: the ticket's view switch (Workflow / Details / Board) at the top right of a workflow canvas */
+.workflow-canvas-view-switch {
+	position: absolute;
+	top: 12px;
+	right: 14px;
+	z-index: 121;
+	display: flex;
+	border-radius: 8px;
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+
+/* the other floating items of the canvas's top edge move one row down, below the switch */
+.workflow-editor-container.has-ticket-view-switch > .workflow-floating-zoom-control,
+.workflow-editor-container.has-ticket-view-switch .workflow-inspector-toggle-pill {
+	top: 52px;
+}
+
+.workflow-editor-container.has-ticket-view-switch .wf-canvas-sync-banner {
+	top: 92px;
+}
+
+.workflow-editor-container.has-ticket-view-switch .wf-canvas-external-note {
+	top: 92px;
 }
