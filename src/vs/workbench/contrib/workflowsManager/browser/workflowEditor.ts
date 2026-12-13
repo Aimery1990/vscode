@@ -12,6 +12,7 @@ import { voiceNoteClipHasAudio } from '../common/subWorkflowVoiceNotes.js';
 import { hydrateVoiceNoteAudio, readVoiceNoteAudioDataUrl } from '../common/subWorkflowVoiceNoteFiles.js';
 import { WorkflowCanvasSyncController, isLockedCanvasKeyAllowed } from './workflowCanvasSync.js';
 import { readCanvasTicketId, reportBlockedCanvasWrite } from './workflowCanvasLockGuard.js';
+import { AgentCanvasSelectionPublisher, canvasSelectionOf } from './agentCanvasSelection.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
@@ -596,6 +597,8 @@ export class WorkflowEditor extends EditorPane {
 	// UI State
 	private readonly _selectedNodeIds: Set<string> = new Set();
 	private readonly _selectedLinkIds: Set<string> = new Set();
+	/** CI-147: publishes the selection and the view to Agent Central in the side bar. */
+	private readonly _agentSelection: AgentCanvasSelectionPublisher;
 	private _activeLinkStyle: 'arrow-single' | 'arrow-double' | 'arrow-none' | 'dashed' = 'arrow-single';
 	private _activeRoutingMode: 'orthogonal' | 'curved' = 'orthogonal';
 	private _activeBranchDirection: 'right' | 'bottom' | 'left' | 'top' = 'right';
@@ -877,6 +880,7 @@ export class WorkflowEditor extends EditorPane {
 				void this._flushSaveFlowchartData();
 			}
 		}));
+		this._agentSelection = this._register(this._instantiationService.createInstance(AgentCanvasSelectionPublisher));
 		this._canvasSync = this._register(new WorkflowCanvasSyncController({
 			fileService: this._fileService,
 			notificationService: this._notificationService,
@@ -1016,6 +1020,7 @@ export class WorkflowEditor extends EditorPane {
 			this._workflowUri = (input as WorkflowEditorInput).workflowUri;
 			this._flowchartJsonUri = URI.joinPath(this._workflowUri, '.agents', 'workflow_flowchart.json');
 		}
+		this._agentSelection.setFolder(this._isPureDiagram ? undefined : this._workflowUri);
 		// UI-116: a workflow ticket opens in the view it was last shown in (Workflow, Details or Board)
 		if (!this._isPureDiagram && this._rememberedTicketView(this._workflowUri) !== 'workflow') {
 			this._viewMode = 'fields';
@@ -1478,6 +1483,7 @@ export class WorkflowEditor extends EditorPane {
 	}
 
 	override clearInput(): void {
+		this._agentSelection.setFolder(undefined);
 		if (this._saveFlowchartTimer) {
 			clearTimeout(this._saveFlowchartTimer);
 			this._saveFlowchartTimer = null;
@@ -2412,6 +2418,7 @@ export class WorkflowEditor extends EditorPane {
 
 	private _applyViewMode(): void {
 		const isFields = this._viewMode === 'fields' && !this._isPureDiagram;
+		this._agentSelection.setView(isFields ? 'details' : 'workflow');
 
 		if (this._toolbarEl) {
 			this._toolbarEl.style.display = isFields ? 'none' : '';
@@ -11778,6 +11785,7 @@ export class WorkflowEditor extends EditorPane {
 	}
 
 	private _renderNodes(): void {
+		this._publishAgentSelection();
 		if (
 			this._activePythonPopoverStep &&
 			(!this._activePythonPopoverNode || !this._data?.nodes?.includes(this._activePythonPopoverNode) || !this._activePythonPopoverNode.pipeline?.includes(this._activePythonPopoverStep))
@@ -12787,14 +12795,15 @@ export class WorkflowEditor extends EditorPane {
 		const tip = locked
 			? 'This workflow is locked. Unlock it to build or change it with AI.'
 			: 'Build with AI: describe the process in your own words and the AI draws the flowchart on this canvas';
-		const btn = append(grid, $<HTMLButtonElement>(`button.workflow-toolbar-item.wf-build-ai-btn${this._isToolbarCompact ? '.compact-item' : ''}`, {
+		// CI-147: an accent tile (the theme's primary button colours) with a single-star icon, so it is easy to find
+		const btn = append(grid, $<HTMLButtonElement>(`button.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent${this._isToolbarCompact ? '.compact-item' : ''}`, {
 			type: 'button',
 			'data-role': 'workflow-build-with-ai-btn',
 			'aria-label': tip,
 			title: tip
 		}));
 		btn.disabled = locked;
-		append(btn, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkle)));
+		append(btn, $('span' + ThemeIcon.asCSSSelector(Codicon.starFull)));
 		if (!this._isToolbarCompact) {
 			append(btn, $('.item-label')).textContent = 'Build with AI';
 		}
@@ -12805,11 +12814,10 @@ export class WorkflowEditor extends EditorPane {
 				return;
 			}
 			const ticketId = this._subWorkflowTicket?.id ?? await readCanvasTicketId(this._fileService, folder);
-			await this._instantiationService.invokeFunction(accessor => accessor.get(ICommandService).executeCommand('workbench.action.chat.toggleCenteredChatPopup', {
+			// CI-147: Agent Central in the side bar, next to the canvas (it follows this tab and its selection)
+			await this._instantiationService.invokeFunction(accessor => accessor.get(ICommandService).executeCommand('anyagent.agentCentral.openInSideBar', {
 				ticketId,
 				entityUri: folder.toString(),
-				field: '/Workflow Canvas',
-				label: 'Workflow Canvas',
 				prompt: ''
 			})).catch(err => this._notificationService.error(`Could not open Agent Central: ${err instanceof Error ? err.message : String(err)}`));
 		};
@@ -16612,7 +16620,13 @@ export class WorkflowEditor extends EditorPane {
 		}
 	}
 
+	/** CI-147: Agent Central in the side bar shows this canvas's selection (and the AI acts only on it). */
+	private _publishAgentSelection(): void {
+		this._agentSelection.publish(() => canvasSelectionOf(this._data?.nodes ?? [], this._data?.links ?? [], this._selectedNodeIds, this._selectedLinkIds));
+	}
+
 	private _drawLinks(): void {
+		this._publishAgentSelection();
 		if (!this._svgOverlay || !this._linkDeletesContainer) { return; }
 
 		// Clear previous lines and handles (preserve any open inline link condition editor)

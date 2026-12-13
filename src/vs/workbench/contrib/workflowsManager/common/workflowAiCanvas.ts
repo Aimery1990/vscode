@@ -526,8 +526,10 @@ function runBlockingContractWarnings(data: { nodes: Json[]; links: Json[] }): IA
 // Editing
 // ---------------------------------------------------------------------------------------------------------------------
 
-export type WorkflowEditOpName = 'add_node' | 'update_node' | 'remove_node' | 'add_link' | 'remove_link' | 'set_link_condition' | 'add_card' | 'update_card' | 'remove_card';
-export const WORKFLOW_EDIT_OPS: readonly WorkflowEditOpName[] = ['add_node', 'update_node', 'remove_node', 'add_link', 'remove_link', 'set_link_condition', 'add_card', 'update_card', 'remove_card'];
+/** CI-147: the operations that work on a selection (several nodes / a link / cards), see {@link SELECTION_OPS}. */
+export type WorkflowSelectionOpName = 'split_node' | 'merge_nodes' | 'insert_node' | 'duplicate_nodes' | 'align_nodes' | 'distribute_nodes' | 'layout_nodes' | 'move_card' | 'copy_card' | 'update_link' | 'add_loop' | 'add_branch';
+export type WorkflowEditOpName = 'add_node' | 'update_node' | 'remove_node' | 'add_link' | 'remove_link' | 'set_link_condition' | 'add_card' | 'update_card' | 'remove_card' | WorkflowSelectionOpName;
+export const WORKFLOW_EDIT_OPS: readonly WorkflowEditOpName[] = ['add_node', 'update_node', 'remove_node', 'add_link', 'remove_link', 'set_link_condition', 'add_card', 'update_card', 'remove_card', 'split_node', 'merge_nodes', 'insert_node', 'duplicate_nodes', 'align_nodes', 'distribute_nodes', 'layout_nodes', 'move_card', 'copy_card', 'update_link', 'add_loop', 'add_branch'];
 
 export interface IWorkflowEditResult {
 	readonly ok: boolean;
@@ -1037,10 +1039,870 @@ function addCard(node: Json, op: Json, newId: (p: string) => string, i: number):
 	return { card: String(comp.id), title, ...(comp.outputVariableName ? { variable: String(comp.outputVariableName) } : {}) };
 }
 
+const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+/** CI-147: the size a node may get (canvas pixels). */
+export const NODE_SIZE_MIN = 40;
+export const NODE_SIZE_MAX = 1600;
+
+function colorOf(raw: unknown, what: string): string {
+	const c = String(raw ?? '').trim();
+	if (!HEX_COLOR.test(c)) {
+		throw new EditError(`"${what}" must be a hex colour like "#10b981".`);
+	}
+	return c.toLowerCase();
+}
+
+function sizeNumber(raw: unknown, what: string): number {
+	if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < NODE_SIZE_MIN || raw > NODE_SIZE_MAX) {
+		throw new EditError(`"${what}" must be a number of canvas pixels from ${NODE_SIZE_MIN} to ${NODE_SIZE_MAX}.`);
+	}
+	return Math.round(raw);
+}
+
+/**
+ * CI-147: the new size of update_node {width?, height?, scale?} (scale multiplies the current size, e.g. 1.5 = half
+ * again as big); undefined when none is given. A circle stays round.
+ */
+function sizeChangeOf(node: Json, op: Json): { width: number; height: number } | undefined {
+	if (op.width === undefined && op.height === undefined && op.scale === undefined) {
+		return undefined;
+	}
+	let width = Number(node.width) || sizeFor(node).width;
+	let height = Number(node.height) || sizeFor(node).height;
+	if (op.scale !== undefined) {
+		if (op.width !== undefined || op.height !== undefined) {
+			throw new EditError('give either "scale" or "width" / "height", not both.');
+		}
+		if (typeof op.scale !== 'number' || !Number.isFinite(op.scale) || op.scale < 0.25 || op.scale > 4) {
+			throw new EditError('"scale" must be a number from 0.25 to 4 (1.5 = half again as big).');
+		}
+		width = Math.min(NODE_SIZE_MAX, Math.max(NODE_SIZE_MIN, Math.round(width * op.scale)));
+		height = Math.min(NODE_SIZE_MAX, Math.max(NODE_SIZE_MIN, Math.round(height * op.scale)));
+	} else {
+		if (op.width !== undefined) {
+			width = sizeNumber(op.width, 'width');
+		}
+		if (op.height !== undefined) {
+			height = sizeNumber(op.height, 'height');
+		}
+	}
+	if (node.type === 'circle') {
+		const side = op.height !== undefined && op.width === undefined ? height : width;
+		return { width: side, height: side };
+	}
+	return { width, height };
+}
+
+/**
+ * CI-147: the cards split_node moves to the new node: `move_cards` lists card ids / titles, or `move_cards_from` is the
+ * index of the first card to move (that card and all after it; 0 = all). Neither given moves none. The moved steps are
+ * removed from `node`.
+ */
+function takeCards(node: Json, list: unknown, from: unknown): Json[] {
+	const pipeline = Array.isArray(node.pipeline) ? node.pipeline as Json[] : [];
+	if (list !== undefined && from !== undefined) {
+		throw new EditError('give either "move_cards" or "move_cards_from", not both.');
+	}
+	if (from !== undefined) {
+		if (typeof from !== 'number' || !Number.isInteger(from) || from < 0 || from > pipeline.length) {
+			throw new EditError(`"move_cards_from" must be a card index from 0 to ${pipeline.length} (node ${String(node.id)} has ${pipeline.length} card(s)).`);
+		}
+		return pipeline.splice(from);
+	}
+	if (list === undefined) {
+		return [];
+	}
+	if (!Array.isArray(list)) {
+		throw new EditError('"move_cards" must be a list of card ids / titles.');
+	}
+	const picked = new Set(list.map(ref => findCard(node, ref).step));
+	node.pipeline = pipeline.filter(s => !picked.has(s));
+	return pipeline.filter(s => picked.has(s));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-147: operations on a selection (several nodes, a link, cards): split / merge / insert / duplicate, align /
+// distribute / lay out, move / copy cards, change a link, add a loop or a branch. Same all-or-nothing rules: a problem
+// throws an EditError and the caller changes nothing.
+// ---------------------------------------------------------------------------------------------------------------------
+
+interface ISelectionOpContext {
+	readonly data: { nodes: Json[]; links: Json[] };
+	readonly newId: (prefix: string) => string;
+	/** Nodes moved / grown / added (overlaps with them are resolved by pushing down). */
+	readonly touched: Set<string>;
+	/** Links whose condition label needs a place. */
+	readonly labelled: Set<string>;
+	readonly created: { readonly nodes: Record<string, string>; readonly links: string[]; readonly cards: { node: string; card: string; title: string; variable?: string }[] };
+	readonly done: string[];
+	readonly opIndex: number;
+}
+
+const LINK_STYLES = ['arrow-single', 'arrow-double', 'arrow-none', 'dashed'];
+const ALIGN_VALUES = ['left', 'center', 'right', 'top', 'middle', 'bottom'];
+const NODE_GAP = 60;
+
+function applyTextStyle(node: Json, raw: unknown): string {
+	if (!isRecord(raw)) {
+		throw new EditError('"text_style" must be {bold?, italic?, underline?, strikethrough? (true / false), align? (left / center / right), vertical_align? (top / center / bottom)}.');
+	}
+	const changed: string[] = [];
+	const flags: [string, string][] = [['bold', 'isBold'], ['italic', 'isItalic'], ['underline', 'isUnderline'], ['strikethrough', 'isStrikethrough']];
+	for (const [key, field] of flags) {
+		if (raw[key] !== undefined) {
+			if (typeof raw[key] !== 'boolean') {
+				throw new EditError(`text_style.${key} must be true or false.`);
+			}
+			node[field] = raw[key];
+			changed.push(`${key} ${raw[key] ? 'on' : 'off'}`);
+		}
+	}
+	if (raw.align !== undefined) {
+		if (!['left', 'center', 'right'].includes(String(raw.align))) {
+			throw new EditError('text_style.align must be left, center or right.');
+		}
+		node.textAlign = String(raw.align);
+		changed.push(`align ${String(raw.align)}`);
+	}
+	if (raw.vertical_align !== undefined) {
+		const v = String(raw.vertical_align) === 'middle' ? 'center' : String(raw.vertical_align);
+		if (!['top', 'center', 'bottom'].includes(v)) {
+			throw new EditError('text_style.vertical_align must be top, center or bottom.');
+		}
+		node.verticalAlign = v;
+		changed.push(`vertical align ${v}`);
+	}
+	if (!changed.length) {
+		throw new EditError('"text_style" changes nothing.');
+	}
+	return changed.join(', ');
+}
+
+function linkKey(l: Json): string {
+	return `${String(l.from)}\u0000${String(l.to)}\u0000${String(l.label ?? '').trim()}`;
+}
+
+function newLink(data: { links: Json[] }, from: string, to: string, cond: string, newId: (p: string) => string, createdLinks: string[], labelled: Set<string>): Json | undefined {
+	if (from === to || data.links.some(l => linkKey(l) === `${from}\u0000${to}\u0000${cond}`)) {
+		return undefined;
+	}
+	const link: Json = { id: newId('link'), from, to, style: 'arrow-single' };
+	if (cond) {
+		link.label = cond;
+		link.condition = cond;
+		labelled.add(String(link.id));
+	}
+	data.links.push(link);
+	createdLinks.push(String(link.id));
+	return link;
+}
+
+/** remove_node keep_flow: links every node before `id` to every node after it (the condition of the incoming link wins). */
+function bridgeAround(data: { links: Json[] }, id: string, newId: (p: string) => string, createdLinks: string[], labelled: Set<string>): number {
+	const incoming = data.links.filter(l => String(l.to) === id && String(l.from) !== id);
+	const outgoing = data.links.filter(l => String(l.from) === id && String(l.to) !== id);
+	let n = 0;
+	for (const a of incoming) {
+		for (const b of outgoing) {
+			const cond = String(a.label ?? '').trim() || String(b.label ?? '').trim();
+			if (newLink(data, String(a.from), String(b.to), cond, newId, createdLinks, labelled)) {
+				n++;
+			}
+		}
+	}
+	return n;
+}
+
+/** The nodes of `raw` (a list of ids / titles), at least `min`, no repeats. */
+function findNodes(data: { nodes: Json[] }, raw: unknown, min: number, what = 'nodes'): Json[] {
+	if (!Array.isArray(raw) || raw.length < min) {
+		throw new EditError(`"${what}" must be a list of at least ${min} node ids (or unique titles).`);
+	}
+	const nodes = raw.map(r => findNode(data, r));
+	if (new Set(nodes).size !== nodes.length) {
+		throw new EditError(`"${what}" names a node twice.`);
+	}
+	return nodes;
+}
+
+/** The order a run reaches the nodes (breadth first from Start / the nodes without incoming links), then by place. */
+function flowOrder(data: { nodes: Json[]; links: Json[] }, nodes: readonly Json[]): Json[] {
+	const rank = new Map<string, number>();
+	// from Start (a node nothing links to, e.g. a fresh copy, is not "first"); without a Start: the nodes nothing links to
+	const starts = data.nodes.filter(isStartNode);
+	const roots = starts.length ? starts : data.nodes.filter(n => !data.links.some(l => String(l.to) === String(n.id)));
+	const queue = roots.map(n => String(n.id));
+	queue.forEach((id, k) => rank.set(id, k));
+	let next = queue.length;
+	while (queue.length) {
+		const v = queue.shift()!;
+		for (const l of data.links.filter(x => String(x.from) === v)) {
+			const w = String(l.to);
+			if (!rank.has(w)) {
+				rank.set(w, next++);
+				queue.push(w);
+			}
+		}
+	}
+	return [...nodes].sort((a, b) => (rank.get(String(a.id)) ?? 1e9) - (rank.get(String(b.id)) ?? 1e9) || Number(a.y) - Number(b.y) || Number(a.x) - Number(b.x));
+}
+
+function steps(node: Json): Json[] {
+	return Array.isArray(node.pipeline) ? (node.pipeline as Json[]) : [];
+}
+
+function allCardVariables(data: { nodes: Json[] }): Set<string> {
+	const out = new Set<string>();
+	for (const n of data.nodes) {
+		for (const st of steps(n)) {
+			if (isRecord(st.component) && st.component.outputVariableName) {
+				out.add(String(st.component.outputVariableName));
+			}
+		}
+	}
+	return out;
+}
+
+/** A copy of a card step with new ids and (when it has one) a new output variable, unique on the canvas. */
+function cloneStep(step: Json, newId: (p: string) => string, vars: Set<string>): Json {
+	const copy = JSON.parse(JSON.stringify(step)) as Json;
+	copy.id = newId('step');
+	if (isRecord(copy.component)) {
+		const comp = copy.component;
+		comp.id = newId('comp');
+		if (comp.outputVariableName) {
+			const base = String(comp.outputVariableName).replace(/_\d+$/, '');
+			let k = 2;
+			while (vars.has(`${base}_${k}`)) {
+				k++;
+			}
+			comp.outputVariableName = `${base}_${k}`;
+			comp.outputVariableManual = true;
+			vars.add(String(comp.outputVariableName));
+		}
+		syncStep(copy);
+	}
+	return copy;
+}
+
+/** A card title that is free in `node` (`Fetch`, else `Fetch (2)`, ...). */
+function freeCardTitle(node: Json, title: string, exceptId?: string): string {
+	let t = title;
+	for (let k = 2; cardTitleTaken(node, t, exceptId); k++) {
+		t = `${title} (${k})`;
+	}
+	return t;
+}
+
+function putStep(node: Json, step: Json, index: unknown): void {
+	if (node.type === 'circle') {
+		throw new EditError(`node ${String(node.id)} is a Start / End node; cards go into a step node.`);
+	}
+	const pipeline = Array.isArray(node.pipeline) ? node.pipeline as Json[] : (node.pipeline = []) as Json[];
+	if (isRecord(step.component)) {
+		const title = freeCardTitle(node, String(step.component.label ?? ''), String(step.component.id));
+		if (title !== step.component.label) {
+			step.component.label = title;
+			syncStep(step);
+		}
+	}
+	if (index === undefined) {
+		pipeline.push(step);
+	} else if (typeof index === 'number' && Number.isInteger(index) && index >= 0 && index <= pipeline.length) {
+		pipeline.splice(index, 0, step);
+	} else {
+		throw new EditError(`"index" must be a whole number from 0 to ${pipeline.length}.`);
+	}
+}
+
+function growToFit(node: Json): void {
+	if (node.type !== 'circle' && node.type !== 'diamond') {
+		node.height = Math.max(Number(node.height) || 0, stepHeight(node));
+	}
+}
+
+function newNodeId(data: { nodes: Json[] }, raw: unknown, newId: (p: string) => string, taken: Set<string> = new Set()): string {
+	if (raw === undefined) {
+		return newId('node');
+	}
+	const id = String(raw).trim();
+	if (!ID_PATTERN.test(id) || data.nodes.some(n => String(n.id) === id) || taken.has(id)) {
+		throw new EditError(`node id '${String(raw)}' is not valid or already used; give the new node another id.`);
+	}
+	return id;
+}
+
+function conditionOf(raw: unknown): string {
+	return String(raw ?? '').trim();
+}
+
+function splitNode(ctx: ISelectionOpContext, op: Json): void {
+	const { data, newId } = ctx;
+	const node = findNode(data, op.node);
+	const nodeId = String(node.id);
+	if (node.type === 'circle' || node.type === 'diamond') {
+		throw new EditError(`node ${nodeId} is a ${node.type === 'circle' ? 'Start / End' : 'decision'} node; only a step can be split.`);
+	}
+	// the parts after the first (the node itself): their title, description, id and cards
+	let rest: { title: string; description?: string; id?: unknown; cards: Json[] }[];
+	if (op.parts !== undefined) {
+		if (op.title !== undefined || op.move_cards !== undefined || op.move_cards_from !== undefined || op.id !== undefined) {
+			throw new EditError('give either "parts" or title / id / move_cards, not both.');
+		}
+		if (!Array.isArray(op.parts) || op.parts.length < 2 || !op.parts.every(isRecord)) {
+			throw new EditError('"parts" must be a list of at least 2 parts {title, id?, description?, cards?}; the first part is the node itself.');
+		}
+		const parts = op.parts as Json[];
+		const pickedSteps = parts.map((p, k) => (k === 0 || p.cards === undefined) ? [] : takeCards(node, p.cards, undefined));
+		if (parts[0].title !== undefined) {
+			const t = String(parts[0].title).trim();
+			if (!t) {
+				throw new EditError('parts[0].title cannot be empty.');
+			}
+			node.label = t;
+		}
+		if (parts[0].description !== undefined) {
+			const d = String(parts[0].description ?? '').trim();
+			if (d) { node.description = d; } else { delete node.description; }
+		}
+		rest = parts.slice(1).map((p, k) => {
+			const title = String(p.title ?? '').trim();
+			if (!title) {
+				throw new EditError(`parts[${k + 1}] needs a "title".`);
+			}
+			return { title, description: p.description !== undefined ? String(p.description).trim() : undefined, id: p.id, cards: pickedSteps[k + 1] };
+		});
+	} else {
+		const title = String(op.title ?? '').trim();
+		if (!title) {
+			throw new EditError('split_node needs a "title" for the second node (or "parts").');
+		}
+		if (op.first_title !== undefined) {
+			const t = String(op.first_title).trim();
+			if (!t) {
+				throw new EditError('"first_title" cannot be empty.');
+			}
+			node.label = t;
+		}
+		if (op.first_description !== undefined) {
+			const d = String(op.first_description ?? '').trim();
+			if (d) { node.description = d; } else { delete node.description; }
+		}
+		rest = [{ title, description: op.description !== undefined ? String(op.description).trim() : undefined, id: op.id, cards: takeCards(node, op.move_cards, op.move_cards_from) }];
+	}
+	if (Array.isArray(node.pipeline) && !node.pipeline.length) {
+		delete node.pipeline;
+	}
+	const movedCards = rest.reduce((sum, p) => sum + p.cards.length, 0);
+	if (movedCards) {
+		node.height = stepHeight(node);
+	}
+	const taken = new Set<string>();
+	let prev = node;
+	const ids: string[] = [];
+	for (const p of rest) {
+		const id = newNodeId(data, p.id, newId, taken);
+		taken.add(id);
+		const part: Json = { id, type: node.type, label: p.title, x: Number(node.x), y: 0, width: 0, height: 0 };
+		for (const key of ['color', 'textColor', 'textAlign', 'verticalAlign', 'isBold', 'isItalic', 'isUnderline', 'isStrikethrough']) {
+			if (node[key] !== undefined) {
+				part[key] = node[key];
+			}
+		}
+		if (p.description) {
+			part.description = p.description;
+		}
+		if (p.cards.length) {
+			part.pipeline = p.cards;
+		}
+		Object.assign(part, sizeFor(part));
+		part.width = Math.max(Number(part.width), Number(node.width) || 0);
+		part.y = Math.round(Number(prev.y) + Number(prev.height) + PUSH_GAP);
+		data.nodes.splice(data.nodes.indexOf(prev) + 1, 0, part);
+		ctx.created.nodes[p.id !== undefined ? String(p.id) : id] = id;
+		ctx.touched.add(id);
+		ids.push(id);
+		prev = part;
+	}
+	const last = ids[ids.length - 1];
+	let relinked = 0;
+	for (const l of data.links) {
+		if (String(l.from) === nodeId) {
+			l.from = last;
+			delete l.fromPort;
+			delete l.waypoints;
+			relinked++;
+		}
+	}
+	const chain = [nodeId, ...ids];
+	for (let k = 0; k + 1 < chain.length; k++) {
+		newLink(data, chain[k], chain[k + 1], k === 0 ? conditionOf(op.condition) : '', newId, ctx.created.links, ctx.labelled);
+	}
+	ctx.touched.add(nodeId);
+	ctx.done.push(`split node ${nodeId} '${String(node.label)}' into ${chain.join(', ')} (${rest.map(p => `'${p.title}'`).join(', ')}; ${movedCards} card(s) and ${relinked} outgoing link(s) moved; linked ${chain.join(' -> ')})`);
+}
+
+function mergeNodes(ctx: ISelectionOpContext, op: Json): void {
+	const { data } = ctx;
+	const picked = findNodes(data, op.nodes, 2);
+	if (picked.some(n => n.type === 'circle')) {
+		throw new EditError('Start / End nodes cannot be merged; merge step or decision nodes.');
+	}
+	const ordered = flowOrder(data, picked);
+	const keep = ordered[0];
+	const keepId = String(keep.id);
+	const others = ordered.slice(1);
+	const ids = new Set(picked.map(n => String(n.id)));
+	const pipeline: Json[] = [];
+	for (const n of ordered) {
+		pipeline.push(...steps(n));
+	}
+	keep.pipeline = [];
+	for (const st of pipeline) {
+		putStep(keep, st, undefined);
+	}
+	if (!(keep.pipeline as Json[]).length) {
+		delete keep.pipeline;
+	}
+	const vars = ordered.flatMap(n => (Array.isArray(n.outputVariables) ? n.outputVariables : []).filter(isRecord));
+	if (vars.length) {
+		const seen = new Set<string>();
+		keep.outputVariables = vars.filter(v => !seen.has(String(v.name)) && !!seen.add(String(v.name)));
+	}
+	if (op.title !== undefined) {
+		const t = String(op.title).trim();
+		if (!t) {
+			throw new EditError('"title" cannot be empty.');
+		}
+		keep.label = t;
+	}
+	if (op.description !== undefined) {
+		const d = String(op.description).trim();
+		if (d) { keep.description = d; } else { delete keep.description; }
+	} else {
+		const descs = ordered.map(n => str(n.description)?.trim()).filter((d): d is string => !!d);
+		if (descs.length > 1) {
+			keep.description = descs.join('\n');
+		}
+	}
+	keep.width = Math.max(...ordered.map(n => Number(n.width) || 0));
+	growToFit(keep);
+	const before = data.links.length;
+	for (const l of data.links) {
+		if (ids.has(String(l.from)) && !ids.has(String(l.to))) {
+			if (String(l.from) !== keepId) { delete l.fromPort; delete l.waypoints; }
+			l.from = keepId;
+		} else if (ids.has(String(l.to)) && !ids.has(String(l.from))) {
+			if (String(l.to) !== keepId) { delete l.toPort; delete l.waypoints; }
+			l.to = keepId;
+		}
+	}
+	const seen = new Set<string>();
+	data.links = data.links.filter(l => {
+		if (ids.has(String(l.from)) && ids.has(String(l.to))) {
+			return false;
+		}
+		const k = linkKey(l);
+		if (seen.has(k)) {
+			return false;
+		}
+		seen.add(k);
+		return true;
+	});
+	data.nodes = data.nodes.filter(n => !others.includes(n));
+	ctx.touched.add(keepId);
+	ctx.done.push(`merged ${ordered.map(n => String(n.id)).join(', ')} into ${keepId} '${String(keep.label)}' (${pipeline.length} card(s) in flow order; ${before - data.links.length} link(s) inside or duplicated removed)`);
+}
+
+function insertNode(ctx: ISelectionOpContext, op: Json): void {
+	const { data, newId } = ctx;
+	const link = findLink(data, op);
+	const from = findNode(data, link.from, 'from');
+	const to = findNode(data, link.to, 'to');
+	const title = String(op.title ?? '').trim();
+	if (!title) {
+		throw new EditError('insert_node needs a "title".');
+	}
+	const id = newNodeId(data, op.id, newId);
+	const node: Json = { id, type: shapeOf(op.shape, title), label: title, x: 0, y: 0, width: 0, height: 0, pipeline: [] };
+	if (op.description !== undefined && String(op.description).trim()) {
+		node.description = String(op.description).trim();
+	}
+	data.nodes.splice(data.nodes.indexOf(from) + 1, 0, node);
+	if (op.cards !== undefined) {
+		if (!Array.isArray(op.cards)) {
+			throw new EditError('"cards" must be a list of cards ({type, title, variable, settings}).');
+		}
+		op.cards.forEach((c, k) => {
+			if (!isRecord(c)) {
+				throw new EditError(`cards[${k}] must be an object {type, title, variable, settings}.`);
+			}
+			ctx.created.cards.push({ node: id, ...addCard(node, { ...c, op: 'add_card' }, newId, ctx.opIndex) });
+		});
+	}
+	if (!(node.pipeline as unknown[]).length) {
+		delete node.pipeline;
+	}
+	Object.assign(node, sizeFor(node));
+	node.x = Math.round(Number(from.x) + Number(from.width) / 2 - Number(node.width) / 2);
+	node.y = Math.round(Number(from.y) + Number(from.height) + PUSH_GAP);
+	const oldTo = String(link.to);
+	link.to = id;
+	delete link.toPort;
+	delete link.waypoints;
+	newLink(data, id, oldTo, '', newId, ctx.created.links, ctx.labelled);
+	ctx.created.nodes[op.id !== undefined ? String(op.id) : id] = id;
+	ctx.touched.add(id);
+	if (Number(to.y) < Number(node.y) + Number(node.height) + PUSH_GAP && Number(to.y) >= Number(from.y)) {
+		to.y = Math.round(Number(node.y) + Number(node.height) + PUSH_GAP);
+		ctx.touched.add(String(to.id));
+	}
+	ctx.done.push(`inserted node ${id} '${title}' between ${String(from.id)} and ${oldTo} (${String(from.id)} -> ${id} -> ${oldTo})`);
+}
+
+function duplicateNodes(ctx: ISelectionOpContext, op: Json): void {
+	const { data, newId } = ctx;
+	const picked = findNodes(data, op.nodes, 1);
+	if (picked.some(isStartNode)) {
+		throw new EditError('the Start node cannot be duplicated (a workflow has one Start).');
+	}
+	let dx: number;
+	let dy: number;
+	if (op.offset !== undefined) {
+		if (!isRecord(op.offset) || typeof op.offset.x !== 'number' || typeof op.offset.y !== 'number') {
+			throw new EditError('"offset" must be {x: number, y: number} (how far the copies sit from the originals).');
+		}
+		dx = Math.round(op.offset.x);
+		dy = Math.round(op.offset.y);
+	} else {
+		const left = Math.min(...picked.map(n => Number(n.x)));
+		const right = Math.max(...picked.map(n => Number(n.x) + Number(n.width)));
+		dx = right - left + NODE_GAP;
+		dy = 0;
+	}
+	const vars = allCardVariables(data);
+	const map = new Map<string, string>();
+	for (const n of picked) {
+		const copy = JSON.parse(JSON.stringify(n)) as Json;
+		const id = newId('node');
+		copy.id = id;
+		copy.x = Math.max(0, Number(n.x) + dx);
+		copy.y = Math.max(0, Number(n.y) + dy);
+		if (Array.isArray(copy.pipeline)) {
+			copy.pipeline = steps(n).map(st => cloneStep(st, newId, vars));
+		}
+		data.nodes.push(copy);
+		map.set(String(n.id), id);
+		ctx.created.nodes[String(n.id)] = id;
+		ctx.touched.add(id);
+	}
+	const internal = data.links.filter(l => map.has(String(l.from)) && map.has(String(l.to)));
+	for (const l of internal) {
+		const copy: Json = { ...JSON.parse(JSON.stringify(l)) as Json, id: newId('link'), from: map.get(String(l.from)), to: map.get(String(l.to)) };
+		delete copy.waypoints;
+		data.links.push(copy);
+		ctx.created.links.push(String(copy.id));
+	}
+	ctx.done.push(`duplicated ${[...map].map(([a, b]) => `${a} -> ${b}`).join(', ')} (with their cards, new card variables; ${internal.length} link(s) between them copied)`);
+}
+
+function alignNodes(ctx: ISelectionOpContext, op: Json): void {
+	const picked = findNodes(ctx.data, op.nodes, 2);
+	const align = String(op.align ?? '');
+	if (!ALIGN_VALUES.includes(align)) {
+		throw new EditError(`"align" must be one of: ${ALIGN_VALUES.join(', ')}.`);
+	}
+	const xs = picked.map(n => Number(n.x));
+	const rights = picked.map(n => Number(n.x) + Number(n.width));
+	const ys = picked.map(n => Number(n.y));
+	const bottoms = picked.map(n => Number(n.y) + Number(n.height));
+	for (const n of picked) {
+		switch (align) {
+			case 'left': n.x = Math.min(...xs); break;
+			case 'right': n.x = Math.max(...rights) - Number(n.width); break;
+			case 'center': n.x = Math.round((Math.min(...xs) + Math.max(...rights)) / 2 - Number(n.width) / 2); break;
+			case 'top': n.y = Math.min(...ys); break;
+			case 'bottom': n.y = Math.max(...bottoms) - Number(n.height); break;
+			case 'middle': n.y = Math.round((Math.min(...ys) + Math.max(...bottoms)) / 2 - Number(n.height) / 2); break;
+		}
+		ctx.touched.add(String(n.id));
+	}
+	ctx.done.push(`aligned ${picked.map(n => String(n.id)).join(', ')} (${align})`);
+}
+
+function directionOf(raw: unknown): 'vertical' | 'horizontal' {
+	const d = String(raw ?? 'vertical');
+	if (d !== 'vertical' && d !== 'horizontal') {
+		throw new EditError('"direction" must be vertical (top to bottom) or horizontal (left to right).');
+	}
+	return d;
+}
+
+function gapOf(raw: unknown): number | undefined {
+	if (raw === undefined) {
+		return undefined;
+	}
+	if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 1000) {
+		throw new EditError('"gap" must be a number of canvas pixels from 0 to 1000.');
+	}
+	return Math.round(raw);
+}
+
+function distributeNodes(ctx: ISelectionOpContext, op: Json): void {
+	const picked = findNodes(ctx.data, op.nodes, 3);
+	const dir = directionOf(op.direction);
+	const pos = dir === 'vertical' ? 'y' : 'x';
+	const size = dir === 'vertical' ? 'height' : 'width';
+	const sorted = [...picked].sort((a, b) => Number(a[pos]) - Number(b[pos]));
+	const first = sorted[0];
+	const last = sorted[sorted.length - 1];
+	let gap = gapOf(op.gap);
+	if (gap === undefined) {
+		const span = Number(last[pos]) + Number(last[size]) - Number(first[pos]);
+		const total = sorted.reduce((sum, n) => sum + Number(n[size]), 0);
+		gap = Math.max(20, Math.round((span - total) / (sorted.length - 1)));
+	}
+	let at = Number(first[pos]);
+	for (const n of sorted) {
+		n[pos] = at;
+		at += Number(n[size]) + gap;
+		ctx.touched.add(String(n.id));
+	}
+	ctx.done.push(`spaced ${sorted.map(n => String(n.id)).join(', ')} evenly (${dir}, gap ${gap})`);
+}
+
+function layoutNodes(ctx: ISelectionOpContext, op: Json): void {
+	const picked = findNodes(ctx.data, op.nodes, 2);
+	const dir = directionOf(op.direction);
+	const gap = gapOf(op.gap) ?? NODE_GAP;
+	const ordered = flowOrder(ctx.data, picked);
+	const left = Math.min(...picked.map(n => Number(n.x)));
+	const top = Math.min(...picked.map(n => Number(n.y)));
+	if (dir === 'vertical') {
+		const cx = left + Math.max(...picked.map(n => Number(n.width))) / 2;
+		let y = top;
+		for (const n of ordered) {
+			n.x = Math.round(cx - Number(n.width) / 2);
+			n.y = y;
+			y += Number(n.height) + gap;
+		}
+	} else {
+		const cy = top + Math.max(...picked.map(n => Number(n.height))) / 2;
+		let x = left;
+		for (const n of ordered) {
+			n.y = Math.round(cy - Number(n.height) / 2);
+			n.x = x;
+			x += Number(n.width) + gap;
+		}
+	}
+	for (const n of ordered) {
+		ctx.touched.add(String(n.id));
+	}
+	ctx.done.push(`laid out ${ordered.map(n => String(n.id)).join(' -> ')} in flow order (${dir})`);
+}
+
+function moveOrCopyCard(ctx: ISelectionOpContext, op: Json, copy: boolean): void {
+	const { data, newId } = ctx;
+	const node = findNode(data, op.node);
+	const { step, comp, index } = findCard(node, op.card);
+	const target = op.to_node !== undefined ? findNode(data, op.to_node, 'to_node') : node;
+	if (copy) {
+		const clone = cloneStep(step, newId, allCardVariables(data));
+		putStep(target, clone, op.index);
+		const c = clone.component as Json;
+		ctx.created.cards.push({ node: String(target.id), card: String(c.id), title: String(c.label), ...(c.outputVariableName ? { variable: String(c.outputVariableName) } : {}) });
+		ctx.done.push(`copied card '${String(comp.label)}' from ${String(node.id)} to ${String(target.id)} as '${String(c.label)}'${c.outputVariableName ? ` (variable ${String(c.outputVariableName)})` : ''}`);
+	} else {
+		(node.pipeline as Json[]).splice(index, 1);
+		putStep(target, step, op.index);
+		if (!(node.pipeline as Json[]).length) {
+			delete node.pipeline;
+		}
+		ctx.done.push(target === node ? `moved card '${String(comp.label)}' to place ${op.index === undefined ? 'last' : String(op.index)} in ${String(node.id)}` : `moved card '${String(comp.label)}' from ${String(node.id)} to ${String(target.id)}`);
+	}
+	growToFit(target);
+	ctx.touched.add(String(target.id));
+}
+
+function updateLink(ctx: ISelectionOpContext, op: Json): void {
+	const { data } = ctx;
+	const link = findLink(data, op);
+	const changed: string[] = [];
+	if (op.new_from !== undefined) {
+		link.from = String(findNode(data, op.new_from, 'new_from').id);
+		delete link.fromPort;
+		changed.push(`from ${String(link.from)}`);
+	}
+	if (op.new_to !== undefined) {
+		link.to = String(findNode(data, op.new_to, 'new_to').id);
+		delete link.toPort;
+		changed.push(`to ${String(link.to)}`);
+	}
+	if (op.reverse === true) {
+		const f = link.from;
+		link.from = link.to;
+		link.to = f;
+		delete link.fromPort;
+		delete link.toPort;
+		changed.push('reversed');
+	}
+	if (changed.length) {
+		delete link.waypoints;
+		if (String(link.from) === String(link.to)) {
+			throw new EditError('a link cannot go from a node to itself.');
+		}
+		ctx.labelled.add(String(link.id));
+	}
+	if (op.condition !== undefined) {
+		const cond = conditionOf(op.condition);
+		if (cond) { link.label = cond; link.condition = cond; } else { delete link.label; delete link.condition; }
+		ctx.labelled.add(String(link.id));
+		changed.push(cond ? `condition '${cond}'` : 'no condition');
+	}
+	if (op.style !== undefined) {
+		if (!LINK_STYLES.includes(String(op.style))) {
+			throw new EditError(`"style" must be one of: ${LINK_STYLES.join(', ')}.`);
+		}
+		link.style = String(op.style);
+		changed.push(`style ${String(op.style)}`);
+	}
+	if (op.color !== undefined) {
+		link.color = colorOf(op.color, 'color');
+		changed.push('color');
+	}
+	if (!changed.length) {
+		throw new EditError('update_link changes nothing: give new_from, new_to, reverse, condition, style or color.');
+	}
+	if (data.links.some(l => l !== link && linkKey(l) === linkKey(link))) {
+		throw new EditError(`a link from ${String(link.from)} to ${String(link.to)} with that condition already exists.`);
+	}
+	ctx.done.push(`changed link ${String(link.id)} (${String(link.from)} -> ${String(link.to)}): ${changed.join(', ')}`);
+}
+
+function addLoop(ctx: ISelectionOpContext, op: Json): void {
+	const { data, newId } = ctx;
+	const start = findNode(data, op.start, 'start');
+	const end = findNode(data, op.end, 'end');
+	if (isStartNode(start) || end.type === 'circle') {
+		throw new EditError('a loop goes from a step back to an earlier step (not the Start / End node).');
+	}
+	const v = String(op.variable ?? 'attempt').replace(/^@/, '').trim();
+	if (!PY_IDENT.test(v)) {
+		throw new EditError('"variable" must be a Python name, e.g. "attempt".');
+	}
+	const max = op.max ?? 3;
+	if (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > 1000) {
+		throw new EditError('"max" must be a whole number from 1 to 1000 (how many times the loop may run).');
+	}
+	const until = conditionOf(op.until);
+	const back = until ? `not (${until}) and ${v} < ${max}` : `${v} < ${max}`;
+	const exit = until ? `(${until}) or ${v} >= ${max}` : `${v} >= ${max}`;
+	const vars = (Array.isArray(start.outputVariables) ? start.outputVariables : []).filter(isRecord);
+	if (!vars.some(x => String(x.name) === v)) {
+		start.outputVariables = [...vars, { name: v, initialValue: '0', expression: '+= 1' }];
+	}
+	const startId = String(start.id);
+	const endId = String(end.id);
+	let exits = 0;
+	if (op.exit_to !== undefined) {
+		const exitTo = findNode(data, op.exit_to, 'exit_to');
+		if (newLink(data, endId, String(exitTo.id), exit, newId, ctx.created.links, ctx.labelled)) {
+			exits++;
+		}
+	} else {
+		for (const l of data.links.filter(x => String(x.from) === endId && String(x.to) !== startId)) {
+			if (!String(l.label ?? '').trim()) {
+				l.label = exit;
+				l.condition = exit;
+				ctx.labelled.add(String(l.id));
+				exits++;
+			}
+		}
+		if (!exits && !data.links.some(x => String(x.from) === endId && String(x.to) !== startId)) {
+			throw new EditError(`node ${endId} has no link out of the loop; give "exit_to" (where the flow goes when the loop ends).`);
+		}
+	}
+	const existing = data.links.find(x => String(x.from) === endId && String(x.to) === startId);
+	if (existing) {
+		existing.label = back;
+		existing.condition = back;
+		ctx.labelled.add(String(existing.id));
+	} else {
+		newLink(data, endId, startId, back, newId, ctx.created.links, ctx.labelled);
+	}
+	ctx.done.push(`added a loop ${endId} -> ${startId} while '${back}' (counter ${v} on ${startId}, += 1 each run); exit when '${exit}' (${exits} exit link(s))`);
+}
+
+function addBranch(ctx: ISelectionOpContext, op: Json): void {
+	const { data, newId } = ctx;
+	const from = findNode(data, op.from, 'from');
+	const cond = conditionOf(op.condition);
+	if (!cond) {
+		throw new EditError('add_branch needs a "condition" (when the flow takes the new branch), e.g. "fail" or "total > 1000".');
+	}
+	const title = String(op.title ?? '').trim();
+	if (!title) {
+		throw new EditError('add_branch needs a "title" for the new step.');
+	}
+	const id = newNodeId(data, op.id, newId);
+	const node: Json = { id, type: shapeOf(op.shape, title), label: title, x: 0, y: 0, width: 0, height: 0 };
+	if (op.description !== undefined && String(op.description).trim()) {
+		node.description = String(op.description).trim();
+	}
+	Object.assign(node, sizeFor(node));
+	node.x = Math.round(Number(from.x) + Number(from.width) + NODE_GAP);
+	node.y = Math.round(Number(from.y) + Number(from.height) + PUSH_GAP);
+	const elseCond = conditionOf(op.else_condition);
+	let elsed = 0;
+	if (elseCond) {
+		for (const l of data.links.filter(x => String(x.from) === String(from.id) && !String(x.label ?? '').trim())) {
+			l.label = elseCond;
+			l.condition = elseCond;
+			ctx.labelled.add(String(l.id));
+			elsed++;
+		}
+	}
+	data.nodes.push(node);
+	newLink(data, String(from.id), id, cond, newId, ctx.created.links, ctx.labelled);
+	if (op.rejoin !== undefined) {
+		newLink(data, id, String(findNode(data, op.rejoin, 'rejoin').id), '', newId, ctx.created.links, ctx.labelled);
+	}
+	ctx.created.nodes[op.id !== undefined ? String(op.id) : id] = id;
+	ctx.touched.add(id);
+	ctx.done.push(`added branch ${String(from.id)} -> ${id} '${title}' when '${cond}'${elsed ? `; the other way(s) now run when '${elseCond}'` : ''}${op.rejoin !== undefined ? `; ${id} goes on to ${String(op.rejoin)}` : ''}`);
+}
+
+const SELECTION_OPS: Readonly<Record<WorkflowSelectionOpName, (ctx: ISelectionOpContext, op: Json) => void>> = {
+	split_node: splitNode,
+	merge_nodes: mergeNodes,
+	insert_node: insertNode,
+	duplicate_nodes: duplicateNodes,
+	align_nodes: alignNodes,
+	distribute_nodes: distributeNodes,
+	layout_nodes: layoutNodes,
+	move_card: (ctx, op) => moveOrCopyCard(ctx, op, false),
+	copy_card: (ctx, op) => moveOrCopyCard(ctx, op, true),
+	update_link: updateLink,
+	add_loop: addLoop,
+	add_branch: addBranch
+};
+
 const KNOWN_KEYS: Readonly<Record<WorkflowEditOpName, readonly string[]>> = {
 	add_node: ['op', 'id', 'title', 'shape', 'description', 'position', 'variables', 'cards'],
-	update_node: ['op', 'node', 'title', 'shape', 'description', 'position', 'variables'],
-	remove_node: ['op', 'node'],
+	update_node: ['op', 'node', 'title', 'shape', 'description', 'position', 'variables', 'width', 'height', 'scale', 'color', 'text_color', 'move_by', 'text_style'],
+	remove_node: ['op', 'node', 'keep_flow'],
+	split_node: ['op', 'node', 'id', 'title', 'description', 'first_title', 'first_description', 'move_cards', 'move_cards_from', 'condition', 'parts'],
+	merge_nodes: ['op', 'nodes', 'title', 'description'],
+	insert_node: ['op', 'link', 'from', 'to', 'id', 'title', 'shape', 'description', 'cards'],
+	duplicate_nodes: ['op', 'nodes', 'offset'],
+	align_nodes: ['op', 'nodes', 'align'],
+	distribute_nodes: ['op', 'nodes', 'direction', 'gap'],
+	layout_nodes: ['op', 'nodes', 'direction', 'gap'],
+	move_card: ['op', 'node', 'card', 'to_node', 'index'],
+	copy_card: ['op', 'node', 'card', 'to_node', 'index'],
+	update_link: ['op', 'link', 'from', 'to', 'new_from', 'new_to', 'reverse', 'condition', 'style', 'color'],
+	add_loop: ['op', 'start', 'end', 'variable', 'max', 'until', 'exit_to'],
+	add_branch: ['op', 'from', 'id', 'title', 'shape', 'description', 'condition', 'else_condition', 'rejoin'],
 	add_link: ['op', 'id', 'from', 'to', 'condition'],
 	remove_link: ['op', 'link', 'from', 'to'],
 	set_link_condition: ['op', 'link', 'from', 'to', 'condition'],
@@ -1174,13 +2036,39 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 						node.y = pos.y;
 						changed.push('position');
 					}
-					if (changed.length === 0) {
-						throw new EditError('update_node changes nothing: give title, shape, description, position or variables.');
+					if (op.move_by !== undefined) {
+						if (!isRecord(op.move_by) || typeof op.move_by.dx !== 'number' || typeof op.move_by.dy !== 'number' || !Number.isFinite(op.move_by.dx) || !Number.isFinite(op.move_by.dy)) {
+							throw new EditError('"move_by" must be {dx: number, dy: number} (canvas pixels; dy > 0 is down).');
+						}
+						node.x = Math.max(0, Math.round(Number(node.x) + op.move_by.dx));
+						node.y = Math.max(0, Math.round(Number(node.y) + op.move_by.dy));
+						changed.push('position');
+					}
+					if (op.text_style !== undefined) {
+						changed.push(`text style ${applyTextStyle(node, op.text_style)}`);
+					}
+					if (op.color !== undefined) {
+						node.color = colorOf(op.color, 'color');
+						changed.push('color');
+					}
+					if (op.text_color !== undefined) {
+						node.textColor = colorOf(op.text_color, 'text_color');
+						changed.push('text color');
+					}
+					// CI-147: the size the user asked for ("make this box bigger"); it wins over the automatic size below
+					const size = sizeChangeOf(node, op);
+					if (changed.length === 0 && !size) {
+						throw new EditError('update_node changes nothing: give title, shape, description, position, move_by, variables, width, height, scale, color, text_color or text_style.');
 					}
 					if (op.shape !== undefined) {
 						Object.assign(node, sizeFor(node));
 					} else if (op.description !== undefined && node.type !== 'circle' && node.type !== 'diamond') {
 						node.height = Math.max(Number(node.height), stepHeight(node));
+					}
+					if (size) {
+						node.width = size.width;
+						node.height = size.height;
+						changed.push(`size ${size.width}x${size.height}`);
 					}
 					touched.add(String(node.id));
 					done.push(`changed node ${String(node.id)}: ${changed.join(', ')}`);
@@ -1189,6 +2077,11 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 				case 'remove_node': {
 					const node = findNode(data, op.node);
 					const id = String(node.id);
+					if (op.keep_flow === true) {
+						// CI-147: "remove this step but keep the flow connected": every node before it links to every node after it
+						const bridged = bridgeAround(data, id, newId, created.links, labelled);
+						done.push(`bridged ${bridged} link(s) around node ${id}`);
+					}
 					const before = data.links.length;
 					data.links = data.links.filter(l => String(l.from) !== id && String(l.to) !== id);
 					data.nodes = data.nodes.filter(n => n !== node);
@@ -1196,6 +2089,20 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 					done.push(`removed node ${id} '${String(node.label)}' and its ${before - data.links.length} link(s)`);
 					break;
 				}
+				case 'split_node':
+				case 'merge_nodes':
+				case 'insert_node':
+				case 'duplicate_nodes':
+				case 'align_nodes':
+				case 'distribute_nodes':
+				case 'layout_nodes':
+				case 'move_card':
+				case 'copy_card':
+				case 'update_link':
+				case 'add_loop':
+				case 'add_branch':
+					SELECTION_OPS[name]({ data, newId, touched, labelled, created, done, opIndex: i }, op);
+					break;
 				case 'add_link': {
 					const from = findNode(data, op.from, 'from');
 					const to = findNode(data, op.to, 'to');

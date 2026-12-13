@@ -41,6 +41,9 @@ import { URI } from '../../../../base/common/uri.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../workspacesExplorer/common/templateStatuses.js';
 import { relativePath } from '../../../../base/common/resources.js';
 import { addTicketPathToTag, buildTicketFocusPrompt, describeTicketContextMismatch, IChatTicketFocus, stripPrefilledContextTag } from '../common/chatTicketContext.js';
+import { AGENT_FOCUS_VIEW_LABELS, AgentFocusView, buildFocusContextBlock, buildFocusContextPrompt, describeSelectionChip, describeTabChip, IAgentFocusSelection, IAgentTabFocus } from '../common/agentFocusContext.js';
+import { AgentFocusTracker } from './agentFocusTracker.js';
+import { Emitter } from '../../../../base/common/event.js';
 
 interface IAttachment {
 	name: string;
@@ -152,6 +155,13 @@ const STORAGE_KEY_MODEL_ID = 'anyagent.centeredChat.activeModelId';
 const STORAGE_KEY_SESSIONS = 'anyagent.centeredChat.sessions.v1';
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
 
+/**
+ * CI-147: the conversations are shared by every Agent Central (the centered one and the one in the side bar): one list
+ * in memory, saved to the same storage; a change in one is shown by the other.
+ */
+const sharedSessions: { sessions: IChatSessionRecord[]; loaded: boolean } = { sessions: [], loaded: false };
+const onDidChangeSharedSessions = new Emitter<{ readonly from: object; readonly sessionId?: string }>();
+
 export interface IChatMessageRecord {
 	/** ANYAG-0573: messages of AnyAgent Web conversations carry an id (the website polls by it) */
 	id?: string;
@@ -254,8 +264,17 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	// Session Management
-	private sessions: IChatSessionRecord[] = [];
-	private sessionsLoaded = false;
+	private get sessions(): IChatSessionRecord[] { return sharedSessions.sessions; }
+	private set sessions(value: IChatSessionRecord[]) { sharedSessions.sessions = value; }
+	private get sessionsLoaded(): boolean { return sharedSessions.loaded; }
+	private set sessionsLoaded(value: boolean) { sharedSessions.loaded = value; }
+
+	// CI-147: Agent Central in the side bar (docked in a view instead of floating over the window)
+	private dockedHost: HTMLElement | undefined;
+	private focusTracker: AgentFocusTracker | undefined;
+	private focusChipsContainer: HTMLElement | undefined;
+	/** The tab / selection sent with the message being answered (its system prompt section). */
+	private pendingFocusPrompt = '';
 	private currentSessionId: string = '';
 	/** ANYAG-0573: the reply being written for each AnyAgent Web conversation (by session id) */
 	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean }>();
@@ -341,6 +360,19 @@ export class CenteredChatWidget extends Disposable {
 		// Listen to credential changes to update provider/model options dynamically
 		this._register(this.agentCredentialService.onDidChangeCredentials(() => {
 			this.loadCredentialsAndModels();
+		}));
+
+		// CI-147: the other Agent Central changed a conversation: show it when it is the one on screen
+		this._register(onDidChangeSharedSessions.event(e => {
+			if (e.from !== this && this.element && !this.isStreaming) {
+				const session = this.sessions.find(x => x.id === (e.sessionId ?? this.currentSessionId));
+				if (session && session.id === this.currentSessionId) {
+					this.renderSessionMessages(session);
+				}
+				if (this.isHistoryOpen) {
+					this.renderHistoryList();
+				}
+			}
 		}));
 
 		// Load saved active selection
@@ -2170,6 +2202,77 @@ export class CenteredChatWidget extends Disposable {
 		}
 	}
 
+	/**
+	 * CI-147: this Agent Central lives in a side bar view (`host`): no floating window, no drag / zen / close, and the
+	 * chips of the current tab and its selection above the input.
+	 */
+	public attachDocked(host: HTMLElement): void {
+		this.dockedHost = host;
+		if (!this.focusTracker) {
+			this.focusTracker = this._register(this.instantiationService.createInstance(AgentFocusTracker));
+			this._register(this.focusTracker.onDidChange(() => this.renderFocusChips()));
+		}
+	}
+
+	public get isDocked(): boolean {
+		return !!this.dockedHost;
+	}
+
+	/** CI-147: a Build with AI / ticket AI button opened this chat: its ticket is the tab chip again (if removed). */
+	public restoreFocusTab(): void {
+		this.focusTracker?.restoreTab();
+	}
+
+	private static readonly VIEW_ICONS: { readonly [view in AgentFocusView]: ThemeIcon } = { workflow: Codicon.typeHierarchySub, details: Codicon.layoutPanelLeft, board: Codicon.project };
+
+	/** CI-147: the chips above the input: the current tab (pin, remove) and the selection in it (remove). */
+	private renderFocusChips(): void {
+		const box = this.focusChipsContainer;
+		if (!box) {
+			return;
+		}
+		box.textContent = '';
+		const tracker = this.focusTracker;
+		const tab = tracker?.tab;
+		if (!tracker || !tab) {
+			box.style.display = 'none';
+			return;
+		}
+		box.style.display = '';
+		const chip = (cls: string, icon: ThemeIcon, label: string, text: string, tooltip: string) => {
+			const el = append(box, $(`.agent-central-focus-chip.${cls}`, { title: tooltip }));
+			append(el, $('span' + ThemeIcon.asCSSSelector(icon)));
+			append(el, $('span.agent-central-focus-chip-label', undefined, label));
+			append(el, $('span.agent-central-focus-chip-text', undefined, text));
+			return el;
+		};
+		const button = (parent: HTMLElement, cls: string, icon: ThemeIcon, tooltip: string, onClick: () => void, pressed?: boolean) => {
+			const b = append(parent, $<HTMLButtonElement>(`button.agent-central-focus-chip-btn.${cls}`, { type: 'button', title: tooltip, 'aria-label': tooltip }));
+			if (pressed !== undefined) {
+				b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+			}
+			append(b, $('span' + ThemeIcon.asCSSSelector(icon)));
+			b.onclick = e => {
+				e.stopPropagation();
+				onClick();
+			};
+		};
+		const view = AGENT_FOCUS_VIEW_LABELS[tab.view];
+		const tabChip = chip('agent-central-tab-chip', CenteredChatWidget.VIEW_ICONS[tab.view], tracker.pinned ? 'Pinned' : 'Current tab', describeTabChip(tab),
+			`${tracker.pinned ? 'Pinned' : 'The tab you are looking at'}: ticket ${tab.ticketId}${tab.title ? ` "${tab.title}"` : ''}, ${view} view. It goes with your message so the AI knows what "this" means.`);
+		tabChip.setAttribute('data-ticket-id', tab.ticketId);
+		tabChip.setAttribute('data-view', tab.view);
+		button(tabChip, 'agent-central-pin-btn', tracker.pinned ? Codicon.pinned : Codicon.pin, tracker.pinned ? 'Unpin: follow the tab you switch to again' : 'Pin: keep this ticket here when you switch tabs', () => tracker.setPinned(!tracker.pinned), tracker.pinned);
+		button(tabChip, 'agent-central-remove-tab-btn', Codicon.close, 'Remove: do not send this tab with your messages (it comes back when you switch tabs)', () => tracker.removeTab());
+		const sel: IAgentFocusSelection | undefined = tracker.selection;
+		if (sel) {
+			const selChip = chip('agent-central-selection-chip', sel.kind === 'card' ? Codicon.symbolField : sel.kind === 'board' ? Codicon.tag : Codicon.selection, 'Selected', describeSelectionChip(sel, tab.ticketId),
+				'What you selected. The AI changes only this, unless you clearly ask for more.');
+			selChip.setAttribute('data-kind', sel.kind);
+			button(selChip, 'agent-central-remove-selection-btn', Codicon.close, 'Remove: do not send this selection (a new selection shows again)', () => tracker.removeSelection());
+		}
+	}
+
 	public show(initialContext?: ICenteredChatOpenContext): void {
 		if (this.element) {
 			if (initialContext) {
@@ -2211,8 +2314,11 @@ export class CenteredChatWidget extends Disposable {
 		// Clear any previous view session disposables
 		this.viewDisposables.clear();
 
-		const parent = this.layoutService.mainContainer;
+		const parent = this.dockedHost ?? this.layoutService.mainContainer;
 		this.element = append(parent, $('.centered-chat-popup-container'));
+		if (this.dockedHost) {
+			this.element.classList.add('agent-central-docked');
+		}
 
 		// Titlebar / Header - AnyAgent Logo
 		const header = append(this.element, $('.centered-chat-popup-header'));
@@ -2249,6 +2355,9 @@ export class CenteredChatWidget extends Disposable {
 
 		// Zen Toggle (Collapse) Button
 		const toggleZenBtn = append(controls, $('.centered-chat-popup-zen-btn'));
+		if (this.dockedHost) {
+			toggleZenBtn.style.display = 'none';
+		}
 		toggleZenBtn.style.cursor = 'pointer';
 		toggleZenBtn.style.display = 'flex';
 		toggleZenBtn.style.alignItems = 'center';
@@ -2263,6 +2372,10 @@ export class CenteredChatWidget extends Disposable {
 		// Close Button
 		const closeBtn = append(controls, $('.centered-chat-popup-close-btn'));
 		append(closeBtn, $('span.codicon.codicon-close'));
+		if (this.dockedHost) {
+			// the side bar view has its own close; the panel stays
+			closeBtn.style.display = 'none';
+		}
 		this.viewDisposables.add(addDisposableListener(closeBtn, 'click', () => this.hide()));
 
 		// Floating History Dropdown Container
@@ -2316,6 +2429,12 @@ export class CenteredChatWidget extends Disposable {
 		append(this.recordingIndicator, $('.centered-chat-popup-recording-dot'));
 		this.recordingTimeSpan = append(this.recordingIndicator, $('span'));
 		this.recordingTimeSpan.textContent = '0:00 / 2:00';
+
+		// CI-147: the current tab and the selection (side bar only)
+		if (this.dockedHost) {
+			this.focusChipsContainer = append(inputArea, $('.agent-central-focus-chips'));
+			this.renderFocusChips();
+		}
 
 		// Context Locator Tag Bar (Cursor-style breadcrumb above input)
 		this.contextLocatorContainer = append(inputArea, $('.centered-chat-context-locator-bar'));
@@ -2490,17 +2609,19 @@ export class CenteredChatWidget extends Disposable {
 				this.restoreWindowFromZenOnHide();
 			}
 
-			// Save the final position and size
-			const rect = this.element.getBoundingClientRect();
-			const parentRect = this.layoutService.mainContainer.getBoundingClientRect();
-			CenteredChatWidget.lastPosition = {
-				top: rect.top - parentRect.top,
-				left: rect.left - parentRect.left
-			};
-			CenteredChatWidget.lastSize = {
-				width: rect.width,
-				height: rect.height
-			};
+			// Save the final position and size (of the floating window only)
+			if (!this.dockedHost) {
+				const rect = this.element.getBoundingClientRect();
+				const parentRect = this.layoutService.mainContainer.getBoundingClientRect();
+				CenteredChatWidget.lastPosition = {
+					top: rect.top - parentRect.top,
+					left: rect.left - parentRect.left
+				};
+				CenteredChatWidget.lastSize = {
+					width: rect.width,
+					height: rect.height
+				};
+			}
 
 			// Dispose DOM-related stores cleanly
 			this.viewDisposables.clear();
@@ -2525,6 +2646,7 @@ export class CenteredChatWidget extends Disposable {
 			this.recordingIndicator = undefined;
 			this.recordingTimeSpan = undefined;
 			this.sendBtn = undefined;
+			this.focusChipsContainer = undefined;
 		}
 	}
 
@@ -2580,17 +2702,17 @@ export class CenteredChatWidget extends Disposable {
 		}
 	}
 
-	private saveSessions(sessions: IChatSessionRecord[]): void {
+	private saveSessions(sessions: IChatSessionRecord[], sessionId?: string): void {
 		try {
 			this.storageService.store(STORAGE_KEY_SESSIONS, JSON.stringify(sessions), StorageScope.PROFILE, StorageTarget.USER);
 		} catch (err) {
 			console.error('Failed to save chat sessions:', err);
 		}
+		onDidChangeSharedSessions.fire({ from: this, sessionId });
 	}
 
 	private getOrCreateCurrentSession(initialContext?: { workspaceId?: string; ticketId?: string }): IChatSessionRecord {
-		this.sessions = this.loadSessions();
-		this.sessionsLoaded = true;
+		this.ensureSessionsLoaded();
 		const savedActiveId = this.storageService.get(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE, '');
 		let session = this.sessions.find(s => s.id === savedActiveId);
 
@@ -2627,7 +2749,7 @@ export class CenteredChatWidget extends Disposable {
 					session.title = session.source === 'web' ? `Web: ${cleanTitle}` : cleanTitle;
 				}
 			}
-			this.saveSessions(this.sessions);
+			this.saveSessions(this.sessions, sessionId);
 		}
 	}
 
@@ -2997,7 +3119,7 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	private restorePosition(companionMode?: boolean, companionPosition?: { left: number; top?: string; width: number; height: number }): void {
-		if (!this.element) { return; }
+		if (!this.element || this.dockedHost) { return; }
 
 		if (companionPosition) {
 			this.element.style.width = `${companionPosition.width}px`;
@@ -3284,6 +3406,9 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	private setupDragging(header: HTMLElement): void {
+		if (this.dockedHost) {
+			return;
+		}
 		this.viewDisposables.add(addDisposableListener(header, 'mousedown', (e: MouseEvent) => {
 			const targetWindow = getWindow(header);
 			if (e.target instanceof targetWindow.HTMLSelectElement || e.target instanceof targetWindow.HTMLOptionElement || (e.target as HTMLElement).closest('.centered-chat-model-picker-wrapper')) {
@@ -3527,6 +3652,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const focusPrompt = buildTicketFocusPrompt(this.ticketFocus);
 		if (focusPrompt) {
 			prompt += `\n\n${focusPrompt}`;
+		}
+		if (this.pendingFocusPrompt) {
+			prompt += `\n\n${this.pendingFocusPrompt}`;
 		}
 		return prompt;
 	}
@@ -3790,9 +3918,30 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			promptContent.textContent = displayText;
 		}
 
+		// CI-147: the current tab and the selection (the chips above the input) go with the message
+		const focusTab = this.dockedHost ? this.focusTracker?.tab : undefined;
+		const focusSelection = focusTab ? this.focusTracker?.selection : undefined;
+		if (focusTab) {
+			this._setTicketFocus({ workspaceId: focusTab.workspaceId, ticketId: focusTab.ticketId, entityUri: focusTab.folder });
+		}
+
 		// CI-53: the tag names the ticket's exact folder too, so a nested ticket is never confused with its parent
 		await this._ensureTicketFocusPath();
 		fullPrompt = addTicketPathToTag(fullPrompt, this.ticketFocus);
+		this.pendingFocusPrompt = '';
+		if (focusTab) {
+			const tabWithPath: IAgentTabFocus = this.ticketFocus?.ticketId === focusTab.ticketId && this.ticketFocus.ticketPath ? { ...focusTab, ticketPath: this.ticketFocus.ticketPath } : focusTab;
+			const block = buildFocusContextBlock(tabWithPath, focusSelection);
+			if (block) {
+				fullPrompt = `${fullPrompt}\n\n${block}`;
+			}
+			this.pendingFocusPrompt = buildFocusContextPrompt(tabWithPath, focusSelection);
+			const chipLine = [`Tab: ${describeTabChip(focusTab)}`, focusSelection ? `Selected: ${describeSelectionChip(focusSelection, focusTab.ticketId)}` : ''].filter(Boolean).join('  |  ');
+			const focusTag = append(userMsg, $('.centered-chat-msg-context-tag.agent-central-msg-focus-tag'));
+			focusTag.textContent = chipLine;
+			userMsg.insertBefore(focusTag, userMsg.firstChild?.nextSibling ?? null);
+			locatorSummary = locatorSummary ? `${locatorSummary}  |  ${chipLine}` : chipLine;
+		}
 
 		const llmPayloadPrompt = hiddenPreInjected
 			? `${fullPrompt}\n\n[Pre-Injected Template Instruction]:\n${hiddenPreInjected}`

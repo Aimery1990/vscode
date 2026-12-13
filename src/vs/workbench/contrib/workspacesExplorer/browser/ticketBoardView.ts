@@ -7,6 +7,7 @@ import { IAction, Separator, toAction } from '../../../../base/common/actions.js
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { IAgentFocusService } from '../../centeredChat/common/agentFocusContext.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, isEqualOrParent } from '../../../../base/common/resources.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -117,7 +118,8 @@ export class TicketBoardController extends Disposable {
 		@INotificationService private readonly _notificationService: INotificationService,
 		@IContextMenuService private readonly _contextMenuService: IContextMenuService,
 		@IViewsService private readonly _viewsService: IViewsService,
-		@ITicketRunActivityService private readonly _runActivityService: ITicketRunActivityService
+		@ITicketRunActivityService private readonly _runActivityService: ITicketRunActivityService,
+		@IAgentFocusService private readonly _agentFocusService: IAgentFocusService
 	) {
 		super();
 		this._host = $('div.ticket-board-host');
@@ -228,6 +230,10 @@ export class TicketBoardController extends Disposable {
 
 	private _apply(): void {
 		const board = this._enabled && this._mode === 'board';
+		if (this._enabled && this._ticketUri) {
+			// CI-147: Agent Central in the side bar names the view shown (Details / Board)
+			this._agentFocusService.setView(this._ticketUri, board ? 'board' : 'details');
+		}
 		if (this._detailsEl) {
 			this._detailsEl.style.display = board ? 'none' : '';
 		}

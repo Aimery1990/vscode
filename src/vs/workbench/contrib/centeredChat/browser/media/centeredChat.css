@@ -1146,3 +1146,111 @@ Streaming & Markdown Output Styles
 	opacity: 1 !important;
 	background: rgba(248, 113, 113, 0.18);
 }
+/* CI-147: Agent Central in the side bar (a view next to CHAT): fills the view, no floating window chrome */
+.centered-chat-popup-container.agent-central-docked {
+	position: relative;
+	z-index: auto;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	resize: none;
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+	background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+
+.agent-central-docked .centered-chat-popup-header {
+	cursor: default;
+	padding: 0 8px;
+	background: transparent;
+}
+
+.agent-central-docked .centered-chat-popup-input-area {
+	margin: 8px;
+}
+
+.agent-central-docked .centered-chat-popup-toolbar {
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+/* CI-147: the chips of the current tab and of the selection, above the input */
+.agent-central-focus-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.agent-central-focus-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 100%;
+	min-width: 0;
+	padding: 2px 2px 2px 7px;
+	border-radius: 5px;
+	font-size: 11.5px;
+	line-height: 18px;
+	color: var(--vscode-foreground);
+	background: var(--vscode-badge-background, rgba(56, 189, 248, 0.15));
+	background: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 14%, transparent);
+	border: 1px solid color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 45%, transparent);
+	box-sizing: border-box;
+}
+
+.agent-central-focus-chip.agent-central-selection-chip {
+	background: color-mix(in srgb, var(--vscode-charts-green, #10b981) 14%, transparent);
+	border-color: color-mix(in srgb, var(--vscode-charts-green, #10b981) 50%, transparent);
+}
+
+.agent-central-focus-chip > .codicon {
+	font-size: 13px;
+	flex: none;
+}
+
+.agent-central-focus-chip-label {
+	flex: none;
+	font-weight: 600;
+	opacity: 0.85;
+}
+
+.agent-central-focus-chip-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.agent-central-focus-chip-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: none;
+	border-radius: 4px;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+	opacity: 0.8;
+}
+
+.agent-central-focus-chip-btn:hover,
+.agent-central-focus-chip-btn[aria-pressed="true"] {
+	opacity: 1;
+	background: color-mix(in srgb, var(--vscode-foreground) 14%, transparent);
+}
+
+.agent-central-focus-chip-btn:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.agent-central-focus-chip-btn .codicon {
+	font-size: 13px;
+}

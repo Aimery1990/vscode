@@ -16,6 +16,8 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { CenteredChatWidget, ICenteredChatOpenContext } from './centeredChatWidget.js';
 import './agentCentralToolsDev.contribution.js';
+import './agentFocusService.js';
+import './agentCentralSideView.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';

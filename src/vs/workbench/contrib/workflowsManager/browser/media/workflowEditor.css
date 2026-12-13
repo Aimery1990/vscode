@@ -9105,9 +9105,38 @@ Node Component Palette & Configuration Modal
 	grid-column: 1 / -1;
 }
 
-.workflow-toolbar-item.wf-build-ai-btn:disabled {
+/* CI-147: the accent tile (the theme's primary button colours: readable in dark and light themes) */
+.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent {
+	background: var(--vscode-button-background, #0e639c);
+	border: 1px solid var(--vscode-button-background, #0e639c);
+	color: var(--vscode-button-foreground, #ffffff);
+	font-weight: 600;
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-button-background, #0e639c) 35%, transparent), 0 2px 8px color-mix(in srgb, var(--vscode-button-background, #0e639c) 35%, transparent);
+}
+
+.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent .codicon,
+.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent .item-label {
+	color: var(--vscode-button-foreground, #ffffff);
+}
+
+.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent:not(:disabled):hover {
+	background: var(--vscode-button-hoverBackground, #1177bb);
+	border-color: var(--vscode-button-hoverBackground, #1177bb);
+}
+
+.workflow-toolbar-item.wf-build-ai-btn:disabled,
+.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent:disabled {
 	opacity: 0.5;
 	cursor: not-allowed;
+	background: transparent;
+	border: 1px dashed var(--vscode-disabledForeground, #888888);
+	box-shadow: none;
+	color: var(--vscode-disabledForeground, #888888);
+}
+
+.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent:disabled .codicon,
+.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent:disabled .item-label {
+	color: var(--vscode-disabledForeground, #888888);
 }
 
 .wf-canvas-lock-badge {

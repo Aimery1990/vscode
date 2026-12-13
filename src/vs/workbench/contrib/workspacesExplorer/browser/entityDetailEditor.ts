@@ -26,6 +26,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { EntityDetailEditorInput, IEntityPreviewModule } from './entityDetailEditorInput.js';
 import { TicketBoardController } from './ticketBoardView.js';
+import { TicketCardSelectionTracker } from './ticketCardSelection.js';
 import { isWorkflowTicketType, TICKET_ACTION_ICON_BTN_STYLE, TICKET_ACTION_PLAIN_BTN_STYLE, TICKET_VIEW_SWITCH_CSS } from './ticketViewSwitch.js';
 import { SubWorkflowCanvasEditorInput } from '../../workflowsManager/browser/subWorkflowLiveView.js';
 import { appendTicketRunningChip } from './ticketRowVisuals.js';
@@ -1306,6 +1307,8 @@ export class EntityDetailEditor extends EditorPane {
 	private _isEmbeddedInWorkflow: boolean = false;
 	/** Details / Board mode of the page (UI-25). */
 	private readonly _ticketBoard: TicketBoardController;
+	/** CI-147: the card picked on this page (Agent Central in the side bar acts on it). */
+	private readonly _cardSelection: TicketCardSelectionTracker;
 	/** UI-40: nothing is loaded before the signed-in account is confirmed and may see the item. */
 	private readonly _accessGate: AnyAgentEditorAccessGate;
 	private _onSwitchToFlowchart?: () => void;
@@ -1390,6 +1393,7 @@ export class EntityDetailEditor extends EditorPane {
 	) {
 		super(EntityDetailEditor.ID, group, telemetryService, themeService, _storageService);
 		this._ticketBoard = this._register(this._instantiationService.createInstance(TicketBoardController));
+		this._cardSelection = this._register(this._instantiationService.createInstance(TicketCardSelectionTracker, () => this._isPreviewMode ? undefined : this._entityUri));
 		// CI-83: the compare session of this ticket (or of the ticket this template preview is compared with) changed
 		this._register(templateCompareSessions.onDidChange(ticketUri => {
 			const mine = this._isPreviewMode ? this._previewModule?.__templateCompareFor : this._entityUri?.toString();
@@ -1736,6 +1740,7 @@ export class EntityDetailEditor extends EditorPane {
 
 		this._bindContainerEvents();
 		this._installStrayClickGuard(this._rootEl);
+		this._cardSelection.attach(this._rootEl);
 		// UI-31: known ticket IDs in the page's text become chips; text boxes get a "Mentions" row and Cmd/Ctrl+click
 		this._register(this._instantiationService.createInstance(TicketMentionController, this._rootEl, { selfId: () => this._lastParsedData?.ticketId }));
 		// UI-106: the related tickets' chips (Depends On, Link To, Linked By)
@@ -4038,6 +4043,7 @@ export class EntityDetailEditor extends EditorPane {
 			// UI-116: a workflow / Sub-Workflow ticket (also inside its workflow editor) has Board too, and a Workflow view
 			const hasWorkflowView = this._isEmbeddedInWorkflow || isWorkflowTicketType(parsed.ticketType);
 			this._ticketBoard.mount(this._pageParts.layoutContainer, this._entityUri, (parsed.ticketType || '').toLowerCase() !== 'agent', hasWorkflowView ? () => this._showWorkflowView() : undefined);
+			this._cardSelection.reapply();
 			this._syncComponentToolbox();
 			this._applySavedScrollPosition(scrollKey);
 			this._hydratePythonPrimitiveCards();
@@ -10548,7 +10554,8 @@ export class EntityDetailEditor extends EditorPane {
 				const hierarchyTree = this._buildHierarchyTree(this._lastParsedData, agents, allTickets, this._lastCustomModule);
 
 				try {
-					await this._commandService.executeCommand('workbench.action.chat.toggleCenteredChatPopup', {
+					// CI-147: Agent Central in the side bar (it follows this tab and the card picked on it)
+					await this._commandService.executeCommand('anyagent.agentCentral.openInSideBar', {
 						prompt: prompt,
 						workspaceId: workspaceId,
 						ticketId: ticketId,
