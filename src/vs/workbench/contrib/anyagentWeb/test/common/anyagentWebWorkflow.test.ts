@@ -16,8 +16,8 @@ const mask = (t: string) => t.replace(/sk-[A-Za-z0-9]{8,}/g, MASK);
 const FLOW = {
 	nodes: [
 		{ id: 'start', type: 'start', x: 40, y: 100, label: 'Start' },
-		{ id: 'fetch', type: 'round-rect', x: 200, y: 92, width: 200, height: 80, label: 'Fetch data', color: '#38bdf8', pipeline: [{ id: 's1', type: 'run_ticket', ticketName: 'WF-0003', ticketType: 'task', parameters: 'a=1' }] },
-		{ id: 'check', type: 'decision', x: 480, y: 72, label: 'OK?' },
+		{ id: 'fetch', type: 'round-rect', x: 200, y: 92, width: 200, height: 80, label: 'Fetch data', description: '  Get the new rows with key sk-ABCDEFGH12345678\nthen count them  ', textAlign: 'left', color: '#38bdf8', pipeline: [{ id: 's1', type: 'run_ticket', ticketName: 'WF-0003', ticketType: 'task', parameters: 'a=1' }] },
+		{ id: 'check', type: 'decision', x: 480, y: 72, label: 'OK?', description: '   ' },
 		{ id: 'sub', type: 'round-rect', x: 700, y: 0, width: 220, height: 90, label: 'Call sub', pipeline: [{ id: 's2', type: 'component', component: { id: 'c1', type: 'sub_workflow', label: 'Clean up', subWorkflowId: 'WF-0004', subWorkflowName: 'Clean up' } }] },
 		{ id: 'py', type: 'rect', position: { x: 700, y: 200 }, label: 'Python', pipeline: [{ id: 's3', type: 'call_function', functionName: 'PYTHON', expression: 'api_key = "sk-ABCDEFGH12345678"\nprint(1)' }] },
 		{ id: 'end', type: 'circle', x: 1000, y: 120, label: 'End' }
@@ -101,6 +101,18 @@ suite('AnyAgent Web: the workflow canvas (ANYAG-0610 / UI-116)', () => {
 		assert.strictEqual(web.edges.find(e => e.id === 'l3')!.marker_end, 'arrow-0d9488');
 		assert.strictEqual(web.edges.find(e => e.id === 'l4')!.stroke, '#ef4444');
 		assert.deepStrictEqual(web.run, { run_number: 3, status: 'failed', live: false });
+	});
+
+	test('a node\'s description is shown under the title like the desktop canvas (trimmed, masked, node text alignment) (CI-144)', () => {
+		const d = normalizeWorkflowFlowchart(FLOW);
+		assert.strictEqual(d.nodes.find(x => x.id === 'fetch')!.description, 'Get the new rows with key sk-ABCDEFGH12345678\nthen count them');
+		assert.strictEqual(d.nodes.find(x => x.id === 'check')!.description, undefined, 'blank descriptions are dropped');
+		const web = workflowForWeb(d, undefined, mask) as unknown as { nodes: (ITestNode & { description?: string; description_align?: string })[] };
+		const n = Object.fromEntries(web.nodes.map(x => [x.id, x]));
+		assert.strictEqual(n.fetch.description, `Get the new rows with key ${MASK}\nthen count them`);
+		assert.strictEqual(n.fetch.description_align, 'left');
+		assert.deepStrictEqual(Object.keys(n.check).filter(k => k.startsWith('description')), [], 'no description keys for a blank one');
+		assert.deepStrictEqual(Object.keys(n.start).filter(k => k.startsWith('description')), []);
 	});
 
 	test('condition labels get variable chips; local paths never leave the computer', () => {

@@ -45,6 +45,8 @@ export interface IWebWfNode {
 	readonly width: number;
 	readonly height: number;
 	readonly label: string;
+	/** CI-144: what the step should do, in plain words (the desktop canvas shows it under the title). */
+	readonly description?: string;
 	readonly groupId?: string;
 	readonly color?: string;
 	readonly textColor?: string;
@@ -108,6 +110,7 @@ export function normalizeWorkflowFlowchart(raw: unknown): IWebWfData {
 			width: numOr(n.width, isCircle ? 64 : isDiamond ? 120 : 180),
 			height: numOr(n.height, isCircle ? 64 : isDiamond ? 120 : 80),
 			label: String(n.label || n.name || n.id || 'Node'),
+			description: typeof n.description === 'string' && n.description.trim() ? n.description.trim() : undefined,
 			color: strOr(n.color),
 			textColor: strOr(n.textColor),
 			textAlign: strOr(n.textAlign),
@@ -682,6 +685,9 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 			id: node.id,
 			label: mask(label),
 			full_label: mask(node.label),
+			// CI-144: the step's description under the title (aligned like the desktop: the node's text alignment)
+			description: node.description ? mask(node.description) : undefined,
+			description_align: node.description ? (node.textAlign || 'center') : undefined,
 			type: node.type,
 			x: node.x, y: node.y, width: node.width, height: node.height,
 			group_id: node.groupId,
