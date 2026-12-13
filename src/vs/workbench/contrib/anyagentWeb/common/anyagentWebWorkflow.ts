@@ -18,6 +18,7 @@ import { getSubWorkflowTicketVisual } from '../../customModules/common/subWorkfl
 import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { closestPorts, IPlacedLinkLabel, linkPathData, placeLinkLabels, portCoords, WfPort } from '../../workflowsManager/common/workflowLinkLabels.js';
+import { effectiveWaypoints, routeLinks } from '../../workflowsManager/common/workflowLinkRouting.js';
 
 // UI-118: the line geometry now lives in workflowsManager/common/workflowLinkLabels.ts (shared with the Workflow Editor)
 export { closestPorts, linkPathData, linkPointAt, orthogonalWaypoints, pointsToSvgPath, portCoords } from '../../workflowsManager/common/workflowLinkLabels.js';
@@ -536,7 +537,9 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 
 	// UI-118: condition labels sit where the desktop canvas puts them (off nodes and off each other)
 	const linkStatus = (link: { id: string; from: string; to: string }) => (run?.linkStates?.[link.id] || run?.linkStates?.[`${link.from}->${link.to}`])?.status;
-	const labelPlaces: Map<string, IPlacedLinkLabel> = placeLinkLabels(data.nodes, data.links, { routing: l => l.routing || data.routingMode || 'orthogonal', status: linkStatus });
+	// UI-119: lines that would pass through a node go around it, as on the desktop canvas
+	const routes = routeLinks(data.nodes, data.links, { routing: l => l.routing || data.routingMode || 'orthogonal' });
+	const labelPlaces: Map<string, IPlacedLinkLabel> = placeLinkLabels(data.nodes, data.links, { routing: l => l.routing || data.routingMode || 'orthogonal', status: linkStatus, routes });
 	const edges = data.links.map(link => {
 		const a = byId.get(link.from);
 		const b = byId.get(link.to);
@@ -547,8 +550,10 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 		const s = portCoords(a, fromPort);
 		const e = portCoords(b, toPort);
 		let x1 = s.x, y1 = s.y, x2 = e.x, y2 = e.y;
-		if (((fromPort === 'right' && toPort === 'left') || (fromPort === 'left' && toPort === 'right')) && Math.abs(y1 - y2) <= 12) { y2 = y1; }
-		if (((fromPort === 'top' && toPort === 'bottom') || (fromPort === 'bottom' && toPort === 'top')) && Math.abs(x1 - x2) <= 12) { x2 = x1; }
+		const waypoints = effectiveWaypoints(link, routes);
+		const routedAround = waypoints !== undefined && waypoints !== link.waypoints;
+		if (!routedAround && ((fromPort === 'right' && toPort === 'left') || (fromPort === 'left' && toPort === 'right')) && Math.abs(y1 - y2) <= 12) { y2 = y1; }
+		if (!routedAround && ((fromPort === 'top' && toPort === 'bottom') || (fromPort === 'bottom' && toPort === 'top')) && Math.abs(x1 - x2) <= 12) { x2 = x1; }
 		const endArrow = link.style === 'arrow-single' || link.style === 'arrow-double';
 		if (link.style === 'arrow-double') {
 			if (fromPort === 'right') { x1 += 8; } else if (fromPort === 'left') { x1 -= 8; } else if (fromPort === 'bottom') { y1 += 8; } else { y1 -= 8; }
@@ -563,7 +568,7 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 		let marker = VALID_MARKER_COLORS.has(hex.replace('#', '')) ? `arrow-${hex.replace('#', '')}` : 'arrow';
 		if (lstatus === 'error') { marker = 'arrow-f43f5e'; } else if (lstatus === 'passed') { marker = 'arrow-0d9488'; }
 		const mode = link.routing || data.routingMode || 'orthogonal';
-		const d = linkPathData(x1, y1, fromPort, x2, y2, toPort, mode, link.waypoints);
+		const d = linkPathData(x1, y1, fromPort, x2, y2, toPort, mode, waypoints);
 		let label: Json | undefined;
 		if (link.label) {
 			const pt = labelPlaces.get(link.id) ?? { x: 0, y: 0 };

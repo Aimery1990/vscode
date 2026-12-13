@@ -62,6 +62,7 @@ import { MainWorkspaceViewPane } from '../../workspacesExplorer/browser/workspac
 import { IWorkflowExecutionService, IWorkflowDisplayCard } from '../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 import { IPlacedLinkLabel, isManualLabelPosition, personLabelPosition, placeLinkLabels } from '../common/workflowLinkLabels.js';
+import { effectiveWaypoints, hasManualWaypoints, LinkRouteCache, routeLinks } from '../common/workflowLinkRouting.js';
 import { resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import {
 	WorkflowToPythonConverter,
@@ -702,6 +703,10 @@ export class WorkflowEditor extends EditorPane {
 	private _linkLabelEls = new Map<string, HTMLElement>();
 	/** UI-118: where the last `_drawLinks()` put each condition label, by link id. */
 	private _linkLabelPlaces = new Map<string, IPlacedLinkLabel>();
+	/** UI-119: the lines the last `_drawLinks()` routed around nodes (points between the ports), by link id. */
+	private _linkRoutes = new Map<string, { x: number; y: number }[]>();
+	/** UI-119: routes kept between redraws, so dragging a node works out only the lines near it again. */
+	private readonly _linkRouteCache = new LinkRouteCache();
 	/** UI-118: the size each label had when drawn (used when larger than the estimate), by link id. */
 	private readonly _measuredLinkLabelSizes = new Map<string, { key: string; width: number; height: number }>();
 	private _remeasureScheduled = false;
@@ -15103,7 +15108,7 @@ export class WorkflowEditor extends EditorPane {
 					const startCoords = this._getPortCoords(fromNode, fromPort);
 					const endCoords = this._getPortCoords(toNode, toPort);
 					const routingMode = link.routing || this._activeRoutingMode || 'orthogonal';
-					const pt = this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, t, link.waypoints);
+					const pt = this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, t, this._linkWaypoints(link));
 
 					const labelEl = this._getLinkLabelEl(link.id);
 					if (labelEl) {
@@ -15768,7 +15773,7 @@ export class WorkflowEditor extends EditorPane {
 		x2: number,
 		y2: number,
 		toPort: 'top' | 'right' | 'bottom' | 'left',
-		customWaypoints?: { x: number; y: number }[]
+		customWaypoints?: readonly { x: number; y: number }[]
 	): { x: number; y: number }[] {
 		if (customWaypoints && customWaypoints.length >= 2) {
 			const pts: { x: number; y: number }[] = [
@@ -15999,7 +16004,7 @@ export class WorkflowEditor extends EditorPane {
 		y2: number,
 		toPort: 'top' | 'right' | 'bottom' | 'left',
 		mode: 'orthogonal' | 'curved',
-		customWaypoints?: { x: number; y: number }[]
+		customWaypoints?: readonly { x: number; y: number }[]
 	): string {
 		if (mode === 'orthogonal') {
 			const waypoints = this._computeOrthogonalWaypoints(x1, y1, fromPort, x2, y2, toPort, customWaypoints);
@@ -16035,7 +16040,7 @@ export class WorkflowEditor extends EditorPane {
 
 		const routingMode = link.routing || this._activeRoutingMode || 'orthogonal';
 		const t = typeof link.labelPosition === 'number' ? link.labelPosition : 0.5;
-		return this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, t, link.waypoints);
+		return this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, t, this._linkWaypoints(link));
 	}
 
 	private _computePointFromCoords(
@@ -16043,7 +16048,7 @@ export class WorkflowEditor extends EditorPane {
 		x2: number, y2: number, toPort: 'top' | 'right' | 'bottom' | 'left',
 		routingMode: 'orthogonal' | 'curved',
 		t: number = 0.5,
-		customWaypoints?: { x: number; y: number }[]
+		customWaypoints?: readonly { x: number; y: number }[]
 	): { x: number; y: number } {
 		t = Math.max(0, Math.min(1, t));
 		if (routingMode === 'orthogonal') {
@@ -16076,7 +16081,7 @@ export class WorkflowEditor extends EditorPane {
 		x1: number, y1: number, fromPort: 'top' | 'right' | 'bottom' | 'left',
 		x2: number, y2: number, toPort: 'top' | 'right' | 'bottom' | 'left',
 		routingMode: 'orthogonal' | 'curved',
-		customWaypoints?: { x: number; y: number }[]
+		customWaypoints?: readonly { x: number; y: number }[]
 	): { x: number; y: number } {
 		return this._computePointFromCoords(x1, y1, fromPort, x2, y2, toPort, routingMode, 0.5, customWaypoints);
 	}
@@ -16124,7 +16129,7 @@ export class WorkflowEditor extends EditorPane {
 		const routingMode = link.routing || this._activeRoutingMode || 'orthogonal';
 
 		if (routingMode === 'orthogonal') {
-			const waypoints = this._computeOrthogonalWaypoints(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, link.waypoints);
+			const waypoints = this._computeOrthogonalWaypoints(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, this._linkWaypoints(link));
 			if (waypoints.length < 2) { return 0.5; }
 
 			let totalLen = 0;
@@ -16175,7 +16180,7 @@ export class WorkflowEditor extends EditorPane {
 			const samples = 100;
 			for (let i = 0; i <= samples; i++) {
 				const t = i / samples;
-				const pt = this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, t, link.waypoints);
+				const pt = this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, t, this._linkWaypoints(link));
 				const distSq = (px - pt.x) * (px - pt.x) + (py - pt.y) * (py - pt.y);
 				if (distSq < bestDistSq) {
 					bestDistSq = distSq;
@@ -16538,9 +16543,29 @@ export class WorkflowEditor extends EditorPane {
 	 * UI-118: where each condition label is drawn (`placeLinkLabels`, shared with the AI canvas tools and AnyAgent Web).
 	 * Sizes are the shared estimate, or the size the label had when last drawn when that is larger.
 	 */
+	/**
+	 * UI-119: the points a link is drawn through: the ones a person dragged its segments to, else the line routed
+	 * around the nodes by the last `_drawLinks()` (undefined: the usual line). Never saved.
+	 */
+	private _linkWaypoints(link: IFlowchartLink): readonly { x: number; y: number }[] | undefined {
+		return effectiveWaypoints(link, this._linkRoutes);
+	}
+
+	/** UI-119: routes every orthogonal line that would pass through a node around it (shared `routeLinks`). */
+	private _routeLinks(): void {
+		const t0 = performance.now();
+		this._linkRoutes = routeLinks(this._data.nodes, this._data.links, {
+			routing: l => l.routing || this._activeRoutingMode || 'orthogonal',
+			cache: this._linkRouteCache
+		});
+		// how long the last routing took (ms), for performance checks
+		this._svgOverlay?.setAttribute('data-route-ms', (performance.now() - t0).toFixed(2));
+	}
+
 	private _placeLinkLabels(): Map<string, IPlacedLinkLabel> {
 		const places = placeLinkLabels(this._data.nodes, this._data.links, {
 			routing: l => l.routing || this._activeRoutingMode || 'orthogonal',
+			routes: this._linkRoutes,
 			status: l => {
 				const link = l as IFlowchartLink;
 				const run = this._getEffectiveRunForLink(link);
@@ -16608,6 +16633,7 @@ export class WorkflowEditor extends EditorPane {
 			return;
 		}
 
+		this._routeLinks();
 		const labelPlaces = this._placeLinkLabels();
 
 		for (const link of this._data.links) {
@@ -16629,14 +16655,16 @@ export class WorkflowEditor extends EditorPane {
 			let x2 = endCoords.x;
 			let y2 = endCoords.y;
 
+			// UI-119: a line routed around nodes ends exactly at its port (no alignment snap)
+			const routedAround = !hasManualWaypoints(link) && this._linkRoutes.has(link.id);
 			// Horizontal micro-alignment snap (prevents tiny 1-5px steps when nodes are roughly horizontally aligned)
-			if ((fromPort === 'right' && toPort === 'left') || (fromPort === 'left' && toPort === 'right')) {
+			if (!routedAround && ((fromPort === 'right' && toPort === 'left') || (fromPort === 'left' && toPort === 'right'))) {
 				if (Math.abs(y1 - y2) <= 12) {
 					y2 = y1;
 				}
 			}
 			// Vertical micro-alignment snap
-			if ((fromPort === 'top' && toPort === 'bottom') || (fromPort === 'bottom' && toPort === 'top')) {
+			if (!routedAround && ((fromPort === 'top' && toPort === 'bottom') || (fromPort === 'bottom' && toPort === 'top'))) {
 				if (Math.abs(x1 - x2) <= 12) {
 					x2 = x1;
 				}
@@ -16698,8 +16726,9 @@ export class WorkflowEditor extends EditorPane {
 
 			// Use link-specific routing or fallback to active flowchart routing mode
 			const routingMode = link.routing || this._activeRoutingMode || 'orthogonal';
-			const d = this._getLinkPathData(x1, y1, fromPort, x2, y2, toPort, routingMode, link.waypoints);
+			const d = this._getLinkPathData(x1, y1, fromPort, x2, y2, toPort, routingMode, this._linkWaypoints(link));
 			path.setAttribute('d', d);
+			path.setAttribute('data-link-id', link.id);
 
 			// Link Styles markers (Arrow marker endpoint)
 			const validMarkerColors = new Set(['ffffff', '0d9488', '38bdf8', '7c3aed', 'facc15', 'f43f5e']);
@@ -16726,12 +16755,13 @@ export class WorkflowEditor extends EditorPane {
 			hitPath.classList.add('workflow-connection-hit-area');
 			this._connectionLineEls.add(hitPath);
 			hitPath.setAttribute('d', d);
+			hitPath.setAttribute('data-link-id', link.id);
 
 			this._svgOverlay.appendChild(path);
 			this._svgOverlay.appendChild(hitPath);
 
 			// Calculate midpoint for labels and double click editor
-			const midPoint = this._computeMidpointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, link.waypoints);
+			const midPoint = this._computeMidpointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, this._linkWaypoints(link));
 
 			const onLineDblClick = (e: MouseEvent) => {
 				e.stopPropagation();
@@ -16759,7 +16789,7 @@ export class WorkflowEditor extends EditorPane {
 					this._isDraggingLinkSegment = null;
 					e.stopPropagation();
 					e.preventDefault();
-					const curMid = this._computeMidpointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, link.waypoints);
+					const curMid = this._computeMidpointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, this._linkWaypoints(link));
 					this._showLinkInlineEditor(link, curMid.x, curMid.y);
 					return;
 				}
@@ -16767,7 +16797,7 @@ export class WorkflowEditor extends EditorPane {
 					const rect = this._canvas.getBoundingClientRect();
 					const mouseX = (e.clientX - rect.left) / this._zoomLevel;
 					const mouseY = (e.clientY - rect.top) / this._zoomLevel;
-					const orthoPts = this._computeOrthogonalWaypoints(x1, y1, fromPort, x2, y2, toPort, link.waypoints);
+					const orthoPts = this._computeOrthogonalWaypoints(x1, y1, fromPort, x2, y2, toPort, this._linkWaypoints(link));
 					const segIdx = this._findClosestSegmentOnWaypoints(orthoPts, mouseX, mouseY);
 					this._startLinkSegmentDrag(e, link, orthoPts, segIdx, mouseX, mouseY, false);
 				}
@@ -16809,7 +16839,7 @@ export class WorkflowEditor extends EditorPane {
 			let renderedLabelPt: { x: number; y: number } | undefined;
 			if (link.label) {
 				// UI-118: the place worked out by placeLinkLabels (off nodes and other labels; a dragged place is kept)
-				const labelPt = labelPlaces.get(link.id) ?? this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, 0.5, link.waypoints);
+				const labelPt = labelPlaces.get(link.id) ?? this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, 0.5, this._linkWaypoints(link));
 				renderedLabelPt = labelPt;
 
 				const dx = endCoords.x - startCoords.x;
@@ -16929,7 +16959,7 @@ export class WorkflowEditor extends EditorPane {
 			// Render orthogonal segment drag handles so users can grab and pull any segment outward/inward
 			const segmentHandles: HTMLElement[] = [];
 			if (routingMode === 'orthogonal') {
-				const orthoPts = this._computeOrthogonalWaypoints(x1, y1, fromPort, x2, y2, toPort, link.waypoints);
+				const orthoPts = this._computeOrthogonalWaypoints(x1, y1, fromPort, x2, y2, toPort, this._linkWaypoints(link));
 				for (let segIdx = 0; segIdx < orthoPts.length - 1; segIdx++) {
 					const pA = orthoPts[segIdx];
 					const pB = orthoPts[segIdx + 1];
@@ -16971,7 +17001,7 @@ export class WorkflowEditor extends EditorPane {
 								this._saveFlowchartData();
 								this._drawLinks();
 							} else {
-								const curMid = this._computeMidpointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, link.waypoints);
+								const curMid = this._computeMidpointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, this._linkWaypoints(link));
 								this._showLinkInlineEditor(link, curMid.x, curMid.y);
 							}
 							return;
@@ -16990,7 +17020,7 @@ export class WorkflowEditor extends EditorPane {
 							this._saveFlowchartData();
 							this._drawLinks();
 						} else {
-							const curMid = this._computeMidpointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, link.waypoints);
+							const curMid = this._computeMidpointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, this._linkWaypoints(link));
 							this._showLinkInlineEditor(link, curMid.x, curMid.y);
 						}
 					};

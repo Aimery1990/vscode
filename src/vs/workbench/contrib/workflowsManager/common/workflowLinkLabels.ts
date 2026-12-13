@@ -351,6 +351,8 @@ export interface ILinkLabelPlacementLink {
 	readonly toPort?: WfPort;
 	readonly routing?: 'orthogonal' | 'curved';
 	readonly waypoints?: readonly Pt[];
+	/** The line style ('arrow-single' / 'arrow-double' stop the line 8px before an arrow port). */
+	readonly style?: string;
 	readonly label?: string;
 	readonly labelPosition?: number;
 	/** Set (with `labelPosition`) when the place was worked out by AnyAgent, not chosen by a person. */
@@ -390,6 +392,11 @@ export interface ILinkLabelPlacementOptions {
 	readonly status?: (link: ILinkLabelPlacementLink) => string | undefined;
 	/** The size to plan with, given the estimated one (the editor passes a larger size it measured). */
 	readonly size?: (link: ILinkLabelPlacementLink, estimated: { width: number; height: number }) => { width: number; height: number };
+	/**
+	 * UI-119: the lines that go around nodes (`routeLinks`), by link id; a label belongs on the line as it is drawn.
+	 * A link with waypoints of its own (shaped by a person) keeps them.
+	 */
+	readonly routes?: ReadonlyMap<string, readonly Pt[]>;
 }
 
 type Box = { x: number; y: number; w: number; h: number };
@@ -499,7 +506,8 @@ export function placeLinkLabels(nodes: readonly (IWfBox & { readonly id: string 
 			status: options.status?.(link)
 		});
 		const size = options.size ? options.size(link, est) : est;
-		const path = linePath(s, fromPort, e, toPort, options.routing(link), link.waypoints);
+		const ownWaypoints = link.waypoints && link.waypoints.length >= 2 ? link.waypoints : undefined;
+		const path = linePath(s, fromPort, e, toPort, options.routing(link), ownWaypoints ?? options.routes?.get(link.id));
 		if (isManualLabelPosition(link)) {
 			const t = Math.max(0, Math.min(1, link.labelPosition as number));
 			const p = path.at(t);

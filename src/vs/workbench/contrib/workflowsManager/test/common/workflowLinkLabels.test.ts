@@ -7,6 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { estimateLinkLabelSize, ILinkLabelPlacementLink, IPlacedLinkLabel, isManualLabelPosition, linkPointAt, personLabelPosition, placeLinkLabels, portCoords, closestPorts } from '../../common/workflowLinkLabels.js';
 import { applyWorkflowEdits } from '../../common/workflowAiCanvas.js';
 import { normalizeWorkflowFlowchart, workflowForWeb } from '../../../anyagentWeb/common/anyagentWebWorkflow.js';
+import { routeLinks } from '../../common/workflowLinkRouting.js';
 
 /*
  * UI-118 (ANYAG-0634): condition labels of the workflow canvas avoid nodes and each other; a place a person dragged a
@@ -168,7 +169,8 @@ suite('UI-118 workflow link label placement', () => {
 		assert.strictEqual(keep.labelPosition, 0.42);
 		assert.strictEqual(keep.labelPositionAuto, undefined);
 		const web = normalizeWorkflowFlowchart(r.data);
-		const places = placeLinkLabels(web.nodes, web.links, orth);
+		// UI-119: on the lines as drawn (routed around nodes)
+		const places = placeLinkLabels(web.nodes, web.links, { ...orth, routes: routeLinks(web.nodes, web.links, orth) });
 		for (const l of links.filter(x => x.id !== 'keep')) {
 			assert.strictEqual(l.labelPositionAuto, true);
 			assert.strictEqual(l.labelPosition, places.get(String(l.id))!.t);
@@ -178,7 +180,8 @@ suite('UI-118 workflow link label placement', () => {
 	test('AnyAgent Web gets the same label places as the canvas', () => {
 		const raw = { nodes: CI146_NODES.map(n => ({ ...n, type: 'round-rect', label: n.id })), links: CI146_LINKS, routingMode: 'orthogonal' };
 		const data = normalizeWorkflowFlowchart(raw);
-		const places = placeLinkLabels(data.nodes, data.links, orth);
+		// UI-119: on the lines as drawn (routed around nodes)
+		const places = placeLinkLabels(data.nodes, data.links, { ...orth, routes: routeLinks(data.nodes, data.links, orth) });
 		const edges = (workflowForWeb(data, undefined, t => t).edges as { id: string; label?: { x: number; y: number } }[]).filter(e => e.label);
 		assert.strictEqual(edges.length, places.size);
 		for (const e of edges) {

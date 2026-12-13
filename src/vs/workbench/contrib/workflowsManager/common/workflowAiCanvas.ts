@@ -26,6 +26,7 @@ import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecr
 import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
+import { routeLinks } from './workflowLinkRouting.js';
 
 type Json = Record<string, unknown>;
 
@@ -895,6 +896,7 @@ export function placeEditedLinkLabels(data: { nodes: Json[]; links: Json[]; rout
 		toPort: PORT_NAMES.has(String(l.toPort)) ? l.toPort as WfPort : undefined,
 		routing: l.routing === 'curved' || l.routing === 'orthogonal' ? l.routing : undefined,
 		waypoints: Array.isArray(l.waypoints) ? (l.waypoints as Json[]).filter(p => isRecord(p) && typeof p.x === 'number' && typeof p.y === 'number').map(p => ({ x: p.x as number, y: p.y as number })) : undefined,
+		style: typeof l.style === 'string' ? l.style : undefined,
 		label: str(l.label),
 		labelPosition: typeof l.labelPosition === 'number' ? l.labelPosition : undefined,
 		labelPositionAuto: l.labelPositionAuto === true || undefined,
@@ -902,7 +904,9 @@ export function placeEditedLinkLabels(data: { nodes: Json[]; links: Json[]; rout
 		labelHeight: typeof l.labelHeight === 'number' ? l.labelHeight : undefined
 	}));
 	const canvasRouting = data.routingMode === 'curved' ? 'curved' : 'orthogonal';
-	const places = placeLinkLabels(nodes, links, { routing: l => l.routing || canvasRouting });
+	const routing = (l: ILinkLabelPlacementLink) => l.routing || canvasRouting;
+	// UI-119: a label belongs on the line as the canvas draws it (routed around nodes)
+	const places = placeLinkLabels(nodes, links, { routing, routes: routeLinks(nodes, links, { routing }) });
 	for (const l of data.links) {
 		if (!labelled.has(String(l.id)) || isManualLabelPosition(l)) {
 			continue;
