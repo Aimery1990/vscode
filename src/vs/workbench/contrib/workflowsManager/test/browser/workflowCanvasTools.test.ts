@@ -160,23 +160,23 @@ suite('CI-144 AI builds workflow canvases', () => {
 				{ op: 'add_node', id: 'b', title: 'B' }
 			]
 		});
-		assert.match(r.error!, /^Operation 3 \(add_link\): no node 'does_not_exist'\..*Nothing was changed\.$/s);
+		assert.match(String(r.error), /^Operation 3 \(add_link\): no node 'does_not_exist'\..*Nothing was changed\.$/s);
 		assert.strictEqual((await fs.readFile(flowchart('CIW-0002'))).value.toString(), before);
 		const dup = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0002', operations: [{ op: 'add_node', id: 'start', title: 'Again' }] });
-		assert.match(dup.error!, /a node with id 'start' already exists/);
+		assert.match(String(dup.error), /a node with id 'start' already exists/);
 		const unknownKey = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0002', operations: [{ op: 'add_link', from: 'start', to: 'n1', label: 'x' }] });
-		assert.match(unknownKey.error!, /add_link does not take "label"\. It takes: id, from, to, condition/);
+		assert.match(String(unknownKey.error), /add_link does not take "label"\. It takes: id, from, to, condition/);
 		const secret = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0002', operations: [{ op: 'add_card', node: 'n1', type: 'http_request', title: 'Call API', settings: { httpUrl: 'https://example.com', httpAuthToken: SECRET } }] });
-		assert.match(secret.error!, /httpAuthToken' must reference a credential/);
+		assert.match(String(secret.error), /httpAuthToken' must reference a credential/);
 		assert.strictEqual((await fs.readFile(flowchart('CIW-0002'))).value.toString(), before);
 		const notWorkflow = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0005', operations: [{ op: 'add_node', title: 'X' }] });
-		assert.match(notWorkflow.error!, /CIW-0005 is a task ticket, not a workflow/);
+		assert.match(String(notWorkflow.error), /CIW-0005 is a task ticket, not a workflow/);
 	});
 
 	test('edit: a locked canvas is refused with a clear message and stays as it is', async () => {
 		const before = (await fs.readFile(flowchart('CIW-0006'))).value.toString();
 		const r = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0006', operations: [{ op: 'add_node', title: 'Fetch' }] });
-		assert.match(r.error!, /Workflow CIW-0006 is locked \(locked by Tester at 2026-12-13T00:00:00Z\), so its canvas cannot be changed; nothing was changed\. Ask the user to unlock it with the Lock button/);
+		assert.match(String(r.error), /Workflow CIW-0006 is locked \(locked by Tester at 2026-12-13T00:00:00Z\), so its canvas cannot be changed; nothing was changed\. Ask the user to unlock it with the Lock button/);
 		assert.strictEqual(r.data.locked, true);
 		assert.strictEqual((await fs.readFile(flowchart('CIW-0006'))).value.toString(), before);
 		const g = await invoke(new GetWorkflowTool(deps), { ticket_id: 'CIW-0006' });
