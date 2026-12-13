@@ -251,9 +251,11 @@ suite('CI-144 AI builds workflow canvases', () => {
 		assert.ok(w({ nodes: base, links: [{ id: '1', from: 's', to: 'a' }, { id: '2', from: 'a', to: 'a' }, { id: '3', from: 'a', to: 'e' }] }).includes('loop_without_condition'));
 		assert.ok(!w({ nodes: base, links: [{ id: '1', from: 's', to: 'a' }, { id: '2', from: 'a', to: 'a', label: 'i < 3' }, { id: '3', from: 'a', to: 'e', label: 'i >= 3' }] }).some(p => p.startsWith('loop')));
 		assert.ok(w({ nodes: base, links: [{ id: '1', from: 's', to: 'a' }, { id: '2', from: 'a', to: 'gone' }, { id: '3', from: 'a', to: 'e' }] }).includes('dangling_link'));
-		const pause = checkWorkflowGraph({ nodes: [base[0], n('r', 'Review JD'), base[2]], links: [{ id: '1', from: 's', to: 'r' }, { id: '2', from: 'r', to: 'e' }] });
 		// CI-145: words never make a run wait: a step that says a person acts but has no Action Buttons card is warned about
-		assert.match(pause.find(x => x.problem === 'person_step_without_buttons')!.message, /says a person should act \("review"\) but has no Action Buttons card, so runs do NOT stop there/);
+		// (CI-146: only once the flow has cards, and only for a clear phrase such as "Get approval")
+		const card = (id: string) => ({ pipeline: [{ id: `s_${id}`, type: 'component', component: { id: `c_${id}`, type: 'python', label: `Code ${id}`, pythonCode: 'OUTPUT = 1' } }] });
+		const pause = checkWorkflowGraph({ nodes: [base[0], n('p', 'Prepare', 'round-rect', card('p')), n('r', 'Get approval'), base[2]], links: [{ id: '1', from: 's', to: 'p' }, { id: '0', from: 'p', to: 'r' }, { id: '2', from: 'r', to: 'e' }] });
+		assert.match(pause.find(x => x.problem === 'person_step_without_buttons')!.message, /says a person should act \("Get approval"\) but has no Action Buttons card, so runs do NOT stop there/);
 		assert.ok(w({ nodes: [base[0], n('d', 'Ok?', 'diamond'), n('a', 'A'), base[2]], links: [{ id: '1', from: 's', to: 'd' }, { id: '2', from: 'd', to: 'a' }, { id: '3', from: 'd', to: 'e' }, { id: '4', from: 'a', to: 'e' }] }).includes('decision_without_conditions'));
 		const missing = checkWorkflowGraph({ nodes: [base[0], n('a', 'A', 'round-rect', { pipeline: [{ id: 's1', type: 'component', component: { id: 'c1', type: 'shell', label: 'Run' } }] }), base[2]], links: [{ id: '1', from: 's', to: 'a' }, { id: '2', from: 'a', to: 'e' }] });
 		assert.match(missing.find(x => x.problem === 'missing_setting')!.message, /Card 'Run' in node 'A' \(a\) has no shellScript yet/);
@@ -264,7 +266,7 @@ suite('CI-144 AI builds workflow canvases', () => {
 		assert.strictEqual(read[1].waits_for_person, true, 'an Action Buttons card does');
 		const withButtons = checkWorkflowGraph({ nodes: [base[0], n('r', 'Manager review', 'round-rect', { pipeline: [{ id: 's1', type: 'component', component: { id: 'c1', type: 'button_group', label: 'Review', buttons: [{ id: 'b1', label: 'Approve' }] } }] }), base[2]], links: [{ id: '1', from: 's', to: 'r' }, { id: '2', from: 'r', to: 'e' }] });
 		assert.ok(!withButtons.some(x => x.problem === 'person_step_without_buttons'), 'no warning when the step has buttons');
-		const described = checkWorkflowGraph({ nodes: [base[0], n('x', 'Send', 'round-rect', { description: 'The manager must approve the invoice first' }), base[2]], links: [{ id: '1', from: 's', to: 'x' }, { id: '2', from: 'x', to: 'e' }] });
+		const described = checkWorkflowGraph({ nodes: [base[0], n('x', 'Send', 'round-rect', { description: 'The manager must approve the invoice first', ...card('x') }), base[2]], links: [{ id: '1', from: 's', to: 'x' }, { id: '2', from: 'x', to: 'e' }] });
 		assert.ok(described.some(x => x.problem === 'person_step_without_buttons'), 'the description counts too');
 	});
 
@@ -281,6 +283,21 @@ suite('CI-144 AI builds workflow canvases', () => {
 		assert.ok(!(r2.data.warnings as Json[]).some(w => w.problem === 'person_step_without_buttons'));
 		assert.match(WORKFLOW_BUILD_GUIDANCE, /A run waits for a person ONLY at an Action Buttons card/);
 		assert.doesNotMatch(WORKFLOW_BUILD_GUIDANCE, /makes every run stop there/);
+	});
+
+	test('CI-146: the run engine\'s Sub-Workflow cycle check is reported by edit and get (sub_workflow_cycle)', async () => {
+		const roots: Json[] = [];
+		const cyc: IWorkflowCanvasToolDeps = { ...deps, checkCallCycle: async root => { roots.push(root as unknown as Json); return 'Recursive Sub-Workflow call: Screen applicants -> Score one CV -> Screen applicants.'; } };
+		const r = await invoke(new EditWorkflowTool(cyc), { ticket_id: 'CIW-0002', operations: [{ op: 'update_node', node: 'n1', title: 'Score' }] });
+		assert.strictEqual(r.error, undefined, r.text);
+		const w = (r.data.warnings as Json[]).find(x => x.problem === 'sub_workflow_cycle')!;
+		assert.match(String(w.message), /^A run will NOT start: Recursive Sub-Workflow call/);
+		assert.strictEqual(roots[0].kind, 'workflow');
+		assert.strictEqual(roots[0].label, 'CIW-0002');
+		const g = await invoke(new GetWorkflowTool(cyc), { ticket_id: 'CIW-0002' });
+		assert.ok((g.data.warnings as Json[]).some(x => x.problem === 'sub_workflow_cycle'));
+		const none = await invoke(new GetWorkflowTool({ ...deps, checkCallCycle: async () => undefined }), { ticket_id: 'CIW-0002' });
+		assert.ok(!(none.data.warnings as Json[]).some(x => x.problem === 'sub_workflow_cycle'));
 	});
 
 	test('layout: nodes without a position go under their parent, children side by side, never on an existing node', () => {

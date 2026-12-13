@@ -11,6 +11,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { ioContractBlocksRun, isRunEndNode, resolveWorkflowIoContract } from '../common/workflowIoContract.js';
 import { ICustomField, ICustomModule, IEntityPersistenceService, generateSmartPythonVarName, normalizeLegacyFieldTypes, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, sshTicketValueOutputText } from '../../entityPersistence/common/entityPersistence.js';
 import { IWorkflowExecutionService, IWorkflowResumeOptions, IWorkflowResumeOutcome, IWorkflowStopOutcome, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
 import { ISubWorkflowCallChain, SubWorkflowCallGraphRoot, checkSubWorkflowCall, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, findSubWorkflowCallCycle, findTemplateByTicketType, formatSubWorkflowCycleError, subWorkflowCallFrame, withSubWorkflowCallParentRun } from '../common/subWorkflowCallGraph.js';
@@ -62,8 +63,6 @@ import {
 	IWorkflowEngineOptions,
 	IWorkflowExecutionRun,
 	IWorkflowIOContract,
-	IWorkflowInputParamDef,
-	IWorkflowOutputDef,
 	IWorkflowLogEntry,
 	IWorkflowNodeExecutionState,
 	IWorkflowPathStep,
@@ -3739,11 +3738,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				for (const errMsg of ioContract.errors) {
 					this._emitLog(run, 'error', `[Workflow I/O Contract Error] ${errMsg}`);
 				}
-				const hasAnyIOComp = data.nodes.some(n => (n.pipeline || []).some(s => {
-					const t = s?.component?.type;
-					return t === 'parameters' || t === 'output';
-				}));
-				if (hasAnyIOComp) {
+				if (ioContractBlocksRun(data, ioContract)) {
 					throw new Error(ioContract.errors.join(' | '));
 				}
 			}
@@ -6507,245 +6502,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		return Array.from(map.values());
 	}
 
+	/** CI-146: the shared check (common/workflowIoContract.ts), also used by the AI canvas tools. */
 	public resolveWorkflowIOContract(data: IFlowchartData): IWorkflowIOContract {
-		const errors: string[] = [];
-		const inputs: IWorkflowInputParamDef[] = [];
-		const outputs: IWorkflowOutputDef[] = [];
-
-		if (!data || !Array.isArray(data.nodes) || data.nodes.length === 0) {
-			const msg = 'Workflow has no nodes; cannot determine unique Input or Output node.';
-			return {
-				isValid: false,
-				inputError: msg,
-				outputError: msg,
-				inputs,
-				outputs,
-				errors: [msg]
-			};
-		}
-
-		const nodes = data.nodes;
-		const links = Array.isArray(data.links) ? data.links : [];
-		const nodeById = new Map<string, IFlowchartNode>();
-		for (const n of nodes) {
-			nodeById.set(n.id, n);
-		}
-
-		const isPureStartCircle = (n: IFlowchartNode): boolean => {
-			const hasParamComp = (n.pipeline || []).some(s => s?.component?.type === 'parameters');
-			return !hasParamComp && n.type === 'circle' && /^\s*(start|begin|entry)\s*$/i.test(n.label || '');
-		};
-		const isPureEndCircle = (n: IFlowchartNode): boolean => {
-			const hasOutputComp = (n.pipeline || []).some(s => {
-				const t = s?.component?.type;
-				return t === 'output';
-			});
-			return !hasOutputComp && this._isEndNode(n);
-		};
-
-		// 1. Resolve Unique Input Node (first execution node of the workflow)
-		let inputNode: IFlowchartNode | undefined;
-		let inputError: string | undefined;
-
-		const incomingTargetIds = new Set(links.map(l => l.to));
-		const rootCandidates = nodes.filter(n => !incomingTargetIds.has(n.id) && n.type !== 'diamond' && !this._isEndNode(n));
-
-		let rootNode: IFlowchartNode | undefined;
-		if (rootCandidates.length === 1) {
-			rootNode = rootCandidates[0];
-		} else if (rootCandidates.length > 1) {
-			const explicitStarts = rootCandidates.filter(isPureStartCircle);
-			if (explicitStarts.length === 1) {
-				rootNode = explicitStarts[0];
-			} else {
-				const names = rootCandidates.map(n => `'${n.label || n.id}'`).join(', ');
-				inputError = `Ambiguous Workflow Input node: found ${rootCandidates.length} entry nodes (${names}). Ensure there is a single unique starting node.`;
-				errors.push(inputError);
-			}
-		} else {
-			inputError = 'Cannot uniquely determine Workflow Input node (no root entry node with 0 incoming links found).';
-			errors.push(inputError);
-		}
-
-		if (rootNode && !inputError) {
-			if (isPureStartCircle(rootNode)) {
-				const firstTargets = Array.from(new Set(
-					links.filter(l => l.from === rootNode!.id).map(l => l.to)
-				))
-					.map(id => nodeById.get(id))
-					.filter((n): n is IFlowchartNode => !!n && !isPureEndCircle(n));
-
-				if (firstTargets.length === 1) {
-					inputNode = firstTargets[0];
-				} else if (firstTargets.length > 1) {
-					const withInputs = firstTargets.filter(n => (n.pipeline || []).some(s => s?.component?.type === 'parameters'));
-					if (withInputs.length === 1) {
-						inputNode = withInputs[0];
-					} else {
-						const names = firstTargets.map(n => `'${n.label || n.id}'`).join(', ');
-						inputError = `Ambiguous Workflow Input node: Start node branches into ${firstTargets.length} nodes (${names}).`;
-						errors.push(inputError);
-					}
-				} else {
-					inputNode = rootNode;
-				}
-			} else {
-				inputNode = rootNode;
-			}
-		}
-
-		// Accumulate ALL parameters from ALL Inputs ('parameters') components inside the unique Input Node in order
-		if (inputNode) {
-			for (const step of (inputNode.pipeline || [])) {
-				const comp = step?.component;
-				if (comp && comp.type === 'parameters' && Array.isArray(comp.parameters)) {
-					for (const p of comp.parameters) {
-						const pName = (p?.name || '').trim();
-						if (!pName) {
-							continue;
-						}
-						inputs.push({
-							name: pName,
-							label: (p?.label || pName).trim(),
-							defaultValue: p?.defaultValue !== undefined && p?.defaultValue !== null ? String(p.defaultValue) : '',
-							options: Array.isArray(p?.options) ? [...p.options] : undefined,
-							description: p?.description || undefined,
-							componentId: comp.id || step.id,
-							componentLabel: comp.label || 'Inputs'
-						});
-					}
-				}
-			}
-		}
-
-		// 2. Resolve Unique Output Node (last executable node of the workflow; anything placed AFTER End is ignored)
-		let outputNode: IFlowchartNode | undefined;
-		let outputError: string | undefined;
-
-		// Compute reachable executable subgraph starting from root(s), strictly stopping at End nodes
-		const executableNodeIds = new Set<string>();
-		const bfsQueue: string[] = rootNode ? [rootNode.id] : rootCandidates.map(n => n.id);
-		for (const seedId of bfsQueue) {
-			executableNodeIds.add(seedId);
-		}
-		while (bfsQueue.length > 0) {
-			const currId = bfsQueue.shift()!;
-			const currNode = nodeById.get(currId);
-			if (!currNode || this._isEndNode(currNode)) {
-				// Stop traversal at End node — nodes placed after End are never executed
-				continue;
-			}
-			for (const l of links) {
-				if (l.from === currId && !executableNodeIds.has(l.to)) {
-					executableNodeIds.add(l.to);
-					bfsQueue.push(l.to);
-				}
-			}
-		}
-
-		const activeNodes = executableNodeIds.size > 0
-			? nodes.filter(n => executableNodeIds.has(n.id))
-			: nodes;
-		const activeOutgoingSourceIds = new Set(
-			links.filter(l => executableNodeIds.has(l.from) && executableNodeIds.has(l.to)).map(l => l.from)
-		);
-		const terminalSet = new Map<string, IFlowchartNode>();
-		for (const n of activeNodes) {
-			if (isPureEndCircle(n)) {
-				// Trace executable predecessors of End circle as terminal execution nodes
-				for (const l of links) {
-					if (l.to === n.id && executableNodeIds.has(l.from)) {
-						const pred = nodeById.get(l.from);
-						if (pred && !isPureStartCircle(pred) && !isPureEndCircle(pred)) {
-							terminalSet.set(pred.id, pred);
-						}
-					}
-				}
-			} else if (!activeOutgoingSourceIds.has(n.id) && n.type !== 'diamond' && !isPureStartCircle(n)) {
-				terminalSet.set(n.id, n);
-			}
-		}
-		const pureEndNodes = activeNodes.filter(isPureEndCircle);
-		const terminalNodes = Array.from(terminalSet.values());
-		const nodesWithOutputComp = activeNodes.filter(n => !isPureEndCircle(n) && (n.pipeline || []).some(s => {
-			const t = s?.component?.type;
-			return t === 'output';
-		}));
-
-		if (terminalNodes.length === 1) {
-			outputNode = terminalNodes[0];
-		} else if (terminalNodes.length > 1) {
-			const terminalsWithOutput = terminalNodes.filter(n => (n.pipeline || []).some(s => {
-				const t = s?.component?.type;
-				return t === 'output';
-			}));
-			if (terminalsWithOutput.length === 1) {
-				outputNode = terminalsWithOutput[0];
-			} else if (nodesWithOutputComp.length === 1) {
-				outputNode = nodesWithOutputComp[0];
-			} else if (nodesWithOutputComp.length === 0) {
-				// Void workflow/sub-workflow (no Output components): multiple branches converging on End is completely valid
-				outputNode = pureEndNodes.length === 1 ? pureEndNodes[0] : undefined;
-			} else {
-				const names = (terminalsWithOutput.length > 1 ? terminalsWithOutput : nodesWithOutputComp)
-					.map(n => `'${n.label || n.id}'`)
-					.join(', ');
-				outputError = `Ambiguous Workflow Output node: found ${nodesWithOutputComp.length} output nodes (${names}). Ensure there is a single unique final Output node.`;
-				errors.push(outputError);
-			}
-		} else {
-			if (nodesWithOutputComp.length === 1) {
-				outputNode = nodesWithOutputComp[0];
-			} else if (nodesWithOutputComp.length > 1) {
-				const names = nodesWithOutputComp.map(n => `'${n.label || n.id}'`).join(', ');
-				outputError = `Ambiguous Workflow Output node: found ${nodesWithOutputComp.length} nodes with Output components (${names}).`;
-				errors.push(outputError);
-			} else if (pureEndNodes.length === 1) {
-				outputNode = pureEndNodes[0];
-			}
-		}
-
-		// Accumulate ALL enabled output specs from ALL Output ('output') components inside the unique Output Node in order
-		if (outputNode) {
-			for (const step of (outputNode.pipeline || [])) {
-				const comp = step?.component;
-				if (comp && (comp.type === 'output') && Array.isArray(comp.outputSpecs)) {
-					for (const spec of comp.outputSpecs) {
-						if (!spec || spec.enabled === false) {
-							continue;
-						}
-						const label = (spec.label || spec.varName || spec.fieldKey || '').trim();
-						if (!label) {
-							continue;
-						}
-						const varName = (spec.varName || '').trim() || generateSmartPythonVarName(label);
-						outputs.push({
-							label,
-							fieldKey: spec.fieldKey || label,
-							varName,
-							defaultFormat: spec.defaultFormat || (spec.isCustom ? 'json' : 'table'),
-							sourceExpression: spec.sourceExpression || undefined,
-							isCustom: Boolean(spec.isCustom),
-							componentId: comp.id || step.id,
-							componentLabel: comp.label || 'Output'
-						});
-					}
-				}
-			}
-		}
-
-		return {
-			isValid: errors.length === 0,
-			inputNodeId: inputNode?.id,
-			inputNodeLabel: inputNode?.label || inputNode?.id,
-			inputError,
-			inputs,
-			outputNodeId: outputNode?.id,
-			outputNodeLabel: outputNode?.label || outputNode?.id,
-			outputError,
-			outputs,
-			errors
-		};
+		return resolveWorkflowIoContract(data);
 	}
 
 	public async getWorkflowIOContract(workflowUri: URI | string): Promise<IWorkflowIOContract> {
@@ -6802,9 +6561,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	}
 
 	private _isEndNode(node: IFlowchartNode): boolean {
-		const label = (node.label || '').trim().toLowerCase();
-		return (node.type === 'circle' && (label === 'end' || label === 'stop' || label === 'exit' || label === 'finish')) ||
-			label === 'end' || label === 'stop' || label === 'finish' || label === 'exit' || label === 'quit';
+		return isRunEndNode(node);
 	}
 
 	private async _loadFlowchartData(uriStr: string, options?: IWorkflowEngineOptions): Promise<IFlowchartData | undefined> {

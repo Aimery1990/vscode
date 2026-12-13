@@ -16,7 +16,8 @@ import { readCanvasLock } from '../../common/workflowCanvasLock.js';
 import { IWorkflowIOContract } from '../../common/workflowExecutionModel.js';
 import { isWorkflowTicketType } from '../../common/workflowTicketRun.js';
 import { applySubWorkflowMetadataToTicketMd, buildSubWorkflowTicketMetadata, getSubWorkflowDefinitionUri, normalizeSubWorkflowDefinition, serializeSubWorkflowDefinition } from '../../common/subWorkflowTicket.js';
-import { aiWorkflowCardTypes, applyWorkflowEdits, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
+import { aiWorkflowCardTypes, applyWorkflowEdits, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, IAiWorkflowWarning, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
+import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite } from '../workflowCanvasLockGuard.js';
 
@@ -49,6 +50,31 @@ export interface IWorkflowCanvasToolDeps {
 	/** The inputs / outputs of a Sub-Workflow from its nodes (the run engine's `resolveWorkflowIOContract`). */
 	readonly resolveIOContract?: (data: { nodes: unknown[]; links: unknown[] }) => Pick<IWorkflowIOContract, 'inputs' | 'outputs'>;
 	readonly listCredentialNames?: () => Promise<readonly IWorkflowContextCredentialNames[]>;
+	/** CI-146: the run engine's Sub-Workflow call-cycle check (`checkSubWorkflowCallCycle`): a cycle stops every run. */
+	readonly checkCallCycle?: (root: SubWorkflowCallGraphRoot, contextUri: string, workspaceUri: URI) => Promise<string | undefined>;
+}
+
+/**
+ * CI-146: the warnings of a canvas (checkWorkflowGraph) plus the run engine's Sub-Workflow call-cycle check, which needs
+ * the other Sub-Workflows (files) and so is not part of the pure check.
+ */
+async function canvasWarnings(deps: IWorkflowCanvasToolDeps, target: IWorkflowTarget, data: unknown): Promise<IAiWorkflowWarning[]> {
+	const warnings = checkWorkflowGraph(data);
+	if (deps.checkCallCycle) {
+		try {
+			const nodes = (data as { nodes?: unknown })?.nodes;
+			const root: SubWorkflowCallGraphRoot = target.kind === 'sub_workflow'
+				? { kind: 'sub_workflow', key: target.ticketId }
+				: { kind: 'workflow', key: target.folder.toString(), label: target.ticketId, nodes: Array.isArray(nodes) ? nodes : [] };
+			const cycle = await deps.checkCallCycle(root, target.folder.toString(), target.workspaceUri);
+			if (cycle) {
+				warnings.push({ problem: 'sub_workflow_cycle', message: `A run will NOT start: ${cycle} Remove the Call Sub-Workflow card that closes the loop.` });
+			}
+		} catch {
+			// the check is best effort; a run checks again
+		}
+	}
+	return warnings;
 }
 
 const WORKSPACE_ID_DESCRIPTION = 'The workspace: its code (e.g. \'FNDJ1\'), root ticket ID, name or absolute folder path. Optional: left out, it is found from the ticket ID\'s prefix, else the current workspace is used.';
@@ -167,6 +193,7 @@ export class GetWorkflowTool implements IToolImpl {
 				return toolError(`The canvas file of ${target.ticketId} (${target.fileUri.path.split('/').slice(-2).join('/')}) is not valid JSON; open the workflow on the canvas to repair it.`);
 			}
 			const described = describeWorkflowForAi(file.raw ?? { nodes: [], links: [] }, target.kind);
+			described.warnings = await canvasWarnings(this.deps, target, file.raw ?? { nodes: [], links: [] });
 			return toolResult({
 				ticket_id: target.ticketId,
 				...(file.exists ? {} : { note: 'This workflow has no canvas file yet: it is empty. anyagent_edit_workflow creates it (with a Start node when you add none).' }),
@@ -195,7 +222,7 @@ const EDIT_DESCRIPTION = [
 	'SKELETON: when the user asks only for the flow / the frame / the logic, add nodes with a title and a description and link them, without cards; the cards can be added later.',
 	'Link conditions: no condition on all outgoing links of a node = they all run at the same time; "fail" / "no" / "reject" / "false" = only when the node before failed or was rejected (the error branch); "yes" / "ok" / "always" / "success" / "true" / "pass" / "continue" always pass; other text is a Python expression over the variables, e.g. "attempt < 3". A loop is a link back to an earlier node: give it an exit (a conditioned link out, e.g. "attempt >= 3") and a conditioned link back (e.g. "attempt < 3").',
 	'IMPORTANT run rule: a run waits for a person ONLY at an Action Buttons card (type button_group); a node title or description never makes it wait (a step titled "Manager review" without buttons runs straight through). Where a person must approve or confirm, add an Action Buttons card to that step, e.g. {"op": "add_card", "node": "review", "type": "button_group", "title": "Review", "settings": {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "Approve the release?"}}, and branch with link conditions @review == \'Approve\' / @review == \'Reject\'. The card setting "Let the AI press these buttons" (allowAiPress) is the user\'s choice (default off) and cannot be set by the AI.',
-	'Returns: done (what each operation did), created (the ids of new nodes, links and cards with their variables), the nodes and links after the change, and warnings (no Start, unreachable nodes, dead ends, loops without an exit or without conditions, steps described as needing a person that have no Action Buttons card, cards missing a required setting, two cards with the same variable). Fix the warnings that are mistakes with another call.'
+	'Returns: done (what each operation did), created (the ids of new nodes, links and cards with their variables), moved_down_to_avoid_overlap (nodes pushed down because a node above grew), the nodes and links after the change, and warnings (no Start, unreachable nodes, dead ends, loops without an exit or without conditions, steps that say a person must act but have no Action Buttons card, cards missing a required setting, two cards with the same variable, and the problems that stop every run before it starts: more than one Output node (multiple_outputs), no single first step for the Inputs (unclear_input), a Sub-Workflow calling itself (sub_workflow_cycle)). Fix the warnings that are mistakes with another call; a warning that says "A run will NOT start" is always a mistake.'
 ].join('\n');
 
 export class EditWorkflowTool implements IToolImpl {
@@ -297,7 +324,7 @@ export class EditWorkflowTool implements IToolImpl {
 				await this._writeSubWorkflow(target, base, next);
 			}
 			await this._log(target, params?.worklog_record, result.done);
-			const warnings = checkWorkflowGraph(next);
+			const warnings = await canvasWarnings(this.deps, target, next);
 			const summary = {
 				success: true,
 				ticket_id: target.ticketId,
@@ -305,6 +332,7 @@ export class EditWorkflowTool implements IToolImpl {
 				done: result.done,
 				created: result.created,
 				...(result.placed.length ? { placed_automatically: result.placed } : {}),
+				...(result.moved.length ? { moved_down_to_avoid_overlap: result.moved } : {}),
 				nodes: next.nodes.map(n => ({ id: String(n.id), title: String(n.label), shape: n.type === 'diamond' ? 'decision' : n.type === 'circle' ? String(n.label).trim().toLowerCase() === 'start' ? 'start' : 'end' : 'step', cards: Array.isArray(n.pipeline) ? n.pipeline.length : 0, ...(typeof n.description === 'string' ? { description: n.description } : {}) })),
 				links: next.links.map(l => ({ id: String(l.id), from: String(l.from), to: String(l.to), ...(typeof l.label === 'string' && l.label ? { condition: l.label } : {}) })),
 				warnings

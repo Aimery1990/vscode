@@ -24,6 +24,7 @@ import { coerceComponentConfigValue, validateComponentConfig } from '../../custo
 import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { readCanvasLock } from './workflowCanvasLock.js';
+import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 
 type Json = Record<string, unknown>;
 
@@ -53,11 +54,27 @@ export const AI_NODE_SHAPES: Readonly<Record<string, WorkflowNodeShape>> = {
 };
 
 /**
- * CI-145: words in a node's title or description that say a person should act at that step (approve, review, confirm
- * ...). They never make a run wait (only an Action Buttons card does); the AI is warned when such a step has no
- * Action Buttons card, because runs then go straight through it.
+ * CI-145 / CI-146: phrases in a node's title or description that clearly say a PERSON must act at that step. They
+ * never make a run wait (only an Action Buttons card does); the AI is warned when such a step has no Action Buttons
+ * card, because runs then go straight through it. CI-146: bare words ("approval", "review" ...) are not enough any
+ * more: they appeared in decision nodes ("route on flagged_count ... wait for approval") and in steps that only
+ * mention an approval ("email the summary after approval"), and the model rewrote good descriptions to dodge them.
  */
-export const PERSON_STEP_WORDS: readonly string[] = ['approve', 'approval', 'review', 'confirm', 'sign off', 'sign-off', 'human', 'manual', 'by hand', 'a person'];
+const PERSON_ACT_WHO = '(?:the |a |an |your |my )?(?:user|person|human|manager|owner|reviewer|approver|operator|someone|admin|boss|team lead)';
+export const PERSON_STEP_PATTERNS: readonly RegExp[] = [
+	// "wait for the manager", "waits for your approval", "wait for a person to confirm"
+	new RegExp(`\\bwait(?:s|ing)? (?:here )?for (?:${PERSON_ACT_WHO}|(?:the |a |your |my )?(?:approval|sign[- ]?off|confirmation|review|decision))\\b`, 'i'),
+	// "ask the user to approve", "asks the manager to confirm"
+	new RegExp(`\\bask(?:s|ing)? ${PERSON_ACT_WHO} to (?:approve|confirm|review|check|decide|sign)`, 'i'),
+	// "the manager approves", "a person must confirm", "user should review"
+	new RegExp(`\\b${PERSON_ACT_WHO} (?:must |should |will |has to |needs to |can )?(?:approves?|confirms?|reviews?|signs? off|decides?|clicks?|presses?)\\b`, 'i'),
+	// "manual approval", "human review", "manager's sign-off", "approval by the manager"
+	new RegExp(`\\b(?:manual|human|manager'?s?|person'?s?|user'?s?) (?:approval|review|sign[- ]?off|confirmation)\\b`, 'i'),
+	new RegExp(`\\b(?:approval|sign[- ]?off|confirmation) (?:by|from) ${PERSON_ACT_WHO}\\b`, 'i'),
+	// a title that is the person's task: "Get approval", "Request sign-off", "Approve orders", "Approval"
+	/^\s*(?:get|ask for|request|wait for|await|obtain|collect)\s+(?:\w+\s+)?(?:approval|sign[- ]?off|confirmation|review)\b/i,
+	/^\s*(?:approve|approval)\b/i
+];
 
 /** Link conditions that always pass / pass only when the node before failed or was rejected (`_evaluateCondition`). */
 export const ALWAYS_CONDITIONS: readonly string[] = ['true', 'yes', 'success', 'pass', 'continue', 'ok', 'always'];
@@ -74,10 +91,19 @@ export function isEndNode(n: { type?: unknown; label?: unknown }): boolean {
 	return END_TITLES.has(String(n.label ?? '').trim().toLowerCase());
 }
 
-/** CI-145: the words of PERSON_STEP_WORDS in a text (a node's title and description). */
-export function personStepWords(text: string): string[] {
-	const lower = text.toLowerCase();
-	return PERSON_STEP_WORDS.filter(w => lower.includes(w));
+/**
+ * CI-146: the phrase of a node that says a person must act there ("" when none). The title is checked on its own (a
+ * title like "Get approval" is the step's task), the description for the clear phrases of PERSON_STEP_PATTERNS.
+ */
+export function personStepPhrase(title: string, description = ''): string {
+	for (const [i, re] of PERSON_STEP_PATTERNS.entries()) {
+		const titleOnly = i >= PERSON_STEP_PATTERNS.length - 2;
+		const m = re.exec(title) ?? (titleOnly ? null : re.exec(description));
+		if (m) {
+			return m[0].trim();
+		}
+	}
+	return '';
 }
 
 /** CI-145: whether a node holds an enabled Action Buttons card (the only thing that makes a run wait for a person). */
@@ -180,7 +206,7 @@ export interface IAiWorkflowLink {
 }
 
 export interface IAiWorkflowWarning {
-	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step';
+	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step' | 'multiple_outputs' | 'unclear_input' | 'sub_workflow_cycle';
 	readonly message: string;
 	readonly node?: string;
 	readonly link?: string;
@@ -422,16 +448,19 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 			warnings.push({ problem: 'loop_without_condition', node: loop[0], message: `The loop ${names} has no condition on its links: the way back and the way out both run every time, so it never stops. Put a condition on the link back (e.g. "i < 3") and the opposite one on the way out (e.g. "i >= 3").` });
 		}
 	}
+	const skeleton = !data.nodes.some(n => Array.isArray(n.pipeline) && n.pipeline.length > 0);
 	for (const n of data.nodes) {
 		const id = String(n.id);
 		const outs = data.links.filter(l => String(l.from) === id && byId.has(String(l.to)));
 		if (n.type === 'diamond' && outs.length >= 2 && outs.every(l => !String(l.label ?? '').trim())) {
 			warnings.push({ problem: 'decision_without_conditions', node: id, message: `Decision ${title(id)} has ${outs.length} outgoing links without conditions: all of them run at the same time. Write a condition on each link.` });
 		}
-		if (n.type !== 'circle' && !hasButtonCard(n) && !runsOtherTickets(n)) {
-			const words = personStepWords(`${String(n.label ?? '')}\n${String(n.description ?? '')}`);
-			if (words.length > 0) {
-				warnings.push({ problem: 'person_step_without_buttons', node: id, message: `Node ${title(id)} says a person should act ("${words.join('", "')}") but has no Action Buttons card, so runs do NOT stop there: a title or description never makes a run wait. If a person should approve or confirm here, add an Action Buttons card (type button_group, e.g. buttons Approve / Reject) and branch on its variable; otherwise ignore this warning.` });
+		// CI-146: not on a skeleton (no card anywhere yet: a step may only describe what a person will do), not on a
+		// decision (it routes on a value), and only for a clear phrase (personStepPhrase), never a bare word
+		if (!skeleton && n.type !== 'circle' && n.type !== 'diamond' && !hasButtonCard(n) && !runsOtherTickets(n)) {
+			const phrase = personStepPhrase(String(n.label ?? ''), String(n.description ?? ''));
+			if (phrase) {
+				warnings.push({ problem: 'person_step_without_buttons', node: id, message: `Node ${title(id)} says a person should act ("${phrase}") but has no Action Buttons card, so runs do NOT stop there: a title or description never makes a run wait. If a person should approve or confirm here, add an Action Buttons card (type button_group, e.g. buttons Approve / Reject) and branch on its variable; otherwise reword the title or description.` });
 			}
 		}
 	}
@@ -466,7 +495,29 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 			}
 		}
 	}
+	warnings.push(...runBlockingContractWarnings(data));
 	return warnings;
+}
+
+/**
+ * CI-146: the checks that stop a run before it starts, from the run engine's own code (workflowIoContract.ts, the same
+ * check as the canvas' WORKFLOW I/O CONTRACT panel): with an Inputs or Output card in the workflow, a full run needs
+ * ONE Input node and ONE final Output node.
+ */
+function runBlockingContractWarnings(data: { nodes: Json[]; links: Json[] }): IAiWorkflowWarning[] {
+	const canvas = data as unknown as IIoContractCanvas;
+	const contract = resolveWorkflowIoContract(canvas);
+	if (!ioContractBlocksRun(canvas, contract)) {
+		return [];
+	}
+	const out: IAiWorkflowWarning[] = [];
+	if (contract.outputError) {
+		out.push({ problem: 'multiple_outputs', message: `A run will NOT start: ${contract.outputError} (the canvas' WORKFLOW I/O CONTRACT shows ERROR). Keep the Output card in ONE final step: let the branches meet in one last step that holds the Output card, and report errors in the other branch without an Output card (e.g. a Display or Python card).` });
+	}
+	if (contract.inputError) {
+		out.push({ problem: 'unclear_input', message: `A run will NOT start: ${contract.inputError} (the canvas' WORKFLOW I/O CONTRACT shows ERROR). Link Start to ONE first step and put the Inputs card there.` });
+	}
+	return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -488,6 +539,8 @@ export interface IWorkflowEditResult {
 	readonly created: { readonly nodes: Record<string, string>; readonly links: string[]; readonly cards: { readonly node: string; readonly card: string; readonly title: string; readonly variable?: string }[] };
 	/** Node ids placed automatically (no position given). */
 	readonly placed: string[];
+	/** CI-146: node ids moved down so that no two nodes overlap (a node grew when cards were added, ...). */
+	readonly moved: string[];
 }
 
 export interface IWorkflowEditOptions {
@@ -789,6 +842,72 @@ function placeNewNodes(data: { nodes: Json[]; links: Json[] }, pending: Set<stri
 	return placed;
 }
 
+/** Space between a node and the node pushed down under it. */
+const PUSH_GAP = 40;
+
+/**
+ * CI-146: after an edit no node may overlap another one that this edit created, resized or moved. Nodes grow when
+ * cards are added (stepHeight: the same size rule as the canvas' description editor) but keep their place, so the node
+ * under a grown one could end up under it. Going top to bottom, a node that overlaps one above it (and one of the two
+ * was touched by this edit) is pushed straight down below it; nothing moves sideways and nodes that overlap nothing
+ * stay where people put them. A pushed node counts as touched, so the nodes under it move down in turn.
+ */
+export function separateOverlappingNodes(data: { nodes: Json[] }, touched: Set<string>): string[] {
+	const moved: string[] = [];
+	const order = [...data.nodes].sort((a, b) => Number(a.y) - Number(b.y) || Number(a.x) - Number(b.x));
+	const settled: Json[] = [];
+	for (const node of order) {
+		const id = String(node.id);
+		let guard = 0;
+		for (; ;) {
+			const hit = settled.find(o => overlaps(o, node) && (touched.has(id) || touched.has(String(o.id))));
+			if (!hit || guard++ > 500) {
+				break;
+			}
+			node.y = Math.round(Number(hit.y) + Number(hit.height) + PUSH_GAP);
+			touched.add(id);
+			if (!moved.includes(id)) {
+				moved.push(id);
+			}
+		}
+		settled.push(node);
+	}
+	return moved;
+}
+
+/** Where the conditions of several links leaving one node sit along their lines (0 = start, 1 = end; 0.5 = middle). */
+const LABEL_POSITIONS = [0.5, 0.3, 0.7, 0.4, 0.6, 0.2, 0.8];
+
+/**
+ * CI-146: links that leave the same node share their first segment, so their conditions, all drawn in the middle of
+ * the line, could sit on top of each other. The links this edit labelled get different places along their lines
+ * (labelPosition, the same field people set by dragging a label); a place a person chose is kept.
+ */
+export function staggerLinkLabels(data: { links: Json[] }, labelled: Set<string>): void {
+	const bySource = new Map<string, Json[]>();
+	for (const l of data.links) {
+		if (str(l.label)) {
+			const k = String(l.from);
+			bySource.set(k, [...(bySource.get(k) ?? []), l]);
+		}
+	}
+	for (const links of bySource.values()) {
+		if (links.length < 2 || !links.some(l => labelled.has(String(l.id)))) {
+			continue;
+		}
+		// a link without a place of its own sits in the middle
+		const taken = new Set(links.filter(l => typeof l.labelPosition === 'number' || !labelled.has(String(l.id))).map(l => typeof l.labelPosition === 'number' ? Number(l.labelPosition) : 0.5));
+		for (const l of links) {
+			if (typeof l.labelPosition === 'number' || !labelled.has(String(l.id))) {
+				continue;
+			}
+			const pos = LABEL_POSITIONS.find(p => !taken.has(p)) ?? 0.5;
+			taken.add(pos);
+			l.labelPosition = pos;
+		}
+	}
+}
+
 function findNode(data: { nodes: Json[] }, ref: unknown, what = 'node'): Json {
 	const key = String(ref ?? '').trim();
 	if (!key) {
@@ -928,10 +1047,13 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 	const created = { nodes: createdNodes, links: createdLinks, cards: createdCards };
 	const done: string[] = [];
 	if (!Array.isArray(operations) || operations.length === 0) {
-		return { ok: false, error: '"operations" must be a non-empty list, e.g. [{"op": "add_node", "id": "fetch", "title": "Fetch data"}].', done, created, placed: [] };
+		return { ok: false, error: '"operations" must be a non-empty list, e.g. [{"op": "add_node", "id": "fetch", "title": "Fetch data"}].', done, created, placed: [], moved: [] };
 	}
 	const data = normalizeCanvasFile(raw);
 	const pending = new Set<string>();
+	// CI-146: nodes this call created, resized or moved (overlaps with them are resolved) and links it labelled
+	const touched = new Set<string>();
+	const labelled = new Set<string>();
 	for (let i = 0; i < operations.length; i++) {
 		const op = operations[i];
 		try {
@@ -993,6 +1115,7 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 					} else {
 						pending.add(id);
 					}
+					touched.add(id);
 					created.nodes[op.id !== undefined ? String(op.id) : id] = id;
 					done.push(`added node ${id} '${title}'`);
 					break;
@@ -1043,6 +1166,7 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 					} else if (op.description !== undefined && node.type !== 'circle' && node.type !== 'diamond') {
 						node.height = Math.max(Number(node.height), stepHeight(node));
 					}
+					touched.add(String(node.id));
 					done.push(`changed node ${String(node.id)}: ${changed.join(', ')}`);
 					break;
 				}
@@ -1079,6 +1203,7 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 					}
 					data.links.push(link);
 					created.links.push(id);
+					labelled.add(id);
 					done.push(`linked ${String(from.id)} -> ${String(to.id)}${cond ? ` when '${cond}'` : ''}`);
 					break;
 				}
@@ -1101,6 +1226,7 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 						delete link.label;
 						delete link.condition;
 					}
+					labelled.add(String(link.id));
 					done.push(cond ? `link ${String(link.id)} runs when '${cond}'` : `link ${String(link.id)} has no condition now`);
 					break;
 				}
@@ -1113,6 +1239,7 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 					} else {
 						Object.assign(node, sizeFor(node));
 					}
+					touched.add(String(node.id));
 					done.push(`added card '${r.title}' (${String(op.type)}) to node ${String(node.id)}`);
 					break;
 				}
@@ -1171,11 +1298,13 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 			}
 		} catch (err) {
 			const msg = err instanceof EditError ? err.message : (err instanceof Error ? err.message : String(err));
-			return { ok: false, error: `Operation ${i + 1} (${isRecord(op) ? String(op.op ?? '?') : '?'}): ${msg} Nothing was changed.`, done: [], created: { nodes: {}, links: [], cards: [] }, placed: [] };
+			return { ok: false, error: `Operation ${i + 1} (${isRecord(op) ? String(op.op ?? '?') : '?'}): ${msg} Nothing was changed.`, done: [], created: { nodes: {}, links: [], cards: [] }, placed: [], moved: [] };
 		}
 	}
 	const placed = placeNewNodes(data, pending);
-	return { ok: true, data, done, created, placed };
+	const moved = separateOverlappingNodes(data, touched);
+	staggerLinkLabels(data, labelled);
+	return { ok: true, data, done, created, placed, moved };
 }
 
 /** A new canvas for a workflow ticket that has no canvas file yet: a Start node only. */
@@ -1188,13 +1317,17 @@ export function emptyWorkflowCanvas(): Json & { nodes: Json[]; links: Json[] } {
  * anyagent_edit_workflow): gather context, plan, build (skeleton when asked), cover what the user did not say, and list
  * what it added so the user can accept or remove each item.
  */
+/** CI-146: the heading the answer must use word for word (the user keeps or removes each item under it). */
+export const WHAT_I_ADDED_HEADING = 'What I added that you didn\'t mention';
+
 export const WORKFLOW_BUILD_GUIDANCE = [
 	'BUILDING A WORKFLOW FROM A DESCRIPTION (anyagent_get_workflow_context, anyagent_get_workflow, anyagent_edit_workflow):',
 	'1. Gather first: call anyagent_get_workflow_context (files, nearby tickets, sub-workflows, card types, credential names) and anyagent_get_workflow (what is on the canvas now). If the canvas is locked, do not try to change it: tell the user to unlock it first.',
-	'2. Plan: the steps, the decisions (with the condition on each link), loops (with a counter variable and an exit condition), the inputs (an Inputs card in the first step) and the result (an Output card in the last step).',
+	'2. Plan: the steps, the decisions (with the condition on each link), loops (with a counter variable and an exit condition), the inputs (an Inputs card in the first step) and the result (ONE Output card, in ONE last step where the branches meet; an error branch reports without an Output card, otherwise a run does not start).',
 	'3. Build with as few anyagent_edit_workflow calls as you can (one call can add nodes with your own ids and link them). Keep the Start node; link Start to the first step and the last steps to an End node. Give every step a short title and a description of what it does.',
 	'4. If the user asks only for the flow, the frame, the outline or the logic: build the SKELETON only (nodes with title and description, links with conditions), no cards.',
 	'5. Cover what the user did not say, where it fits: a failure / error branch (a link with condition "fail" to a step that handles or reports the error), empty or missing input (a check right after the input), retries with a limit (counter variable + "attempt < 3" back / "attempt >= 3" out), an exit condition for every loop, a person approving risky or irreversible steps (an Action Buttons card), timeouts on long steps (e.g. shellTimeoutSec, httpTimeoutMs), telling the user the result at the end, and steps that are safe to run again (rerunning the workflow does not duplicate tickets, files or messages).',
 	'6. A run waits for a person ONLY at an Action Buttons card (type button_group); a node title or description never makes it wait. Where a person must approve or confirm, put an Action Buttons card in that step (e.g. buttons Approve / Reject, a waitingPrompt saying what to check) and branch on its variable (@review == \'Approve\'). Whether the AI may press those buttons for the user is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
-	'7. After building, read the warnings of the result and fix the mistakes. Then answer with a short summary of the flow, followed by a numbered list titled "What I added that you didn\'t mention" (each item on its own line: what and why), so the user can keep or remove each one.'
+	`7. After building, read the warnings of the result and fix the mistakes (a warning that says "A run will NOT start" must be fixed). Then answer with a short summary of the flow, followed by a line with exactly this heading, word for word: ${WHAT_I_ADDED_HEADING}`,
+	'   (do not reword it: not "Things I added", not "What I added that you did not mention"). Under it, a numbered list (each item on its own line: what and why), so the user can keep or remove each one.'
 ].join('\n');

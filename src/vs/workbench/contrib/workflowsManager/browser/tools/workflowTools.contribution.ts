@@ -102,7 +102,8 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 				fileService: accessor.get(IFileService),
 				notificationService: accessor.get(INotificationService),
 				resolveIOContract: data => executionService.resolveWorkflowIOContract(data),
-				listCredentialNames: () => vault.listNames()
+				listCredentialNames: () => vault.listNames(),
+				checkCallCycle: (root, contextUri, workspaceUri) => executionService.checkSubWorkflowCallCycle(root, contextUri, workspaceUri)
 			};
 			for (const tool of [new GetWorkflowContextTool(canvasDeps), new GetWorkflowTool(canvasDeps), new EditWorkflowTool(canvasDeps)]) {
 				registerSafe(tool.getToolData(), tool);
