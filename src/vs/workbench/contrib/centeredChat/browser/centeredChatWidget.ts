@@ -21,7 +21,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
-import { agentCentralStepLimitMessage, buildAgentCentralHistory } from '../common/agentCentralHistory.js';
+import { agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay } from '../common/agentCentralHistory.js';
 import { IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
@@ -137,6 +137,17 @@ function getTypeColorInfo(typeStr: string | undefined): { text: string; bg: stri
 }
 
 const STORAGE_KEY_CREDENTIAL_ID = 'anyagent.centeredChat.activeCredentialId';
+
+/**
+ * CI-146: the parameters and the result of a tool call are shown in the chat bubble up to this length (the model
+ * always gets the whole result). An answer with many tool calls stayed under the markdown renderer's limit
+ * (100,000 characters; text after it is dropped), so the answer's last lines (e.g. the step limit line) stay visible.
+ */
+const CHAT_TOOL_TEXT_MAX = 2500;
+
+function cutForChat(text: string): string {
+	return text.length > CHAT_TOOL_TEXT_MAX ? `${text.slice(0, CHAT_TOOL_TEXT_MAX)}\n... (${text.length - CHAT_TOOL_TEXT_MAX} more characters; the AI read all of it)` : text;
+}
 const STORAGE_KEY_MODEL_ID = 'anyagent.centeredChat.activeModelId';
 const STORAGE_KEY_SESSIONS = 'anyagent.centeredChat.sessions.v1';
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
@@ -3902,7 +3913,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 			aiContent.textContent = '';
 
-			const mdString = new MarkdownString(fullResponseText || '...');
+			const mdString = new MarkdownString(fitChatAnswerForDisplay(fullResponseText) || '...');
 			mdString.isTrusted = true;
 			const rendered = renderMarkdown(mdString, { fillInIncompleteTokens: true });
 			if (isFinal) {
@@ -4011,7 +4022,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * flagged both to the user and to the model.
 	 */
 	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false): Promise<string> {
-		const formattedArgs = JSON.stringify(args, null, 2);
+		const formattedArgs = cutForChat(JSON.stringify(args, null, 2));
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 		if (web && !isAgentCentralWebTool(toolId)) {
 			// ANYAG-0573: AnyAgent Web can only read; Agent Central runs tools without asking, so a change is never run from the web
@@ -4051,7 +4062,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				: `> **Tool Completed Successfully**${toolMsg ? `: ${toolMsg}` : ''}`;
 			// the note again under the result, next to the confirmation the user reads
 			const note = mismatch ? `\n>\n> **Different ticket:** ${mismatch}` : '';
-			onToken(`>\n> **Result:**\n> \`\`\`json\n> ${prettyResult.split('\n').join('\n> ')}\n> \`\`\`\n${status}${note}\n\n`);
+			onToken(`>\n> **Result:**\n> \`\`\`json\n> ${cutForChat(prettyResult).split('\n').join('\n> ')}\n> \`\`\`\n${status}${note}\n\n`);
 			return resultContent;
 		} catch (err) {
 			onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);

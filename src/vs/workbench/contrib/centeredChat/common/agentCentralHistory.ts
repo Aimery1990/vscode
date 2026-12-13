@@ -109,3 +109,28 @@ export function buildAgentCentralHistory(messages: readonly { readonly role: 'us
 export function agentCentralStepLimitMessage(steps: number): string {
 	return `**I stopped after ${steps} steps** (the most I take for one message) before I finished. Say "continue" and I will go on from here.`;
 }
+
+/** The markdown renderer drops everything after 100,000 characters; an answer is shown in full only below this. */
+export const CHAT_ANSWER_DISPLAY_MAX = 90000;
+
+/**
+ * CI-146: an answer with many tool calls can be longer than the markdown renderer shows (100,000 characters), and its
+ * last lines (the conclusion, the step limit line) were cut off. Such an answer is shown with its beginning and its end;
+ * whole tool blocks in the middle are left out with a note. The stored answer is not changed.
+ */
+export function fitChatAnswerForDisplay(text: string, max = CHAT_ANSWER_DISPLAY_MAX): string {
+	if (text.length <= max) {
+		return text;
+	}
+	const marker = '\n\n> **AI Invoking Tool:**';
+	const starts: number[] = [];
+	for (let i = text.indexOf(marker); i >= 0; i = text.indexOf(marker, i + 1)) {
+		starts.push(i);
+	}
+	const headMax = Math.floor(max * 0.3);
+	const tailMax = Math.floor(max * 0.6);
+	const headEnd = [...starts].reverse().find(i => i <= headMax) ?? Math.min(headMax, text.length);
+	const tailStart = starts.find(i => i >= text.length - tailMax && i >= headEnd) ?? Math.max(headEnd, text.length - tailMax);
+	const note = '\n\n*(Some tool calls in the middle of this answer are not shown: the answer is too long to show in full.)*';
+	return `${text.slice(0, headEnd)}${note}${text.slice(tailStart)}`;
+}

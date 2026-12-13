@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AI_AGENT_DEFAULTS } from '../../../aiAgent/common/aiAgentConfig.js';
-import { agentCentralStepLimitMessage, buildAgentCentralHistory, summarizeToolBlocks } from '../../common/agentCentralHistory.js';
+import { agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, summarizeToolBlocks } from '../../common/agentCentralHistory.js';
 import { AGENT_CENTRAL_MAX_STEPS } from '../../common/agentCentralTools.js';
 
 /*
@@ -78,6 +78,18 @@ suite('CI-146 Agent Central conversation history', () => {
 		assert.ok(long[0].text.length < 300 && long[0].text.startsWith('AAA') && long[0].text.endsWith('BBB') && /left out/.test(long[0].text));
 		const budget = buildAgentCentralHistory([{ role: 'user', content: 'x'.repeat(100) }, { role: 'assistant', content: 'y'.repeat(100) }, { role: 'user', content: 'z'.repeat(100) }], { maxChars: 250 });
 		assert.deepStrictEqual(budget.map(m => m.text[0]), ['z']);
+	});
+
+	test('a very long answer is shown with its beginning and its end (the last lines stay visible), whole tool blocks left out', () => {
+		const block = (k: number) => `\n\n> **AI Invoking Tool:** \`tool_${k}\`\n> ${'x'.repeat(900)}\n> **Tool Completed Successfully**`;
+		const text = `Start.${Array.from({ length: 200 }, (_, k) => block(k)).join('')}\n\n**I stopped after 20 steps**`;
+		const shown = fitChatAnswerForDisplay(text, 20000);
+		assert.ok(shown.length <= 20000 + 200, String(shown.length));
+		assert.ok(shown.startsWith('Start.'));
+		assert.ok(shown.endsWith('**I stopped after 20 steps**'));
+		assert.match(shown, /Some tool calls in the middle of this answer are not shown/);
+		assert.match(shown.split('not shown: the answer is too long to show in full.)*')[1], /^\n\n> \*\*AI Invoking Tool:\*\* `tool_\d+`/, 'the end starts at a whole tool block');
+		assert.strictEqual(fitChatAnswerForDisplay('short'), 'short');
 	});
 
 	test('step limit: 20, the AI Agent default; the message says how many steps and to say continue', () => {
