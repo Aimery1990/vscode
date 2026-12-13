@@ -17,8 +17,11 @@ import { AI_PROMPT_ICON } from '../../customModules/common/componentRegistry.js'
 import { getSubWorkflowTicketVisual } from '../../customModules/common/subWorkflowType.js';
 import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { closestPorts, IPlacedLinkLabel, linkPathData, placeLinkLabels, portCoords, WfPort } from '../../workflowsManager/common/workflowLinkLabels.js';
 
-export type WfPort = 'top' | 'right' | 'bottom' | 'left';
+// UI-118: the line geometry now lives in workflowsManager/common/workflowLinkLabels.ts (shared with the Workflow Editor)
+export { closestPorts, linkPathData, linkPointAt, orthogonalWaypoints, pointsToSvgPath, portCoords } from '../../workflowsManager/common/workflowLinkLabels.js';
+export type { WfPort } from '../../workflowsManager/common/workflowLinkLabels.js';
 export type WfShape = 'rect' | 'round-rect' | 'circle' | 'diamond';
 type Pt = { x: number; y: number };
 type Json = Record<string, unknown>;
@@ -73,6 +76,8 @@ export interface IWebWfLink {
 	readonly color?: string;
 	readonly label?: string;
 	readonly labelPosition?: number;
+	/** UI-118: the place was worked out by AnyAgent (the AI canvas tools), not chosen by a person. */
+	readonly labelPositionAuto?: boolean;
 	readonly labelWidth?: number;
 	readonly labelHeight?: number;
 	readonly waypoints?: readonly Pt[];
@@ -137,200 +142,12 @@ export function normalizeWorkflowFlowchart(raw: unknown): IWebWfData {
 		color: strOr(l.color),
 		label: strOr(l.label) ?? strOr(l.condition),
 		labelPosition: typeof l.labelPosition === 'number' ? l.labelPosition : undefined,
+		labelPositionAuto: l.labelPositionAuto === true || undefined,
 		labelWidth: typeof l.labelWidth === 'number' ? l.labelWidth : undefined,
 		labelHeight: typeof l.labelHeight === 'number' ? l.labelHeight : undefined,
 		waypoints: Array.isArray(l.waypoints) ? (l.waypoints as Json[]).filter(p => p && typeof p.x === 'number' && typeof p.y === 'number').map(p => ({ x: p.x as number, y: p.y as number })) : undefined
 	}));
 	return { nodes, links, routingMode: parsed.routingMode === 'curved' ? 'curved' : 'orthogonal' };
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Connection lines: the Workflow Editor's geometry (_getClosestPorts, _getPortCoords, _computeOrthogonalWaypoints,
-// _pointsToSvgPath, _getLinkPathData, _computePointFromCoords)
-// ---------------------------------------------------------------------------------------------------------------------
-
-export function portCoords(node: IWebWfNode, p: WfPort): Pt {
-	const cx = node.x + node.width / 2;
-	const cy = node.y + node.height / 2;
-	switch (p) {
-		case 'top': return { x: cx, y: node.y };
-		case 'bottom': return { x: cx, y: node.y + node.height };
-		case 'left': return { x: node.x, y: cy };
-		case 'right': return { x: node.x + node.width, y: cy };
-	}
-}
-
-export function closestPorts(a: IWebWfNode, b: IWebWfNode): { fromPort: WfPort; toPort: WfPort } {
-	const dx = (b.x + b.width / 2) - (a.x + a.width / 2);
-	const dy = (b.y + b.height / 2) - (a.y + a.height / 2);
-	if (Math.abs(dx) > Math.abs(dy)) {
-		return dx > 0 ? { fromPort: 'right', toPort: 'left' } : { fromPort: 'left', toPort: 'right' };
-	}
-	return dy > 0 ? { fromPort: 'bottom', toPort: 'top' } : { fromPort: 'top', toPort: 'bottom' };
-}
-
-export function orthogonalWaypoints(x1: number, y1: number, fromPort: WfPort, x2: number, y2: number, toPort: WfPort, custom?: readonly Pt[]): Pt[] {
-	if (custom && custom.length >= 2) {
-		const pts: Pt[] = [{ x: x1, y: y1 }, ...custom.map(p => ({ x: p.x, y: p.y })), { x: x2, y: y2 }];
-		if (fromPort === 'left' || fromPort === 'right') { pts[1].y = y1; } else { pts[1].x = x1; }
-		const last = pts.length - 2;
-		if (toPort === 'left' || toPort === 'right') { pts[last].y = y2; } else { pts[last].x = x2; }
-		return pts;
-	}
-	const o = 20;
-	const snap = 12;
-	const A = { x: x1, y: y1 };
-	const B = { x: x2, y: y2 };
-	if (fromPort === 'right' && toPort === 'left') {
-		if (Math.abs(y1 - y2) <= snap && x2 >= x1) { return [A, { x: x2, y: y1 }]; }
-		if (x2 >= x1 + 2 * o) { const mx = (x1 + x2) / 2; return [A, { x: mx, y: y1 }, { x: mx, y: y2 }, B]; }
-		const my = (y1 + y2) / 2;
-		return [A, { x: x1 + o, y: y1 }, { x: x1 + o, y: my }, { x: x2 - o, y: my }, { x: x2 - o, y: y2 }, B];
-	}
-	if (fromPort === 'left' && toPort === 'right') {
-		if (Math.abs(y1 - y2) <= snap && x2 <= x1) { return [A, { x: x2, y: y1 }]; }
-		if (x2 <= x1 - 2 * o) { const mx = (x1 + x2) / 2; return [A, { x: mx, y: y1 }, { x: mx, y: y2 }, B]; }
-		const my = (y1 + y2) / 2;
-		return [A, { x: x1 - o, y: y1 }, { x: x1 - o, y: my }, { x: x2 + o, y: my }, { x: x2 + o, y: y2 }, B];
-	}
-	if (fromPort === 'bottom' && toPort === 'top') {
-		if (Math.abs(x1 - x2) <= snap && y2 >= y1) { return [A, { x: x1, y: y2 }]; }
-		if (y2 >= y1 + 2 * o) { const my = (y1 + y2) / 2; return [A, { x: x1, y: my }, { x: x2, y: my }, B]; }
-		const mx = (x1 + x2) / 2;
-		return [A, { x: x1, y: y1 + o }, { x: mx, y: y1 + o }, { x: mx, y: y2 - o }, { x: x2, y: y2 - o }, B];
-	}
-	if (fromPort === 'top' && toPort === 'bottom') {
-		if (Math.abs(x1 - x2) <= snap && y2 <= y1) { return [A, { x: x1, y: y2 }]; }
-		if (y2 <= y1 - 2 * o) { const my = (y1 + y2) / 2; return [A, { x: x1, y: my }, { x: x2, y: my }, B]; }
-		const mx = (x1 + x2) / 2;
-		return [A, { x: x1, y: y1 - o }, { x: mx, y: y1 - o }, { x: mx, y: y2 + o }, { x: x2, y: y2 + o }, B];
-	}
-	if (fromPort === 'right' && toPort === 'right') { const m = Math.max(x1, x2) + o; return [A, { x: m, y: y1 }, { x: m, y: y2 }, B]; }
-	if (fromPort === 'left' && toPort === 'left') { const m = Math.min(x1, x2) - o; return [A, { x: m, y: y1 }, { x: m, y: y2 }, B]; }
-	if (fromPort === 'bottom' && toPort === 'bottom') { const m = Math.max(y1, y2) + o; return [A, { x: x1, y: m }, { x: x2, y: m }, B]; }
-	if (fromPort === 'top' && toPort === 'top') { const m = Math.min(y1, y2) - o; return [A, { x: x1, y: m }, { x: x2, y: m }, B]; }
-	if (fromPort === 'right' && toPort === 'top') {
-		return x2 >= x1 && y2 >= y1 ? [A, { x: x2, y: y1 }, B] : [A, { x: x1 + o, y: y1 }, { x: x1 + o, y: y2 - o }, { x: x2, y: y2 - o }, B];
-	}
-	if (fromPort === 'right' && toPort === 'bottom') {
-		return x2 >= x1 && y2 <= y1 ? [A, { x: x2, y: y1 }, B] : [A, { x: x1 + o, y: y1 }, { x: x1 + o, y: y2 + o }, { x: x2, y: y2 + o }, B];
-	}
-	if (fromPort === 'left' && toPort === 'top') {
-		return x2 <= x1 && y2 >= y1 ? [A, { x: x2, y: y1 }, B] : [A, { x: x1 - o, y: y1 }, { x: x1 - o, y: y2 - o }, { x: x2, y: y2 - o }, B];
-	}
-	if (fromPort === 'left' && toPort === 'bottom') {
-		return x2 <= x1 && y2 <= y1 ? [A, { x: x2, y: y1 }, B] : [A, { x: x1 - o, y: y1 }, { x: x1 - o, y: y2 + o }, { x: x2, y: y2 + o }, B];
-	}
-	if (fromPort === 'bottom' && toPort === 'left') {
-		return y2 >= y1 && x2 >= x1 ? [A, { x: x1, y: y2 }, B] : [A, { x: x1, y: y1 + o }, { x: x2 - o, y: y1 + o }, { x: x2 - o, y: y2 }, B];
-	}
-	if (fromPort === 'bottom' && toPort === 'right') {
-		return y2 >= y1 && x2 <= x1 ? [A, { x: x1, y: y2 }, B] : [A, { x: x1, y: y1 + o }, { x: x2 + o, y: y1 + o }, { x: x2 + o, y: y2 }, B];
-	}
-	if (fromPort === 'top' && toPort === 'left') {
-		return y2 <= y1 && x2 >= x1 ? [A, { x: x1, y: y2 }, B] : [A, { x: x1, y: y1 - o }, { x: x2 - o, y: y1 - o }, { x: x2 - o, y: y2 }, B];
-	}
-	if (fromPort === 'top' && toPort === 'right') {
-		return y2 <= y1 && x2 <= x1 ? [A, { x: x1, y: y2 }, B] : [A, { x: x1, y: y1 - o }, { x: x2 + o, y: y1 - o }, { x: x2 + o, y: y2 }, B];
-	}
-	const mx = (x1 + x2) / 2;
-	return [A, { x: mx, y: y1 }, { x: mx, y: y2 }, B];
-}
-
-export function pointsToSvgPath(pts: readonly Pt[], radius = 5): string {
-	const clean: Pt[] = [];
-	for (const p of pts) {
-		if (clean.length >= 1) {
-			const last = clean[clean.length - 1];
-			if (Math.hypot(p.x - last.x, p.y - last.y) < 0.5) { continue; }
-		}
-		if (clean.length >= 2) {
-			const a = clean[clean.length - 2];
-			const b = clean[clean.length - 1];
-			if ((Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - p.y) < 0.5) || (Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - p.x) < 0.5)) {
-				clean[clean.length - 1] = p;
-				continue;
-			}
-		}
-		clean.push(p);
-	}
-	if (clean.length === 0) { return 'M 0 0'; }
-	if (clean.length === 1) { return `M ${clean[0].x} ${clean[0].y}`; }
-	if (clean.length === 2 || radius <= 0) {
-		return clean.map((p, i) => (i === 0 ? `M ${p.x} ${p.y}` : `L ${p.x} ${p.y}`)).join(' ');
-	}
-	let d = `M ${clean[0].x} ${clean[0].y}`;
-	for (let i = 1; i < clean.length - 1; i++) {
-		const prev = clean[i - 1];
-		const curr = clean[i];
-		const next = clean[i + 1];
-		const dPrev = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-		const dNext = Math.hypot(next.x - curr.x, next.y - curr.y);
-		const r = Math.min(radius, dPrev / 2, dNext / 2);
-		if (r < 1) {
-			d += ` L ${curr.x} ${curr.y}`;
-		} else {
-			const sx = curr.x - (curr.x - prev.x) / dPrev * r;
-			const sy = curr.y - (curr.y - prev.y) / dPrev * r;
-			const ex = curr.x + (next.x - curr.x) / dNext * r;
-			const ey = curr.y + (next.y - curr.y) / dNext * r;
-			d += ` L ${sx} ${sy} Q ${curr.x} ${curr.y} ${ex} ${ey}`;
-		}
-	}
-	d += ` L ${clean[clean.length - 1].x} ${clean[clean.length - 1].y}`;
-	return d;
-}
-
-function curveControls(x1: number, y1: number, fromPort: WfPort, x2: number, y2: number, toPort: WfPort): { c1: Pt; c2: Pt } {
-	const cd = Math.max(30, Math.min(100, Math.abs(x2 - x1) * 0.5));
-	if (fromPort === 'left' || fromPort === 'right') {
-		return { c1: { x: x1 + (fromPort === 'right' ? cd : -cd), y: y1 }, c2: { x: x2 + (toPort === 'right' ? cd : -cd), y: y2 } };
-	}
-	return { c1: { x: x1, y: y1 + (fromPort === 'bottom' ? cd : -cd) }, c2: { x: x2, y: y2 + (toPort === 'bottom' ? cd : -cd) } };
-}
-
-export function linkPathData(x1: number, y1: number, fromPort: WfPort, x2: number, y2: number, toPort: WfPort, mode: 'orthogonal' | 'curved', custom?: readonly Pt[]): string {
-	if (mode === 'orthogonal') {
-		return pointsToSvgPath(orthogonalWaypoints(x1, y1, fromPort, x2, y2, toPort, custom), 5);
-	}
-	const { c1, c2 } = curveControls(x1, y1, fromPort, x2, y2, toPort);
-	return `M ${x1} ${y1} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${x2} ${y2}`;
-}
-
-function orthogonalPointAt(wp: readonly Pt[], t: number): Pt {
-	if (wp.length === 0) { return { x: 0, y: 0 }; }
-	if (wp.length === 1) { return wp[0]; }
-	const lens: number[] = [];
-	let total = 0;
-	for (let i = 0; i < wp.length - 1; i++) {
-		const l = Math.hypot(wp[i + 1].x - wp[i].x, wp[i + 1].y - wp[i].y);
-		lens.push(l);
-		total += l;
-	}
-	if (total === 0) { return wp[0]; }
-	const target = total * t;
-	let acc = 0;
-	for (let i = 0; i < lens.length; i++) {
-		if (acc + lens[i] >= target || i === lens.length - 1) {
-			const s = lens[i] === 0 ? 0 : Math.max(0, Math.min(1, (target - acc) / lens[i]));
-			return { x: Math.round(wp[i].x + (wp[i + 1].x - wp[i].x) * s), y: Math.round(wp[i].y + (wp[i + 1].y - wp[i].y) * s) };
-		}
-		acc += lens[i];
-	}
-	return wp[wp.length - 1];
-}
-
-export function linkPointAt(x1: number, y1: number, fromPort: WfPort, x2: number, y2: number, toPort: WfPort, mode: 'orthogonal' | 'curved', t: number, custom?: readonly Pt[]): Pt {
-	t = Math.max(0, Math.min(1, t));
-	if (mode === 'orthogonal') {
-		return orthogonalPointAt(orthogonalWaypoints(x1, y1, fromPort, x2, y2, toPort, custom), t);
-	}
-	const { c1, c2 } = curveControls(x1, y1, fromPort, x2, y2, toPort);
-	const u = 1 - t;
-	return {
-		x: Math.round(u * u * u * x1 + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * x2),
-		y: Math.round(u * u * u * y1 + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * y2)
-	};
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -717,6 +534,9 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 		});
 	});
 
+	// UI-118: condition labels sit where the desktop canvas puts them (off nodes and off each other)
+	const linkStatus = (link: { id: string; from: string; to: string }) => (run?.linkStates?.[link.id] || run?.linkStates?.[`${link.from}->${link.to}`])?.status;
+	const labelPlaces: Map<string, IPlacedLinkLabel> = placeLinkLabels(data.nodes, data.links, { routing: l => l.routing || data.routingMode || 'orthogonal', status: linkStatus });
 	const edges = data.links.map(link => {
 		const a = byId.get(link.from);
 		const b = byId.get(link.to);
@@ -746,7 +566,7 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 		const d = linkPathData(x1, y1, fromPort, x2, y2, toPort, mode, link.waypoints);
 		let label: Json | undefined;
 		if (link.label) {
-			const pt = linkPointAt(s.x, s.y, fromPort, e.x, e.y, toPort, mode, typeof link.labelPosition === 'number' ? link.labelPosition : 0.5, link.waypoints);
+			const pt = labelPlaces.get(link.id) ?? { x: 0, y: 0 };
 			const dist = Math.hypot(e.x - s.x, e.y - s.y);
 			const text = mask(link.label);
 			label = clean({

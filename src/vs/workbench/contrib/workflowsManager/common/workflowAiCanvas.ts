@@ -25,6 +25,7 @@ import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../ent
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
+import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
 
 type Json = Record<string, unknown>;
 
@@ -875,38 +876,49 @@ export function separateOverlappingNodes(data: { nodes: Json[] }, touched: Set<s
 	return moved;
 }
 
-/** Where the conditions of several links leaving one node sit along their lines (0 = start, 1 = end; 0.5 = middle). */
-const LABEL_POSITIONS = [0.5, 0.3, 0.7, 0.4, 0.6, 0.2, 0.8];
-
 /**
- * CI-146: links that leave the same node share their first segment, so their conditions, all drawn in the middle of
- * the line, could sit on top of each other. The links this edit labelled get different places along their lines
- * (labelPosition, the same field people set by dragging a label); a place a person chose is kept.
+ * CI-146 / UI-118: the conditions of the links this edit labelled are placed the way the canvas draws them
+ * (`placeLinkLabels`: off nodes and off other labels, the middle of the line when free). The place along the line is
+ * saved as `labelPosition` with `labelPositionAuto` (so it is not taken for a place a person chose); a place a person
+ * chose is kept. A link whose condition was removed loses an automatic place.
  */
-export function staggerLinkLabels(data: { links: Json[] }, labelled: Set<string>): void {
-	const bySource = new Map<string, Json[]>();
-	for (const l of data.links) {
-		if (str(l.label)) {
-			const k = String(l.from);
-			bySource.set(k, [...(bySource.get(k) ?? []), l]);
-		}
+export function placeEditedLinkLabels(data: { nodes: Json[]; links: Json[]; routingMode?: unknown }, labelled: Set<string>): void {
+	if (!labelled.size) {
+		return;
 	}
-	for (const links of bySource.values()) {
-		if (links.length < 2 || !links.some(l => labelled.has(String(l.id)))) {
+	const nodes = data.nodes.map(n => ({ id: String(n.id), x: Number(n.x) || 0, y: Number(n.y) || 0, width: Number(n.width) || 0, height: Number(n.height) || 0 }));
+	const links: ILinkLabelPlacementLink[] = data.links.map(l => ({
+		id: String(l.id),
+		from: String(l.from),
+		to: String(l.to),
+		fromPort: PORT_NAMES.has(String(l.fromPort)) ? l.fromPort as WfPort : undefined,
+		toPort: PORT_NAMES.has(String(l.toPort)) ? l.toPort as WfPort : undefined,
+		routing: l.routing === 'curved' || l.routing === 'orthogonal' ? l.routing : undefined,
+		waypoints: Array.isArray(l.waypoints) ? (l.waypoints as Json[]).filter(p => isRecord(p) && typeof p.x === 'number' && typeof p.y === 'number').map(p => ({ x: p.x as number, y: p.y as number })) : undefined,
+		label: str(l.label),
+		labelPosition: typeof l.labelPosition === 'number' ? l.labelPosition : undefined,
+		labelPositionAuto: l.labelPositionAuto === true || undefined,
+		labelWidth: typeof l.labelWidth === 'number' ? l.labelWidth : undefined,
+		labelHeight: typeof l.labelHeight === 'number' ? l.labelHeight : undefined
+	}));
+	const canvasRouting = data.routingMode === 'curved' ? 'curved' : 'orthogonal';
+	const places = placeLinkLabels(nodes, links, { routing: l => l.routing || canvasRouting });
+	for (const l of data.links) {
+		if (!labelled.has(String(l.id)) || isManualLabelPosition(l)) {
 			continue;
 		}
-		// a link without a place of its own sits in the middle
-		const taken = new Set(links.filter(l => typeof l.labelPosition === 'number' || !labelled.has(String(l.id))).map(l => typeof l.labelPosition === 'number' ? Number(l.labelPosition) : 0.5));
-		for (const l of links) {
-			if (typeof l.labelPosition === 'number' || !labelled.has(String(l.id))) {
-				continue;
-			}
-			const pos = LABEL_POSITIONS.find(p => !taken.has(p)) ?? 0.5;
-			taken.add(pos);
-			l.labelPosition = pos;
+		const place = places.get(String(l.id));
+		if (place) {
+			l.labelPosition = place.t;
+			l.labelPositionAuto = true;
+		} else {
+			delete l.labelPosition;
+			delete l.labelPositionAuto;
 		}
 	}
 }
+
+const PORT_NAMES = new Set(['top', 'right', 'bottom', 'left']);
 
 function findNode(data: { nodes: Json[] }, ref: unknown, what = 'node'): Json {
 	const key = String(ref ?? '').trim();
@@ -1303,7 +1315,7 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 	}
 	const placed = placeNewNodes(data, pending);
 	const moved = separateOverlappingNodes(data, touched);
-	staggerLinkLabels(data, labelled);
+	placeEditedLinkLabels(data, labelled);
 	return { ok: true, data, done, created, placed, moved };
 }
 

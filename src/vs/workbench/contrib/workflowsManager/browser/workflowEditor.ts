@@ -61,6 +61,7 @@ import { TicketView } from '../../workspacesExplorer/common/ticketBoardModel.js'
 import { MainWorkspaceViewPane } from '../../workspacesExplorer/browser/workspacesExplorerPane.js';
 import { IWorkflowExecutionService, IWorkflowDisplayCard } from '../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
+import { IPlacedLinkLabel, isManualLabelPosition, personLabelPosition, placeLinkLabels } from '../common/workflowLinkLabels.js';
 import { resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import {
 	WorkflowToPythonConverter,
@@ -147,6 +148,8 @@ interface IFlowchartLink {
 	label?: string;
 	condition?: string;
 	labelPosition?: number;
+	/** UI-118: `labelPosition` was worked out by AnyAgent (AI canvas tools); the canvas places such a label itself. */
+	labelPositionAuto?: boolean;
 	labelWidth?: number;
 	labelHeight?: number;
 	waypoints?: { x: number; y: number }[];
@@ -218,6 +221,7 @@ interface IRawFlowchartLink {
 	label?: string;
 	condition?: string;
 	labelPosition?: unknown;
+	labelPositionAuto?: unknown;
 	labelWidth?: unknown;
 	labelHeight?: unknown;
 	waypoints?: unknown;
@@ -696,6 +700,11 @@ export class WorkflowEditor extends EditorPane {
 	private readonly _connectionLineEls = new Set<SVGElement>();
 	/** Link labels (`.workflow-link-label`) drawn into `_linkDeletesContainer` by the last `_drawLinks()`, by link id. */
 	private _linkLabelEls = new Map<string, HTMLElement>();
+	/** UI-118: where the last `_drawLinks()` put each condition label, by link id. */
+	private _linkLabelPlaces = new Map<string, IPlacedLinkLabel>();
+	/** UI-118: the size each label had when drawn (used when larger than the estimate), by link id. */
+	private readonly _measuredLinkLabelSizes = new Map<string, { key: string; width: number; height: number }>();
+	private _remeasureScheduled = false;
 	/** The inline link label editor (`.workflow-link-label-editor-wrapper`) last opened in `_linkDeletesContainer`. */
 	private _linkLabelEditorWrapper: HTMLElement | undefined;
 	private _nodesContainer: HTMLElement | undefined;
@@ -1161,6 +1170,7 @@ export class WorkflowEditor extends EditorPane {
 					label: l.label ?? l.condition,
 					condition: l.condition ?? l.label,
 					labelPosition: typeof l.labelPosition === 'number' ? l.labelPosition : undefined,
+					labelPositionAuto: l.labelPositionAuto === true ? true : undefined,
 					labelWidth: typeof l.labelWidth === 'number' ? l.labelWidth : undefined,
 					labelHeight: typeof l.labelHeight === 'number' ? l.labelHeight : undefined,
 					waypoints: Array.isArray(l.waypoints)
@@ -15079,8 +15089,10 @@ export class WorkflowEditor extends EditorPane {
 				const mouseX = (e.clientX - rect.left) / this._zoomLevel;
 				const mouseY = (e.clientY - rect.top) / this._zoomLevel;
 
-				const t = this._findClosestTOnLink(link, mouseX, mouseY);
+				// UI-118: a place a person drags the label to is kept (never moved off nodes automatically)
+				const t = personLabelPosition(this._findClosestTOnLink(link, mouseX, mouseY));
 				link.labelPosition = t;
+				delete link.labelPositionAuto;
 
 				const fromNode = this._data.nodes.find(n => n.id === link.from);
 				const toNode = this._data.nodes.find(n => n.id === link.to);
@@ -16006,6 +16018,10 @@ export class WorkflowEditor extends EditorPane {
 	}
 
 	private _getLinkMidpoint(link: IFlowchartLink): { x: number; y: number } {
+		const placedLabel = link.label ? this._linkLabelPlaces.get(link.id) : undefined;
+		if (placedLabel) {
+			return { x: placedLabel.x, y: placedLabel.y };
+		}
 		const fromNode = this._data.nodes.find(n => n.id === link.from);
 		const toNode = this._data.nodes.find(n => n.id === link.to);
 		if (!fromNode || !toNode) { return { x: 0, y: 0 }; }
@@ -16518,6 +16534,59 @@ export class WorkflowEditor extends EditorPane {
 		}
 	}
 
+	/**
+	 * UI-118: where each condition label is drawn (`placeLinkLabels`, shared with the AI canvas tools and AnyAgent Web).
+	 * Sizes are the shared estimate, or the size the label had when last drawn when that is larger.
+	 */
+	private _placeLinkLabels(): Map<string, IPlacedLinkLabel> {
+		const places = placeLinkLabels(this._data.nodes, this._data.links, {
+			routing: l => l.routing || this._activeRoutingMode || 'orthogonal',
+			status: l => {
+				const link = l as IFlowchartLink;
+				const run = this._getEffectiveRunForLink(link);
+				return (run?.linkStates?.[link.id] || run?.linkStates?.[`${link.from}->${link.to}`])?.status;
+			},
+			size: (l, est) => {
+				const m = this._measuredLinkLabelSizes.get(l.id);
+				return m && m.key === this._linkLabelSizeKey(l as IFlowchartLink) ? { width: Math.max(est.width, m.width), height: Math.max(est.height, m.height) } : est;
+			}
+		});
+		this._linkLabelPlaces = places;
+		return places;
+	}
+
+	/** What a label's measured size depends on (its text and its own width / height). */
+	private _linkLabelSizeKey(link: IFlowchartLink): string {
+		return `${link.label ?? ''}\u0000${link.labelWidth ?? ''}\u0000${link.labelHeight ?? ''}`;
+	}
+
+	/**
+	 * UI-118: reads the size of every drawn label (one layout pass). When a label is larger than it was planned with
+	 * (an unusual UI font), the labels are placed again once with the real sizes.
+	 */
+	private _measureLinkLabels(): void {
+		let grew = false;
+		for (const link of this._data.links) {
+			const el = this._linkLabelEls.get(link.id);
+			const planned = this._linkLabelPlaces.get(link.id);
+			if (!el || !planned || !el.offsetWidth) {
+				continue;
+			}
+			const width = el.offsetWidth, height = el.offsetHeight;
+			this._measuredLinkLabelSizes.set(link.id, { key: this._linkLabelSizeKey(link), width, height });
+			if (width > planned.width + 1 || height > planned.height + 1) {
+				grew = true;
+			}
+		}
+		if (grew && !this._remeasureScheduled) {
+			this._remeasureScheduled = true;
+			this._targetWindow.requestAnimationFrame(() => {
+				this._drawLinks();
+				this._remeasureScheduled = false;
+			});
+		}
+	}
+
 	private _drawLinks(): void {
 		if (!this._svgOverlay || !this._linkDeletesContainer) { return; }
 
@@ -16538,6 +16607,8 @@ export class WorkflowEditor extends EditorPane {
 		if (!this._data || !Array.isArray(this._data.links) || !Array.isArray(this._data.nodes)) {
 			return;
 		}
+
+		const labelPlaces = this._placeLinkLabels();
 
 		for (const link of this._data.links) {
 			const fromNode = this._data.nodes.find(n => n.id === link.from);
@@ -16737,8 +16808,8 @@ export class WorkflowEditor extends EditorPane {
 			// Render text label badge if present
 			let renderedLabelPt: { x: number; y: number } | undefined;
 			if (link.label) {
-				const labelPos = typeof link.labelPosition === 'number' ? link.labelPosition : 0.5;
-				const labelPt = this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, labelPos, link.waypoints);
+				// UI-118: the place worked out by placeLinkLabels (off nodes and other labels; a dragged place is kept)
+				const labelPt = labelPlaces.get(link.id) ?? this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, 0.5, link.waypoints);
 				renderedLabelPt = labelPt;
 
 				const dx = endCoords.x - startCoords.x;
@@ -16810,7 +16881,7 @@ export class WorkflowEditor extends EditorPane {
 						link._lastLabelClickTime = 0;
 						this._isDraggingLinkLabel = null;
 						e.preventDefault();
-						const currentPt = this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, typeof link.labelPosition === 'number' ? link.labelPosition : 0.5, link.waypoints);
+						const currentPt = this._getLinkMidpoint(link);
 						this._showLinkInlineEditor(link, currentPt.x, currentPt.y);
 						return;
 					}
@@ -16844,7 +16915,7 @@ export class WorkflowEditor extends EditorPane {
 				labelEl.ondblclick = (e) => {
 					e.stopPropagation();
 					e.preventDefault();
-					const currentPt = this._computePointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, typeof link.labelPosition === 'number' ? link.labelPosition : 0.5, link.waypoints);
+					const currentPt = this._getLinkMidpoint(link);
 					this._showLinkInlineEditor(link, currentPt.x, currentPt.y);
 				};
 
@@ -16983,6 +17054,8 @@ export class WorkflowEditor extends EditorPane {
 				this._tempLinkFixedY = y1;
 			};
 		}
+
+		this._measureLinkLabels();
 	}
 
 	override focus(): void {
@@ -17870,13 +17943,14 @@ export class WorkflowEditor extends EditorPane {
 				}
 			};
 
-			if (linkObj?.labelPosition !== undefined) {
+			if (linkObj && isManualLabelPosition(linkObj)) {
 				const resetLabelPosItem = append(menu, $('.context-menu-item'));
-				resetLabelPosItem.textContent = 'Reset Label Position (Center)';
+				resetLabelPosItem.textContent = 'Reset Label Position (Automatic)';
 				resetLabelPosItem.onclick = () => {
 					this._closeContextMenu();
 					if (linkObj) {
 						delete linkObj.labelPosition;
+						delete linkObj.labelPositionAuto;
 						this._saveFlowchartData();
 						this._drawLinks();
 					}

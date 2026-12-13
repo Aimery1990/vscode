@@ -144,14 +144,18 @@ suite('CI-146 AI workflow builder fixes', () => {
 		assert.strictEqual(data.nodes[1].y, 120);
 	});
 
-	test('conditions of links leaving the same node get different places along their lines; a place set by a person is kept', () => {
-		const r = applyWorkflowEdits({ nodes: [node('start', 'Start', 'circle'), node('d', 'Ok?', 'diamond'), node('a', 'A'), node('b', 'B'), node('c', 'C')], links: [{ id: 'keep', from: 'd', to: 'c', label: 'x == 3', labelPosition: 0.5 }] }, [
+	test('conditions of links leaving the same node get places that do not overlap; a place set by a person is kept', () => {
+		// UI-118: places come from placeLinkLabels (label boxes off nodes and off each other), saved with labelPositionAuto
+		const r = applyWorkflowEdits({ nodes: [node('start', 'Start', 'circle'), node('d', 'Ok?', 'diamond'), node('a', 'A'), node('b', 'B'), node('c', 'C')], links: [{ id: 'keep', from: 'd', to: 'c', label: 'x == 3', labelPosition: 0.42 }] }, [
 			{ op: 'add_link', from: 'd', to: 'a', condition: 'x == 1' }, { op: 'add_link', from: 'd', to: 'b', condition: 'x == 2' }, { op: 'add_link', from: 'start', to: 'd' }
-		], { newId: p => `${p}_3` });
+		], { newId: (() => { let n = 0; return (p: string) => `${p}_3_${++n}`; })() });
 		assert.ok(r.ok, r.error);
-		const pos = (to: string) => r.data!.links.find(l => l.from === 'd' && l.to === to)!.labelPosition;
-		assert.strictEqual(pos('c'), 0.5);
-		assert.ok(typeof pos('a') === 'number' && typeof pos('b') === 'number' && new Set([pos('a'), pos('b'), pos('c')]).size === 3, JSON.stringify([pos('a'), pos('b')]));
+		const linkTo = (to: string) => r.data!.links.find(l => l.from === 'd' && l.to === to)!;
+		assert.strictEqual(linkTo('c').labelPosition, 0.42);
+		assert.strictEqual(linkTo('c').labelPositionAuto, undefined);
+		for (const to of ['a', 'b']) {
+			assert.ok(typeof linkTo(to).labelPosition === 'number' && linkTo(to).labelPositionAuto === true, JSON.stringify(linkTo(to)));
+		}
 		assert.strictEqual(r.data!.links.find(l => l.from === 'start')!.labelPosition, undefined, 'a single link without a condition is not touched');
 	});
 
