@@ -44,7 +44,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { IEntityPersistenceService, ICustomModule, ICustomField, IOutputSpec, CustomFieldType, IVoiceNoteClip, IParameterDefinition, generateSmartPythonVarName, sanitizePythonVarName, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshCommandsList, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
-import { AI_PROMPT_ICON, getNodeComponentPalette } from '../../customModules/common/componentRegistry.js';
+import { AI_PROMPT_ICON, getComponentSpec, getNodeComponentPalette } from '../../customModules/common/componentRegistry.js';
 import { getSubWorkflowTicketVisual } from '../../customModules/common/subWorkflowType.js';
 import { findWorkflowNameReferences } from '../../customModules/common/componentNames.js';
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
@@ -486,6 +486,8 @@ const WF_COMPONENT_CAPSULE_THEMES: Record<string, IWfCapsuleTheme> = {
 	get_tickets: { icon: Codicon.search, color: '#60a5fa', bg: 'rgba(59, 130, 246, 0.16)', border: 'rgba(96, 165, 250, 0.5)', textColor: '#dbeafe' },
 	display: { icon: Codicon.eye, color: '#f472b6', bg: 'rgba(236, 72, 153, 0.16)', border: 'rgba(244, 114, 182, 0.5)', textColor: '#fce7f3' },
 	prompt: { icon: AI_PROMPT_ICON, color: '#2dd4bf', bg: 'rgba(20, 184, 166, 0.16)', border: 'rgba(45, 212, 191, 0.5)', textColor: '#ccfbf1' },
+	// CI-141: the AI Agent node capsule (it used to fall back to the Python icon)
+	ai_agent: { icon: Codicon.robot, color: '#a78bfa', bg: 'rgba(167, 139, 250, 0.16)', border: 'rgba(167, 139, 250, 0.5)', textColor: '#ede9fe' },
 	table: { icon: Codicon.table, color: '#fb923c', bg: 'rgba(249, 115, 22, 0.16)', border: 'rgba(251, 146, 60, 0.5)', textColor: '#ffedd5' },
 	browser: { icon: Codicon.globe, color: '#38bdf8', bg: 'rgba(14, 165, 233, 0.16)', border: 'rgba(56, 189, 248, 0.5)', textColor: '#e0f2fe' },
 	tts: { icon: Codicon.unmute, color: '#f87171', bg: 'rgba(239, 68, 68, 0.16)', border: 'rgba(248, 113, 113, 0.5)', textColor: '#fee2e2' },
@@ -5880,6 +5882,7 @@ export class WorkflowEditor extends EditorPane {
 		const compMetaMap: Record<string, { label: string; icon: ThemeIcon; color: string; bg: string; border: string }> = {
 			table: { label: 'DATA TABLE', icon: Codicon.table, color: '#fb923c', bg: 'rgba(249, 115, 22, 0.16)', border: 'rgba(251, 146, 60, 0.45)' },
 			prompt: { label: 'AI PROMPT', icon: AI_PROMPT_ICON, color: '#2dd4bf', bg: 'rgba(20, 184, 166, 0.16)', border: 'rgba(45, 212, 191, 0.45)' },
+			ai_agent: { label: 'AI AGENT', icon: Codicon.robot, color: '#a78bfa', bg: 'rgba(167, 139, 250, 0.16)', border: 'rgba(167, 139, 250, 0.45)' },
 			python: { label: 'PYTHON SCRIPT', icon: Codicon.python, color: '#38bdf8', bg: 'rgba(14, 165, 233, 0.16)', border: 'rgba(56, 189, 248, 0.45)' },
 			browser: { label: 'BROWSER', icon: Codicon.globe, color: '#38bdf8', bg: 'rgba(14, 165, 233, 0.16)', border: 'rgba(56, 189, 248, 0.45)' },
 			tts: { label: 'O2 TTS', icon: Codicon.unmute, color: '#f87171', bg: 'rgba(239, 68, 68, 0.16)', border: 'rgba(248, 113, 113, 0.45)' },
@@ -6025,7 +6028,7 @@ export class WorkflowEditor extends EditorPane {
 		badge.style.background = accentBg;
 		badge.style.color = accentColor;
 		badge.style.border = `1px solid ${accentBorder}`;
-		const badgeIcon = append(badge, $('span' + ThemeIcon.asCSSSelector(compMeta ? compMeta.icon : Codicon.python)));
+		const badgeIcon = append(badge, $('span' + ThemeIcon.asCSSSelector(compMeta ? compMeta.icon : (comp ? (getComponentSpec(comp.type)?.icon ?? Codicon.symbolField) : Codicon.python))));
 		badgeIcon.style.color = accentColor;
 		append(badge, $('span', {}, compMeta ? compMeta.label : (stepIndex !== undefined ? `STEP #${stepIndex}` : 'PYTHON')));
 
@@ -9466,8 +9469,10 @@ export class WorkflowEditor extends EditorPane {
 
 		const compIconMap = WF_COMPONENT_CAPSULE_THEMES;
 		const compTheme = step.component ? compIconMap[step.component.type] : undefined;
+		// CI-141: a component type without a capsule theme shows its registry icon, never the Python icon
+		const fallbackIcon = step.component ? (getComponentSpec(step.component.type)?.icon ?? Codicon.symbolField) : Codicon.python;
 
-		const fnBadge = append(fnPill, $('span.fn-tag-icon' + ThemeIcon.asCSSSelector(compTheme ? compTheme.icon : Codicon.python)));
+		const fnBadge = append(fnPill, $('span.fn-tag-icon' + ThemeIcon.asCSSSelector(compTheme ? compTheme.icon : fallbackIcon)));
 		fnBadge.style.whiteSpace = 'nowrap';
 		fnBadge.style.flexShrink = '0';
 		fnBadge.style.color = compTheme ? compTheme.color : '#c084fc';
@@ -11740,13 +11745,13 @@ export class WorkflowEditor extends EditorPane {
 			prompt: 'AI Prompt', python: 'Python Script', table: 'Data Table', browser: 'Browser', http_request: 'HTTP Request',
 			parameters: 'Inputs', output: 'Output', create_tickets: 'Create Tickets', run_tickets: 'Run Tickets', get_outputs: 'Get Outputs',
 			get_ticket: 'Get Ticket', get_tickets: 'Get Tickets', display: 'Display', sub_workflow: 'Call Sub-Workflow', voice_note: 'Voice Note',
-			tts: 'Text to Speech', media_player: 'Media Player', ssh: 'SSH Terminal', git: 'Git', text: 'Text', select: 'Select'
+			tts: 'Text to Speech', media_player: 'Media Player', ssh: 'SSH Terminal', git: 'Git', text: 'Text', select: 'Select', ai_agent: 'AI Agent'
 		};
 		return labels[type || ''] || (type || 'Component');
 	}
 
 	private _outlineThemeOf(type: string | undefined): IWfCapsuleTheme {
-		return WF_COMPONENT_CAPSULE_THEMES[type || ''] || { icon: Codicon.symbolField, color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.12)', border: 'rgba(148, 163, 184, 0.38)', textColor: '#e2e8f0' };
+		return WF_COMPONENT_CAPSULE_THEMES[type || ''] || { icon: getComponentSpec(type || '')?.icon ?? Codicon.symbolField, color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.12)', border: 'rgba(148, 163, 184, 0.38)', textColor: '#e2e8f0' };
 	}
 
 	private _renderNodes(): void {
