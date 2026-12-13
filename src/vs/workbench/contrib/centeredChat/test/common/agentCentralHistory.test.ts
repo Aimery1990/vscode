@@ -52,6 +52,12 @@ suite('CI-146 Agent Central conversation history', () => {
 		assert.ok(!s.includes('"nodes"'));
 	});
 
+	test('the same tool many times in a row is named once with a count', () => {
+		const block = (name: string) => `> **AI Invoking Tool:** \`${name}\`\n>\n> **Result:**\n> \`\`\`json\n> {}\n> \`\`\`\n> **Tool Completed Successfully**\n`;
+		const text = `Watching.\n\n${[1, 2, 3].map(() => block('anyagent_get_workflow_state')).join('\n')}\n${block('anyagent_stop_workflow')}\nStopped.`;
+		assert.strictEqual(summarizeToolBlocks(text), 'Watching.\n\n[I used these tools: anyagent_get_workflow_state x3, anyagent_stop_workflow]\n\nStopped.');
+	});
+
 	test('history: user and assistant turns, oldest first, tool results left out', () => {
 		const h = buildAgentCentralHistory([
 			{ role: 'user', content: 'Just draw the flow first.' },

@@ -47,7 +47,18 @@ export function summarizeToolBlocks(text: string): string {
 			}
 			i++;
 		}
-		out.push(`[I used these tools: ${tools.map(t => t.failed ? `${t.name} (failed)` : t.name).join(', ')}]`);
+		// the same tool many times in a row (e.g. watching a run) is named once with a count
+		const names: { label: string; count: number }[] = [];
+		for (const t of tools) {
+			const label = t.failed ? `${t.name} (failed)` : t.name;
+			const last = names[names.length - 1];
+			if (last && last.label === label) {
+				last.count++;
+			} else {
+				names.push({ label, count: 1 });
+			}
+		}
+		out.push(`[I used these tools: ${names.map(n => n.count > 1 ? `${n.label} x${n.count}` : n.label).join(', ')}]`);
 	}
 	return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
