@@ -200,6 +200,25 @@ suite('Ticket relations on disk (CI-118)', () => {
 		await assert.rejects(engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0777', worklog_record: worklog }), /not found/);
 	});
 
+	test('delete of a locked workflow (CI-100 / CI-142): refused in both modes, the work log warns "delete the ticket"; nothing changes', async () => {
+		const canvas = URI.joinPath(at('REL-0002'), '.agents', 'workflow_flowchart.json');
+		const canvasText = JSON.stringify({ nodes: [{ id: 'a', label: 'Start' }], links: [], locked: true, lockedAt: '2026-12-12T00:00:00.000Z', lockedBy: 'u' });
+		await fileService.writeFile(canvas, VSBuffer.fromString(canvasText));
+		const before = await read(at('REL-0002'));
+		const logs = async () => {
+			const dir = URI.joinPath(at('REL-0002'), '.agents', 'Worklogs');
+			const files = (await fileService.exists(dir)) ? ((await fileService.resolve(dir)).children ?? []).filter(c => c.name.endsWith('.log')) : [];
+			return Promise.all(files.map(async f => (await fileService.readFile(f.resource)).value.toString()));
+		};
+		for (const [moveToTrash, how] of [[true, 'move it to the Trash'], [false, 'mark it Removed']] as const) {
+			await assert.rejects(engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0002', move_to_trash: moveToTrash, worklog_record: worklog }), /Workflow REL-0002 is locked; unlock it first\./);
+			assert.ok((await logs()).some(t => t.includes('Warning: blocked a change to locked workflow REL-0002') && t.includes('Who / what: AI tool anyagent_delete_ticket')
+				&& t.includes(`Tried to change: delete the ticket (${how})`) && /When: 20\d\d-/.test(t)), `work-log warning (${how})`);
+		}
+		assert.strictEqual(await read(at('REL-0002')), before, 'the ticket is not Removed');
+		assert.strictEqual((await fileService.readFile(canvas)).value.toString(), canvasText, 'the canvas is unchanged');
+	});
+
 	test('Ticket Path is not touched by a delete', async () => {
 		await write(at('REL-0002'), ticketMd('REL-0002', { linkedBy: 'REL-0001', path: 'REL-0002' }));
 		await engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0001', worklog_record: worklog });

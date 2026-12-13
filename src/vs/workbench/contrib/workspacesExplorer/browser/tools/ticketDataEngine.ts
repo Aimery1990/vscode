@@ -1770,8 +1770,9 @@ export class TicketDataEngine {
 		}
 
 		// CI-100: a locked workflow / Sub-Workflow is not removed (its canvas is the definition): the error tells the AI to
-		// unlock it first; the attempt is logged in the ticket's work log and notified
-		await this._guardLockedCanvases(paths.folderUri, `AI tool ${DELETE_TICKET_TOOL_NAME}`, options.move_to_trash ? 'move the ticket to the Trash' : 'delete the ticket (mark it Removed)');
+		// unlock it first; the attempt is logged in the ticket's work log and notified. CI-142: the warning always says
+		// "delete the ticket" (both modes), then how (CI-118 had dropped it for the Trash mode)
+		await this._guardLockedCanvases(paths.folderUri, `AI tool ${DELETE_TICKET_TOOL_NAME}`, options.move_to_trash ? 'delete the ticket (move it to the Trash)' : 'delete the ticket (mark it Removed)');
 
 		// the AI's work log record first (a trashed folder takes its work log along)
 		const worklogErrors: string[] = [];
