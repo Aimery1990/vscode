@@ -50,6 +50,11 @@ export interface IHumanDecisionRequest {
 	readonly waitingPrompt?: string;
 	/** CI-123: lines shown with the waiting text on the card (a Data Table: the SQL statements a write would run). */
 	readonly detailLines?: readonly string[];
+	/**
+	 * CI-145: the card's "Let the AI press these buttons" setting. Off (default, also for every built-in confirmation
+	 * such as a Data Table's database write): only a person can press a button; the AI tools refuse and must ask the user.
+	 */
+	readonly allowAiPress?: boolean;
 }
 
 export interface IPendingHumanDecision extends IHumanDecisionRequest {
@@ -72,6 +77,60 @@ export function resolveWaitingPrompt(raw: string | undefined, resolve: (text: st
 	}
 	const resolved = resolve(text).trim();
 	return resolved || DEFAULT_WAITING_PROMPT;
+}
+
+/** CI-145: the visible name of the Action Buttons setting that lets the AI press the buttons for the user. */
+export const AI_PRESS_SETTING_LABEL = 'Let the AI press these buttons';
+/** CI-145: one-line explanation shown with the setting. */
+export const AI_PRESS_SETTING_HINT = 'Off: only a person can press them; the AI must ask you. On: the AI may press one for you when it decides to, and each press is written to the ticket\'s Work Log.';
+
+/**
+ * CI-145: parameter an AI Agent card adds to its anyagent_resume_workflow_step calls with its own name (e.g.
+ * 'AI Agent "Release Bot"'), so a button press is written to the Work Log as that agent's. Not in the tool's input schema.
+ */
+export const AI_CALLER_PARAM = '_ai_caller';
+
+/** CI-145: the rule for pressing Action Buttons, in the system prompts of Agent Central and the AI Agent card. */
+export const AI_BUTTON_PRESS_RULE = `BUTTONS THAT WAIT FOR A PERSON: a run waits for a person only at an Action Buttons card (never because of a node title). Pressing one of its buttons for the user (anyagent_resume_workflow_step with {"label": "<button>"} and a reason) works only when that card's setting "${AI_PRESS_SETTING_LABEL}" is on; it is the user's choice, off by default, and you cannot turn it on. When it is off, the call is refused: do not retry; tell the user which button waits on which ticket / step and ask them to click it. When it is on, press only when the user asked you to decide or told you which button; your press is written to the ticket's Work Log.`;
+
+/** CI-145: who pressed: the AI caller of a tool (e.g. 'AI (Agent Central)' or 'AI Agent "Release Bot"'). */
+export interface IAiButtonPress {
+	readonly who: string;
+	/** Why the AI pressed (written to the Work Log). */
+	readonly reason?: string;
+}
+
+/** CI-145: the refusal when the AI tries to press buttons whose "Let the AI press these buttons" is off; undefined when allowed. */
+export function aiPressRefusal(pending: Pick<IHumanDecisionRequest, 'fieldLabel' | 'buttons' | 'allowAiPress' | 'ticketId' | 'workflowNodeLabel'>): string | undefined {
+	if (pending.allowAiPress === true) {
+		return undefined;
+	}
+	const where = pending.ticketId ? ` on ticket ${pending.ticketId}` : pending.workflowNodeLabel ? ` in workflow step '${pending.workflowNodeLabel}'` : '';
+	return `Not pressed: '${pending.fieldLabel}'${where} waits for a person. Its setting "${AI_PRESS_SETTING_LABEL}" is off, so only a person can press ${pending.buttons.map(b => `'${b.label}'`).join(' / ')}. Ask the user to click the button in the app (or to turn that setting on in the card's settings). Nothing was pressed; the run keeps waiting.`;
+}
+
+/** CI-145: the Work Log entry written when the AI presses a button for the user. */
+export function aiPressWorklogRecord(pending: Pick<IHumanDecisionRequest, 'fieldLabel' | 'ticketId' | 'workflowNodeLabel' | 'workflowRunId'>, decision: IHumanDecision, press: IAiButtonPress): { update_summary: string; update_details: string; update_by: string; entry_kind: string } {
+	return {
+		update_summary: `${press.who} pressed '${decision.label}' on '${pending.fieldLabel}'`,
+		update_details: [
+			`- Who: ${press.who}`,
+			`- Button: '${decision.label}' (buttonId '${decision.buttonId}') on '${pending.fieldLabel}'`,
+			`- Why: ${press.reason?.trim() || '(no reason given)'}`,
+			`- When: ${decision.at}`,
+			...(pending.workflowNodeLabel || pending.workflowRunId ? [`- Workflow step: ${pending.workflowNodeLabel || '?'}${pending.workflowRunId ? ` (run ${pending.workflowRunId})` : ''}`] : []),
+			`- Allowed by the card setting "${AI_PRESS_SETTING_LABEL}" (on).`
+		].join('\n'),
+		update_by: press.who,
+		entry_kind: 'ai_button_press'
+	};
+}
+
+/**
+ * CI-145: the ticket folder of a ticket / canvas URI (strips `/.agents/<file>` and `/ticket.md`), keeping its case.
+ */
+export function ticketFolderPathOf(uri: string): string {
+	return uri.replace(/\/+$/, '').replace(/\/\.agents\/[^/]+$/i, '').replace(/\/ticket\.md$/i, '').replace(/\/\.agents$/i, '');
 }
 
 /** Where a workflow run waits for a decision (passed down to ticket runs and node components). */

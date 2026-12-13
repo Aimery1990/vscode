@@ -152,7 +152,7 @@ import { IShellComponentConfig, IShellTicketValue, SHELL_CONFIG_KEYS, buildShell
 import { createPythonTimeLimitRow, pythonTimeLimitRowValue } from '../../customModules/browser/pythonTimeLimitView.js';
 import { PYTHON_TIME_LIMIT_KEY, parsePythonTimeLimitSec, pickPythonTimeLimitSetting } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from '../../customModules/browser/shellComponentView.js';
-import { IHumanDecisionService, IPendingHumanDecision, buildHumanDecision, parseButtonGroupValue } from '../../workflowsManager/common/humanDecision.js';
+import { AI_PRESS_SETTING_HINT, AI_PRESS_SETTING_LABEL, IHumanDecisionService, IPendingHumanDecision, buildHumanDecision, parseButtonGroupValue } from '../../workflowsManager/common/humanDecision.js';
 import { confirmedTableDbWriteOperation, effectiveTableAutoWriteDb, IPendingTableDbWrite, isTableDbWriteDecision, ITableDbWriteChoice, keptTableValueOf, parsePendingTableDbWrites, rowsAfterConfirmedWrite, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, tableAutoWriteDbStateText, TABLE_DB_SKIP_BUTTON, TABLE_DB_WRITE_BUTTON } from '../../customModules/common/tableDbWrite.js';
 import { getPathForFile } from '../../../../platform/dnd/browser/dnd.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
@@ -24187,6 +24187,7 @@ ${rawErr}
 			val: unknown;
 			options?: unknown[];
 			buttons?: IActionButton[];
+			allowAiPress?: boolean;
 			unit?: string;
 			precision?: number;
 			defaultUrl?: string;
@@ -24359,6 +24360,7 @@ ${rawErr}
 					val: val,
 					options: f.options || f.choices || [],
 					buttons: f.buttons || [],
+					allowAiPress: f.allowAiPress === true,
 					unit: f.unit,
 					precision: f.precision !== undefined ? f.precision : 2,
 					defaultUrl: f.defaultUrl,
@@ -24815,7 +24817,12 @@ ${rawErr}
 							...(lastDecision ? [$('div.button-group-last-decision.acc-note.acc-text-muted', { title: 'Last choice (the component\'s value)' },
 								$('span.codicon.codicon-pass', { style: 'font-size: 12px; margin-right: 6px; vertical-align: -2px;' }),
 								`Last choice: ${lastDecision.label} · ${lastDecision.by || 'User'}${lastDecision.at && !isNaN(new Date(lastDecision.at).getTime()) ? ` · ${new Date(lastDecision.at).toLocaleString()}` : ''}`
-							)] : [])
+							)] : []),
+							// CI-145: the card's "Let the AI press these buttons", always shown (changed in the component settings)
+							$('div.button-group-ai-press-note.acc-note.acc-text-muted', { 'data-allow-ai-press': fieldItem.allowAiPress === true ? 'true' : 'false', title: `${AI_PRESS_SETTING_LABEL}: ${AI_PRESS_SETTING_HINT} Change it in the component settings.` },
+								$(`span.codicon.codicon-${fieldItem.allowAiPress === true ? 'robot' : 'person'}`, { style: 'font-size: 12px; margin-right: 6px; vertical-align: -2px;' }),
+								fieldItem.allowAiPress === true ? `${AI_PRESS_SETTING_LABEL}: On (each AI press is written to the Work Log)` : `${AI_PRESS_SETTING_LABEL}: Off (only a person can press them)`
+							)
 						))
 					))));
 				} else if (fType === 'number') {

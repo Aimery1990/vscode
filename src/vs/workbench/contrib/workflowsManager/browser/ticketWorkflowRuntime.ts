@@ -2985,6 +2985,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								workflowRunId: options.humanDecisionContext?.workflowRunId,
 								workflowNodeId: options.humanDecisionContext?.workflowNodeId,
 								workflowNodeLabel: options.humanDecisionContext?.workflowNodeLabel,
+								// CI-145: the card's "Let the AI press these buttons" (default off)
+								allowAiPress: field.allowAiPress === true,
 								waitingPrompt: resolveWaitingPrompt(field.waitingPrompt, text => this._interpolateVariables(text, contextVariables))
 							}, isCancelled, this._stopRunAtGate(options.humanDecisionContext));
 							if (activityRunId) {
@@ -4858,6 +4860,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						workflowRunId: humanDecisionContext?.workflowRunId,
 						workflowNodeId: humanDecisionContext?.workflowNodeId,
 						workflowNodeLabel: humanDecisionContext?.workflowNodeLabel,
+						// CI-145: the card's "Let the AI press these buttons" (default off)
+						allowAiPress: field.allowAiPress === true,
 						waitingPrompt: resolveWaitingPrompt(field.waitingPrompt, text => this._interpolateVariables(text, contextVariables))
 					}, () => this._cancelEpoch !== startEpoch, this._stopRunAtGate(humanDecisionContext));
 					if (!decision) {

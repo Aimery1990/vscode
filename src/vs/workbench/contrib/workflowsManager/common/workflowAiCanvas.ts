@@ -52,8 +52,12 @@ export const AI_NODE_SHAPES: Readonly<Record<string, WorkflowNodeShape>> = {
 	decision: 'diamond', diamond: 'diamond'
 };
 
-/** Words in a node title that make the run engine stop at that node and wait for a person (Approve / Reject / Proceed). */
-export const HUMAN_PAUSE_TITLE_WORDS: readonly string[] = ['human', 'approval', 'review', 'manual'];
+/**
+ * CI-145: words in a node's title or description that say a person should act at that step (approve, review, confirm
+ * ...). They never make a run wait (only an Action Buttons card does); the AI is warned when such a step has no
+ * Action Buttons card, because runs then go straight through it.
+ */
+export const PERSON_STEP_WORDS: readonly string[] = ['approve', 'approval', 'review', 'confirm', 'sign off', 'sign-off', 'human', 'manual', 'by hand', 'a person'];
 
 /** Link conditions that always pass / pass only when the node before failed or was rejected (`_evaluateCondition`). */
 export const ALWAYS_CONDITIONS: readonly string[] = ['true', 'yes', 'success', 'pass', 'continue', 'ok', 'always'];
@@ -70,10 +74,22 @@ export function isEndNode(n: { type?: unknown; label?: unknown }): boolean {
 	return END_TITLES.has(String(n.label ?? '').trim().toLowerCase());
 }
 
-/** The words of HUMAN_PAUSE_TITLE_WORDS in a title (empty: the node does not wait for a person by its title). */
-export function humanPauseWords(title: string): string[] {
-	const lower = title.toLowerCase();
-	return HUMAN_PAUSE_TITLE_WORDS.filter(w => lower.includes(w));
+/** CI-145: the words of PERSON_STEP_WORDS in a text (a node's title and description). */
+export function personStepWords(text: string): string[] {
+	const lower = text.toLowerCase();
+	return PERSON_STEP_WORDS.filter(w => lower.includes(w));
+}
+
+/** CI-145: whether a node holds an enabled Action Buttons card (the only thing that makes a run wait for a person). */
+function hasButtonCard(n: Json): boolean {
+	return (Array.isArray(n.pipeline) ? n.pipeline : []).some(step => isRecord(step) && step.disabled !== true && isRecord(step.component) && step.component.disabled !== true && String(step.component.type || '') === 'button_group');
+}
+
+/** CI-145: a node that runs a ticket or a Sub-Workflow may hold its buttons there (not visible on this canvas). */
+function runsOtherTickets(n: Json): boolean {
+	const pipeline = (Array.isArray(n.pipeline) ? n.pipeline : []).filter(isRecord);
+	return pipeline.some(step => step.type === 'run_ticket' || (isRecord(step.component) && ['sub_workflow', 'run_tickets'].includes(String(step.component.type || ''))))
+		|| (Array.isArray(n.imports) && n.imports.length > 0);
 }
 
 /** The plain shape name the AI reads (start / end / step / decision / rect / circle). */
@@ -152,7 +168,8 @@ export interface IAiWorkflowNode {
 	readonly other_steps?: { readonly id: string; readonly kind: string; readonly text: string; readonly disabled?: boolean }[];
 	readonly variables?: { readonly name: string; readonly initial_value?: string; readonly expression?: string }[];
 	readonly imported_tickets?: { readonly type: string; readonly name: string }[];
-	readonly waits_for_person_by_title?: true;
+	/** CI-145: the node has an Action Buttons card: a run waits there until a person clicks one of its buttons. */
+	readonly waits_for_person?: true;
 }
 
 export interface IAiWorkflowLink {
@@ -163,7 +180,7 @@ export interface IAiWorkflowLink {
 }
 
 export interface IAiWorkflowWarning {
-	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'waits_for_person' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step';
+	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step';
 	readonly message: string;
 	readonly node?: string;
 	readonly link?: string;
@@ -256,7 +273,7 @@ export function describeWorkflowForAi(raw: unknown, kind: 'workflow' | 'sub_work
 		const vars = (Array.isArray(n.outputVariables) ? n.outputVariables : isRecord(n.outputVariable) ? [n.outputVariable] : []).filter(isRecord);
 		const imports = (Array.isArray(n.imports) ? n.imports : []).filter(isRecord);
 		const title = String(n.label);
-		const pause = n.type !== 'circle' && humanPauseWords(title).length > 0;
+		const pause = hasButtonCard(n);
 		return {
 			id: String(n.id),
 			title,
@@ -268,7 +285,7 @@ export function describeWorkflowForAi(raw: unknown, kind: 'workflow' | 'sub_work
 			...(other.length ? { other_steps: other } : {}),
 			...(vars.length ? { variables: vars.map(v => ({ name: String(v.name || '').replace(/^@/, ''), ...(str(v.initialValue) ? { initial_value: str(v.initialValue) } : {}), ...(str(v.expression) ? { expression: str(v.expression) } : {}) })) } : {}),
 			...(imports.length ? { imported_tickets: imports.map(i => ({ type: String(i.type || 'ticket'), name: String(i.name || '') })) } : {}),
-			...(pause ? { waits_for_person_by_title: true as const } : {})
+			...(pause ? { waits_for_person: true as const } : {})
 		};
 	});
 	const links: IAiWorkflowLink[] = data.links.map(l => ({ id: String(l.id), from: String(l.from), to: String(l.to), ...(str(l.label) ? { condition: str(l.label) } : {}) }));
@@ -411,10 +428,10 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 		if (n.type === 'diamond' && outs.length >= 2 && outs.every(l => !String(l.label ?? '').trim())) {
 			warnings.push({ problem: 'decision_without_conditions', node: id, message: `Decision ${title(id)} has ${outs.length} outgoing links without conditions: all of them run at the same time. Write a condition on each link.` });
 		}
-		if (n.type !== 'circle') {
-			const words = humanPauseWords(String(n.label));
+		if (n.type !== 'circle' && !hasButtonCard(n) && !runsOtherTickets(n)) {
+			const words = personStepWords(`${String(n.label ?? '')}\n${String(n.description ?? '')}`);
 			if (words.length > 0) {
-				warnings.push({ problem: 'waits_for_person', node: id, message: `Node ${title(id)} has "${words.join('", "')}" in its title: every run stops at this node and waits for a person to click Approve, Reject or Proceed, before its cards run. If no person should decide here, choose a title without these words.` });
+				warnings.push({ problem: 'person_step_without_buttons', node: id, message: `Node ${title(id)} says a person should act ("${words.join('", "')}") but has no Action Buttons card, so runs do NOT stop there: a title or description never makes a run wait. If a person should approve or confirm here, add an Action Buttons card (type button_group, e.g. buttons Approve / Reject) and branch on its variable; otherwise ignore this warning.` });
 			}
 		}
 	}
@@ -655,6 +672,10 @@ function applySettings(comp: Json, type: string, settings: unknown, newId: (p: s
 	}
 	const plain: Json = {};
 	for (const [k, v] of Object.entries(settings)) {
+		if (k === 'allowAiPress') {
+			// CI-145: only a person decides whether the AI may press the buttons
+			throw new EditError('"allowAiPress" ("Let the AI press these buttons") can only be set by a person in the card\'s settings; the AI cannot set it. Leave it out (default off) and tell the user they can turn it on.');
+		}
 		if (k === 'parameters' && type === 'parameters') {
 			if (!Array.isArray(v)) {
 				throw new EditError('Inputs "parameters" must be a list of {name, default_value, description}.');
@@ -1174,6 +1195,6 @@ export const WORKFLOW_BUILD_GUIDANCE = [
 	'3. Build with as few anyagent_edit_workflow calls as you can (one call can add nodes with your own ids and link them). Keep the Start node; link Start to the first step and the last steps to an End node. Give every step a short title and a description of what it does.',
 	'4. If the user asks only for the flow, the frame, the outline or the logic: build the SKELETON only (nodes with title and description, links with conditions), no cards.',
 	'5. Cover what the user did not say, where it fits: a failure / error branch (a link with condition "fail" to a step that handles or reports the error), empty or missing input (a check right after the input), retries with a limit (counter variable + "attempt < 3" back / "attempt >= 3" out), an exit condition for every loop, a person approving risky or irreversible steps (an Action Buttons card), timeouts on long steps (e.g. shellTimeoutSec, httpTimeoutMs), telling the user the result at the end, and steps that are safe to run again (rerunning the workflow does not duplicate tickets, files or messages).',
-	'6. A node title with "human", "approval", "review" or "manual" makes every run stop there for a person: use these words only where a person should decide.',
+	'6. A run waits for a person ONLY at an Action Buttons card (type button_group); a node title or description never makes it wait. Where a person must approve or confirm, put an Action Buttons card in that step (e.g. buttons Approve / Reject, a waitingPrompt saying what to check) and branch on its variable (@review == \'Approve\'). Whether the AI may press those buttons for the user is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
 	'7. After building, read the warnings of the result and fix the mistakes. Then answer with a short summary of the flow, followed by a numbered list titled "What I added that you didn\'t mention" (each item on its own line: what and why), so the user can keep or remove each one.'
 ].join('\n');

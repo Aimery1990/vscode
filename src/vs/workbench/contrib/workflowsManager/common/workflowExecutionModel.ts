@@ -79,6 +79,8 @@ export interface IWorkflowHumanPrompt {
 	waitingText?: string;
 	ticketId?: string;
 	ticketUri?: string;
+	/** CI-145: the gate's "Let the AI press these buttons" (shown on the canvas node when on). */
+	allowAiPress?: boolean;
 }
 
 export interface IWorkflowNodeExecutionState {

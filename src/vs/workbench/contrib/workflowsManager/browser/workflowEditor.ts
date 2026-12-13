@@ -11876,6 +11876,10 @@ export class WorkflowEditor extends EditorPane {
 						decisionCard.title = humanPrompt.prompt;
 						decisionCard.onmousedown = (e) => e.stopPropagation();
 						append(decisionCard, $('span', undefined, `${humanPrompt.waitingText || 'Waiting for your decision'}`));
+						if (humanPrompt.allowAiPress) {
+							// CI-145: the card's "Let the AI press these buttons" is on
+							append(decisionCard, $('span', { style: 'font-size: 10px; opacity: 0.75;', title: 'The card\'s setting "Let the AI press these buttons" is on: the AI may press one for you (written to the Work Log).' }, 'The AI may press these buttons'));
+						}
 						const btnRow = append(decisionCard, $('div', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 4px;' }));
 						for (const option of humanPrompt.options) {
 							const optBtn = append(btnRow, $('button', { type: 'button', title: `Choose '${option}' and continue`, style: 'font-size: 10.5px; padding: 1px 8px; border-radius: 4px; border: 1px solid rgba(251, 191, 36, 0.6); background: rgba(251, 191, 36, 0.15); color: inherit; cursor: pointer;' }, option));

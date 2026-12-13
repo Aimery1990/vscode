@@ -19,6 +19,7 @@ import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
+import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 
 /*
  * CI-140: one run of an AI Agent card (ticket run, the card's Run, a workflow node). Builds the card's own system
@@ -110,6 +111,10 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 		}
 	} else {
 		lines.push('You may only read: you cannot change anything.');
+	}
+	if (toolIds.includes('anyagent_resume_workflow_step')) {
+		// CI-145: pressing Action Buttons is the user's choice per card
+		lines.push(AI_BUTTON_PRESS_RULE);
 	}
 	if (toolIds.includes('anyagent_edit_workflow')) {
 		// CI-144: building a workflow from a description
@@ -245,6 +250,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				return { text: refused, blocked: refused, isError: true };
 			}
 			let parameters = call.args;
+			if (call.name === 'anyagent_resume_workflow_step') {
+				// CI-145: a button press is written to the Work Log as this agent's
+				parameters = { ...parameters, [AI_CALLER_PARAM]: `AI Agent "${input.cardLabel || 'AI Agent'}"` };
+			}
 			if (isTemplateChangeTool(call.name)) {
 				// CI-141: templates of its own workspace; the designer is not opened during a run
 				parameters = { ...parameters, ...(parameters.workspace_id === undefined && input.workspace?.code ? { workspace_id: input.workspace.code } : {}), ...(call.name === 'anyagent_generate_custom_module' && parameters.auto_open === undefined ? { auto_open: false } : {}) };

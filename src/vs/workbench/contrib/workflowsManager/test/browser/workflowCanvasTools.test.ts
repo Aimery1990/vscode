@@ -216,7 +216,7 @@ suite('CI-144 AI builds workflow canvases', () => {
 		assert.deepStrictEqual(gate.pipeline[0].component.buttons.map((b: Json) => b.label), ['Approve', 'Reject']);
 		const out = disk.nodes.find((n: Json) => n.id === 'out');
 		assert.strictEqual(out.pipeline[0].component.outputSpecs[0].sourceExpression, '{fetch_jobs}');
-		// "Approve list" has "approval"? no: "approve" is not a pause word; the loop has an exit and conditions
+		// CI-145: "Approve list" says a person acts and has its Action Buttons card: no warning; the loop has an exit and conditions
 		assert.deepStrictEqual((r.data.warnings as Json[]).map(w => w.problem), []);
 		const cards = (r.data.created as Json).cards as Json[];
 		assert.ok(cards.some(c => c.title === 'Fetch Jobs' && c.variable === 'fetch_jobs'));
@@ -241,7 +241,7 @@ suite('CI-144 AI builds workflow canvases', () => {
 		assert.strictEqual(((g.data.links as Json[]).find(l => l.from === 'out')!).condition, 'always');
 	});
 
-	test('graph warnings: no Start, unreachable, dead end, loop without exit / condition, dangling link, waits for a person, decision without conditions, missing setting', () => {
+	test('graph warnings: no Start, unreachable, dead end, loop without exit / condition, dangling link, a person step without buttons, decision without conditions, missing setting', () => {
 		const w = (data: Json) => checkWorkflowGraph(data).map(x => x.problem);
 		const n = (id: string, label: string, type = 'round-rect', extra: Json = {}) => ({ id, label, type, x: 0, y: 0, width: 100, height: 60, ...extra });
 		assert.ok(w({ nodes: [n('a', 'A'), n('b', 'B')], links: [{ id: 'l', from: 'a', to: 'b' }] }).includes('no_start'));
@@ -252,12 +252,35 @@ suite('CI-144 AI builds workflow canvases', () => {
 		assert.ok(!w({ nodes: base, links: [{ id: '1', from: 's', to: 'a' }, { id: '2', from: 'a', to: 'a', label: 'i < 3' }, { id: '3', from: 'a', to: 'e', label: 'i >= 3' }] }).some(p => p.startsWith('loop')));
 		assert.ok(w({ nodes: base, links: [{ id: '1', from: 's', to: 'a' }, { id: '2', from: 'a', to: 'gone' }, { id: '3', from: 'a', to: 'e' }] }).includes('dangling_link'));
 		const pause = checkWorkflowGraph({ nodes: [base[0], n('r', 'Review JD'), base[2]], links: [{ id: '1', from: 's', to: 'r' }, { id: '2', from: 'r', to: 'e' }] });
-		assert.match(pause.find(x => x.problem === 'waits_for_person')!.message, /"review" in its title: every run stops at this node and waits for a person/);
+		// CI-145: words never make a run wait: a step that says a person acts but has no Action Buttons card is warned about
+		assert.match(pause.find(x => x.problem === 'person_step_without_buttons')!.message, /says a person should act \("review"\) but has no Action Buttons card, so runs do NOT stop there/);
 		assert.ok(w({ nodes: [base[0], n('d', 'Ok?', 'diamond'), n('a', 'A'), base[2]], links: [{ id: '1', from: 's', to: 'd' }, { id: '2', from: 'd', to: 'a' }, { id: '3', from: 'd', to: 'e' }, { id: '4', from: 'a', to: 'e' }] }).includes('decision_without_conditions'));
 		const missing = checkWorkflowGraph({ nodes: [base[0], n('a', 'A', 'round-rect', { pipeline: [{ id: 's1', type: 'component', component: { id: 'c1', type: 'shell', label: 'Run' } }] }), base[2]], links: [{ id: '1', from: 's', to: 'a' }, { id: '2', from: 'a', to: 'e' }] });
 		assert.match(missing.find(x => x.problem === 'missing_setting')!.message, /Card 'Run' in node 'A' \(a\) has no shellScript yet/);
 		// the AI reads the same warnings
-		assert.ok((describeWorkflowForAi({ nodes: [n('r', 'Manual check')], links: [] }, 'workflow').nodes as Json[])[0].waits_for_person_by_title);
+		const read = describeWorkflowForAi({ nodes: [n('r', 'Manual check'), n('b', 'Release', 'round-rect', { pipeline: [{ id: 's1', type: 'component', component: { id: 'c1', type: 'button_group', label: 'Go', buttons: [{ id: 'b1', label: 'Approve' }] } }] })], links: [] }, 'workflow').nodes as Json[];
+		assert.strictEqual(read[0].waits_for_person, undefined, 'a title never makes a node wait');
+		assert.strictEqual(read[0].waits_for_person_by_title, undefined);
+		assert.strictEqual(read[1].waits_for_person, true, 'an Action Buttons card does');
+		const withButtons = checkWorkflowGraph({ nodes: [base[0], n('r', 'Manager review', 'round-rect', { pipeline: [{ id: 's1', type: 'component', component: { id: 'c1', type: 'button_group', label: 'Review', buttons: [{ id: 'b1', label: 'Approve' }] } }] }), base[2]], links: [{ id: '1', from: 's', to: 'r' }, { id: '2', from: 'r', to: 'e' }] });
+		assert.ok(!withButtons.some(x => x.problem === 'person_step_without_buttons'), 'no warning when the step has buttons');
+		const described = checkWorkflowGraph({ nodes: [base[0], n('x', 'Send', 'round-rect', { description: 'The manager must approve the invoice first' }), base[2]], links: [{ id: '1', from: 's', to: 'x' }, { id: '2', from: 'x', to: 'e' }] });
+		assert.ok(described.some(x => x.problem === 'person_step_without_buttons'), 'the description counts too');
+	});
+
+	test('CI-145: the AI cannot turn on "Let the AI press these buttons"; an approval step gets an Action Buttons card', async () => {
+		const r = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0002', operations: [{ op: 'add_node', id: 'ok', title: 'Approve', cards: [{ type: 'button_group', title: 'Review', settings: { buttons: [{ label: 'Approve' }], allowAiPress: true } }] }] });
+		assert.ok(r.error, 'refused');
+		assert.match(String(r.text), /can only be set by a person in the card's settings; the AI cannot set it/);
+		const before = await readJson(flowchart('CIW-0002'));
+		assert.ok(!before.nodes.some((n: Json) => n.id === 'ok'), 'all or nothing: nothing added');
+		const r2 = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0002', operations: [{ op: 'add_node', id: 'ok', title: 'Manager review', cards: [{ type: 'button_group', title: 'Review', settings: { buttons: [{ label: 'Approve' }, { label: 'Reject' }] } }] }, { op: 'add_link', from: 'start', to: 'ok' }] });
+		assert.strictEqual(r2.error, undefined, r2.text);
+		const card = (await readJson(flowchart('CIW-0002'))).nodes.find((n: Json) => n.id === 'ok').pipeline[0].component;
+		assert.strictEqual(card.allowAiPress, undefined, 'default off');
+		assert.ok(!(r2.data.warnings as Json[]).some(w => w.problem === 'person_step_without_buttons'));
+		assert.match(WORKFLOW_BUILD_GUIDANCE, /A run waits for a person ONLY at an Action Buttons card/);
+		assert.doesNotMatch(WORKFLOW_BUILD_GUIDANCE, /makes every run stop there/);
 	});
 
 	test('layout: nodes without a position go under their parent, children side by side, never on an existing node', () => {
@@ -320,7 +343,9 @@ suite('CI-144 AI builds workflow canvases', () => {
 			assert.ok(types.includes(t), t);
 		}
 		assert.deepStrictEqual(r.data.credentials, [{ title: 'OpenAI', items: [{ name: 'API Key', reference: '{{credential:OpenAI/API Key}}' }] }]);
-		assert.ok((r.data.rules as string[]).some(x => /"human", "approval", "review", "manual"/.test(x)));
+		assert.ok((r.data.rules as string[]).some(x => /waits for a person ONLY at an Action Buttons card/.test(x)));
+		assert.ok((r.data.rules as string[]).some(x => /Let the AI press these buttons/.test(x)));
+		assert.ok(!(r.data.rules as string[]).some(x => /"human", "approval", "review", "manual"/.test(x)), 'the old title rule is gone');
 		assert.ok(isSecretLikeFileName('.env.local') && isSecretLikeFileName('id_rsa') && isSecretLikeFileName('my_token.txt') && !isSecretLikeFileName('report.md'));
 	});
 

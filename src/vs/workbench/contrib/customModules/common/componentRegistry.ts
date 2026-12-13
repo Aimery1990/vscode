@@ -1827,11 +1827,12 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
 		purpose: 'Human decision gate: a run waits until a person clicks one of the buttons; the clicked button is the output.',
-		description: 'Row of buttons [{id, label, color?, targetStatus?}] that acts as a human approval gate. When a ticket run or a workflow run (also a ticket run inside a workflow node, or the component directly in a node) reaches it, the run PAUSES until a person clicks one of the buttons: on the ticket page (the card shows "Waiting for your decision"), on the workflow canvas (the node shows the buttons), from the notification, or via resumeWorkflow with { label: "<button>" }. The clicked button\'s label is the output; a button\'s targetStatus becomes the ticket status when the run ends successfully. The ticket opens to the right of the workflow so the person sees what they approve; waitingPrompt (default "Waiting for your decision", {variables} allowed) is the text shown while waiting; "Stop this run" ends the whole run (the step fails as stopped). Clicking a button outside a run changes the status (targetStatus) and records the choice as the component value.',
+		description: 'Row of buttons [{id, label, color?, targetStatus?}] that acts as a human approval gate. When a ticket run or a workflow run (also a ticket run inside a workflow node, or the component directly in a node) reaches it, the run PAUSES until a person clicks one of the buttons: on the ticket page (the card shows "Waiting for your decision"), on the workflow canvas (the node shows the buttons), from the notification, or via anyagent_resume_workflow_step with { label: "<button>" } ONLY when the card\'s "Let the AI press these buttons" is on (default off: the AI must ask the user to click). This card is the ONLY thing that makes a run wait for a person (a node title never does). The clicked button\'s label is the output; a button\'s targetStatus becomes the ticket status when the run ends successfully. The ticket opens to the right of the workflow so the person sees what they approve; waitingPrompt (default "Waiting for your decision", {variables} allowed) is the text shown while waiting; "Stop this run" ends the whole run (the step fails as stopped). Clicking a button outside a run changes the status (targetStatus) and records the choice as the component value.',
 		runtime: 'Waits for a click (no timeout, never decided automatically). Publishes the clicked label as the card\'s output; stores {buttonId, label, at, by, targetStatus} as the ticket value; the ticket status at the end of a successful run is the clicked button\'s targetStatus (instead of Completed). A stopped run cancels the wait and fails the step. Pending waits are kept in memory: reloading the window ends the waiting run.',
 		props: [
 			{ name: 'buttons', kind: 'objectArray', role: 'structured', required: true, description: 'Buttons [{id, label*, color?, targetStatus?}]. Without buttons the card shows Approve (-> Done) and Reject (-> Blocked).' },
-			{ name: 'waitingPrompt', kind: 'string', default: 'Waiting for your decision', description: 'Waiting Prompt: text shown on the ticket card, the workflow node and the notification while a run waits. Supports {variables}.' }
+			{ name: 'waitingPrompt', kind: 'string', default: 'Waiting for your decision', description: 'Waiting Prompt: text shown on the ticket card, the workflow node and the notification while a run waits. Supports {variables}.' },
+			{ name: 'allowAiPress', kind: 'boolean', role: 'editor', default: false, description: '"Let the AI press these buttons" (default off). Off: only a person can press the buttons; the AI tools (anyagent_resume_workflow_step) refuse and the AI must ask the user. On: the AI may press one for the user; each AI press is written to the ticket\'s Work Log (who, which button, why). Only a person sets it, in the designer or the component settings; the AI cannot.' }
 		],
 		outputs: [
 			{ name: '{var}', type: 'string', when: 'both', description: 'label of the clicked button', example: '"Approve"' },
@@ -1853,7 +1854,8 @@ export const COMPONENT_SPECS = {
 			waitingPrompt: 'Approve the release of {version}?'
 		},
 		notes: [
-			'A run that reaches the buttons waits for a person: only add it where a human decision is wanted.',
+			'A run that reaches the buttons waits for a person: only add it where a human decision is wanted. It is the only way to make a run wait for a person; words in a node title (review, approval, ...) never do.',
+			'"Let the AI press these buttons" (allowAiPress, default off) is the user\'s choice: off = the AI tools refuse to press and the AI asks the user; on = the AI may press, and each press goes to the ticket\'s Work Log. The AI never turns it on.',
 			'Branch in a workflow with link conditions on the output variable: @review == \'Approve\' / @review == \'Reject\' (title "Review" -> review). This works for the buttons directly in a node and for a node that runs a ticket containing them (if a variable of that name already exists, the latest decision wins).',
 			'Old data may use the legacy type id "button"; it is migrated to "button_group" on load.'
 		],
@@ -1862,7 +1864,8 @@ export const COMPONENT_SPECS = {
 			summary: 'Buttons such as Approve / Reject. A run that reaches them pauses until a person clicks one; the clicked button becomes the output and can set the ticket status.',
 			designerConfig: [
 				{ name: 'Button Definitions', desc: 'Button label, color, and optional target status (set when the run ends after this choice, or immediately for a click outside a run).' },
-				{ name: 'Waiting Prompt', desc: 'Text shown while a run waits (default "Waiting for your decision"); supports {variables}.' }
+				{ name: 'Waiting Prompt', desc: 'Text shown while a run waits (default "Waiting for your decision"); supports {variables}.' },
+				{ name: 'Let the AI press these buttons', desc: 'Off (default): only a person can press them; the AI must ask you. On: the AI may press one for you, and each press is written to the ticket\'s Work Log.' }
 			],
 			headline: 'How Runs Handle Action Buttons',
 			steps: [

@@ -43,7 +43,7 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 	// Workflow runs (they need no running workflow: you start, watch, continue or stop one yourself)
 	{ id: 'anyagent_execute_workflow', use: 'Start a run of a flowchart workflow (workflow_uri = its absolute folder path or file:// URI). It returns right away with a runId; it does not wait for the end.' },
 	{ id: 'anyagent_get_workflow_state', use: 'See how a workflow run is going: status, current node, recent log lines and variables (by run_id, or the latest run of a workflow_uri).' },
-	{ id: 'anyagent_resume_workflow_step', use: 'Continue a workflow run that is paused (step mode) or waiting for a person (for example an Action Buttons gate: pass the button label as user_input).' },
+	{ id: 'anyagent_resume_workflow_step', use: 'Continue a workflow run that is paused (step mode), or press a button of an Action Buttons card the run waits at (user_input {"label": "<button>"} plus a reason). Pressing works only when the card\'s "Let the AI press these buttons" is on (the user\'s choice, default off); otherwise it is refused and you ask the user to click.' },
 	{ id: 'anyagent_stop_workflow', use: 'Stop a running, paused or daemon workflow run.' },
 	// The Python built-ins, also callable as tools (they need no running workflow; they take workspace_uri = an absolute folder path, not a workspace code)
 	{ id: 'CREATE_TICKETS', use: 'Create one ticket from a template at a folder path (workspace_uri + target_path). Prefer anyagent_create_ticket; use this only when you already have the folder path.' },

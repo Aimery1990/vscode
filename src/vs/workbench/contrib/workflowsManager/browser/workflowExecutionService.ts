@@ -12,13 +12,14 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ICustomField, ICustomModule, IEntityPersistenceService, generateSmartPythonVarName, normalizeLegacyFieldTypes, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, sshTicketValueOutputText } from '../../entityPersistence/common/entityPersistence.js';
-import { IWorkflowExecutionService, IWorkflowResumeOutcome, IWorkflowStopOutcome, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
+import { IWorkflowExecutionService, IWorkflowResumeOptions, IWorkflowResumeOutcome, IWorkflowStopOutcome, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
 import { ISubWorkflowCallChain, SubWorkflowCallGraphRoot, checkSubWorkflowCall, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, findSubWorkflowCallCycle, findTemplateByTicketType, formatSubWorkflowCycleError, subWorkflowCallFrame, withSubWorkflowCallParentRun } from '../common/subWorkflowCallGraph.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { ITicketCreateOptions, ITicketGetResult, ITicketRunResult, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 import { ITicketRunActivityService } from '../common/ticketRunActivity.js';
 import { WorkflowRunRecorder } from './ticketRunActivityService.js';
-import { IHumanDecisionService, publishTicketDecisionsToWorkflow, ticketDecisionAliasPrefix } from '../common/humanDecision.js';
+import { aiPressRefusal, aiPressWorklogRecord, IHumanDecision, IHumanDecisionService, IPendingHumanDecision, publishTicketDecisionsToWorkflow, ticketDecisionAliasPrefix, ticketFolderPathOf } from '../common/humanDecision.js';
+import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWorklogStorage.js';
 import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
@@ -1029,7 +1030,6 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	private readonly _activeRunsByWorkflow = new Map<string, string>();
 	/** CI-80: runs started by executeWorkflow until they have fully ended (see whenRunEnded). */
 	private readonly _runEndings = new Map<string, Promise<void>>();
-	private readonly _humanWaiters = new Map<string, (input: unknown) => void>();
 	private readonly _stepWaiters = new Map<string, () => void>();
 	private readonly _cancelledRuns = new Set<string>();
 	private readonly _persistDebounceMap = new Map<string, ReturnType<typeof setTimeout>>();
@@ -3166,11 +3166,6 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				this._stepWaiters.delete(activeRunId);
 				stepResolve();
 			}
-			const humanResolve = this._humanWaiters.get(activeRunId);
-			if (humanResolve) {
-				this._humanWaiters.delete(activeRunId);
-				humanResolve(undefined);
-			}
 		}
 		this.clearRuns(uriStr);
 		this.clearDisplayCards(uriStr);
@@ -3571,7 +3566,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._notifyRunChanged(run);
 	}
 
-	async resumeWorkflow(runId: string, userInput?: unknown): Promise<IWorkflowResumeOutcome> {
+	async resumeWorkflow(runId: string, userInput?: unknown, options?: IWorkflowResumeOptions): Promise<IWorkflowResumeOutcome> {
 		const run = this._runs.get(runId);
 		if (!run) {
 			return { resumed: false, error: noRunInSessionError(runId, 'resumed') };
@@ -3581,22 +3576,26 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			// A Button Group gate (CI-25): the input names the clicked button (label, id, or { approved })
 			const pendingDecision = this.humanDecisionService.findForWorkflowRun(runId);
 			if (pendingDecision) {
-				const by = userInput && typeof userInput === 'object' && typeof (userInput as { by?: unknown }).by === 'string' ? (userInput as { by: string }).by : 'User';
+				// CI-145: the AI presses only buttons whose "Let the AI press these buttons" is on
+				if (options?.ai) {
+					const refused = aiPressRefusal(pendingDecision);
+					if (refused) {
+						this._emitLog(run, 'warn', `[Human Decision] ${options.ai.who} tried to press a button of '${pendingDecision.fieldLabel}'; refused ("Let the AI press these buttons" is off). Still waiting for a person.`, { nodeId: pendingDecision.workflowNodeId });
+						return { resumed: false, error: refused };
+					}
+				}
+				const by = options?.ai ? options.ai.who : userInput && typeof userInput === 'object' && typeof (userInput as { by?: unknown }).by === 'string' ? (userInput as { by: string }).by : 'User';
 				const decision = this.humanDecisionService.resolve(pendingDecision.id, userInput, by);
 				if (decision) {
 					this._emitLog(run, 'info', `Decision for '${pendingDecision.fieldLabel}': '${decision.label}' (by ${decision.by})`, { nodeId: pendingDecision.workflowNodeId });
+					if (options?.ai) {
+						await this._logAiButtonPress(run, pendingDecision, decision, options.ai);
+					}
 					return { resumed: true };
 				}
 				const buttons = pendingDecision.buttons.map(b => b.id && b.id !== b.label ? `'${b.label}' (buttonId '${b.id}')` : `'${b.label}'`).join(', ');
 				this._emitLog(run, 'warn', `'${pendingDecision.fieldLabel}' is still waiting: the input does not name one of its buttons (${pendingDecision.buttons.map(b => b.label).join(', ')}).`, { nodeId: pendingDecision.workflowNodeId });
 				return { resumed: false, error: `'${pendingDecision.fieldLabel}' is still waiting: the input does not name one of its buttons. Its buttons: ${buttons}. Pass { "label": "<button>" } or { "buttonId": "<id>" }. Nothing was resumed.` };
-			}
-			const waiter = this._humanWaiters.get(runId);
-			if (waiter) {
-				this._humanWaiters.delete(runId);
-				this._emitLog(run, 'info', `Human input received for node ${run.currentNodeId}`, userInput);
-				waiter(userInput);
-				return { resumed: true };
 			}
 			return { resumed: false, error: `Run '${runId}' is waiting, but no step of it is waiting for input right now. Nothing was resumed.` };
 		}
@@ -3614,6 +3613,23 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			return { resumed: true };
 		}
 		return { resumed: false, error: `Run '${runId}' is ${run.status}, not paused or waiting for a person. Nothing was resumed.` };
+	}
+
+	/**
+	 * CI-145: writes an AI button press to the Work Log of the ticket that holds the buttons (or, for a card directly in
+	 * a workflow node, of the workflow ticket): who, which button, why. A write error is logged, never fails the press.
+	 */
+	private async _logAiButtonPress(run: IWorkflowExecutionRun, pending: IPendingHumanDecision, decision: IHumanDecision, press: { readonly who: string; readonly reason?: string }): Promise<void> {
+		const source = pending.ticketUri || run.workflowUri;
+		if (!source) {
+			return;
+		}
+		try {
+			const folder = URI.parse(ticketFolderPathOf(source));
+			await new TicketWorklogStorage(this.fileService).saveWorklog(folder, aiPressWorklogRecord({ ...pending, workflowNodeLabel: pending.workflowNodeLabel ?? run.nodeStates?.[pending.workflowNodeId ?? '']?.nodeLabel, workflowRunId: run.runId }, decision, press));
+		} catch (err) {
+			this._emitLog(run, 'warn', `[Human Decision] Could not write the AI press to the Work Log: ${err instanceof Error ? err.message : String(err)}`, { nodeId: pending.workflowNodeId });
+		}
 	}
 
 	async stopWorkflow(runId: string): Promise<IWorkflowStopOutcome> {
@@ -3655,11 +3671,6 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		run.completedAt = now;
 		run.durationMs = now - run.startedAt;
 
-		const humanWaiter = this._humanWaiters.get(runId);
-		if (humanWaiter) {
-			this._humanWaiters.delete(runId);
-			humanWaiter(null);
-		}
 		this.humanDecisionService.cancelForWorkflowRun(runId);
 		const stepWaiter = this._stepWaiters.get(runId);
 		if (stepWaiter) {
@@ -4636,39 +4647,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			return;
 		}
 
-		// 2. Human-in-the-Loop Node check
-		const isHuman = node.label.toLowerCase().includes('human') ||
-			node.label.toLowerCase().includes('approval') ||
-			node.label.toLowerCase().includes('review') ||
-			node.label.toLowerCase().includes('manual');
-
-		if (isHuman) {
-			run.status = 'waiting_human';
-			state.status = 'waiting_human';
-			state.waitingHumanPrompt = {
-				nodeId: node.id,
-				prompt: `Approval or manual input required for step: '${node.label}'`,
-				options: ['Approve', 'Reject', 'Proceed']
-			};
-			this._notifyRunChanged(run);
-			this._emitLog(run, 'warn', `[Human-in-the-Loop] Waiting for human interaction on node '${node.label}'`, { nodeId: node.id });
-			this.notificationService.info(`Workflow requires human interaction: ${node.label}`);
-
-			const userInput = await new Promise<unknown>(resolve => {
-				this._humanWaiters.set(run.runId, resolve);
-			});
-
-			if (this._cancelledRuns.has(run.runId)) {
-				throw new Error('Workflow was stopped while waiting for human input.');
-			}
-
-			run.status = 'running';
-			state.status = 'running';
-			state.waitingHumanPrompt = undefined;
-			state.output = { userInput, approved: true };
-			run.contextVariables[`${node.id}_input`] = userInput;
-			return;
-		}
+		// 2. CI-145: a node never waits for a person because of words in its title. A run waits for a person only at an
+		// Action Buttons card (button_group, see ticketWorkflowRuntime / humanDecision), until a person clicks a button.
 
 		// 3. Sub-workflow encapsulation check (Nested Workflow Execution)
 		const subWorkflowImport = node.imports?.find(i => i.type === 'workflow');
@@ -6947,7 +6927,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						decisionId: pending.id,
 						waitingText: pending.waitingText,
 						ticketId: pending.ticketId,
-						ticketUri: pending.ticketUri
+						ticketUri: pending.ticketUri,
+						...(pending.allowAiPress ? { allowAiPress: true } : {})
 					};
 					run.status = 'waiting_human';
 					changed = true;
@@ -6957,7 +6938,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					if (state.status === 'waiting_human') {
 						state.status = 'running';
 					}
-					if (run.status === 'waiting_human' && !this._humanWaiters.has(run.runId)) {
+					if (run.status === 'waiting_human') {
 						run.status = 'running';
 					}
 					changed = true;

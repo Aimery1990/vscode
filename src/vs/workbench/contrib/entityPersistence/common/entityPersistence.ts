@@ -699,6 +699,12 @@ export interface ICustomField {
 	buttons?: IActionButton[];
 	/** Button Group (CI-25): text shown while a run waits for a click; supports {variables}. */
 	waitingPrompt?: string;
+	/**
+	 * Button Group (CI-145): "Let the AI press these buttons". Off / missing (default): only a person can press them and
+	 * the AI tools refuse; on: the AI may press one for the user, and each press is written to the ticket's Work Log.
+	 * Only a person sets it (designer / component settings); the AI tools cannot write it.
+	 */
+	allowAiPress?: boolean;
 	unit?: string;
 	precision?: number;
 	min?: number;

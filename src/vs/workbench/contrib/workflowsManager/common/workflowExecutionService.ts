@@ -90,6 +90,13 @@ export interface ISubWorkflowInvocationResult {
 
 /** CI-136: what resumeWorkflow did. */
 export type IWorkflowResumeOutcome = { readonly resumed: true } | { readonly resumed: false; readonly error: string };
+/**
+ * CI-145: who resumes. Without `ai` a person resumes (a click in the app). With `ai`, an AI tool presses: an Action
+ * Buttons card accepts it only when its "Let the AI press these buttons" is on, and the press goes to the Work Log.
+ */
+export interface IWorkflowResumeOptions {
+	readonly ai?: { readonly who: string; readonly reason?: string };
+}
 /** CI-136: what stopWorkflow did. */
 export type IWorkflowStopOutcome = { readonly stopped: true } | { readonly stopped: false; readonly error: string };
 
@@ -175,9 +182,11 @@ export interface IWorkflowExecutionService {
 	/**
 	 * Continues a paused run (step mode) or a run waiting for a person (Action Buttons gate: `userInput` names the
 	 * button). CI-136: says whether it did; an unknown run, a run that is not paused / waiting, or an input that names
-	 * none of the gate's buttons is `{ resumed: false, error }` and the run is left as it is.
+	 * none of the gate's buttons is `{ resumed: false, error }` and the run is left as it is. CI-145: with `options.ai`
+	 * an Action Buttons card is pressed only when its "Let the AI press these buttons" is on (else `{ resumed: false,
+	 * error }` telling the AI to ask the user); an AI press is written to the ticket's Work Log.
 	 */
-	resumeWorkflow(runId: string, userInput?: unknown): Promise<IWorkflowResumeOutcome>;
+	resumeWorkflow(runId: string, userInput?: unknown, options?: IWorkflowResumeOptions): Promise<IWorkflowResumeOutcome>;
 	/**
 	 * Stops an active run (and the Sub-Workflow runs it started). CI-136: an unknown run, or a run that already ended
 	 * (it is left as it is: status and end time are kept), is `{ stopped: false, error }`.

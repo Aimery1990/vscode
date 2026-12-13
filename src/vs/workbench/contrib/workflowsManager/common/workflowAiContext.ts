@@ -19,7 +19,7 @@ import { IFileService, IFileStat } from '../../../../platform/files/common/files
 import { CARD_OUTPUT_RULES, getAiConfigProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { aiWorkflowCardTypes, ALWAYS_CONDITIONS, FAILED_CONDITIONS, HUMAN_PAUSE_TITLE_WORDS } from './workflowAiCanvas.js';
+import { aiWorkflowCardTypes, ALWAYS_CONDITIONS, FAILED_CONDITIONS } from './workflowAiCanvas.js';
 import { getSubWorkflowDefinitionUri, parseSubWorkflowDefinition } from './subWorkflowTicket.js';
 
 /** The credential names the context lists (`ICredentialVaultService.listNames`). */
@@ -207,7 +207,8 @@ export function workflowRulesForAi(): string[] {
 		'A loop is a link back to an earlier node. Count with a node variable (e.g. name "attempt", initial_value "0", expression "+= 1") and give the loop two conditioned links: back ("attempt < 3") and out ("attempt >= 3").',
 		`Variables: ${CARD_OUTPUT_RULES} All nodes of one run share the variables.`,
 		'The Inputs card (type parameters) in the first step node is the input of the whole workflow; the Output card (type output) in the last step node is its result.',
-		`A node whose title contains ${HUMAN_PAUSE_TITLE_WORDS.map(w => `"${w}"`).join(', ')} stops every run and waits for a person to click Approve, Reject or Proceed (before its cards run). Use these words only where a person should decide; for a decision with your own buttons use an Action Buttons card (type button_group).`,
+		'A run waits for a person ONLY at an Action Buttons card (type button_group): it stops there until a person clicks one of its buttons, and the clicked label is the card\'s variable (branch with @review == \'Approve\'). Words in a node title or description (review, approval, manual ...) never make a run wait. Where a person must approve or confirm, put an Action Buttons card in that step.',
+		'Whether the AI may press an Action Buttons card for the user is the user\'s choice: the card setting "Let the AI press these buttons" (allowAiPress, default off). Off: anyagent_resume_workflow_step refuses and you ask the user to click. On: you may press when the user asked you to decide; the press is written to the ticket\'s Work Log. Only a person can turn it on.',
 		'Secrets are never written as plain text: use a credential reference {{credential:Title/item}} (names below) or a {variable}.'
 	];
 }

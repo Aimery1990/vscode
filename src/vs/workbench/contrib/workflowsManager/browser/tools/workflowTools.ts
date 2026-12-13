@@ -9,6 +9,7 @@ import { localize } from '../../../../../nls.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
 import { IWorkflowExecutionRun } from '../../common/workflowExecutionModel.js';
+import { AI_CALLER_PARAM } from '../../common/humanDecision.js';
 import { ITicketGetResult, ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
 import { describeRunWithChildrenSummary, IRunWithChildrenSummary } from '../../common/ticketRunWithChildren.js';
 import { countStepOutcomes, describeStepCounts, stepSkipReason } from '../../common/stepOutcome.js';
@@ -303,7 +304,7 @@ export class ResumeWorkflowStepTool implements IToolImpl {
 			toolReferenceName: 'resumeWorkflowStep',
 			displayName: localize('workflow.tool.resume.displayName', "Resume Workflow Step"),
 			userDescription: localize('workflow.tool.resume.userDescription', "Resume a paused or human-waiting workflow with optional input"),
-			modelDescription: 'Resume a workflow run that is paused (step mode) or waiting for a person. Pass user input or an approval to continue. When an Action Buttons gate waits (the node prompt lists its buttons), pass { label: "<button label>" } (or { buttonId }) to choose that button; only do this when the user told you which button to choose. Errors (the run is left as it is): no run with that ID in this app session; the run is not paused or waiting; the input names none of the gate\'s buttons (the error lists them).',
+			modelDescription: 'Continue a workflow run that is paused (step mode), or press a button of an Action Buttons card the run waits at (the node prompt lists its buttons): pass user_input { label: "<button label>" } (or { buttonId }) and a short reason. A run waits for a person ONLY at an Action Buttons card (never because of a node title). Pressing a button for the user is allowed only when that card\'s setting "Let the AI press these buttons" is on (the user\'s choice; default off); then the press is written to the ticket\'s Work Log as yours (who, which button, your reason). When it is off the call is refused: do not retry, ask the user to click the button in the app. Even when it is on, press only when the user asked you to decide or told you which button. Errors (the run is left as it is): no run with that ID in this app session; the run is not paused or waiting; the setting is off; the input names none of the buttons (the error lists them).',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.debugContinue,
@@ -316,7 +317,11 @@ export class ResumeWorkflowStepTool implements IToolImpl {
 					},
 					user_input: {
 						type: 'object',
-						description: 'Optional user input, parameters, or approval payload (e.g. { approved: true, comment: \'LGTM\' }); for a Button Group gate { label: \'Approve\' }.'
+						description: 'The button to press at an Action Buttons card: { label: \'Approve\' } or { buttonId: \'btn_ok\' }. Leave it out to continue a paused (step mode) run.'
+					},
+					reason: {
+						type: 'string',
+						description: 'Why you press this button (one sentence; written to the ticket\'s Work Log with the press).'
 					}
 				},
 				required: ['run_id']
@@ -334,13 +339,17 @@ export class ResumeWorkflowStepTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { run_id, user_input } = invocation.parameters;
+			const { run_id, user_input, reason } = invocation.parameters;
 			if (!run_id) {
 				return toolError('\'run_id\' is required.');
 			}
+			// CI-145: this tool is the AI: a button is pressed only when the card's "Let the AI press these buttons" is on,
+			// and the press goes to the Work Log as the AI's (an AI Agent card names itself in AI_CALLER_PARAM)
+			const caller = invocation.parameters?.[AI_CALLER_PARAM];
+			const who = typeof caller === 'string' && caller.trim() ? caller.trim() : 'AI (Agent Central)';
 			// CI-136: an unknown run, a run that is not paused / waiting, or a button that is not on the gate is an error
 			// (the run is left as it is), never a "resumed" that did nothing
-			const outcome = await this.executionService.resumeWorkflow(run_id, user_input);
+			const outcome = await this.executionService.resumeWorkflow(run_id, user_input, { ai: { who, reason: typeof reason === 'string' ? reason : undefined } });
 			if (!outcome.resumed) {
 				return toolError(outcome.error);
 			}

@@ -80,7 +80,7 @@ import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLim
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
 import { IAiAgentModelChoice, renderAiAgentConfigForm } from './aiAgentComponentView.js';
 import { AI_AGENT_CONFIG_KEYS, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
-import { DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
+import { AI_PRESS_SETTING_HINT, AI_PRESS_SETTING_LABEL, DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { STATUS_CATEGORIES } from '../../workspacesExplorer/common/workspaceLifecycle.js';
@@ -3564,6 +3564,25 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						this._syncDraft();
 					};
 					append(waitRow, $('span.acc-settings-hint', { style: 'font-size: 10.5px; opacity: 0.6;' }, 'A run that reaches these buttons waits until someone clicks one. Supports {variables}, e.g. Approve the release of {version}?'));
+
+					// CI-145: "Let the AI press these buttons" (default off): the user's choice whether the AI tools may press them
+					const aiPressRow = append(fieldCard, $('div.buttongroup-ai-press-row', { style: 'display: flex; flex-direction: column; gap: 4px; margin-top: 10px;' }));
+					const aiPressToggle = accToggle({
+						checked: field.allowAiPress === true,
+						ariaLabel: AI_PRESS_SETTING_LABEL,
+						title: AI_PRESS_SETTING_HINT,
+						onChange: on => {
+							if (on) {
+								field.allowAiPress = true;
+							} else {
+								delete field.allowAiPress;
+							}
+							// CI-87: auto-saved like the other edits (a node / embedded editor's host saves the draft)
+							this._persistCurrentModule().catch(() => { });
+						}
+					});
+					append(aiPressRow, accToggleRow(AI_PRESS_SETTING_LABEL, aiPressToggle, 'default', 'buttongroup-ai-press-toggle'));
+					append(aiPressRow, $('span.acc-settings-hint', { style: 'font-size: 10.5px; opacity: 0.6;' }, AI_PRESS_SETTING_HINT));
 				}
 
 				// Browser Primitive Configuration Box
