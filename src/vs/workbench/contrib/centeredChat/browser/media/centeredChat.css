@@ -1176,6 +1176,8 @@ Streaming & Markdown Output Styles
 .agent-central-docked .centered-chat-popup-toolbar {
 	flex-wrap: wrap;
 	gap: 4px;
+	height: auto;
+	min-height: 32px;
 }
 
 /* CI-147: the chips of the current tab and of the selection, above the input */

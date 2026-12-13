@@ -2223,6 +2223,19 @@ export class CenteredChatWidget extends Disposable {
 		this.focusTracker?.restoreTab();
 	}
 
+	/**
+	 * CI-147: Build with AI opens the chat on its ticket: a context tag a ticket page's AI button left in the input
+	 * (`[Workspace: W | Ticket: T | Target: F] `, nothing typed after it) is removed; anything the user typed stays.
+	 */
+	public clearPrefilledContextTag(): void {
+		if (this.inputField && /^\s*\[[^\]\n]*\]\s*$/.test(this.inputField.value)) {
+			this.inputField.value = '';
+		}
+		if (this.activeContextLocator) {
+			this.setContextLocator(null);
+		}
+	}
+
 	private static readonly VIEW_ICONS: { readonly [view in AgentFocusView]: ThemeIcon } = { workflow: Codicon.typeHierarchySub, details: Codicon.layoutPanelLeft, board: Codicon.project };
 
 	/** CI-147: the chips above the input: the current tab (pin, remove) and the selection in it (remove). */

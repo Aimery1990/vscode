@@ -86,6 +86,7 @@ export class AgentCentralSideViewPane extends ViewPane {
 		}
 		if (context && !context.field) {
 			// a ticket only (Build with AI): the current tab chip names it; no field box, the input gets the focus
+			this._widget.clearPrefilledContextTag();
 			this._widget.show(context.prompt ? { prompt: context.prompt } : undefined);
 			return;
 		}
