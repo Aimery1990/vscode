@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
-import { IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { conversationTurns, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { errorMessageFromBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, parseArgs, readBody, SseParser } from './llmHttp.js';
 
@@ -40,7 +40,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	private noticeSent = false;
 
 	constructor(private readonly options: ILlmAdapterOptions, effort?: IEffortParams) {
-		this.input = [{ role: 'user', content: options.userMessage }];
+		this.input = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
 		this.effort = effort ?? effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
 	}
 
@@ -147,7 +147,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 	private responses: OpenAiResponsesAdapter | undefined;
 
 	constructor(private readonly options: ILlmAdapterOptions) {
-		this.messages = [{ role: 'system', content: options.systemPrompt }, { role: 'user', content: options.userMessage }];
+		this.messages = [{ role: 'system', content: options.systemPrompt }, ...conversationTurns(options.history, options.userMessage).map((t): IChatMessage => ({ role: t.role, content: t.text }))];
 		this.effort = effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
 	}
 

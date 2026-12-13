@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { conversationTurns, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, parseArgs, postJson, readBody, SseParser } from './llmHttp.js';
 
@@ -24,7 +24,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 	private noticeSent = false;
 
 	constructor(private readonly options: ILlmAdapterOptions) {
-		this.messages = [{ role: 'user', content: options.userMessage }];
+		this.messages = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
 		this.effort = effortParamsFor('anthropic', options.provider.model, options.effort);
 	}
 

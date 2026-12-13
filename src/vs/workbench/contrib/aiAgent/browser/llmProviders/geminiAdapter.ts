@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { conversationTurns, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser } from './llmHttp.js';
 
@@ -27,7 +27,7 @@ export class GeminiAdapter implements ILlmAdapter {
 	private noticeSent = false;
 
 	constructor(private readonly options: ILlmAdapterOptions) {
-		this.contents = [{ role: 'user', parts: [{ text: options.userMessage }] }];
+		this.contents = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role === 'assistant' ? 'model' as const : 'user' as const, parts: [{ text: t.text }] }));
 		this.effort = effortParamsFor('gemini', options.provider.model, options.effort);
 	}
 

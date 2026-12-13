@@ -7,7 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
-import { AgentEffort, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { AgentEffort, IAgentHistoryMessage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 
 /*
  * CI-140: what the provider adapters share: the HTTP transport (the same request service Agent Central uses, so a test
@@ -148,6 +148,8 @@ export interface ILlmAdapterOptions {
 	readonly provider: IAgentLoopProvider;
 	readonly systemPrompt: string;
 	readonly userMessage: string;
+	/** CI-146: earlier turns of the conversation, sent before `userMessage` (see conversationTurns). */
+	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
 	readonly effort: AgentEffort;
 }

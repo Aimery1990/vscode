@@ -21,6 +21,8 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { agentCentralStepLimitMessage, buildAgentCentralHistory } from '../common/agentCentralHistory.js';
+import { IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webToolRefusal } from '../common/agentCentralWebChat.js';
@@ -2703,7 +2705,8 @@ export class CenteredChatWidget extends Disposable {
 					customUrl: model.cred.customUrl,
 					cancellationTokenSource: cts,
 					onToken: delta => { reply.text += delta; },
-					web: true
+					web: true,
+					history: this.historyBefore(webSessionId)
 				});
 				if (cts.token.isCancellationRequested) {
 					reply.text += '\n\n*(The answer took too long and was stopped.)*';
@@ -3933,7 +3936,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				apiKey: apiKey || '',
 				customUrl: cred.customUrl,
 				cancellationTokenSource: this.activeCts,
-				onToken
+				onToken,
+				history: this.historyBefore(this.currentSessionId)
 			});
 		} catch (err) {
 			if (this.activeCts.token.isCancellationRequested) {
@@ -4076,6 +4080,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		onToken: (token: string) => void;
 		/** ANYAG-0573: a conversation from AnyAgent Web (read tools only, no ticket focus of this window) */
 		web?: boolean;
+		/** CI-146: the earlier turns of this conversation (see buildAgentCentralHistory) */
+		history?: readonly IAgentHistoryMessage[];
 	}): Promise<void> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
@@ -4094,6 +4100,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			provider: { providerId, model, apiKey, baseUrl },
 			systemPrompt,
 			userMessage: prompt,
+			history: options.history,
 			tools,
 			effort: 'default',
 			maxSteps: AGENT_CENTRAL_MAX_STEPS
@@ -4108,6 +4115,19 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (result.stopReason === 'error') {
 			throw new Error(result.error || 'The AI model call failed.');
 		}
+		if (result.stopReason === 'max_steps') {
+			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
+			onToken(`\n\n${agentCentralStepLimitMessage(result.steps)}`);
+		}
+	}
+
+	/** CI-146: the earlier turns of a conversation for the model: its messages before the last one (the message being answered). */
+	private historyBefore(sessionId: string | undefined): IAgentHistoryMessage[] {
+		const session = this.sessions.find(s => s.id === sessionId);
+		if (!session || session.messages.length < 2) {
+			return [];
+		}
+		return buildAgentCentralHistory(session.messages.slice(0, -1));
 	}
 
 	private abortStreaming(): void {

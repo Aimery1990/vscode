@@ -46,6 +46,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		provider: request.provider,
 		systemPrompt: request.systemPrompt,
 		userMessage: request.userMessage,
+		history: request.history,
 		tools: request.tools,
 		effort: request.effort
 	});
@@ -54,7 +55,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let output = 0;
 	let estimated = false;
 	// the text sent so far (for estimates when the provider reports no usage)
-	let sentChars = request.systemPrompt.length + request.userMessage.length + JSON.stringify(request.tools).length;
+	let sentChars = request.systemPrompt.length + request.userMessage.length + (request.history ?? []).reduce((n, m) => n + m.text.length, 0) + JSON.stringify(request.tools).length;
 	let steps = 0;
 	let toolCalls = 0;
 	let finalText = '';

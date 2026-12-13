@@ -51,10 +51,18 @@ export interface IAgentLoopProvider {
 	readonly baseUrl?: string;
 }
 
+/** CI-146: an earlier turn of the conversation (plain text; tool calls of earlier turns are summarized by the caller). */
+export interface IAgentHistoryMessage {
+	readonly role: 'user' | 'assistant';
+	readonly text: string;
+}
+
 export interface IAgentLoopRequest {
 	readonly provider: IAgentLoopProvider;
 	readonly systemPrompt: string;
 	readonly userMessage: string;
+	/** CI-146: the earlier turns of the conversation, oldest first (sent before `userMessage`). */
+	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
 	readonly effort: AgentEffort;
 	/** One step = one model call. */
@@ -109,6 +117,31 @@ export interface IAgentLoopCallbacks {
 	 * step limit).
 	 */
 	onAnswer?(text: string): string | undefined;
+}
+
+/**
+ * CI-146: the messages a provider gets: the earlier turns, then the current user message. Empty turns are dropped,
+ * two turns of the same role in a row are joined (Anthropic and Gemini want user / assistant to alternate) and the
+ * list starts with a user turn and ends with the current user message.
+ */
+export function conversationTurns(history: readonly IAgentHistoryMessage[] | undefined, userMessage: string): IAgentHistoryMessage[] {
+	const turns: { role: 'user' | 'assistant'; text: string }[] = [];
+	for (const m of [...(history ?? []), { role: 'user' as const, text: userMessage }]) {
+		const text = String(m.text ?? '');
+		if (!text.trim() && m.role !== 'user') {
+			continue;
+		}
+		if (!text.trim() && turns.length > 0) {
+			continue;
+		}
+		const last = turns[turns.length - 1];
+		if (last && last.role === m.role) {
+			last.text = `${last.text}\n\n${text}`;
+		} else if (turns.length > 0 || m.role === 'user') {
+			turns.push({ role: m.role, text });
+		}
+	}
+	return turns;
 }
 
 /** Plain words for a stop reason (card status line, tool results). */

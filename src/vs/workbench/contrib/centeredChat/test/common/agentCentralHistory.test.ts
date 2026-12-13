@@ -1,0 +1,84 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { AI_AGENT_DEFAULTS } from '../../../aiAgent/common/aiAgentConfig.js';
+import { agentCentralStepLimitMessage, buildAgentCentralHistory, summarizeToolBlocks } from '../../common/agentCentralHistory.js';
+import { AGENT_CENTRAL_MAX_STEPS } from '../../common/agentCentralTools.js';
+
+/*
+ * CI-146 (ANYAG-0632): Agent Central sends the earlier turns of the chat (tool blocks summarized, newest turns within
+ * a cap), raises its step limit to the AI Agent default and says so when it stops there.
+ */
+suite('CI-146 Agent Central conversation history', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	// an answer as the chat stores it: text, then the tool blocks _runChatToolCall writes, then text
+	const answer = [
+		'Let me read the canvas first.',
+		'',
+		'> **AI Invoking Tool:** `anyagent_get_workflow`',
+		'>',
+		'> **Parameters:**',
+		'> ```json',
+		'> {"ticket_id": "CIRM-0001"}',
+		'> ```',
+		'>',
+		'> **Result:**',
+		'> ```json',
+		'> {"nodes": [1, 2, 3]}',
+		'> ```',
+		'> **Tool Completed Successfully**',
+		'',
+		'',
+		'> **AI Invoking Tool:** `anyagent_edit_workflow`',
+		'>',
+		'> **Result:**',
+		'> ```json',
+		'> {"error": "bad"}',
+		'> ```',
+		'> **Tool Failed:** bad',
+		'',
+		'The skeleton is drawn.',
+		'',
+		'> a quote the model wrote itself stays'
+	].join('\n');
+
+	test('tool blocks become one line naming the tools (failed ones marked); the text stays', () => {
+		const s = summarizeToolBlocks(answer);
+		assert.strictEqual(s, 'Let me read the canvas first.\n\n[I used these tools: anyagent_get_workflow, anyagent_edit_workflow (failed)]\n\nThe skeleton is drawn.\n\n> a quote the model wrote itself stays');
+		assert.ok(!s.includes('"nodes"'));
+	});
+
+	test('history: user and assistant turns, oldest first, tool results left out', () => {
+		const h = buildAgentCentralHistory([
+			{ role: 'user', content: 'Just draw the flow first.' },
+			{ role: 'assistant', content: answer }
+		]);
+		assert.deepStrictEqual(h.map(m => m.role), ['user', 'assistant']);
+		assert.strictEqual(h[0].text, 'Just draw the flow first.');
+		assert.match(h[1].text, /The skeleton is drawn\./);
+		assert.ok(!h[1].text.includes('{"nodes"'));
+	});
+
+	test('cap: the newest turns are kept; it starts with a user turn; a long turn is cut in the middle', () => {
+		const msgs = Array.from({ length: 30 }, (_, i) => ({ role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant', content: `turn ${i}` }));
+		const h = buildAgentCentralHistory(msgs, { maxTurns: 5 });
+		assert.strictEqual(h[0].role, 'user');
+		assert.deepStrictEqual(h.map(m => m.text), ['turn 26', 'turn 27', 'turn 28', 'turn 29']);
+		const long = buildAgentCentralHistory([{ role: 'user', content: 'A'.repeat(500) + 'B'.repeat(500) }], { turnChars: 200 });
+		assert.ok(long[0].text.length < 300 && long[0].text.startsWith('AAA') && long[0].text.endsWith('BBB') && /left out/.test(long[0].text));
+		const budget = buildAgentCentralHistory([{ role: 'user', content: 'x'.repeat(100) }, { role: 'assistant', content: 'y'.repeat(100) }, { role: 'user', content: 'z'.repeat(100) }], { maxChars: 250 });
+		assert.deepStrictEqual(budget.map(m => m.text[0]), ['z']);
+	});
+
+	test('step limit: 20, the AI Agent default; the message says how many steps and to say continue', () => {
+		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, 20);
+		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, AI_AGENT_DEFAULTS.agentMaxSteps);
+		const m = agentCentralStepLimitMessage(20);
+		assert.match(m, /I stopped after 20 steps/);
+		assert.match(m, /Say "continue"/);
+	});
+});
