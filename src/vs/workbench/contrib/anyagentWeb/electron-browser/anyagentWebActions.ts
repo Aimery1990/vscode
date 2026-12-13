@@ -10,6 +10,8 @@
  *   This is the only thing the website can change.
  * - getRunState: the live run (running / waiting for a person), how the last run started from the web ended, and the
  *   ticket's run history (the Records view's data, newest first).
+ * - getWorkflow (ANYAG-0610 / UI-116): the canvas of a workflow (or Sub-Workflow) ticket, read from the same file and
+ *   with the same current / last run the Workflow Editor shows (see anyagentWebWorkflow.ts). Read only.
  * Free text is masked with maskSecretsInTextForWeb; no local paths are sent here.
  */
 
@@ -18,6 +20,8 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
+import { getSubWorkflowDefinitionUri } from '../../workflowsManager/common/subWorkflowTicket.js';
+import { IWorkflowExecutionService } from '../../workflowsManager/common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { describeTicketRunForTool, summarizeTicketRunForTool } from '../../workflowsManager/browser/tools/workflowTools.js';
 import { ITicketRunActivityService, liveRunChipInput, ticketRunKey } from '../../workflowsManager/common/ticketRunActivity.js';
@@ -27,7 +31,9 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { ANYAGENT_WEB_RUN_BY_NAME, boardForWeb, runHistoryForWeb, webRunRefusal } from '../common/anyagentWebRequests.js';
+import { normalizeWorkflowFlowchart, stripLocalPaths, workflowForWeb } from '../common/anyagentWebWorkflow.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
+import { joinPath } from '../../../../base/common/resources.js';
 
 /** A ticket of a managed workspace, found by its ID. */
 interface IFoundTicket {
@@ -56,7 +62,8 @@ export class AnyAgentWebActions {
 		@ITicketRunActivityService private readonly runActivity: ITicketRunActivityService,
 		@ITicketWorkflowRuntimeService private readonly runtime: ITicketWorkflowRuntimeService,
 		@INotificationService private readonly notificationService: INotificationService,
-		@ILogService private readonly logService: ILogService
+		@ILogService private readonly logService: ILogService,
+		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService
 	) { }
 
 	private async find(workspaceId: string, ticketId: string): Promise<IFoundTicket> {
@@ -177,6 +184,49 @@ export class AnyAgentWebActions {
 			} : null,
 			web_run: webRun ? { state: webRun.state, started_at: new Date(webRun.startedAt).toISOString(), ended_at: webRun.endedAt ? new Date(webRun.endedAt).toISOString() : undefined, message: webRun.message } : null,
 			runs: runHistoryForWeb(history, key, maskSecretsInTextForWeb, r => isRunInterrupted(r, rec => this.runActivity.isLive(rec.id), now))
+		};
+	}
+
+	/**
+	 * getWorkflow (UI-116): the canvas of a workflow ticket for the website. The flowchart file is the one the Workflow
+	 * Editor opens (`.agents/workflow_flowchart.json`, or `.agents/sub_workflow.json` of a Sub-Workflow ticket) and the
+	 * node states are those of the run the canvas shows (the workflow's active / latest run).
+	 */
+	async workflow(workspaceId: string, ticketId: string): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		const type = (t.node?.type || '').toLowerCase();
+		const isSub = isSubWorkflowTicketType(t.node?.type);
+		if (t.isWorkspace || (type !== 'workflow' && !isSub)) {
+			throw new Error(`${t.ticketId} is not a workflow ticket, so it has no workflow canvas.`);
+		}
+		const file = isSub ? getSubWorkflowDefinitionUri(t.folder) : joinPath(t.folder, '.agents', 'workflow_flowchart.json');
+		let raw: unknown = {};
+		let missing = false;
+		try {
+			raw = JSON.parse((await this.fileService.readFile(file)).value.toString());
+		} catch {
+			missing = true;
+		}
+		const data = normalizeWorkflowFlowchart(raw);
+		let run;
+		if (!isSub) {
+			try {
+				await this.workflowExecution.loadRunsForWorkflow(t.folder);
+			} catch { /* no runs */ }
+			run = this.workflowExecution.getActiveRun(t.folder);
+		} else {
+			const def = await this.workflowExecution.loadSubWorkflowTicket(t.folder).catch(() => undefined);
+			run = def ? this.workflowExecution.getActiveSubWorkflowRun(def.id) : undefined;
+		}
+		const roots = [t.workspaceUri.fsPath, t.workspaceUri.toString(), t.workspaceUri.path];
+		const mask = (text: string) => maskSecretsInTextForWeb(stripLocalPaths(text, roots));
+		return {
+			workspace_id: workspaceId,
+			ticket_id: t.ticketId,
+			title: t.node?.title !== undefined ? mask(t.node.title) : undefined,
+			kind: isSub ? 'sub_workflow' : 'workflow',
+			...(missing ? { empty_reason: 'This workflow has no canvas yet. Open it on the computer to draw one.' } : {}),
+			...workflowForWeb(data, run, mask)
 		};
 	}
 }

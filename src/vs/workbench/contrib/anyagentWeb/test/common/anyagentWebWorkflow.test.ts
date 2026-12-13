@@ -1,0 +1,112 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { NOT_ALLOWED_FROM_WEB, planAnyAgentWebRequest } from '../../common/anyagentWebRequests.js';
+import { labelParts, linkPathData, normalizeWorkflowFlowchart, orthogonalWaypoints, stripLocalPaths, workflowForWeb } from '../../common/anyagentWebWorkflow.js';
+
+interface ITestNode { id: string; status?: string; failed_badge?: string; fill?: string; stroke?: string; capsules: Record<string, unknown>[]; open_tickets?: unknown; details: { components: { settings: { value: string }[] }[]; run: { error: string; output: string } } }
+interface ITestEdge { id: string; status?: string; stroke: string; marker_end?: string }
+
+const MASK = '[hidden]';
+const mask = (t: string) => t.replace(/sk-[A-Za-z0-9]{8,}/g, MASK);
+
+const FLOW = {
+	nodes: [
+		{ id: 'start', type: 'start', x: 40, y: 100, label: 'Start' },
+		{ id: 'fetch', type: 'round-rect', x: 200, y: 92, width: 200, height: 80, label: 'Fetch data', color: '#38bdf8', pipeline: [{ id: 's1', type: 'run_ticket', ticketName: 'WF-0003', ticketType: 'task', parameters: 'a=1' }] },
+		{ id: 'check', type: 'decision', x: 480, y: 72, label: 'OK?' },
+		{ id: 'sub', type: 'round-rect', x: 700, y: 0, width: 220, height: 90, label: 'Call sub', pipeline: [{ id: 's2', type: 'component', component: { id: 'c1', type: 'sub_workflow', label: 'Clean up', subWorkflowId: 'WF-0004', subWorkflowName: 'Clean up' } }] },
+		{ id: 'py', type: 'rect', position: { x: 700, y: 200 }, label: 'Python', pipeline: [{ id: 's3', type: 'call_function', functionName: 'PYTHON', expression: 'api_key = "sk-ABCDEFGH12345678"\nprint(1)' }] },
+		{ id: 'end', type: 'circle', x: 1000, y: 120, label: 'End' }
+	],
+	connections: [
+		{ id: 'l1', from: 'start', to: 'fetch' },
+		{ id: 'l2', from: 'fetch', to: 'check' },
+		{ id: 'l3', from: 'check', to: 'sub', label: '@ok == \'yes\'' },
+		{ id: 'l4', source: 'check', target: 'py', style: 'dashed', label: 'else' },
+		{ id: 'l5', from: 'sub', to: 'end', style: 'arrow-double', color: '#ffffff' },
+		{ id: 'l6', from: 'py', to: 'nowhere' }
+	]
+};
+
+suite('AnyAgent Web: the workflow canvas (ANYAG-0610 / UI-116)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('getWorkflow needs a workspace and a ticket, passes nothing else on and stays read only', () => {
+		assert.deepStrictEqual(planAnyAgentWebRequest('getWorkflow', { workspace_id: 'WF-0000', ticket_id: ' WF-0001 ', nodes: [], save: true }), { kind: 'workflow', workspaceId: 'WF-0000', ticketId: 'WF-0001' });
+		assert.strictEqual(planAnyAgentWebRequest('getWorkflow', { workspace_id: 'WF-0000' }).kind, 'error');
+		assert.strictEqual(planAnyAgentWebRequest('getWorkflow', { ticket_id: 'WF-0001' }).kind, 'error');
+		for (const m of ['saveWorkflow', 'runWorkflow', 'setWorkflow', 'getworkflow']) {
+			assert.deepStrictEqual(planAnyAgentWebRequest(m, { workspace_id: 'WF-0000', ticket_id: 'WF-0001' }), { kind: 'error', error: NOT_ALLOWED_FROM_WEB }, m);
+		}
+	});
+
+	test('the flowchart is read like the Workflow Editor loads it (defaults, shapes, links / connections / edges)', () => {
+		const d = normalizeWorkflowFlowchart(FLOW);
+		assert.deepStrictEqual(d.nodes.map(n => [n.id, n.type, n.x, n.y, n.width, n.height]), [
+			['start', 'circle', 40, 100, 64, 64], ['fetch', 'round-rect', 200, 92, 200, 80], ['check', 'diamond', 480, 72, 120, 120],
+			['sub', 'round-rect', 700, 0, 220, 90], ['py', 'rect', 700, 200, 180, 80], ['end', 'circle', 1000, 120, 64, 64]
+		]);
+		assert.deepStrictEqual(d.links.map(l => [l.id, l.from, l.to, l.style]), [['l1', 'start', 'fetch', 'arrow-single'], ['l2', 'fetch', 'check', 'arrow-single'], ['l3', 'check', 'sub', 'arrow-single'], ['l4', 'check', 'py', 'dashed'], ['l5', 'sub', 'end', 'arrow-double'], ['l6', 'py', 'nowhere', 'arrow-single']]);
+		assert.strictEqual(d.routingMode, 'orthogonal');
+		assert.deepStrictEqual(normalizeWorkflowFlowchart(null), { nodes: [], links: [], routingMode: 'orthogonal' });
+	});
+
+	test('connection lines use the canvas geometry (orthogonal with rounded corners, arrow offsets)', () => {
+		assert.deepStrictEqual(orthogonalWaypoints(0, 0, 'right', 100, 50, 'left'), [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 50, y: 50 }, { x: 100, y: 50 }]);
+		assert.strictEqual(linkPathData(0, 0, 'right', 100, 5, 'left', 'orthogonal'), 'M 0 0 L 100 0');
+		assert.strictEqual(linkPathData(0, 0, 'right', 100, 50, 'left', 'orthogonal'), 'M 0 0 L 45 0 Q 50 0 50 5 L 50 45 Q 50 50 55 50 L 100 50');
+		const web = workflowForWeb(normalizeWorkflowFlowchart(FLOW), undefined, mask) as { edges: { id: string; d: string; marker_end?: string; marker_start?: string; dashed?: boolean; stroke: string }[] };
+		assert.deepStrictEqual(web.edges.map(e => e.id), ['l1', 'l2', 'l3', 'l4', 'l5'], 'a link to a missing node is not drawn');
+		// start (40..104, centre y 132) -> fetch (left 200, centre y 132): straight, ends 8px before the node for the arrow
+		assert.strictEqual(web.edges[0].d, 'M 104 132 L 192 132');
+		assert.strictEqual(web.edges[0].marker_end, 'arrow-0d9488');
+		assert.strictEqual(web.edges[3].dashed, true);
+		assert.strictEqual(web.edges[4].marker_start, 'arrow-ffffff');
+		assert.strictEqual(web.edges[4].stroke, '#ffffff');
+	});
+
+	test('nodes carry the box, capsules, run state, read-only details and links to their tickets; secrets are masked', () => {
+		const run = {
+			runNumber: 3, status: 'failed',
+			nodeStates: {
+				start: { status: 'success' }, fetch: { status: 'success', output: { tickets: 1 } },
+				check: { status: 'success' }, py: { status: 'failed', error: 'boom sk-ABCDEFGH12345678', failedStepIndex: 0 },
+				sub: { status: 'running' }
+			},
+			linkStates: { l3: { status: 'passed' }, l4: { status: 'error' } }
+		};
+		const web = workflowForWeb(normalizeWorkflowFlowchart(FLOW), run, mask) as unknown as { nodes: ITestNode[]; edges: ITestEdge[]; run: Record<string, unknown> };
+		const n = Object.fromEntries(web.nodes.map(x => [x.id, x]));
+		assert.strictEqual(n.start.status, 'success');
+		assert.strictEqual(n.sub.status, undefined, 'running only shows while the run is live');
+		assert.strictEqual(n.py.status, 'failed');
+		assert.strictEqual(n.py.failed_badge, '[X] Failed (Step #1) [View Log]');
+		assert.strictEqual(n.fetch.fill, 'rgba(56, 189, 248, 0.12)');
+		assert.strictEqual(n.check.stroke, '#0d9488');
+		assert.deepStrictEqual(n.fetch.capsules[0], { kind: 'ticket', icon: 'checklist', text: 'WF-0003', param: 'a=1', color: '#a78bfa', bg: 'rgba(167, 139, 250, 0.18)', border: '1px solid #a78bfa44', ticket_type: 'task' });
+		assert.strictEqual(n.sub.capsules[0].icon, 'layers');
+		assert.strictEqual(n.sub.capsules[0].text, 'clean_up = Clean up (Sub-Workflow)');
+		assert.deepStrictEqual(n.sub.open_tickets, [{ ticket_id: 'WF-0004', label: 'Open sub-workflow WF-0004', kind: 'sub_workflow' }]);
+		assert.deepStrictEqual(n.fetch.open_tickets, [{ ticket_id: 'WF-0003', label: 'Open ticket WF-0003', kind: 'ticket' }]);
+		const all = JSON.stringify(web);
+		assert.ok(!all.includes('sk-ABCDEFGH12345678'), 'no secret anywhere');
+		assert.ok(n.py.details.components[0].settings.some(s => s.value.includes(MASK)));
+		assert.ok(n.py.details.run.error.includes(MASK));
+		assert.strictEqual(n.fetch.details.run.output, '{\n "tickets": 1\n}');
+		assert.strictEqual(web.edges.find(e => e.id === 'l3')!.status, 'passed');
+		assert.strictEqual(web.edges.find(e => e.id === 'l3')!.marker_end, 'arrow-0d9488');
+		assert.strictEqual(web.edges.find(e => e.id === 'l4')!.stroke, '#ef4444');
+		assert.deepStrictEqual(web.run, { run_number: 3, status: 'failed', live: false });
+	});
+
+	test('condition labels get variable chips; local paths never leave the computer', () => {
+		assert.deepStrictEqual(labelParts('@ok == \'yes\'', new Set(['ok'])), [{ var: 'ok' }, { text: ' == \'yes\'' }]);
+		assert.deepStrictEqual(labelParts('@nope > 1', new Set()), [{ var: 'nope', undefined: true }, { text: ' > 1' }]);
+		assert.strictEqual(stripLocalPaths('saved to /tmp/ws/WF-0001/out.txt and /Users/me/x.txt', ['/tmp/ws']), 'saved to ./WF-0001/out.txt and <local path>');
+		assert.strictEqual(stripLocalPaths('file:///Users/me/a b', []), '<local path> b');
+	});
+});

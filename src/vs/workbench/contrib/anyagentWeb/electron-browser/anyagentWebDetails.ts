@@ -13,6 +13,7 @@ import { relativePath, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
+import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
 import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure } from '../../workspacesExplorer/common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
@@ -177,6 +178,8 @@ export class AnyAgentWebDetails {
 		}
 		const type = typeof result.ticket_type === 'string' ? result.ticket_type : 'task';
 		result.type_visual = AnyAgentWebDetails.visualOf(type, await this.typeVisuals(wsUri));
+		// UI-116: a workflow (or Sub-Workflow) ticket has a canvas the website shows with getWorkflow
+		result.has_workflow = type.toLowerCase() === 'workflow' || isSubWorkflowTicketType(type);
 		const ticketPath = typeof result.ticket_path === 'string' ? result.ticket_path : '';
 		if (!ticketPath || ticketPath.includes('..')) {
 			return;

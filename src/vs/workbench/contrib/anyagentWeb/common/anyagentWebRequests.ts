@@ -7,11 +7,12 @@
  * passes only its known parameters on (anything else in `params` is dropped), so a web request can never change a
  * ticket or call another tool. ANYAG-0590 (UI-113): the one exception is `runTicket`, which runs one ticket exactly like
  * its Run button (recorded as run by User, named "AnyAgent Web"); `getBoard` and `getRunState` only read.
+ * ANYAG-0610 (UI-116): `getWorkflow` reads a workflow ticket's canvas (read only).
  */
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'getBoard', 'runTicket', 'getRunState'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -26,7 +27,7 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string }
 	| { readonly kind: 'chatPoll'; readonly sessionId: string; readonly after?: string }
 	/** UI-113: the board (child tickets by status) of a ticket, the run of a ticket, and its run state / history */
-	| { readonly kind: 'board' | 'run' | 'runState'; readonly workspaceId: string; readonly ticketId: string }
+	| { readonly kind: 'board' | 'run' | 'runState' | 'workflow'; readonly workspaceId: string; readonly ticketId: string }
 	| { readonly kind: 'error'; readonly error: string };
 
 function str(v: unknown): string | undefined {
@@ -107,7 +108,8 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 		}
 		case 'getBoard':
 		case 'runTicket':
-		case 'getRunState': {
+		case 'getRunState':
+		case 'getWorkflow': {
 			const workspaceId = str(p.workspace_id);
 			const ticketId = str(p.ticket_id);
 			if (!workspaceId) {
@@ -116,7 +118,7 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			if (!ticketId) {
 				return { kind: 'error', error: 'ticket_id is missing.' };
 			}
-			return { kind: method === 'getBoard' ? 'board' : method === 'runTicket' ? 'run' : 'runState', workspaceId, ticketId };
+			return { kind: method === 'getBoard' ? 'board' : method === 'runTicket' ? 'run' : method === 'getWorkflow' ? 'workflow' : 'runState', workspaceId, ticketId };
 		}
 	}
 	return { kind: 'error', error: NOT_ALLOWED_FROM_WEB };
