@@ -1254,3 +1254,27 @@ Streaming & Markdown Output Styles
 .agent-central-focus-chip-btn .codicon {
 	font-size: 13px;
 }
+
+.agent-central-docked .centered-chat-popup-title {
+	white-space: nowrap;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.agent-central-docked .centered-chat-popup-header-btn,
+.agent-central-docked .centered-chat-header-btn {
+	white-space: nowrap;
+}
+
+.agent-central-docked .centered-chat-popup-toolbar-left {
+	flex-wrap: wrap;
+	min-width: 0;
+	gap: 4px;
+}
+
+.agent-central-docked .centered-chat-provider-select,
+.agent-central-docked .centered-chat-model-picker-btn {
+	max-width: 100%;
+	min-width: 0;
+}

@@ -12794,7 +12794,7 @@ export class WorkflowEditor extends EditorPane {
 		const grid = append(section, $(`.workflow-shape-grid${this._isToolbarCompact ? '.compact-1col' : ''}`));
 		const tip = locked
 			? 'This workflow is locked. Unlock it to build or change it with AI.'
-			: 'Build with AI: describe the process in your own words and the AI draws the flowchart on this canvas';
+			: 'Build with AI (describe in the AI chat on the right what to create or change; the AI draws it on this canvas)';
 		// CI-147: an accent tile (the theme's primary button colours) with a single-star icon, so it is easy to find
 		const btn = append(grid, $<HTMLButtonElement>(`button.workflow-toolbar-item.wf-build-ai-btn.wf-build-ai-accent${this._isToolbarCompact ? '.compact-item' : ''}`, {
 			type: 'button',
