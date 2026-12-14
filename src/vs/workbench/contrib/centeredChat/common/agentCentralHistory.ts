@@ -72,28 +72,59 @@ function cutMiddle(text: string, max: number): string {
 	return `${text.slice(0, head)}\n[... ${text.length - max} characters left out ...]\n${text.slice(text.length - tail)}`;
 }
 
+/** UI-123: the note an answer ends with when the user pressed Stop (shown in the bubble and saved with the answer). */
+export const AGENT_CENTRAL_STOPPED_NOTE = '*(Generation stopped by user)*';
+
+/**
+ * UI-123: the assistant turn sent to the model for a user message that has no answer in the chat (stopped before the
+ * answer was saved, or a chat saved before UI-123 with an empty answer), so the user and assistant turns alternate.
+ */
+export const AGENT_CENTRAL_NO_ANSWER_TURN = '(No answer: the reply to this message was stopped before it was finished.)';
+
+/** UI-123: an answer stopped by the user: the text received so far (if any), then the stop note. */
+export function withStoppedNote(text: string): string {
+	const kept = String(text ?? '').replace(/\s+$/, '');
+	if (kept.endsWith(AGENT_CENTRAL_STOPPED_NOTE)) {
+		return kept;
+	}
+	return kept ? `${kept}\n\n${AGENT_CENTRAL_STOPPED_NOTE}` : AGENT_CENTRAL_STOPPED_NOTE;
+}
+
 /**
  * The earlier turns of a chat for the model: `messages` are the chat's records BEFORE the current user message,
  * oldest first. Returns the newest turns within the limits, oldest first.
+ *
+ * UI-123: a user message without an answer after it (two user messages in a row, or a user message last) gets the
+ * assistant turn AGENT_CENTRAL_NO_ANSWER_TURN, so it stays its own turn: providers join two user turns in a row into
+ * one message (see conversationTurns), which merged a stopped message with the next one.
  */
 export function buildAgentCentralHistory(messages: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[], limits: { maxTurns?: number; maxChars?: number; turnChars?: number } = {}): IAgentHistoryMessage[] {
 	const maxTurns = limits.maxTurns ?? AGENT_CENTRAL_HISTORY_MAX_TURNS;
 	const maxChars = limits.maxChars ?? AGENT_CENTRAL_HISTORY_MAX_CHARS;
 	const turnChars = limits.turnChars ?? AGENT_CENTRAL_HISTORY_TURN_CHARS;
-	const picked: IAgentHistoryMessage[] = [];
-	let chars = 0;
-	for (let i = messages.length - 1; i >= 0 && picked.length < maxTurns; i--) {
-		const m = messages[i];
+	const turns: IAgentHistoryMessage[] = [];
+	for (const m of messages) {
 		const raw = m.role === 'assistant' ? summarizeToolBlocks(m.content) : String(m.content ?? '').trim();
 		if (!raw) {
 			continue;
 		}
-		const text = cutMiddle(raw, turnChars);
+		if (m.role === 'user' && turns.length && turns[turns.length - 1].role === 'user') {
+			turns.push({ role: 'assistant', text: AGENT_CENTRAL_NO_ANSWER_TURN });
+		}
+		turns.push({ role: m.role, text: raw });
+	}
+	if (turns.length && turns[turns.length - 1].role === 'user') {
+		turns.push({ role: 'assistant', text: AGENT_CENTRAL_NO_ANSWER_TURN });
+	}
+	const picked: IAgentHistoryMessage[] = [];
+	let chars = 0;
+	for (let i = turns.length - 1; i >= 0 && picked.length < maxTurns; i--) {
+		const text = cutMiddle(turns[i].text, turnChars);
 		if (chars + text.length > maxChars) {
 			break;
 		}
 		chars += text.length;
-		picked.unshift({ role: m.role, text });
+		picked.unshift({ role: turns[i].role, text });
 	}
 	// the history starts with a user turn (an answer without its question is dropped)
 	while (picked.length && picked[0].role !== 'user') {

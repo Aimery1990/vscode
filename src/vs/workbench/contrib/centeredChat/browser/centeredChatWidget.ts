@@ -21,8 +21,8 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
-import { agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay } from '../common/agentCentralHistory.js';
-import { IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
+import { agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
+import { AgentStopReason, IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webToolRefusal } from '../common/agentCentralWebChat.js';
@@ -4124,7 +4124,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (!this.messagesContainer) { return; }
 
 		this.isStreaming = true;
-		this.activeCts = new CancellationTokenSource();
+		// UI-123: this answer's own token source and conversation (the fields can change while it streams)
+		const cts = new CancellationTokenSource();
+		this.activeCts = cts;
+		const sessionId = this.currentSessionId;
+		let finished = false;
 		this.setStreamingButtonState(true);
 
 		const streamSessionDisposables = new DisposableStore();
@@ -4182,6 +4186,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 
 		const onToken = (delta: string) => {
+			if (finished) {
+				// UI-123: text of a stopped answer that arrives after Stop is not shown
+				return;
+			}
 			fullResponseText += delta;
 			if (!animationFrameId) {
 				animationFrameId = mainWindow.requestAnimationFrame(() => flushRender(false));
@@ -4189,24 +4197,39 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 
 		try {
-			await this.executeLlmStreamRequest({
+			const request = this.executeLlmStreamRequest({
 				providerId: cred.providerId,
 				modelId: this.activeModelId,
 				prompt,
 				apiKey: apiKey || '',
 				customUrl: cred.customUrl,
-				cancellationTokenSource: this.activeCts,
+				cancellationTokenSource: cts,
 				onToken,
-				history: this.historyBefore(this.currentSessionId)
+				history: this.historyBefore(sessionId)
 			});
+			// UI-123: Stop ends the answer at once, also while the model has not sent anything yet or a tool is running
+			// (the agent loop returns 'cancelled' without throwing; a tool may take a while to notice the stop)
+			const stopped = new Promise<AgentStopReason>(resolve => {
+				if (cts.token.isCancellationRequested) {
+					resolve('cancelled');
+				} else {
+					streamSessionDisposables.add(cts.token.onCancellationRequested(() => resolve('cancelled')));
+				}
+			});
+			request.catch(() => { /* reported below when it is the answer's end; ignored after Stop */ });
+			const stopReason = await Promise.race([request, stopped]);
+			if (stopReason === 'cancelled' || cts.token.isCancellationRequested) {
+				fullResponseText = withStoppedNote(fullResponseText);
+			}
 		} catch (err) {
-			if (this.activeCts.token.isCancellationRequested) {
-				fullResponseText += '\n\n*(Generation stopped by user)*';
+			if (cts.token.isCancellationRequested) {
+				fullResponseText = withStoppedNote(fullResponseText);
 			} else {
 				console.error('Streaming request error:', err);
-				fullResponseText += `\n\n**Error:** ${err.message || err}`;
+				fullResponseText += `\n\n**Error:** ${err?.message || err}`;
 			}
 		} finally {
+			finished = true;
 			if (animationFrameId) {
 				mainWindow.cancelAnimationFrame(animationFrameId);
 				animationFrameId = null;
@@ -4216,9 +4239,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				streamRenderDisposable = null;
 			}
 			streamSessionDisposables.dispose();
-			this.isStreaming = false;
-			this.activeCts.dispose();
-			this.activeCts = null;
+			// UI-123: null-safe: only this answer's own token source is disposed and cleared
+			cts.dispose();
+			if (this.activeCts === cts) {
+				this.activeCts = null;
+			}
 			this.setStreamingButtonState(false);
 
 			// Final flush and register in message store
@@ -4250,8 +4275,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				this.copyToClipboard(fullResponseText, aiCopyLabel);
 			};
 
-			// Append AI message to active session
-			this.appendMessageToCurrentSession({
+			// Append AI message to the conversation it answers (UI-123: also when another one is shown now)
+			this.appendMessageToSession(sessionId, {
 				role: 'assistant',
 				content: fullResponseText,
 				timestamp: aiTimeFormatted,
@@ -4343,7 +4368,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		web?: boolean;
 		/** CI-146: the earlier turns of this conversation (see buildAgentCentralHistory) */
 		history?: readonly IAgentHistoryMessage[];
-	}): Promise<void> {
+	}): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
 		const sanitizedModel = modelId.replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
@@ -4380,6 +4405,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
 			onToken(`\n\n${agentCentralStepLimitMessage(result.steps)}`);
 		}
+		return result.stopReason;
 	}
 
 	/** CI-146: the earlier turns of a conversation for the model: its messages before the last one (the message being answered). */
@@ -4392,9 +4418,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	private abortStreaming(): void {
-		if (this.activeCts) {
-			this.activeCts.cancel();
-		}
+		this.activeCts?.cancel();
 	}
 
 	private updateSendButtonState(): void {

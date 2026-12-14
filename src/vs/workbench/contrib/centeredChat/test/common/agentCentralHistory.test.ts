@@ -5,7 +5,8 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AI_AGENT_DEFAULTS } from '../../../aiAgent/common/aiAgentConfig.js';
-import { agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, summarizeToolBlocks } from '../../common/agentCentralHistory.js';
+import { AGENT_CENTRAL_NO_ANSWER_TURN, AGENT_CENTRAL_STOPPED_NOTE, agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, summarizeToolBlocks, withStoppedNote } from '../../common/agentCentralHistory.js';
+import { conversationTurns } from '../../../aiAgent/common/agentLoop.js';
 import { AGENT_CENTRAL_MAX_STEPS } from '../../common/agentCentralTools.js';
 
 /*
@@ -77,7 +78,8 @@ suite('CI-146 Agent Central conversation history', () => {
 		const long = buildAgentCentralHistory([{ role: 'user', content: 'A'.repeat(500) + 'B'.repeat(500) }], { turnChars: 200 });
 		assert.ok(long[0].text.length < 300 && long[0].text.startsWith('AAA') && long[0].text.endsWith('BBB') && /left out/.test(long[0].text));
 		const budget = buildAgentCentralHistory([{ role: 'user', content: 'x'.repeat(100) }, { role: 'assistant', content: 'y'.repeat(100) }, { role: 'user', content: 'z'.repeat(100) }], { maxChars: 250 });
-		assert.deepStrictEqual(budget.map(m => m.text[0]), ['z']);
+		// UI-123: the unanswered last user message gets the no-answer assistant turn
+		assert.deepStrictEqual(budget.map(m => m.text[0]), ['z', '(']);
 	});
 
 	test('a very long answer is shown with its beginning and its end (the last lines stay visible), whole tool blocks left out', () => {
@@ -98,5 +100,53 @@ suite('CI-146 Agent Central conversation history', () => {
 		const m = agentCentralStepLimitMessage(20);
 		assert.match(m, /I stopped after 20 steps/);
 		assert.match(m, /Say "continue"/);
+	});
+});
+
+/*
+ * UI-123 (ANYAG-0650): an answer stopped by the user ends with the stop note (also when nothing was received yet), and
+ * a stopped message stays its own turn: the next message is never merged with it.
+ */
+suite('UI-123 Agent Central stopped answers', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the stop note: alone when nothing was received; after the text received so far; never twice', () => {
+		assert.strictEqual(withStoppedNote(''), AGENT_CENTRAL_STOPPED_NOTE);
+		assert.strictEqual(withStoppedNote('  \n'), AGENT_CENTRAL_STOPPED_NOTE);
+		assert.strictEqual(withStoppedNote('Half an answ'), `Half an answ\n\n${AGENT_CENTRAL_STOPPED_NOTE}`);
+		const tool = 'Reading.\n\n> **AI Invoking Tool:** `anyagent_get_ticket`\n>\n> **Parameters:**\n> ```json\n> {}\n> ```\n';
+		assert.strictEqual(withStoppedNote(tool), `${tool.trimEnd()}\n\n${AGENT_CENTRAL_STOPPED_NOTE}`);
+		assert.strictEqual(withStoppedNote(withStoppedNote('x')), withStoppedNote('x'));
+		assert.strictEqual(AGENT_CENTRAL_STOPPED_NOTE, '*(Generation stopped by user)*');
+	});
+
+	test('a stopped answer is its own assistant turn; the next message is sent on its own', () => {
+		const history = buildAgentCentralHistory([
+			{ role: 'user', content: 'First question.' },
+			{ role: 'assistant', content: withStoppedNote('') }
+		]);
+		const turns = conversationTurns(history, 'Second question.');
+		assert.deepStrictEqual(turns.map(t => t.role), ['user', 'assistant', 'user']);
+		assert.deepStrictEqual(turns.map(t => t.text), ['First question.', AGENT_CENTRAL_STOPPED_NOTE, 'Second question.']);
+	});
+
+	test('a stopped answer during a tool call: the tool line and the stop note', () => {
+		const stopped = withStoppedNote('Let me look.\n\n> **AI Invoking Tool:** `anyagent_get_ticket`\n>\n> **Parameters:**\n> ```json\n> {}\n> ```');
+		const h = buildAgentCentralHistory([{ role: 'user', content: 'Q' }, { role: 'assistant', content: stopped }]);
+		assert.strictEqual(h[1].text, `Let me look.\n\n[I used these tools: anyagent_get_ticket]\n\n${AGENT_CENTRAL_STOPPED_NOTE}`);
+	});
+
+	test('a user message without an answer (empty answer saved before UI-123, or none) still alternates', () => {
+		const emptyAnswer = buildAgentCentralHistory([
+			{ role: 'user', content: 'One.' },
+			{ role: 'assistant', content: '' },
+			{ role: 'user', content: 'Two.' },
+			{ role: 'assistant', content: 'Answer two.' }
+		]);
+		assert.deepStrictEqual(emptyAnswer.map(m => [m.role, m.text]), [['user', 'One.'], ['assistant', AGENT_CENTRAL_NO_ANSWER_TURN], ['user', 'Two.'], ['assistant', 'Answer two.']]);
+		const lastUnanswered = buildAgentCentralHistory([{ role: 'user', content: 'One.' }]);
+		const turns = conversationTurns(lastUnanswered, 'Two.');
+		assert.deepStrictEqual(turns.map(t => [t.role, t.text]), [['user', 'One.'], ['assistant', AGENT_CENTRAL_NO_ANSWER_TURN], ['user', 'Two.']]);
+		assert.deepStrictEqual(buildAgentCentralHistory([]), []);
 	});
 });
