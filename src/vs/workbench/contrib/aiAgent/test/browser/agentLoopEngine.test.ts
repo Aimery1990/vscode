@@ -119,8 +119,9 @@ suite('CI-140 agent loop engine', () => {
 	test('tool results longer than the limit are cut before the model reads them', async () => {
 		const { transport } = await run([{ tools: [{ name: 'anyagent_get_ticket_data', args: {} }] }, { text: 'ok' }], { toolResultLimit: 100 }, async () => ({ text: 'x'.repeat(5000) }));
 		const toolMsg = (transport.requests[1].body.messages as { role: string; content: string }[]).find(m => m.role === 'tool')!;
-		assert.ok(toolMsg.content.length < 200, String(toolMsg.content.length));
-		assert.match(toolMsg.content, /cut: 4900 more characters/);
+		// CI-148: cut with a plain note saying how much the model did not get
+		assert.ok(toolMsg.content.startsWith('x'.repeat(100)) && toolMsg.content.length < 600, String(toolMsg.content.length));
+		assert.match(toolMsg.content, /\[truncated: 4900 more characters of this tool result were NOT sent to you \(you received the first 100 of 5000 characters\)/);
 	});
 
 	test('Agent Central request shape is unchanged: system + user, every tool, stream, no reasoning parameter by default', async () => {

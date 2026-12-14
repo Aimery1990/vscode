@@ -31,7 +31,7 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 	{ id: 'anyagent_operate_ticket_table', use: 'Read or change the rows of a Data Table card of a ticket (get the table, set / insert / update / delete rows, run a SQL query on its database). Use it for anything about Data Table rows; anyagent_update_ticket does not edit table rows one by one.' },
 	{ id: 'anyagent_manage_attachments', use: 'Put files into a ticket\'s Attachment card, list them, or remove them. Use it for anything about a ticket\'s attached files.' },
 	// Templates and credentials
-	{ id: 'anyagent_list_custom_modules', use: 'List existing custom modules (ticket templates), the Base Primitives catalog, and reusable classes.' },
+	{ id: 'anyagent_list_custom_modules', use: 'List existing custom modules (ticket templates), the Base Primitives catalog, and reusable classes as a short summary (card names and types); pass module_id for one template in full (field_id for one card), primitive_type for one base primitive.' },
 	{ id: 'anyagent_generate_custom_module', use: 'Create a new Custom Module (ticket template) or change an existing one: Type Definition, Type Prompt, statuses and cards composed from Base Primitives and Reusable Classes.' },
 	{ id: 'anyagent_toggle_custom_module_status', use: 'Disable (deactivate) or re-enable an existing custom module so it hides or shows in ticket type options.' },
 	{ id: 'anyagent_delete_custom_module', use: 'Permanently delete a custom module\'s template file from one scope (the global template, or one workspace\'s own copy).' },
@@ -50,7 +50,7 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 	{ id: 'GET_TICKET', use: 'Read ONE ticket (or one of its fields) by ID, name or path, with its folder (entityUri) and outputs.' },
 	{ id: 'GET_TICKETS', use: 'Find SEVERAL tickets by type, status, title or folder path (at least one filter), optionally only one field of each.' },
 	{ id: 'GET_OUTPUTS', use: 'Read the Output card values {label: value} of one ticket.' },
-	{ id: 'GET_PRIMITIVES_CATALOG', use: 'Read the live catalog of every component type and reusable class (what each one takes and returns).' },
+	{ id: 'GET_PRIMITIVES_CATALOG', use: 'Read the live catalog of every component type and reusable class as a summary; pass type for one entry in full (what it takes and returns).' },
 ];
 
 /**

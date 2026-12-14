@@ -8,6 +8,7 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { AgentEffort, IAgentHistoryMessage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
 
 /*
  * CI-140: what the provider adapters share: the HTTP transport (the same request service Agent Central uses, so a test
@@ -141,6 +142,20 @@ export interface ILlmAdapter {
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void;
 	/** CI-141: a user message after the model's last answer (e.g. "the answer does not match the schema"). */
 	addUserMessage(text: string): void;
+	/**
+	 * CI-148: shortens the conversation so the next request has at most `maxChars` characters (older tool results
+	 * first, then earlier turns, then the newest tool results; see shrinkToFit). Returns what it did.
+	 */
+	fitInput(maxChars: number): IShrinkReport;
+}
+
+/**
+ * CI-148: {@link shrinkToFit} over a request body: `bodyChars` is the length of the whole JSON body, `parts` the texts
+ * in it that may be shortened; the rest (system prompt, tools, framing) is the fixed overhead.
+ */
+export function fitRequestBody(bodyChars: number, parts: readonly IShrinkableText[], maxChars: number): IShrinkReport {
+	const partChars = parts.reduce((n, p) => n + sentLength(p.get()), 0);
+	return shrinkToFit(parts, Math.max(0, bodyChars - partChars), maxChars);
 }
 
 export interface ILlmAdapterOptions {

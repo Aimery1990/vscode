@@ -4,7 +4,8 @@
 
 import { conversationTurns, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
-import { ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser } from './llmHttp.js';
+import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser } from './llmHttp.js';
 
 /*
  * CI-140: Gemini generateContent (streamed, SSE). The API key goes in the `x-goog-api-key` header, never in the URL
@@ -23,12 +24,34 @@ export function geminiStreamUrl(model: string): string {
 
 export class GeminiAdapter implements ILlmAdapter {
 	private readonly contents: { role: 'user' | 'model'; parts: IPart[] }[];
+	/** CI-148: the earlier turns at the start of `contents` (the current user message follows them). */
+	private readonly historyCount: number;
 	private effort: IEffortParams;
 	private noticeSent = false;
 
 	constructor(private readonly options: ILlmAdapterOptions) {
 		this.contents = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role === 'assistant' ? 'model' as const : 'user' as const, parts: [{ text: t.text }] }));
+		this.historyCount = this.contents.length - 1;
 		this.effort = effortParamsFor('gemini', options.provider.model, options.effort);
+	}
+
+	fitInput(maxChars: number): IShrinkReport {
+		const lastModel = this.contents.reduce((last, c, i) => c.role === 'model' && i >= this.historyCount ? i : last, -1);
+		const parts: IShrinkableText[] = [];
+		this.contents.forEach((c, i) => {
+			if (i < this.historyCount && c.parts.length === 1 && typeof c.parts[0].text === 'string') {
+				const part = c.parts[0];
+				parts.push({ kind: 'history', get: () => String(part.text), set: t => { part.text = t; } });
+				return;
+			}
+			for (const part of c.parts) {
+				const fr = part.functionResponse as { response?: unknown } | undefined;
+				if (fr && typeof fr === 'object') {
+					parts.push({ kind: 'tool_result', latest: i > lastModel, get: () => JSON.stringify(fr.response ?? null), set: t => { fr.response = { response: t }; } });
+				}
+			}
+		});
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars);
 	}
 
 	private body(): object {

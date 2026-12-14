@@ -5,7 +5,8 @@
 import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
 import { conversationTurns, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
-import { errorMessageFromBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, parseArgs, readBody, SseParser } from './llmHttp.js';
+import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
+import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, parseArgs, readBody, SseParser } from './llmHttp.js';
 
 /*
  * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
@@ -34,14 +35,30 @@ function providerLabel(providerId: string): string {
 }
 
 export class OpenAiResponsesAdapter implements ILlmAdapter {
-	private readonly input: unknown[];
+	private readonly input: Record<string, unknown>[];
+	/** CI-148: the earlier turns at the start of `input` (the current user message follows them). */
+	private readonly historyCount: number;
 	private disableTools = false;
 	private effort: IEffortParams;
 	private noticeSent = false;
 
 	constructor(private readonly options: ILlmAdapterOptions, effort?: IEffortParams) {
 		this.input = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
+		this.historyCount = this.input.length - 1;
 		this.effort = effort ?? effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
+	}
+
+	fitInput(maxChars: number): IShrinkReport {
+		const lastCall = this.input.reduce((last, item, i) => item.type === 'function_call' ? i : last, -1);
+		const parts: IShrinkableText[] = [];
+		this.input.forEach((item, i) => {
+			if (i < this.historyCount && typeof item.content === 'string') {
+				parts.push({ kind: 'history', get: () => String(item.content), set: t => { item.content = t; } });
+			} else if (item.type === 'function_call_output') {
+				parts.push({ kind: 'tool_result', latest: i > lastCall, get: () => String(item.output ?? ''), set: t => { item.output = t; } });
+			}
+		});
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars);
 	}
 
 	private body(): object {
@@ -140,6 +157,8 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 
 export class OpenAiChatAdapter implements ILlmAdapter {
 	private messages: IChatMessage[];
+	/** CI-148: the earlier turns after the system message (the current user message follows them). */
+	private readonly historyCount: number;
 	private effort: IEffortParams;
 	private noticeSent = false;
 	private useReasoningEffortNone = false;
@@ -148,7 +167,26 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 
 	constructor(private readonly options: ILlmAdapterOptions) {
 		this.messages = [{ role: 'system', content: options.systemPrompt }, ...conversationTurns(options.history, options.userMessage).map((t): IChatMessage => ({ role: t.role, content: t.text }))];
+		this.historyCount = this.messages.length - 2;
 		this.effort = effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
+	}
+
+	fitInput(maxChars: number): IShrinkReport {
+		if (this.responses) {
+			return this.responses.fitInput(maxChars);
+		}
+		// fallback B may have removed the system message (and joined it into the first user message)
+		const offset = this.messages[0]?.role === 'system' ? 1 : 0;
+		const lastAssistant = this.messages.reduce((last, m, i) => m.role === 'assistant' && i >= offset + this.historyCount ? i : last, -1);
+		const parts: IShrinkableText[] = [];
+		this.messages.forEach((m, i) => {
+			if (i >= offset && i < offset + this.historyCount && !(offset === 0 && i === 0)) {
+				parts.push({ kind: 'history', get: () => m.content, set: t => { m.content = t; } });
+			} else if (m.role === 'tool') {
+				parts.push({ kind: 'tool_result', latest: i > lastAssistant, get: () => m.content, set: t => { m.content = t; } });
+			}
+		});
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars);
 	}
 
 	private body(): object {

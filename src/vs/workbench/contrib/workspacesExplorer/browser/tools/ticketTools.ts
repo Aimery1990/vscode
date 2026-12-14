@@ -7,6 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { localize } from '../../../../../nls.js';
 import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
+import { compactToolData } from '../../../aiAgent/common/toolResultFit.js';
 import { ITicketDeleteResult } from '../ticketRelationOps.js';
 import { ITEM_LINES_RULE, normalizeWorklogRecordText } from '../../common/textItems.js';
 import { runnableCardValuesToolText } from '../../../customModules/common/ticketCardValues.js';
@@ -154,7 +155,8 @@ export class GetTicketDataTool implements IToolImpl {
 				return toolError('\'ticket_id\' is required: the ticket ID (e.g. \'DEMO-0003\') or Ticket Path (e.g. \'DEMO-0001/DEMO-0003\').');
 			}
 			// CI-53: the result names the exact ticket that answered (ticket_id + ticket_path), also for a field_path
-			const data = await this.ticketEngine.getTicketDataForTool(workspace_id, ticket_id, field_path);
+			// CI-148: binary data (inline audio, images) and cached query rows of the template are left out
+			const data = compactToolData(await this.ticketEngine.getTicketDataForTool(workspace_id, ticket_id, field_path));
 			return toolResult(data, `Retrieved ${field_path ? `${field_path} of ` : 'data for '}ticket ${data.ticket_id} (${data.ticket_path})`);
 		} catch (err) {
 			return toolError(errorText(err));
@@ -665,6 +667,31 @@ export class QueryWorkspaceTreeTool implements IToolImpl {
 // -------------------------------------------------------------
 // 7. anyagent_operate_ticket_table
 // -------------------------------------------------------------
+/** CI-148: the most rows one get_table call returns (a table of thousands of rows once filled the model's whole input). */
+export const GET_TABLE_MAX_ROWS = 200;
+
+/** CI-148: a get_table result with only the rows from `offset` (at most `limit`); row_count stays the total. */
+export function pageTableRows<R extends object>(res: R, offset: unknown, limit: unknown): R {
+	const rows = (res as { rows?: unknown }).rows;
+	if (!Array.isArray(rows)) {
+		return res;
+	}
+	const from = Math.max(0, Math.floor(Number(offset) || 0));
+	const size = Math.min(GET_TABLE_MAX_ROWS, Math.max(1, Math.floor(Number(limit) || GET_TABLE_MAX_ROWS)));
+	if (from === 0 && rows.length <= size) {
+		return res;
+	}
+	const page = rows.slice(from, from + size);
+	const rest = rows.length - from - page.length;
+	return {
+		...res,
+		rows: page,
+		rows_offset: from,
+		rows_returned: page.length,
+		...(rest > 0 ? { more_rows: `${rest} more row(s) after these: call get_table again with offset ${from + page.length}, or use sql_query with WHERE / LIMIT.` } : {})
+	};
+}
+
 export class OperateTicketTableTool implements IToolImpl {
 
 	constructor(
@@ -766,6 +793,14 @@ export class OperateTicketTableTool implements IToolImpl {
 						type: 'boolean',
 						description: 'false: change only the ticket\'s table, never the bound SQLite database (no pending write either). Omitted / true: the Data Table\'s "Write changes to the database automatically" decides (written at once, or waits for the user\'s confirmation).'
 					},
+					offset: {
+						type: 'number',
+						description: 'get_table only: the first row to return (zero-based, default 0). CI-148: get_table returns at most \'limit\' rows; row_count is the total.'
+					},
+					limit: {
+						type: 'number',
+						description: `get_table only: how many rows to return (default and most ${GET_TABLE_MAX_ROWS}). For more, call again with the next offset, or use sql_query with WHERE / LIMIT.`
+					},
 					sql_query: {
 						type: 'string',
 						description: 'Required for operation \'sql_query\' (empty is an error): the SQL to run (several statements separated by \';\' are allowed; a ```sql fence is stripped). Runs on the bound SQLite file; without one, on a temporary in-memory copy of the table. The ticket\'s table is not changed; read the result in sqlite_result.queryRows.'
@@ -800,8 +835,9 @@ export class OperateTicketTableTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
 			const worklogNormalized: string[] = [];
-			const res = withTextNormalized(await this.ticketEngine.operateTicketTable(withNormalizedWorklog<IOperateTicketTableToolOptions>(invocation.parameters, worklogNormalized)), worklogNormalized);
-			return toolResult(res, res.summary || `Table '${res.table_field}' operation '${res.operation}' completed.`);
+			const { offset, limit, ...parameters } = (invocation.parameters ?? {}) as { offset?: unknown; limit?: unknown;[key: string]: unknown };
+			const res = withTextNormalized(await this.ticketEngine.operateTicketTable(withNormalizedWorklog<IOperateTicketTableToolOptions>(parameters, worklogNormalized)), worklogNormalized);
+			return toolResult(parameters.operation === 'get_table' ? pageTableRows(res, offset, limit) : res, res.summary || `Table '${res.table_field}' operation '${res.operation}' completed.`);
 		} catch (err) {
 			return toolError(errorText(err));
 		}

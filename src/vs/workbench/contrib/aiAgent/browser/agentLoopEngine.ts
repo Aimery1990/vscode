@@ -4,10 +4,10 @@
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
-import { cutText } from '../common/aiAgentConfig.js';
+import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
-import { ILlmAdapter, ILlmAdapterOptions, ILlmTransport } from './llmProviders/llmHttp.js';
+import { ILlmAdapter, ILlmAdapterOptions, ILlmTransport, IModelTurn, LlmHttpError } from './llmProviders/llmHttp.js';
 import { OpenAiChatAdapter } from './llmProviders/openaiAdapter.js';
 
 /*
@@ -22,6 +22,13 @@ export function createLlmAdapter(options: ILlmAdapterOptions): ILlmAdapter {
 		case 'anthropic': return new AnthropicAdapter(options);
 		case 'gemini': return new GeminiAdapter(options);
 		default: return new OpenAiChatAdapter(options);
+	}
+}
+
+/** CI-148: the request is too large for the model even after it was shortened (shown as INPUT_TOO_LONG_MESSAGE). */
+class InputTooLongError extends Error {
+	constructor() {
+		super(INPUT_TOO_LONG_MESSAGE);
 	}
 }
 
@@ -62,6 +69,23 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let stopReason: AgentStopReason | undefined;
 	let error: string | undefined;
 	const total = (): IAgentUsage => ({ input, output, ...(estimated ? { estimated: true } : {}) });
+	// CI-148: the request size limit of this model and the tool result cap
+	const maxInputChars = request.maxInputChars ?? agentInputCharLimit(request.provider.providerId, request.provider.model);
+	const toolResultLimit = request.toolResultLimit ?? AGENT_TOOL_RESULT_MAX_CHARS;
+	const notice = (text: string) => {
+		if (!notices.includes(text)) {
+			notices.push(text);
+			emit({ kind: 'notice', text });
+		}
+	};
+	/** Shortens the conversation to `max` characters (as far as it can); returns its size afterwards. */
+	const fit = (max: number): { after: number } => {
+		const report = adapter.fitInput(max);
+		if (report.toolResultsShortened || report.turnsShortened || report.latestCut) {
+			notice('The conversation was shortened to fit the model\'s input limit (older tool results and messages were summarized).');
+		}
+		return report;
+	};
 	const stoppedReason = (): AgentStopReason => timedOut ? 'timeout' : 'cancelled';
 
 	try {
@@ -77,17 +101,36 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			steps++;
 			const step = steps;
 			emit({ kind: 'step_start', step });
-			const turn = await adapter.runTurn({
+			// CI-148: measure the request before it is sent; shorten it when it is over the model's limit (the limit is a
+			// conservative estimate: a request still over it after shortening is sent anyway and the provider decides)
+			const fitted = fit(maxInputChars);
+			const turnContext = {
 				token: cts.token,
-				onText: text => emit({ kind: 'text_delta', step, text }),
-				onThinking: text => emit({ kind: 'thinking', step, text }),
-				onNotice: text => {
-					if (!notices.includes(text)) {
-						notices.push(text);
-						emit({ kind: 'notice', text });
-					}
+				onText: (text: string) => emit({ kind: 'text_delta', step, text }),
+				onThinking: (text: string) => emit({ kind: 'thinking', step, text }),
+				onNotice: notice
+			};
+			let turn: IModelTurn;
+			try {
+				turn = await adapter.runTurn(turnContext);
+			} catch (err) {
+				// CI-148: the provider still says the input is too long: once more with half of it, then a plain message
+				if (!(err instanceof LlmHttpError) || !isInputTooLongError(err.message, err.status) || cts.token.isCancellationRequested) {
+					throw err;
 				}
-			});
+				if (fit(Math.floor(fitted.after / 2)).after >= fitted.after) {
+					// nothing left to shorten: another try would be refused the same way
+					throw new InputTooLongError();
+				}
+				try {
+					turn = await adapter.runTurn(turnContext);
+				} catch (again) {
+					if (again instanceof LlmHttpError && isInputTooLongError(again.message, again.status)) {
+						throw new InputTooLongError();
+					}
+					throw again;
+				}
+			}
 			if (cts.token.isCancellationRequested) {
 				if (turn.text) {
 					finalText = turn.text;
@@ -134,8 +177,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				} catch (err) {
 					outcome = { text: `Tool execution error: ${err instanceof Error ? err.message : String(err)}`, isError: true };
 				}
-				if (request.toolResultLimit !== undefined && outcome.text.length > request.toolResultLimit) {
-					outcome = { ...outcome, text: cutText(outcome.text, request.toolResultLimit) };
+				// CI-148: binary / cached data left out, long results cut with a note (a no-op on an already prepared text)
+				const prepared = prepareToolResultForModel(outcome.text, toolResultLimit);
+				if (prepared.text !== outcome.text) {
+					outcome = { ...outcome, text: prepared.text };
 				}
 				toolCalls++;
 				results.push({ call, outcome });
@@ -162,6 +207,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	} catch (err) {
 		if (cts.token.isCancellationRequested) {
 			stopReason = stoppedReason();
+		} else if (err instanceof InputTooLongError) {
+			stopReason = 'error';
+			error = INPUT_TOO_LONG_MESSAGE;
 		} else {
 			stopReason = 'error';
 			error = redactSecret(err instanceof Error ? err.message : String(err), request.provider.apiKey);

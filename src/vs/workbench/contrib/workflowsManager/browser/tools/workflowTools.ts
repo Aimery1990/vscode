@@ -1001,6 +1001,14 @@ export class RunTicketTool implements IToolImpl {
 // -------------------------------------------------------------
 // 8. GET_PRIMITIVES_CATALOG
 // -------------------------------------------------------------
+/** CI-148: the first sentence of a catalog description (at most 240 characters). */
+function catalogFirstSentence(text: string | undefined): string {
+	const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+	const end = t.search(/[.!?](\s|$)/);
+	const first = end > 0 && end < 240 ? t.slice(0, end + 1) : t.slice(0, 240);
+	return first.length < t.length ? `${first} …` : first;
+}
+
 export class GetPrimitivesCatalogTool implements IToolImpl {
 	constructor(
 		private readonly ticketRuntimeService: ITicketWorkflowRuntimeService
@@ -1012,7 +1020,7 @@ export class GetPrimitivesCatalogTool implements IToolImpl {
 			toolReferenceName: 'GET_PRIMITIVES_CATALOG',
 			displayName: localize('workflow.tool.catalog.displayName', "Get Primitives Catalog"),
 			userDescription: localize('workflow.tool.catalog.userDescription', "Get all Base Primitives and Reusable Classes with their runtime execution specifications"),
-			modelDescription: 'Retrieve the live catalog of every Base Primitive (component type) and Reusable Class, including data category, supported inputs, outputs, and execution behavior. The list is generated at call time, so its length reflects the current system.',
+			modelDescription: 'Retrieve the live catalog of every Base Primitive (component type) and Reusable Class. Without type: a summary of each (type, label, category, where it can be used, its first sentence). With type (e.g. \'python\' or \'class_<id>\'): that one in full, with data category, supported inputs, outputs, execution behavior and notes. The list is generated at call time, so its length reflects the current system.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.library,
@@ -1022,6 +1030,10 @@ export class GetPrimitivesCatalogTool implements IToolImpl {
 					workspace_uri: {
 						type: 'string',
 						description: 'Optional workspace URI to include workspace-specific Reusable Classes.'
+					},
+					type: {
+						type: 'string',
+						description: 'Optional: one component type (e.g. \'python\') or reusable class (\'class_<id>\') to return in full. CI-148: without it the catalog is a summary (the full catalog is longer than a model reads at once).'
 					}
 				}
 			}
@@ -1037,9 +1049,19 @@ export class GetPrimitivesCatalogTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { workspace_uri } = invocation.parameters;
+			const { workspace_uri, type } = invocation.parameters;
 			const catalog = await this.ticketRuntimeService.getPrimitivesCatalog(workspace_uri);
-			return toolResult({ total: catalog.length, primitives: catalog }, `Retrieved catalog with ${catalog.length} primitives and classes.`);
+			const wanted = typeof type === 'string' ? type.trim().toLowerCase() : '';
+			if (wanted) {
+				const item = catalog.find(p => p.type.toLowerCase() === wanted);
+				if (!item) {
+					return toolError(`Unknown type '${type}'. Known types: ${catalog.map(p => p.type).join(', ')}.`);
+				}
+				return toolResult({ total: 1, primitives: [item] }, `Retrieved ${item.type} (${item.label}) from the catalog.`);
+			}
+			// CI-148: the full catalog is about 80k characters; the summary names each entry, `type` gives one in full
+			const summary = catalog.map(p => ({ type: p.type, label: p.label, category: p.category, ...(p.usableIn ? { usableIn: p.usableIn } : {}), summary: catalogFirstSentence(p.description) }));
+			return toolResult({ total: catalog.length, primitives: summary, detail_hint: 'A summary: call GET_PRIMITIVES_CATALOG with type for one entry in full (inputs, outputs, execution behavior, notes).' }, `Retrieved catalog with ${catalog.length} primitives and classes.`);
 		} catch (err) {
 			return toolError(err.message || String(err));
 		}

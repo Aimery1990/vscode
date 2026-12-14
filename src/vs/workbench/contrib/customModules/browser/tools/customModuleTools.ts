@@ -21,6 +21,7 @@ import { CREDENTIAL_MASK, isPlaintextSecretValue } from '../../common/credential
 import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../../common/shellComponent.js';
 import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
 import { ITEM_LINES_RULE, normalizeItemLinesValue } from '../../../workspacesExplorer/common/textItems.js';
+import { compactBlobsForAi, ICompactReport } from '../../../aiAgent/common/toolResultFit.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
 export const GenerateCustomModuleToolId = 'anyagent_generate_custom_module';
@@ -212,6 +213,86 @@ async function resolveWorkspaceUri(workspacesExplorerService: IWorkspacesExplore
 // -------------------------------------------------------------
 // 1. anyagent_list_custom_modules
 // -------------------------------------------------------------
+
+/** CI-148: the Type Definition / Type Prompt / descriptions of the summary list are cut to this many characters. */
+const LIST_TEXT_MAX = 240;
+
+function shortText(text: string | undefined, max = LIST_TEXT_MAX): string {
+	const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+	return t.length > max ? `${t.slice(0, max)}… (${t.length - max} more characters: read the template with module_id)` : t;
+}
+
+/** The first sentence (or the first LIST_TEXT_MAX characters) of a description. */
+function firstSentence(text: string | undefined): string {
+	const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+	const end = t.search(/[.!?](\s|$)/);
+	const first = end > 0 && end < LIST_TEXT_MAX ? t.slice(0, end + 1) : t.slice(0, LIST_TEXT_MAX);
+	return first.length < t.length ? `${first} …` : first;
+}
+
+/** CI-148: one card of the summary list: what it is called and what it is, not its settings or saved data. */
+export function summarizeFieldForAi(field: ICustomField): Record<string, unknown> {
+	return {
+		id: field.id,
+		label: field.label,
+		type: field.type,
+		...(field.outputVariableName ? { variable: field.outputVariableName } : {}),
+		...(field.componentRef ? { class: field.componentRef } : {}),
+		...(Array.isArray(field.itemFields) && field.itemFields.length ? { item_fields: field.itemFields.map(f => ({ id: f.id, label: f.label, type: f.type })) } : {})
+	};
+}
+
+/**
+ * CI-148: one template of the summary list. The list once carried every card with all its saved settings and data:
+ * 7.4 million characters for 24 templates (an inline audio data URL and cached query rows were saved in template
+ * files), which no model accepts. The summary names the cards; module_id gives one template in full.
+ */
+export function summarizeModuleForAi(m: ICustomModule): Record<string, unknown> {
+	return {
+		id: m.id,
+		name: m.name,
+		color: m.color,
+		storageScope: m.storageScope || 'global',
+		// CI-112: the template of a built-in ticket type (editable, never deletable)
+		built_in: isBuiltInTemplate(m),
+		...(m.isDeprecated ? { disabled: true } : {}),
+		type_definition: shortText(m.description),
+		type_prompt: shortText(m.prompt),
+		field_count: m.fields?.length || 0,
+		...(Array.isArray(m.statuses) && m.statuses.length ? { statuses: m.statuses.map(st => st.label) } : {}),
+		fields: (m.fields || []).map(summarizeFieldForAi)
+	};
+}
+
+/**
+ * CI-148: one template in full for the AI: every card with its settings (plain secrets shown as ••••, CI-34); binary
+ * data (data: URLs, base64) and cached runtime data (last query rows, inline audio) are left out and named in
+ * `omitted_for_ai`. Those are not settings: updating the template keeps them as they are.
+ */
+export function moduleDetailForAi(m: ICustomModule, fieldId?: string): Record<string, unknown> {
+	const report: ICompactReport = { omitted: [] };
+	const allFields = hideSecretValuesForAi(m.fields || []);
+	const fields = fieldId ? allFields.filter(f => (f.id || '').toLowerCase() === fieldId.toLowerCase()) : allFields;
+	const detail: Record<string, unknown> = {
+		id: m.id,
+		name: m.name,
+		color: m.color,
+		icon: m.icon,
+		storageScope: m.storageScope || 'global',
+		built_in: isBuiltInTemplate(m),
+		disabled: !!m.isDeprecated,
+		type_definition: m.description || '',
+		type_prompt: m.prompt || '',
+		field_count: m.fields?.length || 0,
+		...(fieldId ? {} : { statuses: m.statuses ?? [] }),
+		fields: compactBlobsForAi(fields, report, 'fields')
+	};
+	if (report.omitted.length) {
+		detail.omitted_for_ai = `Left out (not settings; the template files keep them and an update does not change them): ${report.omitted.join('; ')}.`;
+	}
+	return detail;
+}
+
 export class ListCustomModulesTool implements IToolImpl {
 
 	constructor(
@@ -225,7 +306,7 @@ export class ListCustomModulesTool implements IToolImpl {
 			toolReferenceName: 'listCustomModules',
 			displayName: localize('customModules.tool.list.displayName', "List Custom Modules & Component Library"),
 			userDescription: localize('customModules.tool.list.userDescription', "List existing custom modules, base primitives, and reusable classes"),
-			modelDescription: `List all existing Custom Modules, the available Base Primitives (${describeBasePrimitives()}), and reusable composite component classes. Use this to discover available field building blocks before synthesizing a custom module schema.`,
+			modelDescription: `List all existing Custom Modules (ticket templates), the available Base Primitives (${describeBasePrimitives()}), and reusable composite component classes. Use this to discover available field building blocks before synthesizing a custom module schema. Without module_id it returns a SUMMARY: each template's id, name, short Type Definition / Type Prompt, statuses and its cards (id, label, type, variable), each base primitive's type, label and first sentence, each reusable class's item fields. For the full definition of ONE template (every card with all its settings, needed before you change its cards) pass module_id (and field_id for one card only); for one base primitive in full (description, example, outputs, notes) pass primitive_type; for one reusable class pass class_id. Binary data (inline audio, images) and cached query rows are never returned.`,
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.layout,
@@ -235,6 +316,22 @@ export class ListCustomModulesTool implements IToolImpl {
 					workspace_id: {
 						type: 'string',
 						description: `Optional workspace whose templates are listed (its own copies win over the global templates). ${TEMPLATE_TOOL_WORKSPACE_RULE}`
+					},
+					module_id: {
+						type: 'string',
+						description: 'Optional: the id of ONE template to return in full (every card with all its settings) instead of the summary list.'
+					},
+					field_id: {
+						type: 'string',
+						description: 'Optional, with module_id: return only this card of the template (a template with very long cards).'
+					},
+					primitive_type: {
+						type: 'string',
+						description: 'Optional: one base primitive type (e.g. \'python\') to return in full: description, example, outputs and notes.'
+					},
+					class_id: {
+						type: 'string',
+						description: 'Optional: the id of one reusable class to return in full (all item fields with their settings).'
 					}
 				}
 			}
@@ -243,45 +340,73 @@ export class ListCustomModulesTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		try {
-			const params = (invocation.parameters || {}) as { workspace_id?: string };
+			const params = (invocation.parameters || {}) as { workspace_id?: string; module_id?: string; field_id?: string; primitive_type?: string; class_id?: string };
 			// CI-125: an unknown workspace_id is an error
 			const ws = await resolveTemplateToolWorkspace(this.workspacesExplorerService, params.workspace_id, '');
 			if (!ws.ok) {
 				return toolError(ws.error);
 			}
 			const workspaceUri = ws.uri;
+			const want = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
+			const moduleId = want(params.module_id);
+			const fieldId = want(params.field_id);
+			const primitiveType = want(params.primitive_type);
+			const classId = want(params.class_id);
+
+			// CI-148: one base primitive in full
+			if (primitiveType) {
+				const primitives = buildBasePrimitives();
+				const p = primitives.find(x => x.type.toLowerCase() === primitiveType.toLowerCase());
+				if (!p) {
+					return toolError(`Unknown primitive_type '${primitiveType}'. Known types: ${primitives.map(x => x.type).join(', ')}.`);
+				}
+				return toolResult({ base_primitive: p }, `Base primitive ${p.type} (${p.label}).`);
+			}
 
 			const [modules, compositeComponents] = await Promise.all([
 				this.customModulesService.getCustomModules(workspaceUri),
 				this.customModulesService.getCompositeComponents(workspaceUri)
 			]);
 
-			const modulesSummary = modules.map(m => ({
-				id: m.id,
-				name: m.name,
-				color: m.color,
-				storageScope: m.storageScope || 'global',
-				// CI-112: the template of a built-in ticket type (editable, never deletable)
-				built_in: isBuiltInTemplate(m),
-				type_definition: m.description || '',
-				type_prompt: m.prompt || '',
-				field_count: m.fields?.length || 0,
-				fields: hideSecretValuesForAi(m.fields || [])
-			}));
+			// CI-148: one template in full (or one of its cards)
+			if (moduleId) {
+				const m = modules.find(x => (x.id || '').toLowerCase() === moduleId.toLowerCase());
+				if (!m) {
+					return toolError(`Custom module '${moduleId}' was not found. Known templates: ${modules.map(x => x.id).join(', ') || '(none)'}.`);
+				}
+				const detail = moduleDetailForAi(m, fieldId);
+				if (fieldId && (detail.fields as unknown[]).length === 0) {
+					return toolError(`Template '${m.id}' has no card with id '${fieldId}'. Its cards: ${(m.fields || []).map(f => `${f.id} (${f.label})`).join(', ') || '(none)'}.`);
+				}
+				return toolResult({ custom_module: detail }, fieldId ? `Card ${fieldId} of custom module ${m.id}.` : `Custom module ${m.id} with ${m.fields?.length || 0} card(s).`);
+			}
 
+			// CI-148: one reusable class in full
+			if (classId) {
+				const c = compositeComponents.find(x => (x.id || '').toLowerCase() === classId.toLowerCase());
+				if (!c) {
+					return toolError(`Reusable class '${classId}' was not found. Known classes: ${compositeComponents.map(x => x.id).join(', ') || '(none)'}.`);
+				}
+				const report: ICompactReport = { omitted: [] };
+				return toolResult({ reusable_class: { id: c.id, name: c.name, description: c.description || '', itemFields: compactBlobsForAi(hideSecretValuesForAi(c.itemFields || []), report, 'itemFields') } }, `Reusable class ${c.id}.`);
+			}
+
+			const modulesSummary = modules.map(summarizeModuleForAi);
 			const reusableClassesSummary = sortByComponentLabel(compositeComponents, c => c.name).map(c => ({
 				id: c.id,
 				name: c.name,
-				description: c.description || '',
-				itemFields: c.itemFields || []
+				description: shortText(c.description),
+				item_fields: (c.itemFields || []).map(summarizeFieldForAi)
 			}));
 
 			const basePrimitives = buildBasePrimitives();
-			return toolResult({
+			// CI-148: compact JSON (no indentation): 24 real templates are about 20k characters this way, 35k indented
+			return toolResult(JSON.stringify({
 				custom_modules: modulesSummary,
-				base_primitives: basePrimitives,
-				reusable_classes: reusableClassesSummary
-			}, `Found ${modules.length} custom module(s), ${basePrimitives.length} base primitive types, and ${reusableClassesSummary.length} reusable class(es).`);
+				base_primitives: basePrimitives.map(p => ({ type: p.type, label: p.label, summary: firstSentence(p.description) })),
+				reusable_classes: reusableClassesSummary,
+				detail_hint: 'This is a summary. Call anyagent_list_custom_modules again with module_id for one template in full (with field_id for one card), primitive_type for one base primitive in full, or class_id for one reusable class.'
+			}), `Found ${modules.length} custom module(s), ${basePrimitives.length} base primitive types, and ${reusableClassesSummary.length} reusable class(es).`);
 		} catch (err) {
 			return toolError(`Failed to list custom modules: ${(err as Error).message || err}`);
 		}
@@ -463,7 +588,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			displayName: localize('customModules.tool.generate.displayName', "Generate Custom Module"),
 			userDescription: localize('customModules.tool.generate.userDescription', "Create or synthesize a custom module schema with Type Definition, Type Prompt, and fields"),
 			modelDescription: 'Create a new Custom Module (ticket template) or update an existing one (same module_id, case-insensitive). Writes the template YAML; a new template opens in the Schema Designer (auto_open). '
-				+ 'UPDATE RULES: only the parameters you send change; omitted ones keep their saved value. `fields` REPLACES THE WHOLE CARD LIST: every existing card you do not list is REMOVED from the template, so to add or change one card send ALL cards you want to keep (read them with listCustomModules first). Omit `fields` (or send []) to keep every card. '
+				+ 'UPDATE RULES: only the parameters you send change; omitted ones keep their saved value. `fields` REPLACES THE WHOLE CARD LIST: every existing card you do not list is REMOVED from the template, so to add or change one card send ALL cards you want to keep (read them with listCustomModules and module_id first; a card you send with only its id, label and type keeps its saved settings). Omit `fields` (or send []) to keep every card. '
 				+ 'A listed card with the id of an existing card (or, when no id matches, its label) modifies that card: it keeps its saved settings and its saved label (labels of existing cards never change; renaming is not possible), and only the settings you send change. A card with a new id is added with the label you give. The Title card is always first and cannot be changed (a Title card you send is ignored). '
 				+ 'ERRORS (nothing is saved): a card without id, label or type; an unknown type; two cards with the same id; an unknown or invalid `config` setting; a plain-text secret; an unknown status category; an invalid storage_scope. '
 				+ 'The result reports exactly what happened: changes.settings_changed (template settings), changes.cards {added, changed, removed, unchanged} (each "Label (id, type)"), and changes.ignored (inputs that were NOT applied: keys a card type does not use, a Title card, a kept label, an invalid color). '

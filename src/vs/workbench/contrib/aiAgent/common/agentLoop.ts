@@ -71,8 +71,16 @@ export interface IAgentLoopRequest {
 	readonly timeLimitMs?: number;
 	/** Input + output tokens of the whole run. Undefined: no limit. */
 	readonly maxTotalTokens?: number;
-	/** A tool result longer than this is cut before the model reads it. Undefined: not cut. */
+	/**
+	 * A tool result longer than this is cut (with a note) before the model reads it. Undefined: AGENT_TOOL_RESULT_MAX_CHARS
+	 * (CI-148: every result is capped; binary and cached data are always left out).
+	 */
 	readonly toolResultLimit?: number;
+	/**
+	 * CI-148: the most characters one model request may have. Before every request the conversation is shortened to fit
+	 * (older tool results, then earlier turns, then the newest tool results). Undefined: agentInputCharLimit(provider, model).
+	 */
+	readonly maxInputChars?: number;
 }
 
 export type AgentStopReason = 'done' | 'max_steps' | 'timeout' | 'token_budget' | 'cancelled' | 'error';

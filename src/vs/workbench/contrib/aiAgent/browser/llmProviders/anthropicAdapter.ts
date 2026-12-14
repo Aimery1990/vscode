@@ -4,7 +4,8 @@
 
 import { conversationTurns, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
-import { ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, parseArgs, postJson, readBody, SseParser } from './llmHttp.js';
+import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, parseArgs, postJson, readBody, SseParser } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -20,12 +21,32 @@ interface IBlock { type: string;[key: string]: unknown }
 
 export class AnthropicAdapter implements ILlmAdapter {
 	private readonly messages: { role: 'user' | 'assistant'; content: string | IBlock[] }[];
+	/** CI-148: the earlier turns at the start of `messages` (the current user message follows them). */
+	private readonly historyCount: number;
 	private effort: IEffortParams;
 	private noticeSent = false;
 
 	constructor(private readonly options: ILlmAdapterOptions) {
 		this.messages = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
+		this.historyCount = this.messages.length - 1;
 		this.effort = effortParamsFor('anthropic', options.provider.model, options.effort);
+	}
+
+	fitInput(maxChars: number): IShrinkReport {
+		const lastAssistant = this.messages.reduce((last, m, i) => m.role === 'assistant' && i >= this.historyCount ? i : last, -1);
+		const parts: IShrinkableText[] = [];
+		this.messages.forEach((m, i) => {
+			if (i < this.historyCount) {
+				parts.push({ kind: 'history', get: () => String(m.content), set: t => { m.content = t; } });
+			} else if (Array.isArray(m.content)) {
+				for (const block of m.content) {
+					if (block.type === 'tool_result' && typeof block.content === 'string') {
+						parts.push({ kind: 'tool_result', latest: i > lastAssistant, get: () => String(block.content), set: t => { block.content = t; } });
+					}
+				}
+			}
+		});
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars);
 	}
 
 	private body(): object {

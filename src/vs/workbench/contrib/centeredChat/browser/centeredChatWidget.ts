@@ -28,6 +28,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
+import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
 import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -142,15 +143,17 @@ function getTypeColorInfo(typeStr: string | undefined): { text: string; bg: stri
 const STORAGE_KEY_CREDENTIAL_ID = 'anyagent.centeredChat.activeCredentialId';
 
 /**
- * CI-146: the parameters and the result of a tool call are shown in the chat bubble up to this length (the model
- * always gets the whole result). An answer with many tool calls stayed under the markdown renderer's limit
- * (100,000 characters; text after it is dropped), so the answer's last lines (e.g. the step limit line) stay visible.
+ * CI-146: the parameters and the result of a tool call are shown in the chat bubble up to this length. An answer with
+ * many tool calls stayed under the markdown renderer's limit (100,000 characters; text after it is dropped), so the
+ * answer's last lines (e.g. the step limit line) stay visible. CI-148: what the model got is said truthfully
+ * (describeToolResultForChat): all of the result, or only its beginning when it was cut.
  */
 const CHAT_TOOL_TEXT_MAX = 2500;
 
 function cutForChat(text: string): string {
-	return text.length > CHAT_TOOL_TEXT_MAX ? `${text.slice(0, CHAT_TOOL_TEXT_MAX)}\n... (${text.length - CHAT_TOOL_TEXT_MAX} more characters; the AI read all of it)` : text;
+	return text.length > CHAT_TOOL_TEXT_MAX ? `${text.slice(0, CHAT_TOOL_TEXT_MAX)}\n... (${text.length - CHAT_TOOL_TEXT_MAX} more characters not shown here)` : text;
 }
+
 const STORAGE_KEY_MODEL_ID = 'anyagent.centeredChat.activeModelId';
 const STORAGE_KEY_SESSIONS = 'anyagent.centeredChat.sessions.v1';
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
@@ -4268,18 +4271,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
-			let prettyResult = resultContent;
-			try {
-				const parsed = JSON.parse(resultContent);
-				if (mismatch && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-					parsed.context_note = mismatch;
-					resultContent = JSON.stringify(parsed, null, 2);
-				}
-				prettyResult = JSON.stringify(parsed, null, 2);
-			} catch {
-				if (mismatch) {
+			if (mismatch) {
+				try {
+					const parsed = JSON.parse(resultContent);
+					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+						parsed.context_note = mismatch;
+						resultContent = JSON.stringify(parsed, null, 2);
+					}
+				} catch {
 					resultContent = `${resultContent}\n[context_note] ${mismatch}`;
-					prettyResult = resultContent;
 				}
 			}
 			const status = error
@@ -4287,8 +4287,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				: `> **Tool Completed Successfully**${toolMsg ? `: ${toolMsg}` : ''}`;
 			// the note again under the result, next to the confirmation the user reads
 			const note = mismatch ? `\n>\n> **Different ticket:** ${mismatch}` : '';
-			onToken(`>\n> **Result:**\n> \`\`\`json\n> ${cutForChat(prettyResult).split('\n').join('\n> ')}\n> \`\`\`\n${status}${note}\n\n`);
-			return resultContent;
+			// CI-148: the model reads the result with binary / cached data left out and at most AGENT_TOOL_RESULT_MAX_CHARS
+			// (the shared loop applies the same guard; it changes nothing on this already prepared text). The chat shows
+			// the prepared text and says what the AI actually received.
+			const prepared = prepareToolResultForModel(resultContent);
+			onToken(`>\n> **Result:**\n> \`\`\`json\n> ${formatToolResultForChat(prepared, CHAT_TOOL_TEXT_MAX).split('\n').join('\n> ')}\n> \`\`\`\n${status}${note}\n\n`);
+			return prepared.text;
 		} catch (err) {
 			onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
 			return `Tool execution error: ${err.message || String(err)}`;
