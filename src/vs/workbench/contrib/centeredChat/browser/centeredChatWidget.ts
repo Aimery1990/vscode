@@ -22,6 +22,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
+import { hasChatMessages, parseSavedSessions, serializeSessions, sessionsWithMessages } from '../common/agentCentralSessions.js';
 import { AgentStopReason, IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
@@ -2737,18 +2738,15 @@ export class CenteredChatWidget extends Disposable {
 		}
 	}
 
+	/** UI-127: conversations without messages (saved by older versions) are not read back. */
 	private loadSessions(): IChatSessionRecord[] {
-		try {
-			const raw = this.storageService.get(STORAGE_KEY_SESSIONS, StorageScope.PROFILE, '[]');
-			return JSON.parse(raw);
-		} catch {
-			return [];
-		}
+		return parseSavedSessions<IChatSessionRecord>(this.storageService.get(STORAGE_KEY_SESSIONS, StorageScope.PROFILE, '[]'));
 	}
 
+	/** UI-127: only conversations with messages are saved; a new, empty one stays in memory until its first message. */
 	private saveSessions(sessions: IChatSessionRecord[], sessionId?: string): void {
 		try {
-			this.storageService.store(STORAGE_KEY_SESSIONS, JSON.stringify(sessions), StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(STORAGE_KEY_SESSIONS, serializeSessions(sessions), StorageScope.PROFILE, StorageTarget.USER);
 		} catch (err) {
 			console.error('Failed to save chat sessions:', err);
 		}
@@ -2758,9 +2756,12 @@ export class CenteredChatWidget extends Disposable {
 	private getOrCreateCurrentSession(initialContext?: { workspaceId?: string; ticketId?: string }): IChatSessionRecord {
 		this.ensureSessionsLoaded();
 		const savedActiveId = this.storageService.get(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE, '');
-		let session = this.sessions.find(s => s.id === savedActiveId);
+		let session = (savedActiveId ? this.sessions.find(s => s.id === savedActiveId) : undefined)
+			// UI-127: this Agent Central's new, empty conversation is still in memory: open it again instead of another one
+			?? this.sessions.find(s => s.id === this.currentSessionId && !hasChatMessages(s));
 
 		if (!session) {
+			// UI-127: in memory only; it is saved when the first message is sent
 			session = {
 				id: `session_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
 				title: initialContext?.ticketId ? `Chat on ${initialContext.ticketId}` : (initialContext?.workspaceId ? `Chat in ${initialContext.workspaceId}` : 'New Conversation'),
@@ -2771,11 +2772,23 @@ export class CenteredChatWidget extends Disposable {
 				messages: []
 			};
 			this.sessions.unshift(session);
-			this.saveSessions(this.sessions);
+		}
+		if (this.currentSessionId !== session.id) {
+			this.forgetIfEmpty(this.currentSessionId);
 		}
 		this.currentSessionId = session.id;
-		this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+		if (hasChatMessages(session)) {
+			this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+		}
 		return session;
+	}
+
+	/** UI-127: leaving a conversation without messages (New Chat, or another one from History) forgets it. */
+	private forgetIfEmpty(sessionId: string | undefined): void {
+		const session = sessionId ? this.sessions.find(s => s.id === sessionId) : undefined;
+		if (session && !hasChatMessages(session)) {
+			this.sessions = this.sessions.filter(s => s !== session);
+		}
 	}
 
 	private appendMessageToCurrentSession(msg: IChatMessageRecord): void {
@@ -2794,6 +2807,10 @@ export class CenteredChatWidget extends Disposable {
 				}
 			}
 			this.saveSessions(this.sessions, sessionId);
+			// UI-127: the conversation on screen is saved now, so it is the one to open next time
+			if (session.messages.length === 1 && sessionId === this.currentSessionId) {
+				this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+			}
 		}
 	}
 
@@ -3022,6 +3039,8 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	private startNewSession(): void {
+		// UI-127: in memory only until the first message; an empty conversation on screen is replaced, not kept
+		this.forgetIfEmpty(this.currentSessionId);
 		const newSession: IChatSessionRecord = {
 			id: `session_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
 			title: 'New Conversation',
@@ -3032,8 +3051,7 @@ export class CenteredChatWidget extends Disposable {
 		this.sessions.unshift(newSession);
 		this.currentSessionId = newSession.id;
 		this._clearTicketFocus();
-		this.saveSessions(this.sessions);
-		this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, newSession.id, StorageScope.PROFILE, StorageTarget.USER);
+		this.storageService.remove(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE);
 		this.closeHistoryDropdown();
 		this.renderSessionMessages(newSession);
 		this.showInlineNotice('Started a new conversation');
@@ -3059,6 +3077,9 @@ export class CenteredChatWidget extends Disposable {
 	private switchSession(sessionId: string): void {
 		const session = this.sessions.find(s => s.id === sessionId);
 		if (session) {
+			if (this.currentSessionId !== session.id) {
+				this.forgetIfEmpty(this.currentSessionId);
+			}
 			this.currentSessionId = session.id;
 			this._clearTicketFocus();
 			this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
@@ -3071,8 +3092,9 @@ export class CenteredChatWidget extends Disposable {
 		this.sessions = this.sessions.filter(s => s.id !== sessionId);
 		this.saveSessions(this.sessions);
 		if (this.currentSessionId === sessionId) {
-			if (this.sessions.length > 0) {
-				this.switchSession(this.sessions[0].id);
+			const saved = sessionsWithMessages(this.sessions);
+			if (saved.length > 0) {
+				this.switchSession(saved[0].id);
 			} else {
 				this.startNewSession();
 			}
@@ -3103,8 +3125,10 @@ export class CenteredChatWidget extends Disposable {
 		this.historyDropdown.textContent = '';
 
 		const header = append(this.historyDropdown, $('.centered-chat-history-header'));
+		// UI-127: conversations without messages are not listed (the count is the number of rows)
+		const listed = sessionsWithMessages(this.sessions);
 		const title = append(header, $('span'));
-		title.textContent = `Chat History (${this.sessions.length})`;
+		title.textContent = `Chat History (${listed.length})`;
 
 		const clearBtn = append(header, $('button.centered-chat-header-btn'));
 		clearBtn.textContent = '+ New Chat';
@@ -3114,13 +3138,13 @@ export class CenteredChatWidget extends Disposable {
 		};
 
 		const list = append(this.historyDropdown, $('.centered-chat-history-list'));
-		if (this.sessions.length === 0) {
+		if (listed.length === 0) {
 			const empty = append(list, $('div', { style: 'padding: 16px; text-align: center; font-size: 11px; opacity: 0.5;' }));
 			empty.textContent = 'No past conversations';
 			return;
 		}
 
-		for (const session of this.sessions) {
+		for (const session of listed) {
 			const item = append(list, $('.centered-chat-history-item'));
 			if (session.id === this.currentSessionId) {
 				item.classList.add('active');

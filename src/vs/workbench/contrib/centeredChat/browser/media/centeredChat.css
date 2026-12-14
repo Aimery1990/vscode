@@ -1052,12 +1052,14 @@ Streaming & Markdown Output Styles
 	right: 48px;
 	width: 320px;
 	max-height: 420px;
-	background: rgba(20, 20, 24, 0.96);
+	/* UI-127: theme colors, so the list reads in light themes too */
+	background: var(--vscode-editorWidget-background, rgba(20, 20, 24, 0.96));
+	color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
 	backdrop-filter: blur(24px);
 	-webkit-backdrop-filter: blur(24px);
-	border: 1px solid rgba(255, 255, 255, 0.14);
+	border: 1px solid var(--vscode-widget-border, rgba(255, 255, 255, 0.14));
 	border-radius: 8px;
-	box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+	box-shadow: 0 16px 40px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.6));
 	z-index: 25000;
 	display: flex;
 	flex-direction: column;
@@ -1070,7 +1072,7 @@ Streaming & Markdown Output Styles
 	justify-content: space-between;
 	align-items: center;
 	padding: 8px 12px;
-	border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+	border-bottom: 1px solid var(--vscode-widget-border, rgba(255, 255, 255, 0.08));
 	font-size: 11.5px;
 	font-weight: 600;
 }
@@ -1096,7 +1098,7 @@ Streaming & Markdown Output Styles
 }
 
 .centered-chat-history-item:hover {
-	background: rgba(255, 255, 255, 0.08);
+	background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.08));
 }
 
 .centered-chat-history-item.active {
@@ -1118,12 +1120,12 @@ Streaming & Markdown Output Styles
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-	color: #ffffff;
+	color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
 }
 
 .centered-chat-history-item-meta {
 	font-size: 10px;
-	opacity: 0.55;
+	color: var(--vscode-descriptionForeground);
 	display: flex;
 	align-items: center;
 	gap: 6px;
@@ -1134,7 +1136,7 @@ Streaming & Markdown Output Styles
 	padding: 3px 5px;
 	border-radius: 4px;
 	cursor: pointer;
-	color: #f87171;
+	color: var(--vscode-errorForeground, #f87171);
 	transition: opacity 0.12s ease, background 0.12s ease;
 }
 
