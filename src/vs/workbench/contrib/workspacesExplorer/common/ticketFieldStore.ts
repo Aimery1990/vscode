@@ -214,6 +214,41 @@ export function parseTicketFieldReference(value: string | undefined): ITicketFie
 	return m ? { path: m[1], fieldKey: m[2], sha256: m[3], chars: Number(m[4]) } : undefined;
 }
 
+// ------------------------------------------------------------------------------------------------
+// CI-158: exact one line form of a value (writer -> write path, resolved reads for full values)
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * CI-158: the prefix of a value written in its exact one line form: `@text:` + the value as a JSON string literal,
+ * e.g. `@text:"# Title\n\n---\n## Part 1"`. A ticket.md value is one line (CI-106); a writer that put a multi-line
+ * value raw into the file could not read it back (a `---` / `## ` / `- **Key**:` line of the value ended it and the
+ * rest became sections of the file: CI-158). Writers put such a value in this form instead; the write path
+ * (`planTicketFileWrites`) decodes it and stores the exact value in `fields/<key>.txt`, so this form is normally never
+ * persisted. Readers that need full values (ticket page, ticket data tools) may ask a resolved read for this form
+ * instead of the lossy one line form, and decode it with {@link decodeTicketFieldText}.
+ */
+export const TICKET_FIELD_TEXT_PREFIX = '@text:';
+
+/** CI-158: the exact one line form of a value (see {@link TICKET_FIELD_TEXT_PREFIX}). */
+export function encodeTicketFieldText(value: string): string {
+	// U+2028 / U+2029 escaped too: line based readers (`.` in a regular expression) stop at them
+	return TICKET_FIELD_TEXT_PREFIX + JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
+/** CI-158: the value of an exact one line form (surrounding whitespace ignored), else undefined. */
+export function decodeTicketFieldText(value: string | undefined): string | undefined {
+	const v = (value || '').trim();
+	if (v.length < TICKET_FIELD_TEXT_PREFIX.length + 2 || !v.startsWith(TICKET_FIELD_TEXT_PREFIX + '"') || !v.endsWith('"')) {
+		return undefined;
+	}
+	try {
+		const decoded: unknown = JSON.parse(v.slice(TICKET_FIELD_TEXT_PREFIX.length));
+		return typeof decoded === 'string' ? decoded : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Cheap pre-check: whether a file content may contain a reference at all. */
 export function mayContainTicketFieldReference(content: string | undefined): boolean {
 	return !!content && content.includes(REFERENCE_MARKER);

@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ITicketFieldSpan, locateTicketFieldSpans, replaceTicketFieldValues, TicketFieldSource } from './ticketChangeLog.js';
-import { isExternalizableTicketField, isLongTicketText, ITicketFieldReference, mayContainTicketFieldReference, parseTicketFieldReference, sanitizeTicketFieldKey, shouldExternalizeTicketField } from './ticketFieldStore.js';
+import { decodeTicketFieldText, encodeTicketFieldText, isExternalizableTicketField, isLongTicketText, ITicketFieldReference, mayContainTicketFieldReference, parseTicketFieldReference, sanitizeTicketFieldKey, shouldExternalizeTicketField, TICKET_FIELD_TEXT_PREFIX } from './ticketFieldStore.js';
 
 /*
  * CI-51: field references inside ticket.md / README.md / instruction.md (pure logic). The reference format and the
@@ -72,12 +72,33 @@ export function inlineFormOfTicketFieldValue(source: TicketFieldSource, value: s
 }
 
 /**
+ * CI-158: the text a WRITER puts after `- **Key**: ` for a value, so the file reads back exactly this value and keeps
+ * its structure: the value itself when it can stand inline ({@link isInlineSafeTicketFieldValue}), else its exact one
+ * line form (`@text:"..."`, see `TICKET_FIELD_TEXT_PREFIX`). The write path (`writeTicketFiles`) decodes that form and
+ * keeps the value in `fields/<key>.txt` (a field that is never externalized gets its one line form). Every writer of
+ * a ticket.md value (Self Defined Data entries) goes through this instead of putting raw lines (the value was cut at
+ * its first `---` and the rest became sections of ticket.md) or replacing line breaks by spaces (lossy).
+ * A one line value is written as is (surrounding whitespace is not kept, as before).
+ */
+export function ticketFieldValueForFile(source: TicketFieldSource, value: string): string {
+	const v = value ?? '';
+	if (v.trimStart().startsWith(TICKET_FIELD_TEXT_PREFIX) && decodeTicketFieldText(v) !== undefined) {
+		return encodeTicketFieldText(v); // a literal text that looks like the exact form stays that text
+	}
+	return isInlineSafeTicketFieldValue(source, v) ? v : encodeTicketFieldText(v);
+}
+
+/**
  * Whether `inlineValue` (a value found inline in a file a writer gives) is the current value file content `fileValue`
  * as a reader got it from {@link resolveTicketFieldReferencesInContent} (the value itself, or its one line form) and
  * wrote it back unchanged: the reference is kept then (CI-106).
  */
 export function isResolvedFormOfTicketFieldValue(inlineValue: string, fileValue: string): boolean {
 	const v = inlineValue.trim();
+	// CI-158: the exact one line form of the value
+	if (decodeTicketFieldText(v) === fileValue) {
+		return true;
+	}
 	return v === fileValue.trim() || v === flattenTicketFieldValue(fileValue).trim() || v === flattenTicketFieldValue(fileValue.trim()).trim();
 }
 
@@ -88,16 +109,26 @@ export function isResolvedFormOfTicketFieldValue(inlineValue: string, fileValue:
  * the reference (see {@link isResolvedFormOfTicketFieldValue}). Readers that need the full value of a field resolve
  * that value alone (`resolveTicketFieldValue`).
  */
-export function resolveTicketFieldReferencesInContent(source: TicketFieldSource, content: string, values: ReadonlyMap<string, string>): string {
+export function resolveTicketFieldReferencesInContent(source: TicketFieldSource, content: string, values: ReadonlyMap<string, string>, form: TicketFieldResolvedForm = 'flatten'): string {
 	if (!mayContainTicketFieldReference(content)) {
 		return content;
 	}
 	return replaceTicketFieldValues(source, content, span => {
 		const ref = parseTicketFieldReference(span.value);
 		const value = ref ? values.get(ref.path) : undefined;
-		return value === undefined ? undefined : inlineFormOfTicketFieldValue(source, value);
+		if (value === undefined) {
+			return undefined;
+		}
+		return form === 'exact' ? ticketFieldValueForFile(source, value) : inlineFormOfTicketFieldValue(source, value);
 	});
 }
+
+/**
+ * CI-158: how a resolved read puts a value that cannot stand inline: `flatten` its one line form (line breaks become
+ * spaces: what line based readers of the text expect), `exact` its exact one line form (`@text:"..."`, decoded by
+ * the readers that show or return full values: the ticket page, the ticket data tools / AnyAgent Web).
+ */
+export type TicketFieldResolvedForm = 'flatten' | 'exact';
 
 /** CI-106: a field value of a file as written (raw), with its reference resolved. */
 export interface ITicketFieldSlot {
@@ -107,6 +138,8 @@ export interface ITicketFieldSlot {
 	/** The value is a reference (`missing`: its file could not be read). */
 	readonly ref?: ITicketFieldReference;
 	readonly missing?: boolean;
+	/** CI-158: the value was written in its exact one line form (`@text:"..."`): `value` is the decoded value. */
+	readonly encoded?: boolean;
 }
 
 /** The field values of a raw file content, references resolved with `values` (by relative path). */
@@ -114,7 +147,8 @@ export function ticketFieldSlotsOf(source: TicketFieldSource, rawContent: string
 	return locateTicketFieldSpans(source, rawContent).map(span => {
 		const ref = parseTicketFieldReference(span.value);
 		if (!ref) {
-			return { span, value: span.value };
+			const decoded = decodeTicketFieldText(span.value);
+			return decoded === undefined ? { span, value: span.value } : { span, value: decoded, encoded: true };
 		}
 		const value = values.get(ref.path);
 		return value === undefined ? { span, value: span.value, ref, missing: true } : { span, value, ref };
@@ -164,7 +198,8 @@ export function planTicketFieldSlots(source: TicketFieldSource, slots: readonly 
 		}
 		const { id, label } = slot.span;
 		const safe = isInlineSafeTicketFieldValue(source, slot.value);
-		if (isExternalizableTicketField(id) && (isLongTicketText(slot.value) || !safe)) {
+		// CI-158: a value a writer gave in its exact one line form is kept exactly: in its field file
+		if (isExternalizableTicketField(id) && (isLongTicketText(slot.value) || !safe || slot.encoded)) {
 			const owner = `${source}:${id}`;
 			const base = slot.ref?.fieldKey ?? previousKeys?.get(id) ?? sanitizeTicketFieldKey(id, label);
 			let key = base;
@@ -173,7 +208,7 @@ export function planTicketFieldSlots(source: TicketFieldSource, slots: readonly 
 			}
 			claimed.set(key, owner);
 			externalize.push({ fieldId: id, label, fieldKey: key, value: slot.value });
-		} else if (slot.ref || !safe) {
+		} else if (slot.ref || !safe || slot.encoded) {
 			inline.set(id, inlineFormOfTicketFieldValue(source, slot.value));
 		}
 	}

@@ -11,10 +11,10 @@ import { IVoiceNoteAudioPlan, VoiceNoteAudioPlanBuilder } from '../../workflowsM
 import { externalizeVoiceValueText, removeOrphanTicketVoiceFiles, ticketVoiceOwnerKey, voiceRefsDropped, writeTicketVoiceFiles } from '../common/ticketVoiceNotes.js';
 import {
 	collectTicketFieldReferences, inlineFormOfTicketFieldValue, ITicketFieldExternalization, ITicketFieldSlot, planTicketFieldSlots,
-	resolveTicketFieldReferencesInContent, restoreUnchangedTicketFieldReferences, ticketFieldSlotsOf
+	resolveTicketFieldReferencesInContent, restoreUnchangedTicketFieldReferences, TicketFieldResolvedForm, ticketFieldSlotsOf
 } from '../common/ticketFieldReferences.js';
 import {
-	findTicketFieldVersionByHash, formatTicketFieldReference, mayContainTicketFieldReference, parseTicketFieldReference, parseTicketFieldVersionFileName,
+	decodeTicketFieldText, findTicketFieldVersionByHash, formatTicketFieldReference, mayContainTicketFieldReference, parseTicketFieldReference, parseTicketFieldVersionFileName,
 	sanitizeTicketFieldKey, ticketFieldCurrentValueUri, TICKET_FIELD_VERSION_HASH_CHARS, TICKET_FIELD_VERSION_PLAIN_EXTENSION, ticketFieldVersionFileName, ticketFieldVersionRelativePath, ticketFieldVersionsDir
 } from '../common/ticketFieldStore.js';
 
@@ -121,27 +121,31 @@ async function readCurrentValues(fileService: IFileService, ticketFolder: URI, p
  * A missing file leaves the reference text in place. The file is the source of truth: a stale `sha256` / `chars` in
  * the reference is ignored (and rewritten on the next save).
  */
-export async function resolveTicketFileContent(fileService: IFileService, fileUri: URI, content: string): Promise<string> {
+export async function resolveTicketFileContent(fileService: IFileService, fileUri: URI, content: string, form: TicketFieldResolvedForm = 'flatten'): Promise<string> {
 	const source = ticketFieldSourceOf(basename(fileUri));
 	if (!source || !mayContainTicketFieldReference(content)) {
 		return content;
 	}
-	return resolveTicketFileContentOf(fileService, source, ticketFolderOfFile(fileUri), content);
+	return resolveTicketFileContentOf(fileService, source, ticketFolderOfFile(fileUri), content, form);
 }
 
-async function resolveTicketFileContentOf(fileService: IFileService, source: TicketFieldSource, ticketFolder: URI, content: string): Promise<string> {
+async function resolveTicketFileContentOf(fileService: IFileService, source: TicketFieldSource, ticketFolder: URI, content: string, form: TicketFieldResolvedForm): Promise<string> {
 	const refs = collectTicketFieldReferences(source, content);
 	if (refs.length === 0) {
 		return content;
 	}
 	const values = await readCurrentValues(fileService, ticketFolder, refs.map(r => r.ref.path));
-	return resolveTicketFieldReferencesInContent(source, content, values);
+	return resolveTicketFieldReferencesInContent(source, content, values, form);
 }
 
-/** Reads a ticket file with its field references resolved. Throws like `readFile` when the file is missing. */
-export async function readTicketFileResolved(fileService: IFileService, uri: URI, options?: { length?: number }): Promise<string> {
-	const content = (await fileService.readFile(uri, options)).value.toString();
-	return resolveTicketFileContent(fileService, uri, content);
+/**
+ * Reads a ticket file with its field references resolved. Throws like `readFile` when the file is missing.
+ * CI-158: `form: 'exact'` puts a value that cannot stand inline in its exact one line form (`@text:"..."`) instead of
+ * its lossy one line form, for readers that decode it (`decodeTicketFieldText`) to show / return the full value.
+ */
+export async function readTicketFileResolved(fileService: IFileService, uri: URI, options?: { length?: number; form?: TicketFieldResolvedForm }): Promise<string> {
+	const content = (await fileService.readFile(uri, options?.length !== undefined ? { length: options.length } : undefined)).value.toString();
+	return resolveTicketFileContent(fileService, uri, content, options?.form);
 }
 
 /** {@link readTicketFileResolved}, or undefined when the file does not exist / cannot be read. */
@@ -164,7 +168,8 @@ export async function readTicketFileResolvedIfExists(fileService: IFileService, 
 export async function resolveTicketFieldValue(fileService: IFileService, ticketFolder: URI, value: string): Promise<string> {
 	const ref = parseTicketFieldReference(value);
 	if (!ref) {
-		return value;
+		// CI-158: an exact one line form (not normally persisted) is its value
+		return decodeTicketFieldText(value) ?? value;
 	}
 	const values = await readCurrentValues(fileService, ticketFolder, [ref.path]);
 	return values.get(ref.path) ?? value;

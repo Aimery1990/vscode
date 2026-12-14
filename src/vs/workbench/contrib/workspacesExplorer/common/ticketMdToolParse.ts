@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { decodeTicketFieldText } from './ticketFieldStore.js';
 import { readTicketLabels } from './workspaceLifecycle.js';
 
 /**
@@ -71,7 +72,8 @@ export function parseTicketMdForTools(content: string): IParsedTicketMd {
 			if (currentSection === 'profile') {
 				result.profileData[k] = v;
 			} else if (currentSection === 'self_defined') {
-				result.selfDefinedData[k] = v;
+				// CI-158: a value in its exact one line form (a resolved read with `form: 'exact'`) is the full value
+				result.selfDefinedData[k] = decodeTicketFieldText(v) ?? v;
 			} else if (k === 'Status') {
 				result.status = v;
 			} else if (k === 'Priority') {

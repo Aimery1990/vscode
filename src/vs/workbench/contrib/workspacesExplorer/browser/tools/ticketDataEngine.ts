@@ -24,6 +24,7 @@ import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { TicketWorklogStorage } from '../ticketWorklogStorage.js';
 import { readTicketFieldVersion, writeTicketFile } from '../ticketChangeRecorder.js';
 import { readTicketFileResolved } from '../ticketFieldFiles.js';
+import { ticketFieldValueForFile } from '../../common/ticketFieldReferences.js';
 import { ITicketChangeRecord, parseTicketChangeRecords, ticketChangeRecordMatchesField } from '../../common/ticketChangeLog.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { coerceTicketLabelsInput, hasTicketLabel, isDefinedLabel, ITicketLabelDefinition } from '../../common/ticketLabels.js';
@@ -1249,8 +1250,8 @@ export class TicketDataEngine {
 		const paths = await this.resolveTicketPaths(wsUri, ticketId);
 		if (!paths) { throw new Error(`Ticket '${ticketId}' not found in workspace '${workspaceId}'.`); }
 
-		// Read files
-		const ticketContent = await readTicketFileResolved(this.fileService, paths.ticketMdUri);
+		// Read files (CI-158: component values exact, so a multi-line value is returned in full, not joined by spaces)
+		const ticketContent = await readTicketFileResolved(this.fileService, paths.ticketMdUri, { form: 'exact' });
 		const readmeContent = await this._safeRead(paths.readmeMdUri);
 		const instructionContent = await this._safeRead(paths.instructionMdUri);
 
@@ -2916,7 +2917,9 @@ export class TicketDataEngine {
 		if (parts.length === 1) {
 			const key = parts[0];
 			const propRegex = new RegExp(`^\\s*-\\s*\\*\\*${escapeRegExpCharacters(key)}\\*\\*:.*$`, 'm');
-			const valStr = (typeof val === 'object' && val !== null) ? JSON.stringify(val) : String(val ?? '');
+			// CI-158: a multi-line value in its exact one line form (kept exactly in its field file by the write); raw
+			// lines were cut at the first `---` / heading of the value and the rest became sections of ticket.md
+			const valStr = ticketFieldValueForFile('ticket.md', (typeof val === 'object' && val !== null) ? JSON.stringify(val) : String(val ?? ''));
 			if (val === null || val === undefined) {
 				content = content.replace(propRegex, '');
 			} else if (propRegex.test(content)) {
@@ -2940,7 +2943,9 @@ export class TicketDataEngine {
 	}
 
 	/** `- **key**: value` in the Self Defined Data Value section: the line replaced when it exists, else added. */
-	private _writeCustomLine(content: string, key: string, valueText: string, propRegex: RegExp, exists: boolean): string {
+	private _writeCustomLine(content: string, key: string, valueTextIn: string, propRegex: RegExp, exists: boolean): string {
+		// CI-158: never raw lines in ticket.md
+		const valueText = ticketFieldValueForFile('ticket.md', valueTextIn);
 		if (exists) {
 			return content.replace(propRegex, () => `  - **${key}**: ${valueText}`);
 		}

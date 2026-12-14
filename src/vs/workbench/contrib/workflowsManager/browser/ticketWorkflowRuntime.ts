@@ -40,6 +40,7 @@ import { decodeTicketDescription } from '../../workspacesExplorer/common/ticketD
 import { guessComponentTypeFromName } from '../../workspacesExplorer/common/fieldKindFallback.js';
 import { checkTicketAttachments, withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import { readTicketFileResolved, resolveTicketFieldValue, ticketFolderOfFile } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
+import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketFieldReferences.js';
 import { decideTicketRunStatus } from './runCompletionStatus.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { mergeRunWriteBack, parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
@@ -1148,10 +1149,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						} else {
 							customMetadata[fKey] = JSON.stringify({});
 						}
-					} else if (initialFields[fKey] !== undefined) {
-						customMetadata[fKey] = typeof initialFields[fKey] === 'object' ? JSON.stringify(initialFields[fKey]) : String(initialFields[fKey]);
-					} else if (initialFields[f.id] !== undefined) {
-						customMetadata[fKey] = typeof initialFields[f.id] === 'object' ? JSON.stringify(initialFields[f.id]) : String(initialFields[f.id]);
+					} else {
+						// CI-158: by label or id, spelled with any case / spaces / `-` / `_` (the same match as the leftovers below)
+						const passedVal = lookupInitialField(fKey) ?? lookupInitialField(f.id);
+						if (passedVal !== undefined) {
+							customMetadata[fKey] = typeof passedVal === 'object' && passedVal !== null ? JSON.stringify(passedVal) : String(passedVal);
+						}
 					}
 				}
 			}
@@ -1171,8 +1174,31 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 			}
 
+			// CI-158: a value the template's fields took (matched by label OR id) is stored under that field only. It used to
+			// be stored a second time under its own key when that was the field id (e.g. `description` for the field
+			// "Specification Content": an extra `description` value next to the card, holding the whole text again).
+			const templateFieldNorms = new Set<string>();
+			for (const f of matchedModule?.fields ?? []) {
+				for (const name of [f.id, f.label]) {
+					if (name) { templateFieldNorms.add(normalizeKeyForLookup(name)); }
+				}
+			}
+			// CI-158 (one rule for `description`): a value whose name matches a template field fills that field, never the
+			// built-in Description. Only when the template has no such field does a value named `description` fill the
+			// ticket's built-in Description (unless `options.description` gives it); it is not also kept as a value.
+			let descriptionFromValues: string | undefined;
 			for (const [k, v] of Object.entries(initialFields)) {
-				if (customMetadata[k] === undefined && !knownParamNames.has(k) && !knownParamNorms.has(normalizeKeyForLookup(k))) {
+				const norm = normalizeKeyForLookup(k);
+				if (templateFieldNorms.has(norm) || knownParamNames.has(k) || knownParamNorms.has(norm)) {
+					continue;
+				}
+				if (norm === 'description') {
+					if (descriptionFromValues === undefined && v !== undefined && v !== null) {
+						descriptionFromValues = typeof v === 'object' ? JSON.stringify(v) : String(v);
+					}
+					continue;
+				}
+				if (customMetadata[k] === undefined) {
 					customMetadata[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
 				}
 			}
@@ -1187,7 +1213,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				entityType: canonicalTicketType,
 				status: options.status || (matchedModule?.statuses?.[0]?.label) || 'Todo',
 				priority: options.priority || 'Medium',
-				description: options.description || `${matchedModule?.name || ticketType}: ${title}`,
+				description: options.description || (descriptionFromValues?.trim() ? descriptionFromValues : undefined) || `${matchedModule?.name || ticketType}: ${title}`,
 				belongsToWorkspaceUri: rootWsUri.toString(),
 				typeDefinition: matchedModule ? `.agents/entity_type/${matchedModule.id}.yaml` : undefined,
 				typePrompt: matchedModule?.prompt,
@@ -7536,7 +7562,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			if (!await this.fileService.exists(uri)) {
 				return undefined;
 			}
-			return { fileAtStart: parseTicketMdValues(await readTicketFileResolved(this.fileService, uri)).custom, runAtStart: { ...runValues } };
+			// CI-158: exact values (the run's own values are exact too), so a merge never compares a value with its one line form
+			return { fileAtStart: parseTicketMdValues(await readTicketFileResolved(this.fileService, uri, { form: 'exact' })).custom, runAtStart: { ...runValues } };
 		} catch (err) {
 			this.logService.warn('[TicketWorkflowRuntime] could not read the ticket values at the run start (the run writes all its values back)', err);
 			return undefined;
@@ -7552,7 +7579,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			return runValues;
 		}
 		try {
-			const fileNow = parseTicketMdValues(await readTicketFileResolved(this.fileService, this._valuesTicketMdUri(ticketUri))).custom;
+			const fileNow = parseTicketMdValues(await readTicketFileResolved(this.fileService, this._valuesTicketMdUri(ticketUri), { form: 'exact' })).custom;
 			const merge = mergeRunWriteBack(base.fileAtStart, base.runAtStart, runValues, fileNow);
 			if (merge.external.length || merge.reapplied.length || merge.conflicts.length) {
 				this.logService.info(`[TicketWorkflowRuntime] Write-back of '${ticket.ticketId}' merged with edits made during the run: kept ${JSON.stringify(merge.external)}, merged ${JSON.stringify(merge.reapplied)}, run's value won / stayed removed ${JSON.stringify(merge.conflicts)}`);
@@ -7605,8 +7632,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const selfDefinedLines = Object.entries(customMetadata)
 				.filter(([k]) => k !== 'outputSpecs' && k !== 'output_specs')
 				.map(([k, v]) => {
-					const singleLineVal = typeof v === 'string' ? v.replace(/\r?\n/g, ' ') : JSON.stringify(v);
-					return `  - **${k}**: ${singleLineVal}`;
+					// CI-158: a multi-line value in its exact one line form (kept exactly in its field file by the write;
+					// replacing the line breaks by spaces lost them when a run changed a Markdown value)
+					const lineVal = ticketFieldValueForFile('ticket.md', typeof v === 'string' ? v : JSON.stringify(v));
+					return `  - **${k}**: ${lineVal}`;
 				});
 
 			for (const tMdUri of ticketMdCandidates) {

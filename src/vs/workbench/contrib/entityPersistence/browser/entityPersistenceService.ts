@@ -23,6 +23,7 @@ import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRe
 import { resolveTicketPath } from '../../workspacesExplorer/browser/ticketRelationOps.js';
 import { ROOT_TICKET_PATH } from '../../workspacesExplorer/common/ticketRelations.js';
 import { formatTicketDescriptionValue } from '../../workspacesExplorer/common/ticketDescription.js';
+import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketFieldReferences.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 
 const SNAPSHOTS_STORAGE_KEY = 'anyagent.entityPersistence.snapshots';
@@ -374,7 +375,10 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			mainMdContent += `- **Self Defined Data Structure**: ${schemaRelPath}\n`;
 			mainMdContent += `- **Self Defined Data Value**:\n`;
 			for (const [k, v] of Object.entries(snapshot.customMetadata)) {
-				mainMdContent += `  - **${k}**: ${v}\n`;
+				// CI-158: a multi-line value (Markdown with `---`, headings, tables) goes in its exact one line form; the
+				// write keeps it in `.agents/fields/<key>.txt` (it used to be written as raw lines: cut at its first `---`,
+				// the rest became sections of ticket.md)
+				mainMdContent += `  - **${k}**: ${ticketFieldValueForFile('ticket.md', typeof v === 'string' ? v : JSON.stringify(v))}\n`;
 			}
 		} else {
 			mainMdContent += `- **Self Defined Data Structure**: None\n`;
@@ -465,7 +469,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		instructionContent += `- **Ticket Path**: ${ticketPath}\n`;
 		instructionContent += `- **Ticket Type**: ${type}\n`;
 		instructionContent += `- **Ticket Type Prompt**: ${typePromptStr}\n`;
-		instructionContent += `- **Ticket Prompt**: ${ticketPromptStr}\n`;
+		instructionContent += `- **Ticket Prompt**: ${ticketFieldValueForFile('instruction.md', ticketPromptStr)}\n`;
 		if (snapshot.git && (snapshot.git.remoteUrl || snapshot.git.branch)) {
 			instructionContent += `- **Git Remote URL**: ${snapshot.git.remoteUrl || 'Inherited'}\n`;
 			instructionContent += `- **Git Branch**: ${snapshot.git.branch || 'main'}\n`;

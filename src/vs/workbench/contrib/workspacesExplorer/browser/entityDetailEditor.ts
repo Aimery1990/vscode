@@ -84,6 +84,7 @@ import { attachmentTamperTooltip, IAttachmentManifest } from '../common/ticketAt
 import { clampFocusSelection, findFocusRestoreIndex, focusKindOf, focusOrdinalOf, IEditableFocusKey, IFocusTargetInfo, isStrayKeyboardClick, TICKET_PAGE_DESTRUCTIVE_BUTTON_SELECTOR, wasFocusedByTab } from '../common/ticketPageFocus.js';
 import { TicketMentionController } from './ticketMentionChips.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
+import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
 import { AI_AGENT_SETTINGS_TITLE, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
@@ -108,7 +109,7 @@ import { SUB_WORKFLOW_TICKET_ICON, getSubWorkflowTicketVisual, isSubWorkflowTick
 import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
 import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField, findPaletteItem } from '../../customModules/common/componentPalette.js';
 import { sortByComponentLabel } from '../../customModules/common/componentSort.js';
-import { insertComponent, isDescriptionComponent, isTitleComponent, moveComponent, removeComponent, renameComponent, renameComponentValueKey } from '../../customModules/common/componentSchemaEdits.js';
+import { insertComponent, isBuiltInDescriptionField, isDescriptionComponent, isTitleComponent, moveComponent, removeComponent, renameComponent, renameComponentValueKey } from '../../customModules/common/componentSchemaEdits.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { applyOutputVariableName, buildPythonInsertContext, getOutputVariableInfo, replaceOutputVariableReferences, validateOutputVariableName } from '../../customModules/common/outputVariable.js';
 import { describeRenameReferences, findComponentNameReferences } from '../../customModules/common/componentNames.js';
@@ -1483,7 +1484,7 @@ export class EntityDetailEditor extends EditorPane {
 			steps = await this._historyStepsOfRun(lastRun.at, runAt, lastRun.status, lastRun.runBy);
 		}
 		const cards = (customModule?.fields ?? [])
-			.filter(f => f && f.id !== 'title' && f.id !== 'description' && (f.label || f.id))
+			.filter(f => f && f.id !== 'title' && !isBuiltInDescriptionField(f) && (f.label || f.id))
 			.map(f => ({ id: f.id, label: f.label || f.id, type: f.type || '', value: values[f.label || f.id] ?? values[f.id] }));
 		return restoreCardRunMarks(cards, { at: Number.isFinite(runAt) ? runAt : undefined, steps }).map(m => m.step ?? {
 			fieldId: m.card.id || '',
@@ -3512,7 +3513,7 @@ export class EntityDetailEditor extends EditorPane {
 		const fields: ITicketField[] = Array.isArray(mod?.fields) ? mod.fields : [];
 
 		const titleField = fields.find(f => (f.id || '').toLowerCase() === 'title' || (f.label || '').toLowerCase() === 'title');
-		const descField = fields.find(f => (f.id || '').toLowerCase() === 'description' || (f.label || '').toLowerCase() === 'description');
+		const descField = fields.find(f => isBuiltInDescriptionField(f));
 
 		const wfNode = mod?.__wfNode as { nodeLabel: string; workflowName: string; workflowUri?: string; subWorkflowName?: string } | undefined;
 		const title = wfNode ? wfNode.nodeLabel : (titleField?.defaultContent && String(titleField.defaultContent).trim())
@@ -3537,7 +3538,7 @@ export class EntityDetailEditor extends EditorPane {
 		for (const f of fields) {
 			const fKey = f.id || f.label || '';
 			const fLabel = f.label || f.id || '';
-			if (!fLabel || fKey.toLowerCase() === 'title' || fLabel.toLowerCase() === 'title' || fKey.toLowerCase() === 'description' || fLabel.toLowerCase() === 'description') {
+			if (!fLabel || fKey.toLowerCase() === 'title' || fLabel.toLowerCase() === 'title' || isBuiltInDescriptionField(f)) {
 				continue;
 			}
 			// Older templates may still use legacy type names (boolean, single_select, tags)
@@ -6462,14 +6463,23 @@ export class EntityDetailEditor extends EditorPane {
 		return URI.joinPath(baseUri, '.agents', 'worklog.md');
 	}
 
-	/** Reads a file; ticket files with their field references resolved (CI-51). */
+	/**
+	 * Reads a file; ticket files with their field references resolved (CI-51). CI-158: ticket.md with its multi-line
+	 * values in their exact one line form (the page's value parser decodes them: a Markdown textarea shows its full
+	 * text, not its lines joined by spaces).
+	 */
 	private async _safeReadFile(uri: URI | undefined): Promise<string> {
 		if (uri && await this._fileService.exists(uri)) {
 			try {
-				return await readTicketFileResolved(this._fileService, uri);
+				return await readTicketFileResolved(this._fileService, uri, { form: EntityDetailEditor._resolvedFormOf(uri) });
 			} catch { }
 		}
 		return '';
+	}
+
+	/** CI-158: how the page reads a ticket file (see {@link _safeReadFile}). */
+	private static _resolvedFormOf(uri: URI): 'exact' | 'flatten' {
+		return basename(uri).toLowerCase() === 'ticket.md' ? 'exact' : 'flatten';
 	}
 
 	private _parseMetadata(content: string): { [key: string]: string } {
@@ -7496,6 +7506,16 @@ export class EntityDetailEditor extends EditorPane {
 		return updated;
 	}
 
+	/**
+	 * CI-158: the text of a component value on its `  - **Key**: ` line: a one line value trimmed (as before), a
+	 * multi-line value (Markdown with `---`, headings, tables) in its exact one line form, kept exactly in its field
+	 * file by the write (its line breaks used to become spaces).
+	 */
+	private static _customValueLineText(v: unknown): string {
+		const text = String(v ?? '');
+		return ticketFieldValueForFile('ticket.md', /[\r\n]/.test(text) ? text : text.trim());
+	}
+
 	private _updateTicketMdContent(content: string, updates: { [key: string]: string }, customUpdates?: { [key: string]: string }): string {
 		const lines = content.split(/\r?\n/);
 		const newLines: string[] = [];
@@ -7530,8 +7550,7 @@ export class EntityDetailEditor extends EditorPane {
 					const hasCustomEntries = Object.keys(customUpdates).length > 0;
 					newLines.push(hasCustomEntries ? '- **Self Defined Data Value**:' : '- **Self Defined Data Value**: None');
 					for (const [k, v] of Object.entries(customUpdates)) {
-						const singleLineVal = String(v ?? '').trim().replace(/\r?\n/g, ' ');
-						newLines.push(`  - **${k}**: ${singleLineVal}`);
+						newLines.push(`  - **${k}**: ${EntityDetailEditor._customValueLineText(v)}`);
 					}
 					newLines.push('');
 					inSelfDefined = false;
@@ -7560,8 +7579,7 @@ export class EntityDetailEditor extends EditorPane {
 		if (customUpdates && !replacedSelfDefined && Object.keys(customUpdates).length > 0) {
 			newLines.push('', '### Self Defined Data (If any)', '- **Self Defined Data Value**:');
 			for (const [k, v] of Object.entries(customUpdates)) {
-				const singleLineVal = String(v ?? '').trim().replace(/\r?\n/g, ' ');
-				newLines.push(`  - **${k}**: ${singleLineVal}`);
+				newLines.push(`  - **${k}**: ${EntityDetailEditor._customValueLineText(v)}`);
 			}
 			newLines.push('');
 		}
@@ -9386,7 +9404,7 @@ export class EntityDetailEditor extends EditorPane {
 		};
 		const safeRead = async (u: URI): Promise<string> => {
 			if (await fileService.exists(u)) {
-				return readTicketFileResolved(fileService, u);
+				return readTicketFileResolved(fileService, u, { form: EntityDetailEditor._resolvedFormOf(u) });
 			}
 			return '';
 		};
@@ -9446,7 +9464,7 @@ export class EntityDetailEditor extends EditorPane {
 			};
 			const safeRead = async (u: URI): Promise<string> => {
 				if (await fileService.exists(u)) {
-					return readTicketFileResolved(fileService, u);
+					return readTicketFileResolved(fileService, u, { form: EntityDetailEditor._resolvedFormOf(u) });
 				}
 				return '';
 			};
@@ -19694,7 +19712,7 @@ ${rawErr}
 			const ticketFolder = entityUri ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
 			const key = ticketFolder ? aiAgentLiveRuns.cardKey(ticketFolder.fsPath, fieldId || fieldLabel) : '';
 			const index = schemaField ? fields.indexOf(schemaField) : -1;
-			const cardChoices = (index >= 0 ? fields.slice(0, index) : fields).filter(f => f.id !== 'title' && f.id !== 'description' && f !== schemaField).map(f => f.label || f.id).filter(Boolean);
+			const cardChoices = (index >= 0 ? fields.slice(0, index) : fields).filter(f => f.id !== 'title' && !isBuiltInDescriptionField(f) && f !== schemaField).map(f => f.label || f.id).filter(Boolean);
 
 			const persist = () => {
 				const str = JSON.stringify(buildAiAgentTicketValue(ticketConfig, record));
@@ -23993,7 +24011,8 @@ ${rawErr}
 				const fLabel = f.label || f.id;
 				const fKey = f.id || f.label;
 				// Skip mandatory root fields (Title and Description) as they are already rendered in ticket header and main description card
-				if (fKey.toLowerCase() === 'title' || fLabel.toLowerCase() === 'title' || fKey.toLowerCase() === 'description' || fLabel.toLowerCase() === 'description') {
+				// (CI-158: a field with the id `description` and another name, e.g. "Specification Content", is a card)
+				if (fKey.toLowerCase() === 'title' || fLabel.toLowerCase() === 'title' || isBuiltInDescriptionField(f)) {
 					continue;
 				}
 
@@ -26700,7 +26719,7 @@ ${rawErr}
 				$('div.main-content', undefined,
 					...(!wfNode ? this._buildTemplateSnapshotParts() : []),
 					...(!wfNode && isSubWorkflowTicketType(data.ticketType) ? [this._buildSubWorkflowCard()] : []),
-					...((!customModule || !Array.isArray(customModule.fields) || customModule.fields.some(f => (f.id || '').toLowerCase() === 'description' || (f.label || '').toLowerCase() === 'description')) ? [
+					...((!customModule || !Array.isArray(customModule.fields) || customModule.fields.some(f => isBuiltInDescriptionField(f))) ? [
 						frameDescriptionCard(part('sectionCards', withParts(() => $('div.section-card', undefined,
 							part('sectionTitle', withParts(() => $('div.section-title', undefined,
 								$('div', { style: 'display: flex; align-items: center; gap: 8px;' },

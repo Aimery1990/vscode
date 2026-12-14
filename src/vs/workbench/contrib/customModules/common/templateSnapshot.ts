@@ -10,6 +10,7 @@ import { DEFAULT_STATUS_DEFINITION_LISTS, ICustomField, ICustomModule, normalize
 import { legacyComponentId, matchSavedComponents } from './componentNames.js';
 import { isFreestyleTicketType } from './freestyleTicket.js';
 import { parseTemplateYaml } from './templateYaml.js';
+import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketFieldReferences.js';
 import { canonicalVoiceClips, externalizeVoiceArchiveEntries, externalizeVoiceFields, writeTicketStoreWithVoiceFiles } from '../../workspacesExplorer/common/ticketVoiceNotes.js';
 
 /*
@@ -604,7 +605,11 @@ export function parseTicketValues(content: string): Record<string, string> {
 /** The ticket.md with its "Self Defined Data Value" entries replaced by `values` (other lines untouched). */
 export function replaceTicketValues(content: string, values: Record<string, string>): string {
 	const lines = content.split(/\r?\n/);
-	const entries = Object.entries(values).map(([k, v]) => `  - **${k}**: ${String(v ?? '').trim().replace(/\r?\n/g, ' ')}`);
+	// CI-158: a multi-line value in its exact one line form (the write keeps it exactly in its field file)
+	const entries = Object.entries(values).map(([k, v]) => {
+		const text = String(v ?? '');
+		return `  - **${k}**: ${ticketFieldValueForFile('ticket.md', /[\r\n]/.test(text) ? text : text.trim())}`;
+	});
 	const header = entries.length ? '- **Self Defined Data Value**:' : '- **Self Defined Data Value**: None';
 	const idx = lines.findIndex(l => /^-\s*\*\*Self Defined Data Value\*\*:/.test(l));
 	if (idx === -1) {

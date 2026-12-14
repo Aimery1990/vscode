@@ -21,6 +21,18 @@ export function isDescriptionComponent(field: Pick<ICustomField, 'id' | 'label'>
 	return (field.id || '').toLowerCase() === 'description' || (field.label || '').toLowerCase() === 'description';
 }
 
+/**
+ * CI-158: whether a TEMPLATE field is the ticket's built-in Description (shown as the page's Description card, stored
+ * in README.md): a field named "Description" (or, without a name, with the id `description`). A field with the id
+ * `description` and another name (e.g. "Specification Content" of the V-Model templates) is a normal card: its value
+ * is stored like any other card's value (Create Tickets, the AI tools and the page all use the field's name). One rule,
+ * so a value never goes to both places.
+ */
+export function isBuiltInDescriptionField(field: Pick<ICustomField, 'id' | 'label'>): boolean {
+	const label = (field.label || '').trim().toLowerCase();
+	return label ? label === 'description' : (field.id || '').trim().toLowerCase() === 'description';
+}
+
 function cloneModule(mod: ICustomModule): ICustomModule {
 	return JSON.parse(JSON.stringify(mod));
 }

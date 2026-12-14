@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { decodeTicketFieldText } from './ticketFieldStore.js';
+
 /**
  * CI-109: the component values ("Self Defined Data") of a ticket.md, and how the ticket page saves them without
  * losing what a run wrote in the meantime.
@@ -32,10 +34,14 @@ export interface ITicketMdValues {
 	readonly custom: Record<string, string>;
 }
 
-/** Reads the values of a (resolved) ticket.md text. */
+/**
+ * Reads the values of a (resolved) ticket.md text. CI-158: a value in its exact one line form (`@text:"..."`, a resolved
+ * read with `form: 'exact'`) is decoded to the exact value (not trimmed).
+ */
 export function parseTicketMdValues(ticketContent: string): ITicketMdValues {
 	const metadata: Record<string, string> = {};
 	const custom: Record<string, string> = {};
+	const exact = new Set<string>();
 	let inSelfDefined = false;
 	let currentCustomKey: string | null = null;
 	for (const line of ticketContent.split(/\r?\n/)) {
@@ -51,8 +57,16 @@ export function parseTicketMdValues(ticketContent: string): ITicketMdValues {
 		const match = line.match(/^\s*-\s*\*\*([^*]+)\*\*:\s*(.*)$/);
 		if (match) {
 			const key = match[1].trim();
-			const val = match[2].trim().replace(/^[`'"]+|[`'"]+$/g, '');
+			const decoded = decodeTicketFieldText(match[2]);
+			const val = decoded ?? match[2].trim().replace(/^[`'"]+|[`'"]+$/g, '');
 			if (inSelfDefined && line.startsWith('  -')) {
+				if (decoded !== undefined) {
+					custom[key] = decoded;
+					exact.add(key);
+					currentCustomKey = null;
+					continue;
+				}
+				exact.delete(key);
 				if (custom[key] !== undefined && val.startsWith('{') && custom[key].trim().startsWith('{')) {
 					// If duplicate entry exists in file, preserve whichever has non-empty output
 					try {
@@ -83,7 +97,9 @@ export function parseTicketMdValues(ticketContent: string): ITicketMdValues {
 		}
 	}
 	for (const ck of Object.keys(custom)) {
-		custom[ck] = custom[ck].trim();
+		if (!exact.has(ck)) {
+			custom[ck] = custom[ck].trim();
+		}
 	}
 	return { metadata, custom };
 }
