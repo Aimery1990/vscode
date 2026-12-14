@@ -343,6 +343,8 @@ export class CenteredChatWidget extends Disposable {
 
 	// Active Streaming state
 	private isStreaming = false;
+	/** UI-122: set the moment Send is pressed, before the model call starts (credentials, focus, system prompt are awaited first). */
+	private isSending = false;
 	private activeCts: CancellationTokenSource | null = null;
 	private readonly requestService: IRequestService;
 
@@ -2588,6 +2590,9 @@ export class CenteredChatWidget extends Disposable {
 		// Event handlers
 		this.viewDisposables.add(addDisposableListener(fileInput, 'change', (e: Event) => this.handleFileSelection(e)));
 		this.viewDisposables.add(addDisposableListener(this.sendBtn, 'click', () => {
+			if (this.isSending && !this.isStreaming) {
+				return;
+			}
 			if (this.isStreaming) {
 				this.abortStreaming();
 				return;
@@ -2604,7 +2609,7 @@ export class CenteredChatWidget extends Disposable {
 			e.stopPropagation();
 			if (e.key === 'Enter' && !e.shiftKey) {
 				e.preventDefault();
-				if (this.isStreaming || this.isTranscribing || this.isRecording) {
+				if (this.isSending || this.isStreaming || this.isTranscribing || this.isRecording) {
 					return;
 				}
 				this.sendMessage();
@@ -3738,8 +3743,24 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return prompt;
 	}
 
+	/**
+	 * UI-122: Send (button, Enter or any other caller) works once until the answer is done. The preparation before the
+	 * model call awaits credentials, the focused ticket and the system prompt; a second click in that time used to send
+	 * the same message again (and run its tools twice).
+	 */
 	private async sendMessage(): Promise<void> {
-		if (this.isStreaming || this.isTranscribing || this.isRecording) { return; }
+		if (this.isSending || this.isStreaming || this.isTranscribing || this.isRecording) { return; }
+		this.isSending = true;
+		this.updateSendButtonState();
+		try {
+			await this.sendMessageNow();
+		} finally {
+			this.isSending = false;
+			this.updateSendButtonState();
+		}
+	}
+
+	private async sendMessageNow(): Promise<void> {
 
 		let text = this.inputField?.value.trim() || '';
 		// CI-53: the ticket page pre-fills the context tag into the input box. It is rebuilt below from the context box
@@ -4379,7 +4400,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private updateSendButtonState(): void {
 		if (!this.sendBtn) { return; }
 		this.sendBtn.textContent = '';
-		if (this.isStreaming) {
+		if (this.isSending && !this.isStreaming) {
+			// UI-122: pressed, the request is being prepared: show it is working and take no second click
+			this.sendBtn.disabled = true;
+			this.sendBtn.classList.remove('is-streaming');
+			this.sendBtn.classList.add('disabled', 'is-transcribing');
+			this.sendBtn.title = 'Sending...';
+			append(this.sendBtn, $('span.codicon.codicon-loading.codicon-modifier-spin'));
+		} else if (this.isStreaming) {
 			this.sendBtn.disabled = false;
 			this.sendBtn.classList.remove('disabled', 'is-transcribing');
 			this.sendBtn.classList.add('is-streaming');
