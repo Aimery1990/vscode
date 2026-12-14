@@ -19829,14 +19829,22 @@ ${rawErr}
 				}
 			};
 			let saveTimer: ReturnType<typeof setTimeout> | undefined;
+			// CI-150: a ticket without a response of its own shows the one its template was saved with (the copy in its
+			// snapshot), the same one its runs read; "Clear" hides it until the page is opened again
+			const RESPONSE_KEYS = ['httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders', 'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs'];
+			let showTemplateResponse = true;
+			const responseSource = (): Record<string, unknown> => !showTemplateResponse || RESPONSE_KEYS.some(k => stored[k] !== undefined)
+				? stored
+				: Object.fromEntries(RESPONSE_KEYS.map(k => [k, templateValue(k)]).filter(([, v]) => v !== undefined && v !== null));
 			const responseOf = (): IHttpResponseView | undefined => {
-				const status = Number(stored.httpResponseStatus ?? 0);
-				if (!status && stored.httpResponseBody === undefined) {
+				const src = responseSource();
+				const status = Number(src.httpResponseStatus ?? 0);
+				if (!status && src.httpResponseBody === undefined) {
 					return undefined;
 				}
-				const data = stored.httpResponseData;
-				const body = data !== undefined && data !== null ? (typeof data === 'object' ? JSON.stringify(data, null, 2) : String(data)) : String(stored.httpResponseBody ?? '');
-				return { status, statusText: String(stored.httpResponseStatusText ?? ''), durationMs: typeof stored.httpLastDurationMs === 'number' ? stored.httpLastDurationMs : undefined, body, at: stored.httpLastExecutionTime ? String(stored.httpLastExecutionTime) : undefined };
+				const data = src.httpResponseData;
+				const body = data !== undefined && data !== null ? (typeof data === 'object' ? JSON.stringify(data, null, 2) : String(data)) : String(src.httpResponseBody ?? '');
+				return { status, statusText: String(src.httpResponseStatusText ?? ''), durationMs: typeof src.httpLastDurationMs === 'number' ? src.httpLastDurationMs : undefined, body, at: src.httpLastExecutionTime ? String(src.httpLastExecutionTime) : undefined };
 			};
 			// UI-80: "Request" section (the editor; the response is its Response tab), the "Output" section (status, copy / clear)
 			const requestSection = append(mount, accSection('http-card-section', ...accSectionHeader('Request')));
@@ -19853,9 +19861,10 @@ ${rawErr}
 					this._notificationService.status('HTTP response copied to clipboard.', { hideAfter: 3000 });
 				}
 			}, () => {
-				for (const key of ['httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders', 'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs']) {
+				for (const key of RESPONSE_KEYS) {
 					delete stored[key];
 				}
+				showTemplateResponse = false;
 				persist();
 				editor.showResponse(undefined);
 				syncSummary();
