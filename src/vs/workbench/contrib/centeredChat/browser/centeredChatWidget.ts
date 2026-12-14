@@ -56,6 +56,37 @@ interface IAttachment {
 	duration?: number;
 }
 
+/** UI-129: the codicon shown on an attachment chip, from the file type. */
+function attachmentIcon(attach: IAttachment): string {
+	if (attach.isAudio) {
+		return 'unmute';
+	}
+	const ext = attach.name.includes('.') ? attach.name.slice(attach.name.lastIndexOf('.') + 1).toLowerCase() : '';
+	if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'mp4', 'mov', 'webm'].includes(ext)) {
+		return 'file-media';
+	}
+	if (ext === 'pdf') {
+		return 'file-pdf';
+	}
+	if (['zip', 'gz', 'tgz', 'tar', '7z', 'rar'].includes(ext)) {
+		return 'file-zip';
+	}
+	if (['ts', 'js', 'mjs', 'py', 'json', 'html', 'css', 'sh', 'java', 'c', 'cpp', 'go', 'rs', 'yaml', 'yml', 'xml'].includes(ext)) {
+		return 'file-code';
+	}
+	return 'file';
+}
+
+function formatAttachmentSize(bytes: number): string {
+	if (bytes < 1024) {
+		return `${bytes} B`;
+	}
+	if (bytes < 1024 * 1024) {
+		return `${(bytes / 1024).toFixed(1)} KB`;
+	}
+	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 /** Returns the descendants of `root` (in document order) that satisfy `predicate`. */
 function findDescendants(root: Element, predicate: (el: Element) => boolean): Element[] {
 	const result: Element[] = [];
@@ -2427,10 +2458,6 @@ export class CenteredChatWidget extends Disposable {
 		const activeSession = this.getOrCreateCurrentSession(initialContext);
 		this.renderSessionMessages(activeSession);
 
-		// Attachments Area (hidden by default)
-		this.attachmentsContainer = append(this.element, $('.centered-chat-popup-attachments'));
-		this.attachmentsContainer!.style.display = 'none';
-
 		// UI-121: a failed voice transcription: one line between the attachments and the input box (same look as the
 		// UI-120 line, but in the layout so it never covers anything; it stays and has a Retry button)
 		this.voiceNotice = append(this.element, $('.centered-chat-inline-notice.centered-chat-voice-notice'));
@@ -2477,6 +2504,13 @@ export class CenteredChatWidget extends Disposable {
 			this.focusChipsContainer = append(inputArea, $('.agent-central-focus-chips'));
 			this.renderFocusChips();
 		}
+
+		// UI-129: the attachment chips sit inside the input box (with the context chips), so the box grows with them
+		// and they can never be squeezed to a sliver by the message list. Hidden while there are none.
+		this.attachmentsContainer = append(inputArea, $('.centered-chat-popup-attachments'));
+		this.attachmentsContainer.setAttribute('role', 'list');
+		this.attachmentsContainer.setAttribute('aria-label', 'Attachments');
+		this.attachmentsContainer.style.display = 'none';
 
 		// Context Locator Tag Bar (Cursor-style breadcrumb above input)
 		this.contextLocatorContainer = append(inputArea, $('.centered-chat-context-locator-bar'));
@@ -3585,15 +3619,22 @@ export class CenteredChatWidget extends Disposable {
 		this.attachmentsContainer.style.display = 'flex';
 		this.activeAttachments.forEach((attach, index) => {
 			const tag = append(this.attachmentsContainer!, $('.centered-chat-attachment-tag'));
-			append(tag, $('span.codicon.codicon-file'));
-			const nameSpan = append(tag, $('span'));
+			tag.setAttribute('role', 'listitem');
+			tag.title = attach.size > 0 ? `${attach.name} (${formatAttachmentSize(attach.size)})` : attach.name;
+			append(tag, $(`span.codicon.codicon-${attachmentIcon(attach)}`));
+			const nameSpan = append(tag, $('span.centered-chat-attachment-name'));
 			nameSpan.textContent = attach.name;
 
-			const removeBtn = append(tag, $('.centered-chat-attachment-remove'));
-			removeBtn.textContent = '×';
-			this.attachmentDisposables.add(addDisposableListener(removeBtn, 'click', () => {
+			const removeBtn = append(tag, $('button.centered-chat-attachment-remove')) as HTMLButtonElement;
+			removeBtn.type = 'button';
+			removeBtn.title = 'Remove this attachment';
+			removeBtn.setAttribute('aria-label', `Remove ${attach.name}`);
+			append(removeBtn, $('span.codicon.codicon-close'));
+			this.attachmentDisposables.add(addDisposableListener(removeBtn, 'click', (e) => {
+				e.stopPropagation();
 				this.activeAttachments.splice(index, 1);
 				this.renderAttachmentTags();
+				this.inputField?.focus();
 			}));
 		});
 	}
