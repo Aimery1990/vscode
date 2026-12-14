@@ -947,6 +947,10 @@
 		"--vscode-window-inactiveBorder"
 	],
 	"others": [
+		"--wf-canvas-top-row-top",
+		"--wf-canvas-top-row-height",
+		"--wf-canvas-top-row-center",
+		"--wf-canvas-second-row-center",
 		"--centered-chat-voice-notice-height",
 		"--action-widget-close-start-opacity",
 		"--action-widget-close-start-transform",

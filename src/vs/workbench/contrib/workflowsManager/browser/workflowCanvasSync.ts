@@ -262,6 +262,11 @@ export class WorkflowCanvasSyncController implements IDisposable {
 		this._renderBanner();
 	}
 
+	/** The "Locked" badge on the canvas (UI-133: it shares the canvas's top row with the zoom capsule). */
+	get lockBadge(): HTMLElement | undefined {
+		return this._overlay?.badge;
+	}
+
 	/** Shows / hides the "Locked" badge and the read-only class (after a load or a lock change). */
 	refreshLockUi(container?: HTMLElement): void {
 		const lock = this.lock();

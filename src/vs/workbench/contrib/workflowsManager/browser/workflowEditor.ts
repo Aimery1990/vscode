@@ -772,6 +772,8 @@ export class WorkflowEditor extends EditorPane {
 	private _drawerResizeStartY: number = 0;
 	private _drawerResizeStartHeight: number = 280;
 	private _canvasViewport?: HTMLElement;
+	/** UI-133: the view switch (Workflow / Details / Board) at the canvas's top right; its buttons are its children */
+	private _canvasViewSwitchEl?: HTMLElement;
 	private _pipelinePanelEl?: HTMLElement;
 	private _activePipelineNodeId?: string;
 	private _pipelineDockSide: 'left' | 'right' = 'right';
@@ -1823,7 +1825,12 @@ export class WorkflowEditor extends EditorPane {
 			} else if (this._data?.nodes && this._data.nodes.length > 0 && canvasWrapper.clientWidth > 0) {
 				const topNode = this._data.nodes.reduce((best, n) => (n.y < best.y ? n : best), this._data.nodes[0]);
 				const targetLeft = Math.max(0, Math.round((topNode.x + (topNode.width || 120) / 2) * this._zoomLevel - canvasWrapper.clientWidth / 2));
-				const targetTop = Math.max(0, Math.round(topNode.y * this._zoomLevel - 60));
+				// UI-133: the top node (and its run badge above it) starts below the floating top row
+				this._layoutCanvasTopRow();
+				const zoomBar = this._floatingZoomBarEl;
+				const topRowBottom = zoomBar && zoomBar.offsetParent ? zoomBar.offsetTop + zoomBar.offsetHeight / 2 : 0; // offsetTop is the capsule's center (translate -50%)
+				const topReserve = Math.max(60, Math.round(topRowBottom + 8 + 34));
+				const targetTop = Math.max(0, Math.round(topNode.y * this._zoomLevel - topReserve));
 				canvasWrapper.scrollLeft = targetLeft;
 				canvasWrapper.scrollTop = targetTop;
 			}
@@ -1891,8 +1898,9 @@ export class WorkflowEditor extends EditorPane {
 		// Selection Box Overlay element
 		this._selectionBoxEl = append(this._canvas, $('.workflow-selection-box'));
 
-		// Permanent Floating Zoom Toolbar at top-center of editor container (collapsible capsule, collapsed by default to avoid overlapping panels)
-		const floatingZoom = append(this._container, $(`.workflow-floating-zoom-control${this._isFloatingToolbarExpanded ? '' : '.collapsed'}`));
+		// Permanent Floating Zoom Toolbar at top-center of the canvas (collapsible capsule, collapsed by default to avoid overlapping panels).
+		// UI-133: it sits on the canvas's top row, level with the layers button and the view switch (see _layoutCanvasTopRow)
+		const floatingZoom = append(canvasViewport, $(`.workflow-floating-zoom-control${this._isFloatingToolbarExpanded ? '' : '.collapsed'}`));
 		this._floatingZoomBarEl = floatingZoom;
 
 		const updateFloatingZoomCollapsedState = () => {
@@ -2024,7 +2032,10 @@ export class WorkflowEditor extends EditorPane {
 		if (!this._isPureDiagram) {
 			append(canvasViewport, $('style', undefined, TICKET_VIEW_SWITCH_CSS));
 			const switchHost = append(canvasViewport, $('.workflow-canvas-view-switch'));
-			renderTicketViewSwitch({ isWorkflowTicket: true, active: 'workflow', variant: 'canvas', onPick: view => this._pickTicketView(view) }, append(switchHost, $('div.ticket-view-switch')));
+			this._canvasViewSwitchEl = append(switchHost, $('div.ticket-view-switch'));
+			renderTicketViewSwitch({ isWorkflowTicket: true, active: 'workflow', variant: 'canvas', onPick: view => this._pickTicketView(view) }, this._canvasViewSwitchEl);
+		} else {
+			this._canvasViewSwitchEl = undefined;
 		}
 
 		// Permanent Floating Trigger Pill at top-right of drawing viewport when inspector is collapsed
@@ -2043,6 +2054,15 @@ export class WorkflowEditor extends EditorPane {
 			this._inspectorTogglePill?.classList.add('hidden');
 			if (this._inspectorEl) { this._renderInspector(this._inspectorEl); }
 		};
+
+		// UI-133: keep the zoom capsule on the top row while it fits between the side buttons, else one row lower
+		const topRowObserver = new ResizeObserver(() => this._layoutCanvasTopRow());
+		for (const el of [canvasViewport, floatingZoom, this._inspectorTogglePill, this._isPureDiagram ? undefined : this._canvasSync.lockBadge]) {
+			if (el) {
+				topRowObserver.observe(el);
+			}
+		}
+		this._contentDisposables.add({ dispose: () => topRowObserver.disconnect() });
 
 		// Floating Bottom Execution Log Drawer inside drawing viewport
 		this._renderLogDrawer(canvasViewport);
@@ -8843,6 +8863,53 @@ export class WorkflowEditor extends EditorPane {
 		const onScreenY = canvasY * this._zoomLevel - wrapper.scrollTop;
 		const isVisible = onScreenX >= 0 && onScreenX <= wrapper.clientWidth && onScreenY >= 0 && onScreenY <= wrapper.clientHeight;
 		return isVisible ? { viewportX: onScreenX, viewportY: onScreenY, canvasX, canvasY } : { viewportX: centerX, viewportY: centerY, canvasX, canvasY };
+	}
+
+	/**
+	 * UI-133: the zoom capsule shares the canvas's top row with the layers button (and the Locked badge) on the left and the
+	 * view switch on the right. When it does not fit between them (a narrow canvas or a wide, expanded capsule) it moves
+	 * one row lower. The view switch is counted at its expanded (hover) width so the capsule is never covered.
+	 */
+	private _layoutCanvasTopRow(): void {
+		const viewport = this._canvasViewport;
+		const bar = this._floatingZoomBarEl;
+		if (!viewport || !bar || !viewport.isConnected || viewport.clientWidth === 0 || bar.offsetWidth === 0) {
+			return;
+		}
+		const vpRect = viewport.getBoundingClientRect();
+		const firstRowBottom = 12 + 30;
+		const gap = 8;
+		let leftEdge = 0;
+		let rightEdge = vpRect.width;
+		// the layers button is the first child of its widget; the Locked badge sits right of it
+		const leftItems = [this._subWorkflowWidgetEl?.firstElementChild, this._isPureDiagram ? undefined : this._canvasSync.lockBadge];
+		for (const el of leftItems) {
+			const r = el?.getBoundingClientRect();
+			if (r && r.width > 0) {
+				leftEdge = Math.max(leftEdge, r.right - vpRect.left);
+			}
+		}
+		const switchEl = this._canvasViewSwitchEl;
+		const switchBtns = switchEl?.isConnected ? Array.from(switchEl.children).filter(isHTMLElement) : [];
+		if (switchEl && switchBtns.length) {
+			const hostRect = switchEl.getBoundingClientRect();
+			const btnWidth = Math.max(...switchBtns.map(b => b.offsetWidth), 32);
+			const expandedWidth = switchBtns.length * btnWidth + (switchBtns.length - 1) * 6;
+			rightEdge = Math.min(rightEdge, hostRect.right - vpRect.left - expandedWidth);
+		}
+		// the Properties pill (inspector closed) is on the top row of a plain diagram and on the second row of a ticket
+		const propsRect = this._inspectorTogglePill?.getBoundingClientRect();
+		const propsShown = !!propsRect && propsRect.width > 0;
+		const propsOnFirstRow = propsShown && propsRect.top - vpRect.top < firstRowBottom;
+		if (propsOnFirstRow) {
+			rightEdge = Math.min(rightEdge, propsRect.left - vpRect.left);
+		}
+		const barWidth = bar.offsetWidth;
+		const fitsBetween = (left: number, right: number) => (vpRect.width - barWidth) / 2 >= left + gap && (vpRect.width + barWidth) / 2 <= right - gap;
+		const onFirstRow = fitsBetween(leftEdge, rightEdge);
+		const onSecondRow = !onFirstRow && (!propsShown || propsOnFirstRow || fitsBetween(0, propsRect.left - vpRect.left));
+		bar.classList.toggle('second-row', !onFirstRow && onSecondRow);
+		bar.classList.toggle('third-row', !onFirstRow && !onSecondRow);
 	}
 
 	/** Sets the zoom; with `anchor`, keeps that point (viewport px, optionally pinned to a canvas point) fixed on screen. */

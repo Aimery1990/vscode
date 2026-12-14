@@ -267,6 +267,12 @@
 
 /* --- Center Canvas Viewport (Fixed container for floating controls) --- */
 .workflow-canvas-viewport {
+	/* UI-133: the canvas's floating top row (layers button, zoom capsule, view switch) shares one center line */
+	--wf-canvas-top-row-top: 12px;
+	--wf-canvas-top-row-height: 30px;
+	--wf-canvas-top-row-center: calc(var(--wf-canvas-top-row-top) + var(--wf-canvas-top-row-height) / 2);
+	/* the second row (the Properties pill; the zoom capsule when it does not fit on the top row) */
+	--wf-canvas-second-row-center: calc(var(--wf-canvas-top-row-center) + var(--wf-canvas-top-row-height) + 10px);
 	flex: 1;
 	height: 100%;
 	position: relative;
@@ -1276,11 +1282,12 @@
 }
 
 /* --- Floating Zoom Bar in Canvas Top-Center --- */
+/* UI-133: centered on the top row's center line; .second-row (set by _layoutCanvasTopRow) when it does not fit there */
 .workflow-floating-zoom-control {
 	position: absolute;
-	top: 14px;
+	top: var(--wf-canvas-top-row-center, 27px);
 	left: 50%;
-	transform: translateX(-50%);
+	transform: translate(-50%, -50%);
 	display: flex;
 	align-items: center;
 	gap: 4px;
@@ -1294,6 +1301,15 @@
 	z-index: 100;
 	user-select: none;
 	transition: padding 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.workflow-floating-zoom-control.second-row {
+	top: var(--wf-canvas-second-row-center, 67px);
+}
+
+/* a very narrow canvas whose second row holds the Properties pill too */
+.workflow-floating-zoom-control.third-row {
+	top: calc(var(--wf-canvas-second-row-center, 67px) + var(--wf-canvas-top-row-height, 30px) + 10px);
 }
 
 .workflow-floating-zoom-control.collapsed {
@@ -8366,7 +8382,7 @@ Node Component Palette & Configuration Modal
 /* Top-Left Floating Sub-Workflows Dropdown Widget */
 .wf-subworkflow-floating-widget {
 	position: absolute;
-	top: 12px;
+	top: var(--wf-canvas-top-row-top, 12px);
 	left: 12px;
 	z-index: 220;
 	display: flex;
@@ -9253,7 +9269,8 @@ Node Component Palette & Configuration Modal
 
 .wf-canvas-lock-badge {
 	position: absolute;
-	top: 14px;
+	top: var(--wf-canvas-top-row-center, 27px);
+	translate: 0 -50%;
 	left: 60px;
 	z-index: 40;
 	display: inline-flex;
@@ -9363,15 +9380,14 @@ Node Component Palette & Configuration Modal
 /* UI-116 / UI-117: the ticket's view switch at the top right of a workflow canvas: one layers-style button (Board) that expands to the left on hover (ticketViewSwitch.ts, variant canvas) */
 .workflow-canvas-view-switch {
 	position: absolute;
-	top: 12px;
+	top: var(--wf-canvas-top-row-top, 12px);
 	right: 14px;
 	z-index: 121;
 	display: flex;
 	justify-content: flex-end;
 }
 
-/* the other floating items of the canvas's top edge move one row down, below the switch */
-.workflow-editor-container.has-ticket-view-switch > .workflow-floating-zoom-control,
+/* the Properties pill moves one row down, below the switch (UI-133: the zoom capsule stays on the top row, centered) */
 .workflow-editor-container.has-ticket-view-switch .workflow-inspector-toggle-pill {
 	top: 52px;
 }
@@ -9382,4 +9398,54 @@ Node Component Palette & Configuration Modal
 
 .workflow-editor-container.has-ticket-view-switch .wf-canvas-external-note {
 	top: 92px;
+}
+
+/* UI-133: light themes: the canvas's top row (layers button, zoom capsule, view switch) on light surfaces, so the */
+/* capsule's "-", "+" and ">" and the buttons' icons are readable (the dark capsule showed dark glyphs on dark) */
+.monaco-workbench.vs .workflow-floating-zoom-control {
+	background: rgba(255, 255, 255, 0.94);
+	border-color: rgba(15, 23, 42, 0.16);
+	box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+}
+
+.monaco-workbench.vs .workflow-floating-zoom-control.collapsed:hover {
+	background: #ffffff;
+	border-color: rgba(13, 148, 136, 0.6);
+}
+
+.monaco-workbench.vs .workflow-floating-zoom-control .floating-zoom-btn {
+	color: #334155;
+}
+
+.monaco-workbench.vs .workflow-floating-zoom-control .floating-zoom-btn:hover,
+.monaco-workbench.vs .workflow-floating-zoom-control .floating-zoom-btn.collapse-toolbar-btn:hover {
+	color: #0f766e;
+	background: rgba(13, 148, 136, 0.14);
+}
+
+.monaco-workbench.vs .workflow-floating-zoom-control .floating-zoom-badge,
+.monaco-workbench.vs .workflow-floating-zoom-control .floating-zoom-expand-hint {
+	color: #0f766e;
+}
+
+.monaco-workbench.vs .workflow-floating-zoom-control .floating-zoom-divider {
+	background: rgba(15, 23, 42, 0.16) !important; /* the dividers' dark-theme colour is set inline */
+}
+
+.monaco-workbench.vs .wf-subworkflow-trigger-btn,
+.monaco-workbench.vs .workflow-canvas-view-switch .ticket-view-switch-canvas .ticket-view-switch-btn {
+	background: rgba(255, 255, 255, 0.94);
+	border-color: rgba(5, 150, 105, 0.55);
+	color: #047857;
+	box-shadow: 0 2px 10px rgba(15, 23, 42, 0.14);
+}
+
+.monaco-workbench.vs .wf-subworkflow-trigger-btn:hover,
+.monaco-workbench.vs .wf-subworkflow-trigger-btn.is-open,
+.monaco-workbench.vs .workflow-canvas-view-switch .ticket-view-switch-canvas .ticket-view-switch-btn:hover,
+.monaco-workbench.vs .workflow-canvas-view-switch .ticket-view-switch-canvas .ticket-view-switch-btn.active {
+	background: #d1fae5;
+	border-color: #059669;
+	color: #065f46;
+	box-shadow: 0 2px 10px rgba(5, 150, 105, 0.2);
 }
