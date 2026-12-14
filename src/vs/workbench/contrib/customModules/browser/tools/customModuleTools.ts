@@ -23,6 +23,7 @@ import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../
 import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
 import { ITEM_LINES_RULE, normalizeItemLinesValue } from '../../../workspacesExplorer/common/textItems.js';
 import { compactBlobsForAi, ICompactReport } from '../../../aiAgent/common/toolResultFit.js';
+import { addVariablesToInputs, ambiguousVariablesSentence, findUndefinedCardVariables, undefinedVariableNames, usedByMap, variableKey } from '../../common/selfContainedInputs.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
 export const GenerateCustomModuleToolId = 'anyagent_generate_custom_module';
@@ -571,6 +572,8 @@ export interface IGenerateCustomModuleParameters {
 	statuses?: IStatusDefinition[];
 	workspace_id?: string;
 	auto_open?: boolean;
+	/** CI-159: default values of the Inputs added automatically (by name). */
+	input_defaults?: Record<string, unknown>;
 }
 
 export class GenerateCustomModuleTool implements IToolImpl {
@@ -592,7 +595,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				+ 'UPDATE RULES: only the parameters you send change; omitted ones keep their saved value. `fields` REPLACES THE WHOLE CARD LIST: every existing card you do not list is REMOVED from the template, so to add or change one card send ALL cards you want to keep (read them with listCustomModules and module_id first; a card you send with only its id, label and type keeps its saved settings). Omit `fields` (or send []) to keep every card. '
 				+ 'A listed card with the id of an existing card (or, when no id matches, its label) modifies that card: it keeps its saved settings and its saved label (labels of existing cards never change; renaming is not possible), and only the settings you send change. A card with a new id is added with the label you give. The Title card is always first and cannot be changed (a Title card you send is ignored). '
 				+ 'ERRORS (nothing is saved): a card without id, label or type; an unknown type; two cards with the same id; an unknown or invalid `config` setting; a plain-text secret; an unknown status category; an invalid storage_scope. '
-				+ 'The result reports exactly what happened: changes.settings_changed (template settings), changes.cards {added, changed, removed, unchanged} (each "Label (id, type)"), and changes.ignored (inputs that were NOT applied: keys a card type does not use, a Title card, a kept label, an invalid color). '
+				+ 'SELF-CONTAINED RULE: a ticket of the template must be able to run on its own, so every {variable} a runnable card uses (AI Agent goal / rules, AI Prompt text, Python, Shell, HTTP, SSH, Browser URL, Git, Check, Data Table SQL, Create / Run Tickets, ...) must be an Input of the template (the Inputs card, type parameters) or the title / output variable of one of its cards ({title}, {description}, {ticketId}, {ticketName} and {status} always exist). After your change, every variable that is used but not defined is ADDED to the Inputs card (created after Title / Description when the template has none), with a plain description and a default value only when you give one in input_defaults; changes.inputs_added lists them. A reference to a part of an undefined value ({x.y}, {x["k"]}) is an error (nothing is saved): add the card that produces x, or use a plain {name}. Prefer declaring the Inputs yourself (with a description and default) in an Inputs card. A workflow that creates the ticket fills these Inputs from its Create Tickets params and from its own variables of the same names. '
+				+ 'The result reports exactly what happened: changes.settings_changed (template settings), changes.cards {added, changed, removed, unchanged} (each "Label (id, type)"), changes.inputs_added ({name, default?, used_by} of each Input added by the rule above) and changes.ignored (inputs that were NOT applied: keys a card type does not use, a Title card, a kept label, an invalid color, an unused input_defaults entry). '
 				+ 'Example (add a Shell card to an existing template whose only card besides Title is Notes): {"module_id": "expense", "fields": [{"id": "notes", "label": "Notes", "type": "textarea"}, {"id": "list_files", "label": "List Files", "type": "shell", "config": {"shellScript": "ls -la", "shellTimeoutSec": 60, "outputVariableName": "files"}}]}.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
@@ -711,7 +715,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								},
 								parameters: {
 									type: 'array',
-									description: 'Input definitions if type is \'parameters\' (the Inputs component). Each input becomes a variable that later components can reference as {name}; callers fill them via CREATE_TICKETS / RUN_TICKETS params.',
+									description: 'Input definitions if type is \'parameters\' (the Inputs component). Each input becomes a variable that later components can reference as {name}; callers fill them via CREATE_TICKETS / RUN_TICKETS params; a workflow\'s Create Tickets card also fills them from its own variables of the same names.',
 									items: {
 										type: 'object',
 										properties: {
@@ -775,6 +779,11 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					auto_open: {
 						type: 'boolean',
 						description: 'Whether to automatically open the visual Schema Designer editor in Workbench upon creation. Defaults to true.'
+					},
+					input_defaults: {
+						type: 'object',
+						description: 'Optional default values, by variable name, for the Inputs this call adds automatically (variables your cards use that no Input or card defines), e.g. {"project_name": "Demo Shop"}. Without one, an added Input has no default. Entries for other names are reported in changes.ignored.',
+						additionalProperties: { type: 'string' }
 					}
 				},
 				required: ['module_id']
@@ -1076,6 +1085,29 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				];
 			}
 
+			// CI-159: a template that can be run must run on its own: every {variable} a runnable card uses comes from the
+			// template's Inputs or from one of its cards. Missing ones are added to the Inputs card (created when absent);
+			// a reference to a part of an undefined value ({x.y}) is refused (an Input cannot be guessed for it)
+			const undefinedCards = findUndefinedCardVariables(finalFields);
+			const missingNames = undefinedVariableNames(undefinedCards);
+			const ambiguousCards = undefinedCards.filter(card => card.ambiguous.length > 0);
+			if (ambiguousCards.length > 0) {
+				return toolError(`Nothing was saved. ${ambiguousCards.map(card => ambiguousVariablesSentence(card.fieldLabel, card.ambiguous)).join(' ')}${missingNames.length ? ` Also used but not defined: ${missingNames.map(n => `{${n}}`).join(', ')} (these would be added to the Inputs card).` : ''}`);
+			}
+			const inputDefaults = params.input_defaults && typeof params.input_defaults === 'object' && !Array.isArray(params.input_defaults) ? params.input_defaults : {};
+			let inputsAdded: { name: string; default?: string; used_by: string[] }[] = [];
+			if (missingNames.length > 0) {
+				const usedBy = usedByMap(undefinedCards);
+				const addition = addVariablesToInputs(finalFields, missingNames, { defaults: inputDefaults, usedBy });
+				finalFields = addition.fields;
+				inputsAdded = addition.added.map(p => ({ name: p.name, ...(p.defaultValue ? { default: p.defaultValue } : {}), used_by: usedBy.get(p.name) ?? [] }));
+			}
+			for (const key of Object.keys(inputDefaults)) {
+				if (!inputsAdded.some(a => variableKey(a.name) === variableKey(key))) {
+					ignored.push(`input_defaults.${key}: not used; it applies only to Inputs added automatically (set the default of an existing Input in its Inputs card's parameters).`);
+				}
+			}
+
 			const colorValid = !!params.color && /^#[0-9a-fA-F]{3,8}$/.test(String(params.color).trim());
 			const color = colorValid
 				? params.color!.trim()
@@ -1182,10 +1214,12 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			const allIgnored = [...ignored, ...nameNotes];
 			const changes = {
 				settings_changed: settingsChanged,
-				cards: fieldsKept
+				cards: fieldsKept && inputsAdded.length === 0
 					? 'unchanged (fields not sent: every card kept as it was)'
 					: { added: cards.added, changed: cards.changed, removed: cards.removed, unchanged: cards.unchanged },
-				ignored: allIgnored
+				ignored: allIgnored,
+				// CI-159: Inputs added because runnable cards use them and nothing else in the template defines them
+				inputs_added: inputsAdded
 			};
 			const cardSummary = typeof changes.cards === 'string'
 				? 'cards unchanged'
@@ -1209,7 +1243,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				total_custom_modules: updatedModules.length,
 				...(textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
 				...(nameNotes.length > 0 ? { notes: nameNotes } : {})
-			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s) (${cardSummary}${settingsChanged.length > 0 ? `; settings changed: ${settingsChanged.join(', ')}` : ''}).${allIgnored.length > 0 ? ` Not applied: ${allIgnored.join(' ')}` : ''}`);
+			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s) (${cardSummary}${settingsChanged.length > 0 ? `; settings changed: ${settingsChanged.join(', ')}` : ''}).${inputsAdded.length > 0 ? ` Added to the Inputs card (the cards use them and nothing in the template defined them): ${inputsAdded.map(a => `{${a.name}}`).join(', ')}.` : ''}${allIgnored.length > 0 ? ` Not applied: ${allIgnored.join(' ')}` : ''}`);
 		} catch (err) {
 			return toolError(`Failed to generate custom module: ${(err as Error).message || err}`);
 		}

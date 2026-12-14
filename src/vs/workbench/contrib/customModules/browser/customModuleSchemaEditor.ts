@@ -83,6 +83,8 @@ import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
 import { IAiAgentModelChoice, renderAiAgentConfigForm } from './aiAgentComponentView.js';
+import { renderUndefinedVariablesWarning } from './undefinedVariablesWarning.js';
+import { addVariablesToInputs, findUndefinedCardVariables, ICardUndefinedVariables, usedByMap } from '../common/selfContainedInputs.js';
 import { AI_AGENT_CONFIG_KEYS, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_PRESS_SETTING_HINT, AI_PRESS_SETTING_LABEL, DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
@@ -2209,6 +2211,32 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				return tokens;
 			};
 
+			// CI-159: runnable cards whose {variables} no Input or card of the template defines (warning + "Add to Inputs")
+			const undefinedVarCards = new Map<string, ICardUndefinedVariables>(
+				isFlowchartNodeMode || isEmbeddedFieldMode ? [] : findUndefinedCardVariables(fields).map(c => [c.fieldId, c])
+			);
+			const addUndefinedToInputs = (card: ICardUndefinedVariables) => {
+				const addition = addVariablesToInputs(fields, card.variables, { usedBy: usedByMap([card]) });
+				if (!addition.added.length) {
+					return;
+				}
+				if (addition.createdCard) {
+					const at = addition.fields.findIndex(f => f.id === addition.inputsCardId);
+					fields.splice(at, 0, addition.fields[at]);
+				} else {
+					const original = fields.find(f => f.id === addition.inputsCardId);
+					const updated = addition.fields.find(f => f.id === addition.inputsCardId);
+					if (original && updated) {
+						original.parameters = updated.parameters;
+					}
+				}
+				this._syncDraft();
+				renderCanvas();
+				if (!isFlowchartNodeMode) {
+					this._persistCurrentModule().catch(() => { });
+				}
+			};
+
 			// Render Field Cards
 			fields.forEach((field, fIdx) => {
 				if (isFlowchartNodeMode && (fIdx === 0 || field.id === 'title')) {
@@ -2335,6 +2363,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				const headerLeft = append(cardHeader, $('.header-left', {
 					style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap;'
 				}));
+				const undefinedVarCard = undefinedVarCards.get(field.id);
+				if (undefinedVarCard) {
+					append(fieldCard, renderUndefinedVariablesWarning(undefinedVarCard, 'template', card => addUndefinedToInputs(card)));
+				}
 				// UI-79: the AI Prompt settings use the shared settings style. In the settings dialog (embedded mode) the
 				// dialog frame has the title, "Enabled" and "Ignore errors": the designer card header is not shown.
 				// UI-80: every type of ACC_STYLED_SETTINGS_TYPES (AI Prompt, groups A, B and C) uses the same settings style

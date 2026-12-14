@@ -73,6 +73,7 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
+import { inputNamesOf, inputsFromRunContext, isReportableVariableName, templateVariableTokenRe } from '../../customModules/common/selfContainedInputs.js';
 import { buildTableSqlWorkLog, effectiveTableColumns, formatSqlChangeLogEntry, hasWritingSqlStatements, ISqlStatementRecord, ISqlTableColumn, ITableSqlWorkLogRecord, planTableHeaderUpdate, SQL_CHANGE_LOG_FILE, SQL_CHANGE_LOG_FOLDER, SQL_CHANGE_LOG_HEADER, TableSqlActor } from '../../customModules/common/tableSqlLog.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { isRowEditStatement, ITableRowKey, ITableRowStatement, rowEditFailureRecords } from '../../customModules/common/tableRowEdits.js';
@@ -110,8 +111,7 @@ export function findUnresolvedTemplateVariables(template: string, rendered: stri
 		return [];
 	}
 	// Same brace syntax as the interpolators; only identifier-like names are reportable
-	const tokenRe = /@?\{\{?([^{}]+)\}?\}/g;
-	const reportableRe = /^\s*[A-Za-z_]\w*(?:\s*(?:\[[^\]\n{}]*\]|\.[A-Za-z_]\w*))*\s*$/;
+	const tokenRe = templateVariableTokenRe();
 	type LiteralToken = { lit: string };
 	type PlaceholderToken = { ph: string; name: string };
 	type Token = LiteralToken | PlaceholderToken;
@@ -126,7 +126,7 @@ export function findUnresolvedTemplateVariables(template: string, rendered: stri
 		last = tokenRe.lastIndex;
 	}
 	tokens.push({ lit: template.slice(last) });
-	const reportable = (t: { name: string }) => reportableRe.test(t.name);
+	const reportable = (t: { name: string }) => isReportableVariableName(t.name);
 	if (!tokens.some(t => isPlaceholder(t) && reportable(t) && rendered.includes(t.ph))) {
 		return [];
 	}
@@ -3686,6 +3686,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 										: this._interpolateVariables(String(pv), contextVariables);
 								}
 							}
+							const inputsFromRun = await this._fillNewTicketInputsFromRun(wsUri, tType, resolvedParams, contextVariables);
 							const createdRes = await this.createTicket({
 								workspaceUri: wsUri,
 								targetPath: tPath,
@@ -3697,7 +3698,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							contextVariables[fieldLabel] = createdRes;
 							contextVariables[this._cleanKey(fieldLabel)] = createdRes;
 							customMetadata[fieldLabel] = JSON.stringify(createdRes);
-							stepDetails = { ticketType: tType, title: tTitle, path: tPath, parameters: resolvedParams, createdTicket: createdRes };
+							stepDetails = { ticketType: tType, title: tTitle, path: tPath, parameters: resolvedParams, ...(inputsFromRun.length ? { inputsFromRun } : {}), createdTicket: createdRes };
 							if (!createdRes || !createdRes.success) {
 								const errMsg = createdRes?.error || `Failed to create ticket '${tTitle}'`;
 								stepDetails.error = errMsg;
@@ -5067,6 +5068,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								: this._interpolateVariables(String(pv), contextVariables);
 						}
 					}
+					const inputsFromRun = await this._fillNewTicketInputsFromRun(runFolderUri ?? wsUri, tType, resolvedParams, contextVariables);
 					const createdTicketRes = await this.createTicket({
 						// CI-155: the Ticket Path is relative to the run folder when the run has one ("." = the run folder)
 						workspaceUri: runFolderUri ?? wsUri,
@@ -5078,7 +5080,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					stepOutput = createdTicketRes;
 					contextVariables[fieldLabel] = createdTicketRes;
 					contextVariables[this._cleanKey(fieldLabel)] = createdTicketRes;
-					stepDetails = { ticketType: tType, title: tTitle, path: tPath, parameters: resolvedParams, createdTicket: createdTicketRes };
+					stepDetails = { ticketType: tType, title: tTitle, path: tPath, parameters: resolvedParams, ...(inputsFromRun.length ? { inputsFromRun } : {}), createdTicket: createdTicketRes };
 					field.lastExecutionLog = `>>> CREATE_TICKETS -> ${fieldLabel}\nTicket Type: ${tType}\nTitle: ${tTitle}\nResult:\n${JSON.stringify(createdTicketRes, null, 2)}`;
 					field.lastExecutionOutput = createdTicketRes;
 					if (!createdTicketRes || !createdTicketRes.success) {
@@ -5886,6 +5888,23 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			if (name) {
 				contextVariables[`${name}.json`] = json;
 			}
+		}
+	}
+
+	/**
+	 * CI-159: a Create Tickets card fills the new ticket's Inputs from this run's own variables of the same names: only
+	 * the Inputs the new ticket's template declares, only those the card's params do not give (see inputsFromRunContext).
+	 * Adds them to `params` (the creation then writes them into the Inputs card like any param); returns their names.
+	 */
+	private async _fillNewTicketInputsFromRun(workspace: URI, ticketType: string, params: Record<string, unknown>, contextVariables: Record<string, unknown>): Promise<string[]> {
+		try {
+			const template = this._findMatchingCustomModule(await this.customModulesService.getCustomModules(workspace), ticketType);
+			const fromRun = inputsFromRunContext(inputNamesOf(template?.fields), params, contextVariables);
+			Object.assign(params, fromRun);
+			return Object.keys(fromRun);
+		} catch (err) {
+			this.logService.warn('[TicketWorkflowRuntime] could not read the new ticket\'s Inputs', err);
+			return [];
 		}
 	}
 
