@@ -244,7 +244,6 @@ import './contrib/anyagentUiFont/browser/anyagentUiFont.contribution.js';
 
 // Centered Chat Popup Widget
 import './contrib/centeredChat/browser/centeredChat.contribution.js';
-import './contrib/agentGroups/browser/agentGroups.contribution.js';
 
 // Custom Modules & Data Types
 import './contrib/customModules/browser/customModules.contribution.js';

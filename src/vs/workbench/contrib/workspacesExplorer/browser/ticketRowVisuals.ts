@@ -70,7 +70,6 @@ export interface ITicketTypeVisual {
 const BUILT_IN_TYPE_VISUALS: { readonly [type: string]: { readonly icon: ThemeIcon; readonly color: string } } = {
 	job: { icon: Codicon.rocket, color: '#fbbf24' },
 	project: { icon: Codicon.project, color: '#60a5fa' },
-	agent: { icon: Codicon.robot, color: '#38bdf8' },
 	task: { icon: Codicon.checklist, color: '#a78bfa' },
 	case: { icon: Codicon.beaker, color: '#f472b6' },
 	issue: { icon: Codicon.bug, color: '#ef4444' },

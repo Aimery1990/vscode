@@ -32,9 +32,9 @@ import { findTemplateForType, setTicketPriorityLine } from '../common/ticketStat
 import { ITicketRestoreResult, resolveRestoreStatus } from '../common/ticketRestore.js';
 import { ITicketChangeRecord, parseTicketChangeRecords, TICKET_CHANGE_RECORDS_HEADING, TicketChangeActorInput } from '../common/ticketChangeLog.js';
 import { TicketWorklogStorage } from './ticketWorklogStorage.js';
-import { AgentScopeType, IAgentsManagerService, getGlobalDefaultModel } from '../../agentsManager/common/agentsManager.js';
 import { ICustomModule, IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
 import { FREESTYLE_PROGRAMMATIC_CREATE_ERROR, ensureFreestyleSchema, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
+import { isRetiredTemplateId, RETIRED_TICKET_TYPE_CREATE_ERROR } from '../../customModules/common/builtInTemplates.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { ISubWorkflowDefinition } from '../../workflowsManager/common/workflowExecutionModel.js';
 import { externalizeVoiceNoteAudio } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
@@ -329,7 +329,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		@IStorageService private readonly storageService: IStorageService,
 		@IFileService private readonly fileService: IFileService,
 		@IEntityPersistenceService private readonly entityPersistenceService: IEntityPersistenceService,
-		@IAgentsManagerService private readonly agentsManagerService: IAgentsManagerService,
 		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
 		@IEditorService private readonly editorService: IEditorService,
 		@ITerminalService private readonly terminalService: ITerminalService,
@@ -2450,6 +2449,10 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		if (isFreestyleTicketType(options.type) && !options.allowFreestyle) {
 			throw new Error(FREESTYLE_PROGRAMMATIC_CREATE_ERROR);
 		}
+		// CI-151: a retired ticket type (the old "AI Agent", id `agent`) can no longer be created
+		if (isRetiredTemplateId(options.type)) {
+			throw new Error(RETIRED_TICKET_TYPE_CREATE_ERROR);
+		}
 		const targetFolderUri = options.targetParentUri || options.workspaceUri;
 		if (!targetFolderUri) {
 			throw new Error('No workspace or parent folder was given. Tickets are always created inside a workspace.');
@@ -2524,46 +2527,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				parentType = detected;
 			}
 		}
-		const parentName = parentSnapshot ? parentSnapshot.entityName : (targetFolderUri.path.split('/').filter(Boolean).pop() || 'Workspace');
-
-		const defaultAgentModel = getGlobalDefaultModel();
-		let finalModel = { providerId: defaultAgentModel?.providerId || 'gemini', modelId: defaultAgentModel?.modelId || 'gemini-2.5-flash', credentialId: defaultAgentModel?.credentialId as string | undefined };
-		let finalSystemPrompt = `# Agent: ${name}\n\nYou are a specialized AI Agent serving '${parentName}'.`;
-
-		if (type === 'agent') {
-			if (options.agentModel) {
-				finalModel = {
-					providerId: options.agentModel.providerId,
-					modelId: options.agentModel.modelId,
-					credentialId: options.agentModel.credentialId
-				};
-			}
-			if (options.agentSystemPrompt) {
-				finalSystemPrompt = options.agentSystemPrompt;
-			}
-		}
-
-		if (type === 'agent' && !options.agentModel && options.assignedAgentId && this.agentsManagerService) {
-			const baseAgent = await this.agentsManagerService.getAgent(options.assignedAgentId);
-			if (baseAgent) {
-				if (baseAgent.model) {
-					finalModel = {
-						providerId: baseAgent.model.providerId,
-						modelId: baseAgent.model.modelId,
-						credentialId: baseAgent.model.credentialId
-					};
-				}
-				const basePrompt = baseAgent.systemPrompt || '';
-				const specPrompt = options.agentRulePrompt || '';
-				if (basePrompt && specPrompt) {
-					finalSystemPrompt = `${basePrompt}\n\n## Custom Rules / Specific Prompt for this instance:\n${specPrompt}`;
-				} else if (basePrompt) {
-					finalSystemPrompt = basePrompt;
-				} else if (specPrompt) {
-					finalSystemPrompt = specPrompt;
-				}
-			}
-		}
 
 		let attachmentNames: string[] | undefined;
 		if (options.attachments && options.attachments.length > 0) {
@@ -2604,12 +2567,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			ownerAccount: this.activeUserEmail || 'unauthenticated',
 			description: description || (subWorkflowDraft ? buildSubWorkflowTicketDescription(subWorkflowDraft) : (options.title ? options.title : `${parentType} ${type}`)),
 			belongsToWorkspaceUri: workspaceRootUri.toString(),
-			role: description || `${parentType} Agent`,
-			modelName: finalModel.modelId,
-			systemPrompt: finalSystemPrompt,
-			scopeType: parentType,
-			scopeId: targetFolderUri.toString(),
-			scopeName: parentName,
 			typeDefinition: (options.typeDefinition && options.typeDefinition !== 'Built-in (System)' && options.typeDefinition !== 'None') ? options.typeDefinition : undefined,
 			typePrompt: options.typePrompt,
 			ticketPrompt: options.ticketPrompt || options.agentRulePrompt,
@@ -2622,24 +2579,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			// Permission denied (e.g. macOS privacy): stop with a clear error, never fall back to another folder
 			throw toFolderAccessError(err, entityFolderUri);
 		});
-
-		if (type === 'agent' && this.agentsManagerService) {
-			await this.agentsManagerService.addAgent({
-				name: options.title || name,
-				ticketId: name,
-				title: options.title || name,
-				role: description || `${parentType} Agent`,
-				description: description || `${parentType} Agent`,
-				systemPrompt: finalSystemPrompt,
-				model: finalModel,
-				avatarIcon: 'robot',
-				scopeType: parentType as AgentScopeType,
-				scopeId: targetFolderUri.toString(),
-				scopeName: parentName,
-				folderPath: entityFolderUri.fsPath,
-				status: 'idle'
-			}, targetFolderUri);
-		}
 
 		// A Freestyle ticket (no template) starts with its own default structure: Title + Description
 		if (isFreestyleTicketType(type)) {

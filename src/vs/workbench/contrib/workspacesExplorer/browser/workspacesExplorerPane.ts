@@ -39,10 +39,10 @@ import { isMacintosh } from '../../../../base/common/platform.js';
 import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_ID, REFRESH_WORKSPACES_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, ICreateResourceOptions, WORKSPACES_TICKET_DRAG_MIME } from '../common/workspacesExplorer.js';
+import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_ID, REFRESH_WORKSPACES_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, WORKSPACES_TICKET_DRAG_MIME } from '../common/workspacesExplorer.js';
 import { attachQuickNoteDropTarget, isQuickNoteDrag } from './quickNoteDropTarget.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { IAgentsManagerService, IAgentCredentialService, IAgentCredential, IAgentItem, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
 import { EntityDetailEditor } from './entityDetailEditor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -50,7 +50,6 @@ import { EditorsOrder } from '../../../common/editor.js';
 import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEditorInput.js';
 import { openSubWorkflowTicketCanvas } from '../../workflowsManager/browser/subWorkflowLiveView.js';
 import { getSubWorkflowTicketVisual, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
-import { AccountManagementDialog } from '../../accountManagement/browser/accountManagementDialog.js';
 import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -109,7 +108,6 @@ function getTicketTypeBadge(type: string, customModulesMap?: Map<string, { color
 		case 'task': return { color: '#a78bfa', bg: 'rgba(167, 139, 250, 0.18)' };
 		case 'project': return { color: '#60a5fa', bg: 'rgba(96, 165, 250, 0.18)' };
 		case 'workflow': return { color: '#0d9488', bg: 'rgba(13, 148, 136, 0.18)' };
-		case 'agent': return { color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.18)' };
 		case 'case': return { color: '#f472b6', bg: 'rgba(244, 114, 182, 0.18)' };
 		case 'issue': return { color: '#ef4444', bg: 'rgba(239, 68, 68, 0.18)' };
 		case 'analysis': return { color: '#34d399', bg: 'rgba(52, 211, 153, 0.18)' };
@@ -301,7 +299,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 		@IFileService private readonly fileService: IFileService,
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 		@IEditorService private readonly editorService: IEditorService,
-		@IAgentsManagerService private readonly agentsManagerService: IAgentsManagerService,
 		@IStorageService storageService: IStorageService,
 		@INativeEnvironmentService private readonly environmentService: INativeEnvironmentService,
 		@IWorkspaceEditingService private readonly workspaceEditingService: IWorkspaceEditingService,
@@ -1122,7 +1119,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 	/**
 	 * Restores removed tickets (UI-19): each one gets back the status it had before its removal (from its CI-50 change
-	 * log, else the lifecycle's initial status), recorded with actor User. Agents are also set back to idle.
+	 * log, else the lifecycle's initial status), recorded with actor User.
 	 */
 	private async _restoreTickets(items: readonly IWorkspaceChildItem[]): Promise<void> {
 		const messages: string[] = [];
@@ -1130,13 +1127,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 		for (const item of items) {
 			try {
 				const result = await this.workspacesExplorerService.restoreEntity(item.uri, 'User');
-				if (item.type === 'agent' && this.agentsManagerService) {
-					const agentsList = await this.agentsManagerService.getAgents();
-					const matchingAgent = agentsList.find(a => a.folderPath === item.uri.fsPath);
-					if (matchingAgent) {
-						await this.agentsManagerService.updateAgent({ ...matchingAgent, status: 'idle' });
-					}
-				}
 				const name = item.title || item.name;
 				messages.push(result.changed ? `${describeRestoreDecision(result, name)}.` : `'${name}' is not removed (${result.status || 'no status'}); left unchanged.`);
 			} catch (err) {
@@ -1192,10 +1182,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 		icon.title = describeStatusFilter(this._hiddenStatusCategories);
 	}
 
-	/** Ticket rows have a status / priority; files, folders, agents (runtime status) and workspaces do not (UI-18). */
+	/** Ticket rows have a status / priority; files, folders and workspaces do not (UI-18). */
 	private static _hasStatusSemantics(item: IWorkspaceChildItem): boolean {
 		const type = (item.type || '').toLowerCase();
-		return type !== 'file' && type !== 'folder' && type !== 'agent' && type !== 'workspace';
+		return type !== 'file' && type !== 'folder' && type !== 'workspace';
 	}
 
 	private async _readTicketMd(entityUri: URI): Promise<string | undefined> {
@@ -2508,12 +2498,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 					badgeText = 'TASK';
 					badgeBg = 'rgba(167, 139, 250, 0.2)';
 					badgeFg = '#a78bfa';
-				} else if (ws.detectedType === 'agent') {
-					wsIcon = append(headerLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.robot)));
-					wsIcon.style.color = '#38bdf8';
-					badgeText = 'AGENT';
-					badgeBg = 'rgba(56, 189, 248, 0.2)';
-					badgeFg = '#38bdf8';
 				} else if (ws.detectedType === 'workflow') {
 					wsIcon = append(headerLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.githubAction)));
 					wsIcon.style.color = '#0d9488';
@@ -3699,24 +3683,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			priorityDots.push(dot);
 		}
 
-		// Current AI Agent Dropdown (Full width)
-		const agentBox = append(modalBody, $('.form-group'));
-		append(agentBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Current AI Agent:'));
-		const agentSelect = append(agentBox, $('select.monaco-select-box', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; cursor: pointer;'
-		})) as HTMLSelectElement;
-		append(agentSelect, $('option', { value: '' }, 'None (Unassigned)'));
-
-		let availableAgents: IAgentItem[] = [];
-		if (this.agentsManagerService) {
-			this.agentsManagerService.getAgents().then(agents => {
-				availableAgents = agents || [];
-				for (const ag of availableAgents) {
-					append(agentSelect, $('option', { value: ag.id }, `${ag.name} (${ag.role || 'Agent'})`));
-				}
-			}).catch(() => { });
-		}
-
 		// Link To Multi-Select Section
 		const linkBox = append(modalBody, $('.form-group', { style: 'position: relative;' }));
 		append(linkBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Link To:'));
@@ -4179,9 +4145,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			try {
 				const wsCode = codeInput.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-				const assignedAgentId = agentSelect.value || undefined;
-				const matchingAgent = availableAgents.find(a => a.id === assignedAgentId);
-
 				const res = await this.workspacesExplorerService.createWorkspace({
 					name,
 					title: titleInput.value.trim() || name,
@@ -4193,8 +4156,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 					status: DEFAULT_TICKET_STATUS_INFO.initialStatus,
 					labelDefinitions: labelsEditor.getLabels(),
 					priority: selectedPriority,
-					assignedAgentId: assignedAgentId,
-					assignedAgentName: matchingAgent ? matchingAgent.name : undefined,
 					linkTo: selectedWsLinkTickets.length > 0 ? selectedWsLinkTickets.join(', ') : undefined,
 					attachments: selectedAttachments.length > 0 ? selectedAttachments : undefined,
 					typePrompt: typePromptInput.value.trim() || undefined,
@@ -4510,7 +4471,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 				{ type: 'project', label: 'Project', icon: Codicon.project, color: '#60a5fa', bg: 'rgba(96, 165, 250, 0.18)' },
 				{ type: 'workflow', label: 'Workflow', icon: Codicon.githubAction, color: '#0d9488', bg: 'rgba(13, 148, 136, 0.18)' },
 				{ type: 'case', label: 'Case', icon: Codicon.checklist, color: '#f472b6', bg: 'rgba(244, 114, 182, 0.18)' },
-				{ type: 'agent', label: 'AI Agent', icon: Codicon.robot, color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.18)' },
 				{ type: 'issue', label: 'Issue', icon: Codicon.bug, color: '#ef4444', bg: 'rgba(239, 68, 68, 0.18)' },
 				{ type: 'analysis', label: 'Analysis', icon: Codicon.graph, color: '#34d399', bg: 'rgba(52, 211, 153, 0.18)' },
 				{ type: 'folder', label: 'Folder', icon: Codicon.folder, color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.18)' },
@@ -4525,7 +4485,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 				'project': Codicon.project,
 				'workflow': Codicon.githubAction,
 				'case': Codicon.checklist,
-				'agent': Codicon.robot,
 				'issue': Codicon.bug,
 				'analysis': Codicon.graph,
 				'note': Codicon.book
@@ -4537,7 +4496,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 				{ id: 'project', name: 'Project', color: '#60a5fa' },
 				{ id: 'workflow', name: 'Workflow', color: '#0d9488' },
 				{ id: 'case', name: 'Case', color: '#f472b6' },
-				{ id: 'agent', name: 'AI Agent', color: '#38bdf8' },
 				{ id: 'issue', name: 'Issue', color: '#ef4444' },
 				{ id: 'analysis', name: 'Analysis', color: '#34d399' },
 				{ id: 'note', name: 'Note', color: '#2dd4bf' }
@@ -4560,7 +4518,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 
 			// Sort types: standard pre-configured types first in canonical order, then custom modules alphabetically
-			const canonicalOrder = ['job', 'task', 'project', 'workflow', 'case', 'agent', 'issue', 'analysis', 'note'];
+			const canonicalOrder = ['job', 'task', 'project', 'workflow', 'case', 'issue', 'analysis', 'note'];
 			customModules.sort((a, b) => {
 				const idxA = canonicalOrder.indexOf(a.id.toLowerCase());
 				const idxB = canonicalOrder.indexOf(b.id.toLowerCase());
@@ -4915,224 +4873,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			customFieldControls.push(el);
 		};
 
-		// Base Agent to Inherit From
-		const baseAgentBox = append(modalBody, $('.form-group', { style: 'display: none;' }));
-		append(baseAgentBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Base Agent to Inherit From:'));
-		const baseAgentSelect = append(baseAgentBox, $('select.monaco-select', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: inherit; box-sizing: border-box;'
-		})) as HTMLSelectElement;
-
-		append(baseAgentSelect, $('option', { value: '' }, '-- Create from Scratch (No Base Agent) --'));
-
-		this.agentsManagerService.getAgents().then(agents => {
-			for (const ag of agents) {
-				append(baseAgentSelect, $('option', { value: ag.id }, `${ag.name} (${ag.model?.modelId || resolveDefaultModelId(ag.model?.providerId, 'gemini-2.5-flash')})`));
-			}
-		}).catch(() => { });
-
-		// AI Agent Credential Box
-		const credBox = append(modalBody, $('.form-group', { style: 'display: none;' }));
-		append(credBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'API Connection Credential:'));
-		const credSelect = append(credBox, $('select.monaco-select', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: inherit; box-sizing: border-box; outline: none; cursor: pointer;'
-		})) as HTMLSelectElement;
-
-		const credHelp = append(credBox, $('div', {
-			style: 'font-size: 11px; color: var(--vscode-descriptionForeground, #888888); margin-top: 4px; line-height: 1.4;'
-		}));
-		credHelp.appendChild(document.createTextNode('To connect custom providers (Ollama, DeepSeek, OpenAI, Claude), configure keys in '));
-		const helpLink = append(credHelp, $('span', {
-			style: 'color:var(--vscode-textLink-foreground,#38bdf8);cursor:pointer;text-decoration:underline;'
-		}));
-		helpLink.textContent = 'Account & Security Preferences -> AI LLM Providers';
-		credHelp.appendChild(document.createTextNode('.'));
-
-		helpLink.onclick = () => {
-			removeOverlay();
-			const dialog = this.instantiationService.createInstance(AccountManagementDialog);
-			dialog.show('Models');
-		};
-
-		// AI Agent Model Box
-		const modelBox = append(modalBody, $('.form-group', { style: 'position: relative; display: none;' }));
-		append(modelBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'AI Model:'));
-		const modelInputContainer = append(modelBox, $('.model-input-container', {
-			style: 'position: relative; width: 100%;'
-		}));
-		const modelInput = append(modelInputContainer, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 7px 30px 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; outline: none;'
-		})) as HTMLInputElement;
-		modelInput.placeholder = 'Search model or type custom ID...';
-
-		const modelArrow = append(modelInputContainer, $('div', {
-			style: 'position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 8px; color: var(--vscode-descriptionForeground, #888888); cursor: pointer; pointer-events: none;'
-		}));
-		modelArrow.textContent = '▼';
-
-		const modelDropdown = append(modelBox, $('.model-search-dropdown', {
-			style: 'position: absolute; top: 100%; left: 0; width: 100%; max-height: 160px; overflow-y: auto; background: var(--vscode-editorWidget-background, #1e1e1e); border: 1px solid var(--vscode-widget-border, rgba(255, 255, 255, 0.15)); border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.5); z-index: 100001; display: none; margin-top: 4px; box-sizing: border-box;'
-		}));
-
-		// AI Agent System Prompt Box
-		const promptBox = append(modalBody, $('.form-group', { style: 'display: none;' }));
-		append(promptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'System Prompt / Core Instructions:'));
-		const promptInput = append(promptBox, $('textarea.monaco-inputbox', {
-			style: 'width: 100%; min-height: 100px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; outline: none; resize: vertical; font-family: var(--vscode-editor-font-family, monospace);'
-		})) as HTMLTextAreaElement;
-		promptInput.placeholder = 'e.g. You are the Lead Architect. Maintain modular design, clear contracts, and update instruction.md files...';
-
-		let savedCredentials: IAgentCredential[] = [];
-		let availableModels: { id: string; label: string }[] = [];
-		let isFiltering = false;
-
-		const updateModelsList = () => {
-			const activeId = credSelect.value;
-			if (activeId === 'default' || activeId === 'none') {
-				availableModels = [
-					{ id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-					{ id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
-					{ id: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
-					{ id: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
-					{ id: 'gpt-4o', label: 'GPT-4o' },
-					{ id: 'gpt-4o-mini', label: 'GPT-4o Mini' },
-					{ id: 'claude-3-5-sonnet', label: 'Claude 3.5 Sonnet' }
-				];
-				return;
-			}
-			const cred = savedCredentials.find(c => c.id === activeId);
-			if (!cred) {
-				availableModels = [];
-				return;
-			}
-			const list = cred.cachedModels || [];
-			availableModels = list.map((m: string) => ({ id: m, label: m }));
-		};
-
-		const renderFilteredDropdown = () => {
-			clearNode(modelDropdown);
-			const query = isFiltering ? modelInput.value.toLowerCase().trim() : '';
-
-			const filtered = availableModels.filter(m => {
-				if (!query) { return true; }
-				const matchString = `${m.id} ${m.label}`.toLowerCase();
-				let queryIndex = 0;
-				for (let i = 0; i < matchString.length; i++) {
-					if (matchString[i] === query[queryIndex]) {
-						queryIndex++;
-						if (queryIndex === query.length) { return true; }
-					}
-				}
-				return false;
-			});
-
-			if (filtered.length === 0) {
-				const noMatch = append(modelDropdown, $('.model-dropdown-item', {
-					style: 'padding: 8px 12px; color: #888888; font-style: italic; font-size: 11px;'
-				}));
-				noMatch.textContent = 'No matching models. Type to use custom ID.';
-				return;
-			}
-
-			filtered.forEach(m => {
-				const item = append(modelDropdown, $('.model-dropdown-item', {
-					style: 'padding: 8px 12px; cursor: pointer; transition: background 80ms ease; font-size: 11.5px; border-bottom: 1px solid rgba(255,255,255,0.02); color: var(--vscode-editorWidget-foreground, inherit); line-height: 1.4;'
-				}));
-				item.textContent = m.label;
-				item.onmouseenter = () => { item.style.background = 'var(--vscode-list-hoverBackground, rgba(255,255,255,0.08))'; };
-				item.onmouseleave = () => { item.style.background = 'transparent'; };
-				item.onclick = (e) => {
-					e.stopPropagation();
-					modelInput.value = m.id;
-					modelDropdown.style.display = 'none';
-				};
-			});
-		};
-
-		this.instantiationService.invokeFunction(async (accessor) => {
-			const credentialService = accessor.get(IAgentCredentialService);
-			savedCredentials = await credentialService.getCredentials();
-
-			clearNode(credSelect);
-			if (savedCredentials.length === 0) {
-				const opt = append(credSelect, $('option', { value: 'none' }, 'No Credentials Configured (click link below to configure)')) as HTMLOptionElement;
-				opt.disabled = true;
-				opt.selected = true;
-			} else {
-				for (let i = 0; i < savedCredentials.length; i++) {
-					const cred = savedCredentials[i];
-					const displayName = cred.isEnabled !== false ? `${cred.name} (${cred.providerId})` : `${cred.name} (${cred.providerId}) [Disabled]`;
-					const opt = append(credSelect, $('option', { value: cred.id }, displayName)) as HTMLOptionElement;
-					if (cred.isEnabled === false) {
-						opt.disabled = true;
-					}
-					if (i === 0 && cred.isEnabled !== false) {
-						opt.selected = true;
-					}
-				}
-			}
-			updateModelsList();
-			if (availableModels.length > 0) {
-				modelInput.value = availableModels[0].id;
-			}
-		});
-
-		modelInput.onclick = (e) => {
-			e.stopPropagation();
-			isFiltering = false;
-			modelDropdown.style.display = 'block';
-			renderFilteredDropdown();
-		};
-
-		modelInput.oninput = () => {
-			isFiltering = true;
-			modelDropdown.style.display = 'block';
-			renderFilteredDropdown();
-		};
-
-		const clickListener = (e: MouseEvent) => {
-			if (e.target !== modelInput && !modelDropdown.contains(e.target as Node)) {
-				modelDropdown.style.display = 'none';
-			}
-			if (typeof linkSearchInput !== 'undefined' && typeof linkDropdownMenu !== 'undefined') {
-				if (e.target !== linkSearchInput && !linkDropdownMenu.contains(e.target as Node)) {
-					linkDropdownMenu.style.display = 'none';
-				}
-			}
-		};
-		docClickListener.current = clickListener;
-		mainWindow.document.addEventListener('click', clickListener);
-
-		credSelect.onchange = () => {
-			isFiltering = false;
-			updateModelsList();
-			if (availableModels.length > 0) {
-				modelInput.value = availableModels[0].id;
-			}
-			renderFilteredDropdown();
-		};
-
-		baseAgentSelect.onchange = async () => {
-			const baseAgentId = baseAgentSelect.value;
-			if (!baseAgentId) { return; }
-
-			try {
-				const baseAgent = await this.agentsManagerService.getAgent(baseAgentId);
-				if (baseAgent) {
-					if (baseAgent.model) {
-						if (baseAgent.model.credentialId) {
-							credSelect.value = baseAgent.model.credentialId;
-							updateModelsList();
-						} else {
-							credSelect.value = 'default';
-							updateModelsList();
-						}
-						modelInput.value = baseAgent.model.modelId;
-					}
-					promptInput.value = baseAgent.systemPrompt || '';
-				}
-			} catch { }
-		};
-
 		// Priority Selection Box (5 Levels)
 		const priorityBox = append(modalBody, $('.form-group'));
 		append(priorityBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 6px; font-weight: 500;' }, 'Priority Level (5 Levels):'));
@@ -5199,23 +4939,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			priorityDots.push(dot);
 		}
 
-		// AI Agent Assignment Box
-		const agentBox = append(modalBody, $('.form-group'));
-		append(agentBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Assign AI Agent (Involved Agent):'));
-
-		const agentSelect = append(agentBox, $('select.monaco-select', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: inherit; box-sizing: border-box;'
-		})) as HTMLSelectElement;
-
-		append(agentSelect, $('option', { value: '' }, '-- Unassigned (No Agent) --'));
-
-		this.agentsManagerService.getAgents().then(agents => {
-			for (const ag of agents) {
-				const opt = append(agentSelect, $('option', { value: ag.id }, `${ag.name} (${ag.model?.modelId || resolveDefaultModelId(ag.model?.providerId, 'gemini-2.5-flash')})`));
-				opt.setAttribute('data-name', ag.name);
-			}
-		}).catch(() => { });
-
 		// Link To Multi-Select Section
 		const linkBox = append(modalBody, $('.form-group', { style: 'position: relative;' }));
 		append(linkBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Link To:'));
@@ -5242,6 +4965,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const linkDropdownMenu = append(linkBox, $('.link-dropdown-menu', {
 			style: 'position: absolute; top: 100%; left: 0; right: 0; max-height: 200px; overflow-y: auto; background: var(--vscode-editorWidget-background, #1e1e1e); border: 1px solid var(--vscode-widget-border, rgba(255, 255, 255, 0.15)); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.6); z-index: 100005; display: none; margin-top: 4px; box-sizing: border-box; padding: 4px 0;'
 		}));
+
+		// A click outside the Link To box closes its dropdown (removed with the dialog)
+		const clickListener = (e: MouseEvent) => {
+			if (e.target !== linkSearchInput && !linkDropdownMenu.contains(e.target as Node)) {
+				linkDropdownMenu.style.display = 'none';
+			}
+		};
+		docClickListener.current = clickListener;
+		mainWindow.document.addEventListener('click', clickListener);
 
 		let availableTickets: Array<{ id: string; code: string; title: string; summary: string; type: string; workspaceId: string; workspaceName: string; uri: string }> = [];
 
@@ -5395,7 +5127,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			project: 'A project coordinates architecture, modules, implementation code, and verification.',
 			task: 'A task is an actionable unit of engineering work. Implement changes cleanly and verify.',
 			workflow: 'A workflow executes automated nodes, transitions, and AI pipelines.',
-			agent: 'An AI agent operates autonomously following role constraints and tools.',
 			case: 'A case verifies business scenarios, validation runs, and test plans.',
 			issue: 'An issue tracks defects, root causes, and remediation actions.',
 			analysis: 'An analysis documents architectural telemetry, research, and diagnostic findings.',
@@ -5482,14 +5213,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				typeDefBox.style.display = 'none';
 				statusBox.style.display = 'none';
 				priorityBox.style.display = 'none';
-				agentBox.style.display = 'none';
 				linkBox.style.display = 'none';
 				typePromptBox.style.display = 'none';
 				ruleBox.style.display = 'none';
-				credBox.style.display = 'none';
-				modelBox.style.display = 'none';
-				promptBox.style.display = 'none';
-				baseAgentBox.style.display = 'none';
 				nameLabel.innerText = 'Folder Name:';
 				nameInput.value = 'new_folder';
 				nameInput.readOnly = false;
@@ -5505,14 +5231,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				typeDefBox.style.display = 'none';
 				statusBox.style.display = 'none';
 				priorityBox.style.display = 'none';
-				agentBox.style.display = 'none';
 				linkBox.style.display = 'none';
 				typePromptBox.style.display = 'none';
 				ruleBox.style.display = 'none';
-				credBox.style.display = 'none';
-				modelBox.style.display = 'none';
-				promptBox.style.display = 'none';
-				baseAgentBox.style.display = 'none';
 				nameLabel.innerText = 'File Name:';
 				nameInput.value = 'new_file.md';
 				nameInput.readOnly = false;
@@ -5537,14 +5258,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				typeDefBox.style.display = 'block';
 				statusBox.style.display = 'block';
 				priorityBox.style.display = 'block';
-				agentBox.style.display = 'none';
 				linkBox.style.display = 'none';
 				typePromptBox.style.display = 'none';
 				ruleBox.style.display = 'none';
-				credBox.style.display = 'none';
-				modelBox.style.display = 'none';
-				promptBox.style.display = 'none';
-				baseAgentBox.style.display = 'none';
 				nameLabel.innerText = 'Entity Folder Name / Ticket ID:';
 				titleLabel.innerText = titleFieldDef?.label ? `${titleFieldDef.label}:` : 'Title:';
 				descLabel.innerText = descFieldDef?.label ? `${descFieldDef.label}:` : 'Description:';
@@ -6374,11 +6090,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 
 			try {
-				const selectedOpt = agentSelect.options[agentSelect.selectedIndex];
-				const assignedAgentId = agentSelect.value || undefined;
-				const assignedAgentName = (assignedAgentId && selectedOpt) ? (selectedOpt.getAttribute('data-name') || selectedOpt.text.replace(/^\p{Extended_Pictographic}\s*/u, '').replace(/\s*\(.*\)$/, '')) : undefined;
-
-				const agentModelOpt: ICreateResourceOptions['agentModel'] = undefined;
 
 				let initialStatusOverride = '';
 				const customModules = await this._getCustomModules(targetUri);
@@ -6627,13 +6338,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 				// CI-95: the new ticket's statuses are its template's (none: the system default)
 				const effective = buildTicketStatusInfo(findTemplateForType(customModules, selectedType)?.statuses);
 				let requestedInitialStatus = '';
-				if (requestedStatus && selectedType !== 'agent') {
+				if (requestedStatus) {
 					requestedInitialStatus = findStatusOption(effective.options, requestedStatus)?.status ?? '';
 					if (!requestedInitialStatus) {
 						this.notificationService.warn(`'${requestedStatus}' is not a status of ${selectedType}; the new item starts in its initial status.`);
 					}
 				}
-				const initialStatus = initialStatusOverride || requestedInitialStatus || ((selectedType === 'agent') ? 'idle' : effective.initialStatus);
+				const initialStatus = initialStatusOverride || requestedInitialStatus || effective.initialStatus;
 
 				const wsRootUri = await this.workspacesExplorerService.findWorkspaceRootUri(targetUri);
 				const isSubEntity = wsRootUri.path !== targetUri.path;
@@ -6651,8 +6362,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 					code: codeInput.value.trim() || undefined,
 					status: initialStatus,
 					priority: selectedPriority,
-					assignedAgentId,
-					assignedAgentName,
 					agentRulePrompt: ruleInput.value.trim() || undefined,
 					ticketPrompt: ruleInput.value.trim() || undefined,
 					description: descInput.value.trim() || undefined,
@@ -6660,8 +6369,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 					typePrompt: typePromptInput.value.trim() || undefined,
 					linkTo: selectedLinkTickets.length > 0 ? selectedLinkTickets.join(', ') : undefined,
 					attachments: undefined,
-					agentModel: agentModelOpt,
-					agentSystemPrompt: selectedType === 'agent' ? promptInput.value.trim() : undefined,
 					gitRepoUrl: gitRepoUrl || undefined,
 					gitBranch: gitBranchInput.value.trim() || undefined,
 					customMetadata,

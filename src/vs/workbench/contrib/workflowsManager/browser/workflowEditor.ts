@@ -456,8 +456,6 @@ function getEntityBadgeStyle(type?: string): { color: string; bg: string; icon: 
 			return { color: '#60a5fa', bg: 'rgba(96, 165, 250, 0.18)', icon: Codicon.project };
 		case 'workflow':
 			return { color: '#0d9488', bg: 'rgba(13, 148, 136, 0.18)', icon: Codicon.githubAction };
-		case 'agent':
-			return { color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.18)', icon: Codicon.robot };
 		case 'case':
 			return { color: '#f472b6', bg: 'rgba(244, 114, 182, 0.18)', icon: Codicon.beaker };
 		case 'issue':
@@ -17753,10 +17751,7 @@ export class WorkflowEditor extends EditorPane {
 					let color = '';
 					const lower = (imp.type || '').toLowerCase();
 
-					if (lower === 'agent') {
-						codicon = Codicon.robot;
-						color = '#38bdf8';
-					} else if (lower === 'task') {
+					if (lower === 'task') {
 						codicon = Codicon.checklist;
 						color = '#a78bfa';
 					} else if (lower === 'job') {

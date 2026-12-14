@@ -14,7 +14,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { readTicketStatus, setTicketLabelsLine, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
@@ -89,7 +88,7 @@ suite('AI ticket tools act on the exact nested ticket (CI-53)', () => {
 			}
 		} as unknown as IWorkspacesExplorerService;
 		engine = new TicketDataEngine(
-			fileService, wsService, { getAgents: async () => [] } as unknown as IAgentsManagerService, {} as IInstantiationService,
+			fileService, wsService, {} as IInstantiationService,
 			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
 		);
 	});
@@ -109,7 +108,6 @@ suite('AI ticket tools act on the exact nested ticket (CI-53)', () => {
 		// '/Attributes/Status' is what the Status sparkle button sends as Target; it returned nothing before
 		const field = await engine.getTicketDataForTool('ANYAG-0000', 'ANYAG-0003', '/Attributes/Status');
 		assert.deepStrictEqual(field, { ticket_id: 'ANYAG-0003', ticket_path: '/ANYAG-0001/ANYAG-0003', field_path: '/Attributes/Status', value: 'Done' });
-		assert.strictEqual(await engine.getTicketData('ANYAG-0000', 'ANYAG-0003', '/Current AI Agent'), 'None');
 		assert.strictEqual(await engine.getTicketData('ANYAG-0000', 'ANYAG-0003', '/Custom/Status'), 'customDone');
 	});
 

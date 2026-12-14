@@ -22,7 +22,7 @@ import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEdit
 import { ITicketRunActivityService, liveRunChipInput, ticketRunKey } from '../../workflowsManager/common/ticketRunActivity.js';
 import { appendTicketRunningChip, ITicketLiveRunChipInput } from './ticketRowVisuals.js';
 import {
-	buildTicketBoard, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority,
+	buildTicketBoard, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority,
 	filterBoardCards, IBoardGroup, IBoardStatusColumn, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, pluralize, TicketPageMode, TicketView
 } from '../common/ticketBoardModel.js';
 import { readRememberedTicketView, rememberTicketView, renderTicketViewSwitch, TICKET_VIEW_SWITCH_CSS } from './ticketViewSwitch.js';
@@ -62,8 +62,6 @@ export interface ITicketBoardCard {
 	readonly failure?: { readonly reasons: readonly string[] };
 	/** UI-23 / CI-72: the last run result of a ticket with Check cards (from the sub-tree scan). */
 	readonly checkRun?: { readonly state: 'passed' | 'failed' | 'notRun'; readonly tooltip: string };
-	/** "Current AI Agent" of the ticket, when set. */
-	readonly agent?: string;
 }
 
 /** The opened ticket itself (board header). */
@@ -156,7 +154,7 @@ export class TicketBoardController extends Disposable {
 
 	/**
 	 * Called after each page render. `detailsEl` is the page's details layout (hidden in Board mode); the board is
-	 * put right after it. `enabled` is false for pages without a board (preview, workflow node, agent). `showWorkflow`
+	 * put right after it. `enabled` is false for pages without a board (preview, workflow node). `showWorkflow`
 	 * (UI-116) is given for a workflow / Sub-Workflow ticket: its switch gets "Workflow", which calls it.
 	 */
 	mount(detailsEl: HTMLElement | undefined, ticketUri: URI | undefined, enabled: boolean, showWorkflow?: () => void): void {
@@ -613,7 +611,6 @@ export const TICKET_BOARD_CSS = `
 .ticket-board-card .meta { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--tb-muted); }
 .ticket-board-card .meta.runFailed { color: var(--tb-danger); }
 .ticket-board-card .meta.checksPassed { color: var(--tb-success); }
-.ticket-board-card .agent { font-size: 12.5px; color: var(--tb-muted); }
 .ticket-board-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--tb-border);
 	font-size: 13px; color: var(--tb-muted); }
 `;
@@ -839,19 +836,13 @@ function renderCard(card: ITicketBoardCard, inDone: boolean, opts: ITicketBoardR
 	}
 
 	const meta = describeBoardCardMeta(card);
-	if (meta.kind !== 'none' || card.agent) {
+	if (meta.kind !== 'none') {
 		const footer = append(el, $('div.line'));
-		if (meta.kind !== 'none') {
-			const icon = meta.kind === 'runFailed' ? Codicon.error : meta.kind === 'checksPassed' ? Codicon.pass : meta.kind === 'checksNotRun' ? Codicon.circleLargeOutline : Codicon.checklist;
-			const tooltip = card.failure ? `Failing:\n${card.failure.reasons.map(r => `• ${r}`).join('\n')}` : card.checkRun && meta.kind.startsWith('checks') ? card.checkRun.tooltip : meta.text;
-			const metaEl = append(footer, $(`span.meta.${meta.kind}`, { title: tooltip }));
-			append(metaEl, iconSpan('', icon));
-			append(metaEl, $('span', undefined, meta.text));
-		}
-		append(footer, $('span.grow'));
-		if (card.agent) {
-			append(footer, $('span.agent', { title: `Current AI Agent: ${card.agent}` }, card.agent));
-		}
+		const icon = meta.kind === 'runFailed' ? Codicon.error : meta.kind === 'checksPassed' ? Codicon.pass : meta.kind === 'checksNotRun' ? Codicon.circleLargeOutline : Codicon.checklist;
+		const tooltip = card.failure ? `Failing:\n${card.failure.reasons.map(r => `• ${r}`).join('\n')}` : card.checkRun && meta.kind.startsWith('checks') ? card.checkRun.tooltip : meta.text;
+		const metaEl = append(footer, $(`span.meta.${meta.kind}`, { title: tooltip }));
+		append(metaEl, iconSpan('', icon));
+		append(metaEl, $('span', undefined, meta.text));
 	}
 
 	el.addEventListener('click', () => opts.onOpen(card));
@@ -912,8 +903,7 @@ export async function loadTicketBoardData(explorer: IWorkspacesExplorerService, 
 			labels: text !== undefined ? readTicketLabels(text) : [],
 			subtasks: countSubtasks(node.children),
 			failure: node.failure,
-			checkRun: node.checkRun,
-			agent: text !== undefined ? cleanAgentName(readTopLevelMetadata(text, 'Current AI Agent')) : undefined
+			checkRun: node.checkRun
 		};
 	}));
 	return { statuses, labelDefs, cards, parent: { ...parent, category: parent.status ? parentInfo.getCategory(parent.status) : undefined } };
@@ -950,11 +940,11 @@ async function loadBoardParent(explorer: IWorkspacesExplorerService, fileService
 	return { ticketId, title, status: text !== undefined ? readTicketStatus(text) : undefined, breadcrumb };
 }
 
-/** UI-43: Status, Priority, Labels and Current AI Agent follow the data block, which may outgrow the head. */
+/** UI-43: Status, Priority and Labels follow the data block, which may outgrow the head. */
 async function readBoardTicketHead(fileService: IFileService, ticketUri: URI): Promise<string | undefined> {
 	for (const uri of [URI.joinPath(ticketUri, '.agents', 'ticket.md'), URI.joinPath(ticketUri, 'ticket.md')]) {
 		try {
-			return (await readTicketMdForFields(fileService, uri, ['Status', 'Priority', 'Labels', 'Current AI Agent'], 16384)).text;
+			return (await readTicketMdForFields(fileService, uri, ['Status', 'Priority', 'Labels'], 16384)).text;
 		} catch {
 			// try the next location
 		}

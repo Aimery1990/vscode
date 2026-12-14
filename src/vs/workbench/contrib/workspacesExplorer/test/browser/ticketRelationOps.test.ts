@@ -14,7 +14,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { readTicketStatus, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
@@ -79,7 +78,7 @@ suite('Ticket relations on disk (CI-118)', () => {
 			}
 		} as unknown as IWorkspacesExplorerService;
 		engine = new TicketDataEngine(
-			fileService, wsService, { getAgents: async () => [] } as unknown as IAgentsManagerService, {} as IInstantiationService,
+			fileService, wsService, {} as IInstantiationService,
 			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
 		);
 	});

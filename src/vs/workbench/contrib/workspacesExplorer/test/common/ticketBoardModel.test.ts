@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
 import { IStatusLifecycleLike } from '../../common/ticketStatusPicker.js';
-import { boardCategoryOffersCreate, buildTicketBoard, cleanAgentName, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority, filterBoardCards, groupLifecycleStatuses, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, resolveRememberedTicketView, ticketViewsOf, updateBoardModeKeys, updateTicketViewKeys } from '../../common/ticketBoardModel.js';
+import { boardCategoryOffersCreate, buildTicketBoard, collectBoardLabels, countSubtasks, describeBoardCardMeta, describeBoardPriority, filterBoardCards, groupLifecycleStatuses, isBoardFilterActive, ITicketBoard, OTHER_BOARD_GROUP, parseBoardModeKeys, pluralize, resolveRememberedTicketView, ticketViewsOf, updateBoardModeKeys, updateTicketViewKeys } from '../../common/ticketBoardModel.js';
 
 function lifecycle(mapping: { [status: string]: CanonicalStatusCategory }): IStatusLifecycleLike {
 	return {
@@ -163,8 +163,6 @@ suite('ticketBoardModel', () => {
 		assert.deepStrictEqual(describeBoardCardMeta({ subtasks: none }), { kind: 'none', text: '' });
 		assert.strictEqual(pluralize(1, 'status', 'statuses'), '1 status');
 		assert.strictEqual(pluralize(3, 'status', 'statuses'), '3 statuses');
-		assert.strictEqual(cleanAgentName(' None '), undefined);
-		assert.strictEqual(cleanAgentName('`Coder`'), 'Coder');
 	});
 
 	test('UI-116: views of a ticket and the remembered view', () => {

@@ -14,7 +14,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { stringifyYaml } from '../../../customModules/common/templateYaml.js';
 import { ISqliteTableOperationOptions, ISqliteTableOperationResult } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
@@ -86,7 +85,7 @@ suite('anyagent_operate_ticket_table: Write changes to the database automaticall
 		};
 		const instantiation = { invokeFunction: (fn: (accessor: { get: () => unknown }) => unknown) => fn({ get: () => runtime }) } as unknown as IInstantiationService;
 		engine = new TicketDataEngine(
-			fileService, wsService, { getAgents: async () => [] } as unknown as IAgentsManagerService, instantiation,
+			fileService, wsService, instantiation,
 			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
 		);
 	});

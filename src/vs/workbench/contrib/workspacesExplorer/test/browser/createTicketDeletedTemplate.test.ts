@@ -15,7 +15,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
 import { getAnyAgentGlobalFolders } from '../../../customModules/common/anyagentGlobalPaths.js';
 import { recordDeletedGlobalTemplates } from '../../../customModules/common/deletedTemplates.js';
@@ -62,7 +61,7 @@ suite('CI-124-T createTicket and deleted templates', () => {
 			createResourceUnderWorkspace: async (o: unknown) => { created.push(o); return { uri: URI.joinPath(ws, 'DEL-0001') }; }
 		} as unknown as IWorkspacesExplorerService;
 		engine = new TicketDataEngine(
-			fileService, wsService, { getAgents: async () => [] } as unknown as IAgentsManagerService, {} as IInstantiationService,
+			fileService, wsService, {} as IInstantiationService,
 			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
 		);
 	});

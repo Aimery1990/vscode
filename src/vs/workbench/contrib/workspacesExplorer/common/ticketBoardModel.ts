@@ -330,9 +330,3 @@ export function describeBoardCardMeta(card: { readonly failure?: unknown; readon
 export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
 	return `${count} ${count === 1 ? singular : plural}`;
 }
-
-/** The value of a ticket.md metadata field that names an agent, or undefined for empty / None. */
-export function cleanAgentName(raw: string | undefined): string | undefined {
-	const v = (raw ?? '').trim().replace(/^[`'"]+|[`'"]+$/g, '').trim();
-	return v && v.toLowerCase() !== 'none' && v.toLowerCase() !== 'n/a' ? v : undefined;
-}

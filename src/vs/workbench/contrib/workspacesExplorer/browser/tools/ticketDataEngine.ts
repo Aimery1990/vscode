@@ -8,9 +8,6 @@ import { basename, dirname, isEqual, relativePath } from '../../../../../base/co
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceChildItem, IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
-import { IAgentCredentialService, IAgentsManagerService, isNonChatModelId } from '../../../agentsManager/common/agentsManager.js';
-import { AGENT_SYSTEM_PROMPT_KEY, AgentProfileField, agentProfileFieldOfPath, applyAgentProfileUpdate, IAgentModelPick, IAgentProfileUpdateResult } from '../../common/agentProfile.js';
-import { agentModelChoices, isAgentTicketContent, syncAgentRegistry } from '../agentProfileOps.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ISqliteTableOperationOptions, ISqliteTableOperationResult, ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { createPendingTableDbWrite, decideTableDbWrite, effectiveTableAutoWriteDb, IPendingTableDbWrite, isExplicitTableDbOperation, parsePendingTableDbWrites, pendingTableDbWriteMessage, planOperateTableDbWrite, rowsAfterConfirmedWrite, TableDbWriteState } from '../../../customModules/common/tableDbWrite.js';
@@ -29,7 +26,7 @@ import { readTicketFileResolved } from '../ticketFieldFiles.js';
 import { ITicketChangeRecord, parseTicketChangeRecords, ticketChangeRecordMatchesField } from '../../common/ticketChangeLog.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { coerceTicketLabelsInput, hasTicketLabel, isDefinedLabel, ITicketLabelDefinition } from '../../common/ticketLabels.js';
-import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setCurrentAiAgentLine, setTicketLabelsLine, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
+import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setTicketLabelsLine, setTicketStatusLine } from '../../common/workspaceLifecycle.js';
 import { IParsedTicketMd, parseTicketMdForTools } from '../../common/ticketMdToolParse.js';
 import { isIndependentValue, setIndependentFromParentLine } from '../../common/ticketFollowChildren.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
@@ -220,7 +217,6 @@ export interface ICreateTicketToolOptions {
 	/** Label names (workspace labels; unknown names are kept and shown neutral). */
 	labels?: string[];
 	ticket_prompt?: string;
-	assigned_agent?: string;
 	link_to?: string;
 	/** CI-136: absolute paths of local files copied into the new ticket's attachments/ folder (and put on its Attachment card). */
 	attachments?: string[];
@@ -412,7 +408,6 @@ const STANDARD_UPDATE_PATHS = [
 	'/Description', 'Description', '/README/Description',
 	'/Status', '/Attributes/Status', 'Status',
 	'/Priority', '/Attributes/Priority', 'Priority',
-	'/Current AI Agent', '/Attributes/Current AI Agent',
 	'/Instructions/Ticket Prompt', '/Ticket Prompt',
 	'/Instructions/Ticket Type Prompt', '/Ticket Type Prompt',
 	'/Instructions/Instruction Notes', '/Instruction Notes', '/Instructions'
@@ -463,7 +458,6 @@ export class TicketDataEngine {
 	constructor(
 		@IFileService private readonly fileService: IFileService,
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
-		@IAgentsManagerService private readonly agentsManagerService: IAgentsManagerService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IPathService private readonly pathService: IPathService,
 		@IStorageService private readonly storageService: IStorageService
@@ -717,24 +711,6 @@ export class TicketDataEngine {
 		if (found) {
 			const paths = await this._checkFolderForTicketPaths(found.uri);
 			if (paths) { return paths; }
-		}
-
-		// 8. Direct agents manager check if target matches a registered agent
-		if (this.agentsManagerService) {
-			try {
-				const agents = await this.agentsManagerService.getAgents();
-				const matchedAgent = agents.find(a => {
-					const fName = a.folderPath ? a.folderPath.split(/[/\\]/).filter(Boolean).pop() : '';
-					return (fName && fName === ticketIdOrPath) ||
-						(a.id && a.id === ticketIdOrPath) ||
-						(a.name && (a.name === ticketIdOrPath || a.name.toLowerCase() === ticketIdOrPath.toLowerCase()));
-				});
-				if (matchedAgent && matchedAgent.folderPath) {
-					const agentFolderUri = URI.file(matchedAgent.folderPath);
-					const paths = await this._checkFolderForTicketPaths(agentFolderUri);
-					if (paths) { return paths; }
-				}
-			} catch { }
 		}
 
 		// 9. Intelligent Sequence / Type / Fuzzy matching (e.g. "job 0001", "job 1", "0001", "job-0001", "#1", title match).
@@ -1254,7 +1230,7 @@ export class TicketDataEngine {
 		const value = this._extractFieldByPath(fullData, fieldPath);
 		if (value === undefined) {
 			const custom = Object.keys((fullData.self_defined_data as IJsonObject | undefined) || {});
-			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Current AI Agent, /Ticket Path, /Parent Ticket Path, /Parent Ticket ID, /Link To, /Linked By, /Depends On, /Run After Dependencies, /Run After Children${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
+			throw new Error(`Field '${fieldPath}' does not exist on ticket ${fullData.ticket_id} (${fullData.ticket_path}). Readable fields: /Status, /Priority, /Title, /Description, /Labels, /Ticket Path, /Parent Ticket Path, /Parent Ticket ID, /Link To, /Linked By, /Depends On, /Run After Dependencies, /Run After Children${custom.length > 0 ? `, ${custom.map(k => `/Custom/${k}`).join(', ')}` : ''}. Omit field_path to read the whole ticket.`);
 		}
 		return value;
 	}
@@ -1327,7 +1303,6 @@ export class TicketDataEngine {
 			status: parsedTicket.status || 'Todo',
 			priority: parsedTicket.priority || 'Medium',
 			labels: parsedTicket.labels,
-			current_ai_agent: parsedTicket.currentAiAgent || 'None',
 			parent_ticket_path: parentTicketPath,
 			parent_ticket_id: parentTicketId,
 			children: discoveredChildren,
@@ -1468,7 +1443,6 @@ export class TicketDataEngine {
 			status: initialStatus,
 			priority: options.priority || 'Medium',
 			labels,
-			assignedAgentName: options.assigned_agent || 'None',
 			linkTo: 'None',
 			ticketPrompt: options.ticket_prompt,
 			customMetadata,
@@ -1840,22 +1814,7 @@ export class TicketDataEngine {
 			throw new Error(`Nothing was changed: ${placePaths.map(p => `'${p}'`).join(', ')} cannot be written. A ticket's parent is the folder that contains it and its children are the ticket folders inside it; to give a ticket a new parent (which rewrites its Ticket Path), use anyagent_move_ticket (moveTicket) with target_parent_id.`);
 		}
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.ticket_id);
-		let paths = wsUri ? await this.resolveTicketPaths(wsUri, options.ticket_id) : undefined;
-
-		if (!paths && this.agentsManagerService) {
-			try {
-				const agents = await this.agentsManagerService.getAgents();
-				const matchedAgent = agents.find(a => {
-					const fName = a.folderPath ? a.folderPath.split(/[/\\]/).filter(Boolean).pop() : '';
-					return (fName && fName === options.ticket_id) ||
-						(a.id && a.id === options.ticket_id) ||
-						(a.name && (a.name === options.ticket_id || a.name.toLowerCase() === options.ticket_id.toLowerCase()));
-				});
-				if (matchedAgent && matchedAgent.folderPath) {
-					paths = await this._checkFolderForTicketPaths(URI.file(matchedAgent.folderPath));
-				}
-			} catch { }
-		}
+		const paths = wsUri ? await this.resolveTicketPaths(wsUri, options.ticket_id) : undefined;
 
 		if (!paths) {
 			if (!wsUri) { throw new Error(`Workspace '${options.workspace_id}' not found.`); }
@@ -1866,14 +1825,7 @@ export class TicketDataEngine {
 		// skipped silently while the call still reported success. Checked before anything is written.
 		const updates: Record<string, unknown> = {};
 		const unknownPaths: string[] = [];
-		// UI-100: an agent's AI Model / Agent Role / System Prompt (the same writer as the agent page's hand editors)
-		const agentProfileUpdates: [AgentProfileField, unknown][] = [];
 		for (const [rawPath, rawVal] of Object.entries(options.updates || {})) {
-			const agentField = normalizeTicketUpdatePath(rawPath) === undefined ? agentProfileFieldOfPath(rawPath) : undefined;
-			if (agentField) {
-				agentProfileUpdates.push([agentField, rawVal]);
-				continue;
-			}
 			const special = ['/Labels', 'Labels', '/Attributes/Labels', '/Independent from Parent', 'Independent from Parent', '/Attributes/Independent from Parent', ...RUN_AFTER_DEPENDENCIES_PATHS, ...RUN_AFTER_CHILDREN_PATHS].find(k => k.toLowerCase() === rawPath.trim().toLowerCase());
 			const known = special ?? normalizeTicketUpdatePath(rawPath);
 			if (known === undefined) {
@@ -1883,7 +1835,7 @@ export class TicketDataEngine {
 			}
 		}
 		if (unknownPaths.length > 0) {
-			throw new Error(`Nothing was changed on ticket ${paths.ticketId}: unknown field path(s) ${unknownPaths.map(u => `'${u}'`).join(', ')}. Use /Title, /Description, /Status, /Priority, /Current AI Agent, /Labels, /Instructions/Ticket Prompt, /Instructions/Ticket Type Prompt, /Instructions/Instruction Notes or /Custom/<field> (an agent also has /Attributes/AI Model, /Attributes/Agent Role and /Instructions/System Prompt).`);
+			throw new Error(`Nothing was changed on ticket ${paths.ticketId}: unknown field path(s) ${unknownPaths.map(u => `'${u}'`).join(', ')}. Use /Title, /Description, /Status, /Priority, /Labels, /Instructions/Ticket Prompt, /Instructions/Ticket Type Prompt, /Instructions/Instruction Notes or /Custom/<field>.`);
 		}
 		const ticketPath = wsUri ? this._ticketPathOf(wsUri, paths.folderUri) : paths.folderUri.fsPath;
 
@@ -1952,41 +1904,7 @@ export class TicketDataEngine {
 		if (options.run_after_children !== undefined) {
 			runAfterChildren = coerceRunAfterInput(options.run_after_children);
 		}
-		let agentRegistry: IAgentProfileUpdateResult['registry'] | undefined;
-		if (agentProfileUpdates.length > 0) {
-			if (!isAgentTicketContent(ticketContent)) {
-				throw new Error(`Nothing was changed on ticket ${paths.ticketId}: ${agentProfileUpdates.map(([f]) => `'${f}'`).join(', ')} belong(s) to an agent and ${paths.ticketId} is not an agent.`);
-			}
-			let credentials: IAgentCredentialService | undefined;
-			try {
-				credentials = this.instantiationService?.invokeFunction?.(accessor => accessor.get(IAgentCredentialService));
-			} catch {
-				credentials = undefined; // no credential service: typed model ids are still accepted
-			}
-			const choices = await agentModelChoices(credentials);
-			let nextTicket = ticketContent;
-			let nextInstruction = instructionContent;
-			const registry: { model?: IAgentModelPick; role?: string; systemPrompt?: string } = {};
-			for (const [field, rawVal] of agentProfileUpdates) {
-				// CI-121: the System Prompt is prose (one list item per line)
-				const value = field === AGENT_SYSTEM_PROMPT_KEY && textNormalized ? normalizeItemLinesValue(rawVal, '/Instructions/System Prompt', textNormalized) : rawVal;
-				let r: IAgentProfileUpdateResult;
-				try {
-					r = applyAgentProfileUpdate({ ticketMd: nextTicket, instructionMd: nextInstruction, field, value, choices, isNonChatModelId });
-				} catch (err) {
-					throw new Error(`Nothing was changed on ticket ${paths.ticketId}: ${(err as Error).message}`);
-				}
-				nextTicket = r.ticketMd;
-				nextInstruction = r.instructionMd;
-				Object.assign(registry, r.registry);
-			}
-			ticketModified ||= nextTicket !== ticketContent;
-			instructionModified ||= nextInstruction !== instructionContent;
-			ticketContent = nextTicket;
-			instructionContent = nextInstruction;
-			agentRegistry = registry;
-		}
-		if (Object.keys(updates).length === 0 && newLabels === undefined && independent === undefined && runAfterDependencies === undefined && runAfterChildren === undefined && agentProfileUpdates.length === 0) {
+		if (Object.keys(updates).length === 0 && newLabels === undefined && independent === undefined && runAfterDependencies === undefined && runAfterChildren === undefined) {
 			throw new Error('Nothing to update: pass `updates` (path -> value), `labels`, `independent_from_parent`, `run_after_dependencies` and / or `run_after_children`.');
 		}
 		if (runAfterDependencies !== undefined || runAfterChildren !== undefined) {
@@ -2061,13 +1979,6 @@ export class TicketDataEngine {
 					ticketModified = true;
 				}
 			}
-			// 5. Current AI Agent
-			else if (path === '/Current AI Agent' || path === '/Attributes/Current AI Agent') {
-				const agentVal = rawVal || 'None';
-				// UI-98: the same line edit as the ticket page's Current AI Agent picker (adds the line when missing)
-				ticketContent = setCurrentAiAgentLine(ticketContent, String(agentVal));
-				ticketModified = true;
-			}
 			// 6. Prompts in instruction.md
 			else if (path === '/Instructions/Ticket Prompt' || path === '/Ticket Prompt') {
 				// CI-121: a multi-line prompt is kept as continuation lines (the old ones are replaced, not left behind)
@@ -2128,9 +2039,6 @@ export class TicketDataEngine {
 		}
 		if (instructionModified) {
 			await writeTicketFile(this.fileService, paths.instructionMdUri, instructionContent, 'AI Agent');
-		}
-		if (agentRegistry) {
-			await syncAgentRegistry(this.agentsManagerService, paths.folderUri, agentRegistry);
 		}
 
 		// Sync .agents/entity_snapshot.json if present (e.g. Workflows or snapshots)
@@ -2198,7 +2106,6 @@ export class TicketDataEngine {
 				'worklog.md'
 			].filter(Boolean),
 			applied_updates: updates,
-			...(agentRegistry ? { agent_profile: { ...(agentRegistry.model ? { ai_model: agentRegistry.model.modelId, ai_provider: agentRegistry.model.providerId } : {}), ...(agentRegistry.role !== undefined ? { agent_role: agentRegistry.role } : {}), ...(agentRegistry.systemPrompt !== undefined ? { system_prompt: agentRegistry.systemPrompt } : {}) } } : {}),
 			...(newCustomFields.length > 0 ? {
 				new_custom_fields: newCustomFields,
 				new_custom_fields_note: `Value(s) stored under new key(s) ${newCustomFields.map(k => `'${k}'`).join(', ')}: this ticket's template does not define such a card${paths.ticketType ? ` (type '${paths.ticketType}')` : ''}. They are shown as extra cards only on a ticket without a template or of a built-in type; runs see them as {key}.`
@@ -3035,7 +2942,7 @@ export class TicketDataEngine {
 
 	private _extractFieldByPath(data: unknown, path: string): unknown {
 		// CI-53: field names match case-insensitively and with spaces as underscores ('/Attributes/Status' -> status,
-		// '/Current AI Agent' -> current_ai_agent); '/Attributes/Status' returned nothing before.
+		// '/Ticket Path' -> ticket_path); '/Attributes/Status' returned nothing before.
 		const norm = (k: string): string => k.trim().toLowerCase().replace(/[\s-]+/g, '_');
 		const prop = (obj: unknown, key: string): unknown => {
 			if (!obj || typeof obj !== 'object') { return undefined; }

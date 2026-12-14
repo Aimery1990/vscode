@@ -15,7 +15,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
 import { stringifyYaml } from '../../../customModules/common/templateYaml.js';
@@ -80,7 +79,7 @@ suite('AI ticket tools: one list item per line in prose inputs (CI-121, ANYAG-03
 			createResourceUnderWorkspace: async (o: { description?: string; ticketPrompt?: string; customMetadata?: Record<string, string> }) => { created.push(o); return { uri: folder('TXT-0020') }; }
 		} as unknown as IWorkspacesExplorerService;
 		engine = new TicketDataEngine(
-			fileService, wsService, { getAgents: async () => [] } as unknown as IAgentsManagerService, {} as IInstantiationService,
+			fileService, wsService, {} as IInstantiationService,
 			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
 		);
 	});

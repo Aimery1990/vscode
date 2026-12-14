@@ -30,7 +30,24 @@ import { parseTemplateYaml, stringifyYaml } from './templateYaml.js';
  */
 
 /** The built-in ticket types that have a template (canonical order, as in the new-ticket picker). */
-export const BUILT_IN_TEMPLATE_IDS: readonly string[] = ['job', 'task', 'project', 'case', 'agent', 'issue', 'analysis', 'note'];
+export const BUILT_IN_TEMPLATE_IDS: readonly string[] = ['job', 'task', 'project', 'case', 'issue', 'analysis', 'note'];
+
+/**
+ * CI-151: ticket types that were removed from the app. "AI Agent" (`agent`) was a built-in template with the same name
+ * as the AI Agent component, so it was retired together with the Agents view. A template file of a retired type left
+ * on disk is not listed (template library, new-ticket picker, AI tools), not regenerated and never deleted by the app;
+ * existing tickets of the type still open as normal tickets.
+ */
+export const RETIRED_TEMPLATE_IDS: readonly string[] = ['agent'];
+
+/** The error for an attempt to create a ticket of a retired type (UI and AI tools). */
+export const RETIRED_TICKET_TYPE_CREATE_ERROR = 'Nothing was created: the "AI Agent" ticket type (agent) was removed. To run an AI model inside a ticket, add the AI Agent component to a ticket of another type.';
+
+/** True when `id` is the id of a retired ticket type (any case). */
+export function isRetiredTemplateId(id: string | undefined | null): boolean {
+	const lower = (id || '').trim().toLowerCase();
+	return !!lower && RETIRED_TEMPLATE_IDS.includes(lower);
+}
 
 /** The Custom Modules category that lists the built-in templates (reserved: no user category may use this name). */
 export const BUILT_IN_TEMPLATE_CATEGORY = 'Built-in';
@@ -43,7 +60,6 @@ export const BUILT_IN_TYPE_DEFINITIONS: Readonly<Record<string, string>> = {
 	task: 'A Task represents a specific, actionable unit of engineering work.',
 	workflow: 'A Workflow coordinates automated execution nodes and AI pipelines.',
 	case: 'A Case encapsulates specific test scenarios, verification runs, or business cases.',
-	agent: 'An AI Agent represents an autonomous role-based assistant entity.',
 	issue: 'An Issue tracks defects, bugs, and incident remediation items.',
 	analysis: 'An Analysis stores diagnostic findings, telemetry, and architectural studies.',
 	note: 'A Note stores unstructured research, memos, and knowledge-base items.',
@@ -60,7 +76,6 @@ export const BUILT_IN_TYPE_PROMPTS: Readonly<Record<string, string>> = {
 	project: 'A project coordinates architecture, modules, implementation code, and verification.',
 	task: 'A task is an actionable unit of engineering work. Implement changes cleanly and verify.',
 	workflow: 'A workflow executes automated nodes, transitions, and AI pipelines.',
-	agent: 'An AI agent operates autonomously following role constraints and tools.',
 	case: 'A case verifies business scenarios, validation runs, and test plans.',
 	issue: 'An issue tracks defects, root causes, and remediation actions.',
 	analysis: 'An analysis documents architectural telemetry, research, and diagnostic findings.',
@@ -77,7 +92,6 @@ const BUILT_IN_TEMPLATE_LOOK: Readonly<Record<string, { readonly name: string; r
 	task: { name: 'Task', icon: 'checklist', color: '#a78bfa' },
 	project: { name: 'Project', icon: 'project', color: '#60a5fa' },
 	case: { name: 'Case', icon: 'beaker', color: '#f472b6' },
-	agent: { name: 'AI Agent', icon: 'robot', color: '#38bdf8' },
 	issue: { name: 'Issue', icon: 'bug', color: '#ef4444' },
 	analysis: { name: 'Analysis', icon: 'graph', color: '#34d399' },
 	note: { name: 'Note', icon: 'book', color: '#2dd4bf' }

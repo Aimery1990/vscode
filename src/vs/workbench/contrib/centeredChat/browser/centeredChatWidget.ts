@@ -120,7 +120,6 @@ function getTypeColorInfo(typeStr: string | undefined): { text: string; bg: stri
 		task: { text: '#a78bfa', bg: 'rgba(167, 139, 250, 0.14)', border: 'rgba(167, 139, 250, 0.3)' },
 		project: { text: '#60a5fa', bg: 'rgba(96, 165, 250, 0.14)', border: 'rgba(96, 165, 250, 0.3)' },
 		workflow: { text: '#2dd4bf', bg: 'rgba(45, 212, 191, 0.14)', border: 'rgba(45, 212, 191, 0.3)' },
-		agent: { text: '#f472b6', bg: 'rgba(244, 114, 182, 0.14)', border: 'rgba(244, 114, 182, 0.3)' },
 		case: { text: '#a3e635', bg: 'rgba(163, 230, 53, 0.14)', border: 'rgba(163, 230, 53, 0.3)' },
 		issue: { text: '#f87171', bg: 'rgba(248, 113, 113, 0.14)', border: 'rgba(248, 113, 113, 0.3)' },
 		analysis: { text: '#34d399', bg: 'rgba(52, 211, 153, 0.14)', border: 'rgba(52, 211, 153, 0.3)' },
@@ -1215,26 +1214,6 @@ export class CenteredChatWidget extends Disposable {
 					const opt = append(select, $('option', { value: pr }, pr)) as HTMLOptionElement;
 					if (pr.toLowerCase() === currentVal.toLowerCase()) { opt.selected = true; }
 				});
-				select.onchange = () => { locator.interactiveModifiedValue = select.value; };
-				select.onkeydown = (e) => {
-					if (e.key === 'Enter') {
-						e.preventDefault();
-						locator.interactiveModifiedValue = select.value;
-						this.sendMessage();
-					}
-				};
-			} else if (fType === 'agent') {
-				const select = append(editorBox, $('select.monaco-select-box', {
-					style: 'width: 100%; padding: 4px 8px; font-size: 11.5px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.35); color: #fff; cursor: pointer; box-sizing: border-box;'
-				})) as HTMLSelectElement;
-				append(select, $('option', { value: '' }, 'None (Unassigned)'));
-				const optionsList = (locator.options || (activeNode ? activeNode.options : [])) as Array<{ id: string; name?: string }> | undefined;
-				if (optionsList && Array.isArray(optionsList)) {
-					optionsList.forEach(ag => {
-						const opt = append(select, $('option', { value: ag.id || ag.name }, ag.name || ag.id)) as HTMLOptionElement;
-						if (!isNoneOrUnassigned && (ag.id === currentVal || ag.name === currentVal)) { opt.selected = true; }
-					});
-				}
 				select.onchange = () => { locator.interactiveModifiedValue = select.value; };
 				select.onkeydown = (e) => {
 					if (e.key === 'Enter') {

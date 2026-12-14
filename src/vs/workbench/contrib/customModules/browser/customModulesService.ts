@@ -31,7 +31,7 @@ import { recordDeletedGlobalTemplates } from '../common/deletedTemplates.js';
 import { globalTemplateHistoryDir, ITemplateSavePlan, prepareTemplateSave, savedVersionHashOf, setTemplateSource, templateContentHash, templateHistoryDir, templateSourceOf } from '../common/templateVersions.js';
 import { templateVersionOf } from '../common/templateSnapshot.js';
 import { assertAnyAgentWriteAllowed, isAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
-import { getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
+import { getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, isRetiredTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 
 /** Moved to `common/templateYaml.ts` (CI-84); re-exported for existing callers. */
@@ -64,7 +64,6 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		{ id: 'note', name: 'Note', icon: 'book', color: '#f59e0b', storageScope: 'global', description: 'System pre-configured Note module.' },
 		{ id: 'workflow', name: 'Workflow', icon: 'github-action', color: '#8b5cf6', storageScope: 'global', description: 'System pre-configured Workflow module.' },
 		{ id: 'case', name: 'Case', icon: 'beaker', color: '#ec4899', storageScope: 'global', description: 'System pre-configured Case module.' },
-		{ id: 'agent', name: 'Agent', icon: 'robot', color: '#06b6d4', storageScope: 'global', description: 'System pre-configured Agent module.' },
 		{ id: 'issue', name: 'Issue', icon: 'bug', color: '#ef4444', storageScope: 'global', description: 'System pre-configured Issue module.' },
 		{ id: 'analysis', name: 'Analysis', icon: 'graph', color: '#14b8a6', storageScope: 'global', description: 'System pre-configured Analysis module.' }
 	];
@@ -286,7 +285,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 						if (!child.isDirectory && (child.name.endsWith('.yaml') || child.name.endsWith('.yml'))) {
 							try {
 								const mod = await this._readYamlFile<ICustomModule>(child.resource);
-								if (mod && mod.id) {
+								// CI-151: a leftover template of a retired type (e.g. the old "AI Agent") is not listed
+								if (mod && mod.id && !isRetiredTemplateId(mod.id)) {
 									if (typeof mod.description !== 'string') {
 										mod.description = '';
 									}
@@ -331,7 +331,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 								if (!child.isDirectory && (child.name.endsWith('.yaml') || child.name.endsWith('.yml'))) {
 									try {
 										const mod = await this._readYamlFile<ICustomModule>(child.resource);
-										if (mod && mod.id) {
+										if (mod && mod.id && !isRetiredTemplateId(mod.id)) {
 											const idLower = mod.id.toLowerCase();
 											// CI-84: the first workspace copy found wins over the global template (unless preferGlobal)
 											if (!workspaceIds.has(idLower) && (!modulesMap.has(idLower) || !options?.preferGlobal)) {
@@ -476,8 +476,9 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 					if (stat.children) {
 						for (const child of stat.children) {
 							const id = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
-							// CI-112: built-in templates are never deleted (also when a caller's list leaves them out)
-							if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id)) {
+							// CI-112: built-in templates are never deleted (also when a caller's list leaves them out);
+							// CI-151: neither is a leftover template of a retired type (it is not listed, so never in the list)
+							if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id) && !isRetiredTemplateId(id)) {
 								await this.fileService.del(child.resource);
 								anyChanged = true;
 							}
@@ -494,8 +495,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 						if (stat.children) {
 							for (const child of stat.children) {
 								const id = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
-								// CI-112: built-in templates are never deleted (also when a caller's list leaves them out)
-								if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id)) {
+								// CI-112 / CI-151: built-in templates and leftovers of retired types are never deleted
+								if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id) && !isRetiredTemplateId(id)) {
 									await this.fileService.del(child.resource);
 									anyChanged = true;
 								}

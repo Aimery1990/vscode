@@ -1308,7 +1308,6 @@ const SYSTEM_MODULE_DEFAULT_ICONS: Record<string, ThemeIcon> = {
 	'task': Codicon.checklist,
 	'workflow': Codicon.githubAction,
 	'case': Codicon.beaker,
-	'agent': Codicon.robot,
 	'issue': Codicon.bug,
 	'analysis': Codicon.graph,
 	'note': Codicon.book,
@@ -1384,12 +1383,7 @@ export interface IBaseEntitySnapshot {
 	linkedBy?: string;
 	attachments?: string[];
 	belongsToWorkspaceUri?: string;
-
-	// Specialized properties for AI Agent
-	systemPrompt?: string;
-	role?: string;
-	modelName?: string;
-	avatarIcon?: string;
+	/** Where the entity belongs (e.g. the workspace name shown for a workflow). */
 	scopeType?: string;
 	scopeId?: string;
 	scopeName?: string;

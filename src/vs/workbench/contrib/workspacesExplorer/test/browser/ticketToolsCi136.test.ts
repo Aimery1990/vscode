@@ -14,7 +14,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
 import { stringifyYaml } from '../../../customModules/common/templateYaml.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
@@ -126,7 +125,7 @@ suite('CI-136 ticket tools: code does what the tool reference says (B1)', () => 
 			setEntityStatus: async () => { }
 		} as unknown as IWorkspacesExplorerService;
 		engine = new TicketDataEngine(
-			fileService, wsService, { getAgents: async () => [] } as unknown as IAgentsManagerService, {} as IInstantiationService,
+			fileService, wsService, {} as IInstantiationService,
 			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
 		);
 	});

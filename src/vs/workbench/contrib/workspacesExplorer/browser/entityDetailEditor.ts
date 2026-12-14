@@ -56,7 +56,7 @@ import { decideAttachment, decideMultiline, decideSwitch, listSubFieldKind, TYPE
 import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, OUTPUT_DOWNLOAD_TOOLTIP, outputDownloadFileName } from '../common/outputDownload.js';
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { dirname, basename, isEqual } from '../../../../base/common/resources.js';
-import { IAgentsManagerService, IAgentItem, IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -68,13 +68,11 @@ import { DEPENDS_ON_FIELD_KEY, parseDependsOnEntries } from '../common/ticketDep
 import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
 import { IWorkspaceTicket, RelationRefResolution, relationEditorError, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
 import { buildTicketRelationChips, markTicketRelationChipOtherWorkspace, TICKET_RELATION_CHIP_CSS } from './ticketRelationChips.js';
-import { AGENT_MODEL_FIELD_KEY, AGENT_PROVIDER_FIELD_KEY, AGENT_ROLE_FIELD_KEY, AGENT_SYSTEM_PROMPT_KEY, AgentProfileField, AgentProfileValidationError, inferProviderIdOfModel, readAgentProfileFiles } from '../common/agentProfile.js';
-import { agentModelChoices, writeAgentProfileField } from './agentProfileOps.js';
 import { addDynamicListEntry, DynamicListEntry, dynamicListSubFieldLabels, removeDynamicListEntry, renameDynamicListEntry } from '../common/dynamicListEdit.js';
 import { parseVoiceNoteValue, setVoiceNoteTranscript } from '../common/voiceNoteEdit.js';
 import { addAttachmentEntries, attachmentFileNameOf, IAttachmentEntry, removeAttachmentEntry, uniqueAttachmentName } from '../common/attachmentFieldEdit.js';
-import { ITicketPickSetup, ITicketPopover, showTextValueEditor, showTicketRelationEditor, showValuePicker, ticketPickGroupLabel } from './ticketRelationEditor.js';
-import { setCurrentAiAgentLine, STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
+import { ITicketPickSetup, ITicketPopover, showTextValueEditor, showTicketRelationEditor, ticketPickGroupLabel } from './ticketRelationEditor.js';
+import { STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 import { DEPENDS_ON_PANEL_TEXT, FOLLOW_CHILDREN_PANEL_TEXT } from '../common/ticketCompletionRule.js';
 import { AUTO_RUN_STATUS_HINT, isRunAfterOn, RUN_AFTER_CHILDREN_FIELD_KEY, RUN_AFTER_CHILDREN_LABEL, RUN_AFTER_DEPENDENCIES_FIELD_KEY, RUN_AFTER_DEPENDENCIES_LABEL, setRunAfterChildrenLine, setRunAfterDependenciesLine } from '../common/ticketAutoRun.js';
@@ -131,7 +129,7 @@ import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from 
 import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { renderVariableTable } from '../../customModules/browser/variableTableView.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
-import { isBuiltInTemplate } from '../../customModules/common/builtInTemplates.js';
+import { isBuiltInTemplate, isRetiredTemplateId } from '../../customModules/common/builtInTemplates.js';
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
@@ -1174,27 +1172,8 @@ interface IParsedTicketData {
 	metadata: { [key: string]: string };
 	readmeNotes: string;
 	instructionNotes: string;
-	/** UI-100: an agent's System Prompt as stored in its instruction.md (undefined: not stored there). */
-	agentSystemPrompt?: string;
 	/** `kind: 'workflow'`: the segment is a workflow (opens the workflow editor), known from where it comes from. */
 	breadcrumbSegments?: Array<{ label: string; uri?: string; kind?: 'workflow' }>;
-}
-
-/**
- * UI-100: the AI Model / Provider / Agent Role / System Prompt an agent's page shows. The agent's files come first
- * (the hand editors and the AI tool write there), then the registered agent (Agents view), then older metadata keys.
- */
-function agentProfileView(data: IParsedTicketData, agent: IAgentItem | undefined): { model: string; providerId: string; role: string; systemPrompt: string } {
-	const meta = data.metadata || {};
-	const usable = (v: string | undefined) => v && v.trim() && !/^none$/i.test(v.trim()) ? v.trim() : undefined;
-	const fileModel = usable(meta[AGENT_MODEL_FIELD_KEY]);
-	const fileProvider = usable(meta[AGENT_PROVIDER_FIELD_KEY]);
-	const model = fileModel || agent?.model?.modelId || usable(meta['Model Name']) || usable(meta['Model']) || resolveDefaultModelId(agent?.model?.providerId || fileProvider || meta['Provider'], 'gemini-2.5-flash');
-	const def = getGlobalDefaultModel();
-	const providerId = (fileModel ? fileProvider : undefined) || agent?.model?.providerId || fileProvider || usable(meta['Provider']) || (model === def?.modelId ? def?.providerId : undefined) || inferProviderIdOfModel(model) || 'gemini';
-	const role = usable(meta[AGENT_ROLE_FIELD_KEY]) || agent?.role || usable(meta['Role']) || data.description || '';
-	const systemPrompt = data.agentSystemPrompt || agent?.systemPrompt || usable(meta['System Prompt']) || data.instructionNotes || '';
-	return { model, providerId, role, systemPrompt };
 }
 
 /**
@@ -1378,7 +1357,6 @@ export class EntityDetailEditor extends EditorPane {
 		@IDialogService private readonly _dialogService: IDialogService,
 		@INotificationService private readonly _notificationService: INotificationService,
 		@INativeEnvironmentService private readonly _environmentService: INativeEnvironmentService,
-		@IAgentsManagerService private readonly _agentsManagerService: IAgentsManagerService,
 		@IWorkspacesExplorerService private readonly _workspacesExplorerService: IWorkspacesExplorerService,
 		@IEditorService private readonly _editorService: IEditorService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -3431,7 +3409,8 @@ export class EntityDetailEditor extends EditorPane {
 
 		// Fast-bail only for non-customizable container/file types
 		const builtInTypes = new Set(['workspace', 'folder', 'file']);
-		if (builtInTypes.has(targetId)) {
+		// CI-151: a retired type (the old "AI Agent") has no template any more, also when its file is still on disk
+		if (builtInTypes.has(targetId) || isRetiredTemplateId(targetId)) {
 			return null;
 		}
 
@@ -3740,7 +3719,6 @@ export class EntityDetailEditor extends EditorPane {
 		// CI-95: the previewed template's statuses (none: the system default)
 		this._statusInfo = buildTicketStatusInfo(mod.statuses);
 
-		const agents = this._agentsManagerService ? await this._agentsManagerService.getAgents() : [];
 		const allTickets = await this._loadAllAvailableTickets();
 		const workLogContent = this._previewWorkLog || `## ${new Date().toISOString().split('T')[0]} ${new Date().toTimeString().split(' ')[0].substring(0, 5)}\n\n### Template Preview Initialized\n\n- **Template**: \`${mod.name || mod.id}\`\n- **Fields Configured**: ${Array.isArray(mod.fields) ? mod.fields.length : 0}\n- **Status Stages**: ${Array.isArray(mod.statuses) ? mod.statuses.map(s => s.label || s.id).join(' -> ') : 'Default'}\n`;
 
@@ -3753,7 +3731,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._isRestoringScroll = true;
 
 		this._freestyleSchema = undefined;
-		const { result: content, parts } = collectParts(() => this._buildContent(this._lastParsedData!, workLogContent, [], mod, agents, allTickets));
+		const { result: content, parts } = collectParts(() => this._buildContent(this._lastParsedData!, workLogContent, [], mod, allTickets));
 		this._disposeMediaCleanupFns();
 		this._pageParts = parts;
 		const focusKey = this._captureEditableFocus();
@@ -3988,7 +3966,6 @@ export class EntityDetailEditor extends EditorPane {
 				}
 			}
 
-			const agents = this._agentsManagerService ? await this._agentsManagerService.getAgents() : [];
 			const allTickets = await this._loadAllAvailableTickets();
 
 			// 2.5 Resolve hierarchical breadcrumb segments from root workspace down to current entity
@@ -4035,14 +4012,14 @@ export class EntityDetailEditor extends EditorPane {
 			this._userHasScrolledSinceRender = false;
 			this._isRestoringScroll = true;
 
-			const { result: content, parts } = collectParts(() => this._buildContent(parsed, workLogContent, attachments, customModule, agents, allTickets));
+			const { result: content, parts } = collectParts(() => this._buildContent(parsed, workLogContent, attachments, customModule, allTickets));
 			this._disposeMediaCleanupFns();
 			this._pageParts = parts;
 			const focusKey = this._captureEditableFocus();
 			reset(this._container, ...content);
 			// UI-116: a workflow / Sub-Workflow ticket (also inside its workflow editor) has Board too, and a Workflow view
 			const hasWorkflowView = this._isEmbeddedInWorkflow || isWorkflowTicketType(parsed.ticketType);
-			this._ticketBoard.mount(this._pageParts.layoutContainer, this._entityUri, (parsed.ticketType || '').toLowerCase() !== 'agent', hasWorkflowView ? () => this._showWorkflowView() : undefined);
+			this._ticketBoard.mount(this._pageParts.layoutContainer, this._entityUri, true, hasWorkflowView ? () => this._showWorkflowView() : undefined);
 			this._cardSelection.reapply();
 			this._syncComponentToolbox();
 			this._applySavedScrollPosition(scrollKey);
@@ -5719,7 +5696,7 @@ export class EntityDetailEditor extends EditorPane {
 				// Instruction prompt click
 				const promptContent = target.closest('.instruction-prompt-content') as HTMLElement | null;
 				if (promptContent && !promptContent.getAttribute('data-inline-editing')) {
-					const promptKey = promptContent.getAttribute('data-prompt-key') as 'Ticket Prompt' | 'Ticket Type Prompt' | 'System Prompt';
+					const promptKey = promptContent.getAttribute('data-prompt-key') as 'Ticket Prompt' | 'Ticket Type Prompt';
 					if (promptKey) {
 						e.preventDefault();
 						e.stopPropagation();
@@ -5923,40 +5900,6 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 
-			// 9. Copy System Prompt
-			const copyPromptBtn = target.closest('#copy-system-prompt-btn') as HTMLElement | null;
-			if (copyPromptBtn) {
-				const promptText = copyPromptBtn.getAttribute('data-prompt') || '';
-				if (promptText) {
-					await this._clipboardService.writeText(promptText);
-					this._notificationService.status(localize('promptCopied', "System Prompt copied to clipboard!"), { hideAfter: 3000 });
-				}
-				return;
-			}
-
-			// 10. Assign Task to Agent
-			const assignTaskBtn = target.closest('#agent-assign-task-btn') as HTMLElement | null;
-			if (assignTaskBtn) {
-				const agentId = assignTaskBtn.getAttribute('data-agent-id');
-				const agentName = assignTaskBtn.getAttribute('data-agent-name') || this._lastParsedData?.title || 'AI Agent';
-				if (agentId && this._agentsManagerService) {
-					const taskTitle = await this._quickInputService.input({
-						prompt: `Assign New Task to AI Agent '${agentName}'`,
-						placeHolder: 'e.g. Implement user authentication, Refactor API response handler',
-						validateInput: async (val: string) => val.trim() ? null : 'Task title cannot be empty'
-					});
-					if (taskTitle) {
-						const taskDescription = await this._quickInputService.input({
-							prompt: 'Enter Task Details & Requirements (Optional)',
-							placeHolder: 'e.g. Ensure unit tests pass and work_log is updated.'
-						});
-						await this._agentsManagerService.assignTaskToAgent(agentId, taskTitle, taskDescription || '');
-						this._notificationService.status(`Task '${taskTitle}' assigned to Agent '${agentName}'! Logged in work_log.md.`, { hideAfter: 3000 });
-						await this._resolvePathsAndLoadData();
-					}
-				}
-				return;
-			}
 		});
 
 		this._container.addEventListener('change', async (e: Event) => {
@@ -7036,131 +6979,6 @@ export class EntityDetailEditor extends EditorPane {
 		});
 	}
 
-	/**
-	 * UI-100: saves one profile field of this agent (AI Model, Agent Role, System Prompt) with the writer the AI tool
-	 * uses (validated; recorded in the history as the User; the registered agent is updated too). Returns an error text
-	 * (nothing was written) or undefined.
-	 */
-	private async _saveAgentProfileField(field: AgentProfileField, value: string): Promise<string | undefined> {
-		if (!this._entityUri || !this._ticketFileUri) {
-			return `${field} was not saved: this agent has no ticket files.`;
-		}
-		try {
-			await writeAgentProfileField({
-				fileService: this._fileService,
-				agents: this._agentsManagerService,
-				credentials: this._agentCredentialService(),
-				folder: this._entityUri,
-				ticketMdUri: this._ticketFileUri,
-				instructionMdUri: this._instructionUri ?? URI.joinPath(dirname(this._ticketFileUri), 'instruction.md'),
-				field,
-				value,
-				actor: 'User'
-			});
-		} catch (err) {
-			if (err instanceof AgentProfileValidationError) {
-				return `${field} was not saved: ${err.message}`;
-			}
-			return `Failed to save ${field}: ${(err as Error | undefined)?.message || err}`;
-		}
-		void this._resolvePathsAndLoadData();
-		return undefined;
-	}
-
-	/** UI-100: makes a value element open an editor on click / Enter (the AI sparkle next to it still asks the AI). */
-	private _makeAgentFieldTrigger(el: HTMLElement, label: string, current: string, open: () => void): HTMLElement {
-		el.style.cursor = 'pointer';
-		el.title = `Click to change the ${label}`;
-		el.tabIndex = 0;
-		el.setAttribute('role', 'button');
-		el.setAttribute('aria-haspopup', 'dialog');
-		el.setAttribute('aria-label', `${label}: ${current}. Click to change`);
-		append(el, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronDown), { style: 'font-size: 11px; opacity: 0.75; margin-left: 4px; pointer-events: none;' }));
-		this._wirePickerTrigger(el, open);
-		return el;
-	}
-
-	/** UI-100: AI Model as a click-to-change value: the chat models of the configured providers, or a typed model id. */
-	private _agentModelEditable(el: HTMLElement, model: string): HTMLElement {
-		el.classList.add('agent-model-value');
-		return this._makeAgentFieldTrigger(el, 'AI Model', model, () => {
-			void agentModelChoices(this._agentCredentialService()).then(choices => {
-				if (!el.isConnected) {
-					return;
-				}
-				this._openSidebarPopover(() => showValuePicker({
-					anchor: el,
-					title: 'AI Model',
-					className: 'agent-model-picker',
-					current: model,
-					options: choices.map(c => ({ value: c.modelId, label: c.modelId, detail: c.source })),
-					placeholder: choices.length > 0 ? 'Search or type a model id' : 'Type a model id (no provider configured)',
-					pick: async picked => picked ? this._saveAgentProfileField(AGENT_MODEL_FIELD_KEY, picked) : 'Pick a model.'
-				}));
-			});
-		});
-	}
-
-	/** UI-100: Agent Role as a click-to-change value (one line). */
-	private _agentRoleEditable(el: HTMLElement, role: string): HTMLElement {
-		el.classList.add('agent-role-value');
-		return this._makeAgentFieldTrigger(el, 'Agent Role', role, () => this._openSidebarPopover(() => showTextValueEditor({
-			anchor: el,
-			title: 'Agent Role',
-			className: 'agent-role-editor',
-			value: role,
-			placeholder: 'e.g. Release reviewer',
-			hint: 'One line. The longer text is Role & Purpose.',
-			save: text => this._saveAgentProfileField(AGENT_ROLE_FIELD_KEY, text)
-		})));
-	}
-
-	/** UI-98: Current AI Agent as a click-to-change value (pick an agent, type a name, or Unassigned). */
-	private _buildCurrentAgentValue(current: string | undefined, agents: readonly IAgentItem[], editable: boolean): HTMLElement {
-		const assigned = current && current !== 'None' ? current : '';
-		const value = $('span.meta-view-val.sidebar-value.ticket-current-agent-value', { style: 'display: inline-flex; align-items: center; gap: 6px;' },
-			assigned ? $('span', undefined, assigned) : $('span', { style: 'opacity:0.4;' }, 'Unassigned')
-		);
-		if (!editable) {
-			return value;
-		}
-		value.style.cursor = 'pointer';
-		value.title = 'Click to change the Current AI Agent';
-		value.tabIndex = 0;
-		value.setAttribute('role', 'button');
-		value.setAttribute('aria-haspopup', 'dialog');
-		value.setAttribute('aria-label', `Current AI Agent: ${assigned || 'Unassigned'}. Click to change`);
-		append(value, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronDown), { style: 'font-size: 11px; opacity: 0.75; pointer-events: none;' }));
-		this._wirePickerTrigger(value, () => this._openSidebarPopover(() => showValuePicker({
-			anchor: value,
-			title: 'Current AI Agent',
-			className: 'ticket-current-agent-picker',
-			current: assigned || undefined,
-			options: agents.map(a => ({ value: a.name, label: a.name, detail: a.role || undefined })),
-			unsetLabel: 'Unassigned',
-			placeholder: 'Search or type an agent name',
-			pick: async picked => {
-				const target = this._ticketFileUri;
-				if (!target) {
-					return 'This ticket has no ticket.md: nothing was saved.';
-				}
-				const next = (picked || '').replace(/[\r\n]+/g, ' ').trim() || 'None';
-				try {
-					const content = await this._safeReadFile(target);
-					const updated = setCurrentAiAgentLine(content, next);
-					if (updated !== content) {
-						await writeTicketFile(this._fileService, target, updated, 'User');
-					}
-				} catch (err) {
-					return `Failed to save the Current AI Agent: ${(err as Error | undefined)?.message || err}`;
-				}
-				void this._resolvePathsAndLoadData();
-				return undefined;
-			}
-		})));
-		return value;
-	}
-
 	private _buildLabelsSidebarRow(data: IParsedTicketData): HTMLElement {
 		const labels = parseTicketLabels(data.metadata?.[TICKET_LABELS_FIELD_KEY]);
 		const defs = this._workspaceLabels;
@@ -7629,8 +7447,7 @@ export class EntityDetailEditor extends EditorPane {
 			customMetadata,
 			metadata,
 			readmeNotes: readmeNotesLines.join('\n').trim(),
-			instructionNotes: instNotesLines.join('\n').trim(),
-			agentSystemPrompt: readAgentProfileFiles('', instructionContent).systemPrompt
+			instructionNotes: instNotesLines.join('\n').trim()
 		};
 	}
 
@@ -9256,7 +9073,7 @@ export class EntityDetailEditor extends EditorPane {
 		}, 10);
 	}
 
-	private _enterInstructionPromptInlineEdit(promptEl: HTMLElement, promptKey: 'Ticket Prompt' | 'Ticket Type Prompt' | 'System Prompt'): void {
+	private _enterInstructionPromptInlineEdit(promptEl: HTMLElement, promptKey: 'Ticket Prompt' | 'Ticket Type Prompt'): void {
 		if (promptEl.getAttribute('data-inline-editing') === 'true') {
 			return;
 		}
@@ -9264,9 +9081,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._inlineEditors.add(promptEl);
 
 		const originalContent = Array.from(promptEl.childNodes);
-		const curVal = promptKey === 'System Prompt'
-			? (promptEl.getAttribute('data-current-prompt') ?? '')
-			: promptKey === 'Ticket Prompt' ? (this._lastParsedData?.ticketPrompt || '') : (this._lastParsedData?.typePrompt || '');
+		const curVal = promptKey === 'Ticket Prompt' ? (this._lastParsedData?.ticketPrompt || '') : (this._lastParsedData?.typePrompt || '');
 		clearNode(promptEl);
 
 		const wrapper = document.createElement('div');
@@ -9275,13 +9090,9 @@ export class EntityDetailEditor extends EditorPane {
 
 		const textarea = document.createElement('textarea');
 		textarea.className = 'input-field';
-		textarea.rows = promptKey === 'System Prompt' ? 8 : 5;
+		textarea.rows = 5;
 		textarea.value = curVal;
-		// UI-100: the System Prompt keeps its lines (one numbered item per line)
-		textarea.placeholder = promptKey === 'System Prompt' ? 'Enter the System Prompt, one item per line:\n1. ...\n2. ...' : `Enter ${promptKey}...`;
-		if (promptKey === 'System Prompt') {
-			textarea.classList.add('agent-system-prompt-textarea');
-		}
+		textarea.placeholder = `Enter ${promptKey}...`;
 		textarea.style.cssText = 'width: 100%; box-sizing: border-box; background: var(--vscode-input-background, #1e1e1e); color: var(--vscode-input-foreground, #eee); border: 1px solid var(--vscode-focusBorder, #007acc); border-radius: 6px; padding: 8px 10px; font-size: 12px; font-family: var(--vscode-editor-font-family, inherit); line-height: 1.5; outline: none; resize: vertical;';
 		wrapper.appendChild(textarea);
 
@@ -9316,14 +9127,6 @@ export class EntityDetailEditor extends EditorPane {
 			committed = true;
 			promptEl.removeAttribute('data-inline-editing');
 			const newVal = textarea.value;
-			if (promptKey === 'System Prompt') {
-				const problem = await this._saveAgentProfileField(AGENT_SYSTEM_PROMPT_KEY, newVal);
-				if (problem) {
-					this._notificationService.error(problem);
-					reset(promptEl, ...originalContent);
-				}
-				return;
-			}
 			await this._saveInstructionPromptDirectly(promptKey, newVal);
 		};
 
@@ -10099,7 +9902,6 @@ export class EntityDetailEditor extends EditorPane {
 			task: { text: '#a78bfa', bg: 'rgba(167, 139, 250, 0.2)', border: 'rgba(167, 139, 250, 0.35)' },
 			project: { text: '#60a5fa', bg: 'rgba(96, 165, 250, 0.2)', border: 'rgba(96, 165, 250, 0.35)' },
 			workflow: { text: '#0d9488', bg: 'rgba(13, 148, 136, 0.2)', border: 'rgba(13, 148, 136, 0.35)' },
-			agent: { text: '#f472b6', bg: 'rgba(244, 114, 182, 0.2)', border: 'rgba(244, 114, 182, 0.35)' },
 			case: { text: '#a3e635', bg: 'rgba(163, 230, 53, 0.2)', border: 'rgba(163, 230, 53, 0.35)' },
 			issue: { text: '#ef4444', bg: 'rgba(239, 68, 68, 0.2)', border: 'rgba(239, 68, 68, 0.35)' },
 			analysis: { text: '#34d399', bg: 'rgba(52, 211, 153, 0.2)', border: 'rgba(52, 211, 153, 0.35)' },
@@ -10173,7 +9975,7 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
-	private _buildHierarchyTree(data: IParsedTicketData | undefined, agents: IAgentItem[], allTickets: ILinkableTicket[] = [], customModule?: ITicketTemplateModule | null): ITicketHierarchyNode[] {
+	private _buildHierarchyTree(data: IParsedTicketData | undefined, allTickets: ILinkableTicket[] = [], customModule?: ITicketTemplateModule | null): ITicketHierarchyNode[] {
 		if (!data) { return []; }
 		if (!customModule) { customModule = this._lastCustomModule; }
 		const rootNodes: ITicketHierarchyNode[] = [];
@@ -10195,58 +9997,36 @@ export class EntityDetailEditor extends EditorPane {
 		});
 
 		// 3. Instructions
-		const isAgent = (data.ticketType || '').toLowerCase() === 'agent';
-		const matchingAgent = agents.find(a =>
-			(this._entityUri && a.folderPath && (a.folderPath === this._entityUri.fsPath || a.folderPath.toLowerCase() === this._entityUri.fsPath.toLowerCase())) ||
-			(a.name.toLowerCase() === (data.title || '').toLowerCase()) ||
-			(a.name.toLowerCase() === (data.ticketId || '').toLowerCase()) ||
-			(a.name.toLowerCase() === this._entityName.toLowerCase())
-		);
-
-		const agentView = agentProfileView(data, matchingAgent);
-		const agentModel = agentView.model;
-		const agentPrompt = agentView.systemPrompt || data.ticketPrompt || '';
-		const agentRole = agentView.role || 'AI Agent';
-
 		const instructionChildren: ITicketHierarchyNode[] = [];
-		if (isAgent) {
-			instructionChildren.push({
-				path: '/Instructions/System Prompt',
-				label: 'System Prompt / Persona',
-				fieldType: 'textarea',
-				currentValue: agentPrompt
-			});
-		}
 		instructionChildren.push(
 			{
 				path: '/Instructions/Ticket Prompt',
-				label: isAgent ? 'Instance Rules / Ticket Prompt' : 'Ticket Prompt',
+				label: 'Ticket Prompt',
 				fieldType: 'textarea',
 				currentValue: data.ticketPrompt || ''
 			},
 			{
 				path: '/Instructions/Ticket Type Prompt',
-				label: isAgent ? 'System Type Prompt' : 'Ticket Type Prompt',
+				label: 'Ticket Type Prompt',
 				fieldType: 'textarea',
 				currentValue: data.metadata?.['Ticket Type Prompt'] || ''
 			}
 		);
 		rootNodes.push({
 			path: '/Instructions',
-			label: isAgent ? 'Prompts & Instructions' : 'Instructions',
+			label: 'Instructions',
 			fieldType: 'container',
 			children: instructionChildren
 		});
 
 		// 4. Attributes
-		const isAgentAssigned = !!(data.assignedAgentName && data.assignedAgentName !== 'None' && data.assignedAgentName !== 'Unassigned');
 		const attrChildren: ITicketHierarchyNode[] = [
 			{
 				path: '/Attributes/Status',
 				label: 'Status',
 				fieldType: 'status',
 				currentValue: data.status || this._statusInfo.initialStatus,
-				options: isAgent ? ['idle', 'busy', 'offline'] : [...this._statusInfo.statuses]
+				options: [...this._statusInfo.statuses]
 			},
 			{
 				path: '/Attributes/Priority',
@@ -10256,31 +10036,6 @@ export class EntityDetailEditor extends EditorPane {
 				options: ['Very High', 'High', 'Medium', 'Low', 'Very Low']
 			}
 		];
-
-		if (isAgent) {
-			attrChildren.push(
-				{
-					path: '/Attributes/AI Model',
-					label: 'AI Model',
-					fieldType: 'text',
-					currentValue: agentModel
-				},
-				{
-					path: '/Attributes/Agent Role',
-					label: 'Agent Role',
-					fieldType: 'text',
-					currentValue: agentRole
-				}
-			);
-		} else {
-			attrChildren.push({
-				path: '/Attributes/Current AI Agent',
-				label: 'Current AI Agent',
-				fieldType: 'agent',
-				currentValue: isAgentAssigned ? data.assignedAgentName : 'Unassigned',
-				options: agents.map(a => ({ id: a.id, name: a.name }))
-			});
-		}
 
 		attrChildren.push(
 			{
@@ -10549,9 +10304,8 @@ export class EntityDetailEditor extends EditorPane {
 				}
 
 				const prompt = locators.length > 0 ? `[${locators.join(' | ')}] ` : '';
-				const agents = this._agentsManagerService ? await this._agentsManagerService.getAgents() : [];
 				const allTickets = await this._loadAllAvailableTickets();
-				const hierarchyTree = this._buildHierarchyTree(this._lastParsedData, agents, allTickets, this._lastCustomModule);
+				const hierarchyTree = this._buildHierarchyTree(this._lastParsedData, allTickets, this._lastCustomModule);
 
 				try {
 					// CI-147: Agent Central in the side bar (it follows this tab and the card picked on it)
@@ -10617,33 +10371,6 @@ export class EntityDetailEditor extends EditorPane {
 						const updatedInst = this._updateInstructionContent(instContent, e.metadata);
 						await writeTicketFile(this._fileService, this._instructionUri, updatedInst, 'User');
 					}
-					if (this._entityType === 'agent' && this._agentsManagerService) {
-						const agents = await this._agentsManagerService.getAgents();
-						const matchingAgent = agents.find(a =>
-							(this._entityUri && a.folderPath && (a.folderPath === this._entityUri.fsPath || a.folderPath.toLowerCase() === this._entityUri.fsPath.toLowerCase())) ||
-							(a.name.toLowerCase() === (e.title || this._lastParsedData?.title || '').toLowerCase()) ||
-							(a.name.toLowerCase() === this._entityName.toLowerCase())
-						);
-						if (matchingAgent) {
-							const updatedAgent: IAgentItem = {
-								...matchingAgent,
-								name: e.title || e.metadata?.['Title'] || matchingAgent.name,
-								role: e.description || e.metadata?.['Description'] || e.metadata?.['Role'] || e.metadata?.['Agent Role'] || matchingAgent.role,
-								description: e.description || e.metadata?.['Description'] || matchingAgent.description,
-								systemPrompt: e.metadata?.['System Prompt'] || e.metadata?.['Instruction Notes'] || matchingAgent.systemPrompt,
-								status: (e.metadata?.['Status'] ? (e.metadata['Status'].toLowerCase() as IAgentItem['status']) : matchingAgent.status)
-							};
-							if (e.metadata?.['AI Model'] || e.metadata?.['Model'] || e.metadata?.['Model Name']) {
-								const mId = e.metadata['AI Model'] || e.metadata['Model'] || e.metadata['Model Name'];
-								updatedAgent.model = {
-									providerId: matchingAgent.model?.providerId || 'gemini',
-									modelId: mId,
-									credentialId: matchingAgent.model?.credentialId
-								};
-							}
-							await this._agentsManagerService.updateAgent(updatedAgent);
-						}
-					}
 					this._notificationService.status(localize('descSaved', "Saved entity details successfully."), { hideAfter: 3000 });
 					await this._resolvePathsAndLoadData();
 				} catch (err) {
@@ -10674,33 +10401,6 @@ export class EntityDetailEditor extends EditorPane {
 						const instContent = await this._safeReadFile(this._instructionUri);
 						const updatedInst = this._updateInstructionContent(instContent, e.metadata);
 						await writeTicketFile(this._fileService, this._instructionUri, updatedInst, 'User');
-					}
-					if (this._entityType === 'agent' && this._agentsManagerService) {
-						const agents = await this._agentsManagerService.getAgents();
-						const matchingAgent = agents.find(a =>
-							(this._entityUri && a.folderPath && (a.folderPath === this._entityUri.fsPath || a.folderPath.toLowerCase() === this._entityUri.fsPath.toLowerCase())) ||
-							(a.name.toLowerCase() === (e.metadata?.['Title'] || this._lastParsedData?.title || '').toLowerCase()) ||
-							(a.name.toLowerCase() === this._entityName.toLowerCase())
-						);
-						if (matchingAgent) {
-							const updatedAgent: IAgentItem = {
-								...matchingAgent,
-								name: e.metadata?.['Title'] || matchingAgent.name,
-								role: e.metadata?.['Description'] || e.metadata?.['Role'] || e.metadata?.['Agent Role'] || matchingAgent.role,
-								description: e.metadata?.['Description'] || matchingAgent.description,
-								systemPrompt: e.metadata?.['System Prompt'] || e.metadata?.['Instruction Notes'] || matchingAgent.systemPrompt,
-								status: (e.metadata?.['Status'] ? (e.metadata['Status'].toLowerCase() as IAgentItem['status']) : matchingAgent.status)
-							};
-							if (e.metadata?.['AI Model'] || e.metadata?.['Model'] || e.metadata?.['Model Name']) {
-								const mId = e.metadata['AI Model'] || e.metadata['Model'] || e.metadata['Model Name'];
-								updatedAgent.model = {
-									providerId: matchingAgent.model?.providerId || 'gemini',
-									modelId: mId,
-									credentialId: matchingAgent.model?.credentialId
-								};
-							}
-							await this._agentsManagerService.updateAgent(updatedAgent);
-						}
 					}
 					this._notificationService.status(localize('metaSaved', "Attributes updated successfully."), { hideAfter: 3000 });
 					await this._resolvePathsAndLoadData();
@@ -23620,23 +23320,6 @@ ${rawErr}
 		return Array.from(holder.childNodes);
 	}
 
-	/**
-	 * UI-101: a prompt shown one item per line: each non-empty line is one block (inline markdown kept), with no blank
-	 * line or paragraph gap between them (`_renderMarkdown` leaves line-break text nodes and paragraph margins).
-	 */
-	private _renderPromptLines(text: string): Node[] {
-		const lines = text.replace(/\r\n?/g, '\n').split('\n').filter(l => l.trim() !== '');
-		return lines.map(line => {
-			const row = $('div.agent-system-prompt-line', { style: 'margin: 0; line-height: 1.6; white-space: pre-wrap;' }, ...this._renderMarkdown(line.replace(/\s+$/, '')));
-			for (const child of Array.from(row.children) as HTMLElement[]) {
-				child.style.marginTop = '0';
-				child.style.marginBottom = '0';
-				child.style.lineHeight = '1.6';
-			}
-			return row;
-		});
-	}
-
 	private _markdownToHtml(md: string): string {
 
 		if (!md) {
@@ -24122,7 +23805,6 @@ ${rawErr}
 		workLog: string,
 		attachments: string[],
 		customModule?: ITicketTemplateModule | null,
-		agents: IAgentItem[] = [],
 		allTickets: ILinkableTicket[] = []
 	): Array<Node | string> {
 		const typeUpper = (data.ticketType || 'task').toUpperCase();
@@ -24134,7 +23816,7 @@ ${rawErr}
 		this._freestyleAddComponentsCard = undefined;
 
 		// 1. Status Colors
-		let status = data.status || 'Todo';
+		const status = data.status || 'Todo';
 		let statusColor = '#818cf8';
 		let statusBg = 'rgba(129, 140, 248, 0.16)';
 		let statusBorder = 'rgba(129, 140, 248, 0.35)';
@@ -26861,58 +26543,20 @@ ${rawErr}
 		const ticketPromptDisplay = (data.ticketPrompt && data.ticketPrompt !== 'None') ? data.ticketPrompt : '';
 		const typePromptDisplay = (data.typePrompt && data.typePrompt !== 'None') ? data.typePrompt : '';
 
-		const isAgent = (data.ticketType || '').toLowerCase() === 'agent';
 		/**
 		 * Status / Priority can be picked by hand on tickets (UI-18). UI-101: the workspace root ticket too: the AI tool
 		 * (anyagent_update_ticket /Attributes/Status, /Attributes/Priority) sets them on it, so the sparkle and the hand
-		 * pickers go together. An agent's Status is its run state (read-only).
+		 * pickers go together. CI-151: a ticket of the retired type `agent` is a normal ticket here.
 		 */
-		const canEditStatusPriority = !isAgent && !this._isPreviewMode && !!this._entityUri;
-		/** UI-100: an agent's Priority (it has the AI sparkle) is picked by hand too; its Status is its run state (read-only). */
-		const canEditPriority = canEditStatusPriority || (isAgent && !this._isPreviewMode && !!this._entityUri);
-		const canEditRelations = !isAgent && !this._isPreviewMode && !!this._entityUri;
+		const canEditStatusPriority = !this._isPreviewMode && !!this._entityUri;
+		const canEditPriority = canEditStatusPriority;
+		const canEditRelations = !this._isPreviewMode && !!this._entityUri;
 		const isFreestyleTicket = !!freestyleSchema;
 		const freestyleDescriptionField = freestyleSchema?.fields?.find(f => isDescriptionComponent(f));
 		/** The Description card of a Freestyle ticket gets a structure toolbar too (it can be removed). */
 		const frameDescriptionCard = (card: HTMLElement): HTMLElement => freestyleDescriptionField
 			? this._buildFreestyleComponentFrame(freestyleDescriptionField, [card], { movable: false, canMoveUp: false, canMoveDown: false, renamable: false, configurable: false })
 			: card;
-		const matchingAgent = agents.find(a =>
-			(this._entityUri && a.folderPath && (a.folderPath === this._entityUri.fsPath || a.folderPath.toLowerCase() === this._entityUri.fsPath.toLowerCase())) ||
-			(a.name.toLowerCase() === (data.title || '').toLowerCase()) ||
-			(a.name.toLowerCase() === (data.ticketId || '').toLowerCase()) ||
-			(a.name.toLowerCase() === this._entityName.toLowerCase())
-		);
-
-		// UI-100: what the agent's files hold comes first (hand edits and AI edits write there), then the agent registry
-		const agentView = agentProfileView(data, matchingAgent);
-		const agentModel = agentView.model;
-		const agentProvider = agentView.providerId;
-		const agentCredentialId = matchingAgent?.model?.credentialId || data.metadata['Credential ID'] || data.metadata['Credential'] || 'Default Provider Connection';
-		const agentRole = agentView.role || `${data.workspaceId || 'Workspace'} Agent`;
-		const agentSystemPrompt = agentView.systemPrompt;
-		/** UI-100: AI Model, Agent Role and System Prompt of an agent can also be edited by hand. */
-		const canEditAgentProfile = isAgent && !this._isPreviewMode && !!this._entityUri && !!this._ticketFileUri;
-		const agentScopeName = matchingAgent?.scopeName || data.metadata['Scope Name'] || data.workspaceId || 'Workspace';
-		const agentStatus = matchingAgent?.status || (data.status === 'Todo' ? 'idle' : data.status.toLowerCase());
-
-		if (isAgent) {
-			status = agentStatus;
-			if (agentStatus === 'busy') {
-				statusColor = '#eab308';
-				statusBg = 'rgba(234, 179, 8, 0.16)';
-				statusBorder = 'rgba(234, 179, 8, 0.35)';
-			} else if (agentStatus === 'offline') {
-				statusColor = '#94a3b8';
-				statusBg = 'rgba(148, 163, 184, 0.16)';
-				statusBorder = 'rgba(148, 163, 184, 0.35)';
-			} else {
-				statusColor = '#22c55e';
-				statusBg = 'rgba(34, 197, 94, 0.16)';
-				statusBorder = 'rgba(34, 197, 94, 0.35)';
-			}
-		}
-
 		return [
 			$('style', undefined,
 				`\n\t\t\t\t.entity-detail-editor,\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tbox-sizing: border-box;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .codicon,\n\t\t\t\t.entity-detail-editor .python-code-display,\n\t\t\t\t.entity-detail-editor .python-code-display *,\n\t\t\t\t.entity-detail-editor .python-line-numbers-gutter {\n\t\t\t\t\tuser-select: none !important;\n\t\t\t\t\t-webkit-user-select: none !important;\n\t\t\t\t\tpointer-events: none !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor input,\n\t\t\t\t.entity-detail-editor textarea,\n\t\t\t\t.entity-detail-editor .python-code-textarea,\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .desc-content-box *,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display *,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display *,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .browser-content-display *,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-output-display *,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .python-result-display *,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor .sql-output-box *,\n\t\t\t\t.entity-detail-editor .output-item-display,\n\t\t\t\t.entity-detail-editor .output-item-display *,\n\t\t\t\t.entity-detail-editor .result-display-box,\n\t\t\t\t.entity-detail-editor .result-display-box *,\n\t\t\t\t.entity-detail-editor .instruction-item,\n\t\t\t\t.entity-detail-editor .instruction-item *,\n\t\t\t\t.entity-detail-editor #work-logs-container,\n\t\t\t\t.entity-detail-editor #work-logs-container *,\n\t\t\t\t.entity-detail-editor .ticket-title,\n\t\t\t\t.entity-detail-editor .sidebar-value,\n\t\t\t\t.entity-detail-editor pre,\n\t\t\t\t.entity-detail-editor pre *,\n\t\t\t\t.entity-detail-editor code,\n\t\t\t\t.entity-detail-editor code * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor pre {\n\t\t\t\t\tcursor: text;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container {\n\t\t\t\t\tdisplay: grid;\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr) 320px;\n\t\t\t\t\tgap: 28px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed {\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr);\n\t\t\t\t\tgap: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed .sidebar {\n\t\t\t\t\tdisplay: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\twidth: 22px;\n\t\t\t\t\theight: 22px;\n\t\t\t\t\tpadding: 0;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.04);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.1);\n\t\t\t\t\tcolor: var(--vscode-descriptionForeground, rgba(255, 255, 255, 0.65));\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: all 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn:hover {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.15);\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.45);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .main-content {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 20px;\n\t\t\t\t\tmin-width: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar {\n\t\t\t\t\tbackground: rgba(255,255,255,0.02);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.06);\n\t\t\t\t\tborder-radius: 10px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\theight: fit-content;\n\t\t\t\t\tposition: sticky;\n\t\t\t\t\ttop: 0px;\n\t\t\t\t\tbackdrop-filter: blur(8px);\n\t\t\t\t\tbox-shadow: 0 4px 16px rgba(0,0,0,0.15);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 6px;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\tmargin-bottom: 6px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tflex-wrap: wrap;\n\t\t\t\t}\n\t\t\t\t/* UI-69: dim the breadcrumb text, not the template version controls at its end */\n\t\t\t\t.entity-detail-editor .header-breadcrumb > :not(.ticket-template-version-controls) {\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb .breadcrumb-item[data-uri]:hover {\n\t\t\t\t\topacity: 1;\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-title-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 12px;\n\t\t\t\t\tmargin-bottom: 8px;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-title {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tfont-size: 1.65em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #fff);\n\t\t\t\t\tline-height: 1.25;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .badge {\n\t\t\t\t\tdisplay: inline-block;\n\t\t\t\t\tpadding: 2px 8px;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tfont-size: 0.72em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary {\n\t\t\t\t\tbackground: var(--vscode-button-background);\n\t\t\t\t\tcolor: var(--vscode-button-foreground);\n\t\t\t\t\tborder: none;\n\t\t\t\t\tpadding: 6px 14px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary:hover {\n\t\t\t\t\tbackground: var(--vscode-button-hoverBackground);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary {\n\t\t\t\t\tbackground: rgba(255,255,255,0.06);\n\t\t\t\t\tcolor: var(--vscode-foreground);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.1);\n\t\t\t\t\tpadding: 5px 12px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tfont-size: 0.82em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary:hover {\n\t\t\t\t\tbackground: rgba(255,255,255,0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field {\n\t\t\t\t\tbackground: var(--vscode-input-background, #1e1e1e);\n\t\t\t\t\tcolor: var(--vscode-input-foreground, #eee);\n\t\t\t\t\tborder: 1px solid var(--vscode-input-border, rgba(255,255,255,0.12));\n\t\t\t\t\tpadding: 10px 14px;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tfont-family: inherit;\n\t\t\t\t\tfont-size: 0.95em;\n\t\t\t\t\tline-height: 1.6;\n\t\t\t\t\tresize: vertical;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field:focus {\n\t\t\t\t\toutline: 1px solid var(--vscode-focusBorder, #007acc);\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #007acc);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .python-code-textarea::selection {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.28) !important;\n\t\t\t\t\tcolor: transparent !important;\n\t\t\t\t\t-webkit-text-fill-color: transparent !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card {\n\t\t\t\t\tbackground: rgba(255,255,255,0.015);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.05);\n\t\t\t\t\tborder-radius: 8px;\n\t\t\t\t\tpadding: 18px 22px;\n\t\t\t\t\ttransition: border-color 0.25s ease, box-shadow 0.25s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running {\n\t\t\t\t\tborder-color: #38bdf8 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #38bdf8, 0 0 24px rgba(56, 189, 248, 0.45) !important;\n\t\t\t\t\tanimation: ticket-card-pulse 1.4s infinite ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t\tz-index: 5;\n\t\t\t\t}\n\t\t\t\t/* CI-123: a card waiting for a person's choice holds still, so its buttons are easy to click */\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running.human-decision-waiting {\n\t\t\t\t\tanimation: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-success {\n\t\t\t\t\tborder-color: rgba(34, 197, 94, 0.65) !important;\n\t\t\t\t\tbox-shadow: 0 0 0 1px rgba(34, 197, 94, 0.4), 0 0 14px rgba(34, 197, 94, 0.2) !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-failed {\n\t\t\t\t\tborder-color: #ef4444 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #ef4444, 0 0 18px rgba(239, 68, 68, 0.5) !important;\n\t\t\t\t\tanimation: ticket-card-shake 0.4s ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-pulse {\n\t\t\t\t\t0% { transform: scale(1); }\n\t\t\t\t\t50% { transform: scale(1.006); }\n\t\t\t\t\t100% { transform: scale(1); }\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-shake {\n\t\t\t\t\t0%, 100% { transform: translateX(0); }\n\t\t\t\t\t20%, 60% { transform: translateX(-4px); }\n\t\t\t\t\t40%, 80% { transform: translateX(4px); }\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 5px;\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tpadding: 2.5px 9px;\n\t\t\t\t\tborder-radius: 12px;\n\t\t\t\t\tletter-spacing: 0.02em;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\ttransition: all 0.2s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.running {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.18);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\tborder: 1px solid rgba(56, 189, 248, 0.45);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.success {\n\t\t\t\t\tbackground: rgba(34, 197, 94, 0.16);\n\t\t\t\t\tcolor: #4ade80;\n\t\t\t\t\tborder: 1px solid rgba(34, 197, 94, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.failed {\n\t\t\t\t\tbackground: rgba(239, 68, 68, 0.18);\n\t\t\t\t\tcolor: #f87171;\n\t\t\t\t\tborder: 1px solid rgba(239, 68, 68, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.ignored {\n\t\t\t\t\tbackground: rgba(245, 158, 11, 0.14);\n\t\t\t\t\tcolor: #fbbf24;\n\t\t\t\t\tborder: 1px solid rgba(245, 158, 11, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.skipped {\n\t\t\t\t\tbackground: rgba(148, 163, 184, 0.12);\n\t\t\t\t\tcolor: #94a3b8;\n\t\t\t\t\tborder: 1px solid rgba(148, 163, 184, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-ignored {\n\t\t\t\t\tborder-color: rgba(245, 158, 11, 0.55) !important;\n\t\t\t\t\tborder-style: dashed !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-title {\n\t\t\t\t\tfont-size: 1.05em;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tmargin: 0 0 14px 0;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #eee);\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\talign-items: center;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box {\n\t\t\t\t\tpadding: 14px 16px;\n\t\t\t\t\tbackground: rgba(0,0,0,0.18);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tfont-size: 0.93em;\n\t\t\t\t\tline-height: 1.65;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tmax-height: 240px;\n\t\t\t\t\toverflow-y: auto;\n\t\t\t\t\toverflow-x: hidden;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.ticket-type-badge-trigger:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t\tfilter: brightness(1.2);\n\t\t\t\t\ttransform: scale(1.02);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone {\n\t\t\t\t\tborder: 2px dashed rgba(255,255,255,0.12);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\ttext-align: center;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: border 0.2s, background 0.2s;\n\t\t\t\t\tbackground: rgba(255,255,255,0.005);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone:hover, .entity-detail-editor .dropzone.dragover {\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #38bdf8);\n\t\t\t\t\tbackground: rgba(56,189,248,0.04);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tmargin-bottom: 14px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tpadding-bottom: 8px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-label {\n\t\t\t\t\tfont-size: 0.75em;\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-value {\n\t\t\t\t\tfont-size: 0.9em;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground);\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\tbackground: transparent;\n\t\t\t\t\tcolor: var(--vscode-icon-foreground, rgba(255, 255, 255, 0.45));\n\t\t\t\t\tborder: 1px solid transparent;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tpadding: 3px 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: opacity 0.3s ease 0.35s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\tline-height: 1;\n\t\t\t\t\topacity: 0;\n\t\t\t\t\tpointer-events: none;\n\t\t\t\t}\n\t\t\t\t/* Container-level hover reveals all editable sparkle buttons within */\n\t\t\t\t.entity-detail-editor .header-title-row:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .section-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .sidebar:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .dynamic-sub-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .custom-property-card:hover .ai-edit-btn {\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tpointer-events: auto;\n\t\t\t\t\ttransition: opacity 0.15s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn:hover {\n\t\t\t\t\topacity: 1 !important;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #ffffff) !important;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.08) !important;\n\t\t\t\t\tborder-color: rgba(255, 255, 255, 0.18) !important;\n\t\t\t\t\tbox-shadow: none !important;\n\t\t\t\t\ttransform: none !important;\n\t\t\t\t\ttransition: opacity 0.1s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading {\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading:hover {\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline dotted rgba(56, 189, 248, 0.5);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view),\n\t\t\t\t.entity-detail-editor .instruction-prompt-content,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val {\n\t\t\t\t\ttransition: border-color 0.15s ease, background 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode:hover,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view):hover,\n\t\t\t\t.entity-detail-editor .instruction-prompt-content:hover,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val:hover {\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.4) !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-switch-view:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-select-view:hover {\n\t\t\t\t\tbackground: rgba(59, 130, 246, 0.08);\n\t\t\t\t}\n\t\t\t\t/* Keep button labels on one line; rows wrap instead when the editor is narrow (e.g. a side split) */\n\t\t\t\t.entity-detail-editor button.btn-primary,\n\t\t\t\t.entity-detail-editor button.btn-secondary {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-code {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tpadding: 10px 12px;\n\t\t\t\t\tmax-height: 320px;\n\t\t\t\t\toverflow: auto;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tbackground: rgba(0, 0, 0, 0.25);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.08);\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\tline-height: 1.5;\n\t\t\t\t\twhite-space: pre;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table {\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tborder-collapse: collapse;\n\t\t\t\t\tfont-size: 12px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td {\n\t\t\t\t\tpadding: 5px 8px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t\tvertical-align: top;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td:first-child {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #cbd5e1;\n\t\t\t\t\twidth: 1%;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item {\n\t\t\t\t\tpadding: 10px 0;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item:last-child {\n\t\t\t\t\tborder-bottom: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-title {\n\t\t\t\t\tfont-size: 12.5px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub {\n\t\t\t\t\tmargin-top: 2px;\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-box {\n\t\t\t\t\tmargin-top: 6px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-head {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\tmargin-bottom: 4px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t\tcolor: #a78bfa;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tpadding: 1px 8px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-transform: none;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.06);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.16);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn:hover {\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn .codicon {\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor pre.wf-value-pre {\n\t\t\t\t\twhite-space: pre-wrap;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t\tmax-height: 280px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-empty {\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.45;\n\t\t\t\t\tfont-style: italic;\n\t\t\t\t}\n\t\t\t\t/* Briefly highlights the component revealed from the Workflow Outline */\n\t\t\t\t.entity-detail-editor .wf-outline-reveal-flash {\n\t\t\t\t\toutline: 2px solid #38bdf8 !important;\n\t\t\t\t\toutline-offset: 2px;\n\t\t\t\t\ttransition: outline-color 0.6s ease;\n\t\t\t\t}\n\t\t\t` + '\n' + TICKET_PAGE_LIGHT_THEME_CSS + '\n' + TEMPLATE_VERSION_HINT_CSS
@@ -27034,13 +26678,13 @@ ${rawErr}
 				$('div.main-content', undefined,
 					...(!wfNode ? this._buildTemplateSnapshotParts() : []),
 					...(!wfNode && isSubWorkflowTicketType(data.ticketType) ? [this._buildSubWorkflowCard()] : []),
-					...((isAgent || !customModule || !Array.isArray(customModule.fields) || customModule.fields.some(f => (f.id || '').toLowerCase() === 'description' || (f.label || '').toLowerCase() === 'description')) ? [
+					...((!customModule || !Array.isArray(customModule.fields) || customModule.fields.some(f => (f.id || '').toLowerCase() === 'description' || (f.label || '').toLowerCase() === 'description')) ? [
 						frameDescriptionCard(part('sectionCards', withParts(() => $('div.section-card', undefined,
 							part('sectionTitle', withParts(() => $('div.section-title', undefined,
 								$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-									$('span', undefined, isAgent ? 'Role & Purpose' : 'Description')
+									$('span', undefined, 'Description')
 								),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Description', 'data-ai-field-type': 'textarea', 'data-ai-field-label': (isAgent ? 'Role & Purpose' : 'Description'), 'data-ai-current-value': textOf(data.description), title: 'Edit Description with AI' },
+								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Description', 'data-ai-field-type': 'textarea', 'data-ai-field-label': 'Description', 'data-ai-current-value': textOf(data.description), title: 'Edit Description with AI' },
 									$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
 										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
 									)
@@ -27050,7 +26694,7 @@ ${rawErr}
 								...(data.description ? [...this._renderMarkdown(data.description)] : [
 									$('span', { style: 'opacity: 0.45; font-style: italic;' },
 										'No ',
-										isAgent ? 'role description' : 'description',
+										'description',
 										' provided. Click to edit manually.'
 									)
 								])
@@ -27058,65 +26702,15 @@ ${rawErr}
 						))))
 					] : []),
 					' ',
-					...(isAgent ? [
-						part('sectionCards', withParts(() => $('div.section-card', undefined,
-							part('sectionTitle', withParts(() => $('div.section-title', undefined,
-								$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-									$('span', undefined, 'AI Model & Execution Engine')
-								),
-								$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-									...(matchingAgent ? [
-										$<HTMLButtonElement>('button#agent-assign-task-btn.btn-primary', { type: 'button', 'data-agent-id': textOf(matchingAgent.id), 'data-agent-name': textOf(matchingAgent.name), style: 'font-size: 0.8em; padding: 3px 10px;' },
-											'+ Assign Task'
-										)
-									] : []),
-									part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/AI Model', 'data-ai-field-type': 'text', 'data-ai-field-label': 'AI Model', 'data-ai-current-value': textOf(agentModel), title: 'Edit AI Model with AI' },
-										$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
-											$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-										)
-									))
-								)
-							))),
-							$('div', { style: 'display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px;' },
-								$('div', { style: 'background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px 14px;' },
-									$('div', { style: 'font-size: 0.75em; opacity: 0.6; text-transform: uppercase; font-weight: 600; margin-bottom: 4px;' }, 'Active Model'),
-									$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-										((chip: HTMLElement) => canEditAgentProfile ? this._agentModelEditable(chip, agentModel) : chip)($('span', { style: 'display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 4px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-weight: 700; font-family: monospace; font-size: 0.9em; border: 1px solid rgba(56, 189, 248, 0.3);' },
-											agentModel
-										))
-									)
-								),
-								$('div', { style: 'background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px 14px;' },
-									$('div', { style: 'font-size: 0.75em; opacity: 0.6; text-transform: uppercase; font-weight: 600; margin-bottom: 4px;' }, 'AI Provider'),
-									// UI-100: follows from the AI Model (set together with it)
-									$('div', { style: 'font-size: 0.9em; font-weight: 600; text-transform: uppercase; color: #a78bfa;', title: 'Set with the AI Model' }, agentProvider)
-								),
-								$('div', { style: 'background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px 14px;' },
-									$('div', { style: 'font-size: 0.75em; opacity: 0.6; text-transform: uppercase; font-weight: 600; margin-bottom: 4px;' }, 'API Connection'),
-									$('div', { style: 'font-size: 0.88em; opacity: 0.85; word-break: break-word;', title: 'The credential of the AI Model (Settings: AI LLM Providers)' }, agentCredentialId)
-								),
-								$('div', { style: 'background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px 14px;' },
-									$('div', { style: 'font-size: 0.75em; opacity: 0.6; text-transform: uppercase; font-weight: 600; margin-bottom: 4px;' }, 'Bound Scope'),
-									$('div', { style: 'font-size: 0.88em; font-weight: 600; color: #34d399;', title: 'The workspace the agent is in (move the agent to change it)' }, agentScopeName)
-								)
-							)
-						)))
-					] : []),
 					// Instructions card (Ticket Prompt / Ticket Type Prompt); hidden on tickets unless SHOW_TICKET_INSTRUCTIONS is on.
-					// An agent's page keeps it: there it holds the agent's System Prompt / Persona.
-					...((SHOW_TICKET_INSTRUCTIONS || isAgent) ? [
+					...(SHOW_TICKET_INSTRUCTIONS ? [
 						part('sectionCards', withParts(() => $('div.section-card', { style: wfNode ? 'display: none;' : undefined },
 							part('sectionTitle', withParts(() => $('div.section-title', undefined,
 								$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-									$('span', undefined, isAgent ? 'System Prompt & Persona Instructions' : 'Instructions')
+									$('span', undefined, 'Instructions')
 								),
 								$('div', { style: 'display: flex; align-items: center; gap: 8px;' },
-									...(isAgent && agentSystemPrompt ? [
-										$<HTMLButtonElement>('button#copy-system-prompt-btn.btn-secondary', { type: 'button', 'data-prompt': textOf(agentSystemPrompt), style: 'font-size: 0.78em; padding: 3px 8px; display: inline-flex; align-items: center; gap: 4px;', title: 'Copy System Prompt' },
-											$('span', undefined, 'Copy Prompt')
-										)
-									] : []),
-									part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': (isAgent ? '/Instructions/System Prompt' : '/Instructions'), 'data-ai-field-type': (isAgent ? 'textarea' : 'container'), 'data-ai-field-label': (isAgent ? 'System Prompt' : 'Instructions'), 'data-ai-current-value': textOf(agentSystemPrompt || data.ticketPrompt || ''), title: 'Edit with AI' },
+									part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Instructions', 'data-ai-field-type': 'container', 'data-ai-field-label': 'Instructions', 'data-ai-current-value': textOf(data.ticketPrompt || ''), title: 'Edit with AI' },
 										$.SVG('svg', { width: '13', height: '13', viewBox: '0 0 16 16', fill: 'currentColor' },
 											$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
 										)
@@ -27124,29 +26718,10 @@ ${rawErr}
 								)
 							))),
 							$('div', { style: 'display: flex; flex-direction: column; gap: 12px;' },
-								...(isAgent ? [
-									$('div.instruction-item.agent-system-prompt-item', { style: 'border-left: 3px solid #f472b6; background: rgba(244, 114, 182, 0.04); padding: 14px 18px; border-radius: 0 6px 6px 0; border: 1px solid rgba(244, 114, 182, 0.18); border-left-width: 3px;' },
-										$('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;' },
-											$('div', { style: 'font-size: 0.78em; font-weight: 700; color: #f472b6; letter-spacing: 0.04em; text-transform: uppercase;' },
-												'Core System Prompt / Persona'
-											),
-											part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Instructions/System Prompt', 'data-ai-field-type': 'textarea', 'data-ai-field-label': 'System Prompt', 'data-ai-current-value': textOf(agentSystemPrompt), title: 'Edit System Prompt with AI' },
-												$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-													$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-												)
-											))
-										),
-										// UI-100: click to edit by hand (one item per line); the sparkle still asks the AI
-										// UI-101: one line per item, no blank line between them (the stored text is not changed)
-										$(canEditAgentProfile ? 'div.instruction-prompt-content.agent-system-prompt-content' : 'div.agent-system-prompt-content', { ...(canEditAgentProfile ? { 'data-prompt-key': 'System Prompt', 'data-current-prompt': agentSystemPrompt, title: 'Click to edit the System Prompt manually' } : {}), style: `font-size: 0.9em; opacity: 0.95; line-height: 1.6; font-family: var(--vscode-editor-font-family, monospace); word-break: break-word;${canEditAgentProfile ? ' cursor: pointer;' : ''}` },
-											...(agentSystemPrompt ? this._renderPromptLines(agentSystemPrompt) : [$('span', { style: 'opacity: 0.45; font-style: italic;' }, canEditAgentProfile ? 'No System Prompt. Click to edit manually.' : 'No System Prompt.')])
-										)
-									)
-								] : []),
 								$('div.instruction-item', { style: 'border-left: 3px solid #38bdf8; background: rgba(56, 189, 248, 0.04); padding: 12px 16px; border-radius: 0 6px 6px 0; border: 1px solid rgba(56, 189, 248, 0.15); border-left-width: 3px;' },
 									$('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;' },
 										$('div', { style: 'font-size: 0.78em; font-weight: 700; color: #38bdf8; letter-spacing: 0.04em; text-transform: uppercase;' },
-											isAgent ? 'Instance Rules / Ticket Prompt' : 'Ticket Prompt'
+											'Ticket Prompt'
 										),
 										part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Instructions/Ticket Prompt', 'data-ai-field-type': 'textarea', 'data-ai-field-label': 'Ticket Prompt', 'data-ai-current-value': textOf(data.ticketPrompt || ''), title: 'Edit Ticket Prompt with AI' },
 											$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
@@ -27163,7 +26738,7 @@ ${rawErr}
 								$('div.instruction-item', { style: 'border-left: 3px solid #a78bfa; background: rgba(167, 139, 250, 0.04); padding: 12px 16px; border-radius: 0 6px 6px 0; border: 1px solid rgba(167, 139, 250, 0.15); border-left-width: 3px;' },
 									$('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;' },
 										$('div', { style: 'font-size: 0.78em; font-weight: 700; color: #a78bfa; letter-spacing: 0.04em; text-transform: uppercase;' },
-											isAgent ? 'System Type Prompt' : 'Ticket Type Prompt'
+											'Ticket Type Prompt'
 										),
 										part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Instructions/Ticket Type Prompt', 'data-ai-field-type': 'textarea', 'data-ai-field-label': 'Ticket Type Prompt', 'data-ai-current-value': textOf(typePromptDisplay || ''), title: 'Edit Ticket Type Prompt with AI' },
 											$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
@@ -27184,7 +26759,7 @@ ${rawErr}
 					...(isFreestyleTicket ? [this._buildFreestyleAddComponentsCard()] : []),
 					part('sectionCards', withParts(() => $('div.section-card', { style: `max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden;${this._isPreviewMode ? ' display: none;' : ''}` },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
-							$('span', undefined, isAgent ? 'Task History & Work Logs' : 'Work Logs'),
+							$('span', undefined, 'Work Logs'),
 							$<HTMLButtonElement>('button#add-log-btn.btn-primary', { style: 'font-size: 0.8em; padding: 4px 10px;' }, '+ Add Log')
 						))),
 						part('addLogBox', $('div#add-log-box', { style: 'display: none; margin-bottom: 20px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 15px;' },
@@ -27202,7 +26777,7 @@ ${rawErr}
 				$('div.sidebar', undefined,
 					$('div.sidebar-header', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 10px;' },
 						$('h3', { style: 'margin: 0; font-size: 1.05em; font-weight: 700; color: var(--vscode-editor-foreground);' },
-							isAgent ? 'Agent Attributes' : 'Attributes'
+							'Attributes'
 						),
 						$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
 							part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes', 'data-ai-field-type': 'attributes', 'data-ai-field-label': 'Attributes', title: 'Edit Attributes with AI' },
@@ -27233,8 +26808,7 @@ ${rawErr}
 									)
 								)),
 							),
-							// UI-100: an agent's Status is its run state (idle / busy / offline, set by the app): no AI sparkle
-							...(isAgent ? [] : [part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Status', 'data-ai-field-type': 'status', 'data-ai-field-label': 'Status', 'data-ai-current-value': textOf(status), 'data-ai-options': textOf(JSON.stringify(isAgent ? ['idle', 'busy', 'offline'] : (customModule?.statuses && customModule.statuses.length > 0 ? customModule.statuses.map(s => s.label || s.id) : this._statusInfo.statuses))), title: 'Edit Status with AI' },
+							...([part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Status', 'data-ai-field-type': 'status', 'data-ai-field-label': 'Status', 'data-ai-current-value': textOf(status), 'data-ai-options': textOf(JSON.stringify((customModule?.statuses && customModule.statuses.length > 0 ? customModule.statuses.map(s => s.label || s.id) : this._statusInfo.statuses))), title: 'Edit Status with AI' },
 								$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
 									$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
 								)
@@ -27349,61 +26923,13 @@ ${rawErr}
 							this._buildPriorityValue(data.priority, canEditPriority)
 						)
 					),
-					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildLabelsSidebarRow(data)] : []),
+					...(!this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildLabelsSidebarRow(data)] : []),
 					...(!this._isPreviewMode && (data.ticketType || '').toLowerCase() === 'workspace' ? [this._buildWorkspaceLabelsRow()] : []),
-					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildDependsOnSidebarRow(data, allTickets)] : []),
-					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildFollowChildrenSidebarRow(data)] : []),
-					...(!isAgent && !this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildIndependentFromParentSidebarRow(data)] : []),
+					...(!this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildDependsOnSidebarRow(data, allTickets)] : []),
+					...(!this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildFollowChildrenSidebarRow(data)] : []),
+					...(!this._isPreviewMode && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildIndependentFromParentSidebarRow(data)] : []),
 					...(this._isFreestyleStructureEditable() ? [this._buildRunStatusSidebarRow()] : []),
-					...(!isAgent && !this._isPreviewMode && !this._isEmbeddedInWorkflow && !isFreestyleTicketType(data.ticketType) && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildTicketRunStatusSidebarRow(data)] : []),
-					...(isAgent ? [
-						$('div.sidebar-row', undefined,
-							$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-								$('span.sidebar-label', undefined, 'AI MODEL'),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/AI Model', 'data-ai-field-type': 'text', 'data-ai-field-label': 'AI Model', 'data-ai-current-value': textOf(agentModel), title: 'Edit AI Model with AI' },
-									$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-									)
-								))
-							),
-							// UI-100: also editable by hand (the sparkle still asks the AI)
-							((v: HTMLElement) => canEditAgentProfile ? this._agentModelEditable(v, agentModel) : v)($('span.sidebar-value', { style: 'display: inline-flex; align-items: center; color: #38bdf8; font-weight: 700; font-family: monospace;' }, agentModel))
-						),
-						$('div.sidebar-row', undefined,
-							$('span.sidebar-label', undefined, 'PROVIDER'),
-							// UI-100: follows from the AI Model (set together with it), so not edited on its own
-							$('span.sidebar-value.agent-provider-value', { style: 'text-transform: uppercase; font-size: 0.88em; color: #a78bfa; font-weight: 600;', title: 'Set with the AI Model' }, agentProvider)
-						),
-						$('div.sidebar-row', undefined,
-							$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-								$('span.sidebar-label', undefined, 'AGENT ROLE'),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Agent Role', 'data-ai-field-type': 'text', 'data-ai-field-label': 'Agent Role', 'data-ai-current-value': textOf(agentRole), title: 'Edit Agent Role with AI' },
-									$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-									)
-								))
-							),
-							((v: HTMLElement) => canEditAgentProfile ? this._agentRoleEditable(v, agentRole) : v)($('span.sidebar-value', { style: 'display: inline-flex; align-items: center; font-size: 0.88em;' }, agentRole))
-						),
-						$('div.sidebar-row', undefined,
-							$('span.sidebar-label', undefined, 'BOUND SCOPE'),
-							// UI-100: derived from where the agent is (its workspace), so read-only
-							$('span.sidebar-value.agent-scope-value', { style: 'font-size: 0.88em; color: #34d399; font-weight: 600;', title: 'The workspace the agent is in (move the agent to change it)' }, agentScopeName)
-						)
-					] : [
-						$('div.sidebar-row', undefined,
-							$('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-								$('span.sidebar-label', undefined, 'CURRENT AI AGENT'),
-								part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Attributes/Current AI Agent', 'data-ai-field-type': 'agent', 'data-ai-field-label': 'Current AI Agent', 'data-ai-current-value': textOf(data.assignedAgentName || ''), 'data-ai-options': textOf(JSON.stringify(agents.map(a => ({ id: a.id, name: a.name })))), title: 'Edit Current AI Agent with AI' },
-									$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-										$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
-									)
-								))
-							),
-							// UI-98: also editable by hand (the sparkle still asks the AI)
-							this._buildCurrentAgentValue(data.assignedAgentName, agents, !this._isPreviewMode && !!this._entityUri)
-						)
-					]),
+					...(!this._isPreviewMode && !this._isEmbeddedInWorkflow && !isFreestyleTicketType(data.ticketType) && (data.ticketType || '').toLowerCase() !== 'workspace' ? [this._buildTicketRunStatusSidebarRow(data)] : []),
 					' ',
 					$('div.sidebar-row', undefined,
 						$('span.sidebar-label', undefined, 'TYPE DEFINITION'),

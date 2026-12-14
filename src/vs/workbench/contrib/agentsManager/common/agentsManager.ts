@@ -4,40 +4,11 @@
 
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { Event } from '../../../../base/common/event.js';
-import { URI } from '../../../../base/common/uri.js';
-
-export type AgentScopeType = 'workspace' | 'project' | 'job' | 'workflow' | 'none';
 
 export interface IAgentModelReference {
 	readonly providerId: string;
 	readonly modelId: string;
 	readonly credentialId?: string;
-}
-
-export interface IAgentItem {
-	id: string;
-	name: string;
-	ticketId?: string;
-	title?: string;
-	role: string;
-	description?: string;
-	systemPrompt: string;
-	model?: IAgentModelReference;
-	avatarIcon: string;
-	scopeType: AgentScopeType;
-	scopeId: string;
-	scopeName: string;
-	folderPath?: string;
-	status: 'idle' | 'busy' | 'offline';
-	createdAt: number;
-	updatedAt: number;
-}
-
-/** UI-100: profile values of an agent changed on its page (by hand or by the AI). */
-export interface IAgentProfilePatch {
-	readonly model?: IAgentModelReference;
-	readonly role?: string;
-	readonly systemPrompt?: string;
 }
 
 export interface IAgentCredential {
@@ -151,27 +122,4 @@ export interface IAgentCredentialService {
 		format?: string;
 		error?: string;
 	}>;
-}
-
-export const IAgentsManagerService = createDecorator<IAgentsManagerService>('agentsManagerService');
-
-export interface IAgentsManagerService {
-	readonly _serviceBrand: undefined;
-	readonly onDidChangeAgents: Event<void>;
-	readonly onDidExpandPane: Event<string>;
-
-	notifyPaneExpanded(paneId: string): void;
-	getAgents(): Promise<IAgentItem[]>;
-	getAgentsByScope(scopeType: AgentScopeType, scopeId?: string): Promise<IAgentItem[]>;
-	getAgent(id: string): Promise<IAgentItem | undefined>;
-	addAgent(agent: Omit<IAgentItem, 'id' | 'createdAt' | 'updatedAt'>, targetParentUri?: URI): Promise<IAgentItem>;
-	updateAgent(agent: IAgentItem): Promise<void>;
-	/**
-	 * UI-100: sets profile values of the registered agent whose folder is `folderPath` in the agent registry only (its
-	 * ticket files were written by the caller and are not rewritten). Returns false when no agent has that folder.
-	 */
-	updateAgentProfile(folderPath: string, patch: IAgentProfilePatch): Promise<boolean>;
-	removeAgent(id: string): Promise<void>;
-	ensureAgentFolder(id: string): Promise<URI | undefined>;
-	assignTaskToAgent(agentId: string, taskTitle: string, taskDescription?: string): Promise<void>;
 }

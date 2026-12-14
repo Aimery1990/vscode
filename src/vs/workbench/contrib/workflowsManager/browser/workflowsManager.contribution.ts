@@ -64,7 +64,7 @@ const workflowsManagerIcon = registerIcon(
 	localize('workflowsManagerIcon', 'View icon of the Workflows Manager view.')
 );
 
-// 3. Register View Container (order: 3 places it right below AI Agents)
+// 3. Register View Container (order: 3)
 const viewContainer: ViewContainer = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
 	id: WORKFLOWS_MANAGER_VIEWLET_ID,
 	title: localize2('workflowsManager', "Workflows"),

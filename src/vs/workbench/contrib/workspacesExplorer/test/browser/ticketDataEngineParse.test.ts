@@ -14,7 +14,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { IAgentsManagerService } from '../../../agentsManager/common/agentsManager.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { TicketDataEngine } from '../../browser/tools/ticketDataEngine.js';
 
@@ -77,18 +76,45 @@ suite('AI tools read a ticket\'s status, priority and custom fields (CI-49)', ()
 			getWorkspaceLabels: async () => []
 		} as unknown as IWorkspacesExplorerService;
 		const engine = new TicketDataEngine(
-			fileService, wsService, { getAgents: async () => [] } as unknown as IAgentsManagerService, {} as IInstantiationService,
+			fileService, wsService, {} as IInstantiationService,
 			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
 		);
 		const data = await engine.getTicketData('/ws', 'ANYAG-0042') as Record<string, unknown>;
 		assert.deepStrictEqual(
-			[data.status, data.priority, data.current_ai_agent, data.parent_ticket_path, data.parent_ticket_id, (data.links as Record<string, string>).link_to],
+			[data.status, data.priority, data.parent_ticket_path, data.parent_ticket_id, (data.links as Record<string, string>).link_to],
 			// CI-118 / CI-126: the parent comes from the folder (ANYAG-0042 lies in the workspace root), not the stale Parent Path line
-			['Blocked', 'High', 'Coder', '/', 'ANYAG-0000', 'ANYAG-0001']
+			['Blocked', 'High', '/', 'ANYAG-0000', 'ANYAG-0001']
 		);
 		assert.strictEqual(data.parent_path, undefined, 'no parent_path field any more');
+		// CI-151: the old Current AI Agent line (agent profiles were removed) is not part of the ticket data any more
+		assert.strictEqual(data.current_ai_agent, undefined);
 		assert.deepStrictEqual(data.self_defined_data, { Notes: 'my note', Amount: '42' }, 'only the indented values are custom fields');
 		assert.deepStrictEqual(data.labels, ['Dev', 'Verify']);
 		assert.strictEqual(await engine.getTicketData('/ws', 'ANYAG-0042', '/status'), 'Blocked');
+	});
+	test('CI-151: a ticket of the retired type agent (the old AI Agent template) still reads as a normal ticket', async () => {
+		const agentTicket = URI.joinPath(ws, 'ANYAG-0050');
+		await fileService.writeFile(URI.joinPath(agentTicket, '.agents', 'ticket.md'), VSBuffer.fromString([
+			'# ANYAG-0050', '', '## Overview', '', '- **Workspace ID**: ANYAG-0000', '- **Ticket ID**: ANYAG-0050', '- **Ticket Type**: agent',
+			'- **Type Definition**: An AI Agent represents an autonomous role-based assistant entity.', '', '### Profile Data', '- **Created By**: User', '',
+			'### Self Defined Data (If any)', '- **Self Defined Data Structure**: None', '- **Self Defined Data Value**: None', '',
+			'- **Current AI Agent**: None', '- **Status**: Todo', '- **Priority**: Medium', '', '### Link', '- **Link To**: None', '- **Linked By**: None', ''
+		].join('\n')));
+		await fileService.writeFile(URI.joinPath(agentTicket, '.agents', 'README.md'), VSBuffer.fromString('# ANYAG-0050\n\n- **Ticket Type**: agent\n- **Title**: Old helper\n- **Description**: A helper made with the old AI Agent template.\n'));
+		const wsService = {
+			getWorkspaces: async () => [],
+			scanWorkspaceChildren: async () => [],
+			getStatusInfoForTicket: async () => ({ source: 'default', statuses: [], options: [], initialStatus: 'Todo', removedStatus: 'Removed' }),
+			getWorkspaceLabels: async () => []
+		} as unknown as IWorkspacesExplorerService;
+		const engine = new TicketDataEngine(
+			fileService, wsService, {} as IInstantiationService,
+			{ userHome: () => URI.file('/home/u') } as unknown as IPathService, { get: () => undefined } as unknown as IStorageService
+		);
+		const data = await engine.getTicketData('/ws', 'ANYAG-0050') as Record<string, unknown>;
+		assert.deepStrictEqual([data.ticket_id, data.ticket_type, data.title, data.description, data.status, data.priority],
+			['ANYAG-0050', 'agent', 'Old helper', 'A helper made with the old AI Agent template.', 'Todo', 'Medium']);
+		assert.strictEqual(data.current_ai_agent, undefined);
+		assert.strictEqual(data.agent_profile, undefined);
 	});
 });

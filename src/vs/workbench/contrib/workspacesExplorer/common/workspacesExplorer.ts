@@ -80,15 +80,6 @@ export interface ICreateResourceOptions {
 	attachments?: URI[];
 	agentRulePrompt?: string;
 	parentEntityUri?: URI;
-	agentModel?: {
-		providerId: string;
-		modelId: string;
-		modelName?: string;
-		credentialId?: string;
-	};
-	agentAvatarIcon?: string;
-	agentSystemPrompt?: string;
-	agentRole?: string;
 	typeDefinition?: string;
 	typePrompt?: string;
 	ticketPrompt?: string;

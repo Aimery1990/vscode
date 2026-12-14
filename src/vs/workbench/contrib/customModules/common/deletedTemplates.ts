@@ -7,6 +7,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { findTemplateLocations, readTemplateFile } from './templateSnapshot.js';
+import { isRetiredTemplateId } from './builtInTemplates.js';
 
 /*
  * CI-124 (UI-95 / CI-124-T): a template deleted from the global templates is remembered in a small record in the global
@@ -110,7 +111,7 @@ export async function listAvailableTemplateLabels(fileService: IFileService, glo
 					continue;
 				}
 				const mod = await readTemplateFile(fileService, child.resource);
-				if (mod?.id && !labels.has(mod.id.toLowerCase())) {
+				if (mod?.id && !isRetiredTemplateId(mod.id) && !labels.has(mod.id.toLowerCase())) {
 					labels.set(mod.id.toLowerCase(), mod.name && mod.name !== mod.id ? `${mod.name} (${mod.id})` : mod.id);
 				}
 			}
