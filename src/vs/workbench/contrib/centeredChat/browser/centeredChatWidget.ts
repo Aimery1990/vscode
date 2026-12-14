@@ -305,6 +305,8 @@ export class CenteredChatWidget extends Disposable {
 	/** ANYAG-0573: the reply being written for each AnyAgent Web conversation (by session id) */
 	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean }>();
 	private historyDropdown: HTMLElement | undefined;
+	/** UI-127: the header's History button (shows "open" while the dropdown is open) */
+	private historyBtn: HTMLElement | undefined;
 	private inlineNotice: HTMLElement | undefined;
 	/** UI-121: a voice recording that could not be (fully) transcribed, with Retry; stays until dismissed or retried. */
 	private voiceNotice: HTMLElement | undefined;
@@ -2377,6 +2379,8 @@ export class CenteredChatWidget extends Disposable {
 		append(historyBtn, $('span.centered-chat-header-btn-label', {}, 'History'));
 		historyBtn.title = this.dockedHost ? 'History' : 'View and switch conversation history';
 		historyBtn.setAttribute('aria-label', 'History');
+		historyBtn.setAttribute('aria-expanded', 'false');
+		this.historyBtn = historyBtn;
 		this.viewDisposables.add(addDisposableListener(historyBtn, 'click', (e) => {
 			e.stopPropagation();
 			this.toggleHistoryDropdown();
@@ -2675,6 +2679,7 @@ export class CenteredChatWidget extends Disposable {
 			this.element = undefined;
 			this.messagesContainer = undefined;
 			this.historyDropdown = undefined;
+			this.historyBtn = undefined;
 			this.inlineNoticeTimer.clear();
 			this.inlineNotice = undefined;
 			this.voiceNoticeDisposables.clear();
@@ -3107,6 +3112,7 @@ export class CenteredChatWidget extends Disposable {
 		if (!this.historyDropdown) { return; }
 		this.isHistoryOpen = !this.isHistoryOpen;
 		this.historyDropdown.style.display = this.isHistoryOpen ? 'flex' : 'none';
+		this.markHistoryButton();
 		if (this.isHistoryOpen) {
 			this.renderHistoryList();
 		}
@@ -3116,7 +3122,14 @@ export class CenteredChatWidget extends Disposable {
 		if (this.historyDropdown) {
 			this.isHistoryOpen = false;
 			this.historyDropdown.style.display = 'none';
+			this.markHistoryButton();
 		}
+	}
+
+	/** UI-127: the History button shows whether its dropdown is open (class "open", aria-expanded). */
+	private markHistoryButton(): void {
+		this.historyBtn?.classList.toggle('open', this.isHistoryOpen);
+		this.historyBtn?.setAttribute('aria-expanded', String(this.isHistoryOpen));
 	}
 
 	private renderHistoryList(): void {

@@ -1045,6 +1045,26 @@ Streaming & Markdown Output Styles
 	font-size: 12px;
 }
 
+/*
+ * UI-127: light themes. The dark-theme look above (white tint, white text on hover) made a hovered or open button
+ * white on white; here the buttons use dark tints and keep the theme's text color. Dark themes are unchanged.
+ */
+.monaco-workbench.vs .centered-chat-popup-container:not(.agent-central-docked) .centered-chat-header-btn,
+.monaco-workbench.hc-light .centered-chat-popup-container:not(.agent-central-docked) .centered-chat-header-btn {
+	background: rgba(0, 0, 0, 0.04);
+	border-color: rgba(0, 0, 0, 0.16);
+	color: var(--vscode-foreground);
+}
+
+.monaco-workbench.vs .centered-chat-popup-container:not(.agent-central-docked) .centered-chat-header-btn:hover,
+.monaco-workbench.hc-light .centered-chat-popup-container:not(.agent-central-docked) .centered-chat-header-btn:hover,
+.monaco-workbench.vs .centered-chat-popup-container:not(.agent-central-docked) .centered-chat-header-btn.open,
+.monaco-workbench.hc-light .centered-chat-popup-container:not(.agent-central-docked) .centered-chat-header-btn.open {
+	background: rgba(0, 0, 0, 0.09);
+	border-color: rgba(0, 0, 0, 0.28);
+	color: var(--vscode-foreground);
+}
+
 /* History Dropdown Menu */
 .centered-chat-history-dropdown {
 	position: absolute;
