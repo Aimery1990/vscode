@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import type { IWorkflowExecutionRun, IWorkflowNodeExecutionState } from '../../common/workflowExecutionModel.js';
-import { CAPSULE_RUN_CLASSES, markStepFinished, markStepRunning, resetStepStates, resolveCapsuleRunState, settleRunningSteps } from '../../common/capsuleRunState.js';
+import { CAPSULE_RUN_CLASSES, isEarlierValueWorthShowing, markStepFinished, markStepRunning, resetStepStates, resolveCapsuleRunState, settleRunningSteps } from '../../common/capsuleRunState.js';
 import { settleUnfinishedNodes } from '../../common/workflowRunStop.js';
 
 const nodeState = (status: IWorkflowNodeExecutionState['status'] = 'running'): IWorkflowNodeExecutionState => ({ nodeId: 'n', nodeLabel: 'N', status, executedTickets: [] });
@@ -118,5 +118,15 @@ suite('UI-126 capsule run state', () => {
 		assert.strictEqual(v.status, 'running');
 		assert.ok(/decision/.test(v.tooltip));
 		assert.deepStrictEqual([...CAPSULE_RUN_CLASSES].sort(), ['capsule-run-done', 'capsule-run-failed', 'capsule-run-ignored', 'capsule-run-not-run', 'capsule-run-running', 'capsule-run-skipped', 'capsule-run-stopped']);
+	});
+
+	test('a failed capsule shows an earlier value only when a real one exists, never its own error again', () => {
+		const err = '[AI Execution Error: HTTP Error 500: upstream overloaded]';
+		assert.strictEqual(isEarlierValueWorthShowing(err, err), false);
+		assert.strictEqual(isEarlierValueWorthShowing('', err), false);
+		assert.strictEqual(isEarlierValueWorthShowing(undefined, err), false);
+		assert.strictEqual(isEarlierValueWorthShowing('[Execution Error]: other text', 'something else'), false);
+		assert.strictEqual(isEarlierValueWorthShowing('REQ-1 The system shall show progress.', err), true);
+		assert.strictEqual(isEarlierValueWorthShowing('{"ticket":"FINDJ-3677"}', 'Fetch failed'), true);
 	});
 });

@@ -10,6 +10,16 @@
 
 import type { IWorkflowNodeExecutionState, IWorkflowStepRunState, WorkflowRunStatus, WorkflowStepRunStatus } from './workflowExecutionModel.js';
 
+/** The parts of a node's run state the capsules read (the desktop node state, or the web's copy of it). */
+export interface ICapsuleNodeStateInput {
+	readonly status?: string;
+	readonly stepStates?: Readonly<Record<number, IWorkflowStepRunState | undefined>>;
+	readonly failedStepIndex?: number;
+	readonly failedStepId?: string;
+	readonly failedStepError?: string;
+	readonly error?: string;
+}
+
 /** What a capsule shows. `not_run`: the node ran (or is running) this pass but has not reached this capsule. */
 export type CapsuleRunStatus = 'running' | 'done' | 'failed' | 'skipped' | 'ignored' | 'stopped' | 'not_run';
 
@@ -108,7 +118,7 @@ function view(status: CapsuleRunStatus, tooltip: string, error?: string): ICapsu
  */
 export function resolveCapsuleRunState(
 	run: { status: WorkflowRunStatus | string } | undefined,
-	nodeState: IWorkflowNodeExecutionState | undefined,
+	nodeState: ICapsuleNodeStateInput | undefined,
 	pipelineIndex: number,
 	stepId?: string
 ): ICapsuleRunView | undefined {
@@ -155,4 +165,21 @@ export function resolveCapsuleRunState(
 		return view('not_run', 'Not run: the node ended before reaching this step.');
 	}
 	return undefined;
+}
+
+/**
+ * UI-126: whether a failed capsule's stored value is worth showing as the value of an earlier pass. Not when there is
+ * none, or when it is only this failure's error again (the failed step wrote its error as its output).
+ */
+export function isEarlierValueWorthShowing(valueText: string | undefined, error: string | undefined): boolean {
+	const value = (valueText || '').trim();
+	if (!value) {
+		return false;
+	}
+	const err = (error || '').trim();
+	if (err && (value === err || value.includes(err) || err.includes(value))) {
+		return false;
+	}
+	// error markers the runtime writes as a failed card's output
+	return !/^\[?(?:AI |Python |HTTP |Shell |Git |SQL )?(?:Execution )?Error\b/i.test(value);
 }

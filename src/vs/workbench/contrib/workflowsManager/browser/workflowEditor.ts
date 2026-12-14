@@ -66,7 +66,7 @@ import { MainWorkspaceViewPane } from '../../workspacesExplorer/browser/workspac
 import { IWorkflowExecutionService, IWorkflowDisplayCard } from '../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 import { IPlacedLinkLabel, isManualLabelPosition, personLabelPosition, placeLinkLabels } from '../common/workflowLinkLabels.js';
-import { CAPSULE_RUN_CLASSES, resolveCapsuleRunState } from '../common/capsuleRunState.js';
+import { CAPSULE_RUN_CLASSES, isEarlierValueWorthShowing, resolveCapsuleRunState } from '../common/capsuleRunState.js';
 import { effectiveWaypoints, hasManualWaypoints, LinkRouteCache, routeLinks } from '../common/workflowLinkRouting.js';
 import { resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import {
@@ -6365,9 +6365,10 @@ export class WorkflowEditor extends EditorPane {
 				rtValBox.style.fontStyle = 'italic';
 				rtValBox.textContent = '(Not displayed yet — run node or click Test to preview)';
 			}
-		} else if (runtimeValStr) {
+		} else if (runtimeValStr && (popRunView?.status !== 'failed' || isEarlierValueWorthShowing(runtimeValStr, popRunView.error))) {
+			// UI-126: a failed step shows an earlier value only when a real one exists (not this failure's error again)
 			const rtSection = append(popover, $('.python-step-popover-runtime'));
-			const rtTitle = isThisFailedStep ? 'Previous Iteration Value (stale — before this error):' : 'Last Runtime Value:';
+			const rtTitle = popRunView?.status === 'failed' ? 'Earlier value (from before this error):' : 'Last Runtime Value:';
 			const rtTitleRow = append(rtSection, $('div.python-step-popover-runtime-title-row'));
 			append(rtTitleRow, $('div.python-step-popover-runtime-title', {}, rtTitle));
 			this._appendCopyValueButton(rtTitleRow, () => runtimeValStr, 'last runtime value');

@@ -19,6 +19,8 @@ import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../ent
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { closestPorts, IPlacedLinkLabel, linkPathData, placeLinkLabels, portCoords, WfPort } from '../../workflowsManager/common/workflowLinkLabels.js';
 import { effectiveWaypoints, routeLinks } from '../../workflowsManager/common/workflowLinkRouting.js';
+import { CapsuleRunStatus, resolveCapsuleRunState } from '../../workflowsManager/common/capsuleRunState.js';
+import type { IWorkflowStepRunState } from '../../workflowsManager/common/workflowExecutionModel.js';
 
 // UI-118: the line geometry now lives in workflowsManager/common/workflowLinkLabels.ts (shared with the Workflow Editor)
 export { closestPorts, linkPathData, linkPointAt, orthogonalWaypoints, pointsToSvgPath, portCoords } from '../../workflowsManager/common/workflowLinkLabels.js';
@@ -295,6 +297,12 @@ export interface IWebWfCapsule {
 	readonly ticket_type?: string;
 	readonly failed?: boolean;
 	readonly disabled?: boolean;
+	/** UI-126: the capsule's state in the node's latest pass (same as the desktop canvas); absent: normal look. */
+	readonly run_state?: CapsuleRunStatus;
+	/** codicon id of the run state icon (none for `not_run`) */
+	readonly run_icon?: string;
+	/** plain English tooltip of the run state (sentence first, raw error below; masked) */
+	readonly run_title?: string;
 }
 
 export interface IWebWfRunState {
@@ -319,6 +327,7 @@ interface INodeStateInput {
 	failedStepId?: string;
 	failedStepError?: string;
 	failedStage?: string;
+	stepStates?: Record<number, IWorkflowStepRunState | undefined>;
 	carriedOverFromRunId?: string;
 	carriedOverFromRunNumber?: number;
 }
@@ -419,8 +428,12 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 		const capsules: IWebWfCapsule[] = [];
 		const components: Json[] = [];
 		const openTickets: { ticket_id: string; label: string; kind: string }[] = [];
-		visible.forEach(({ step }, visibleIdx) => {
-			const failed = st?.status === 'failed' && (st.failedStepIndex !== undefined ? st.failedStepIndex === visibleIdx + 1 : !!(st.failedStepId && st.failedStepId === step.id));
+		visible.forEach(({ step, index }) => {
+			// UI-126: the same capsule state as the desktop canvas, by pipeline index (it used to compare the failed
+			// step index with the 1-based step number and mark the capsule after the failed one)
+			const runView = resolveCapsuleRunState(run ? { status: String(run.status || '') } : undefined, st, index, step.id);
+			const failed = runView?.status === 'failed';
+			const runFields = runView ? { run_state: runView.status, ...(runView.icon ? { run_icon: runView.icon } : {}), run_title: cut(mask(`Step ${index + 1}: ${runView.tooltip}`), OUTPUT_MAX) } : {};
 			let cap: IWebWfCapsule | undefined;
 			if (step.type === 'run_ticket' && step.ticketName) {
 				const s = entityBadgeStyle(step.ticketType);
@@ -464,7 +477,7 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 				}
 			}
 			if (cap) {
-				capsules.push({ ...cap, ...(failed ? { failed: true } : {}), ...(step.disabled ? { disabled: true } : {}) });
+				capsules.push({ ...cap, ...(failed ? { failed: true } : {}), ...(step.disabled ? { disabled: true } : {}), ...runFields });
 				components.push({
 					kind: cap.kind,
 					kind_label: comp_label(cap, step),
@@ -473,6 +486,7 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 					color: cap.color,
 					...(step.disabled ? { disabled: true } : {}),
 					...(failed ? { failed: true } : {}),
+					...runFields,
 					settings: stepSettings(step, mask)
 				});
 			}

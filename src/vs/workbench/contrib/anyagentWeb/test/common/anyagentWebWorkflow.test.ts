@@ -121,4 +121,21 @@ suite('AnyAgent Web: the workflow canvas (ANYAG-0610 / UI-116)', () => {
 		assert.strictEqual(stripLocalPaths('saved to /tmp/ws/WF-0001/out.txt and /Users/me/x.txt', ['/tmp/ws']), 'saved to ./WF-0001/out.txt and <local path>');
 		assert.strictEqual(stripLocalPaths('file:///Users/me/a b', []), '<local path> b');
 	});
+
+	test('capsules carry the same run states as the desktop canvas, by pipeline index (UI-126)', () => {
+		const py = (id: string, v: string) => ({ id, type: 'call_function', functionName: 'PYTHON', expression: `${v} = 1`, targetVariable: v });
+		const flow = { nodes: [{ id: 'b', type: 'round-rect', x: 0, y: 0, width: 300, height: 120, label: 'Build', pipeline: [py('p0', 'a'), py('p1', 'b'), py('p2', 'c')] }], links: [] };
+		const capsOf = (run: Parameters<typeof workflowForWeb>[1]) => (workflowForWeb(normalizeWorkflowFlowchart(flow), run, mask) as unknown as { nodes: ITestNode[] }).nodes[0].capsules;
+		const mid = capsOf({ status: 'running', nodeStates: { b: { status: 'running', stepStates: { 0: { status: 'success', stepId: 'p0' }, 1: { status: 'running', stepId: 'p1' } } } } });
+		assert.deepStrictEqual(mid.map(c => c.run_state), ['done', 'running', 'not_run']);
+		assert.deepStrictEqual(mid.map(c => c.run_icon), ['check', 'loading', undefined]);
+		assert.strictEqual(mid[1].run_title, 'Step 2: Running now.');
+		const failed = capsOf({ status: 'failed', nodeStates: { b: { status: 'failed', failedStepIndex: 1, stepStates: { 0: { status: 'success', stepId: 'p0' }, 1: { status: 'failed', stepId: 'p1', error: 'boom sk-ABCDEFGH12345678' } } } } });
+		assert.deepStrictEqual(failed.map(c => c.run_state), ['done', 'failed', 'not_run']);
+		assert.deepStrictEqual(failed.map(c => !!c.failed), [false, true, false], 'the failed step itself is red, not the one after it');
+		assert.strictEqual(failed[1].run_title, `Step 2: Failed: this step stopped the node.\n\nError:\nboom ${MASK}`);
+		const stopped = capsOf({ status: 'stopped', nodeStates: { b: { status: 'pending', stepStates: { 0: { status: 'skipped', stepId: 'p0', skipReason: 'disabled' }, 1: { status: 'ignored', stepId: 'p1', error: 'x' }, 2: { status: 'stopped', stepId: 'p2' } } } } });
+		assert.deepStrictEqual(stopped.map(c => c.run_state), ['skipped', 'ignored', 'stopped']);
+		assert.deepStrictEqual(capsOf(undefined).map(c => c.run_state), [undefined, undefined, undefined]);
+	});
 });
