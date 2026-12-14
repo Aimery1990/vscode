@@ -5,7 +5,7 @@
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
-import { findTemplateInDir, globalTemplateHistoryDir, normalizeTemplateFields, templateContentHash, templateVersionOf } from './templateSnapshot.js';
+import { findTemplateInDir, globalTemplateHistoryDir, isTemplateContentHash, normalizeTemplateFields, templateContentHash, templateVersionOf } from './templateSnapshot.js';
 import { basedOnGlobalVersionOf, listTemplateHistoryDir, templateFromChoices, writeWorkspaceTemplateCopy } from './templateVersions.js';
 import { parseTemplateYaml } from './templateYaml.js';
 
@@ -81,11 +81,12 @@ export async function findWorkspaceTemplateCopies(fileService: IFileService, glo
 					if (found) {
 						const based = await basedOnContentHash(fileService, globalTemplateDir, found.module, undefined);
 						// a copy already taken from (or equal to) this global content is not listed
-						if (found.module.basedOnGlobalHash !== globalHash && templateContentHash(found.module) !== globalHash) {
+						// CI-149: hashes the global content had before its run results were removed stand for the same content
+						if (!isTemplateContentHash(global, found.module.basedOnGlobalHash) && templateContentHash(found.module) !== globalHash) {
 							result.push({
 								label: rel ? `${ws.name} / ${rel}` : ws.name, root: folder, uri: found.uri, module: found.module,
 								version: templateVersionOf(found.module), basedOnGlobalVersion: basedOnGlobalVersionOf(found.module),
-								unchanged: based !== undefined && based === templateContentHash(found.module)
+								unchanged: based !== undefined && isTemplateContentHash(found.module, based)
 							});
 						}
 						break;

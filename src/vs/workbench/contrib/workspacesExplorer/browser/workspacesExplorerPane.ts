@@ -60,7 +60,7 @@ import { ICustomModule, ICustomField, IParameterDefinition, IActionButton, resol
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { stringifyYaml } from '../../customModules/browser/customModulesService.js';
-import { findTemplateLocations, templateVersionOf } from '../../customModules/common/templateSnapshot.js';
+import { findTemplateLocations, templateVersionOf, withoutRuntimeDataForWrite } from '../../customModules/common/templateSnapshot.js';
 import { deletedTemplateStatus, findDeletedGlobalTemplate, GLOBAL_DELETED_TEMPLATE_TOOLTIP, globalDeletedTemplateNotice, IDeletedGlobalTemplate, readDeletedGlobalTemplates } from '../../customModules/common/deletedTemplates.js';
 import { basedOnGlobalVersionOf, inconsistentNumbersWarning, pickerHint, pickerHintTooltip, templateContentHash } from '../../customModules/common/templateVersions.js';
 import { runPickerTemplateUpgrade } from './templatePickerUpgrade.js';
@@ -6613,14 +6613,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 					}
 
 					// 2. Materialize the template in workspace .agents/entity_type/<type>.yaml. CI-84: only when the workspace
-					// has no copy yet (an existing copy is the workspace's template: it changes only when the user agrees)
+					// has no copy yet (an existing copy is the workspace's template: it changes only when the user agrees).
+					// CI-149: without the run results an older global file may carry (audio, cached rows, responses)
 					const localYamlUri = URI.joinPath(wsRootUri, '.agents', 'entity_type', `${selectedType}.yaml`);
 					const anyCopy = await this.fileService.exists(localYamlUri) || await this.fileService.exists(URI.joinPath(wsRootUri, '.agents', 'entity_types', `${selectedType}.yaml`));
 					if (!anyCopy) {
 						// CI-87: the global template's last saved version, never an unsaved draft of the designer
 						const saved: ICustomModule = (await findTemplateLocations(this.fileService, this._getGlobalEntityTypeDir(), wsRootUri, selectedType)).global?.module ?? matchingModule;
 						const version = templateVersionOf(saved);
-						await this._writeYamlFile(localYamlUri, { ...saved, storageScope: 'workspace', version, basedOnGlobalVersion: saved.basedOnGlobalVersion ?? version, basedOnGlobalHash: saved.basedOnGlobalHash ?? templateContentHash(saved) });
+						await this._writeYamlFile(localYamlUri, { ...withoutRuntimeDataForWrite(saved), storageScope: 'workspace', version, basedOnGlobalVersion: saved.basedOnGlobalVersion ?? version, basedOnGlobalHash: saved.basedOnGlobalHash ?? templateContentHash(saved) });
 					}
 				}
 

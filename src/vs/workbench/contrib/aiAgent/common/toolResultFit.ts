@@ -18,8 +18,10 @@
  * 3. {@link isInputTooLongError}: a provider that still says "input too long" gets one more try with a smaller input;
  *    after that the user reads {@link INPUT_TOO_LONG_MESSAGE} followed by the provider's original error.
  *
- * This file has no imports, so every layer (tools, chat, loop) can use it.
+ * This file imports only the import-free key list of CI-149, so every layer (tools, chat, loop) can use it.
  */
+
+import { BULKY_RUNTIME_CACHE_KEYS } from '../../customModules/common/templateRuntimeData.js';
 
 /** The most characters of ONE tool result a model reads (about 10k tokens). Longer results are cut with a note. */
 export const AGENT_TOOL_RESULT_MAX_CHARS = 40000;
@@ -40,12 +42,11 @@ const BLOB_IN_TEXT_RE = /data:[\w.+-]+\/[\w.+-]+(?:;[\w=.+-]+)*;base64,[A-Za-z0-
 
 /**
  * Keys that hold cached runtime data (never settings): the rows of the last SQL query of a Data Table card and the
- * inline audio of a Text to Speech card. Older versions saved them into template files.
+ * inline audio of a Text to Speech card. Older versions saved them into template files. CI-149: the list is shared with
+ * the template code ({@link BULKY_RUNTIME_CACHE_KEYS}).
  */
-const RUNTIME_CACHE_KEYS: ReadonlyMap<string, string> = new Map([
-	['lastQueryRows', 'cached rows of the last table query (read rows with anyagent_operate_ticket_table)'],
-	['ttsAudioDataUrl', 'inline audio of a Text to Speech card'],
-]);
+const RUNTIME_CACHE_KEYS = BULKY_RUNTIME_CACHE_KEYS;
+const RUNTIME_CACHE_KEY_RE = new RegExp(`"(${[...RUNTIME_CACHE_KEYS.keys()].join('|')})"`);
 
 function formatSize(chars: number): string {
 	return chars >= 1000000 ? `${(chars / 1000000).toFixed(1)}M characters` : chars >= 1000 ? `${Math.round(chars / 1000)}k characters` : `${chars} characters`;
@@ -150,7 +151,7 @@ export function prepareToolResultForModel(text: string, limit = AGENT_TOOL_RESUL
 	const original = String(text ?? '');
 	let out = original;
 	const omitted: string[] = [];
-	const mightHaveBlobs = original.length > 2000 && (/data:[\w.+-]+\/[\w.+-]+[;,]/.test(original) || /[A-Za-z0-9+/]{2048}/.test(original) || /"(lastQueryRows|ttsAudioDataUrl)"/.test(original));
+	const mightHaveBlobs = original.length > 2000 && (/data:[\w.+-]+\/[\w.+-]+[;,]/.test(original) || /[A-Za-z0-9+/]{2048}/.test(original) || RUNTIME_CACHE_KEY_RE.test(original));
 	if (mightHaveBlobs) {
 		let parsed: unknown;
 		let isJson = false;
