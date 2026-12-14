@@ -16,13 +16,13 @@ import { ICustomModulesService } from '../../customModules/common/customModules.
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
 import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure } from '../../workspacesExplorer/common/ticketFailure.js';
-import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
+import { countSubtree, describeChildCountPill, ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { parseWorklogEntries, worklogEntriesNewestFirst } from '../../workspacesExplorer/common/ticketWorklogPaging.js';
 import { maskCardValuesForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetailEditor.js';
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { IAnyAgentWebCountPill, IAnyAgentWebTreeNode } from '../common/anyagentWebRequests.js';
+import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
 const WORKLOG_MAX_ENTRIES = 30;
@@ -116,21 +116,41 @@ export class AnyAgentWebDetails {
 		const map = await this.typeVisuals(wsUri);
 		const summary = await this.workspacesService.getTicketSubtreeSummary(wsUri).catch(() => undefined);
 		const byPath = new Map<string, ITicketSubtreeNode>();
-		const walk = (nodes: readonly ITicketSubtreeNode[]) => {
+		const walk = (nodes: readonly ITicketSubtreeNode[], folders: readonly ITicketSubtreeFolder[] | undefined) => {
 			for (const n of nodes) {
 				const rel = n.resource ? relativePath(wsUri, n.resource) : undefined;
 				if (rel) {
 					byPath.set(`/${rel}`.toLowerCase(), n);
 				}
-				walk(n.children);
+				walk(n.children, n.folders);
+			}
+			// UI-138: the tickets inside plain folders (CI-155 run folders) get the same tree look
+			for (const f of folders ?? []) {
+				walk(f.children, f.folders);
 			}
 		};
-		walk(summary?.children ?? []);
+		walk(summary?.children ?? [], summary?.folders);
+
+		// UI-138 (ANYAG-0694): the plain folders (run folders) with the tickets in them, as the desktop tree lists them
+		const pathOf = (resource: URI) => {
+			const rel = relativePath(wsUri, resource);
+			return rel ? `/${rel}` : undefined;
+		};
+		const basePath = typeof result.base_ticket_path === 'string' ? result.base_ticket_path : '/';
+		if (summary) {
+			addWebFolderNodes(result.nodes, p => byPath.get(p.toLowerCase())?.folders, pathOf);
+			const baseFolders = basePath === '/' ? summary.folders : byPath.get(basePath.toLowerCase())?.folders;
+			result.nodes.push(...webFolderNodes(baseFolders, pathOf));
+		}
 
 		const types = new Set<string>();
 		const reads: Promise<void>[] = [];
 		const visit = (nodes: IAnyAgentWebTreeNode[]) => {
 			for (const node of nodes) {
+				if (node.node_kind === 'folder') {
+					visit(node.children);
+					continue;
+				}
 				types.add(node.ticket_type || 'task');
 				const s = byPath.get(String(node.ticket_path || '').toLowerCase());
 				if (s) {
@@ -161,8 +181,7 @@ export class AnyAgentWebDetails {
 		result.type_visuals = Object.fromEntries([...types].map(t => [t, AnyAgentWebDetails.visualOf(t, map)]));
 		const labels = await this.workspacesService.getWorkspaceLabels(wsUri).catch(() => []);
 		result.workspace_labels = labels.map(l => ({ name: maskSecretsInTextForWeb(l.name), color: l.color }));
-		const base = typeof result.base_ticket_path === 'string' ? result.base_ticket_path : '/';
-		if (base === '/' && summary) {
+		if (basePath === '/' && summary) {
 			const pill = AnyAgentWebDetails.countPill(summary.children, summary.truncated);
 			if (pill) {
 				result.workspace_count_pill = pill;

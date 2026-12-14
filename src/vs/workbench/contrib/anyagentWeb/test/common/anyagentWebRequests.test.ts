@@ -4,7 +4,9 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { NOT_ALLOWED_FROM_WEB, planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, treeViewToNodes } from '../../common/anyagentWebRequests.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../../workspacesExplorer/common/ticketSubtreeCount.js';
+import { addWebFolderNodes, NOT_ALLOWED_FROM_WEB, planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, treeViewToNodes, webFolderNodes } from '../../common/anyagentWebRequests.js';
 
 suite('AnyAgent Web: only read requests and chat are answered (ANYAG-0573)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -68,5 +70,37 @@ suite('AnyAgent Web: only read requests and chat are answered (ANYAG-0573)', () 
 		assert.deepStrictEqual(treeViewToNodes('  \u2514\u2500\u2500 [task] W-0009 [task] Below (Status: Todo)', '/W-0002/W-0004')[0].ticket_path, '/W-0002/W-0004/W-0009');
 		const web = treeResultForWeb({ workspace_id: 'W', base_ticket_path: '/', max_depth: 2, tree_view: tree, matching_tickets: [{ folder_path: '/Users/x' }] }) as Record<string, unknown>;
 		assert.deepStrictEqual(Object.keys(web).sort(), ['base_ticket_path', 'max_depth', 'nodes', 'tree_view', 'workspace_id']);
+	});
+
+	test('UI-138: a workflow\'s run folder and the tickets in it are tree nodes (the text tree lists ticket folders only)', () => {
+		const ws = URI.file('/ws');
+		const at = (...p: string[]) => URI.joinPath(ws, ...p);
+		const pathOf = (r: URI) => r.path.startsWith('/ws/') ? r.path.slice(3) : undefined;
+		const ticket = (id: string, parent: string[], extra: Partial<ITicketSubtreeNode> = {}): ITicketSubtreeNode => ({ removed: false, children: [], resource: at(...parent, id), ticketId: id, title: `T ${id}`, type: 'task', status: 'Done', ...extra });
+		const runFolder: ITicketSubtreeFolder = {
+			resource: at('W-0012', 'run-001_2026-12-14_1656'), name: 'run-001_2026-12-14_1656',
+			children: [ticket('W-0025', ['W-0012', 'run-001_2026-12-14_1656']), ticket('W-0026', ['W-0012', 'run-001_2026-12-14_1656'], { removed: true })]
+		};
+		const folders = webFolderNodes([runFolder, { resource: URI.file('/elsewhere/x'), name: 'x', children: [] }], pathOf);
+		assert.deepStrictEqual(folders.map(f => [f.ticket_id, f.title, f.node_kind, f.run_folder, f.child_count]), [
+			['/W-0012/run-001_2026-12-14_1656', 'run-001_2026-12-14_1656', 'folder', 'Run 1, started 2026-12-14 16:56', 2]
+		]);
+		assert.deepStrictEqual(folders[0].children.map(c => [c.ticket_id, c.ticket_path, c.status, c.removed ?? false]), [
+			['W-0025', '/W-0012/run-001_2026-12-14_1656/W-0025', 'Done', false],
+			['W-0026', '/W-0012/run-001_2026-12-14_1656/W-0026', 'Done', true]
+		]);
+		assert.strictEqual(webFolderNodes([{ resource: at('plain'), name: 'plain', children: [] }], pathOf)[0].run_folder, undefined);
+
+		// the workflow is the last row, its children were read (none): the run folder is added; a last-level ticket whose
+		// children were not read yet (child_count 3, no children) gets its folders when the website loads that level
+		const nodes = treeViewToNodes([
+			'  \u251c\u2500\u2500 [task] W-0004 [task] Deep (Status: Todo, 3 sub-items)',
+			'  \u2514\u2500\u2500 [workflow] W-0012 [workflow] Test AI Workflow (Status: Done)'
+		].join('\n'), '/');
+		addWebFolderNodes(nodes, p => p === '/W-0012' || p === '/W-0004' ? [runFolder] : undefined, pathOf);
+		assert.deepStrictEqual(nodes.map(n => [n.ticket_id, n.child_count, n.children.map(c => c.ticket_id)]), [
+			['W-0004', 3, []],
+			['W-0012', 1, ['/W-0012/run-001_2026-12-14_1656']]
+		]);
 	});
 });

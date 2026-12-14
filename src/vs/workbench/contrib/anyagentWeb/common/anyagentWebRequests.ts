@@ -9,7 +9,10 @@
  * its Run button (recorded as run by User, named "AnyAgent Web"); `getBoard` and `getRunState` only read.
  * ANYAG-0610 (UI-116): `getWorkflow` reads a workflow ticket's canvas (read only).
  */
+import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
+import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
+import { describeRunFolder } from '../../workflowsManager/common/workflowRunFolder.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
 export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow'];
@@ -155,6 +158,13 @@ export interface IAnyAgentWebTreeNode {
 	failure?: string;
 	/** last run result of a ticket with Check cards */
 	check_run?: { state: 'passed' | 'failed' | 'notRun'; tooltip: string };
+	/**
+	 * UI-138 (ANYAG-0694): `'folder'` for a plain folder row (no ticket.md), e.g. a workflow's CI-155 run folder holding
+	 * the tickets one run made. `ticket_id` is then its Ticket Path (unique), `title` its folder name.
+	 */
+	node_kind?: 'folder';
+	/** UI-138: set on a CI-155 run folder: "Run 3, started 2026-12-14 01:57" (the desktop row's RUN badge and tooltip). */
+	run_folder?: string;
 }
 
 /** UI-111: the child count pill of a tree row, as the Workspaces tree shows it. */
@@ -203,6 +213,64 @@ export function treeViewToNodes(treeView: string, basePath: string): IAnyAgentWe
 		stack.push({ depth, node });
 	}
 	return roots;
+}
+
+/**
+ * UI-138 (ANYAG-0694): the plain folders of the tree (UI-62 folders and CI-155 run folders, from the sub-tree summary)
+ * as web tree nodes, with the tickets and folders inside them (all levels the summary has). The text tree of
+ * queryWorkspaceTree lists ticket folders only, so without these a workflow whose run put its tickets into a run folder
+ * showed no children on the web while the desktop tree showed the run folder with them. `pathOf` gives the Ticket Path
+ * (`/A/B`) of a folder, undefined for one outside the workspace (skipped).
+ */
+export function webFolderNodes(folders: readonly ITicketSubtreeFolder[] | undefined, pathOf: (resource: URI) => string | undefined): IAnyAgentWebTreeNode[] {
+	const out: IAnyAgentWebTreeNode[] = [];
+	for (const f of folders ?? []) {
+		const path = pathOf(f.resource);
+		if (!path) {
+			continue;
+		}
+		const children = [...webTicketNodes(f.children, pathOf), ...webFolderNodes(f.folders, pathOf)];
+		const run = describeRunFolder(f.name);
+		out.push({ ticket_id: path, title: f.name, ticket_type: 'folder', status: '', ticket_path: path, child_count: children.length, children, node_kind: 'folder', ...(run ? { run_folder: run } : {}) });
+	}
+	return out;
+}
+
+/** UI-138: the tickets of a sub-tree summary (inside a plain folder) as web tree nodes, their folders included. */
+function webTicketNodes(nodes: readonly ITicketSubtreeNode[], pathOf: (resource: URI) => string | undefined): IAnyAgentWebTreeNode[] {
+	const out: IAnyAgentWebTreeNode[] = [];
+	for (const n of nodes) {
+		const path = n.resource ? pathOf(n.resource) : undefined;
+		const id = n.ticketId || (path ? path.split('/').pop() : undefined);
+		if (!path || !id) {
+			continue;
+		}
+		const children = [...webTicketNodes(n.children, pathOf), ...webFolderNodes(n.folders, pathOf)];
+		out.push({ ticket_id: id, title: n.title || id, ticket_type: n.type || 'task', status: n.status || '', ticket_path: path, child_count: children.length, children, ...(n.removed ? { removed: true } : {}) });
+	}
+	return out;
+}
+
+/**
+ * UI-138: adds the plain folders of each ticket whose children were read (`children.length === child_count`; a ticket
+ * on the last level gets them when the website loads that level) after its child tickets, like the desktop tree lists
+ * them. `foldersOf(ticketPath)` gives the summary's folders of a ticket. Folder nodes already added are not walked again.
+ */
+export function addWebFolderNodes(nodes: IAnyAgentWebTreeNode[], foldersOf: (ticketPath: string) => readonly ITicketSubtreeFolder[] | undefined, pathOf: (resource: URI) => string | undefined): void {
+	for (const node of nodes) {
+		if (node.node_kind === 'folder') {
+			continue;
+		}
+		addWebFolderNodes(node.children, foldersOf, pathOf);
+		if (node.children.length !== node.child_count) {
+			continue;
+		}
+		const folders = webFolderNodes(foldersOf(node.ticket_path), pathOf);
+		if (folders.length) {
+			node.children.push(...folders);
+			node.child_count = node.children.length;
+		}
+	}
 }
 
 /** What getTree answers: the nodes, plus where the tree starts (no local folder paths). */
