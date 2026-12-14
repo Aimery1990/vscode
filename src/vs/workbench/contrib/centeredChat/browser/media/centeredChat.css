@@ -711,14 +711,19 @@
 }
 
 /* Zen Mode: Hide other workbench components */
-.monaco-workbench.centered-chat-zen-mode>.part:not(.centered-chat-popup-container) {
+/* UI-129: the parts sit inside the workbench grid (not direct children), so a child selector hid almost nothing */
+.monaco-workbench.centered-chat-zen-mode .part:not(.centered-chat-popup-container) {
 	opacity: 0 !important;
 	pointer-events: none !important;
 	transition: opacity 150ms ease;
 }
 
-/* Make workspace background fully transparent or solid clean dark */
+/* UI-129: the focus-mode backdrop follows the theme (editor background); the dark themes keep their deep dark backdrop */
 .monaco-workbench.centered-chat-zen-mode {
+	background: var(--vscode-editor-background) !important;
+}
+
+.monaco-workbench.vs-dark.centered-chat-zen-mode {
 	background: #141416 !important;
 }
 
@@ -1577,4 +1582,139 @@ Streaming & Markdown Output Styles
 
 .centered-chat-voice-notice-close .codicon {
 	font-size: 12px;
+}
+
+/* UI-129: light themes. These surfaces had fixed dark colours; dark themes keep them unchanged. */
+.monaco-workbench.vs .centered-chat-prompt-inspector,
+.monaco-workbench.hc-light .centered-chat-prompt-inspector {
+	background: var(--vscode-textCodeBlock-background, rgba(0, 0, 0, 0.04));
+	border-color: var(--vscode-widget-border, rgba(0, 0, 0, 0.18));
+}
+
+.monaco-workbench.vs .centered-chat-prompt-inspector[open],
+.monaco-workbench.hc-light .centered-chat-prompt-inspector[open] {
+	background: var(--vscode-textCodeBlock-background, rgba(0, 0, 0, 0.06));
+	border-color: var(--vscode-focusBorder, rgba(0, 95, 184, 0.45));
+}
+
+.monaco-workbench.vs .centered-chat-prompt-summary,
+.monaco-workbench.hc-light .centered-chat-prompt-summary {
+	color: var(--vscode-textLink-foreground, #005fb8);
+}
+
+.monaco-workbench.vs .centered-chat-prompt-section-title,
+.monaco-workbench.hc-light .centered-chat-prompt-section-title {
+	color: var(--vscode-descriptionForeground, #616161);
+}
+
+.monaco-workbench.vs .centered-chat-prompt-pre,
+.monaco-workbench.hc-light .centered-chat-prompt-pre,
+.monaco-workbench.vs .centered-chat-ai-markdown-content pre,
+.monaco-workbench.hc-light .centered-chat-ai-markdown-content pre {
+	background: var(--vscode-textCodeBlock-background, #f3f3f3);
+	border-color: var(--vscode-widget-border, rgba(0, 0, 0, 0.12));
+	color: var(--vscode-editor-foreground, var(--vscode-foreground));
+}
+
+.monaco-workbench.vs .centered-chat-ai-markdown-content code,
+.monaco-workbench.hc-light .centered-chat-ai-markdown-content code {
+	background: var(--vscode-textPreformat-background, rgba(0, 0, 0, 0.06));
+}
+
+.monaco-workbench.vs .centered-chat-ai-markdown-content pre code,
+.monaco-workbench.hc-light .centered-chat-ai-markdown-content pre code {
+	background: transparent;
+}
+
+.monaco-workbench.vs .centered-chat-attachment-audio-tag,
+.monaco-workbench.hc-light .centered-chat-attachment-audio-tag {
+	background: var(--vscode-editorWidget-background, #f8f8f8);
+	border-color: var(--vscode-widget-border, rgba(0, 0, 0, 0.15));
+}
+
+.monaco-workbench.vs .centered-chat-model-dropdown,
+.monaco-workbench.hc-light .centered-chat-model-dropdown {
+	background: var(--vscode-editorWidget-background, #f8f8f8);
+	border-color: var(--vscode-widget-border, rgba(0, 0, 0, 0.15));
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+
+.monaco-workbench.vs .centered-chat-model-search-wrapper,
+.monaco-workbench.hc-light .centered-chat-model-search-wrapper {
+	background: rgba(0, 0, 0, 0.03);
+	border-bottom-color: var(--vscode-widget-border, rgba(0, 0, 0, 0.1));
+}
+
+.monaco-workbench.vs .centered-chat-model-search-input,
+.monaco-workbench.hc-light .centered-chat-model-search-input,
+.monaco-workbench.vs .centered-chat-model-item,
+.monaco-workbench.hc-light .centered-chat-model-item,
+.monaco-workbench.vs .centered-chat-model-item:hover,
+.monaco-workbench.hc-light .centered-chat-model-item:hover {
+	color: var(--vscode-foreground, #3b3b3b);
+}
+
+.monaco-workbench.vs .centered-chat-model-search-input::placeholder,
+.monaco-workbench.hc-light .centered-chat-model-search-input::placeholder {
+	color: var(--vscode-input-placeholderForeground, #767676);
+}
+
+.monaco-workbench.vs .centered-chat-model-item:hover,
+.monaco-workbench.hc-light .centered-chat-model-item:hover {
+	background: var(--vscode-list-hoverBackground, rgba(0, 0, 0, 0.06));
+}
+
+.monaco-workbench.vs .centered-chat-model-item.is-active,
+.monaco-workbench.hc-light .centered-chat-model-item.is-active,
+.monaco-workbench.vs .centered-chat-model-check,
+.monaco-workbench.hc-light .centered-chat-model-check {
+	color: var(--vscode-textLink-foreground, #005fb8);
+}
+
+.monaco-workbench.vs .centered-chat-model-item.is-active,
+.monaco-workbench.hc-light .centered-chat-model-item.is-active {
+	background: var(--vscode-list-activeSelectionBackground, rgba(0, 95, 184, 0.12));
+	background: color-mix(in srgb, var(--vscode-focusBorder, #005fb8) 12%, transparent);
+}
+
+.monaco-workbench.vs .centered-chat-model-item.is-empty,
+.monaco-workbench.hc-light .centered-chat-model-item.is-empty {
+	color: var(--vscode-descriptionForeground, #616161);
+}
+
+.monaco-workbench.vs .centered-chat-model-provider-badge,
+.monaco-workbench.hc-light .centered-chat-model-provider-badge {
+	background: rgba(0, 0, 0, 0.06);
+	color: var(--vscode-textLink-foreground, #005fb8);
+}
+
+.monaco-workbench.vs .centered-chat-copy-full-prompt-btn,
+.monaco-workbench.hc-light .centered-chat-copy-full-prompt-btn {
+	color: var(--vscode-textLink-foreground, #005fb8);
+	border-color: color-mix(in srgb, var(--vscode-textLink-foreground, #005fb8) 35%, transparent);
+	background: color-mix(in srgb, var(--vscode-textLink-foreground, #005fb8) 8%, transparent);
+}
+
+.monaco-workbench.vs .centered-chat-copy-code-btn,
+.monaco-workbench.hc-light .centered-chat-copy-code-btn {
+	color: var(--vscode-foreground, #3b3b3b);
+	background: rgba(0, 0, 0, 0.04);
+	border-color: rgba(0, 0, 0, 0.15);
+	opacity: 0.85;
+}
+
+.monaco-workbench.vs .centered-chat-copy-code-btn:hover,
+.monaco-workbench.hc-light .centered-chat-copy-code-btn:hover {
+	opacity: 1;
+	background: rgba(0, 0, 0, 0.08);
+	color: var(--vscode-foreground, #3b3b3b);
+}
+
+.monaco-workbench.vs .centered-chat-provider-select:hover,
+.monaco-workbench.hc-light .centered-chat-provider-select:hover,
+.monaco-workbench.vs .centered-chat-model-picker-btn:hover,
+.monaco-workbench.hc-light .centered-chat-model-picker-btn:hover {
+	background: rgba(0, 0, 0, 0.06);
+	border-color: rgba(0, 0, 0, 0.25);
+	color: var(--vscode-foreground, #3b3b3b);
 }
