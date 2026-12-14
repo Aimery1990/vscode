@@ -17,7 +17,7 @@ import { keepExistingComponentNames } from '../../common/componentNames.js';
 import { CARD_OUTPUT_RULES, IAiBasePrimitive, IComponentConfigProp, buildAiBasePrimitives, describeAiConfigProps, getAiConfigProps, getAiTemplateComponentTypes, getSecretPropNames } from '../../common/componentRegistry.js';
 import { sortByComponentLabel } from '../../common/componentSort.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../common/componentConfigSchema.js';
-import { canonicalTicketType } from '../../common/ticketTypeChoice.js';
+import { canonicalTicketType, withBuiltInTicketTypes } from '../../common/ticketTypeChoice.js';
 import { CREDENTIAL_MASK, isPlaintextSecretValue } from '../../common/credentialVault.js';
 import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../../common/shellComponent.js';
 import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
@@ -1002,7 +1002,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						}
 						// CI-154: a card's Ticket Type is stored as the template id (the form the card settings read)
 						if (typeof merged.wfTicketType === 'string' && cleanField.wfTicketType) {
-							cleanField.wfTicketType = canonicalTicketType(existingModules, cleanField.wfTicketType);
+							cleanField.wfTicketType = canonicalTicketType(withBuiltInTicketTypes(existingModules), cleanField.wfTicketType);
 						}
 						normalizeCardProseSettings(cleanField, merged, `fields[${idx}]`, textNormalized);
 					}

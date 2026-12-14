@@ -295,7 +295,7 @@ suite('CI-136 ticket tools: code does what the tool reference says (B1)', () => 
 		assert.strictEqual(created.length, 0);
 		const two = await engine.createTicket({ ...base, ticket_type: 'two', attachments: ['/src/report.txt'], attachment_card: 'photos' });
 		assert.deepStrictEqual(two.attachments_added, [{ name: 'report.txt', size: 12, card: 'Photos' }]);
-		const none = await engine.createTicket({ ...base, ticket_type: 'notemplate', attachments: ['/src/other.txt'] });
+		const none = await engine.createTicket({ ...base, ticket_type: 'workflow', attachments: ['/src/other.txt'] }); // CI-154: a built-in type without its template file
 		assert.deepStrictEqual(none.attachments_added, [{ name: 'other.txt', size: 5, card: null }]);
 		assert.match(String(none.attachments_note), /no Attachment card/);
 		const schema = new CreateTicketTool(engine).getToolData().inputSchema as { properties: Record<string, unknown>; required: string[] };

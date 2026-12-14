@@ -35,7 +35,7 @@ suite('CI-154 ticket card Ticket Type', () => {
 
 	test('the dropdown: options are template ids labelled by name; the stored type is selected in any form', () => {
 		const choice = buildTicketTypeChoice(templates, 'vmodel-spec', opts);
-		assert.deepStrictEqual(choice.options.map(o => o.value), ['', 'vmodel-spec', 'task'], 'Freestyle is not offered');
+		assert.deepStrictEqual(choice.options.map(o => o.value), ['', 'vmodel-spec', 'task', 'job', 'project', 'case', 'issue', 'analysis', 'note', 'workflow'], 'Freestyle is not offered; built-in types are');
 		assert.strictEqual(choice.options[1].label, 'V-Model Spec Document (vmodel-spec)');
 		assert.strictEqual(ticketTypeLabel({ id: 'task', name: 'Task' }), 'Task');
 		assert.strictEqual(choice.warning, undefined);
@@ -52,7 +52,7 @@ suite('CI-154 ticket card Ticket Type', () => {
 		assert.ok(choice.options.some(o => o.value === 'task'), 'the templates are still offered');
 		assert.strictEqual(buildTicketTypeChoice(templates, 'sub_workflow', opts).warning, undefined, 'Sub-Workflow is a built-in type');
 		assert.strictEqual(buildTicketTypeChoice(templates, '{kind}', opts).warning, undefined, 'a variable is set when the workflow runs');
-		assert.match(ticketTypeNotFoundError('ghost-type', templates), /^Ticket type "ghost-type" was not found: .*no ticket was created\. Choose an existing Ticket Type \(vmodel-spec, task\)/);
+		assert.match(ticketTypeNotFoundError('ghost-type', templates), /^Ticket type "ghost-type" was not found: .*no ticket was created\. Choose an existing Ticket Type \(vmodel-spec, task, job, .*workflow\)/);
 	});
 
 	test('the AI workflow tool stores the template id; a type no template has is refused (nothing changed)', () => {

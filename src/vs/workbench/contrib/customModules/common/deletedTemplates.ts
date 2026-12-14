@@ -86,10 +86,10 @@ export async function deletedTemplateStatus(fileService: IFileService, globalDir
 }
 
 /**
- * The templates a ticket under `startFolder` can use: the global ones and the workspace copies in `.agents/entity_type(s)`
- * of `startFolder` and every folder above, as "Name (id)", sorted.
+ * CI-154: the templates a ticket under `startFolder` can use: the global ones and the workspace copies in
+ * `.agents/entity_type(s)` of `startFolder` and every folder above, as {id, name} (one per id, the global one first).
  */
-export async function listAvailableTemplateLabels(fileService: IFileService, globalDir: URI, startFolder: URI | undefined): Promise<string[]> {
+export async function listAvailableTemplates(fileService: IFileService, globalDir: URI, startFolder: URI | undefined): Promise<{ id: string; name?: string }[]> {
 	const dirs: URI[] = [globalDir];
 	let curr = startFolder;
 	while (curr && curr.path !== '/' && curr.path !== '.' && curr.path !== '') {
@@ -100,7 +100,7 @@ export async function listAvailableTemplateLabels(fileService: IFileService, glo
 		}
 		curr = parent;
 	}
-	const labels = new Map<string, string>();
+	const found = new Map<string, { id: string; name?: string }>();
 	for (const dir of dirs) {
 		try {
 			if (!await fileService.exists(dir)) {
@@ -111,11 +111,21 @@ export async function listAvailableTemplateLabels(fileService: IFileService, glo
 					continue;
 				}
 				const mod = await readTemplateFile(fileService, child.resource);
-				if (mod?.id && !isRetiredTemplateId(mod.id) && !labels.has(mod.id.toLowerCase())) {
-					labels.set(mod.id.toLowerCase(), mod.name && mod.name !== mod.id ? `${mod.name} (${mod.id})` : mod.id);
+				if (mod?.id && !isRetiredTemplateId(mod.id) && !found.has(mod.id.toLowerCase())) {
+					found.set(mod.id.toLowerCase(), { id: mod.id, ...(mod.name ? { name: mod.name } : {}) });
 				}
 			}
 		} catch { /* unreadable folder */ }
 	}
-	return [...labels.values()].sort((a, b) => a.localeCompare(b));
+	return [...found.values()];
+}
+
+/**
+ * The templates a ticket under `startFolder` can use: the global ones and the workspace copies in `.agents/entity_type(s)`
+ * of `startFolder` and every folder above, as "Name (id)", sorted.
+ */
+export async function listAvailableTemplateLabels(fileService: IFileService, globalDir: URI, startFolder: URI | undefined): Promise<string[]> {
+	return (await listAvailableTemplates(fileService, globalDir, startFolder))
+		.map(t => t.name && t.name !== t.id ? `${t.name} (${t.id})` : t.id)
+		.sort((a, b) => a.localeCompare(b));
 }

@@ -12,6 +12,7 @@ import { TicketDataEngine } from '../../../workspacesExplorer/browser/tools/tick
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
+import { withBuiltInTicketTypes } from '../../../customModules/common/ticketTypeChoice.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { runTicketWithChildren } from '../runTicketWithChildren.js';
 import { setAiAgentRunToolHost } from '../aiAgentRunTools.js';
@@ -105,7 +106,7 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 				resolveIOContract: data => executionService.resolveWorkflowIOContract(data),
 				listCredentialNames: () => vault.listNames(),
 				checkCallCycle: (root, contextUri, workspaceUri) => executionService.checkSubWorkflowCallCycle(root, contextUri, workspaceUri),
-				listTicketTypes: workspaceUri => customModulesService.getCustomModules(workspaceUri)
+				listTicketTypes: async workspaceUri => withBuiltInTicketTypes(await customModulesService.getCustomModules(workspaceUri))
 			};
 			for (const tool of [new GetWorkflowContextTool(canvasDeps), new GetWorkflowTool(canvasDeps), new EditWorkflowTool(canvasDeps)]) {
 				registerSafe(tool.getToolData(), tool);

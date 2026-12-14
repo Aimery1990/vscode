@@ -13,7 +13,8 @@ import { ISqliteTableOperationOptions, ISqliteTableOperationResult, ITicketWorkf
 import { createPendingTableDbWrite, decideTableDbWrite, effectiveTableAutoWriteDb, IPendingTableDbWrite, isExplicitTableDbOperation, parsePendingTableDbWrites, pendingTableDbWriteMessage, planOperateTableDbWrite, rowsAfterConfirmedWrite, TableDbWriteState } from '../../../customModules/common/tableDbWrite.js';
 import { findTemplateField, getTemplateFields, parseTemplateYaml } from '../../../customModules/common/templateYaml.js';
 import { isSnapshotTicketType, moduleFromSnapshot, readTemplateSnapshot } from '../../../customModules/common/templateSnapshot.js';
-import { deletedTemplateStatus, listAvailableTemplateLabels } from '../../../customModules/common/deletedTemplates.js';
+import { deletedTemplateStatus, listAvailableTemplateLabels, listAvailableTemplates } from '../../../customModules/common/deletedTemplates.js';
+import { findTicketTypeTemplate, ticketTypeNotFoundError, withBuiltInTicketTypes } from '../../../customModules/common/ticketTypeChoice.js';
 import { getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
 import { isBuiltInTemplate } from '../../../customModules/common/builtInTemplates.js';
 import { DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../../common/templateStatuses.js';
@@ -1402,6 +1403,18 @@ export class TicketDataEngine {
 			}
 			if (deleted?.kind === 'globalDeleted') {
 				templateWarning = `Template '${deleted.entry.name || deleted.entry.id}' was deleted from the global templates (${deleted.entry.deletedAt}); this ticket was created from this workspace's copy (${deleted.workspaceCopy?.fsPath}).`;
+			}
+			// CI-154: a type no template has (id, name or spelling) is refused; a name or other spelling is stored as the
+			// template id. Built-in types (Task, Workflow, ...) are known even without their template file.
+			if (!isSubWorkflowTicketType(options.ticket_type)) {
+				const templates = withBuiltInTicketTypes(await listAvailableTemplates(this.fileService, globalDir, parentFolderUri));
+				const matched = findTicketTypeTemplate(templates, options.ticket_type);
+				if (!matched) {
+					throw new Error(ticketTypeNotFoundError(String(options.ticket_type ?? ''), templates));
+				}
+				if (matched.id !== options.ticket_type) {
+					options = { ...options, ticket_type: matched.id };
+				}
 			}
 		}
 

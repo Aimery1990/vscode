@@ -22,7 +22,7 @@ import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
-import { ticketTypeNotFoundError } from '../../customModules/common/ticketTypeChoice.js';
+import { BUILT_IN_TICKET_TYPES, findTicketTypeTemplate, ticketTypeNotFoundError } from '../../customModules/common/ticketTypeChoice.js';
 import { SKIP_REASON_DISABLED } from '../common/stepOutcome.js';
 import { GET_TICKETS_NO_FILTER_ERROR, pickTicketField, ticketFieldItem, unknownTicketFieldError } from '../common/ticketFieldPick.js';
 import { PYTHON_TIME_LIMIT_KEY, judgePythonScriptEnd, pickPythonTimeLimitSetting, pythonScriptNeedsHostRpc, pythonTimeLimitMs, resolvePythonTimeLimit } from '../common/pythonScriptLimit.js';
@@ -842,7 +842,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// A (legacy) template whose name clashes with a built-in ticket type (Freestyle or sub_workflow) would produce a ticket read as that type
 				throw new Error(reservedTemplateError);
 			}
-			const canonicalTicketType = matchedModule ? matchedModule.id : ticketType;
+			// CI-154: a built-in type (Task, Workflow, ...) is created even when its template file is missing
+			const builtInType = matchedModule ? undefined : findTicketTypeTemplate(BUILT_IN_TICKET_TYPES, ticketType);
+			const canonicalTicketType = matchedModule ? matchedModule.id : (builtInType?.id ?? ticketType);
 
 			// 2. Prepare target parent folder path & find root workspace URI
 			const targetSubPath = (options.targetPath || '').trim().replace(/^\/+|\/+$/g, '');
@@ -852,7 +854,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				return await this._createSubWorkflowTicket(options, parentFolderUri, title);
 			}
 			// CI-154: a type no template has is refused (it used to create a ticket of that unknown type, with no cards)
-			if (!matchedModule) {
+			if (!matchedModule && !builtInType) {
 				throw new Error(ticketTypeNotFoundError(ticketType, allModules));
 			}
 			const rootWsUri = await this.workspacesExplorerService.findWorkspaceRootUri(parentFolderUri);
@@ -1191,7 +1193,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				success: true,
 				ticketId: ticketCode,
 				ticketName: folderName,
-				ticketType: ticketType,
+				ticketType: canonicalTicketType,
 				title: title,
 				status: snapshot.status || 'Todo',
 				createdAt: createdAt,

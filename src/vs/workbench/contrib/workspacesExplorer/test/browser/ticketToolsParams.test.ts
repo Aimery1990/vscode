@@ -228,10 +228,12 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 		assert.strictEqual(created.length, 1);
 	});
 
-	test('ANYAG-0367: a type without a template stores the keys as given and lists them', async () => {
-		const res = await create({ ticket_type: 'notemplate', custom_values: { Anything: 'v' } });
+	test('ANYAG-0367: a built-in type without its template file stores the keys as given and lists them; CI-154: a type no template has is refused', async () => {
+		const res = await create({ ticket_type: 'workflow', custom_values: { Anything: 'v' } });
 		assert.deepStrictEqual(created[0].customMetadata, { Anything: 'v' });
 		assert.deepStrictEqual(res.new_custom_fields, ['Anything']);
+		await rejects(create({ ticket_type: 'notemplate', custom_values: { Anything: 'v' } }), /^Ticket type "notemplate" was not found: .*so no ticket was created\./);
+		assert.strictEqual(created.length, 1);
 	});
 
 	test('ANYAG-0367: the documented sub_workflow_definition example is a valid definition', () => {
@@ -442,7 +444,7 @@ suite('AI ticket tools: parameters say what they do, wrong input is an error (CI
 	});
 
 	test('ANYAG-0396: createTicket takes parent_ticket (ID or Ticket Path, \'/\' for the root); parent_path is an error naming parent_ticket', async () => {
-		const opts = { workspace_id: 'PRM-0000', ticket_type: 'notemplate', title: 'New', worklog_record: worklog };
+		const opts = { workspace_id: 'PRM-0000', ticket_type: 'prm', title: 'New', worklog_record: worklog };
 		await rejects(engine.createTicket({ ...opts, parent_path: '/' } as unknown as ICreateTicketToolOptions), /^parent_path was renamed: pass parent_ticket, the ID or Ticket Path of the ticket to create under/);
 		await rejects(engine.createTicket({ ...opts } as unknown as ICreateTicketToolOptions), /'parent_ticket' is required/);
 		await rejects(engine.createTicket({ ...opts, parent_ticket: 'PRM-0005' }), /Nothing was created: parent_ticket 'PRM-0005' is ambiguous: 2 folders .*'PRM-0010\/PRM-0005', 'PRM-0011\/PRM-0005'/);

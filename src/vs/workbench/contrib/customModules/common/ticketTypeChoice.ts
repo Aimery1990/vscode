@@ -4,6 +4,7 @@
 
 import { isSubWorkflowTicketType, SUB_WORKFLOW_TICKET_TYPE } from './subWorkflowType.js';
 import { clashesWithBuiltInTicketType } from './templateNameClash.js';
+import { BUILT_IN_TEMPLATE_IDS, createBuiltInTemplate } from './builtInTemplates.js';
 
 /**
  * CI-154 (ANYAG-0662): the Ticket Type of the ticket cards (Create Tickets, Run Tickets, Get Outputs, ...).
@@ -26,6 +27,27 @@ function lower(value: string | undefined | null): string {
 
 function slug(value: string | undefined | null): string {
 	return lower(value).replace(/[-_\s]+/g, '_');
+}
+
+/**
+ * Built-in ticket types that can be created even when their template file is missing (a fresh profile writes the
+ * built-in templates only when the template list is first read): Job, Task, Project, Case, Issue, Analysis, Note and
+ * Workflow. Sub-Workflow is handled on its own (it never has a template).
+ */
+export const BUILT_IN_TICKET_TYPES: readonly ITicketTypeTemplate[] = [
+	...BUILT_IN_TEMPLATE_IDS.map(id => ({ id, name: createBuiltInTemplate(id).name })),
+	{ id: 'workflow', name: 'Workflow' }
+];
+
+/** The templates plus the built-in ticket types that have no template file (see BUILT_IN_TICKET_TYPES). */
+export function withBuiltInTicketTypes<T extends ITicketTypeTemplate>(templates: readonly T[]): (T | ITicketTypeTemplate)[] {
+	const list: (T | ITicketTypeTemplate)[] = [...(templates || [])];
+	for (const b of BUILT_IN_TICKET_TYPES) {
+		if (!list.some(t => lower(t.id) === b.id)) {
+			list.push(b);
+		}
+	}
+	return list;
 }
 
 /** True when the type is filled in when the workflow runs (`{some_var}`). */
@@ -98,7 +120,7 @@ export interface ITicketTypeChoiceOptions {
  */
 export function buildTicketTypeChoice(templates: readonly ITicketTypeTemplate[], stored: string | undefined | null, opts: ITicketTypeChoiceOptions): ITicketTypeChoice {
 	const value = (stored || '').trim();
-	const offered = templates.filter(t => t && t.id && !clashesWithBuiltInTicketType(t));
+	const offered = withBuiltInTicketTypes(templates).filter(t => t && t.id && !clashesWithBuiltInTicketType(t));
 	const matched = value ? findTicketTypeTemplate(offered, value) : undefined;
 	const options: ITicketTypeOption[] = [{ value: '', label: opts.placeholder, selected: !value }];
 	if (value && !matched) {
@@ -126,7 +148,7 @@ export function buildTicketTypeChoice(templates: readonly ITicketTypeTemplate[],
 
 /** The plain sentence a run gives when a ticket would be created with a type no template has. Nothing is created. */
 export function ticketTypeNotFoundError(value: string, templates: readonly ITicketTypeTemplate[]): string {
-	const ids = templates.filter(t => t && t.id && !clashesWithBuiltInTicketType(t)).map(t => t.id);
+	const ids = withBuiltInTicketTypes(templates).filter(t => t && t.id && !clashesWithBuiltInTicketType(t)).map(t => t.id);
 	const shown = ids.slice(0, 20).join(', ') + (ids.length > 20 ? `, and ${ids.length - 20} more` : '');
 	return `Ticket type "${value}" was not found: no template in this workspace or in the global templates has this id or name, so no ticket was created. Choose an existing Ticket Type${ids.length ? ` (${shown})` : ''} or create a template with this id first.`;
 }
