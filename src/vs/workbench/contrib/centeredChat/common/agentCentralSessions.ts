@@ -43,3 +43,39 @@ export function parseSavedSessions<T extends IAgentCentralSessionLike>(raw: stri
 export function serializeSessions(sessions: readonly IAgentCentralSessionLike[]): string {
 	return JSON.stringify(sessionsWithMessages(sessions));
 }
+
+/*
+ * UI-131 (ANYAG-0682): Agent Central opens on the chat used last, and History lists the chats by last use.
+ */
+
+/** The part of a conversation the ordering and picking helpers look at. */
+export interface IAgentCentralSessionUse extends IAgentCentralSessionLike {
+	readonly id: string;
+	readonly createdAt?: number;
+	readonly updatedAt?: number;
+}
+
+/** When the conversation was last used: its last message (`updatedAt`), else when it was made. */
+export function lastUsedAt(session: IAgentCentralSessionUse): number {
+	const n = (v: unknown) => typeof v === 'number' && isFinite(v) ? v : 0;
+	return Math.max(n(session.updatedAt), n(session.createdAt));
+}
+
+/** The conversations with messages, the one used last first (History's order). Equal times keep their order. */
+export function sessionsByRecentUse<T extends IAgentCentralSessionUse>(sessions: readonly T[]): T[] {
+	return sessionsWithMessages(sessions)
+		.map((s, i) => ({ s, i, t: lastUsedAt(s) }))
+		.sort((a, b) => b.t - a.t || a.i - b.i)
+		.map(x => x.s);
+}
+
+/**
+ * The conversation Agent Central shows when it opens:
+ * 1. the active one (the chat the user had on screen last, saved in storage), when it still exists with messages;
+ * 2. else the chat used last;
+ * 3. else none (the caller starts a new, empty chat).
+ */
+export function pickSessionToOpen<T extends IAgentCentralSessionUse>(sessions: readonly T[], activeId: string | undefined): T | undefined {
+	const active = activeId ? sessions.find(s => s.id === activeId && hasChatMessages(s)) : undefined;
+	return active ?? sessionsByRecentUse(sessions)[0];
+}

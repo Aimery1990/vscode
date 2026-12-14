@@ -22,7 +22,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
-import { hasChatMessages, parseSavedSessions, serializeSessions, sessionsWithMessages } from '../common/agentCentralSessions.js';
+import { hasChatMessages, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
@@ -345,6 +345,11 @@ export class CenteredChatWidget extends Disposable {
 	private readonly voiceNoticeDisposables = this._register(new DisposableStore());
 	private readonly inlineNoticeTimer = this._register(new MutableDisposable());
 	private isHistoryOpen = false;
+	/**
+	 * UI-131: where the messages were scrolled while on screen. A hidden view (another side bar tab, the side bar
+	 * closed) loses its scroll position; when it shows again it goes back here, or to the latest message.
+	 */
+	private messagesScroll: { top: number; atBottom: boolean } | undefined;
 
 	// Scoped Disposables to prevent any memory leaks
 	private readonly viewDisposables = this._register(new DisposableStore());
@@ -2454,6 +2459,13 @@ export class CenteredChatWidget extends Disposable {
 
 		// Messages Body
 		this.messagesContainer = append(this.element, $('.centered-chat-popup-messages'));
+		const messagesEl = this.messagesContainer;
+		this.viewDisposables.add(addDisposableListener(messagesEl, 'scroll', () => {
+			// UI-131: only while on screen (a hidden view reads 0 for everything)
+			if (messagesEl.clientHeight > 0) {
+				this.messagesScroll = { top: messagesEl.scrollTop, atBottom: messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 24 };
+			}
+		}));
 
 		// Load active conversation session or add welcome
 		const activeSession = this.getOrCreateCurrentSession(initialContext);
@@ -2796,8 +2808,9 @@ export class CenteredChatWidget extends Disposable {
 	private getOrCreateCurrentSession(initialContext?: { workspaceId?: string; ticketId?: string }): IChatSessionRecord {
 		this.ensureSessionsLoaded();
 		const savedActiveId = this.storageService.get(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE, '');
-		let session = (savedActiveId ? this.sessions.find(s => s.id === savedActiveId) : undefined)
-			// UI-127: this Agent Central's new, empty conversation is still in memory: open it again instead of another one
+		// UI-131: the chat on screen last (the active id), else the chat used last
+		let session = pickSessionToOpen(this.sessions, savedActiveId)
+			// UI-127: no saved chat, but this Agent Central's new, empty conversation is still in memory: open it again
 			?? this.sessions.find(s => s.id === this.currentSessionId && !hasChatMessages(s));
 
 		if (!session) {
@@ -2986,6 +2999,8 @@ export class CenteredChatWidget extends Disposable {
 
 	private renderSessionMessages(session: IChatSessionRecord): void {
 		if (!this.messagesContainer) { return; }
+		// UI-131: another chat (or the same one drawn again) opens at its latest message
+		this.messagesScroll = undefined;
 		this.messageDisposables.clear();
 		this.messagesContainer.textContent = '';
 
@@ -3063,6 +3078,24 @@ export class CenteredChatWidget extends Disposable {
 		this.scrollToBottom();
 	}
 
+	/**
+	 * UI-131: Agent Central is on screen again (its side bar tab is shown again, the side bar opened): a hidden view
+	 * lost its scroll position, so it goes back to where it was, or to the latest message.
+	 */
+	public revealLatest(): void {
+		const el = this.messagesContainer;
+		if (!el) {
+			return;
+		}
+		const memory = this.messagesScroll;
+		if (!memory || memory.atBottom) {
+			this.scrollToBottom();
+			return;
+		}
+		el.scrollTop = memory.top;
+		getWindow(el).requestAnimationFrame(() => { el.scrollTop = memory.top; });
+	}
+
 	private scrollToBottom(): void {
 		if (!this.messagesContainer) { return; }
 		const doScroll = () => {
@@ -3132,7 +3165,8 @@ export class CenteredChatWidget extends Disposable {
 		this.sessions = this.sessions.filter(s => s.id !== sessionId);
 		this.saveSessions(this.sessions);
 		if (this.currentSessionId === sessionId) {
-			const saved = sessionsWithMessages(this.sessions);
+			// UI-131: the chat used last takes its place
+			const saved = sessionsByRecentUse(this.sessions);
 			if (saved.length > 0) {
 				this.switchSession(saved[0].id);
 			} else {
@@ -3174,7 +3208,8 @@ export class CenteredChatWidget extends Disposable {
 
 		const header = append(this.historyDropdown, $('.centered-chat-history-header'));
 		// UI-127: conversations without messages are not listed (the count is the number of rows)
-		const listed = sessionsWithMessages(this.sessions);
+		// UI-131: the chat used last first
+		const listed = sessionsByRecentUse(this.sessions);
 		const title = append(header, $('span'));
 		title.textContent = `Chat History (${listed.length})`;
 

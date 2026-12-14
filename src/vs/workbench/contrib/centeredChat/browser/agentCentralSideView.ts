@@ -39,6 +39,7 @@ const agentCentralSideIcon = registerIcon('anyagent-agent-central-side-icon', Co
 export class AgentCentralSideViewPane extends ViewPane {
 	private _widget: CenteredChatWidget | undefined;
 	private _host: HTMLElement | undefined;
+	private _laidOutHeight = 0;
 
 	constructor(
 		options: IViewPaneOptions,
@@ -67,6 +68,13 @@ export class AgentCentralSideViewPane extends ViewPane {
 		widget.show();
 		this._widget = widget;
 		this._host = host;
+		// UI-131: the view was hidden (another tab of the side bar, the side bar closed): it keeps its chat, and shows
+		// where it was or the latest message (a hidden view loses its scroll position)
+		this._register(this.onDidChangeBodyVisibility(visible => {
+			if (visible) {
+				this._widget?.revealLatest();
+			}
+		}));
 	}
 
 	protected override layoutBody(height: number, width: number): void {
@@ -74,6 +82,11 @@ export class AgentCentralSideViewPane extends ViewPane {
 		if (this._host) {
 			this._host.style.height = `${height}px`;
 		}
+		// UI-131: first laid out with a height (it was made while hidden): show the latest message
+		if (height > 0 && this._laidOutHeight <= 0) {
+			this._widget?.revealLatest();
+		}
+		this._laidOutHeight = height;
 	}
 
 	/** Opens it with a ticket / field context (Build with AI, a ticket's AI button). */
