@@ -5,6 +5,7 @@
 import { $, getWindow } from '../../../../base/browser/dom.js';
 import { themedOverlayHost } from '../../workspacesExplorer/browser/workspaceLabelsEditor.js';
 import { RUN_FOLDERS_SETTING_HELP, RUN_FOLDERS_SETTING_LABEL } from '../common/workflowRunFolder.js';
+import { IToolboxToggleState } from './toolboxToggle.js';
 
 /**
  * CI-155: the workflow setting "Put each run's results in its own folder" as a checkbox with its help text, in a small
@@ -18,9 +19,11 @@ export interface IRunFolderSettingOptions {
 
 let openPopoverClose: (() => void) | undefined;
 
-/** The plain tooltip of the toolbox button. */
-export function runFoldersButtonTitle(on: boolean): string {
-	return `Run Folders: ${on ? 'On' : 'Off'}. ${RUN_FOLDERS_SETTING_LABEL}.`;
+/** UI-135: the toolbox button's state and tooltip ("Run folders: On" plus one plain line). */
+export function runFoldersToggleState(on: boolean): IToolboxToggleState {
+	return on
+		? { on, title: 'Run folders: On', detail: 'Each run puts its results in a new folder of its own under this workflow.' }
+		: { on, title: 'Run folders: Off', detail: 'Runs put their results straight into this workflow\'s folder. Click to change.' };
 }
 
 export function showRunFolderSettingPopover(anchor: HTMLElement, opts: IRunFolderSettingOptions): () => void {

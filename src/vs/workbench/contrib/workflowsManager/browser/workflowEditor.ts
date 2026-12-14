@@ -41,7 +41,8 @@ import { isOutlineBlankClickTarget, OutlineListOverscroll } from './outlineListO
 import { URI } from '../../../../base/common/uri.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { showRunStatusSettingsPopover } from './runStatusSettingControl.js';
-import { runFoldersButtonTitle, showRunFolderSettingPopover } from './runFolderSettingControl.js';
+import { runFoldersToggleState, showRunFolderSettingPopover } from './runFolderSettingControl.js';
+import { setToolboxToggleState } from './toolboxToggle.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
@@ -4973,14 +4974,15 @@ export class WorkflowEditor extends EditorPane {
 		// 5. Execution Console & Variables Drawer Toggle Button
 		const logsBtn = append(execGrid, $(`.workflow-toolbar-item.exec-btn${this._isToolbarCompact ? '.compact-item' : ''}`));
 		toolbarTooltipItems.push(logsBtn);
-		logsBtn.title = localize('logsConsoleTitle', 'Execution Console & Variables Drawer');
+		logsBtn.setAttribute('data-role', 'workflow-logs-btn');
 		append(logsBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.output)));
 		if (!this._isToolbarCompact) {
 			append(logsBtn, $('.item-label')).textContent = 'Logs';
 		}
-		if (this._isLogDrawerOpen) {
-			logsBtn.classList.add('active');
-		}
+		// UI-135: the drawer open / closed in the shared toolbox on / off look
+		setToolboxToggleState(logsBtn, this._isLogDrawerOpen
+			? { on: true, title: 'Logs: Shown', detail: 'The Execution Console & Variables drawer is open. Click to hide it.' }
+			: { on: false, title: 'Logs: Hidden', detail: 'Click to open the Execution Console & Variables drawer.' });
 		logsBtn.onclick = () => {
 			if (this._isLogDrawerOpen) {
 				this._closeLogDrawer();
@@ -5024,18 +5026,19 @@ export class WorkflowEditor extends EditorPane {
 
 		// 8. CI-155: Run Folders ("Put each run's results in its own folder")
 		if (!this._subWorkflowTicket) {
-			const runFoldersOn = this._data.runFolders === true;
 			const runFoldersBtn = append(execGrid, $(`.workflow-toolbar-item.exec-btn${this._isToolbarCompact ? '.compact-item' : ''}`));
 			toolbarTooltipItems.push(runFoldersBtn);
 			runFoldersBtn.setAttribute('data-role', 'workflow-run-folders-btn');
-			runFoldersBtn.setAttribute('data-run-folders', runFoldersOn ? 'on' : 'off');
-			runFoldersBtn.setAttribute('role', 'button');
-			runFoldersBtn.setAttribute('aria-label', runFoldersButtonTitle(runFoldersOn));
-			runFoldersBtn.title = runFoldersButtonTitle(runFoldersOn);
 			append(runFoldersBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.folderLibrary)));
 			if (!this._isToolbarCompact) {
 				append(runFoldersBtn, $('.item-label')).textContent = 'Run Folders';
 			}
+			// UI-135: the button shows On / Off (and follows the checkbox while the popover is open)
+			const showRunFolders = (on: boolean) => {
+				runFoldersBtn.setAttribute('data-run-folders', on ? 'on' : 'off');
+				setToolboxToggleState(runFoldersBtn, runFoldersToggleState(on));
+			};
+			showRunFolders(this._data.runFolders === true);
 			runFoldersBtn.onmousedown = (e) => {
 				e.stopPropagation();
 			};
@@ -5044,9 +5047,7 @@ export class WorkflowEditor extends EditorPane {
 					on: this._data.runFolders === true,
 					onChange: on => {
 						this._data.runFolders = on;
-						runFoldersBtn.setAttribute('data-run-folders', on ? 'on' : 'off');
-						runFoldersBtn.title = runFoldersButtonTitle(on);
-						runFoldersBtn.setAttribute('aria-label', runFoldersButtonTitle(on));
+						showRunFolders(on);
 						void this._saveFlowchartData(false, true);
 					}
 				});
@@ -5350,7 +5351,10 @@ export class WorkflowEditor extends EditorPane {
 		// Upgrade any remaining toolbar items with native `title` to instant floating tooltips
 		toolbarTooltipItems.filter(el => parent.contains(el)).forEach(htmlEl => {
 			const rawTitle = htmlEl.getAttribute('title');
-			if (rawTitle) {
+			if (htmlEl.dataset.tipTitle) {
+				// UI-135: an on / off toggle: the tooltip reads its current state each time it shows
+				this._attachToolboxInstantTooltip(htmlEl, htmlEl.dataset.tipTitle, htmlEl.dataset.tipDetail, '#38bdf8');
+			} else if (rawTitle) {
 				htmlEl.removeAttribute('title');
 				const dashIdx = rawTitle.indexOf(' (');
 				if (dashIdx !== -1) {
@@ -5390,11 +5394,12 @@ export class WorkflowEditor extends EditorPane {
 				}));
 				append(tip, $('div', {
 					style: `font-size: 12px; font-weight: 700; color: ${accentColor}; line-height: 1.25; font-family: inherit;`
-				}, titleText));
-				if (descText) {
+				}, targetEl.dataset.tipTitle ?? titleText));
+				const detail = targetEl.dataset.tipDetail ?? descText;
+				if (detail) {
 					append(tip, $('div', {
 						style: 'font-size: 11px; color: #cbd5e1; line-height: 1.4; font-family: inherit;'
-					}, descText));
+					}, detail));
 				}
 				const tipRect = tip.getBoundingClientRect();
 				const left = Math.min(this._targetWindow.innerWidth - tipRect.width - 12, rect.right + 10);
