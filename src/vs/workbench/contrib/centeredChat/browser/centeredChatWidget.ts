@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/centeredChat.css';
-import { $, append, addDisposableListener, getWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
+import { $, append, addDisposableListener, clearNode, getWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
@@ -156,6 +156,27 @@ const STORAGE_KEY_SESSIONS = 'anyagent.centeredChat.sessions.v1';
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
 /** How long a small confirmation stays above the chat input (UI-120). */
 const CENTERED_CHAT_NOTICE_MS = 2500;
+/** Longest voice recording; it stops by itself at this length (UI-121). */
+const MAX_RECORDING_SECONDS = 300;
+
+/** `m:ss` of a recording time. */
+function formatRecordingTime(seconds: number): string {
+	const s = Math.max(0, Math.floor(seconds));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** A finished voice recording, kept until its text is in the input so it can be transcribed again (UI-121). */
+interface IVoiceRecording {
+	readonly blob: Blob;
+	readonly url: string;
+	readonly duration: number;
+	/** The field the text goes into (the chat input, or a field that had the focus when recording started). */
+	readonly targetEl: HTMLInputElement | HTMLTextAreaElement | undefined;
+	/** True once the recording is in the attachments as a Voice Note. */
+	attached: boolean;
+	/** Text inserted by an earlier, partly failed try; a retry replaces it instead of adding the text twice. */
+	inserted?: { readonly el: HTMLInputElement | HTMLTextAreaElement; readonly start: number; readonly text: string };
+}
 
 /**
  * CI-147: the conversations are shared by every Agent Central (the centered one and the one in the side bar): one list
@@ -282,6 +303,9 @@ export class CenteredChatWidget extends Disposable {
 	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean }>();
 	private historyDropdown: HTMLElement | undefined;
 	private inlineNotice: HTMLElement | undefined;
+	/** UI-121: a voice recording that could not be (fully) transcribed, with Retry; stays until dismissed or retried. */
+	private voiceNotice: HTMLElement | undefined;
+	private readonly voiceNoticeDisposables = this._register(new DisposableStore());
 	private readonly inlineNoticeTimer = this._register(new MutableDisposable());
 	private isHistoryOpen = false;
 
@@ -2418,6 +2442,11 @@ export class CenteredChatWidget extends Disposable {
 		this.attachmentsContainer = append(this.element, $('.centered-chat-popup-attachments'));
 		this.attachmentsContainer!.style.display = 'none';
 
+		// UI-121: a failed voice transcription: one line between the attachments and the input box (same look as the
+		// UI-120 line, but in the layout so it never covers anything; it stays and has a Retry button)
+		this.voiceNotice = append(this.element, $('.centered-chat-inline-notice.centered-chat-voice-notice'));
+		this.voiceNotice.setAttribute('role', 'alert');
+
 		// Input Section - Rounded bubble following Antigravity layout
 		const inputArea = append(this.element, $('.centered-chat-popup-input-area'));
 
@@ -2452,7 +2481,7 @@ export class CenteredChatWidget extends Disposable {
 		this.recordingIndicator.style.display = 'none';
 		append(this.recordingIndicator, $('.centered-chat-popup-recording-dot'));
 		this.recordingTimeSpan = append(this.recordingIndicator, $('span'));
-		this.recordingTimeSpan.textContent = '0:00 / 2:00';
+		this.recordingTimeSpan.textContent = `0:00 / ${formatRecordingTime(MAX_RECORDING_SECONDS)}`;
 
 		// CI-147: the current tab and the selection (side bar only)
 		if (this.dockedHost) {
@@ -2660,6 +2689,8 @@ export class CenteredChatWidget extends Disposable {
 			this.historyDropdown = undefined;
 			this.inlineNoticeTimer.clear();
 			this.inlineNotice = undefined;
+			this.voiceNoticeDisposables.clear();
+			this.voiceNotice = undefined;
 			this.inputField = undefined;
 			this.attachmentsContainer = undefined;
 			this.providerSelect = undefined;
@@ -4429,103 +4460,22 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				}
 			};
 
-			this.mediaRecorder.onstop = async () => {
-				this.isTranscribing = true;
-				this.updateSendButtonState();
-
-				const audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
-				const audioUrl = URL.createObjectURL(audioBlob);
-				const duration = this.recordingSeconds;
-
-				// Determine target input element: last active focused input (e.g. locator textarea/input) or main chat inputField
-				let targetEl: HTMLInputElement | HTMLTextAreaElement | undefined = undefined;
-				const targetBody = mainWindow.document.body;
-				if (this.lastActiveEditableElement && targetBody.contains(this.lastActiveEditableElement)) {
-					targetEl = this.lastActiveEditableElement;
-				} else if (this.inputField && targetBody.contains(this.inputField)) {
-					targetEl = this.inputField;
-				}
-
-				// Only add Voice Note attachment to the main chat if dictating into the main inputField
-				if (!targetEl || targetEl === this.inputField) {
-					const recordingName = `Voice Note ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.webm`;
-					this.activeAttachments.push({
-						name: recordingName,
-						content: '',
-						size: audioBlob.size,
-						url: audioUrl,
-						isAudio: true,
-						duration: duration
-					});
-					this.renderAttachmentTags();
-				}
-
+			this.mediaRecorder.onstop = () => {
 				stream.getTracks().forEach(track => track.stop());
-
-				// Speech-to-Text transcription with active Voice Model
-				if (this.recordingIndicator && this.recordingTimeSpan) {
-					this.recordingIndicator.style.display = 'flex';
-					this.recordingTimeSpan.textContent = 'Transcribing voice...';
+				const audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
+				const recording: IVoiceRecording = {
+					blob: audioBlob,
+					url: URL.createObjectURL(audioBlob),
+					duration: this.recordingSeconds,
+					targetEl: this.resolveDictationTarget(),
+					attached: false
+				};
+				// The recording goes into the chat attachments when dictating into the chat input (and, UI-121, whenever
+				// its transcription fails, so it is never lost)
+				if (!recording.targetEl || recording.targetEl === this.inputField) {
+					this.attachVoiceRecording(recording);
 				}
-
-				try {
-					const result = await this.voiceModelService.transcribeAudio(audioBlob);
-					if (result.text && result.text.trim()) {
-						const transcribed = result.text.trim();
-
-						if (targetEl) {
-							const existing = targetEl.value || '';
-							let start = (targetEl === this.lastActiveEditableElement && typeof this.lastSelectionStart === 'number')
-								? this.lastSelectionStart
-								: (targetEl.selectionStart ?? existing.length);
-							let end = (targetEl === this.lastActiveEditableElement && typeof this.lastSelectionEnd === 'number')
-								? this.lastSelectionEnd
-								: (targetEl.selectionEnd ?? existing.length);
-
-							if (start < 0 || start > existing.length) { start = existing.length; }
-							if (end < 0 || end > existing.length) { end = existing.length; }
-							if (start > end) { const tmp = start; start = end; end = tmp; }
-
-							// Smart whitespace handling around insertion point
-							const beforeText = existing.substring(0, start);
-							const afterText = existing.substring(end);
-							let insertText = transcribed;
-							if (start > 0 && !/\s$/.test(beforeText) && !/^\s/.test(insertText)) {
-								insertText = ' ' + insertText;
-							}
-							if (end < existing.length && !/^\s/.test(afterText) && !/\s$/.test(insertText)) {
-								insertText = insertText + ' ';
-							}
-
-							targetEl.value = beforeText + insertText + afterText;
-							const newCursorPos = start + insertText.length;
-							targetEl.selectionStart = newCursorPos;
-							targetEl.selectionEnd = newCursorPos;
-							targetEl.focus();
-
-							targetEl.dispatchEvent(new Event('input', { bubbles: true }));
-							targetEl.dispatchEvent(new Event('change', { bubbles: true }));
-
-							// If editing inside context locator, keep locator.interactiveModifiedValue in sync
-							if (targetEl !== this.inputField && this.activeContextLocator) {
-								this.activeContextLocator.interactiveModifiedValue = targetEl.value;
-							}
-
-							this.recordLastActiveEditable(targetEl);
-						}
-					} else if (result.error) {
-						this.notificationService.warn(`Voice Transcription: ${result.error}`);
-					}
-				} catch (err) {
-					console.error('Failed to transcribe voice input:', err);
-					this.notificationService.error(`Voice transcription error: ${err.message || err}`);
-				} finally {
-					this.isTranscribing = false;
-					this.updateSendButtonState();
-					if (this.recordingIndicator) {
-						this.recordingIndicator.style.display = 'none';
-					}
-				}
+				void this.transcribeVoiceRecording(recording);
 			};
 
 			this.mediaRecorder.start();
@@ -4537,7 +4487,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				this.recordingIndicator.style.display = 'flex';
 			}
 			if (this.recordingTimeSpan) {
-				this.recordingTimeSpan.textContent = '0:00 / 5:00';
+				this.recordingTimeSpan.textContent = `0:00 / ${formatRecordingTime(MAX_RECORDING_SECONDS)}`;
 			}
 			if (this.micBtn) {
 				this.micBtn.classList.add('recording');
@@ -4546,11 +4496,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			this.recordingTimer = mainWindow.setInterval(() => {
 				this.recordingSeconds++;
 				if (this.recordingTimeSpan) {
-					const mins = Math.floor(this.recordingSeconds / 60);
-					const secs = this.recordingSeconds % 60;
-					this.recordingTimeSpan.textContent = `${mins}:${secs < 10 ? '0' : ''}${secs} / 5:00`;
+					this.recordingTimeSpan.textContent = `${formatRecordingTime(this.recordingSeconds)} / ${formatRecordingTime(MAX_RECORDING_SECONDS)}`;
 				}
-				if (this.recordingSeconds >= 300) {
+				if (this.recordingSeconds >= MAX_RECORDING_SECONDS) {
 					this.stopRecording();
 				}
 			}, 1000);
@@ -4558,6 +4506,186 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		} catch (err) {
 			console.error('Error accessing microphone:', err);
 		}
+	}
+
+	/** Where dictated text goes: the field that had the focus last (e.g. a locator field), else the chat input. */
+	private resolveDictationTarget(): HTMLInputElement | HTMLTextAreaElement | undefined {
+		const body = mainWindow.document.body;
+		if (this.lastActiveEditableElement && body.contains(this.lastActiveEditableElement)) {
+			return this.lastActiveEditableElement;
+		}
+		if (this.inputField && body.contains(this.inputField)) {
+			return this.inputField;
+		}
+		return undefined;
+	}
+
+	private attachVoiceRecording(recording: IVoiceRecording): void {
+		if (recording.attached) {
+			return;
+		}
+		recording.attached = true;
+		const recordingName = `Voice Note ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.webm`;
+		this.activeAttachments.push({
+			name: recordingName,
+			content: '',
+			size: recording.blob.size,
+			url: recording.url,
+			isAudio: true,
+			duration: recording.duration
+		});
+		this.renderAttachmentTags();
+	}
+
+	/**
+	 * Speech-to-text with the active voice model. A long recording is sent in parts (UI-121) and the indicator shows
+	 * "Transcribing 2 / 5..."; when it fails or returns no text the recording is kept as a Voice Note and a line above
+	 * the input offers Retry with the same recording.
+	 */
+	private async transcribeVoiceRecording(recording: IVoiceRecording): Promise<void> {
+		this.hideVoiceNotice();
+		this.isTranscribing = true;
+		this.updateSendButtonState();
+		if (this.recordingIndicator && this.recordingTimeSpan) {
+			this.recordingIndicator.style.display = 'flex';
+			this.recordingTimeSpan.textContent = 'Transcribing voice...';
+		}
+		try {
+			const result = await this.voiceModelService.transcribeAudio(recording.blob, {
+				onProgress: (done, total) => {
+					if (total > 1 && this.recordingTimeSpan) {
+						this.recordingTimeSpan.textContent = `Transcribing ${Math.min(done + 1, total)} / ${total}...`;
+					}
+				}
+			});
+			const text = (result.text || '').trim();
+			if (text) {
+				this.insertVoiceText(recording, text);
+			}
+			if (!text || result.error) {
+				this.attachVoiceRecording(recording);
+				const reason = !result.error
+					? 'No speech was recognized in the recording.'
+					: text ? result.error : `Could not transcribe the recording: ${result.error}`;
+				this.showVoiceNotice(recording, reason);
+			}
+		} catch (err) {
+			console.error('Failed to transcribe voice input:', err);
+			this.attachVoiceRecording(recording);
+			this.showVoiceNotice(recording, `Could not transcribe the recording: ${(err as Error | undefined)?.message || String(err)}`);
+		} finally {
+			this.isTranscribing = false;
+			this.updateSendButtonState();
+			if (this.recordingIndicator && !this.isRecording) {
+				this.recordingIndicator.style.display = 'none';
+			}
+		}
+	}
+
+	/** Inserts dictated text at the caret of the target field; a retry replaces the text of the earlier try. */
+	private insertVoiceText(recording: IVoiceRecording, transcribed: string): void {
+		const body = mainWindow.document.body;
+		const targetEl = recording.targetEl && body.contains(recording.targetEl) ? recording.targetEl
+			: this.inputField && body.contains(this.inputField) ? this.inputField : undefined;
+		if (!targetEl) {
+			return;
+		}
+		const existing = targetEl.value || '';
+		let start: number;
+		let end: number;
+		const prev = recording.inserted;
+		if (prev && prev.el === targetEl && existing.slice(prev.start, prev.start + prev.text.length) === prev.text) {
+			start = prev.start;
+			end = prev.start + prev.text.length;
+		} else {
+			start = (targetEl === this.lastActiveEditableElement && typeof this.lastSelectionStart === 'number')
+				? this.lastSelectionStart
+				: (targetEl.selectionStart ?? existing.length);
+			end = (targetEl === this.lastActiveEditableElement && typeof this.lastSelectionEnd === 'number')
+				? this.lastSelectionEnd
+				: (targetEl.selectionEnd ?? existing.length);
+		}
+
+		if (start < 0 || start > existing.length) { start = existing.length; }
+		if (end < 0 || end > existing.length) { end = existing.length; }
+		if (start > end) { const tmp = start; start = end; end = tmp; }
+
+		// Smart whitespace handling around insertion point
+		const beforeText = existing.substring(0, start);
+		const afterText = existing.substring(end);
+		let insertText = transcribed;
+		if (start > 0 && !/\s$/.test(beforeText) && !/^\s/.test(insertText)) {
+			insertText = ' ' + insertText;
+		}
+		if (end < existing.length && !/^\s/.test(afterText) && !/\s$/.test(insertText)) {
+			insertText = insertText + ' ';
+		}
+
+		targetEl.value = beforeText + insertText + afterText;
+		recording.inserted = { el: targetEl, start, text: insertText };
+		const newCursorPos = start + insertText.length;
+		targetEl.selectionStart = newCursorPos;
+		targetEl.selectionEnd = newCursorPos;
+		targetEl.focus();
+
+		targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+		targetEl.dispatchEvent(new Event('change', { bubbles: true }));
+
+		// If editing inside context locator, keep locator.interactiveModifiedValue in sync
+		if (targetEl !== this.inputField && this.activeContextLocator) {
+			this.activeContextLocator.interactiveModifiedValue = targetEl.value;
+		}
+
+		this.recordLastActiveEditable(targetEl);
+	}
+
+	/** One line above the input: why the transcription failed, a Retry button and a close button. Stays until used. */
+	private showVoiceNotice(recording: IVoiceRecording, reason: string): void {
+		const notice = this.voiceNotice;
+		if (!notice || !notice.isConnected) {
+			this.notificationService.warn(`Voice transcription: ${reason}`);
+			return;
+		}
+		this.voiceNoticeDisposables.clear();
+		clearNode(notice);
+		append(notice, $('span.codicon.codicon-warning.centered-chat-voice-notice-icon'));
+		const text = append(notice, $('span.centered-chat-voice-notice-text'));
+		text.textContent = reason;
+		notice.title = `${reason}\nThe recording is kept as a Voice Note.`;
+		const retry = append(notice, $('button.centered-chat-voice-notice-btn.centered-chat-voice-notice-retry')) as HTMLButtonElement;
+		retry.textContent = 'Retry';
+		retry.title = 'Transcribe the same recording again';
+		this.voiceNoticeDisposables.add(addDisposableListener(retry, 'click', e => {
+			e.preventDefault();
+			e.stopPropagation();
+			if (this.isTranscribing || this.isRecording) {
+				return;
+			}
+			void this.transcribeVoiceRecording(recording);
+		}));
+		const close = append(notice, $('button.centered-chat-voice-notice-btn.centered-chat-voice-notice-close')) as HTMLButtonElement;
+		close.setAttribute('aria-label', 'Dismiss');
+		close.title = 'Dismiss';
+		append(close, $('span.codicon.codicon-close'));
+		this.voiceNoticeDisposables.add(addDisposableListener(close, 'click', e => {
+			e.preventDefault();
+			e.stopPropagation();
+			this.hideVoiceNotice();
+		}));
+		notice.classList.add('visible');
+		this.element?.classList.add('has-voice-notice');
+	}
+
+	private hideVoiceNotice(): void {
+		this.voiceNoticeDisposables.clear();
+		const notice = this.voiceNotice;
+		if (!notice) {
+			return;
+		}
+		notice.classList.remove('visible');
+		this.element?.classList.remove('has-voice-notice');
+		clearNode(notice);
+		notice.removeAttribute('title');
 	}
 
 	private stopRecording(): void {

@@ -11,7 +11,10 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
-import { getVoiceProviderOption, IResolvedTimedModel, ITimedTranscribeOptions, ITimedTranscribeResult, IVoiceModel, IVoiceModelService, ITranscribeResult, VOICE_PROVIDER_CATALOG, VoiceModelProvider } from '../common/voiceModel.js';
+import { getVoiceProviderOption, IResolvedTimedModel, ITimedTranscribeOptions, ITimedTranscribeResult, ITranscribeAudioOptions, IVoiceModel, IVoiceModelService, ITranscribeResult, VOICE_PROVIDER_CATALOG, VoiceModelProvider } from '../common/voiceModel.js';
+import { needsSegmentedTranscription, planTranscriptionSegments, SURELY_SHORT_BYTES, transcribeSegments } from '../common/longAudioTranscription.js';
+import { ASR_SAMPLE_RATE } from '../common/wavAudio.js';
+import { decodeAudioTo16kMono } from './subtitleExtractor.js';
 import { buildTimedTranscriptionPrompt, getTimedTranscriptionPlan, ISubtitleSegment, normalizeSegments, parseSubtitleJson } from '../common/subtitles.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 
@@ -475,7 +478,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		}
 	}
 
-	async transcribeAudio(audioBlob: Blob): Promise<ITranscribeResult> {
+	async transcribeAudio(audioBlob: Blob, options: ITranscribeAudioOptions = {}): Promise<ITranscribeResult> {
 		const activeModel = await this.getActiveVoiceModel();
 		if (!activeModel) {
 			return { text: '', error: 'No voice model configured. Please configure a Voice Model in Settings.' };
@@ -489,27 +492,53 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 			};
 		}
 
+		const token = options.token ?? CancellationToken.None;
+		// UI-121: a long recording is split into parts of at most a minute (the APIs take ~3 minutes per request at most)
+		const pcm = audioBlob.size > SURELY_SHORT_BYTES ? await this.decodeAudio(audioBlob) : undefined;
+		if (pcm && needsSegmentedTranscription(pcm.length / ASR_SAMPLE_RATE, audioBlob.size)) {
+			const ranges = planTranscriptionSegments(pcm, ASR_SAMPLE_RATE);
+			const result = await transcribeSegments(pcm, ASR_SAMPLE_RATE, ranges, clip => this.transcribeClip(clip, activeModel, apiKey, token), { onProgress: options.onProgress, token });
+			return { ...result, modelUsed: result.modelUsed ?? activeModel.name };
+		}
+		return this.transcribeClip(audioBlob, activeModel, apiKey, token);
+	}
+
+	/** 16 kHz mono samples of a recording, or undefined when it cannot be decoded (it is then sent as recorded). */
+	protected async decodeAudio(audioBlob: Blob): Promise<Float32Array | undefined> {
 		try {
-			if (activeModel.provider === 'gemini') {
-				return await this._transcribeWithGemini(audioBlob, activeModel, apiKey || '');
-			} else if (activeModel.provider === 'openai') {
-				return await this._transcribeWithWhisper(audioBlob, activeModel, apiKey || '');
-			} else if (activeModel.provider === 'aliyun') {
-				return await this._transcribeWithAliyun(audioBlob, activeModel, apiKey || '');
+			return await decodeAudioTo16kMono(await audioBlob.arrayBuffer());
+		} catch (err) {
+			console.warn('[VoiceModelService] Could not decode the recording; sending it in one request.', err);
+			return undefined;
+		}
+	}
+
+	/** One transcription request with `model`; errors come back as `error`, never thrown. */
+	protected async transcribeClip(audioBlob: Blob, model: IVoiceModel, apiKey: string | undefined, token: CancellationToken): Promise<ITranscribeResult> {
+		try {
+			if (model.provider === 'gemini') {
+				return await this._transcribeWithGemini(audioBlob, model, apiKey || '', token);
+			} else if (model.provider === 'openai') {
+				return await this._transcribeWithWhisper(audioBlob, model, apiKey || '', token);
+			} else if (model.provider === 'aliyun') {
+				return await this._transcribeWithAliyun(audioBlob, model, apiKey || '', token);
 			} else {
-				return await this._transcribeWithCustom(audioBlob, activeModel, apiKey);
+				return await this._transcribeWithCustom(audioBlob, model, apiKey, token);
 			}
 		} catch (err) {
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
 			console.error('[VoiceModelService] Transcription error:', err);
 			return {
 				text: '',
 				error: (err as Error).message || String(err),
-				modelUsed: activeModel.name
+				modelUsed: model.name
 			};
 		}
 	}
 
-	private async _transcribeWithGemini(audioBlob: Blob, model: IVoiceModel, apiKey: string): Promise<ITranscribeResult> {
+	private async _transcribeWithGemini(audioBlob: Blob, model: IVoiceModel, apiKey: string, token: CancellationToken = CancellationToken.None): Promise<ITranscribeResult> {
 		const arrayBuffer = await audioBlob.arrayBuffer();
 		const base64Audio = this._arrayBufferToBase64(arrayBuffer);
 		const mimeType = audioBlob.type || 'audio/webm';
@@ -545,9 +574,9 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 			url: endpoint,
 			headers: { 'Content-Type': 'application/json' },
 			data: JSON.stringify(payload),
-			timeout: 30000,
+			timeout: 60000,
 			callSite: 'voiceModelService.transcribeWithGemini'
-		}, CancellationToken.None);
+		}, token);
 
 		if (response.res.statusCode !== 200) {
 			const errorText = await asText(response) || '';
@@ -580,7 +609,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		};
 	}
 
-	private async _transcribeWithWhisper(audioBlob: Blob, model: IVoiceModel, apiKey: string): Promise<ITranscribeResult> {
+	private async _transcribeWithWhisper(audioBlob: Blob, model: IVoiceModel, apiKey: string, token: CancellationToken = CancellationToken.None): Promise<ITranscribeResult> {
 		const endpoint = (model.customUrl || 'https://api.openai.com/v1').replace(/\/$/, '') + '/audio/transcriptions';
 
 		const formData = new FormData();
@@ -592,13 +621,13 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		formData.append('response_format', 'json');
 		formData.append('temperature', '0');
 
-		const fetchRes = await fetch(endpoint, {
+		const fetchRes = await this._fetchWithToken(endpoint, {
 			method: 'POST',
 			headers: {
 				'Authorization': `Bearer ${apiKey}`
 			},
 			body: formData
-		});
+		}, token);
 
 		if (!fetchRes.ok) {
 			const errText = await fetchRes.text();
@@ -661,7 +690,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		return { text: (data?.choices?.[0]?.message?.content || '').trim(), modelUsed: model.name };
 	}
 
-	private async _transcribeWithCustom(audioBlob: Blob, model: IVoiceModel, apiKey?: string): Promise<ITranscribeResult> {
+	private async _transcribeWithCustom(audioBlob: Blob, model: IVoiceModel, apiKey: string | undefined, token: CancellationToken = CancellationToken.None): Promise<ITranscribeResult> {
 		const endpoint = model.customUrl || 'http://localhost:8000/v1/audio/transcriptions';
 
 		const formData = new FormData();
@@ -673,17 +702,22 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 			headers['Authorization'] = `Bearer ${apiKey}`;
 		}
 
-		const fetchRes = await fetch(endpoint, {
+		const fetchRes = await this._fetchWithToken(endpoint, {
 			method: 'POST',
 			headers,
 			body: formData
-		});
+		}, token);
 
 		if (!fetchRes.ok) {
 			const errText = await fetchRes.text();
+			let detail = errText.slice(0, 200);
+			try {
+				const j = JSON.parse(errText);
+				detail = (typeof j.error === 'string' ? j.error : j.error?.message) || j.message || j.detail || detail;
+			} catch { }
 			return {
 				text: '',
-				error: `Custom STT service error (${fetchRes.status}): ${errText.slice(0, 200)}`,
+				error: `Custom STT service error (${fetchRes.status}): ${detail}`,
 				modelUsed: model.name
 			};
 		}
@@ -754,9 +788,9 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 				if (model.provider === 'aliyun') {
 					res = await this._transcribeWithAliyun(audio, model, apiKey || '', token);
 				} else if (model.provider === 'gemini') {
-					res = await this._transcribeWithGemini(audio, model, apiKey || '');
+					res = await this._transcribeWithGemini(audio, model, apiKey || '', token);
 				} else {
-					res = await this._transcribeWithWhisper(audio, model, apiKey || '');
+					res = await this._transcribeWithWhisper(audio, model, apiKey || '', token);
 				}
 				const text = (res.text || '').trim();
 				return { segments: text ? [{ start: 0, end: clipSeconds, text }] : [], text, error: res.error, modelUsed: model.name };
@@ -913,6 +947,20 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 				: { segments: [], text: '', modelUsed: model.name };
 		}
 		return { segments, text: segments.map(s => s.text).join(' '), modelUsed: model.name };
+	}
+
+	/** `fetch` that is aborted when `token` is cancelled. */
+	private async _fetchWithToken(url: string, init: RequestInit, token: CancellationToken): Promise<Response> {
+		if (token === CancellationToken.None) {
+			return fetch(url, init);
+		}
+		const abort = new AbortController();
+		const listener = token.onCancellationRequested(() => abort.abort());
+		try {
+			return await fetch(url, { ...init, signal: abort.signal });
+		} finally {
+			listener.dispose();
+		}
 	}
 
 	private _arrayBufferToBase64(buffer: ArrayBuffer): string {

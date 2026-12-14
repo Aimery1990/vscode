@@ -12136,7 +12136,14 @@ ${rawErr}
 
 				try {
 					const voiceModelService = this._instantiationService.invokeFunction(accessor => accessor.get(IVoiceModelService));
-					const result = await voiceModelService.transcribeAudio(audioBlob);
+					// UI-121: a long recording is sent in parts; show which part is being transcribed
+					const result = await voiceModelService.transcribeAudio(audioBlob, {
+						onProgress: (done, total) => {
+							if (total > 1 && recordingTimeSpan) {
+								recordingTimeSpan.textContent = `Transcribing ${Math.min(done + 1, total)} / ${total}...`;
+							}
+						}
+					});
 					if (result.text && result.text.trim()) {
 						const transcribed = result.text.trim();
 						const existing = textarea.value || '';
@@ -12178,7 +12185,9 @@ ${rawErr}
 						if (card && fieldKey) {
 							await this._savePromptDataFromCard(card, fieldKey);
 						}
-					} else if (result.error) {
+					}
+					// UI-121: also when part of a long recording failed (the text of the other parts is in the field)
+					if (result.error) {
 						this._notificationService.warn(`Voice Transcription: ${result.error}`);
 					}
 				} catch (err) {

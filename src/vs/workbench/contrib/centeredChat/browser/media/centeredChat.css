@@ -1449,3 +1449,75 @@ Streaming & Markdown Output Styles
 .centered-chat-inline-notice.visible {
 	opacity: 1;
 }
+
+/* UI-121: a failed voice transcription stays above the input with Retry until it is used or dismissed */
+.centered-chat-inline-notice.centered-chat-voice-notice {
+	display: none;
+	position: static;
+	flex: none;
+	max-width: none;
+	margin: 0 12px 6px;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 4px 2px 8px;
+	color: var(--vscode-foreground);
+	border-color: var(--vscode-inputValidation-warningBorder, var(--vscode-widget-border, transparent));
+}
+
+.centered-chat-inline-notice.centered-chat-voice-notice.visible {
+	display: flex;
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* the short confirmations of UI-120 sit above the voice line while it is shown */
+.has-voice-notice .centered-chat-inline-notice:not(.centered-chat-voice-notice) {
+	bottom: calc(100% + 30px);
+}
+
+.centered-chat-voice-notice-icon {
+	flex: none;
+	font-size: 12px;
+	color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground));
+}
+
+.centered-chat-voice-notice-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.centered-chat-voice-notice-btn {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	height: 18px;
+	padding: 0 6px;
+	border: none;
+	border-radius: 3px;
+	background: transparent;
+	color: var(--vscode-textLink-foreground);
+	font-size: 11px;
+	font-family: inherit;
+	cursor: pointer;
+}
+
+.centered-chat-voice-notice-btn:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.centered-chat-voice-notice-btn:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.centered-chat-voice-notice-close {
+	padding: 0 2px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.centered-chat-voice-notice-close .codicon {
+	font-size: 12px;
+}

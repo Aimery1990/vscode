@@ -146,6 +146,17 @@ export interface ITranscribeResult {
 	readonly error?: string;
 	readonly durationSeconds?: number;
 	readonly modelUsed?: string;
+	/** UI-121: number of parts a long recording was split into (absent / 1 = one request). */
+	readonly segmentCount?: number;
+	/** UI-121: 1-based numbers of the parts that could not be transcribed; `text` holds the others. */
+	readonly failedSegments?: readonly number[];
+}
+
+/** Options of {@link IVoiceModelService.transcribeAudio} (UI-121). */
+export interface ITranscribeAudioOptions {
+	/** Progress of a long recording sent in parts: called before each part (`done` of `total` finished) and at the end. */
+	readonly onProgress?: (done: number, total: number) => void;
+	readonly token?: CancellationToken;
 }
 
 export const IVoiceModelService = createDecorator<IVoiceModelService>('voiceModelService');
@@ -162,7 +173,12 @@ export interface IVoiceModelService {
 	updateVoiceModel(model: IVoiceModel): Promise<void>;
 	removeVoiceModel(id: string): Promise<void>;
 	testVoiceModel(model: IVoiceModel): Promise<{ success: boolean; message: string }>;
-	transcribeAudio(audioBlob: Blob): Promise<ITranscribeResult>;
+	/**
+	 * Transcribes a recording with the active voice model. A long recording (over ~90 s or 7 MB) is split into parts of
+	 * at most a minute, sent one by one and joined in order; when some parts fail the text of the others is returned with
+	 * an error naming the failed parts (UI-121).
+	 */
+	transcribeAudio(audioBlob: Blob, options?: ITranscribeAudioOptions): Promise<ITranscribeResult>;
 	/** Which model {@link transcribeTimed} would use for these options, or undefined when none is configured. */
 	resolveTimedTranscriptionModel(options: ITimedTranscribeOptions): Promise<IResolvedTimedModel | undefined>;
 	/** Transcribes one audio clip (16 kHz mono WAV) into timed segments, see {@link ITimedTranscribeResult}. */

@@ -5574,7 +5574,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 									try {
 										const voiceModelService = this._instantiationService.invokeFunction(accessor => accessor.get(IVoiceModelService));
-										const result = await voiceModelService.transcribeAudio(audioBlob);
+										// UI-121: a long recording is sent in parts; show which part is being transcribed
+										const result = await voiceModelService.transcribeAudio(audioBlob, {
+											onProgress: (done, total) => {
+												if (total > 1) {
+													recordingTimeSpan.textContent = `Transcribing ${Math.min(done + 1, total)} / ${total}...`;
+												}
+											}
+										});
 										if (result.text && result.text.trim()) {
 											const transcribed = result.text.trim();
 											const existing = textareaEl.value || '';
@@ -5611,7 +5618,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 											if (isEditMode) {
 												textareaEl.focus();
 											}
-										} else if (result.error) {
+										}
+										// UI-121: also when part of a long recording failed (the text of the other parts is in the field)
+										if (result.error) {
 											this.notificationService.warn(`Voice Transcription: ${result.error}`);
 										}
 									} catch (err) {
@@ -8012,14 +8021,22 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								try {
 									const blob = dataUrlToBlob(clip.audioDataUrl);
 									const voiceModelService = this._instantiationService.invokeFunction(accessor => accessor.get(IVoiceModelService));
-									const res = await voiceModelService.transcribeAudio(blob);
+									const res = await voiceModelService.transcribeAudio(blob, {
+										onProgress: (done, total) => {
+											if (total > 1) {
+												reTranscribeLabel.textContent = `Transcribing ${Math.min(done + 1, total)} / ${total}...`;
+											}
+										}
+									});
 									if (res.text && res.text.trim()) {
 										clip.transcript = res.text.trim();
 										transcriptArea.value = clip.transcript;
 										syncCombinedVoiceTranscript();
 										this._syncDraft();
 										void this._persistCurrentModule();
-									} else if (res.error) {
+									}
+									// UI-121: also when part of a long recording failed (the audio stays on the clip; Transcribe tries again)
+									if (res.error) {
 										this.notificationService.warn(`Voice Transcription: ${res.error}`);
 									}
 								} catch (err) {
@@ -8132,14 +8149,22 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									recordingStatusSpan.textContent = 'Transcribing voice...';
 									try {
 										const voiceModelService = this._instantiationService.invokeFunction(accessor => accessor.get(IVoiceModelService));
-										const result = await voiceModelService.transcribeAudio(audioBlob);
+										const result = await voiceModelService.transcribeAudio(audioBlob, {
+											onProgress: (done, total) => {
+												if (total > 1) {
+													recordingStatusSpan.textContent = `Transcribing ${Math.min(done + 1, total)} / ${total}...`;
+												}
+											}
+										});
 										if (result.text && result.text.trim()) {
 											newClip.transcript = result.text.trim();
 											syncCombinedVoiceTranscript();
 											this._syncDraft();
 											void this._persistCurrentModule();
 											renderClipsList();
-										} else if (result.error) {
+										}
+										// UI-121: also when part of a long recording failed; the audio is saved on the clip and Transcribe tries again
+										if (result.error) {
 											this.notificationService.warn(`Audio saved, but Voice Transcription failed: ${result.error}`);
 										}
 									} catch (err) {

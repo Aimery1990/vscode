@@ -563,8 +563,12 @@ export class QuickNotesPane extends ViewPane {
 					const actualMime = (mediaRecorder && mediaRecorder.mimeType) || 'audio/webm';
 					const audioBlob = new Blob(audioChunks, { type: actualMime });
 
-					// Optionally retain the recorded audio file as an attachment when user enabled Keep Voice Audio
-					if (this.quickNotesService.getKeepVoiceAudio()) {
+					let audioKept = false;
+					const keepAudio = async () => {
+						if (audioKept) {
+							return;
+						}
+						audioKept = true;
 						try {
 							const dataUrl = await this.blobToDataUrl(audioBlob);
 							this.quickNotesService.addAttachment(noteId, {
@@ -576,13 +580,23 @@ export class QuickNotesPane extends ViewPane {
 						} catch {
 							// Non-fatal: continue transcription even if audio attachment save failed
 						}
+					};
+					// Optionally retain the recorded audio file as an attachment when user enabled Keep Voice Audio
+					if (this.quickNotesService.getKeepVoiceAudio()) {
+						await keepAudio();
 					}
 
 					const result = await this.voiceModelService.transcribeAudio(audioBlob);
+					// UI-121: a recording whose transcription failed (fully or in part) is kept on the note, never lost
+					if (result.error || !(result.text && result.text.trim())) {
+						await keepAudio();
+					}
 
 					if (result.text && result.text.trim()) {
 						this.insertTranscribedText(noteId, result.text.trim(), recording.selectionStart, recording.selectionEnd);
-					} else if (result.error) {
+					}
+					// UI-121: also when part of a long recording failed (the text of the other parts is in the note)
+					if (result.error) {
 						this.notificationService.warn(localize('quickNotes.transcribeWarn', "Voice Transcription: {0}", result.error));
 					}
 				} catch (err) {
