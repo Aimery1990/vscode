@@ -45,6 +45,7 @@ import { runFoldersButtonTitle, showRunFolderSettingPopover } from './runFolderS
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { nodeVariableSkipReason } from '../common/workflowNodeVariables.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { IEntityPersistenceService, ICustomModule, ICustomField, IOutputSpec, CustomFieldType, IVoiceNoteClip, IParameterDefinition, generateSmartPythonVarName, sanitizePythonVarName, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshCommandsList, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
@@ -8583,6 +8584,22 @@ export class WorkflowEditor extends EditorPane {
 									this._drawLinks();
 									this._refreshVariablesDrawer();
 								};
+							}
+
+							// CI-157: an operation a card on this node already performs does not run again after the cards: say so
+							const skipReason = nodeVariableSkipReason(selectedNode.pipeline, v);
+							if (skipReason) {
+								const warnRow = append(varCard, $('.workflow-var-skip-warning'));
+								warnRow.setAttribute('data-role', 'node-var-skip-warning');
+								warnRow.style.display = 'flex';
+								warnRow.style.alignItems = 'flex-start';
+								warnRow.style.gap = '5px';
+								warnRow.style.marginTop = '6px';
+								warnRow.style.fontSize = '11px';
+								warnRow.style.lineHeight = '1.4';
+								warnRow.style.color = 'var(--vscode-editorWarning-foreground, #cca700)';
+								append(warnRow, $('span' + ThemeIcon.asCSSSelector(Codicon.warning)));
+								append(warnRow, $('span', {}, skipReason));
 							}
 						}
 

@@ -80,6 +80,10 @@ import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagen
 import { isActiveRunStatus, markStaleRunInterrupted, settleUnfinishedNodes, stoppedByParentMessage, subWorkflowStoppedByUserMessage } from '../common/workflowRunStop.js';
 import { markStepFinished, markStepRunning, resetStepStates } from '../common/capsuleRunState.js';
 import { detectBackEdges, isBackEdge, mustDrainBeforeStart, reachableFrom } from '../common/workflowScheduling.js';
+import { describeKernelStop, isAbandonedKernelDir, KERNEL_DIR_PREFIX, KERNEL_EXIT_FILE, KERNEL_HEARTBEAT_FILE, KERNEL_READY_FILE, KERNEL_READY_TIMEOUT_MS, KERNEL_STDERR_FILE, kernelDirName, kernelLiveness, kernelRestartFailedMessage, kernelStoppedDuringStepMessage, parseHeartbeatMs, parseKernelExitInfo } from '../common/pythonKernelHealth.js';
+import { nodeVariableSkipReason, nodeVariablesToApplyAfterCards } from '../common/workflowNodeVariables.js';
+import { LoopStallTracker, loopConditionFingerprint, loopConditionVariables, loopStalledMessage } from '../common/workflowLoopGuard.js';
+import { isWindows } from '../../../../base/common/platform.js';
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { applyStatusAfterWorkflowRun } from './runCompletionStatus.js';
@@ -2462,14 +2466,22 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			for (const rootPath of candidateRoots) {
 				try {
 					const rootUri = URI.file(rootPath);
-					const stat = await this.fileService.resolve(rootUri);
+					const stat = await this.fileService.resolve(rootUri, { resolveMetadata: true });
 					if (!stat.children) { continue; }
 					for (const child of stat.children) {
-						if (child.isDirectory && child.name.startsWith('anyagent_wf_kernel_')) {
+						if (child.isDirectory && child.name.startsWith(KERNEL_DIR_PREFIX)) {
 							const activeMatch = Array.from(this._pythonKernels.values()).some(
 								k => k.kernelDir.fsPath === child.resource.fsPath
 							);
-							if (!activeMatch) {
+							// CI-157: every window (and every other AnyAgent instance) shares the temp folder. Before, a window
+							// that started removed the kernel folders of runs still running in other windows, and those
+							// kernels died ("Kernel process not ready"). Only folders no live kernel uses are removed now.
+							const abandoned = !activeMatch && isAbandonedKernelDir({
+								heartbeatMs: parseHeartbeatMs(await this._readKernelText(URI.joinPath(child.resource, KERNEL_HEARTBEAT_FILE))),
+								dirMtimeMs: child.mtime,
+								now: Date.now()
+							});
+							if (abandoned) {
 								try {
 									const cmdUri = URI.joinPath(child.resource, 'cmd.json');
 									await this.fileService.writeFile(
@@ -2496,7 +2508,22 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		stopped: boolean;
 		handledRpcIds: Set<string>;
 		lastSyncedVars: Map<string, unknown>;
+		/** CI-157: 0 for the run's first kernel, n for its n-th restart (each in its own folder). */
+		restartCount?: number;
+		/** CI-157: set when the terminal reports that the Python process ended. */
+		exitState?: { exited: boolean; exitCode?: number };
+		exitListener?: IDisposable;
+		/** CI-157: why this kernel is known to have stopped (raw diagnosis); the next step restarts it. */
+		deadReason?: string;
 	}>();
+	/** CI-157: one restart at a time per run (parallel branches that all find the kernel gone share it). */
+	private readonly _kernelRestarts = new Map<string, Promise<void>>();
+	/** CI-157: node variable operations already reported as not run (one warning per node and variable per run). */
+	private readonly _nodeVarSkipWarned = new WeakMap<IWorkflowExecutionRun, Set<string>>();
+	/** CI-157: loops whose condition variables do not change (per run). */
+	private readonly _loopStallTrackers = new WeakMap<IWorkflowExecutionRun, LoopStallTracker>();
+	/** CI-157: the raw reason the last kernel start of a run failed. */
+	private readonly _lastKernelStartError = new Map<string, string>();
 
 	private readonly _displayCardsByWorkflow = new Map<string, IWorkflowDisplayCard[]>();
 
@@ -4117,6 +4144,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							pathStep.durationMs = nodeState.durationMs;
 							this._emitLog(run, 'info', `Completed node: '${node.label}' in ${nodeState.durationMs}ms`, { nodeId: node.id });
 							this._syncNodeVariablesAfterExecution(run, node, nodeState);
+							// CI-157: a loop whose condition variables never change stops with a plain error
+							this._checkLoopStall(run, node, data.links.filter(l => l.from === node.id), id => getReachableFrom(id));
 						} catch (err) {
 							if (this._cancelledRuns.has(run.runId) || run.status === 'stopped') {
 								nodeState.status = 'pending';
@@ -4443,22 +4472,62 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 	}
 
+	/**
+	 * CI-157: called each time a node finishes. When the node closes a loop (a link from it leads back to it) and the
+	 * variables its outgoing conditions read were the same for LOOP_STALL_LIMIT finishes in a row, the loop can never end:
+	 * throw a plain error (the node fails, the run ends) instead of looping until the 100000-step limit.
+	 */
+	private _checkLoopStall(run: IWorkflowExecutionRun, node: IFlowchartNode, outgoing: readonly IFlowchartLink[], reachable: (id: string) => Set<string>): void {
+		if (!outgoing.some(l => reachable(l.to).has(node.id))) {
+			return;
+		}
+		const names = loopConditionVariables(outgoing.map(l => l.label));
+		if (!names) {
+			return;
+		}
+		let tracker = this._loopStallTrackers.get(run);
+		if (!tracker) {
+			tracker = new LoopStallTracker();
+			this._loopStallTrackers.set(run, tracker);
+		}
+		const same = tracker.record(node.id, loopConditionFingerprint(names, run.contextVariables));
+		if (same >= tracker.limit) {
+			throw new Error(loopStalledMessage(node.label || node.id, names, same));
+		}
+	}
+
 	private _syncNodeVariablesAfterExecution(
 		run: IWorkflowExecutionRun,
 		node: IFlowchartNode,
 		nodeState: IWorkflowNodeExecutionState
 	): void {
-		if (node.pipeline && node.pipeline.length > 0) {
-			const nodeVars = this._getNodeVars(node);
-			for (const v of nodeVars) {
+		// CI-157: node variable operations (e.g. counter += 1) run after the node's cards, on nodes with cards too. A
+		// variable a card already sets is left to the card (the node's copy of the card code would apply it twice).
+		const hasCards = !!(node.pipeline && node.pipeline.length > 0);
+		const allNodeVars = this._getNodeVars(node);
+		const applyNames = new Set(nodeVariablesToApplyAfterCards(node.pipeline, allNodeVars).map(v => v.name));
+		if (hasCards) {
+			for (const v of allNodeVars) {
 				if (v.name) {
 					const cleanVarName = v.name.replace(/^@/, '').trim();
 					if (run.contextVariables[cleanVarName] !== undefined) {
 						v.currentValue = run.contextVariables[cleanVarName];
 					}
+					const skipReason = applyNames.has(v.name) ? undefined : nodeVariableSkipReason(node.pipeline, v);
+					const warnKey = `${node.id}\u0001${cleanVarName}`;
+					let warned = this._nodeVarSkipWarned.get(run);
+					if (!warned) {
+						warned = new Set<string>();
+						this._nodeVarSkipWarned.set(run, warned);
+					}
+					if (skipReason && !warned.has(warnKey)) {
+						warned.add(warnKey);
+						this._emitLog(run, 'warn', `[Variable Not Updated] '${cleanVarName}' (${v.expression}) in '${node.label}': ${skipReason}`, { nodeId: node.id });
+					}
 				}
 			}
-		} else {
+		}
+		if (applyNames.size > 0) {
 			const pipelineAssignedVars = new Set<string>();
 			if (node.pipeline && Array.isArray(node.pipeline)) {
 				for (const step of node.pipeline) {
@@ -4474,7 +4543,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				}
 			}
 
-			const nodeVars = this._getNodeVars(node);
+			const nodeVars = allNodeVars.filter(v => applyNames.has(v.name));
 			for (const v of nodeVars) {
 				if (v.name) {
 					const cleanVarName = v.name.replace(/^@/, '').trim();
@@ -4488,9 +4557,10 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 					if (v.expression) {
 						let expr = v.expression.trim();
+						// (before CI-157 this also looked at the cards' code, but that branch only ever ran on nodes without cards;
+						// a card that merely mentions the variable must not turn `counter += 1` into "keep the value")
 						const isFunctionCall = this._isFunctionCallExpression(expr) ||
-							this._isFunctionCallExpression(v.name) ||
-							(node.pipeline && node.pipeline.some(p => p.type === 'call_function' && (p.targetVariable?.replace(/^@/, '') === cleanVarName || (p.expression && p.expression.includes(cleanVarName)))));
+							this._isFunctionCallExpression(v.name);
 
 						if (isFunctionCall && run.contextVariables[cleanVarName] !== undefined) {
 							assignedVal = run.contextVariables[cleanVarName];
@@ -6932,7 +7002,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._nodeComponentPersistDebounceMap.set(debounceKey, timer);
 	}
 
-	private async _startPythonKernel(run: IWorkflowExecutionRun, customPythonPath?: string): Promise<void> {
+	private async _startPythonKernel(run: IWorkflowExecutionRun, customPythonPath?: string, restartCount: number = 0): Promise<void> {
 		try {
 			const rawWsUri = URI.parse(run.workflowUri);
 			const workflowDir = rawWsUri.path.endsWith('.workflow.json') || rawWsUri.path.endsWith('.json') || rawWsUri.path.endsWith('.workflow')
@@ -6946,7 +7016,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			const tmpRoot = (typeof process !== 'undefined' && process.env && (process.env.TMPDIR || process.env.TEMP))
 				? (process.env.TMPDIR || process.env.TEMP)!.replace(/\/+$/, '')
 				: '/tmp';
-			const kernelDir = URI.file(`${tmpRoot}/anyagent_wf_kernel_${run.runId}`);
+			// CI-157: a restart gets its own folder, so the stopped process can never remove the new one's ready.flag or take its steps
+			const kernelDir = URI.file(`${tmpRoot}/${kernelDirName(run.runId, restartCount)}`);
 			if (!(await this.fileService.exists(kernelDir))) {
 				await this.fileService.createFolder(kernelDir);
 			}
@@ -6975,6 +7046,43 @@ CMD_RES_FILE = os.path.join(KERNEL_DIR, "cmd_res.json")
 RPC_REQ_FILE = os.path.join(KERNEL_DIR, "rpc_req.json")
 RPC_RES_FILE = os.path.join(KERNEL_DIR, "rpc_res.json")
 READY_FILE = os.path.join(KERNEL_DIR, "ready.flag")
+# CI-157: diagnosable failures. stderr (tracebacks, fatal-signal dumps) goes to a file the engine reads when the
+# kernel stops; the main loop rewrites a heartbeat about every second; the kernel writes why it stopped.
+HEARTBEAT_FILE = os.path.join(KERNEL_DIR, "heartbeat.flag")
+STDERR_FILE = os.path.join(KERNEL_DIR, "kernel_stderr.log")
+EXIT_FILE = os.path.join(KERNEL_DIR, "kernel_exit.json")
+_exit_reason = ["uncaught error in the kernel main loop"]
+try:
+    _err_f = open(STDERR_FILE, "a", buffering=1, encoding="utf-8", errors="replace")
+    try:
+        os.dup2(_err_f.fileno(), 2)
+    except Exception:
+        pass
+    sys.stderr = _err_f
+    try:
+        import faulthandler
+        faulthandler.enable(file=_err_f)
+    except Exception:
+        pass
+except Exception:
+    pass
+
+def _write_heartbeat():
+    try:
+        tmp_hb = HEARTBEAT_FILE + ".tmp"
+        with open(tmp_hb, "w", encoding="utf-8") as f:
+            f.write(repr(time.time()))
+        os.replace(tmp_hb, HEARTBEAT_FILE)
+    except Exception:
+        pass
+
+def _write_exit_info(code):
+    try:
+        if os.path.isdir(KERNEL_DIR):
+            with open(EXIT_FILE, "w", encoding="utf-8") as f:
+                json.dump({"reason": _exit_reason[0], "exitCode": code, "pid": os.getpid(), "at": time.time()}, f)
+    except Exception:
+        pass
 
 class _AttrDict(dict):
     @staticmethod
@@ -7333,8 +7441,10 @@ def _export_vars():
                 exported[k] = r
     return exported
 
+_write_heartbeat()
 with open(READY_FILE, "w", encoding="utf-8") as f:
     f.write("ready")
+_last_heartbeat = time.time()
 
 last_cmd_id = None
 INITIAL_PPID = os.getppid()
@@ -7374,6 +7484,31 @@ _tls_stdout = _ThreadLocalStdout(_orig_stdout)
 sys.stdout = _tls_stdout
 
 def _run_single_command(cmd_path, cmd_res_path, cmd):
+    # CI-157: a step always gets an answer. Before, an error outside the user's code (e.g. writing the answer file)
+    # was lost in the worker thread and the engine waited for the answer forever.
+    try:
+        _run_single_command_inner(cmd_path, cmd_res_path, cmd)
+    except BaseException as _cmd_ex:
+        try:
+            traceback.print_exc()
+        except Exception:
+            pass
+        try:
+            _tls_stdout.set_buffer(None)
+        except Exception:
+            pass
+        try:
+            tmp_res = cmd_res_path + ".tmp"
+            with open(tmp_res, "w", encoding="utf-8") as f:
+                json.dump({"id": cmd.get("id"), "ok": False, "value": None, "stdout": "", "variables": {}, "error": "Python runtime error outside the step code: " + type(_cmd_ex).__name__ + ": " + str(_cmd_ex)}, f, ensure_ascii=False, default=str)
+            os.replace(tmp_res, cmd_res_path)
+        except Exception:
+            pass
+        with running_cmds_lock:
+            running_cmds.discard(cmd.get("id"))
+            completed_cmds.add(cmd.get("id"))
+
+def _run_single_command_inner(cmd_path, cmd_res_path, cmd):
     global last_active_ts
     cmd_id = cmd.get("id")
     _tls.current_cmd_id = cmd_id
@@ -7442,32 +7577,45 @@ def _run_single_command(cmd_path, cmd_res_path, cmd):
         if len(completed_cmds) > 2000:
             completed_cmds.clear()
 
+_exit_code = 0
 try:
     while True:
         if not os.path.exists(KERNEL_DIR):
+            _exit_reason[0] = "its folder was removed (" + KERNEL_DIR + ")"
             break
         if os.getppid() != INITIAL_PPID or os.getppid() <= 1:
+            _exit_reason[0] = "the process that started it ended (parent pid " + str(INITIAL_PPID) + " is gone)"
             break
         if time.time() - last_active_ts > 604800:
+            _exit_reason[0] = "idle for 7 days"
             break
+        if time.time() - _last_heartbeat >= 1.0:
+            _write_heartbeat()
+            _last_heartbeat = time.time()
 
         dispatched = False
         try:
             entries = os.listdir(KERNEL_DIR)
-        except OSError:
+        except OSError as _lex:
+            _exit_reason[0] = "its folder could not be read (" + str(_lex) + ")"
             break
 
+        _stop_now = False
         for fname in entries:
             if fname.startswith("cmd_") and fname.endswith(".json") and not fname.startswith("cmd_res_") and not fname.endswith(".tmp"):
                 cmd_path = os.path.join(KERNEL_DIR, fname)
                 try:
                     with open(cmd_path, "r", encoding="utf-8") as f:
                         cmd = json.load(f)
+                    if not isinstance(cmd, dict):
+                        continue
                     cmd_id = cmd.get("id")
                     if not cmd_id:
                         continue
                     if cmd.get("action") == "shutdown":
-                        sys.exit(0)
+                        _exit_reason[0] = "shutdown requested"
+                        _stop_now = True
+                        break
                     with running_cmds_lock:
                         if cmd_id in running_cmds or cmd_id in completed_cmds:
                             continue
@@ -7475,38 +7623,55 @@ try:
                     cmd_res_path = os.path.join(KERNEL_DIR, f"cmd_res_{cmd_id}.json")
                     executor.submit(_run_single_command, cmd_path, cmd_res_path, cmd)
                     dispatched = True
-                except (json.JSONDecodeError, OSError):
+                except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                     pass
+        if _stop_now:
+            break
 
         # Also support legacy single cmd.json
         if os.path.exists(CMD_FILE):
             try:
                 with open(CMD_FILE, "r", encoding="utf-8") as f:
                     cmd = json.load(f)
-                cmd_id = cmd.get("id")
+                cmd_id = cmd.get("id") if isinstance(cmd, dict) else None
                 if cmd_id and cmd_id != last_cmd_id:
                     last_cmd_id = cmd_id
                     if cmd.get("action") == "shutdown":
+                        _exit_reason[0] = "shutdown requested"
                         break
                     with running_cmds_lock:
                         if cmd_id not in running_cmds:
                             running_cmds.add(cmd_id)
                             executor.submit(_run_single_command, CMD_FILE, CMD_RES_FILE, cmd)
                             dispatched = True
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 pass
 
         time.sleep(POLL_SLEEP if dispatched else CMD_SLEEP)
+except BaseException as _main_ex:
+    _exit_code = 1
+    _exit_reason[0] = "uncaught error in the kernel main loop: " + type(_main_ex).__name__ + ": " + str(_main_ex)
+    try:
+        traceback.print_exc()
+    except Exception:
+        pass
 finally:
     try:
         executor.shutdown(wait=False)
     except Exception:
         pass
+    _write_exit_info(_exit_code)
     try:
         if os.path.exists(READY_FILE):
             os.remove(READY_FILE)
     except OSError:
         pass
+    try:
+        sys.stderr.flush()
+    except Exception:
+        pass
+    # do not wait for steps still running in worker threads: the engine already treats this kernel as stopped
+    os._exit(_exit_code)
 `;
 
 			const kernelPyUri = URI.joinPath(kernelDir, 'kernel.py');
@@ -7521,14 +7686,23 @@ finally:
 				}
 			});
 
-			const cmdLine = `"${pythonPath}" "${kernelPyUri.fsPath}" "${kernelDir.fsPath}"${run.fullSpeed ? ' "--full-speed"' : ''}`;
+			// CI-157: on macOS / Linux the shell is replaced by Python (exec), so the terminal reports when Python itself ends
+			// (killed, crashed, out of memory) and with which exit code, instead of the run waiting for an answer forever
+			const quotedCmd = `"${pythonPath}" "${kernelPyUri.fsPath}" "${kernelDir.fsPath}"${run.fullSpeed ? ' "--full-speed"' : ''}`;
+			const cmdLine = isWindows ? quotedCmd : `exec ${quotedCmd}`;
+			const exitState: { exited: boolean; exitCode?: number } = { exited: false };
+			const exitListener = terminal.onExit(e => {
+				exitState.exited = true;
+				exitState.exitCode = typeof e === 'number' ? e : (e && typeof e === 'object' && typeof e.code === 'number' ? e.code : undefined);
+			});
 			await terminal.sendText(cmdLine, true);
 
-			// Wait up to 6s for ready.flag
-			const readyUri = URI.joinPath(kernelDir, 'ready.flag');
+			// Wait for ready.flag (the terminal's shell starts first: under load that can take several seconds; before CI-157
+			// the engine gave up after 6 s and ran the Python cards with the built-in evaluator, where e.g. time.sleep fails)
+			const readyUri = URI.joinPath(kernelDir, KERNEL_READY_FILE);
 			const startWait = Date.now();
 			let isReady = false;
-			while (Date.now() - startWait < 6000) {
+			while (Date.now() - startWait < KERNEL_READY_TIMEOUT_MS && !exitState.exited) {
 				if (await this.fileService.exists(readyUri)) {
 					isReady = true;
 					break;
@@ -7549,12 +7723,21 @@ finally:
 					reqCounter: prevKernel ? prevKernel.reqCounter : 0,
 					stopped: false,
 					handledRpcIds: prevKernel ? prevKernel.handledRpcIds : new Set<string>(),
-					lastSyncedVars: initialSyncedVars
+					lastSyncedVars: initialSyncedVars,
+					restartCount,
+					exitState,
+					exitListener
 				});
-				this._emitLog(run, 'info', `[Python Kernel] Started persistent Python runtime (${pythonPath})`);
+				this._emitLog(run, 'info', `[Python Kernel] Started persistent Python runtime (${pythonPath})${restartCount > 0 ? ` (restart ${restartCount})` : ''}`);
 			} else {
+				const diagnosis = await this._diagnoseKernelStop(kernelDir, exitState);
+				exitListener.dispose();
 				try { terminal.dispose(); } catch { }
-				this._emitLog(run, 'warn', `[Python Kernel] Timed out waiting for Python interpreter (${pythonPath}), falling back to built-in evaluator.`);
+				this._lastKernelStartError.set(run.runId, exitState.exited ? diagnosis : `No answer from ${pythonPath} within ${KERNEL_READY_TIMEOUT_MS / 1000} s. ${diagnosis}`);
+				this._emitLog(run, 'warn', exitState.exited
+					? `[Python Kernel] The Python runtime (${pythonPath}) stopped while starting, falling back to built-in evaluator. Original error: ${diagnosis}`
+					: `[Python Kernel] Timed out waiting for Python interpreter (${pythonPath}) after ${KERNEL_READY_TIMEOUT_MS / 1000} s, falling back to built-in evaluator. Original error: ${diagnosis}`);
+				try { await this.fileService.del(kernelDir, { recursive: true }); } catch { }
 			}
 		} catch (err) {
 			this.logService.warn('[WorkflowExecution] Failed to start Python kernel:', err);
@@ -7562,9 +7745,11 @@ finally:
 	}
 
 	private async _shutdownPythonKernel(runId: string): Promise<void> {
+		this._lastKernelStartError.delete(runId);
 		const kernel = this._pythonKernels.get(runId);
 		if (!kernel) { return; }
 		kernel.stopped = true;
+		kernel.exitListener?.dispose();
 		this._pythonKernels.delete(runId);
 		try {
 			const cmdUri = URI.joinPath(kernel.kernelDir, 'cmd.json');
@@ -7585,6 +7770,74 @@ finally:
 		} catch { }
 	}
 
+	private async _readKernelText(uri: URI): Promise<string | undefined> {
+		try {
+			return (await this.fileService.readFile(uri)).value.toString();
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** CI-157: is the run's kernel still alive (ready.flag, heartbeat, its process)? */
+	private async _probeKernel(kernel: { kernelDir: URI; exitState?: { exited: boolean } }): Promise<'alive' | 'dead'> {
+		const readyExists = await this.fileService.exists(URI.joinPath(kernel.kernelDir, KERNEL_READY_FILE));
+		const exitRecorded = await this.fileService.exists(URI.joinPath(kernel.kernelDir, KERNEL_EXIT_FILE));
+		const heartbeatMs = readyExists ? parseHeartbeatMs(await this._readKernelText(URI.joinPath(kernel.kernelDir, KERNEL_HEARTBEAT_FILE))) : undefined;
+		return kernelLiveness({ readyExists, exitRecorded, heartbeatMs, processExited: kernel.exitState?.exited, now: Date.now() });
+	}
+
+	/** CI-157: the raw reason a kernel stopped: its own exit record, the terminal's exit code, its stderr. */
+	private async _diagnoseKernelStop(kernelDir: URI, exitState?: { exited: boolean; exitCode?: number }): Promise<string> {
+		// the terminal can report the exit a moment before the kernel's own files are complete
+		if (exitState?.exited) {
+			await new Promise(r => setTimeout(r, 150));
+		}
+		const dirExists = await this.fileService.exists(kernelDir);
+		return describeKernelStop({
+			exit: parseKernelExitInfo(await this._readKernelText(URI.joinPath(kernelDir, KERNEL_EXIT_FILE))),
+			terminalExitCode: exitState?.exited ? exitState.exitCode : undefined,
+			processExited: exitState?.exited,
+			readyExists: dirExists ? await this.fileService.exists(URI.joinPath(kernelDir, KERNEL_READY_FILE)) : undefined,
+			dirExists,
+			heartbeatMs: parseHeartbeatMs(await this._readKernelText(URI.joinPath(kernelDir, KERNEL_HEARTBEAT_FILE))),
+			now: Date.now(),
+			stderr: await this._readKernelText(URI.joinPath(kernelDir, KERNEL_STDERR_FILE))
+		});
+	}
+
+	/**
+	 * CI-157: the run's kernel stopped before a step: start a new one (in a new folder), once, shared by every branch that
+	 * finds it stopped. Throws a plain error (with the raw reason) when no new kernel could be started.
+	 */
+	private async _restartPythonKernel(run: IWorkflowExecutionRun, node: IFlowchartNode, deadKernel: { kernelDir: URI; pythonPath: string; terminal?: ITerminalInstance; restartCount?: number; exitState?: { exited: boolean; exitCode?: number }; exitListener?: IDisposable; deadReason?: string; stopped: boolean }): Promise<void> {
+		let pending = this._kernelRestarts.get(run.runId);
+		if (!pending && this._pythonKernels.get(run.runId) !== deadKernel) {
+			return; // another branch already replaced it
+		}
+		if (!pending) {
+			pending = (async () => {
+				const reason = deadKernel.deadReason || await this._diagnoseKernelStop(deadKernel.kernelDir, deadKernel.exitState);
+				this._emitLog(run, 'warn', `[Python Kernel] Kernel process not ready; automatically restarting Python runtime. Original error: ${reason}`, { nodeId: node.id });
+				this.logService.warn(`[WorkflowExecution] Python kernel of run ${run.runId} stopped; restarting. ${reason}`);
+				deadKernel.exitListener?.dispose();
+				try { deadKernel.terminal?.dispose?.(); } catch { }
+				try { await this.fileService.del(deadKernel.kernelDir, { recursive: true }); } catch { }
+				const nextCount = (deadKernel.restartCount || 0) + 1;
+				if (nextCount > 3) {
+					throw new Error(kernelRestartFailedMessage(`The Python runtime already stopped ${nextCount - 1} times in this run. Last reason: ${reason}`));
+				}
+				await this._startPythonKernel(run, deadKernel.pythonPath, nextCount);
+				const fresh = this._pythonKernels.get(run.runId);
+				if (!fresh || fresh === deadKernel || fresh.stopped) {
+					throw new Error(kernelRestartFailedMessage(this._lastKernelStartError.get(run.runId) || reason));
+				}
+			})();
+			this._kernelRestarts.set(run.runId, pending);
+			pending.then(() => this._kernelRestarts.delete(run.runId), () => this._kernelRestarts.delete(run.runId));
+		}
+		await pending;
+	}
+
 	private async _executeInPythonKernel(
 		run: IWorkflowExecutionRun,
 		node: IFlowchartNode,
@@ -7602,15 +7855,13 @@ finally:
 		const trimmedCode = (code || '').trim();
 		if (!trimmedCode) { return undefined; }
 
-		// If the Python kernel process exited prematurely (e.g. ready.flag missing), automatically restart it
-		const initialReadyUri = URI.joinPath(kernel.kernelDir, 'ready.flag');
-		if (!(await this.fileService.exists(initialReadyUri))) {
-			this._emitLog(run, 'warn', `[Python Kernel] Kernel process not ready; automatically restarting Python runtime...`, { nodeId: node.id });
-			try { kernel.terminal?.dispose?.(); } catch { }
-			await this._startPythonKernel(run, kernel.pythonPath);
+		// If the Python kernel process stopped (exited, killed, its folder removed, silent), start a new one before this step.
+		// CI-157: one restart per run at a time, in a new folder, with the reason in the run log.
+		if (this._kernelRestarts.has(run.runId) || kernel.deadReason || (await this._probeKernel(kernel)) === 'dead') {
+			await this._restartPythonKernel(run, node, kernel);
 			kernel = this._pythonKernels.get(run.runId);
 			if (!kernel || kernel.stopped) {
-				throw new Error('Failed to restart Python kernel');
+				throw new Error(kernelRestartFailedMessage(this._lastKernelStartError.get(run.runId) || 'Failed to restart Python kernel'));
 			}
 		}
 
@@ -7665,7 +7916,26 @@ finally:
 		const startMs = Date.now();
 		let cmdResParseFailures = 0;
 		const maxCmdResParseFailures = 5;
+		let lastLivenessCheck = Date.now();
 		while (!kernel.stopped && !this._cancelledRuns.has(run.runId)) {
+			// CI-157: a kernel that stopped while this step ran never answers: fail the step (plain sentence + raw reason)
+			// instead of waiting forever. The next Python step of the run starts a new kernel.
+			if (kernel.exitState?.exited || Date.now() - lastLivenessCheck >= 1000) {
+				lastLivenessCheck = Date.now();
+				const answered = await this.fileService.exists(cmdResUri);
+				if (!answered && !kernel.stopped && (await this._probeKernel(kernel)) === 'dead') {
+					const reason = kernel.deadReason || await this._diagnoseKernelStop(kernel.kernelDir, kernel.exitState);
+					kernel.deadReason = reason;
+					this.logService.warn(`[WorkflowExecution] Python kernel of run ${run.runId} stopped during a step. ${reason}`);
+					const msg = kernelStoppedDuringStepMessage(reason);
+					if (stepIndex >= 0) {
+						this._emitLog(run, 'error', `[Step #${stepIndex + 1} Python Error] ${msg}`, { nodeId: node.id });
+					} else {
+						this._emitLog(run, 'error', `[Python Kernel] ${msg}`, { nodeId: node.id });
+					}
+					throw new Error(msg);
+				}
+			}
 			// 1. Check if Python kernel requested a built-in RPC function call
 			try {
 				const dirStat = await this.fileService.resolve(kernel.kernelDir);
