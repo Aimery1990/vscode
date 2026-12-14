@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { componentTypeTag } from '../../customModules/common/componentRegistry.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionsChangeThings } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -4723,7 +4724,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					runByName: run.workflowName,
 					humanDecisionContext: { workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 					onStepStart: (info) => {
-						this._emitLog(run, 'info', `  > [${ticketName}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
+						this._emitLog(run, 'info', `  > [${ticketName}] Step ${info.stepIndex}/${info.totalSteps}: [${componentTypeTag(info.fieldType)}] '${info.fieldLabel}' started...`, { nodeId: node.id });
 						this._notifyRunChanged(run);
 					},
 					onStepProgress: (stepRes, idx, total) => {
@@ -4737,7 +4738,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						this._emitLog(
 							run,
 							stepRes.status === 'failed' ? 'warn' : 'info',
-							`  \u2713 [${ticketName}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
+							`  \u2713 [${ticketName}] Step ${idx}/${total}: [${componentTypeTag(stepRes.fieldType)}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
 							{ nodeId: node.id }
 						);
 						this._notifyRunChanged(run);
@@ -4813,7 +4814,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				}
 
 				for (const stepRes of execResult.stepResults) {
-					this._emitLog(run, stepRes.status === 'failed' ? 'warn' : 'info', `  - [${stepRes.fieldType.toUpperCase()}] ${stepRes.fieldLabel}: ${stepRes.status} (${stepRes.durationMs}ms)`, { nodeId: node.id });
+					this._emitLog(run, stepRes.status === 'failed' ? 'warn' : 'info', `  - [${componentTypeTag(stepRes.fieldType)}] ${stepRes.fieldLabel}: ${stepRes.status} (${stepRes.durationMs}ms)`, { nodeId: node.id });
 				}
 
 				this._emitLog(run, execResult.success ? 'info' : 'error', `Ticket '${ticketName}' finished with status: ${execResult.status} in ${ticketRecord.durationMs}ms`, { nodeId: node.id });
@@ -4932,7 +4933,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						}
 						if (isDirectComponentStep) {
 							const wsUri = URI.parse(run.workflowUri);
-							this._emitLog(run, 'info', `[Step #${i + 1}] Component [${stepComp.type.toUpperCase()}] '${stepComp.label || step.label || stepComp.type}'`, { nodeId: node.id });
+							this._emitLog(run, 'info', `[Step #${i + 1}] Component [${componentTypeTag(stepComp.type)}] '${stepComp.label || step.label || stepComp.type}'`, { nodeId: node.id });
 							// CI-89: a Voice Note set to play during the run, inside a Sub-Workflow ticket: its recordings are files, read
 							// only now and only for this step (dropped again afterwards, so the run never keeps the audio)
 							const voiceFolder = stepComp.type === 'voice_note' && stepComp.voiceRunInFlow && run.subWorkflowId
@@ -4972,7 +4973,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							}
 							pathStep?.operations.push({
 								type: 'call_function',
-								label: `[${stepComp.type.toUpperCase()}] ${stepComp.label || stepComp.type}`,
+								label: `[${componentTypeTag(stepComp.type)}] ${stepComp.label || stepComp.type}`,
 								functionName: stepComp.type.toUpperCase(),
 								targetVariable: step.targetVariable || stepComp.label,
 								expression: step.expression || stepComp.label,
@@ -4994,7 +4995,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							this._emitLog(
 								run,
 								compRes.status === 'failed' ? 'error' : 'info',
-								`[Step #${i + 1}] [${stepComp.type.toUpperCase()}] '${stepComp.label}' -> ${compRes.status} (${compRes.durationMs}ms)`,
+								`[Step #${i + 1}] [${componentTypeTag(stepComp.type)}] '${stepComp.label}' -> ${compRes.status} (${compRes.durationMs}ms)`,
 								{ nodeId: node.id }
 							);
 							if (!run.fullSpeed) {
@@ -5497,7 +5498,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					runByName: run.workflowName,
 					humanDecisionContext: { workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 					onStepStart: (info) => {
-						this._emitLog(run, 'info', `  > [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
+						this._emitLog(run, 'info', `  > [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${componentTypeTag(info.fieldType)}] '${info.fieldLabel}' started...`, { nodeId: node.id });
 						this._notifyRunChanged(run);
 					},
 					onStepProgress: (stepRes, idx, total) => {
@@ -5511,7 +5512,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						this._emitLog(
 							run,
 							stepRes.status === 'failed' ? 'warn' : 'info',
-							`  \u2713 [${ticketIdOrPath}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
+							`  \u2713 [${ticketIdOrPath}] Step ${idx}/${total}: [${componentTypeTag(stepRes.fieldType)}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
 							{ nodeId: node.id }
 						);
 						this._notifyRunChanged(run);
@@ -7783,7 +7784,7 @@ finally:
 					runByName: run.workflowName,
 					humanDecisionContext: { workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 					onStepStart: (info) => {
-						this._emitLog(run, 'info', `  > [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${info.fieldType.toUpperCase()}] '${info.fieldLabel}' started...`, { nodeId: node.id });
+						this._emitLog(run, 'info', `  > [${ticketIdOrPath}] Step ${info.stepIndex}/${info.totalSteps}: [${componentTypeTag(info.fieldType)}] '${info.fieldLabel}' started...`, { nodeId: node.id });
 						this._notifyRunChanged(run);
 					},
 					onStepProgress: (stepRes, idx, total) => {
@@ -7797,7 +7798,7 @@ finally:
 						this._emitLog(
 							run,
 							stepRes.status === 'failed' ? 'warn' : 'info',
-							`  \u2713 [${ticketIdOrPath}] Step ${idx}/${total}: [${stepRes.fieldType.toUpperCase()}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
+							`  \u2713 [${ticketIdOrPath}] Step ${idx}/${total}: [${componentTypeTag(stepRes.fieldType)}] '${stepRes.fieldLabel}' -> ${stepRes.status} (${stepRes.durationMs}ms)`,
 							{ nodeId: node.id }
 						);
 						this._notifyRunChanged(run);

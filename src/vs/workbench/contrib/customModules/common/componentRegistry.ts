@@ -2066,6 +2066,17 @@ export function getComponentSpec(type: string | undefined): IComponentSpec | und
 	return SPEC_LIST.find(spec => spec.type === key);
 }
 
+/**
+ * UI-124: the short upper-case tag that names a component type in run logs and badges, e.g. "AI AGENT" for
+ * `ai_agent` (never the internal "AI_AGENT"). The display name without its bracketed note ("Python (Code
+ * Automation)" -> "PYTHON"); unknown types get their id with "_" / "-" shown as spaces.
+ */
+export function componentTypeTag(type: string | undefined): string {
+	const spec = getComponentSpec(type);
+	const name = spec ? (spec.displayName.replace(/\s*\(.*\)\s*$/, '') || spec.nodePalette?.label || spec.templatePalette?.defaultName || spec.type) : (type || '').trim().replace(/[_-]+/g, ' ');
+	return name.trim().toUpperCase();
+}
+
 /** Configuration schema of a type: the common properties followed by the type's own. */
 export function getComponentProps(type: string): readonly IComponentConfigProp[] {
 	const spec = getComponentSpec(type);
@@ -2296,7 +2307,7 @@ export function getPrimitiveGuide(fieldType: string, customLabel?: string, compo
 	const normalized = (fieldType || '').toLowerCase().trim();
 	return {
 		type: normalized,
-		title: customLabel || fieldType.toUpperCase(),
+		title: customLabel || componentTypeTag(fieldType),
 		icon: Codicon.symbolField,
 		category: 'Custom Field Primitive',
 		summary: `Custom field primitive of type "${fieldType}". Captures data in tickets and exposes values to workflow execution.`,

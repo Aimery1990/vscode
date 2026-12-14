@@ -46,7 +46,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { IEntityPersistenceService, ICustomModule, ICustomField, IOutputSpec, CustomFieldType, IVoiceNoteClip, IParameterDefinition, generateSmartPythonVarName, sanitizePythonVarName, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshCommandsList, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
-import { AI_PROMPT_ICON, getComponentSpec, getNodeComponentPalette } from '../../customModules/common/componentRegistry.js';
+import { AI_PROMPT_ICON, getComponentSpec, getNodeComponentPalette, componentTypeTag } from '../../customModules/common/componentRegistry.js';
 import { getSubWorkflowTicketVisual } from '../../customModules/common/subWorkflowType.js';
 import { findWorkflowNameReferences } from '../../customModules/common/componentNames.js';
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
@@ -3946,7 +3946,7 @@ export class WorkflowEditor extends EditorPane {
 		numBadge.textContent = `#${index}`;
 
 		const typeBadge = append(left, $('span.workflow-output-format-badge'));
-		typeBadge.textContent = step.fieldType.toUpperCase();
+		typeBadge.textContent = componentTypeTag(step.fieldType);
 
 		const titleSpan = append(left, $('span.workflow-trace-title'));
 		titleSpan.textContent = step.fieldLabel;
@@ -4233,7 +4233,7 @@ export class WorkflowEditor extends EditorPane {
 							lines.push(`    Ticket: ${t.ticketName} [${t.ticketType || 'task'}] (${t.status.toUpperCase()})`);
 							for (const step of (t.stepResults || [])) {
 								const d = step.details || {};
-								lines.push(`      - Component: ${step.fieldLabel} [${step.fieldType.toUpperCase()}]`);
+								lines.push(`      - Component: ${step.fieldLabel} [${componentTypeTag(step.fieldType)}]`);
 								if (step.fieldType === 'python') {
 									if (d.commandLogs) { lines.push(`        Python Logs: ${String(d.commandLogs).trim().replace(/\n/g, '\n        ')}`); }
 									if (d.result !== undefined) { lines.push(`        OUTPUT: ${JSON.stringify(d.result)}`); }
@@ -4283,7 +4283,7 @@ export class WorkflowEditor extends EditorPane {
 					for (let sIdx = 0; sIdx < steps.length; sIdx++) {
 						const step = steps[sIdx];
 						const sDur = step.durationMs ? `${step.durationMs}ms` : '0ms';
-						lines.push(`  • Step #${sIdx + 1}: ${step.fieldLabel} [${step.fieldType.toUpperCase()}] (${step.status.toUpperCase()}, ${sDur})`);
+						lines.push(`  • Step #${sIdx + 1}: ${step.fieldLabel} [${componentTypeTag(step.fieldType)}] (${step.status.toUpperCase()}, ${sDur})`);
 
 						const d = step.details || {};
 						if (step.fieldType === 'python') {
