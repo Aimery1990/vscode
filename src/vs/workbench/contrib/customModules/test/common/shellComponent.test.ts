@@ -234,6 +234,9 @@ suite('shell component (CI-55)', () => {
 		});
 
 		test('stored value: output truncated with a note; settings, marker and result round-trip', () => {
+			// CI-153: everything a run captured is stored (Copy copies it all); only a larger output is cut
+			const long = 'y'.repeat(50000);
+			assert.strictEqual(toStoredShellResult(result({ stdout: long })).stdout, long);
 			const big = 'x'.repeat(SHELL_STORED_OUTPUT_MAX_BYTES + 100);
 			const stored = toStoredShellResult(result({ stdout: big }));
 			assert.ok(stored.stdout.length < big.length);

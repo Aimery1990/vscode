@@ -3,6 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { shortenForDisplay } from '../common/fullCopyText.js';
+import { accShortenedHint } from './componentCardStyles.js';
 import { IVariablePickerHandle, renderVariableTable } from './variableTableView.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
@@ -317,7 +319,12 @@ export function renderShellResultView(parent: HTMLElement, result: IShellRunResu
 	}
 	const pre = (caption: string, text: string, isError: boolean) => {
 		append(box, $('div', { style: `font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.6;${isError ? ' color: #f87171;' : ''}` }, caption));
-		append(box, $('pre.shell-result-output', { style: `${MONO} margin: 0; font-size: 11.5px; line-height: 1.45; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 6px 8px; border-radius: 4px; background: rgba(0, 0, 0, 0.25);${isError ? ' color: #fca5a5;' : ''}` }, text));
+		// CI-153: a long output is shown shortened with a hint; the copy button copies the full output
+		const shown = shortenForDisplay(text);
+		append(box, $('pre.shell-result-output', { style: `${MONO} margin: 0; font-size: 11.5px; line-height: 1.45; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 6px 8px; border-radius: 4px; background: rgba(0, 0, 0, 0.25);${isError ? ' color: #fca5a5;' : ''}` }, shown.text));
+		if (shown.shortened) {
+			append(box, accShortenedHint(true));
+		}
 	};
 	if (result.stdout) {
 		pre('stdout', result.stdout, false);

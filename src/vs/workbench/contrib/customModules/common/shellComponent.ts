@@ -37,8 +37,11 @@ export const SHELL_DEFAULT_TIMEOUT_SEC = 120;
 export const SHELL_MAX_TIMEOUT_SEC = 3600;
 /** Bytes of stdout / stderr captured per stream by a run. */
 export const SHELL_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
-/** Bytes of stdout / stderr kept in the result stored on the ticket / node. */
-export const SHELL_STORED_OUTPUT_MAX_BYTES = 3072;
+/**
+ * Bytes of stdout / stderr kept in the result stored on the ticket / node. CI-153: all a run captures (Copy must copy
+ * all of it; the result view shortens it for display).
+ */
+export const SHELL_STORED_OUTPUT_MAX_BYTES = SHELL_MAX_OUTPUT_BYTES;
 /** Environment variables carrying the values of {variables}. */
 export const SHELL_VARIABLE_ENV_PREFIX = 'ANYAGENT_VAR_';
 /** Largest total size of the variable values passed in the environment (the OS limit is about 1 MB on macOS). */

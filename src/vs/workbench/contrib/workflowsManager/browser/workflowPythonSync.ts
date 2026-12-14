@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { FULL_COPY_HINT } from '../../customModules/common/fullCopyText.js';
 import { guardCanvasWrite } from './workflowCanvasLockGuard.js';
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
 import { $, append, clearNode, getWindow } from '../../../../base/browser/dom.js';
@@ -3316,7 +3317,7 @@ export class WorkflowPythonEditorBridge {
 				const totalDesc = Array.isArray(card.value)
 					? `Showing 50 of ${card.totalCount || card.value.length} items (truncated for display performance)`
 					: `Showing preview (truncated for display performance; ${card.totalCount || card.formattedText.length} chars total)`;
-				infoBox.textContent = `Warning: ${totalDesc}`;
+				infoBox.textContent = `${totalDesc}. ${FULL_COPY_HINT}`; // CI-153: the standard hint
 
 				const actionsBox = append(truncBar, $('.truncation-actions'));
 

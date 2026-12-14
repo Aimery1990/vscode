@@ -35,7 +35,8 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
-import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accToggle, accToggleRow } from './componentCardStyles.js';
+import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accShortenedHint, accToggle, accToggleRow, setShortenedHint, setShortenedText } from './componentCardStyles.js';
+import { FULL_COPY_HINT, pickFullText, shortenForDisplay } from '../common/fullCopyText.js';
 import { accAdoptMarkSettingsCard, accAdoptSettingsCard } from './componentCardAdopt.js';
 import { PROMPT_TEST_OUTPUT_PLACEHOLDER } from '../common/aiPromptDisplay.js';
 import { formatCount, isAccInputComponentType } from '../common/inputComponentDisplay.js';
@@ -186,6 +187,10 @@ function notifyCopiedComponentChanged(): void {
 
 /** Header / query parameter names whose value is a secret (CI-107: plain text there shows the warning). */
 const SECRET_HTTP_NAME = /authorization|token|api[-_]?key|apikey|secret|password|passwd|cookie|session/i;
+
+
+/** CI-153: the full text of each AI Prompt test output box (the box may show it shortened). */
+const promptOutputFullText = new WeakMap<HTMLElement, string>();
 
 export class CustomModuleSchemaEditor extends EditorPane {
 	static readonly ID = 'workbench.editor.customModuleSchema';
@@ -6287,14 +6292,19 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const promptOutputDisplay = append(promptDebugArea, $('.prompt-output-display.acc-output', {
 						style: 'min-height: 96px; user-select: text; -webkit-user-select: text; cursor: text;'
 					}));
+					// CI-153: "Shown shortened. Copy gets the full text." under a long output
+					const promptOutputHint = append(promptDebugArea, accShortenedHint());
+					promptOutputHint.classList.add('prompt-output-shortened-hint');
 
 					const resetPromptOutputPlaceholder = () => {
 						clearNode(promptOutputDisplay);
 						append(promptOutputDisplay, accOutputPlaceholder(PROMPT_TEST_OUTPUT_PLACEHOLDER));
+						setShortenedHint(promptOutputHint, false);
+						promptOutputFullText.delete(promptOutputDisplay);
 					};
 
 					if (field.debugPromptOutput) {
-						promptOutputDisplay.textContent = field.debugPromptOutput;
+						this._showPromptOutput(promptOutputDisplay, promptOutputHint, pickFullText(field.debugPromptOutput, (field as IRuntimeCustomField).lastExecutionOutput));
 						if ((field as IRuntimeCustomField).lastExecutionStatus === 'success') {
 							promptStatusBadge.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							promptStatusBadge.style.color = '#4ade80';
@@ -6315,7 +6325,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					};
 
 					copyPromptOutBtn.onclick = () => {
-						const text = promptOutputDisplay.textContent || '';
+						// CI-153: copy the full reply (the box may show it shortened), not the box text
+						const text = promptOutputFullText.get(promptOutputDisplay) ?? (promptOutputDisplay.textContent || '');
 						if (text && !text.startsWith('No test response')) {
 							this._clipboardService.writeText(text);
 							this.notificationService.status('Prompt output copied to clipboard.', { hideAfter: 3000 });
@@ -6336,7 +6347,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						testPromptBtn.disabled = true;
 						testPromptBtn.style.opacity = '0.5';
 						try {
-							await this._executePromptTest(promptTextarea, promptStatusBadge, promptOutputDisplay, field, allSchemaFields);
+							await this._executePromptTest(promptTextarea, promptStatusBadge, promptOutputDisplay, field, allSchemaFields, promptOutputHint);
 						} finally {
 							testPromptBtn.disabled = false;
 							testPromptBtn.style.opacity = '1';
@@ -7563,7 +7574,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}
 					append(lastInCard, $('pre', {
 						style: 'margin: 0; font-size: 11px; line-height: 1.45; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: #e2e8f0; font-family: var(--vscode-editor-font-family, monospace);'
-					}, lastInText.length > 8000 ? lastInText.substring(0, 8000) + '\n... (use Copy for full inputs)' : lastInText));
+					}, lastInText.length > 8000 ? `${shortenForDisplay(lastInText, 8000).text}\n${FULL_COPY_HINT}` : lastInText));
 
 					// Last Execution Output Box
 					const lastOutVal = (field as IRuntimeCustomField).lastExecutionOutput;
@@ -7594,7 +7605,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}
 					append(lastExecCard, $('pre', {
 						style: 'margin: 0; font-size: 11px; line-height: 1.45; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: #e2e8f0; font-family: var(--vscode-editor-font-family, monospace);'
-					}, lastExecText.length > 8000 ? lastExecText.substring(0, 8000) + '\n... (use Copy for full output)' : lastExecText));
+					}, lastExecText.length > 8000 ? `${shortenForDisplay(lastExecText, 8000).text}\n${FULL_COPY_HINT}` : lastExecText));
 				}
 
 				if (field.type === 'voice_note') {
@@ -16100,7 +16111,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const uiPreviewLimit = 8000;
 						if (fullText.length > uiPreviewLimit) {
 							wfExecPre.textContent = fullText.substring(0, uiPreviewLimit);
-							wfExecTruncNotice.textContent = `UI preview truncated (showing ${uiPreviewLimit.toLocaleString()} of ${fullText.length.toLocaleString()} chars). Full original data is preserved in runtime and Copy.`;
+							wfExecTruncNotice.textContent = FULL_COPY_HINT;
 							wfExecTruncNotice.style.display = 'block';
 						} else {
 							wfExecPre.textContent = fullText;
@@ -17783,12 +17794,28 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		return fullText;
 	}
 
+	/** CI-153: shows a prompt reply (shortened when long, with the hint); Copy copies `fullText`. */
+	private _showPromptOutput(outputEl: HTMLElement, hintEl: HTMLElement | undefined, fullText: string): void {
+		const preview = this._formatPromptDisplayPreview(fullText);
+		const shortened = setShortenedText(outputEl, preview, hintEl);
+		setShortenedHint(hintEl, shortened || preview !== fullText);
+		promptOutputFullText.set(outputEl, fullText);
+	}
+
+	/** CI-153: an error / progress text replaces the reply in the output box (Copy then copies that text). */
+	private _showPromptStatusText(outputEl: HTMLElement, hintEl: HTMLElement | undefined, text: string): void {
+		outputEl.textContent = text;
+		setShortenedHint(hintEl, false);
+		promptOutputFullText.delete(outputEl);
+	}
+
 	private async _executePromptTest(
 		promptTextarea: HTMLTextAreaElement,
 		statusEl: HTMLElement,
 		outputEl: HTMLElement,
 		field: ICustomField,
-		allFields?: ICustomField[]
+		allFields?: ICustomField[],
+		hintEl?: HTMLElement
 	): Promise<void> {
 		const rawPreInjected = promptTextarea.value.trim();
 		const userPromptsList = field.promptUserInputVisible === false
@@ -17810,7 +17837,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		statusEl.style.display = 'inline-block';
 		statusEl.textContent = 'Running...';
 		statusEl.style.color = '#38bdf8';
-		outputEl.textContent = 'Waiting for AI response...';
+		this._showPromptStatusText(outputEl, hintEl, 'Waiting for AI response...');
 
 		const startTime = Date.now();
 		try {
@@ -17818,7 +17845,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 			if (directTableJson !== undefined) {
 				const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 				field.debugPromptOutput = directTableJson;
-				outputEl.textContent = this._formatPromptDisplayPreview(directTableJson);
+				this._showPromptOutput(outputEl, hintEl, directTableJson);
 				this._syncDraft();
 				statusEl.textContent = `Done (${elapsedSec}s)`;
 				statusEl.style.color = '#34d399';
@@ -17854,7 +17881,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 					}
 				}
 				field.debugPromptOutput = finalOutText;
-				outputEl.textContent = this._formatPromptDisplayPreview(finalOutText);
+				this._showPromptOutput(outputEl, hintEl, finalOutText);
 				this._syncDraft();
 				statusEl.textContent = `Done (${elapsedSec}s)`;
 				statusEl.style.color = '#34d399';
@@ -17863,7 +17890,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 				const fallbackJson = this._tryExtractJsonRecordsFromSchemaTable(rawPrompt, field, allFields, true);
 				if (fallbackJson !== undefined) {
 					field.debugPromptOutput = fallbackJson;
-					outputEl.textContent = this._formatPromptDisplayPreview(fallbackJson);
+					this._showPromptOutput(outputEl, hintEl, fallbackJson);
 					this._syncDraft();
 					statusEl.textContent = `Done (${elapsedSec}s)`;
 					statusEl.style.color = '#34d399';
@@ -17871,14 +17898,14 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 					return;
 				}
 				const errMsg = res.error || 'Unknown AI response error';
-				outputEl.textContent = `[AI Execution Error]\n${errMsg}`;
+				this._showPromptStatusText(outputEl, hintEl, `[AI Execution Error]\n${errMsg}`);
 				statusEl.textContent = `Failed (${elapsedSec}s)`;
 				statusEl.style.color = '#f87171';
 			}
 		} catch (err) {
 			const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 			const errMsg = (err as Error | undefined)?.message || String(err);
-			outputEl.textContent = `[Prompt Test Failed]\n${errMsg}`;
+			this._showPromptStatusText(outputEl, hintEl, `[Prompt Test Failed]\n${errMsg}`);
 			statusEl.textContent = `Error (${elapsedSec}s)`;
 			statusEl.style.color = '#f87171';
 		}

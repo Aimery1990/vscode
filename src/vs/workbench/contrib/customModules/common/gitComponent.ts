@@ -25,8 +25,11 @@ export type GitCommand = typeof GIT_COMMANDS[number];
 export const GIT_DEFAULT_COMMAND: GitCommand = 'status';
 /** Timeout of each git invocation. */
 export const GIT_COMPONENT_TIMEOUT_MS = 120_000;
-/** Bytes of stdout / stderr kept in the result stored on the ticket (the run itself sees the full output). */
-export const GIT_STORED_OUTPUT_MAX_BYTES = 3072;
+/**
+ * Bytes of stdout / stderr kept in the result stored on the ticket. CI-153: the full output (Copy must copy all of it;
+ * the result view shortens it for display), only a safety limit for runaway output.
+ */
+export const GIT_STORED_OUTPUT_MAX_BYTES = 4 * 1024 * 1024;
 export const GIT_DEFAULT_LOG_COUNT = 10;
 const GIT_MAX_LOG_COUNT = 1000;
 

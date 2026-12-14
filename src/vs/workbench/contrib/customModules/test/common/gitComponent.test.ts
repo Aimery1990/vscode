@@ -241,8 +241,11 @@ suite('gitComponent', () => {
 		assert.ok(isGitReferenceOnly({ gitRemoteUrl: 'x' }));
 		assert.ok(!isGitReferenceOnly({ gitRepoPath: '/r' }));
 		const big = 'é'.repeat(4000);
-		const stored = toStoredGitResult(result({ stdout: big, stderr: 'short' }));
-		assert.ok(new TextEncoder().encode(stored.stdout).length < GIT_STORED_OUTPUT_MAX_BYTES + 100);
+		// CI-153: a normal output is stored in full (Copy copies it all); only a runaway output is cut
+		assert.strictEqual(toStoredGitResult(result({ stdout: big })).stdout, big);
+		assert.ok(GIT_STORED_OUTPUT_MAX_BYTES >= 4 * 1024 * 1024);
+		const stored = toStoredGitResult(result({ stdout: big, stderr: 'short' }), 3072);
+		assert.ok(new TextEncoder().encode(stored.stdout).length < 3072 + 100);
 		assert.match(stored.stdout, /truncated: 8000 bytes in total/);
 		assert.strictEqual(stored.stderr, 'short');
 		const value = buildGitTicketValue({ gitCommand: 'log', gitRepoPath: '/r' }, result({ stdout: 'abc' }));

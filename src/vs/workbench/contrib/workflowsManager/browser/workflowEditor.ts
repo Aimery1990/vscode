@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
 import { sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import './media/workflowEditor.css';
 import { collectSubWorkflowRefsFromNodes, SubWorkflowCallGraphRoot } from '../common/subWorkflowCallGraph.js';
@@ -51,6 +52,7 @@ import { getSubWorkflowTicketVisual } from '../../customModules/common/subWorkfl
 import { findWorkflowNameReferences } from '../../customModules/common/componentNames.js';
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
+import { accShortenedHint } from '../../customModules/browser/componentCardStyles.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -283,7 +285,9 @@ interface IWfNodeDom {
 const wfNodeDomByElement = new WeakMap<HTMLElement, IWfNodeDom>();
 
 /** Parts of a rendered `.workflow-log-line` (a direct child of the log body), by line element. */
-const wfLogLineParts = new WeakMap<Element, { readonly time: HTMLElement; readonly badge: HTMLElement; readonly node?: HTMLElement; readonly msg: HTMLElement }>();
+/** CI-153: characters of a run log line shown before it is shortened (Copy Logs copies the full line). */
+const WORKFLOW_LOG_LINE_DISPLAY_MAX = 1200;
+const wfLogLineParts = new WeakMap<Element, { readonly time: HTMLElement; readonly badge: HTMLElement; readonly node?: HTMLElement; readonly msg: HTMLElement; /** CI-153: the full message (msg may show it shortened) */ readonly raw: string }>();
 
 /** The `.item-label` element of a toolbar button, by button. */
 const wfToolbarItemLabels = new WeakMap<HTMLElement, HTMLElement>();
@@ -4089,7 +4093,12 @@ export class WorkflowEditor extends EditorPane {
 				attachTraceCopyBtn(cTitleRow, 'Copy Content', () => String(d.content), 'Complete fetched web content copied to clipboard.');
 
 				const cPre = append(cSec, $('pre.workflow-trace-pre'));
-				cPre.textContent = String(d.content).substring(0, 3000) + (String(d.content).length > 3000 ? '\n... (truncated)' : '');
+				// CI-153: shortened for display with a hint; Copy Content copies the full text
+				const cShown = shortenForDisplay(String(d.content), 3000);
+				cPre.textContent = cShown.text;
+				if (cShown.shortened) {
+					append(cSec, accShortenedHint(true));
+				}
 			}
 		}
 		// 4. Parameters Primitive Trace
@@ -4392,8 +4401,13 @@ export class WorkflowEditor extends EditorPane {
 		}
 		const rawMsg = log.message || '';
 		const msgEl = append(line, $('.log-msg'));
-		msgEl.textContent = rawMsg.length > 1200 ? rawMsg.substring(0, 1200) + ' ... [truncated]' : rawMsg;
-		wfLogLineParts.set(line, { time: timeEl, badge: levelBadge, node: nodeBadge, msg: msgEl });
+		// CI-153: a long line is shown shortened with a hint; Copy Logs copies the full message
+		const shownMsg = shortenForDisplay(rawMsg, WORKFLOW_LOG_LINE_DISPLAY_MAX);
+		msgEl.textContent = shownMsg.text;
+		if (shownMsg.shortened) {
+			append(line, $('span.log-shortened-hint', { style: 'display: block; opacity: 0.7; font-style: italic;' }, FULL_COPY_HINT));
+		}
+		wfLogLineParts.set(line, { time: timeEl, badge: levelBadge, node: nodeBadge, msg: msgEl, raw: rawMsg });
 
 		if (this._logCountBadgeEl) {
 			const count = this._logBodyEl.children.length;
@@ -4506,7 +4520,7 @@ export class WorkflowEditor extends EditorPane {
 				const time = line.time.textContent?.trim() || '';
 				const badge = line.badge.textContent?.trim() || '';
 				const node = line.node?.textContent?.trim() || '';
-				const msg = line.msg.textContent || '';
+				const msg = line.raw || line.msg.textContent || '';
 				const parts = [time, badge, node, msg].filter(Boolean);
 				lineTexts.push(parts.join(' '));
 			}

@@ -2555,11 +2555,6 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							r.logs = r.logs.slice(-1500);
 							needsPersistCleanup = true;
 						}
-						for (const l of r.logs) {
-							if (l && typeof l.message === 'string' && l.message.length > 1200) {
-								l.message = l.message.substring(0, 1200) + ' ... [truncated]';
-							}
-						}
 					}
 					if (Array.isArray(r.executionPath) && r.executionPath.length > 250) {
 						r.executionPath = r.executionPath.slice(-250);
@@ -2929,12 +2924,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					}) : []
 				}))
 				: [];
-			const cleanLogs = (r.logs || []).slice(-500).map(l => ({
-				...l,
-				message: typeof l.message === 'string' && l.message.length > 2000
-					? l.message.substring(0, 2000) + ' ... [truncated]'
-					: l.message
-			}));
+			// CI-153: log messages are kept in full (the log view shortens long lines; Copy copies them in full)
+			const cleanLogs = (r.logs || []).slice(-500);
 			return {
 				...r,
 				contextVariables: cleanVars,
@@ -6637,9 +6628,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	}
 
 	private _emitLog(run: IWorkflowExecutionRun, level: IWorkflowLogEntry['level'], message: string, data?: unknown): void {
-		const safeMessage = typeof message === 'string' && message.length > 1200
-			? message.substring(0, 1200) + ' ... [truncated]'
-			: message;
+		const safeMessage = message; // CI-153: full message (the log view shortens long lines; Copy copies them in full)
 		const dataRecord = isWorkflowRecord(data) ? data : undefined;
 		const safeData = dataRecord
 			? (Object.keys(dataRecord).length <= 2 && (Reflect.has(dataRecord, 'nodeId') || Reflect.has(dataRecord, 'ticketId')) ? { nodeId: dataRecord.nodeId, ticketId: dataRecord.ticketId } : this._summarizeValueForHistory(dataRecord, 1))
@@ -6777,9 +6766,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 								if (dstStep && dstStep.component) {
 									// Merge ONLY runtime execution telemetry into the on-disk component —
 									// NEVER overwrite user-edited configuration (outputSpecs, parameters, wfDisplayValue, pythonCode, etc.)!
-									const persistedLog = typeof srcComp.lastExecutionLog === 'string' && srcComp.lastExecutionLog.length > 50000
-										? srcComp.lastExecutionLog.substring(0, 50000)
-										: srcComp.lastExecutionLog;
+									// CI-153: the full log (boxes shorten it for display; Copy copies all of it)
+									const persistedLog = srcComp.lastExecutionLog;
 									const runtimeOnlyKeys = [
 										'lastExecutionStatus', 'lastExecutionDurationMs', 'lastExecutedAt',
 										'lastExecutionOutput', 'lastExecutionInputs',

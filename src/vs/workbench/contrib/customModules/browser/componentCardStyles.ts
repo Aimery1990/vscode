@@ -29,6 +29,7 @@
  *   accLink(label, onClick)                             text link ("Manage credentials")
  *   accTextbox(area, { top, bottom })                   a text area / tokenized display with corner icon groups
  *   accOutputBox(placeholder) / accOutputPlaceholder(text)  output area and its italic empty state
+ *   accShortenedHint() / setShortenedText(box, full, hint)  CI-153: shortened box text + "Copy gets the full text" hint
  *   accShowMenu(anchor, items)                          small popup menu (the card's "..." menu)
  * Dialog frame
  *   accDialogFrame({ icon, title, headerExtras, body, footerStart, footerEnd })
@@ -40,6 +41,7 @@ import { $, addDisposableListener, append, getWindow } from '../../../../base/br
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { DISPLAY_MAX_CHARS, FULL_COPY_HINT, shortenForDisplay } from '../common/fullCopyText.js';
 
 export const ACC_CARD_CLASS = 'acc-card';
 export const ACC_HIDDEN_CLASS = 'acc-hidden';
@@ -257,6 +259,32 @@ export function accTextbox(areas: readonly HTMLElement[], options: IAccTextboxOp
 		...(options.top?.length ? [$('div.acc-textbox-top', undefined, ...options.top)] : []),
 		...(options.bottom?.length ? [$('div.acc-textbox-bottom', undefined, ...options.bottom)] : [])
 	);
+}
+
+/**
+ * CI-153: the hint under a box whose text is shortened ("Shown shortened. Copy gets the full text."), hidden until
+ * `setShortenedHint(hint, true)`. Info codicon plus plain text.
+ */
+export function accShortenedHint(shown = false): HTMLElement {
+	const hint = $('div.acc-shortened-hint', { role: 'note' }, iconEl(Codicon.info), $('span', undefined, FULL_COPY_HINT));
+	setShortenedHint(hint, shown);
+	return hint;
+}
+
+/** Shows or hides a hint made by accShortenedHint. */
+export function setShortenedHint(hint: HTMLElement | undefined | null, shown: boolean): void {
+	hint?.classList.toggle(ACC_HIDDEN_CLASS, !shown);
+}
+
+/**
+ * CI-153: shows `full` in `box` (its first `maxChars` characters plus "…" when longer) and shows / hides `hint`.
+ * Returns true when the shown text was shortened. Copy buttons must copy `full`, never `box.textContent`.
+ */
+export function setShortenedText(box: HTMLElement, full: string, hint?: HTMLElement | null, maxChars = DISPLAY_MAX_CHARS): boolean {
+	const shown = shortenForDisplay(full, maxChars);
+	box.textContent = shown.text;
+	setShortenedHint(hint, shown.shortened);
+	return shown.shortened;
 }
 
 /** The italic empty state of an output box. */

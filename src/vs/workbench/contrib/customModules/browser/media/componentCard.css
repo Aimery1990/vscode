@@ -643,6 +643,18 @@ button.acc-select {
 .acc-hidden {
 	display: none !important;
 }
+/* CI-153: "Shown shortened. Copy gets the full text." under a shortened box */
+.acc-shortened-hint {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin-top: 4px;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+}
+.acc-shortened-hint .codicon {
+	font-size: 12px;
+}
 
 /* ---------------- popup menu ("..." menu of a card) ---------------- */
 .acc-menu {

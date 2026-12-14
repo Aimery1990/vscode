@@ -4358,12 +4358,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					contextVariables[fieldLabel] = stepOutput;
 					contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 					const formattedResp = typeof rawAiResp === 'string' ? rawAiResp : JSON.stringify(stepOutput, null, 2);
-					const cappedResp = formattedResp.length > 3000 ? formattedResp.substring(0, 3000) + ' ... [truncated]' : formattedResp;
-					field.debugPromptOutput = cappedResp;
+					// CI-153: keep the full reply (the boxes shorten it for display; Copy copies all of it)
+					field.debugPromptOutput = formattedResp;
 					delete field.lastSentPrompt;
-					field.lastExecutionLog = cappedResp;
+					field.lastExecutionLog = formattedResp;
 					field.lastExecutionOutput = stepOutput;
-					stepDetails = { model: promptModel, provider: promptProvider, prompt: (interpolatedPrompt.length > 3000 ? interpolatedPrompt.substring(0, 3000) + ' ... [truncated]' : interpolatedPrompt), response: stepOutput };
+					stepDetails = { model: promptModel, provider: promptProvider, prompt: interpolatedPrompt, response: stepOutput };
 					if (typeof rawAiResp === 'string' && (rawAiResp.startsWith('[AI Execution Error') || rawAiResp.startsWith('[AI Service Error'))) {
 						stepDetails.error = rawAiResp;
 						throw new Error(rawAiResp);
@@ -4386,7 +4386,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					}, () => this._cancelEpoch !== startEpoch);
 					const traceLines = agentRun.record.trace.map(t => `Step ${t.step} · ${t.kind === 'tool' ? `Used tool: ${t.tool}` : t.kind === 'blocked' ? `Not allowed: ${t.tool}` : t.kind === 'notice' ? `Note: ${t.text}` : t.kind === 'thinking' ? `Thinking: ${(t.text || '').slice(0, 160)}` : (t.text || '').slice(0, 160)}`);
 					const changeLines = (agentRun.record.changes ?? []).map(ch => `Changed · ${ch.kind} ${ch.id}${ch.title ? ` "${ch.title}"` : ''}${ch.what ? `: ${ch.what}` : ''}`);
-					field.lastExecutionLog = [`>>> AI Agent "${fieldLabel}": ${summarizeAiAgentRun(agentRun.record)}`, ...traceLines, ...changeLines, ...agentRun.record.notices.map(n => `Note: ${n}`), '', typeof agentRun.output === 'string' ? agentRun.output : JSON.stringify(agentRun.output, null, 2)].join('\n').slice(0, 6000);
+					field.lastExecutionLog = [`>>> AI Agent "${fieldLabel}": ${summarizeAiAgentRun(agentRun.record)}`, ...traceLines, ...changeLines, ...agentRun.record.notices.map(n => `Note: ${n}`), '', typeof agentRun.output === 'string' ? agentRun.output : JSON.stringify(agentRun.output, null, 2)].join('\n');
 					stepDetails = aiAgentStepDetails(agentRun.record);
 					if (agentRun.error) {
 						stepDetails.error = agentRun.error;
@@ -4402,9 +4402,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const rawCode = field.pythonCode || field.defaultValue || field.defaultContent || '';
 					const interpolatedCode = this._interpolateVariables(rawCode, contextVariables);
 					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec });
-					const cappedPyOutput = (pyRes.output || '').length > 3000 ? (pyRes.output || '').substring(0, 3000) + ' ... [truncated]' : (pyRes.output || '(Script pipeline completed with no stdout/stderr output)');
-					field.pythonOutput = cappedPyOutput;
-					field.lastExecutionLog = cappedPyOutput;
+					// CI-153: keep the full output (shortened only for display)
+					const fullPyOutput = pyRes.output || '(Script pipeline completed with no stdout/stderr output)';
+					field.pythonOutput = fullPyOutput;
+					field.lastExecutionLog = fullPyOutput;
 					stepDetails = {
 						exitCode: pyRes.exitCode,
 						output: pyRes.output,
@@ -4623,7 +4624,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						throw new Error(errMsg);
 					}
 					field.lastExecutionStatus = 'success';
-					const previewText = extractedText.length > 2000 ? extractedText.substring(0, 2000) + '\n... [truncated]' : extractedText;
+					const previewText = extractedText; // CI-153: full text (shortened only for display)
 					const retryHeader = extracted.retryLogs.length > 0 ? `${extracted.retryLogs.join('\n')}\n` : '';
 					field.lastExecutionLog = `>>> Visited Target URL: ${shownUrl || '(empty)'}\n${retryHeader}Extracted Length: ${extractedText.length} chars\n\n${previewText}`;
 					field.lastExecutionOutput = extractedText;
@@ -4979,7 +4980,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						contextVariables[field.id] = cleanHttpData;
 					}
 
-					field.lastExecutionLog = `>>> HTTP Request [${httpRes.method} ${httpRes.url}]\nStatus: ${httpRes.status} ${httpRes.statusText} (${httpRes.durationMs}ms)\n${httpRes.error ? `Error: ${httpRes.error}\n` : ''}Response Body Preview:\n${httpRes.rawText ? (httpRes.rawText.length > 2000 ? httpRes.rawText.substring(0, 2000) + '... [truncated]' : httpRes.rawText) : '(empty response)'}`;
+					field.lastExecutionLog = `>>> HTTP Request [${httpRes.method} ${httpRes.url}]\nStatus: ${httpRes.status} ${httpRes.statusText} (${httpRes.durationMs}ms)\n${httpRes.error ? `Error: ${httpRes.error}\n` : ''}Response Body:\n${httpRes.rawText || '(empty response)'}`;
 					field.lastExecutionOutput = cleanHttpData;
 
 					stepDetails = {

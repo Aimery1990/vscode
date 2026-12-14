@@ -121,9 +121,10 @@ import { CredentialFieldPicker, createManageCredentialsLink } from '../../custom
 import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
 import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
-import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accChipRow, accDivider, accField, accFilterPill, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShowMenu, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
+import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accChipRow, accDivider, accField, accFilterPill, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accShowMenu, setShortenedHint, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
+import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
 import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from '../../customModules/common/accStyledComponents.js';
 import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
@@ -279,6 +280,8 @@ interface IEditorParts {
 	promptMoveDownUserInputBtn?: HTMLButtonElement;
 	promptMoveUpUserInputBtn?: HTMLButtonElement;
 	promptOutputDisplay?: HTMLElement;
+	/** CI-153: "Shown shortened. Copy gets the full text." under the output box */
+	promptOutputHint?: HTMLElement;
 	promptPreinjectedTextarea?: HTMLTextAreaElement;
 	copyGitUrlLabel?: HTMLElement;
 	wfValueCopyLabel?: HTMLElement;
@@ -4854,6 +4857,7 @@ export class EntityDetailEditor extends EditorPane {
 					if (display) {
 						reset(display, accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER));
 					}
+					setShortenedHint(partsOf(card).promptOutputHint, false);
 					const statusText = partsOf(card).promptStatusText as HTMLElement | null;
 					if (statusText) { statusText.textContent = 'Ready'; }
 					await this._savePromptDataFromCard(card, fieldKey, '');
@@ -5625,7 +5629,8 @@ export class EntityDetailEditor extends EditorPane {
 					const fieldKey = syncPromptBtn.getAttribute('data-field-key') || '';
 					const promptCard = this._pageParts.promptPrimitiveCard;
 					const promptOutputEl = partsOf(promptCard).promptOutputDisplay;
-					const text = promptOutputEl?.textContent || '';
+					// CI-153: the full reply (the box may show it shortened)
+					const text = (partsOf(promptCard).promptRawOutput as HTMLTextAreaElement | undefined)?.value || promptOutputEl?.textContent || '';
 					if (!text || text.includes('No execution output yet.')) {
 						this._notificationService.warn('No AI Prompt output available to sync. Run an AI Prompt first.');
 						return;
@@ -11298,8 +11303,10 @@ ${rawErr}
 							const ta = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
 							if (ta) { prompt = ta.value; }
 						}
+						// CI-153: the full reply (the box may show it shortened)
+						const rawOut = partsOf(card).promptRawOutput as HTMLTextAreaElement | null;
 						const out = partsOf(card).promptOutputDisplay as HTMLElement | null;
-						if (out) { output = out.textContent || ''; }
+						output = rawOut?.value || out?.textContent || '';
 					}
 					if (!prompt && savedObj && typeof savedObj === 'object') {
 						prompt = savedObj.prompt || '';
@@ -13437,14 +13444,25 @@ ${rawErr}
 				const parsed = JSON.parse(trimmed);
 				if (Array.isArray(parsed) && parsed.length > 10) {
 					const previewSlice = parsed.slice(0, 10);
-					return `${JSON.stringify(previewSlice, null, 2)}\n\n... [${parsed.length - 10} more records omitted in UI preview (showing first 10 of ${parsed.length} total records). All ${parsed.length} complete records are preserved in runtime data & Output pagination.]`;
+					return `${JSON.stringify(previewSlice, null, 2)}\n\n… ${parsed.length - 10} more of ${parsed.length} records not shown.`;
 				}
 			} catch { }
 		}
-		if (trimmed.length > 24000) {
-			return `${trimmed.slice(0, 24000)}\n\n... [Preview truncated in UI (${trimmed.length.toLocaleString()} total chars). Complete data is preserved in runtime data & Output pagination.]`;
+		// CI-153: a long reply is shown shortened (the hint under the box says so); Copy copies the full reply
+		return shortenForDisplay(text).text;
+	}
+
+	/**
+	 * CI-153: shows a reply in an AI Prompt card's output box (shortened when long, with the hint under the box), or a
+	 * status / error text when `isReply` is false (no hint). Copy reads the hidden raw textarea, never the box.
+	 */
+	private _setPromptCardOutput(card: HTMLElement | null | undefined, text: string, isReply: boolean): void {
+		const display = partsOf(card).promptOutputDisplay as HTMLElement | null;
+		const shownText = isReply ? this._formatPromptOutputPreviewText(text) : text;
+		if (display) {
+			display.textContent = shownText;
 		}
-		return text;
+		setShortenedHint(partsOf(card).promptOutputHint, isReply && shownText !== text);
 	}
 
 	private async _executePromptWithModel(card: HTMLElement, fieldKey: string): Promise<void> {
@@ -13481,7 +13499,7 @@ ${rawErr}
 				liveRawTa.value = directTableJson;
 			}
 			if (liveOutput) {
-				liveOutput.textContent = this._formatPromptOutputPreviewText(directTableJson);
+				this._setPromptCardOutput(liveCard, directTableJson, true);
 			}
 			if (liveStatus) {
 				liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${directTableJson.length.toLocaleString()} chars — 100% records preserved)`;
@@ -13516,7 +13534,7 @@ ${rawErr}
 			initialStatus.style.color = '#f472b6';
 		}
 		if (initialOutput) {
-			initialOutput.textContent = `Processing prompt with ${modelId}... (0s elapsed — reasoning models may take 20~90s for long inputs)`;
+			this._setPromptCardOutput(card, `Processing prompt with ${modelId}... (0s elapsed — reasoning models may take 20~90s for long inputs)`, false);
 		}
 
 		const elapsedTimer = mainWindow.setInterval(updateRunningUi, 1000);
@@ -13556,7 +13574,7 @@ ${rawErr}
 					liveRawTa.value = finalOutText;
 				}
 				if (liveOutput) {
-					liveOutput.textContent = this._formatPromptOutputPreviewText(finalOutText);
+					this._setPromptCardOutput(liveCard, finalOutText, true);
 				}
 				if (liveStatus) {
 					liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${finalOutText.length.toLocaleString()} chars)`;
@@ -13571,7 +13589,7 @@ ${rawErr}
 						liveRawTa.value = fallbackJson;
 					}
 					if (liveOutput) {
-						liveOutput.textContent = this._formatPromptOutputPreviewText(fallbackJson);
+						this._setPromptCardOutput(liveCard, fallbackJson, true);
 					}
 					if (liveStatus) {
 						liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${fallbackJson.length.toLocaleString()} chars)`;
@@ -13593,7 +13611,7 @@ ${rawErr}
 			const liveStatus = partsOf(liveCard).promptStatusText as HTMLElement | null;
 			const liveOutput = partsOf(liveCard).promptOutputDisplay as HTMLElement | null;
 			if (liveOutput) {
-				liveOutput.textContent = `[Execution Error]\n${errMsg}`;
+				this._setPromptCardOutput(liveCard, `[Execution Error]\n${errMsg}`, false);
 			}
 			if (liveStatus) {
 				liveStatus.textContent = `Failed: ${errMsg.slice(0, 30)}`;
@@ -13658,7 +13676,7 @@ ${rawErr}
 					liveStatus.style.color = '#f472b6';
 				}
 				if (liveOutput) {
-					liveOutput.textContent = `Processing prompt with ${inFlight.modelId}... (${elapsedSec}s elapsed — reasoning models may take 20~90s for long inputs)`;
+					this._setPromptCardOutput(card, `Processing prompt with ${inFlight.modelId}... (${elapsedSec}s elapsed — reasoning models may take 20~90s for long inputs)`, false);
 				}
 			}
 			card.setAttribute('data-prompt-hydrated', 'true');
@@ -23388,12 +23406,14 @@ ${rawErr}
 		} else {
 			text = String(value);
 		}
-		return text.length > max ? `${text.slice(0, max)}\n… (truncated, ${text.length.toLocaleString()} chars)` : text;
+		// CI-153: shortened with the standard hint; the Copy button copies the full value
+		const shown = shortenForDisplay(text, max);
+		return shown.shortened ? `${shown.text}\n${FULL_COPY_HINT}` : text;
 	}
 
 	/** Full-width box with a last-run value and a one-click Copy (copies the complete value, not the truncated view). */
 	private _renderWorkflowValueBox(caption: string, value: unknown): HTMLElement {
-		const full = value === undefined ? '' : this._formatWorkflowRuntimeValue(value, 500000);
+		const full = value === undefined ? '' : this._formatWorkflowRuntimeValue(value, Number.POSITIVE_INFINITY);
 		const body = value === undefined
 			? [$('div.wf-value-empty', undefined, 'Not run yet')]
 			: [
@@ -25423,7 +25443,8 @@ ${rawErr}
 								part('promptRawOutput', $<HTMLTextAreaElement>('textarea.prompt-raw-output', { 'data-field-key': textOf(rawKey), style: 'display: none;' }, textOf(promptOutput))),
 								part(['promptOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.prompt-output-display.desc-content-box.acc-output', undefined,
 									promptOutput ? textOf(this._formatPromptOutputPreviewText(promptOutput)) : accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER)
-								))
+								)),
+								part('promptOutputHint', accShortenedHint(!!promptOutput && this._formatPromptOutputPreviewText(promptOutput) !== promptOutput))
 							),
 							part('promptCardFooter', $('div.acc-card-footer.prompt-card-footer'))
 						))
