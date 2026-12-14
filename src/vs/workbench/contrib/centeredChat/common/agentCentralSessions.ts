@@ -53,6 +53,8 @@ export interface IAgentCentralSessionUse extends IAgentCentralSessionLike {
 	readonly id: string;
 	readonly createdAt?: number;
 	readonly updatedAt?: number;
+	/** UI-132: the name the user gave the chat (kept apart from the automatic title). */
+	readonly customTitle?: string;
 }
 
 /** When the conversation was last used: its last message (`updatedAt`), else when it was made. */
@@ -72,10 +74,49 @@ export function sessionsByRecentUse<T extends IAgentCentralSessionUse>(sessions:
 /**
  * The conversation Agent Central shows when it opens:
  * 1. the active one (the chat the user had on screen last, saved in storage), when it still exists with messages;
- * 2. else the chat used last;
- * 3. else none (the caller starts a new, empty chat).
+ * 2. else the new, unsent chat still in memory, when the user already gave it a name (UI-132);
+ * 3. else the chat used last;
+ * 4. else none (the caller starts a new, empty chat).
  */
-export function pickSessionToOpen<T extends IAgentCentralSessionUse>(sessions: readonly T[], activeId: string | undefined): T | undefined {
+export function pickSessionToOpen<T extends IAgentCentralSessionUse>(sessions: readonly T[], activeId: string | undefined, currentId?: string): T | undefined {
 	const active = activeId ? sessions.find(s => s.id === activeId && hasChatMessages(s)) : undefined;
-	return active ?? sessionsByRecentUse(sessions)[0];
+	if (active) {
+		return active;
+	}
+	const namedDraft = currentId ? sessions.find(s => s.id === currentId && !hasChatMessages(s) && !!s.customTitle?.trim()) : undefined;
+	return namedDraft ?? sessionsByRecentUse(sessions)[0];
+}
+
+/*
+ * UI-132 (ANYAG-0683): the user can name a chat; the name is shown in the header and in History.
+ */
+
+/** The name a new chat shows until its first message. */
+export const NEW_CHAT_NAME = 'New chat';
+
+/** The name shown for a conversation: the user's name, else the title made from the first message. */
+export function chatDisplayName(session: IAgentCentralSessionUse & { readonly title?: string }): string {
+	const custom = session.customTitle?.trim();
+	if (custom) {
+		return custom;
+	}
+	if (!hasChatMessages(session)) {
+		return NEW_CHAT_NAME;
+	}
+	return session.title?.trim() || 'Untitled chat';
+}
+
+/** The longest chat name kept. */
+export const CHAT_NAME_MAX = 120;
+
+/**
+ * The name to keep after the user edits it: the text on one line, trimmed and cut to {@link CHAT_NAME_MAX}.
+ * Returns undefined when nothing changes (empty text keeps the old name, the same name is no change).
+ */
+export function normalizeChatName(input: string, current: string): string | undefined {
+	const name = (input || '').replace(/\s+/g, ' ').trim().slice(0, CHAT_NAME_MAX).trim();
+	if (!name || name === current) {
+		return undefined;
+	}
+	return name;
 }

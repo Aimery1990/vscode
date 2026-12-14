@@ -22,7 +22,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
-import { hasChatMessages, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
+import { chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
@@ -232,7 +232,10 @@ export interface IChatMessageRecord {
 
 export interface IChatSessionRecord {
 	id: string;
+	/** The automatic title (from the first message). */
 	title: string;
+	/** UI-132: the name the user gave the chat; shown instead of {@link title}, which never overwrites it. */
+	customTitle?: string;
 	createdAt: number;
 	updatedAt: number;
 	workspaceId?: string;
@@ -345,6 +348,9 @@ export class CenteredChatWidget extends Disposable {
 	private readonly voiceNoticeDisposables = this._register(new DisposableStore());
 	private readonly inlineNoticeTimer = this._register(new MutableDisposable());
 	private isHistoryOpen = false;
+	/** UI-132: the current chat's name in the header (click to rename) */
+	private chatNameBtn: HTMLButtonElement | undefined;
+	private chatNameText: HTMLElement | undefined;
 	/**
 	 * UI-131: where the messages were scrolled while on screen. A hidden view (another side bar tab, the side bar
 	 * closed) loses its scroll position; when it shows again it goes back here, or to the latest message.
@@ -436,6 +442,10 @@ export class CenteredChatWidget extends Disposable {
 
 		// CI-147: the other Agent Central changed a conversation: show it when it is the one on screen
 		this._register(onDidChangeSharedSessions.event(e => {
+			if (e.from !== this && this.element) {
+				// UI-132: a chat renamed in another Agent Central shows its new name here too
+				this.updateChatName();
+			}
 			if (e.from !== this && this.element && !this.isStreaming) {
 				const session = this.sessions.find(x => x.id === (e.sessionId ?? this.currentSessionId));
 				if (session && session.id === this.currentSessionId) {
@@ -2390,8 +2400,21 @@ export class CenteredChatWidget extends Disposable {
 
 		const title = append(header, $('.centered-chat-popup-title'));
 		append(title, $('span.centered-chat-popup-title-icon'));
-		const titleText = append(title, $('span'));
+		// UI-132: "Agent Central" with the current chat's name under it (click the name to rename the chat)
+		const titleStack = append(title, $('.centered-chat-popup-title-stack'));
+		const titleText = append(titleStack, $('span.centered-chat-popup-title-text'));
 		titleText.textContent = 'Agent Central';
+		const chatNameBtn = append(titleStack, $<HTMLButtonElement>('button.centered-chat-popup-chat-name', { type: 'button' }));
+		this.chatNameText = append(chatNameBtn, $('span.centered-chat-popup-chat-name-text'));
+		append(chatNameBtn, $('span.centered-chat-popup-chat-name-edit' + ThemeIcon.asCSSSelector(Codicon.edit)));
+		this.chatNameBtn = chatNameBtn;
+		this.viewDisposables.add(addDisposableListener(chatNameBtn, 'click', e => {
+			e.stopPropagation();
+			const session = this.sessions.find(s => s.id === this.currentSessionId);
+			if (session) {
+				this.beginRename(session, chatNameBtn, () => this.updateChatName());
+			}
+		}));
 
 		const controls = append(header, $('.centered-chat-popup-controls'));
 		controls.style.display = 'flex';
@@ -2727,6 +2750,8 @@ export class CenteredChatWidget extends Disposable {
 			this.messagesContainer = undefined;
 			this.historyDropdown = undefined;
 			this.historyBtn = undefined;
+			this.chatNameBtn = undefined;
+			this.chatNameText = undefined;
 			this.inlineNoticeTimer.clear();
 			this.inlineNotice = undefined;
 			this.voiceNoticeDisposables.clear();
@@ -2808,8 +2833,9 @@ export class CenteredChatWidget extends Disposable {
 	private getOrCreateCurrentSession(initialContext?: { workspaceId?: string; ticketId?: string }): IChatSessionRecord {
 		this.ensureSessionsLoaded();
 		const savedActiveId = this.storageService.get(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE, '');
-		// UI-131: the chat on screen last (the active id), else the chat used last
-		let session = pickSessionToOpen(this.sessions, savedActiveId)
+		// UI-131: the chat on screen last (the active id), else (UI-132) this Agent Central's new chat the user already
+		// named, else the chat used last
+		let session = pickSessionToOpen(this.sessions, savedActiveId, this.currentSessionId)
 			// UI-127: no saved chat, but this Agent Central's new, empty conversation is still in memory: open it again
 			?? this.sessions.find(s => s.id === this.currentSessionId && !hasChatMessages(s));
 
@@ -2863,6 +2889,8 @@ export class CenteredChatWidget extends Disposable {
 			// UI-127: the conversation on screen is saved now, so it is the one to open next time
 			if (session.messages.length === 1 && sessionId === this.currentSessionId) {
 				this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+				// UI-132: "New chat" becomes the title from the first message (or keeps the name the user gave it)
+				this.updateChatName();
 			}
 		}
 	}
@@ -3001,6 +3029,7 @@ export class CenteredChatWidget extends Disposable {
 		if (!this.messagesContainer) { return; }
 		// UI-131: another chat (or the same one drawn again) opens at its latest message
 		this.messagesScroll = undefined;
+		this.updateChatName();
 		this.messageDisposables.clear();
 		this.messagesContainer.textContent = '';
 
@@ -3201,6 +3230,87 @@ export class CenteredChatWidget extends Disposable {
 		this.historyBtn?.setAttribute('aria-expanded', String(this.isHistoryOpen));
 	}
 
+	/** UI-132: the current chat's name in the header ("New chat" until its first message); the tooltip has it in full. */
+	private updateChatName(): void {
+		const btn = this.chatNameBtn;
+		if (!btn) {
+			return;
+		}
+		const session = this.sessions.find(s => s.id === this.currentSessionId);
+		const name = session ? chatDisplayName(session) : 'New chat';
+		if (this.chatNameText) {
+			this.chatNameText.textContent = name;
+		}
+		btn.title = name;
+		btn.setAttribute('aria-label', `Chat name: ${name}. Click to rename the chat.`);
+	}
+
+	/**
+	 * UI-132: edits a chat's name in place of `anchor` (the header name, or the title in a History row). Enter or
+	 * leaving the box saves, Escape cancels; empty text keeps the old name. `onEnd` redraws `anchor`.
+	 */
+	private beginRename(session: IChatSessionRecord, anchor: HTMLElement, onEnd: () => void): void {
+		// already editing: the box sits right after the anchor
+		if (!anchor.parentElement || anchor.nextElementSibling?.classList.contains('centered-chat-rename-input')) {
+			return;
+		}
+		const current = chatDisplayName(session);
+		const input = $<HTMLInputElement>('input.centered-chat-rename-input', { type: 'text', 'aria-label': 'Chat name', placeholder: current });
+		input.value = current;
+		input.maxLength = 200;
+		anchor.after(input);
+		anchor.style.display = 'none';
+		let done = false;
+		const finish = (save: boolean) => {
+			if (done) {
+				return;
+			}
+			done = true;
+			const name = save ? normalizeChatName(input.value, current) : undefined;
+			input.remove();
+			anchor.style.display = '';
+			if (name) {
+				this.renameSession(session.id, name);
+			}
+			onEnd();
+		};
+		const stop = (e: Event) => e.stopPropagation();
+		input.addEventListener('mousedown', stop);
+		input.addEventListener('click', stop);
+		input.addEventListener('keydown', e => {
+			e.stopPropagation();
+			if (e.key === 'Enter' && !e.isComposing) {
+				e.preventDefault();
+				finish(true);
+			} else if (e.key === 'Escape') {
+				e.preventDefault();
+				finish(false);
+			}
+		});
+		input.addEventListener('blur', () => finish(true));
+		input.focus();
+		input.select();
+	}
+
+	/**
+	 * UI-132: names a chat. The name is kept in `customTitle`, so the automatic title never overwrites it. A chat with
+	 * messages is saved at once; a new one without messages keeps the name in memory and is saved with its first message.
+	 */
+	private renameSession(sessionId: string, name: string): void {
+		const session = this.sessions.find(s => s.id === sessionId);
+		if (!session) {
+			return;
+		}
+		session.customTitle = name;
+		if (hasChatMessages(session)) {
+			this.saveSessions(this.sessions, sessionId);
+		}
+		this.updateChatName();
+		if (this.isHistoryOpen) {
+			this.renderHistoryList();
+		}
+	}
+
 	private renderHistoryList(): void {
 		if (!this.historyDropdown) { return; }
 		this.historyDisposables.clear();
@@ -3235,11 +3345,23 @@ export class CenteredChatWidget extends Disposable {
 
 			const info = append(item, $('.centered-chat-history-item-info'));
 			const titleSpan = append(info, $('.centered-chat-history-item-title'));
-			titleSpan.textContent = session.title || 'Untitled Chat';
+			// UI-132: the name the user gave it, else the title from the first message
+			const name = chatDisplayName(session);
+			titleSpan.textContent = name;
+			titleSpan.title = name;
 
 			const meta = append(info, $('.centered-chat-history-item-meta'));
 			const dateStr = new Date(session.updatedAt).toLocaleDateString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 			meta.textContent = `${dateStr} · ${session.messages.length} msgs`;
+
+			// UI-132: rename the chat in place (same look as the delete button next to it)
+			const renameBtn = append(item, $('.centered-chat-history-item-rename', { role: 'button', tabindex: '0', 'aria-label': 'Rename chat' }));
+			append(renameBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.edit)));
+			renameBtn.title = 'Rename chat';
+			renameBtn.onclick = (e) => {
+				e.stopPropagation();
+				this.beginRename(session, titleSpan, () => this.renderHistoryList());
+			};
 
 			const delBtn = append(item, $('.centered-chat-history-item-delete'));
 			append(delBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
@@ -3581,7 +3703,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 		this.viewDisposables.add(addDisposableListener(header, 'mousedown', (e: MouseEvent) => {
 			const targetWindow = getWindow(header);
-			if (e.target instanceof targetWindow.HTMLSelectElement || e.target instanceof targetWindow.HTMLOptionElement || (e.target as HTMLElement).closest('.centered-chat-model-picker-wrapper')) {
+			if (e.target instanceof targetWindow.HTMLSelectElement || e.target instanceof targetWindow.HTMLOptionElement || (e.target as HTMLElement).closest('.centered-chat-model-picker-wrapper, .centered-chat-popup-chat-name, .centered-chat-rename-input')) {
 				return;
 			}
 			this.isDragging = true;

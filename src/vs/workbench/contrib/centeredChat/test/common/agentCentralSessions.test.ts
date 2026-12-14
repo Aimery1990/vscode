@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { hasChatMessages, lastUsedAt, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse, sessionsWithMessages } from '../../common/agentCentralSessions.js';
+import { CHAT_NAME_MAX, chatDisplayName, hasChatMessages, lastUsedAt, NEW_CHAT_NAME, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse, sessionsWithMessages } from '../../common/agentCentralSessions.js';
 
 interface ITestSession {
 	id: string;
@@ -97,5 +97,57 @@ suite('Agent Central opens on the chat used last; History by last use (UI-131)',
 	test('no saved chat: nothing to open (a new chat is started)', () => {
 		assert.strictEqual(pickSessionToOpen([empty], undefined), undefined);
 		assert.strictEqual(pickSessionToOpen([], 'c1'), undefined);
+	});
+});
+
+interface INamedSession extends IUseSession {
+	title: string;
+	customTitle?: string;
+}
+
+suite('Agent Central chat names (UI-132)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const m = [{ role: 'user', content: 'Plan the weekly review' }];
+
+	test('the shown name: the user\'s name, else the title from the first message, else "New chat"', () => {
+		assert.strictEqual(chatDisplayName({ id: 'a', title: 'Plan the weekly review', messages: m }), 'Plan the weekly review');
+		assert.strictEqual(chatDisplayName({ id: 'a', title: 'Plan the weekly review', customTitle: 'Weekly', messages: m }), 'Weekly');
+		assert.strictEqual(chatDisplayName({ id: 'a', title: 'Plan', customTitle: '   ', messages: m }), 'Plan');
+		assert.strictEqual(chatDisplayName({ id: 'n', title: 'New Conversation', messages: [] }), NEW_CHAT_NAME);
+		assert.strictEqual(chatDisplayName({ id: 'n', title: 'New Conversation', customTitle: 'Draft', messages: [] }), 'Draft');
+		assert.strictEqual(chatDisplayName({ id: 'x', title: '', messages: m }), 'Untitled chat');
+	});
+
+	test('editing: empty text or the same name changes nothing; the name is one trimmed line, cut to the limit', () => {
+		assert.strictEqual(normalizeChatName('', 'Old'), undefined);
+		assert.strictEqual(normalizeChatName('   ', 'Old'), undefined);
+		assert.strictEqual(normalizeChatName(' Old ', 'Old'), undefined);
+		assert.strictEqual(normalizeChatName('  New\n name\t ', 'Old'), 'New name');
+		assert.strictEqual(normalizeChatName('x'.repeat(500), 'Old')?.length, CHAT_NAME_MAX);
+	});
+
+	test('the name is saved apart from the title and read back after a restart', () => {
+		const named: INamedSession = { id: 'a', title: 'Plan the weekly review', customTitle: 'Weekly', createdAt: 1, updatedAt: 2, messages: m };
+		const back = parseSavedSessions<INamedSession>(serializeSessions([named]));
+		assert.strictEqual(back[0].customTitle, 'Weekly');
+		assert.strictEqual(back[0].title, 'Plan the weekly review');
+		assert.strictEqual(chatDisplayName(back[0]), 'Weekly');
+	});
+
+	test('a new chat named before its first message is not saved until it has one', () => {
+		const draft: INamedSession = { id: 'd', title: 'New Conversation', customTitle: 'Draft', createdAt: 1, updatedAt: 1, messages: [] };
+		assert.strictEqual(serializeSessions([draft]), '[]');
+		draft.messages.push({ role: 'user', content: 'hi' });
+		assert.strictEqual(parseSavedSessions<INamedSession>(serializeSessions([draft]))[0].customTitle, 'Draft');
+	});
+
+	test('reopening keeps this Agent Central\'s named new chat, but not an unnamed one', () => {
+		const used: INamedSession = { id: 'u', title: 'Used', createdAt: 1, updatedAt: 5, messages: m };
+		const named: INamedSession = { id: 'd', title: 'New Conversation', customTitle: 'Draft', createdAt: 9, updatedAt: 9, messages: [] };
+		const unnamed: INamedSession = { id: 'n', title: 'New Conversation', createdAt: 9, updatedAt: 9, messages: [] };
+		assert.strictEqual(pickSessionToOpen([named, used], undefined, 'd')?.id, 'd');
+		assert.strictEqual(pickSessionToOpen([unnamed, used], undefined, 'n')?.id, 'u');
+		assert.strictEqual(pickSessionToOpen([named, used], 'u', 'd')?.id, 'u');
 	});
 });
