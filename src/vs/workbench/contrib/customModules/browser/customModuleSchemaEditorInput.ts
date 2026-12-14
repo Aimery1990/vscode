@@ -13,6 +13,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { ICustomModule, ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import type { IMediaSubtitleStore } from '../../voiceModels/browser/mediaSubtitleJob.js';
 import type { IComponentNameReference, IComponentNames } from '../common/componentNames.js';
+import type { INodeText, INodeTextPatch } from '../../workflowsManager/common/workflowNodeText.js';
 
 export const customModulesViewIcon = registerIcon(
 	'custom-modules-view-icon',
@@ -44,6 +45,12 @@ export class CustomModuleSchemaEditorInput extends EditorInput {
 	public workflowNameReferencesProvider?: (fieldId: string, names: IComponentNames) => IComponentNameReference[];
 	public focusFieldId?: string;
 	/**
+	 * Flowchart node mode (UI-134): the node's text (title and the line under it) as the canvas has it now, and where the
+	 * panel's "Node text" section writes an edit (the canvas saves it at once, as one undo step).
+	 */
+	public nodeText?: INodeText;
+	public onNodeTextChange?: (patch: INodeTextPatch) => void;
+	/**
 	 * Embedded single-component mode: the designer is hosted inside another page (not as an editor tab) and shows
 	 * only the configuration of this component of `draftModule`. The designer never saves in this mode; edits stay
 	 * in `draftModule` and the host saves them.
@@ -64,6 +71,26 @@ export class CustomModuleSchemaEditorInput extends EditorInput {
 
 	private readonly _onDidUpdateExternalDraft = this._register(new Emitter<string | undefined>());
 	public readonly onDidUpdateExternalDraft = this._onDidUpdateExternalDraft.event;
+
+	private readonly _onDidChangeNodeText = this._register(new Emitter<INodeText>());
+	/** UI-134: the node's text changed on the canvas (panel edit, inline edit, undo, an AI edit). */
+	public readonly onDidChangeNodeText = this._onDidChangeNodeText.event;
+
+	/** UI-134: the canvas tells the panel the node's current text; the tab name follows the title. */
+	public setNodeText(text: INodeText, panelName: string): void {
+		const prev = this.nodeText;
+		this.nodeText = text;
+		if (this.moduleName !== panelName) {
+			this.moduleName = panelName;
+			if (this.draftModule) {
+				this.draftModule.name = panelName;
+			}
+			this._onDidChangeLabel.fire();
+		}
+		if (prev && (prev.title !== text.title || prev.secondLine !== text.secondLine)) {
+			this._onDidChangeNodeText.fire(text);
+		}
+	}
 
 	public notifyExternalDraftUpdated(focusFieldId?: string): void {
 		this.focusFieldId = focusFieldId;

@@ -16,6 +16,7 @@ import { readCanvasTicketId, reportBlockedCanvasWrite } from './workflowCanvasLo
 import { AgentCanvasSelectionPublisher, canvasSelectionOf } from './agentCanvasSelection.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
+import { applyNodeText, nodeHoverText, nodePanelName, readNodeText } from '../common/workflowNodeText.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { $, append, clearNode, h, addDisposableListener, getActiveWindow, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
@@ -282,6 +283,9 @@ interface IWfNodeDom {
 	readonly nodeId: string;
 	readonly nodeEl: HTMLElement;
 	contentWrapper?: HTMLElement;
+	/** UI-134: the title (`.node-label`) and the second line (`.node-description`), for fitting them into the node. */
+	label?: HTMLElement;
+	description?: HTMLElement;
 	/** Top-right voice note speaker button (`.node-voice-speaker-btn`) with its icon and count badge. */
 	speaker?: { readonly btn: HTMLElement; readonly icon: HTMLElement; readonly countBadge: HTMLElement };
 	/** `.node-function-pill` / `.node-variable-pill` elements, in document order. */
@@ -12383,6 +12387,7 @@ export class WorkflowEditor extends EditorPane {
 			}
 
 			const labelWrapper = append(contentWrapper, $('.node-label'));
+			nodeDom.label = labelWrapper;
 			let displayLabel = node.label || '';
 			if (displayLabel.length > 80 || displayLabel.startsWith('#') || displayLabel.startsWith('+ content') || displayLabel.includes('URL: https://')) {
 				displayLabel = displayLabel.substring(0, 77) + '...';
@@ -12396,6 +12401,7 @@ export class WorkflowEditor extends EditorPane {
 			// CI-144: the step's description (what it should do), under the title; "Edit Description..." changes it
 			if (node.description?.trim()) {
 				const descEl = append(contentWrapper, $('.node-description'));
+				nodeDom.description = descEl;
 				descEl.textContent = node.description.trim();
 				descEl.style.textAlign = textAlign;
 				nodeEl.title = `${node.label || ''}\n\n${node.description.trim()}`;
@@ -12823,6 +12829,112 @@ export class WorkflowEditor extends EditorPane {
 		}
 		this._updateRunButtonSelectionBadge();
 		this._applyOutlineLocateHighlight(false);
+		this._fitNodeLabels();
+		this._syncNodeTextPanels();
+	}
+
+	/**
+	 * UI-134: node titles wrap between words, never inside one ("Circle Node", not "Circl / e / Node"). A word wider than
+	 * the node first shrinks the title (down to 8px); only a word that still does not fit breaks. Titles and second lines
+	 * that are shrunk or cut show their full text on hover. CJK text still wraps per character.
+	 */
+	private _fitNodeLabels(): void {
+		const MIN_FONT_PX = 8;
+		const doms = this._nodeDoms.filter(d => d.nodeEl.isConnected);
+		// one layout pass for all nodes; only the overflowing ones are adjusted
+		const overflowing = doms.filter(d => !!d.label && this._nodeLabelOverflows(d.label));
+		for (const d of overflowing) {
+			const label = d.label!;
+			let size = parseFloat(this._targetWindow.getComputedStyle(label).fontSize) || 11;
+			while (size > MIN_FONT_PX && this._nodeLabelOverflows(label)) {
+				size = Math.max(MIN_FONT_PX, size - 0.5);
+				label.style.fontSize = `${size}px`;
+			}
+			if (this._nodeLabelOverflows(label)) {
+				// a very long single word: let it break rather than spill out of the node
+				label.classList.add('node-label-long-word');
+			}
+			label.classList.add('node-label-fitted');
+		}
+		for (const d of doms) {
+			const label = d.label;
+			const desc = d.description;
+			const cut = !!label && (label.classList.contains('node-label-fitted') || label.scrollHeight > label.clientHeight + 1)
+				|| !!desc && desc.scrollHeight > desc.clientHeight + 1;
+			if (cut && !d.nodeEl.title) {
+				const node = this._data.nodes.find(n => n.id === d.nodeId);
+				const full = node ? nodeHoverText(node) : '';
+				if (full) {
+					d.nodeEl.title = full;
+				}
+			}
+		}
+	}
+
+	/**
+	 * UI-134: whether a line of a node title is wider than the title box (a word that does not fit). Measured on the text
+	 * itself (sub-pixel), since `scrollWidth` rounds and the browser already shows "..." for a fraction of a pixel.
+	 */
+	private _nodeLabelOverflows(label: HTMLElement): boolean {
+		if (!label.firstChild || label.clientWidth === 0) {
+			return false;
+		}
+		if (label.scrollWidth > label.clientWidth) {
+			return true;
+		}
+		const box = label.getBoundingClientRect();
+		const scale = box.width / (label.offsetWidth || 1) || 1;
+		const cs = this._targetWindow.getComputedStyle(label);
+		const left = box.left + (parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft)) * scale;
+		const right = box.right - (parseFloat(cs.borderRightWidth) + parseFloat(cs.paddingRight)) * scale;
+		// per word (blanks at a line end may hang outside the box in pre-wrap; they are not cut)
+		const range = label.ownerDocument.createRange();
+		for (const tn of label.childNodes) {
+			if (tn.nodeType !== 3) {
+				continue;
+			}
+			const text = tn.textContent ?? '';
+			for (const m of text.matchAll(/\S+/g)) {
+				range.setStart(tn, m.index);
+				range.setEnd(tn, m.index + m[0].length);
+				if ([...range.getClientRects()].some(r => r.width > 0 && (r.right > right + 0.25 || r.left < left - 0.25))) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * UI-134: tells the open node panels the current text of their node (after a panel edit, an inline edit, Undo / Redo
+	 * or an AI edit), so their "Node text" boxes, heading and tab name follow the canvas.
+	 */
+	private _syncNodeTextPanels(force = false): void {
+		for (const [nodeId, input] of this._nodeEditorInputsByNodeId) {
+			if (input.isDisposed()) {
+				continue;
+			}
+			const node = this._data?.nodes?.find(n => n.id === nodeId);
+			if (!node) {
+				continue;
+			}
+			const text = readNodeText(node);
+			const prev = input.nodeText;
+			if (force || !prev || prev.title !== text.title || prev.secondLine !== text.secondLine || prev.secondLineIn !== text.secondLineIn) {
+				input.setNodeText(text, nodePanelName(text));
+			}
+		}
+	}
+
+	/** CI-144 / UI-134: a step node (not a circle or diamond) grows so its second line fits under the title. */
+	private _fitNodeHeightToDescription(node: IFlowchartNode): void {
+		const text = node.description?.trim();
+		if (!text || node.type === 'circle' || node.type === 'diamond') {
+			return;
+		}
+		// room for the text under the title (about 38 characters per line, at most 5 lines)
+		const lines = Math.min(5, text.split(/\n/).reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 38)), 0));
+		node.height = Math.max(node.height, 44 + lines * 15 + ((node.pipeline?.length ?? 0) > 0 ? 26 + (node.pipeline?.length ?? 0) * 28 : 0));
 	}
 
 	/** The `name` property of the current editor input, if it has one. */
@@ -13062,11 +13174,7 @@ export class WorkflowEditor extends EditorPane {
 			if (save && text !== (node.description ?? '').trim()) {
 				if (text) {
 					node.description = text;
-					if (node.type !== 'circle' && node.type !== 'diamond') {
-						// room for the text under the title (about 38 characters per line, at most 5 lines)
-						const lines = Math.min(5, text.split(/\n/).reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 38)), 0));
-						node.height = Math.max(node.height, 44 + lines * 15 + ((node.pipeline?.length ?? 0) > 0 ? 26 + (node.pipeline?.length ?? 0) * 28 : 0));
-					}
+					this._fitNodeHeightToDescription(node);
 				} else {
 					delete node.description;
 				}
@@ -21835,10 +21943,31 @@ export class WorkflowEditor extends EditorPane {
 			this._nodeEditorInputsByNodeId.set(targetNodeId, schemaInput);
 		}
 
-		schemaInput.moduleName = node.label || 'Flowchart Node';
 		schemaInput.isFlowchartNodeMode = true;
 		schemaInput.nodeId = targetNodeId;
 		schemaInput.draftModule = draftModule;
+		// UI-134: the panel's "Node text" section (title and the line under it); an edit is saved at once, one undo step
+		const nodeText = readNodeText(node);
+		schemaInput.setNodeText(nodeText, nodePanelName(nodeText));
+		draftModule.name = nodePanelName(nodeText);
+		schemaInput.onNodeTextChange = patch => {
+			const liveNode = this._data?.nodes?.find(n => n.id === targetNodeId);
+			if (!liveNode) {
+				return;
+			}
+			if (this._canvasSync.isLocked()) {
+				this._notificationService.warn('This workflow is locked. Unlock it to change the node text.');
+				this._syncNodeTextPanels(true);
+				return;
+			}
+			if (!applyNodeText(liveNode, patch)) {
+				return;
+			}
+			this._fitNodeHeightToDescription(liveNode);
+			void this._saveFlowchartData();
+			this._renderNodes();
+			this._drawLinks();
+		};
 		if (focusFieldId !== undefined) {
 			schemaInput.focusFieldId = focusFieldId;
 		}

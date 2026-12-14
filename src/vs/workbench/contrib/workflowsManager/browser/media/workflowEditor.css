@@ -446,8 +446,11 @@
 	display: block;
 	box-sizing: border-box;
 	white-space: pre-wrap;
+	/* UI-134: wrap between words only ("Circle Node", never "Circl / e / Node"); CJK still wraps per character. */
+	/* A word wider than the node shrinks the title first (workflowEditor _fitNodeLabels); .node-label-long-word breaks it. */
 	word-break: normal;
-	overflow-wrap: break-word;
+	overflow-wrap: normal;
+	hyphens: manual;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	pointer-events: none;
@@ -455,6 +458,10 @@
 	line-height: 1.35;
 	padding: 0 2px;
 	flex: 0 1 auto;
+}
+
+.workflow-node .node-label.node-label-long-word {
+	overflow-wrap: anywhere;
 }
 
 /* CI-144: what the step should do (plain words under the title) */

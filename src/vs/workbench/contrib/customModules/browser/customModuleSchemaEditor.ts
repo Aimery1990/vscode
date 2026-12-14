@@ -28,6 +28,7 @@ import { IDialogService, IFileDialogService } from '../../../../platform/dialogs
 import { ICustomModulesService } from '../common/customModules.js';
 import { templateDeleteConfirmDetail, templateDeleteWorkspaceOf } from '../common/templateVersions.js';
 import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.js';
+import { renderNodeTextSection } from './nodeTextSection.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -1006,7 +1007,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		const headerModuleIconEl = append(titleEl, $('span' + ThemeIcon.asCSSSelector(resolveCustomModuleIcon(activeMod.icon, activeMod.id)), {
 			style: `font-size: 18px; color: ${activeMod.color || '#38bdf8'};`
 		}));
-		append(titleEl, $('span', {}, isFlowchartNodeMode ? `Flowchart Node: ${activeMod.name}` : `Edit Module Schema: ${activeMod.name}`));
+		const headingTextEl = append(titleEl, $('span', { 'data-role': 'schema-editor-heading' }, isFlowchartNodeMode ? `Flowchart Node: ${activeMod.name}` : `Edit Module Schema: ${activeMod.name}`));
 		// CI-84: the template version
 		this._templateVersionBadge = isFlowchartNodeMode ? undefined : append(titleEl, $('span.schema-template-version', {
 			style: 'font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.25); color: var(--vscode-foreground); opacity: 0.85;',
@@ -1171,6 +1172,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			changeVersionBtn.style.display = 'none';
 			toggleStatusBtn.style.display = 'none';
 			deleteBtn.style.display = 'none';
+		}
+
+		// UI-134: the node's text (title and the line under it), above its components
+		if (isFlowchartNodeMode && input.nodeText) {
+			const nodeTextSection = renderNodeTextSection(wrapper, input, name => {
+				activeMod.name = name;
+				headingTextEl.textContent = `Flowchart Node: ${name}`;
+			});
+			this._renderCleanupFns.push(() => nodeTextSection.dispose());
 		}
 
 		// Status Row in Configuration Card
