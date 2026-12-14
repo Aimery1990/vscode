@@ -10,7 +10,6 @@ import { DEFAULT_STATUS_DEFINITION_LISTS, ICustomField, ICustomModule, normalize
 import { legacyComponentId, matchSavedComponents } from './componentNames.js';
 import { isFreestyleTicketType } from './freestyleTicket.js';
 import { parseTemplateYaml } from './templateYaml.js';
-import { hasTemplateRuntimeData, isTemplateRuntimeKey, storedHashAliasesOf, TEMPLATE_HASH_ALIASES_KEY, withoutTemplateRuntimeData } from './templateRuntimeData.js';
 import { canonicalVoiceClips, externalizeVoiceArchiveEntries, externalizeVoiceFields, writeTicketStoreWithVoiceFiles } from '../../workspacesExplorer/common/ticketVoiceNotes.js';
 
 /*
@@ -90,26 +89,15 @@ export function isSnapshotTicketType(type: string | undefined): boolean {
 	return !!t && !NON_TEMPLATE_TYPES.has(t) && !isFreestyleTicketType(t);
 }
 
-/**
- * The run results the structure left out before CI-149 (the content hashes stored before CI-149 were computed without
- * these only: {@link legacyTemplateContentHash}). Since CI-149 every {@link TEMPLATE_RUNTIME_ONLY_KEYS} key is left out.
- */
-const LEGACY_TRANSIENT_FIELD_KEYS = new Set([
+/** Run results and debug state a template file may still carry; never part of the structure. */
+const TRANSIENT_FIELD_KEYS = new Set([
 	'lastSentPrompt', 'lastSentPayload', 'lastExecutionLog', 'lastExecutionOutput', 'lastExecutionStatus', 'lastExecutionDurationMs',
 	'lastExecutedAt', 'lastExecutionExitCode', 'pythonOutput', 'pythonResult', 'pythonStructuredData', 'structuredData',
 	'debugPromptOutput', 'debugSqlOutput', 'debugOutput', 'checkLastResult', 'lastResolvedUrl'
 ]);
 
-/**
- * The template's components as snapshotted: legacy types renamed, run results dropped (CI-149: every
- * {@link TEMPLATE_RUNTIME_ONLY_KEYS} key, so a new ticket never starts with another run's audio, rows or responses),
- * every component with an id.
- */
+/** The template's components as snapshotted: legacy types renamed, run state dropped, every component with an id. */
 export function normalizeTemplateFields(template: unknown): ICustomField[] {
-	return normalizeFields(template, false);
-}
-
-function normalizeFields(template: unknown, legacy: boolean): ICustomField[] {
 	if (!template || typeof template !== 'object' || Array.isArray(template)) {
 		return [];
 	}
@@ -121,7 +109,7 @@ function normalizeFields(template: unknown, legacy: boolean): ICustomField[] {
 	const used = new Set<string>();
 	fields.forEach((f, idx) => {
 		for (const k of Object.keys(f)) {
-			if (legacy ? LEGACY_TRANSIENT_FIELD_KEYS.has(k) : (isTemplateRuntimeKey(k) || LEGACY_TRANSIENT_FIELD_KEYS.has(k))) {
+			if (TRANSIENT_FIELD_KEYS.has(k)) {
 				Reflect.deleteProperty(f, k);
 			}
 		}
@@ -171,17 +159,8 @@ function autoVariableName(label: string | undefined): string {
  * out; they must not count as a template change.
  */
 export function canonicalTemplateField(field: ICustomField): Record<string, unknown> {
-	return canonicalField(field, false);
-}
-
-/** `legacy`: run results count (how hashes were computed before CI-149). */
-function canonicalField(field: ICustomField, legacy: boolean): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
 	for (const [k, v] of Object.entries(field)) {
-		// CI-149: run results are never content (also in snapshots written before CI-149)
-		if (!legacy && isTemplateRuntimeKey(k)) {
-			continue;
-		}
 		if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || (v === false && FALSE_IS_UNSET.has(k))) {
 			continue;
 		}
@@ -201,7 +180,7 @@ function canonicalField(field: ICustomField, legacy: boolean): Record<string, un
 /** Content hash of a component structure (SHA-1 of {@link stableStringify} of the canonical components). */
 export function hashTemplateFields(fields: readonly ICustomField[]): string {
 	const sha = new StringSHA1();
-	sha.update(stableStringify(fields.map(f => canonicalField(f, false))));
+	sha.update(stableStringify(fields.map(canonicalTemplateField)));
 	return sha.digest();
 }
 
@@ -747,98 +726,10 @@ export async function appendRemovedValues(fileService: IFileService, ticketFolde
 export const TEMPLATE_HISTORY_DIR_NAME = 'entity_type_history';
 
 /** Template keys that are bookkeeping, not content: they never change the content hash. */
-const TEMPLATE_META_KEYS = new Set(['updatedAt', 'storageScope', 'version', 'basedOnGlobalVersion', 'basedOnGlobalHash', 'localVariant', 'skippedGlobalVersion', 'skippedGlobalHash', 'skippedGlobalChanges', 'versionHash', TEMPLATE_HASH_ALIASES_KEY]);
+const TEMPLATE_META_KEYS = new Set(['updatedAt', 'storageScope', 'version', 'basedOnGlobalVersion', 'basedOnGlobalHash', 'localVariant', 'skippedGlobalVersion', 'skippedGlobalHash', 'skippedGlobalChanges', 'versionHash']);
 
-/**
- * CI-84: hash of everything a template defines (components canonicalised like the snapshot hash; bookkeeping keys left
- * out). CI-149: run results ({@link TEMPLATE_RUNTIME_ONLY_KEYS}) are not content either.
- */
+/** CI-84: hash of everything a template defines (components canonicalised like the snapshot hash; bookkeeping keys left out). */
 export function templateContentHash(template: object): string {
-	return contentHash(template, false);
-}
-
-/**
- * CI-149: the content hash as computed before CI-149 (run results such as inline audio or cached query rows counted as
- * content); undefined when it is the same as {@link templateContentHash} (the template has no such run results).
- * Hashes stored before CI-149 (`versionHash`, a copy's `basedOnGlobalHash`, `skippedGlobalHash`) are this hash.
- */
-export function legacyTemplateContentHash(template: object): string | undefined {
-	if (!hasTemplateRuntimeData(template)) {
-		return undefined;
-	}
-	const legacy = contentHash(template, true);
-	return legacy === contentHash(template, false) ? undefined : legacy;
-}
-
-/**
- * CI-149: other hashes that stand for this template's current content: its pre-CI-149 hash while it still carries run
- * results, and the hashes it had before its run results were removed ({@link TEMPLATE_HASH_ALIASES_KEY}, written by the
- * save that removed them or by the cleanup script).
- */
-export function templateHashAliases(template: object): string[] {
-	const current = templateContentHash(template);
-	const legacy = legacyTemplateContentHash(template);
-	return [...new Set([...(legacy ? [legacy] : []), ...storedHashAliasesOf(template)])].filter(h => h !== current);
-}
-
-/** CI-149: `hash` stands for the template's current content (its content hash or one of its {@link templateHashAliases}). */
-export function isTemplateContentHash(template: object, hash: string | undefined): boolean {
-	return !!hash && (hash === templateContentHash(template) || templateHashAliases(template).includes(hash));
-}
-
-/**
- * CI-149: a template just read from its file whose `versionHash` is one of its {@link templateHashAliases} gets its
- * current content hash as `versionHash` (in memory), so later edits of the loaded module compare with the right hash.
- */
-export function resolveVersionHashAlias(template: object): void {
-	const h = Reflect.get(template, 'versionHash');
-	if (typeof h !== 'string' || !h || (!hasTemplateRuntimeData(template) && storedHashAliasesOf(template).length === 0)) {
-		return;
-	}
-	const current = templateContentHash(template);
-	if (h !== current && templateHashAliases(template).includes(h)) {
-		Reflect.set(template, 'versionHash', current);
-	}
-}
-
-/** At most this many aliases are kept in a file. */
-const MAX_HASH_ALIASES = 8;
-
-/**
- * CI-149: the aliases a template file written with `next` keeps: hashes that stood for `next`'s content (its pre-CI-149
- * hash), and, when `next` has the content of the file it replaces (`existing`), that file's aliases. Empty when none.
- */
-export function carriedHashAliases(next: object, existing: object | null | undefined): string[] {
-	const nextHash = templateContentHash(next);
-	// `next`'s own stored aliases may be stale (an edited module keeps the key it was loaded with): only its pre-CI-149
-	// hash counts; stored aliases come from the file it replaces, when that has the same content
-	const legacy = legacyTemplateContentHash(next);
-	const fromNext = legacy ? [legacy] : [];
-	const fromExisting = existing && templateContentHash(existing) === nextHash ? templateHashAliases(existing) : [];
-	return [...new Set([...fromNext, ...fromExisting])].filter(h => h !== nextHash).slice(-MAX_HASH_ALIASES);
-}
-
-/**
- * CI-149: the data to write for a template file: `next` without run results ({@link withoutTemplateRuntimeData}) and
- * with the hashes that still stand for its content ({@link carriedHashAliases}; `existing`: the file it replaces, when
- * known). Use it for every template file written (designer, AI tools, workspace copies, history, restores).
- */
-export function withoutRuntimeDataForWrite<T extends object>(next: T, existing?: object | null): T {
-	const plain = (t: object | null | undefined) => !t || (!hasTemplateRuntimeData(t) && storedHashAliasesOf(t).length === 0);
-	if (plain(next) && plain(existing)) {
-		return next;
-	}
-	const aliases = carriedHashAliases(next, existing === undefined ? next : existing);
-	const out: T = { ...withoutTemplateRuntimeData(next) };
-	if (aliases.length) {
-		Reflect.set(out, TEMPLATE_HASH_ALIASES_KEY, aliases);
-	} else {
-		Reflect.deleteProperty(out, TEMPLATE_HASH_ALIASES_KEY);
-	}
-	return out;
-}
-
-function contentHash(template: object, legacy: boolean): string {
 	const rest: Record<string, unknown> = {};
 	for (const [k, v] of Object.entries(template)) {
 		if (TEMPLATE_META_KEYS.has(k) || k === 'fields' || v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || (k === 'isDeprecated' && v === false)) {
@@ -851,7 +742,7 @@ function contentHash(template: object, legacy: boolean): string {
 		}
 		rest[k] = v;
 	}
-	rest.fields = normalizeFields(template, legacy).map(f => canonicalField(f, legacy));
+	rest.fields = normalizeTemplateFields(template).map(canonicalTemplateField);
 	const sha = new StringSHA1();
 	sha.update(stableStringify(rest));
 	return sha.digest();
@@ -875,11 +766,7 @@ export const SAVED_BASE_FILE_NAME = 'saved_base.yaml';
 /** The content hash of the template's last versioned save (files without it: their current content). */
 export function savedVersionHashOf(template: object): string {
 	const h = (template as { versionHash?: unknown }).versionHash;
-	if (typeof h !== 'string' || !h) {
-		return templateContentHash(template);
-	}
-	// CI-149: a hash stored before CI-149 (or before the run results were removed) of this same content is this content
-	return templateHashAliases(template).includes(h) ? templateContentHash(template) : h;
+	return typeof h === 'string' && h ? h : templateContentHash(template);
 }
 
 /** The file has edits since its last versioned save. */

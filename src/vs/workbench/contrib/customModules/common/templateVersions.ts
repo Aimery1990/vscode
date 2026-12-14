@@ -12,9 +12,8 @@ import {
 	hasUnsavedChanges, IKnownTemplateVersion, isLegacyComponent, ITemplateSnapshot, ITemplateUpdateStep,
 	knownTemplateVersion, normalizeTemplateFields, SAVED_BASE_FILE_NAME, savedTemplateContent, savedVersionHashOf,
 	snapshotTemplateVersion, structuralFields, TEMPLATE_HISTORY_DIR_NAME, templateContentHash,
-	templateHistoryDir, TemplateStepDecision, templateVersionOf, versionLabel, isTemplateContentHash, withoutRuntimeDataForWrite
+	templateHistoryDir, TemplateStepDecision, templateVersionOf, versionLabel
 } from './templateSnapshot.js';
-import { hasTemplateRuntimeData, mayHaveTemplateRuntimeData, TEMPLATE_HASH_ALIASES_KEY } from './templateRuntimeData.js';
 import { parseTemplateYaml, stringifyYaml } from './templateYaml.js';
 
 export { globalTemplateHistoryDir, hasUnsavedChanges, SAVED_BASE_FILE_NAME, savedTemplateContent, savedVersionHashOf, templateContentHash, TEMPLATE_HISTORY_DIR_NAME, templateHistoryDir };
@@ -75,8 +74,7 @@ export function globalNewerState(global: ICustomModule | undefined, workspaceCop
 	const workspaceVersion = templateVersionOf(workspaceCopy);
 	const globalHash = templateContentHash(global);
 	const basedOnHash = typeof workspaceCopy.basedOnGlobalHash === 'string' && workspaceCopy.basedOnGlobalHash ? workspaceCopy.basedOnGlobalHash : undefined;
-	// CI-149: a copy based on the global content as hashed before its run results were removed is based on this content
-	const newer = basedOnHash !== undefined ? !isTemplateContentHash(global, basedOnHash) : templateContentHash(workspaceCopy) !== globalHash;
+	const newer = basedOnHash !== undefined ? basedOnHash !== globalHash : templateContentHash(workspaceCopy) !== globalHash;
 	const inconsistentNumbers = newer && basedOnGlobalVersionOf(workspaceCopy) >= globalVersion;
 	return { globalVersion, workspaceVersion, globalHash, newer, ...(inconsistentNumbers ? { inconsistentNumbers } : {}) };
 }
@@ -141,7 +139,7 @@ export function pickerHint(global: ICustomModule | undefined, workspaceCopy: ICu
 	const skippedVersion = workspaceCopy?.skippedGlobalVersion;
 	const skippedHash = workspaceCopy?.skippedGlobalHash;
 	const skipped = typeof skippedVersion === 'number' && skippedVersion === state.globalVersion
-		&& (skippedHash === undefined ? !state.inconsistentNumbers : (skippedHash === state.globalHash || isTemplateContentHash(global!, skippedHash)));
+		&& (skippedHash === undefined ? !state.inconsistentNumbers : skippedHash === state.globalHash);
 	return skipped ? undefined : state;
 }
 
@@ -162,7 +160,7 @@ export async function skipGlobalVersion(fileService: IFileService, copyFile: URI
 	} else {
 		delete mod.skippedGlobalHash;
 	}
-	await fileService.writeFile(copyFile, VSBuffer.fromString(stringifyYaml(withoutRuntimeDataForWrite(mod)) + '\n'));
+	await fileService.writeFile(copyFile, VSBuffer.fromString(stringifyYaml(mod) + '\n'));
 }
 
 /**
@@ -257,7 +255,6 @@ export function templateFromChoices(target: ICustomModule, baseFields: readonly 
 	delete result.skippedGlobalChanges;
 	delete result.versionHash;
 	delete result.storageScope;
-	Reflect.deleteProperty(result, TEMPLATE_HASH_ALIASES_KEY);
 	result.version = version;
 	result.basedOnGlobalVersion = version;
 	// CI-90: the content it was taken from decides later whether the global template has something new
@@ -291,27 +288,6 @@ function stamp(d: Date): string {
 }
 
 
-/**
- * CI-149: the bytes of a template file as they may be written again (history, saved base, restore): unchanged unless the
- * template carries run results, which are then removed ({@link withoutRuntimeDataForWrite}).
- */
-export function templateBytesForWrite(content: VSBuffer): VSBuffer {
-	const text = content.toString();
-	if (!mayHaveTemplateRuntimeData(text)) {
-		return content;
-	}
-	let mod: unknown;
-	try {
-		mod = parseTemplateYaml(text);
-	} catch {
-		return content;
-	}
-	if (!mod || typeof mod !== 'object' || !hasTemplateRuntimeData(mod)) {
-		return content;
-	}
-	return VSBuffer.fromString(stringifyYaml(withoutRuntimeDataForWrite(mod)) + '\n');
-}
-
 /** The default place of a workspace copy. */
 export function workspaceCopyUri(workspaceRoot: URI, templateId: string): URI {
 	return URI.joinPath(workspaceRoot, '.agents', 'entity_type', `${templateId}.yaml`);
@@ -330,8 +306,7 @@ export async function backupTemplateToDir(fileService: IFileService, dir: URI, c
 	if (!await fileService.exists(copyFile)) {
 		return undefined;
 	}
-	// CI-149: the history keeps versions of the template, not the run results an older file still carried
-	const content = templateBytesForWrite((await fileService.readFile(copyFile)).value);
+	const content = (await fileService.readFile(copyFile)).value;
 	let version = 1;
 	try {
 		version = templateVersionOf(parseTemplateYaml(content.toString()) as ICustomModule);
@@ -393,7 +368,7 @@ export function describeHistoryEntry(entry: ITemplateHistoryEntry): string {
 
 /** A module as written to a workspace copy (bookkeeping kept, run state dropped by the caller's normalisation). */
 function workspaceCopyData(template: ICustomModule, now: Date): Record<string, unknown> {
-	const data: Record<string, unknown> = JSON.parse(JSON.stringify(withoutRuntimeDataForWrite(template)));
+	const data: Record<string, unknown> = JSON.parse(JSON.stringify(template));
 	data.storageScope = 'workspace';
 	data.updatedAt = now.getTime();
 	return data;
@@ -414,7 +389,7 @@ export async function writeWorkspaceTemplateCopy(fileService: IFileService, work
  * first). Tickets are not changed.
  */
 export async function restoreTemplateVersion(fileService: IFileService, workspaceRoot: URI, templateId: string, entry: Pick<ITemplateHistoryEntry, 'uri'>, copyFile: URI, now: Date = new Date()): Promise<URI | undefined> {
-	const content = templateBytesForWrite((await fileService.readFile(entry.uri)).value);
+	const content = (await fileService.readFile(entry.uri)).value;
 	const kept = await backupWorkspaceTemplate(fileService, workspaceRoot, templateId, copyFile, now);
 	await fileService.writeFile(copyFile, content);
 	return kept;
@@ -746,7 +721,7 @@ export async function prepareTemplateSave(fileService: IFileService, historyDir:
 			return { version, versionHash: savedHash, bumped: false, unsaved: false };
 		}
 		if (!await fileService.exists(base) && templateContentHash(existing) === savedHash && await fileService.exists(file)) {
-			await fileService.writeFile(base, templateBytesForWrite((await fileService.readFile(file)).value));
+			await fileService.writeFile(base, (await fileService.readFile(file)).value);
 		}
 		return { version, versionHash: savedHash, bumped: false, unsaved: true };
 	}

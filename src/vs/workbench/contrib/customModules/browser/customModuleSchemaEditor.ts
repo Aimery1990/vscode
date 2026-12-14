@@ -87,7 +87,6 @@ import { STATUS_CATEGORIES } from '../../workspacesExplorer/common/workspaceLife
 import { changeTicketsToVersion, showTicketsUsingTemplate } from './templateTicketsUpdate.js';
 import { showTemplateVersionHistory } from './templateVersionHistory.js';
 import { findTemplateLocations, hasUnsavedChanges, templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
-import { stripFieldRuntimeData } from '../common/templateRuntimeData.js';
 import { offerWorkspaceUpdates } from './templateSavedWorkspaces.js';
 import { createSavedWorkspacesPanel } from './templateSavedWorkspacesPanel.js';
 import { showTemplateMergePanel } from '../../workspacesExplorer/browser/templateMergePanel.js';
@@ -1860,8 +1859,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 		const copyFieldComponent = async (fieldToCopy: ICustomField, badgeLabel: string, btnIconEl?: HTMLElement) => {
 			const clonedField: ICustomField = JSON.parse(JSON.stringify(fieldToCopy));
-			// CI-149: a copied component takes its settings, never the results of its last run
-			stripFieldRuntimeData(clonedField);
+			delete clonedField.debugPromptOutput;
+			delete clonedField.debugSqlOutput;
+			delete clonedField.pythonOutput;
+			delete clonedField.pythonResult;
+			delete clonedField.ttsAudioDataUrl;
+			delete (clonedField as IRuntimeCustomField).lastSentPrompt;
+			delete (clonedField as IRuntimeCustomField).lastExecutionLog;
+			delete (clonedField as IRuntimeCustomField).lastExecutionOutput;
+			delete (clonedField as IRuntimeCustomField).lastExecutionStatus;
+			delete (clonedField as IRuntimeCustomField).lastExecutionDurationMs;
+			delete (clonedField as IRuntimeCustomField).lastExecutedAt;
+			delete (clonedField as IRuntimeCustomField).lastExecutionExitCode;
 			if (clonedField.type === 'table' && (clonedField.tableDbEngine || 'sqlite') === 'sqlite' && clonedField.tableDbPath && clonedField.tableDbPath.trim()) {
 				clonedField.tableRows = [];
 			}
@@ -6844,7 +6853,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					const statusTextEl = append(speechFooterLeft, $('span', {
 						style: 'font-size: 10.5px; opacity: 0.78; color: #cbd5e1; margin-left: 4px;'
-					}, field.ttsAudioDataUrl ? `Preview (${(field.ttsFormat || 'mp3').toUpperCase()}), not saved in the template` : 'No audio generated yet.'));
+					}, field.ttsAudioDataUrl ? `Saved (${(field.ttsFormat || 'mp3').toUpperCase()})` : 'No audio generated yet.'));
 
 					const speechFooterRight = append(speechActionFooter, $('div', {
 						style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto;'
@@ -18138,7 +18147,11 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		// Section 4: Sanitized Machine-Readable Schema (JSON)
 		const sanitizedFields = fields.map(f => {
 			const clone: Record<string, unknown> = { ...f };
-			stripFieldRuntimeData(clone);
+			delete clone.debugPromptOutput;
+			delete clone.debugSqlOutput;
+			delete clone.pythonOutput;
+			delete clone.pythonResult;
+			delete clone.ttsAudioDataUrl;
 			if (clone.type === 'voice_note' && Array.isArray(clone.voiceClips)) {
 				clone.voiceClips = clone.voiceClips.map((c: IVoiceNoteClip) => ({
 					id: c.id,
@@ -18150,6 +18163,9 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 					hasAudio: Boolean(c.audioDataUrl) || isVoiceNoteAudioRelPath(c.audioFile)
 				}));
 			}
+			delete clone.httpResponseData;
+			delete clone.httpResponseBody;
+			delete clone.httpResponseHeaders;
 			if (clone.type === 'http_request') {
 				if (clone.httpAuthToken) { clone.httpAuthToken = '***REDACTED***'; }
 				if (clone.httpApiKeyValue) { clone.httpApiKeyValue = '***REDACTED***'; }

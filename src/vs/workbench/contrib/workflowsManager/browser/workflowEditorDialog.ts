@@ -13,7 +13,7 @@ import { IWorkflowsManagerService } from '../common/workflowsManager.js';
 import { IWorkflowRecord } from '../common/workflowExecutionModel.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { stringifyYaml } from '../../customModules/browser/customModulesService.js';
-import { templateContentHash, withoutRuntimeDataForWrite } from '../../customModules/common/templateSnapshot.js';
+import { templateContentHash } from '../../customModules/common/templateSnapshot.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { MainWorkspaceViewPane } from '../../workspacesExplorer/browser/workspacesExplorerPane.js';
@@ -1204,7 +1204,7 @@ export async function createWorkflowDialog(
 					const localYamlUri = URI.joinPath(wsRootUri, '.agents', 'entity_type', 'workflow.yaml');
 					// CI-84: an existing workspace copy is the workspace's template; only a missing one is created
 					if (!await fileService.exists(localYamlUri)) {
-						const yamlContent = stringifyYaml({ ...withoutRuntimeDataForWrite(activeWorkflowModule), storageScope: 'workspace', basedOnGlobalVersion: activeWorkflowModule.basedOnGlobalVersion ?? activeWorkflowModule.version ?? 1, basedOnGlobalHash: activeWorkflowModule.basedOnGlobalHash ?? templateContentHash(activeWorkflowModule) });
+						const yamlContent = stringifyYaml({ ...activeWorkflowModule, storageScope: 'workspace', basedOnGlobalVersion: activeWorkflowModule.basedOnGlobalVersion ?? activeWorkflowModule.version ?? 1, basedOnGlobalHash: activeWorkflowModule.basedOnGlobalHash ?? templateContentHash(activeWorkflowModule) });
 						await fileService.writeFile(localYamlUri, VSBuffer.fromString(yamlContent));
 					}
 				}

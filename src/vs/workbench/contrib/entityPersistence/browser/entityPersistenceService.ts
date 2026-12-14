@@ -16,7 +16,7 @@ import { dirname } from '../../../../base/common/resources.js';
 import { BUILT_IN_TYPE_DEFINITIONS, BUILT_IN_TYPE_PROMPTS } from '../../customModules/common/builtInTemplates.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { createTemplateSnapshot, isSnapshotTicketType, templateSnapshotUri, writeTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
-import { templateBytesForWrite, templateForNewTicket } from '../../customModules/common/templateVersions.js';
+import { templateForNewTicket } from '../../customModules/common/templateVersions.js';
 import { normalizeTicketLabels } from '../../workspacesExplorer/common/ticketLabels.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
@@ -277,8 +277,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 						if (!await this.fileService.exists(parentDir)) {
 							await this.fileService.createFolder(parentDir);
 						}
-						// CI-149: the template without the run results an older global file may carry (audio, cached rows)
-						await this.fileService.writeFile(directYamlUri, templateBytesForWrite((await this.fileService.readFile(globalYamlUri)).value));
+						await this.fileService.copy(globalYamlUri, directYamlUri, true);
 					}
 				} catch (err) {
 					console.error('Failed to materialize custom type YAML to workspace:', err);

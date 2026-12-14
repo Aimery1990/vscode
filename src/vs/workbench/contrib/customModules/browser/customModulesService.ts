@@ -29,8 +29,7 @@ import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.j
 import { getAnyAgentGlobalFolders } from '../common/anyagentGlobalPaths.js';
 import { recordDeletedGlobalTemplates } from '../common/deletedTemplates.js';
 import { globalTemplateHistoryDir, ITemplateSavePlan, prepareTemplateSave, savedVersionHashOf, setTemplateSource, templateContentHash, templateHistoryDir, templateSourceOf } from '../common/templateVersions.js';
-import { resolveVersionHashAlias, templateVersionOf, withoutRuntimeDataForWrite } from '../common/templateSnapshot.js';
-import { TEMPLATE_HASH_ALIASES_KEY } from '../common/templateRuntimeData.js';
+import { templateVersionOf } from '../common/templateSnapshot.js';
 import { assertAnyAgentWriteAllowed, isAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
@@ -220,20 +219,29 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		}
 	}
 
-	/**
-	 * The data written to a template file. CI-149: without run results (inline audio, cached query rows, responses, ...:
-	 * {@link TEMPLATE_RUNTIME_ONLY_KEYS}), keeping the hashes that still stand for its content; `existing`: the file
-	 * it replaces (undefined: the same content as `mod`).
-	 */
-	private _sanitizeModuleForPersistence(mod: ICustomModule, existing?: ICustomModule | null): IPersistedRecord {
+	private _sanitizeModuleForPersistence(mod: ICustomModule): IPersistedRecord {
 		if (!mod || typeof mod !== 'object') {
 			return mod;
 		}
-		const clone: IPersistedRecord = JSON.parse(JSON.stringify(withoutRuntimeDataForWrite(mod, existing)));
+		const clone: IPersistedRecord = JSON.parse(JSON.stringify(mod));
 		if (Array.isArray(clone.fields)) {
 			const fields = clone.fields.filter((f: unknown): f is IPersistedRecord => !!f && typeof f === 'object' && !Array.isArray(f));
 			clone.fields = fields;
 			for (const f of fields) {
+				delete f.lastSentPrompt;
+				delete f.lastExecutionLog;
+				delete f.lastExecutionOutput;
+				delete f.lastExecutionStatus;
+				delete f.lastExecutionDurationMs;
+				delete f.lastExecutedAt;
+				delete f.lastExecutionExitCode;
+				delete f.pythonOutput;
+				delete f.pythonResult;
+				delete f.pythonStructuredData;
+				delete f.structuredData;
+				delete f.debugPromptOutput;
+				delete f.debugSqlOutput;
+				delete f.debugOutput;
 				if (f.type === 'table' && (f.tableDbEngine || 'sqlite') === 'sqlite' && f.tableDbPath && String(f.tableDbPath).trim()) {
 					f.tableRows = [];
 				}
@@ -252,7 +260,6 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		// CI-84 / CI-87: the version and its hash are bookkeeping (set on save), not content
 		delete clone.version;
 		delete clone.versionHash;
-		delete clone[TEMPLATE_HASH_ALIASES_KEY];
 		return clone;
 	}
 
@@ -287,7 +294,6 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 										mod.prompt = '';
 									}
 									this._ensureUniqueFieldIds(mod);
-									resolveVersionHashAlias(mod);
 									mod.storageScope = 'global';
 									if (typeof mod.updatedAt !== 'number' || !Number.isFinite(mod.updatedAt)) {
 										mod.updatedAt = (typeof child.mtime === 'number' && child.mtime > 0) ? child.mtime : 0;
@@ -337,7 +343,6 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 													mod.prompt = '';
 												}
 												this._ensureUniqueFieldIds(mod);
-												resolveVersionHashAlias(mod);
 												mod.storageScope = 'global';
 												if (typeof mod.updatedAt !== 'number' || !Number.isFinite(mod.updatedAt)) {
 													mod.updatedAt = (typeof child.mtime === 'number' && child.mtime > 0) ? child.mtime : 0;
@@ -542,10 +547,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 					m.basedOnGlobalHash = existingMod.basedOnGlobalHash;
 				}
 
-				// CI-149: a versionHash stored before CI-149 that stands for this content is the same hash (an old file is not
-				// rewritten, and its run results not removed, by a save that does not change it: the cleanup script does that)
-				const sameVersionHash = existingMod?.versionHash === plan.versionHash || (typeof existingMod?.versionHash === 'string' && !!existingMod && savedVersionHashOf(existingMod) === plan.versionHash);
-				const isContentChanged = !existingMod || plan.bumped || !sameVersionHash ||
+				const isContentChanged = !existingMod || plan.bumped || existingMod.versionHash !== plan.versionHash ||
 					JSON.stringify(this._stripModuleTransientMeta(m)) !== JSON.stringify(this._stripModuleTransientMeta(existingMod));
 
 				if (!isContentChanged) {
@@ -558,7 +560,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				anyChanged = true;
 				m.updatedAt = Date.now();
 
-				const fileData = this._sanitizeModuleForPersistence(m, existingMod);
+				const fileData = this._sanitizeModuleForPersistence(m);
 				delete fileData.storageScope;
 
 				if (workspaceCopyFile) {
