@@ -12,6 +12,7 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import type { IEntityPersistenceService } from '../../../entityPersistence/common/entityPersistence.js';
 import type { ICustomModulesService } from '../../../customModules/common/customModules.js';
+import { componentTypeTag } from '../../../customModules/common/componentRegistry.js';
 import type { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import type { ITerminalService } from '../../../terminal/browser/terminal.js';
 import type { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
@@ -137,7 +138,9 @@ suite('Workflow parallel scheduling (CI-102)', () => {
 			assert.deepStrictEqual(urlsRunsBeforeSyncDone, [true, true, true, true, true, true], 'all 6 loop runs happen while the slow branch is still running');
 			assert.strictEqual(run.contextVariables.clean_runs, 1, 'the join of the loop exit and the slow branch runs once');
 			assert.strictEqual(run.contextVariables.clean_after_sync, true);
-			const marker = logs.filter(l => /Component \[TEXT\] 'Existing Marker'|\[TEXT\] 'Existing Marker' ->/.test(l.message));
+			// UI-124: step logs name a component by its display name (a 'text' card is [SINGLE-LINE INPUT], no longer [TEXT])
+			const tag = componentTypeTag('text');
+			const marker = logs.filter(l => l.message.includes(`Component [${tag}] 'Existing Marker'`) || l.message.includes(`[${tag}] 'Existing Marker' ->`));
 			assert.deepStrictEqual(marker.map(l => l.nodeId), [id('existing'), id('existing')], 'step logs of a parallel pipeline keep their own node');
 			assert.ok(!logs.some(l => l.nodeId !== id('existing') && /Existing Marker|'Existing Jobs'/.test(l.message)));
 		} finally {
