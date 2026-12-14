@@ -1457,9 +1457,11 @@ Streaming & Markdown Output Styles
 	flex: none;
 	max-width: none;
 	margin: 0 12px 6px;
-	align-items: center;
+	align-items: flex-start;
 	gap: 6px;
 	padding: 2px 4px 2px 8px;
+	white-space: normal;
+	overflow: visible;
 	color: var(--vscode-foreground);
 	border-color: var(--vscode-inputValidation-warningBorder, var(--vscode-widget-border, transparent));
 }
@@ -1472,11 +1474,12 @@ Streaming & Markdown Output Styles
 
 /* the short confirmations of UI-120 sit above the voice line while it is shown */
 .has-voice-notice .centered-chat-inline-notice:not(.centered-chat-voice-notice) {
-	bottom: calc(100% + 30px);
+	bottom: calc(100% + 10px + var(--centered-chat-voice-notice-height, 20px));
 }
 
 .centered-chat-voice-notice-icon {
 	flex: none;
+	margin-top: 2px;
 	font-size: 12px;
 	color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground));
 }
@@ -1484,9 +1487,8 @@ Streaming & Markdown Output Styles
 .centered-chat-voice-notice-text {
 	flex: 1 1 auto;
 	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	white-space: normal;
+	overflow-wrap: anywhere;
 }
 
 .centered-chat-voice-notice-btn {

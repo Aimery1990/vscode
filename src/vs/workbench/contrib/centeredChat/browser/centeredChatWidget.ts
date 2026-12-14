@@ -4674,6 +4674,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}));
 		notice.classList.add('visible');
 		this.element?.classList.add('has-voice-notice');
+		// the reason wraps in a narrow side bar; the short confirmations sit just above the whole line
+		this.element?.style.setProperty('--centered-chat-voice-notice-height', `${notice.offsetHeight}px`);
 	}
 
 	private hideVoiceNotice(): void {
@@ -4684,6 +4686,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		notice.classList.remove('visible');
 		this.element?.classList.remove('has-voice-notice');
+		this.element?.style.removeProperty('--centered-chat-voice-notice-height');
 		clearNode(notice);
 		notice.removeAttribute('title');
 	}

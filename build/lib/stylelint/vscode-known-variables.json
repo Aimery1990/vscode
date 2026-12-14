@@ -947,6 +947,7 @@
 		"--vscode-window-inactiveBorder"
 	],
 	"others": [
+		"--centered-chat-voice-notice-height",
 		"--action-widget-close-start-opacity",
 		"--action-widget-close-start-transform",
 		"--activity-bar-action-height",
