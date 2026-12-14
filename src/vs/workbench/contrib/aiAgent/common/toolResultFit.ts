@@ -16,7 +16,7 @@
  *    ({@link agentInputCharLimit}); when it is over, older tool results become one-line notes first, then older turns,
  *    then the newest tool results are cut. Tool results of the CURRENT answer (the agent loop) are covered too.
  * 3. {@link isInputTooLongError}: a provider that still says "input too long" gets one more try with a smaller input;
- *    after that the user reads {@link INPUT_TOO_LONG_MESSAGE}, never the raw HTTP body.
+ *    after that the user reads {@link INPUT_TOO_LONG_MESSAGE} followed by the provider's original error.
  *
  * This file has no imports, so every layer (tools, chat, loop) can use it.
  */

@@ -25,9 +25,9 @@ export function createLlmAdapter(options: ILlmAdapterOptions): ILlmAdapter {
 	}
 }
 
-/** CI-148: the request is too large for the model even after it was shortened (shown as INPUT_TOO_LONG_MESSAGE). */
+/** CI-148: the request is too large for the model even after it was shortened (shown as INPUT_TOO_LONG_MESSAGE plus the provider's own error). */
 class InputTooLongError extends Error {
-	constructor() {
+	constructor(readonly providerError: string) {
 		super(INPUT_TOO_LONG_MESSAGE);
 	}
 }
@@ -120,13 +120,13 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				}
 				if (fit(Math.floor(fitted.after / 2)).after >= fitted.after) {
 					// nothing left to shorten: another try would be refused the same way
-					throw new InputTooLongError();
+					throw new InputTooLongError(err.message);
 				}
 				try {
 					turn = await adapter.runTurn(turnContext);
 				} catch (again) {
 					if (again instanceof LlmHttpError && isInputTooLongError(again.message, again.status)) {
-						throw new InputTooLongError();
+						throw new InputTooLongError(again.message);
 					}
 					throw again;
 				}
@@ -209,7 +209,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			stopReason = stoppedReason();
 		} else if (err instanceof InputTooLongError) {
 			stopReason = 'error';
-			error = INPUT_TOO_LONG_MESSAGE;
+			// the plain sentence first, then the provider's own error as it came (key redacted)
+			const original = redactSecret(err.providerError, request.provider.apiKey).trim();
+			error = original ? `${INPUT_TOO_LONG_MESSAGE}\n\nOriginal error: ${original}` : INPUT_TOO_LONG_MESSAGE;
 		} else {
 			stopReason = 'error';
 			error = redactSecret(err instanceof Error ? err.message : String(err), request.provider.apiKey);

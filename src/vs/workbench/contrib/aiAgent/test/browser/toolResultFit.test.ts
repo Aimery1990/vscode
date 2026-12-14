@@ -186,12 +186,12 @@ suite('CI-148 agent loop keeps every request within the model limit', () => {
 		assert.deepStrictEqual(statuses, ['ok', 'refused', 'ok']);
 	});
 
-	test('still too long after shortening: a plain message, not the HTTP body', async () => {
+	test('still too long after shortening: a plain message first, then the original HTTP error kept below it', async () => {
 		const transport = limited(1000, [{ tools: [{ name: 'anyagent_get_workflow', args: {} }] }]);
 		const result = await run(transport, req(providers[0]), () => ({ text: 'x'.repeat(5000) }));
 		assert.strictEqual(result.stopReason, 'error');
-		assert.strictEqual(result.error, INPUT_TOO_LONG_MESSAGE);
-		assert.doesNotMatch(result.error!, /HTTP 400|983616/);
+		assert.ok(result.error!.startsWith(INPUT_TOO_LONG_MESSAGE + '\n\nOriginal error: '), result.error);
+		assert.match(result.error!, /983616/);
 		// the request with the tool result, then once more with a smaller input, then the message
 		assert.deepStrictEqual(transport.requests.map(r => size(r) > 1000 ? 'refused' : 'ok'), ['ok', 'refused', 'refused']);
 		assert.ok(size(transport.requests[2]) < size(transport.requests[1]));
@@ -200,7 +200,7 @@ suite('CI-148 agent loop keeps every request within the model limit', () => {
 	test('refused and nothing left to shorten: the plain message right away (no pointless retry)', async () => {
 		const transport = limited(50, []);
 		const result = await run(transport, req(providers[0]), () => ({ text: 'x' }));
-		assert.strictEqual(result.error, INPUT_TOO_LONG_MESSAGE);
+		assert.ok(result.error!.startsWith(INPUT_TOO_LONG_MESSAGE + '\n\nOriginal error: '), result.error);
 		assert.strictEqual(transport.requests.length, 1);
 	});
 
