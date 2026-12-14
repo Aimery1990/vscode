@@ -77,6 +77,7 @@ import {
 } from '../common/workflowExecutionModel.js';
 import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { isActiveRunStatus, markStaleRunInterrupted, settleUnfinishedNodes, stoppedByParentMessage, subWorkflowStoppedByUserMessage } from '../common/workflowRunStop.js';
+import { markStepFinished, markStepRunning, resetStepStates } from '../common/capsuleRunState.js';
 import { detectBackEdges, isBackEdge, mustDrainBeforeStart, reachableFrom } from '../common/workflowScheduling.js';
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
@@ -3799,6 +3800,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							nodeState.failedStepId = undefined;
 							nodeState.failedStepError = undefined;
 							nodeState.failedStage = undefined;
+							resetStepStates(nodeState);
 							run.nodeStates[node.id] = nodeState;
 						}
 						this._notifyRunChanged(run);
@@ -4303,6 +4305,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							nodeState.failedStepId = undefined;
 							nodeState.failedStepError = undefined;
 							nodeState.failedStage = undefined;
+							resetStepStates(nodeState);
 							run.nodeStates[node.id] = nodeState;
 							run.currentNodeId = node.id;
 							this._notifyRunChanged(run);
@@ -4656,6 +4659,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		// 4. Custom Execution Pipeline (Explicit user-ordered steps)
 		if (node.pipeline && node.pipeline.length > 0) {
 			this._emitLog(run, 'info', `[Pipeline] Node '${node.label}' executing explicit pipeline (${node.pipeline.length} step(s))...`, { nodeId: node.id });
+			// UI-126: the canvas capsules follow this pass only (a loop iteration starts over)
+			resetStepStates(state);
 
 			const runTicket = async (ticketName: string, ticketType?: string, ticketUri?: string, parameters?: string) => {
 				const ticketStart = Date.now();
@@ -4825,6 +4830,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				if (step.disabled || (stepComp && stepComp.disabled)) {
 					const stepTitle = stepComp?.label || step.label || step.expression || 'Step';
 					this._emitLog(run, 'info', `[Step #${i + 1} Skipped] Step '${stepTitle}' is disabled / commented out, skipping execution.`, { nodeId: node.id });
+					markStepFinished(state, i, step.id, { status: 'skipped', skipReason: 'disabled' }, Date.now());
 					continue;
 				}
 				if (stepComp?.type === 'voice_note' && !stepComp.voiceRunInFlow) {
@@ -4852,6 +4858,10 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					}
 					stepAttempt++;
 					const stepStartMs = Date.now();
+					// UI-126: the capsule shows Running (again, for a retry) and how it ended
+					markStepRunning(state, i, step.id, stepStartMs, stepAttempt);
+					let stepOutcome: { status: 'success' | 'skipped' | 'ignored'; error?: string; skipReason?: string } = { status: 'success' };
+					this._notifyRunChanged(run);
 					try {
 						if (isSubWorkflowStep) {
 							// subWorkflowId is the Sub-Workflow ticket ID (or the legacy subwf_... id of a migrated one)
@@ -4920,6 +4930,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							stepComp.lastExecutionLog = `>>> Sub-Workflow '${subDef.name}' completed in ${stepComp.lastExecutionDurationMs}ms\nInputs: ${JSON.stringify(resolvedInputs)}\nOutputs: ${childOutput === null ? 'None' : JSON.stringify(childOutput, null, 2)}`;
 							this._onDidUpdateNodeComponents.fire({ workflowUri: this._canvasUriOf(run), nodeId: node.id, node });
 							this._emitLog(run, 'info', `[Step #${i + 1}] Sub-Workflow '${subDef.name}' completed (${stepComp.lastExecutionDurationMs}ms) -> ${outVarName} = ${childOutPreview}`, { nodeId: node.id });
+							markStepFinished(state, i, step.id, stepOutcome, Date.now());
+							this._notifyRunChanged(run);
 							break;
 						}
 						if (isDirectComponentStep) {
@@ -4995,6 +5007,11 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							this._notifyRunChanged(run);
 							if (compRes.status === 'failed') {
 								throw new Error(compRes.error || `Component '${stepComp.label || stepComp.type}' execution failed`);
+							}
+							if (compRes.failureIgnored) {
+								stepOutcome = { status: 'ignored', error: compRes.error };
+							} else if (compRes.status === 'skipped') {
+								stepOutcome = { status: 'skipped', skipReason: compRes.skipReason };
 							}
 						} else if (isRunTicketStep && step.ticketName) {
 							this._emitLog(run, 'info', `[Step #${i + 1}] Run Ticket: '${step.ticketName}'${step.parameters ? ` (PARAM: ${step.parameters})` : ''}`, { nodeId: node.id });
@@ -5185,6 +5202,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 								await this._persistAndNotifyNodeComponents(run, node);
 							}
 						}
+						markStepFinished(state, i, step.id, stepOutcome, Date.now());
+						this._notifyRunChanged(run);
 						break;
 					} catch (stepErr) {
 						if (this._cancelledRuns.has(run.runId) || run.status === 'stopped') {
@@ -5210,6 +5229,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						state.failedStepIndex = i;
 						state.failedStepId = step.id;
 						state.failedStepError = stepErr?.message || String(stepErr);
+						markStepFinished(state, i, step.id, { status: 'failed', error: state.failedStepError }, Date.now());
 						state.failedStage = `Step #${i + 1}: ${(step.label || step.expression || step.type || '').split('\n')[0].trim().slice(0, 60)}`;
 						throw stepErr;
 					}

@@ -8,6 +8,7 @@
  */
 
 import type { IWorkflowExecutionRun, WorkflowRunStatus } from './workflowExecutionModel.js';
+import { settleRunningSteps } from './capsuleRunState.js';
 
 /** A run that has not ended yet. */
 export function isActiveRunStatus(status: WorkflowRunStatus | string | undefined): boolean {
@@ -35,6 +36,10 @@ export function settleUnfinishedNodes(run: IWorkflowExecutionRun, reason: string
 	const completed = run.status === 'completed';
 	let changed = false;
 	for (const ns of Object.values(run.nodeStates || {})) {
+		// UI-126: a capsule still running when the run ended shows Stopped (Done for a completed run)
+		if (ns && settleRunningSteps(ns, completed, now)) {
+			changed = true;
+		}
 		if (ns && (ns.status === 'running' || ns.status === 'waiting_human')) {
 			ns.status = completed ? 'success' : 'pending';
 			ns.completedAt = ns.completedAt || now;

@@ -66,6 +66,7 @@ import { MainWorkspaceViewPane } from '../../workspacesExplorer/browser/workspac
 import { IWorkflowExecutionService, IWorkflowDisplayCard } from '../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 import { IPlacedLinkLabel, isManualLabelPosition, personLabelPosition, placeLinkLabels } from '../common/workflowLinkLabels.js';
+import { CAPSULE_RUN_CLASSES, resolveCapsuleRunState } from '../common/capsuleRunState.js';
 import { effectiveWaypoints, hasManualWaypoints, LinkRouteCache, routeLinks } from '../common/workflowLinkRouting.js';
 import { resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import {
@@ -6328,18 +6329,18 @@ export class WorkflowEditor extends EditorPane {
 		// 2.5 Failed Step Error Banner (if this exact capsule failed in the effective run)
 		const effRunForErr = this._getEffectiveRunForNode(node.id);
 		const nodeRunStateForErr = effRunForErr?.nodeStates?.[node.id];
-		const isThisFailedStep = Boolean(
-			nodeRunStateForErr?.status === 'failed' && (
-				nodeRunStateForErr.failedStepIndex !== undefined
-					? nodeRunStateForErr.failedStepIndex === stepIndex
-					: Boolean(nodeRunStateForErr.failedStepId && nodeRunStateForErr.failedStepId === step.id)
-			)
-		);
-		if (isThisFailedStep) {
+		// UI-126: matched by the step's pipeline index (`stepIndex` here is the 1-based number shown on the canvas)
+		const popPipelineIndex = node.pipeline ? node.pipeline.indexOf(step) : -1;
+		const popRunView = resolveCapsuleRunState(effRunForErr, nodeRunStateForErr, popPipelineIndex, step.id);
+		const isThisFailedStep = popRunView?.status === 'failed' || popRunView?.status === 'ignored';
+		if (isThisFailedStep && popRunView) {
 			const errSection = append(popover, $('.python-step-popover-error'));
-			append(errSection, $('div.python-step-popover-error-title', {}, `\u2717 Execution Error (Step #${stepIndex + 1}):`));
+			const errTitle = popRunView.status === 'ignored'
+				? `Step ${popPipelineIndex + 1} failed, but "Ignore error" is on, so the run went on.`
+				: `Step ${popPipelineIndex + 1} failed, so the node stopped here.`;
+			append(errSection, $('div.python-step-popover-error-title', {}, $('span.codicon.codicon-error'), ` ${errTitle}`));
 			const errValBox = append(errSection, $('pre.python-step-popover-error-val'));
-			errValBox.textContent = nodeRunStateForErr?.failedStepError || nodeRunStateForErr?.error || 'Step failed during execution.';
+			errValBox.textContent = popRunView.error || 'Step failed during execution.';
 		}
 
 		// 3. Runtime Output / Last Displayed Content section
@@ -9470,17 +9471,10 @@ export class WorkflowEditor extends EditorPane {
 		if (step.disabled) {
 			fnPill.classList.add('step-disabled');
 		}
-		const nodeStateForPill = activeRun?.nodeStates?.[node.id];
-		const isFailedCapsule = Boolean(
-			nodeStateForPill?.status === 'failed' && (
-				nodeStateForPill.failedStepIndex !== undefined
-					? nodeStateForPill.failedStepIndex === stepIndex
-					: Boolean(nodeStateForPill.failedStepId && nodeStateForPill.failedStepId === step.id)
-			)
-		);
-		if (isFailedCapsule) {
-			fnPill.classList.add('step-failed');
-		}
+		// UI-126: run state by the step's pipeline index (`stepIndex` is the 1-based number shown on the canvas)
+		const pillPipelineIndex = node.pipeline ? node.pipeline.indexOf(step) : -1;
+		const pillRunView = resolveCapsuleRunState(activeRun, activeRun?.nodeStates?.[node.id], pillPipelineIndex, step.id);
+		const isFailedCapsule = pillRunView?.status === 'failed';
 		const openStepEditor = () => {
 			if (step.component) {
 				this._openNodeComponentEditorModal(node, step);
@@ -9756,11 +9750,8 @@ export class WorkflowEditor extends EditorPane {
 		} else {
 			this._renderExpressionWithTicketBadges(pillContent, displayExpr, false);
 		}
-		if (isFailedCapsule) {
-			const errBadgePill = append(fnPill, $('span.fn-pill-error-badge', {}, '\u2717 FAILED'));
-			const errMsg = nodeStateForPill?.failedStepError || nodeStateForPill?.error || 'Execution failed';
-			errBadgePill.title = `Step #${stepIndex + 1} Failed: ${errMsg}`;
-			fnPill.title = `[FAILED at Step #${stepIndex + 1}]: ${errMsg}`;
+		if (isFailedCapsule && pillRunView) {
+			fnPill.title = `Step ${pillPipelineIndex + 1}: ${pillRunView.tooltip}`;
 		} else if (step.disabled) {
 			fnPill.title = `[Commented Out / Disabled] ${displayExpr}\n(Skipped during workflow execution. Double-click to edit or re-enable)`;
 		}
@@ -9812,6 +9803,36 @@ export class WorkflowEditor extends EditorPane {
 		};
 
 		return { pill: fnPill, textEl: pillContent };
+	}
+
+	/**
+	 * UI-126: shows the capsule's run progress in the node's latest pass (running now, done, failed, skipped, error
+	 * ignored, stopped, not run yet), from the same run as the node's own status badge.
+	 */
+	private _applyCapsuleRunState(capsuleEl: HTMLElement, node: IFlowchartNode, step: INodePipelineStep, pipelineIndex: number): void {
+		capsuleEl.classList.remove(...CAPSULE_RUN_CLASSES, 'step-failed');
+		for (const child of Array.from(capsuleEl.children)) {
+			if (child.classList.contains('capsule-run-icon')) {
+				child.remove();
+			}
+		}
+		delete capsuleEl.dataset.capsuleRun;
+		const run = this._getEffectiveRunForNode(node.id);
+		const runView = resolveCapsuleRunState(run, run?.nodeStates?.[node.id], pipelineIndex, step.id);
+		if (!runView) {
+			return;
+		}
+		capsuleEl.classList.add(runView.className);
+		if (runView.status === 'failed') {
+			capsuleEl.classList.add('step-failed');
+		}
+		capsuleEl.dataset.capsuleRun = runView.status;
+		if (runView.icon) {
+			const iconEl = $(`span.capsule-run-icon.codicon.codicon-${runView.icon}${runView.status === 'running' ? '.codicon-modifier-spin' : ''}`);
+			iconEl.title = `Step ${pipelineIndex + 1}: ${runView.tooltip}`;
+			iconEl.setAttribute('aria-label', iconEl.title);
+			capsuleEl.insertBefore(iconEl, capsuleEl.firstChild);
+		}
 	}
 
 	private _attachCapsuleDragReorder(
@@ -12380,11 +12401,13 @@ export class WorkflowEditor extends EditorPane {
 							};
 							nodeDom.capsules.push(badge);
 							this._attachCapsuleDragReorder(badge, badgesContainer, node, i, badgeText);
+							this._applyCapsuleRunState(badge, node, step, i);
 						} else if (step.type === 'call_function' || step.type === 'set_variable' || step.type === 'component' || step.component || step.expression) {
 							const { pill: fnPillEl, textEl: fnPillTextEl } = this._renderFunctionPill(badgesContainer, node, step, stepNumber);
 							nodeDom.pills.push(fnPillEl);
 							nodeDom.capsules.push(fnPillEl);
 							this._attachCapsuleDragReorder(fnPillEl, badgesContainer, node, i, fnPillTextEl);
+							this._applyCapsuleRunState(fnPillEl, node, step, i);
 						}
 					}
 				} else {

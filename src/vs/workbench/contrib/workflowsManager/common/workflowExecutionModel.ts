@@ -83,6 +83,23 @@ export interface IWorkflowHumanPrompt {
 	allowAiPress?: boolean;
 }
 
+/** UI-126: how one capsule (pipeline step) of a node did in the node's latest pass. */
+export type WorkflowStepRunStatus = 'running' | 'success' | 'failed' | 'skipped' | 'ignored' | 'stopped';
+
+export interface IWorkflowStepRunState {
+	status: WorkflowStepRunStatus;
+	/** The step's id when it ran (a capsule moved or replaced since then does not take this state). */
+	stepId?: string;
+	startedAt?: number;
+	completedAt?: number;
+	/** Attempt number (a step may be retried). */
+	attempt?: number;
+	/** `failed`: the error; `ignored`: the failure "Ignore error" let through. */
+	error?: string;
+	/** `skipped`: why it did not run, e.g. `disabled`. */
+	skipReason?: string;
+}
+
 export interface IWorkflowNodeExecutionState {
 	nodeId: string;
 	nodeLabel: string;
@@ -98,6 +115,11 @@ export interface IWorkflowNodeExecutionState {
 	failedStepId?: string;
 	failedStepError?: string;
 	failedStage?: string;
+	/**
+	 * UI-126: run state of each capsule (pipeline step) in this node's latest pass, keyed by pipeline index. Reset each
+	 * time the node starts (a loop iteration shows only its own pass); a step without an entry has not run in this pass.
+	 */
+	stepStates?: Record<number, IWorkflowStepRunState>;
 	executedTickets: IExecutedTicketRecord[];
 	waitingHumanPrompt?: IWorkflowHumanPrompt;
 	/**
