@@ -10,6 +10,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { parseBoardModeKeys, resolveRememberedTicketView, TicketView, ticketViewsOf, updateTicketViewKeys } from '../common/ticketBoardModel.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 /**
  * UI-116 / UI-117: the view switch of a ticket (Workflow / Details / Board). It sits at the top right of every view of a
@@ -32,7 +33,7 @@ import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 
 export const TICKET_VIEW_LABELS: { readonly [view in TicketView]: string } = { workflow: 'Workflow', details: 'Details', board: 'Board' };
 
-const TICKET_VIEW_ICONS: { readonly [view in TicketView]: ThemeIcon } = { workflow: Codicon.typeHierarchySub, details: Codicon.layoutPanelLeft, board: Codicon.project };
+const TICKET_VIEW_ICONS: { readonly [view in TicketView]: ThemeIcon } = { workflow: WORKFLOW_ICON, details: Codicon.layoutPanelLeft, board: Codicon.project };
 
 const TICKET_VIEW_TITLES: { readonly [view in TicketView]: string } = {
 	workflow: 'Workflow view: the workflow canvas',

@@ -21,6 +21,7 @@ import { closestPorts, IPlacedLinkLabel, linkPathData, placeLinkLabels, portCoor
 import { effectiveWaypoints, routeLinks } from '../../workflowsManager/common/workflowLinkRouting.js';
 import { CapsuleRunStatus, resolveCapsuleRunState } from '../../workflowsManager/common/capsuleRunState.js';
 import type { IWorkflowStepRunState } from '../../workflowsManager/common/workflowExecutionModel.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 // UI-118: the line geometry now lives in workflowsManager/common/workflowLinkLabels.ts (shared with the Workflow Editor)
 export { closestPorts, linkPathData, linkPointAt, orthogonalWaypoints, pointsToSvgPath, portCoords } from '../../workflowsManager/common/workflowLinkLabels.js';
@@ -173,7 +174,7 @@ const CAPSULE_THEMES: Record<string, ICapsuleTheme> = {
 	tts: { icon: Codicon.unmute, color: '#f87171', bg: 'rgba(239, 68, 68, 0.16)', border: 'rgba(248, 113, 113, 0.5)', textColor: '#fee2e2' },
 	media_player: { icon: Codicon.deviceCameraVideo, color: '#fbbf24', bg: 'rgba(245, 158, 11, 0.16)', border: 'rgba(251, 191, 36, 0.5)', textColor: '#fef3c7' },
 	voice_note: { icon: Codicon.mic, color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.14)', border: 'rgba(148, 163, 184, 0.38)', textColor: '#e2e8f0' },
-	sub_workflow: { icon: Codicon.layers, color: '#22d3ee', bg: 'rgba(6, 182, 212, 0.16)', border: 'rgba(34, 211, 238, 0.5)', textColor: '#cffafe' },
+	sub_workflow: { icon: WORKFLOW_ICON, color: '#22d3ee', bg: 'rgba(6, 182, 212, 0.16)', border: 'rgba(34, 211, 238, 0.5)', textColor: '#cffafe' },
 	ssh: { icon: Codicon.terminal, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', border: 'rgba(52, 211, 153, 0.5)', textColor: '#d1fae5' },
 	git: { icon: Codicon.gitMerge, color: '#a3e635', bg: 'rgba(132, 204, 22, 0.16)', border: 'rgba(163, 230, 53, 0.5)', textColor: '#ecfccb' },
 	python: { icon: Codicon.python, color: '#38bdf8', bg: 'rgba(14, 165, 233, 0.14)', border: 'rgba(56, 189, 248, 0.45)', textColor: '#e0f2fe' }
@@ -213,7 +214,7 @@ export function entityBadgeStyle(type?: string): { color: string; bg: string; ic
 		job: ['#fbbf24', 'rgba(251, 191, 36, 0.18)', Codicon.rocket],
 		task: ['#a78bfa', 'rgba(167, 139, 250, 0.18)', Codicon.checklist],
 		project: ['#60a5fa', 'rgba(96, 165, 250, 0.18)', Codicon.project],
-		workflow: ['#0d9488', 'rgba(13, 148, 136, 0.18)', Codicon.githubAction],
+		workflow: ['#0d9488', 'rgba(13, 148, 136, 0.18)', WORKFLOW_ICON],
 		agent: ['#38bdf8', 'rgba(56, 189, 248, 0.18)', Codicon.robot],
 		case: ['#f472b6', 'rgba(244, 114, 182, 0.18)', Codicon.beaker],
 		issue: ['#ef4444', 'rgba(239, 68, 68, 0.18)', Codicon.bug],

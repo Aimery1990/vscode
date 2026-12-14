@@ -88,7 +88,7 @@ suite('AnyAgent Web: the workflow canvas (ANYAG-0610 / UI-116)', () => {
 		assert.strictEqual(n.fetch.fill, 'rgba(56, 189, 248, 0.12)');
 		assert.strictEqual(n.check.stroke, '#0d9488');
 		assert.deepStrictEqual(n.fetch.capsules[0], { kind: 'ticket', icon: 'checklist', text: 'WF-0003', param: 'a=1', color: '#a78bfa', bg: 'rgba(167, 139, 250, 0.18)', border: '1px solid #a78bfa44', ticket_type: 'task' });
-		assert.strictEqual(n.sub.capsules[0].icon, 'layers');
+		assert.strictEqual(n.sub.capsules[0].icon, 'anyagent-workflow', 'UI-130: the Call Sub-Workflow capsule uses the Workflow icon');
 		assert.strictEqual(n.sub.capsules[0].text, 'clean_up = Clean up (Sub-Workflow)');
 		assert.deepStrictEqual(n.sub.open_tickets, [{ ticket_id: 'WF-0004', label: 'Open sub-workflow WF-0004', kind: 'sub_workflow' }]);
 		assert.deepStrictEqual(n.fetch.open_tickets, [{ ticket_id: 'WF-0003', label: 'Open ticket WF-0003', kind: 'ticket' }]);

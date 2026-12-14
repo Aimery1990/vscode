@@ -7,6 +7,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { CustomFieldType, ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import { QWEN_TTS_LANGUAGES } from '../../agentsManager/common/qwenTts.js';
 import { sortByComponentLabel } from './componentSort.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 /**
  * UI-79: the AI Prompt icon (a speech bubble with "AI"). Not a font glyph: media/componentCard.css draws it as a mask in
@@ -1964,7 +1965,7 @@ export const COMPONENT_SPECS = {
 	sub_workflow: {
 		type: 'sub_workflow',
 		displayName: 'Call Sub-Workflow',
-		icon: Codicon.layers,
+		icon: WORKFLOW_ICON,
 		category: 'composite',
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',

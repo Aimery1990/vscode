@@ -91,6 +91,7 @@ import { IWorkspacePin, isWorkspacePinned, orderByPins, parseWorkspacePins, pinW
 import { readTicketFileResolved } from './ticketFieldFiles.js';
 import { computeTicketRevealPath, describeRevealHiddenByFilter, WORKSPACES_AUTO_REVEAL_SETTING } from '../common/ticketReveal.js';
 import { buildPrunedTicketTree, describeSearchResult, findExactIdMatch, findMatchRange, GO_TO_TICKET_COMMAND_ID, IPrunedTicketTree, ITicketSearchEntry, ITicketSearchResult, normalizeTicketQuery, searchTickets, splitHighlight, TICKET_SEARCH_DEBOUNCE_MS, TICKET_SEARCH_MIN_QUERY_LENGTH } from '../common/ticketSearch.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 function getTicketTypeBadge(type: string, customModulesMap?: Map<string, { color: string; icon: ThemeIcon }>): { color: string; bg: string } {
 	const t = (type || 'task').toLowerCase();
@@ -2500,7 +2501,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					badgeBg = 'rgba(167, 139, 250, 0.2)';
 					badgeFg = '#a78bfa';
 				} else if (ws.detectedType === 'workflow') {
-					wsIcon = append(headerLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.githubAction)));
+					wsIcon = append(headerLeft, $('span' + ThemeIcon.asCSSSelector(WORKFLOW_ICON)));
 					wsIcon.style.color = '#0d9488';
 					badgeText = 'WORKFLOW';
 					badgeBg = 'rgba(13, 148, 136, 0.2)';
@@ -4482,7 +4483,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				{ type: 'job', label: 'Job', icon: Codicon.briefcase, color: '#fbbf24', bg: 'rgba(251, 191, 36, 0.18)' },
 				{ type: 'task', label: 'Task', icon: Codicon.tasklist, color: '#a78bfa', bg: 'rgba(167, 139, 250, 0.18)' },
 				{ type: 'project', label: 'Project', icon: Codicon.project, color: '#60a5fa', bg: 'rgba(96, 165, 250, 0.18)' },
-				{ type: 'workflow', label: 'Workflow', icon: Codicon.githubAction, color: '#0d9488', bg: 'rgba(13, 148, 136, 0.18)' },
+				{ type: 'workflow', label: 'Workflow', icon: WORKFLOW_ICON, color: '#0d9488', bg: 'rgba(13, 148, 136, 0.18)' },
 				{ type: 'case', label: 'Case', icon: Codicon.checklist, color: '#f472b6', bg: 'rgba(244, 114, 182, 0.18)' },
 				{ type: 'issue', label: 'Issue', icon: Codicon.bug, color: '#ef4444', bg: 'rgba(239, 68, 68, 0.18)' },
 				{ type: 'analysis', label: 'Analysis', icon: Codicon.graph, color: '#34d399', bg: 'rgba(52, 211, 153, 0.18)' },
@@ -4496,7 +4497,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				'job': Codicon.briefcase,
 				'task': Codicon.tasklist,
 				'project': Codicon.project,
-				'workflow': Codicon.githubAction,
+				'workflow': WORKFLOW_ICON,
 				'case': Codicon.checklist,
 				'issue': Codicon.bug,
 				'analysis': Codicon.graph,

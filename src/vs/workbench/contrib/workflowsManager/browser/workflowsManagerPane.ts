@@ -35,6 +35,7 @@ import { createWorkflowDialog } from './workflowEditorDialog.js';
 import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { VIEW_ID } from '../../files/common/files.js';
+import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 
 export class WorkflowsManagerPane extends ViewPane {
 	private containerEl?: HTMLElement;
@@ -223,7 +224,7 @@ export class WorkflowsManagerPane extends ViewPane {
 		if (filtered.length === 0) {
 			const placeholder = append(listBody, $('.workflows-empty-placeholder'));
 
-			const icon = append(placeholder, $('.placeholder-icon' + ThemeIcon.asCSSSelector(Codicon.githubAction)));
+			const icon = append(placeholder, $('.placeholder-icon' + ThemeIcon.asCSSSelector(WORKFLOW_ICON)));
 			icon.style.color = '#0d9488';
 
 			const text = append(placeholder, $('.placeholder-text'));
@@ -283,7 +284,7 @@ export class WorkflowsManagerPane extends ViewPane {
 		const header = append(card, $('.card-header'));
 		const left = append(header, $('.card-left'));
 
-		const icon = append(left, $('span' + ThemeIcon.asCSSSelector(Codicon.githubAction)));
+		const icon = append(left, $('span' + ThemeIcon.asCSSSelector(WORKFLOW_ICON)));
 		icon.style.fontSize = '13px';
 		icon.style.color = workflow.isMissing ? '#ef4444' : '#0d9488';
 

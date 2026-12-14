@@ -4,12 +4,9 @@
 
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../common/editor.js';
-import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
-import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
-
-const workflowEditorIcon = registerIcon('workflow-editor-label-icon', Codicon.githubAction, 'Icon of the workflow editor label.');
+import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 
 export class WorkflowEditorInput extends EditorInput {
 	static readonly ID = 'workbench.input.workflowEditor';
@@ -46,7 +43,7 @@ export class WorkflowEditorInput extends EditorInput {
 	}
 
 	override getIcon(): ThemeIcon {
-		return workflowEditorIcon;
+		return WORKFLOW_ICON;
 	}
 
 	override matches(other: EditorInput | IUntypedEditorInput): boolean {

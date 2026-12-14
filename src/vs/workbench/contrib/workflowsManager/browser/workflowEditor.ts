@@ -90,6 +90,7 @@ import {
 	isWorkflowRecord,
 	IWorkflowRecord
 } from '../common/workflowExecutionModel.js';
+import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 
 export interface INodeVariable {
 	name: string;
@@ -465,7 +466,7 @@ function getEntityBadgeStyle(type?: string): { color: string; bg: string; icon: 
 		case 'project':
 			return { color: '#60a5fa', bg: 'rgba(96, 165, 250, 0.18)', icon: Codicon.project };
 		case 'workflow':
-			return { color: '#0d9488', bg: 'rgba(13, 148, 136, 0.18)', icon: Codicon.githubAction };
+			return { color: '#0d9488', bg: 'rgba(13, 148, 136, 0.18)', icon: WORKFLOW_ICON };
 		case 'case':
 			return { color: '#f472b6', bg: 'rgba(244, 114, 182, 0.18)', icon: Codicon.beaker };
 		case 'issue':
@@ -511,7 +512,7 @@ const WF_COMPONENT_CAPSULE_THEMES: Record<string, IWfCapsuleTheme> = {
 	tts: { icon: Codicon.unmute, color: '#f87171', bg: 'rgba(239, 68, 68, 0.16)', border: 'rgba(248, 113, 113, 0.5)', textColor: '#fee2e2' },
 	media_player: { icon: Codicon.deviceCameraVideo, color: '#fbbf24', bg: 'rgba(245, 158, 11, 0.16)', border: 'rgba(251, 191, 36, 0.5)', textColor: '#fef3c7' },
 	voice_note: { icon: Codicon.mic, color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.14)', border: 'rgba(148, 163, 184, 0.38)', textColor: '#e2e8f0' },
-	sub_workflow: { icon: Codicon.layers, color: '#22d3ee', bg: 'rgba(6, 182, 212, 0.16)', border: 'rgba(34, 211, 238, 0.5)', textColor: '#cffafe' },
+	sub_workflow: { icon: WORKFLOW_ICON, color: '#22d3ee', bg: 'rgba(6, 182, 212, 0.16)', border: 'rgba(34, 211, 238, 0.5)', textColor: '#cffafe' },
 	ssh: { icon: Codicon.terminal, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', border: 'rgba(52, 211, 153, 0.5)', textColor: '#d1fae5' },
 	git: { icon: Codicon.gitMerge, color: '#a3e635', bg: 'rgba(132, 204, 22, 0.16)', border: 'rgba(163, 230, 53, 0.5)', textColor: '#ecfccb' },
 	python: { icon: Codicon.python, color: '#38bdf8', bg: 'rgba(14, 165, 233, 0.14)', border: 'rgba(56, 189, 248, 0.45)', textColor: '#e0f2fe' }
@@ -5959,7 +5960,7 @@ export class WorkflowEditor extends EditorPane {
 			tts: { label: 'O2 TTS', icon: Codicon.unmute, color: '#f87171', bg: 'rgba(239, 68, 68, 0.16)', border: 'rgba(248, 113, 113, 0.45)' },
 			media_player: { label: 'MP3 / MP4 PLAYER', icon: Codicon.deviceCameraVideo, color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.16)', border: 'rgba(251, 191, 36, 0.45)' },
 			voice_note: { label: 'VOICE NOTE', icon: Codicon.mic, color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.14)', border: 'rgba(148, 163, 184, 0.35)' },
-			sub_workflow: { label: 'CALL SUB-WORKFLOW', icon: Codicon.layers, color: '#22d3ee', bg: 'rgba(6, 182, 212, 0.16)', border: 'rgba(34, 211, 238, 0.45)' },
+			sub_workflow: { label: 'CALL SUB-WORKFLOW', icon: WORKFLOW_ICON, color: '#22d3ee', bg: 'rgba(6, 182, 212, 0.16)', border: 'rgba(34, 211, 238, 0.45)' },
 			ssh: { label: 'SSH TERMINAL', icon: Codicon.terminal, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', border: 'rgba(52, 211, 153, 0.45)' },
 			git: { label: 'GIT BRANCH', icon: Codicon.gitMerge, color: '#a3e635', bg: 'rgba(132, 204, 22, 0.16)', border: 'rgba(163, 230, 53, 0.45)' },
 			create_tickets: { label: 'CREATE TICKETS', icon: Codicon.add, color: '#c084fc', bg: 'rgba(168, 85, 247, 0.16)', border: 'rgba(192, 132, 252, 0.45)' },
@@ -10908,7 +10909,7 @@ export class WorkflowEditor extends EditorPane {
 			title: 'Sub-Workflow tickets (type sub_workflow): click a name to show / hide its own canvas (to view and edit it); drag it onto a node (or select a node and press +) to call it by its ticket ID'
 		})) as HTMLButtonElement;
 		append(libToggle, $('span' + ThemeIcon.asCSSSelector(this._outlineLibraryOpen ? Codicon.chevronDown : Codicon.chevronRight)));
-		append(libToggle, $('span' + ThemeIcon.asCSSSelector(Codicon.layers)));
+		append(libToggle, $('span' + ThemeIcon.asCSSSelector(WORKFLOW_ICON)));
 		append(libToggle, $('span', {}, `Sub-Workflow Library (${allSubs.length}${otherSubs.length > 0 ? ` + ${otherSubs.length} from other workflows` : ''})`));
 		libToggle.onclick = () => {
 			this._outlineLibraryOpen = !this._outlineLibraryOpen;
@@ -11452,7 +11453,7 @@ export class WorkflowEditor extends EditorPane {
 			key: itemKey,
 			label,
 			meta: isRecursive ? `${meta} · recursive call` : meta,
-			icon: Codicon.layers,
+			icon: WORKFLOW_ICON,
 			theme: this._outlineThemeOf('sub_workflow'),
 			disabled,
 			children: isRecursive ? undefined : () => {
@@ -17889,7 +17890,7 @@ export class WorkflowEditor extends EditorPane {
 						codicon = Codicon.graph;
 						color = '#34d399';
 					} else if (lower === 'workflow') {
-						codicon = Codicon.githubAction;
+						codicon = WORKFLOW_ICON;
 						color = '#0d9488';
 					} else {
 						const v = getWorkflowEntityTypeVisual(imp.type);

@@ -22,6 +22,7 @@ import { WorkflowNotebookEditorInput } from './workflowNotebookEditor.js';
 import { INodePipelineStep, INodeVariable, WorkflowEditor } from './workflowEditor.js';
 import { IWorkflowDisplayCard } from '../common/workflowExecutionService.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 
 /** Flowchart data model of an open {@link WorkflowEditor} (its non-exported `IFlowchartData`). */
 export type IFlowchartData = WorkflowEditor['_data'];
@@ -2211,7 +2212,7 @@ export class WorkflowPythonEditorBridge {
 
 		const openWfBtn = append(syncBox, $('div.workflow-py-toolbox-open-wf-btn'));
 		openWfBtn.title = 'Switch to Visual Workflow Editor';
-		append(openWfBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.typeHierarchySub)));
+		append(openWfBtn, $('span' + ThemeIcon.asCSSSelector(WORKFLOW_ICON)));
 		append(openWfBtn, $('span.sync-label', {}, 'Visual Workflow'));
 		openWfBtn.onmousedown = (e) => e.preventDefault();
 		openWfBtn.onclick = async (e) => {

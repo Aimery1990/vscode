@@ -11,6 +11,7 @@ import { getDefaultCustomModuleColor, ICustomModule, resolveCustomModuleIcon } f
 import { getLabelColor, ITicketLabelDefinition } from '../common/ticketLabels.js';
 import { STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { CanonicalStatusCategory } from '../common/workspacesExplorer.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 /**
  * The pieces of a Workspaces tree ticket row (UI-48: shared by the tree and the "Run Ticket and Its Children" tab):
@@ -74,7 +75,7 @@ const BUILT_IN_TYPE_VISUALS: { readonly [type: string]: { readonly icon: ThemeIc
 	case: { icon: Codicon.beaker, color: '#f472b6' },
 	issue: { icon: Codicon.bug, color: '#ef4444' },
 	analysis: { icon: Codicon.graph, color: '#34d399' },
-	workflow: { icon: Codicon.githubAction, color: '#0d9488' },
+	workflow: { icon: WORKFLOW_ICON, color: '#0d9488' },
 	note: { icon: Codicon.book, color: '#2dd4bf' },
 };
 

@@ -8,6 +8,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 export type EntityType = 'workspace' | 'job' | 'project' | 'task' | 'workflow' | 'case' | 'agent' | 'issue' | 'analysis' | 'folder' | 'file' | string;
 
@@ -1230,7 +1231,8 @@ export const CUSTOM_MODULE_ICON_LIBRARY: ICustomModuleIconOption[] = [
 	{ id: 'project', label: 'Project', icon: Codicon.project },
 	{ id: 'checklist', label: 'Checklist / Task', icon: Codicon.checklist },
 	{ id: 'tasklist', label: 'Tasklist', icon: Codicon.tasklist },
-	{ id: 'github-action', label: 'Workflow', icon: Codicon.githubAction },
+	// UI-130: `github-action` stays the stored id (templates keep it); it draws the one Workflow icon
+	{ id: 'github-action', label: 'Workflow', icon: WORKFLOW_ICON },
 	{ id: 'robot', label: 'AI Agent', icon: Codicon.robot },
 	{ id: 'beaker', label: 'Beaker / Case', icon: Codicon.beaker },
 	{ id: 'bug', label: 'Bug / Issue', icon: Codicon.bug },
@@ -1306,7 +1308,7 @@ const SYSTEM_MODULE_DEFAULT_ICONS: Record<string, ThemeIcon> = {
 	'job': Codicon.rocket,
 	'project': Codicon.project,
 	'task': Codicon.checklist,
-	'workflow': Codicon.githubAction,
+	'workflow': WORKFLOW_ICON,
 	'case': Codicon.beaker,
 	'issue': Codicon.bug,
 	'analysis': Codicon.graph,
@@ -1317,7 +1319,9 @@ const SYSTEM_MODULE_DEFAULT_ICONS: Record<string, ThemeIcon> = {
 export function getDefaultCustomModuleIconId(typeId?: string): string {
 	const lower = (typeId || '').trim().toLowerCase();
 	if (lower && SYSTEM_MODULE_DEFAULT_ICONS[lower]) {
-		return SYSTEM_MODULE_DEFAULT_ICONS[lower].id;
+		// the icon library's id for it (UI-130: the Workflow icon is stored as its library id `github-action`)
+		const icon = SYSTEM_MODULE_DEFAULT_ICONS[lower];
+		return CUSTOM_MODULE_ICON_LIBRARY.find(item => item.icon.id === icon.id)?.id ?? icon.id;
 	}
 	return DEFAULT_CUSTOM_MODULE_ICON_ID;
 }

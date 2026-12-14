@@ -46,6 +46,7 @@ import { addTicketPathToTag, buildTicketFocusPrompt, describeTicketContextMismat
 import { AGENT_FOCUS_VIEW_LABELS, AgentFocusView, buildFocusContextBlock, buildFocusContextPrompt, describeSelectionChip, describeTabChip, IAgentFocusSelection, IAgentTabFocus } from '../common/agentFocusContext.js';
 import { AgentFocusTracker } from './agentFocusTracker.js';
 import { Emitter } from '../../../../base/common/event.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 interface IAttachment {
 	name: string;
@@ -2282,7 +2283,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 	}
 
-	private static readonly VIEW_ICONS: { readonly [view in AgentFocusView]: ThemeIcon } = { workflow: Codicon.typeHierarchySub, details: Codicon.layoutPanelLeft, board: Codicon.project };
+	private static readonly VIEW_ICONS: { readonly [view in AgentFocusView]: ThemeIcon } = { workflow: WORKFLOW_ICON, details: Codicon.layoutPanelLeft, board: Codicon.project };
 
 	/** CI-147: the chips above the input: the current tab (pin, remove) and the selection in it (remove). */
 	private renderFocusChips(): void {

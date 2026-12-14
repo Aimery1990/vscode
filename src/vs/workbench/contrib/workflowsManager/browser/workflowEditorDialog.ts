@@ -27,6 +27,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { WorkflowEditorInput } from './workflowEditorInput.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 
 interface IWorkflowProbeResult {
 	isExisting: boolean;
@@ -222,7 +223,7 @@ export async function createWorkflowDialog(
 		const modalTitle = append(modalHeader, $('div', {
 			style: 'font-weight: 600; font-size: 15px; color: var(--vscode-foreground, #ffffff); display: flex; align-items: center; gap: 8px; font-family: inherit;'
 		}));
-		const flowIcon = append(modalTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.githubAction)));
+		const flowIcon = append(modalTitle, $('span' + ThemeIcon.asCSSSelector(WORKFLOW_ICON)));
 		flowIcon.style.color = 'var(--vscode-charts-blue, #38bdf8)';
 		flowIcon.style.fontSize = '16px';
 		const titleTextEl = append(modalTitle, $('span', {}, 'Create New Workflow'));

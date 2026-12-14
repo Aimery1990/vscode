@@ -21,6 +21,7 @@ import { aiWorkflowCardTypes, applyWorkflowEdits, checkWorkflowGraph, describeWo
 import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite } from '../workflowCanvasLockGuard.js';
+import { WORKFLOW_ICON } from '../../common/workflowIcon.js';
 
 /*
  * CI-144 (ANYAG-0628): the AI reads, builds and changes a workflow's canvas:
@@ -165,7 +166,7 @@ export class GetWorkflowTool implements IToolImpl {
 			modelDescription: 'Read the canvas of a workflow ticket (or Sub-Workflow ticket) from its file; nothing needs to be open on screen and nothing is changed. Returns: kind (workflow / sub_workflow), locked (true: the canvas is locked and cannot be changed until a person unlocks it), start_node (the id of the Start node or null), settings (workflow tickets: run_folders: true when each run puts its results in its own folder run-NNN_date_time under the workflow ticket; change it with anyagent_edit_workflow set_workflow_settings), nodes (id, title, shape: start / end / step / decision / rect / circle, description: the plain words of what the step should do, position {x, y}, size, cards: the components of the node in run order, each {id, title, type, variable: its output variable, settings: its key settings (secrets masked), disabled, ignore_error}, other_steps: older Python lines or variable steps that are not cards, variables: the node variables {name, initial_value, expression}, imported_tickets, waits_for_person: true when the node has an Action Buttons card, where every run stops until a person clicks a button), links (id, from, to, condition) and warnings (unreachable nodes, dead ends, loops without an exit, missing Start, links to missing nodes, steps described as needing a person (approve, review, confirm ...) that have no Action Buttons card so runs do not stop there, cards missing a required setting, two cards with the same variable). Read it before you change a canvas with anyagent_edit_workflow, and to explain what a workflow does.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
-			icon: Codicon.typeHierarchy,
+			icon: WORKFLOW_ICON,
 			inputSchema: {
 				type: 'object',
 				properties: {

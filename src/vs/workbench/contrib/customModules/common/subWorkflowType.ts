@@ -2,9 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { WORKFLOW_TICKET_COLOR } from '../../entityPersistence/common/entityPersistence.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 /**
  * The `sub_workflow` ticket type (CI-23). A Sub-Workflow ticket is an independent workflow: it has its own canvas
@@ -31,11 +31,12 @@ export function isSubWorkflowTicketType(ticketType: string | undefined | null): 
 }
 
 /**
- * The look of Sub-Workflow tickets (UI-10): the Workflow color with a sub-workflow icon. It follows from the ticket
- * type alone (never stored per ticket), so every existing Sub-Workflow ticket shows it.
+ * The look of Sub-Workflow tickets (UI-10): the Workflow color and (UI-130) the one Workflow icon, since a Sub-Workflow
+ * ticket is a workflow. It follows from the ticket type alone (never stored per ticket), so every existing Sub-Workflow
+ * ticket shows it.
  */
 export const SUB_WORKFLOW_TICKET_COLOR = WORKFLOW_TICKET_COLOR;
-export const SUB_WORKFLOW_TICKET_ICON: ThemeIcon = Codicon.typeHierarchySub;
+export const SUB_WORKFLOW_TICKET_ICON: ThemeIcon = WORKFLOW_ICON;
 
 /** The Sub-Workflow look for a Sub-Workflow ticket type (any spelling); `undefined` for every other type. */
 export function getSubWorkflowTicketVisual(ticketType: string | undefined | null): { color: string; icon: ThemeIcon } | undefined {

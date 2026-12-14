@@ -1,0 +1,20 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * UI-130 (ANYAG-0674): the Workflow icon (WORKFLOW_ICON in ../../common/workflowIcon.ts), drawn as a mask in the current
+ * text colour wherever the codicon class codicon-anyagent-workflow is rendered: tree rows, tabs, the activity bar,
+ * buttons, chips, capsules and $(anyagent-workflow) labels. The mask is WORKFLOW_ICON_SVG with < and > escaped.
+ */
+.codicon.codicon-anyagent-workflow::before,
+.codicon-anyagent-workflow::before {
+	content: '' !important;
+	display: inline-block;
+	width: 1em;
+	height: 1em;
+	vertical-align: -0.125em;
+	background-color: currentColor;
+	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1' stroke-linecap='round'%3E%3Ccircle cx='3' cy='8' r='1.75'/%3E%3Ccircle cx='13' cy='3' r='1.75'/%3E%3Ccircle cx='13' cy='13' r='1.75'/%3E%3Cpath d='M4.57 7.22 11.43 3.78M4.57 8.78 11.43 12.22'/%3E%3C/svg%3E") no-repeat center / contain;
+	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1' stroke-linecap='round'%3E%3Ccircle cx='3' cy='8' r='1.75'/%3E%3Ccircle cx='13' cy='3' r='1.75'/%3E%3Ccircle cx='13' cy='13' r='1.75'/%3E%3Cpath d='M4.57 7.22 11.43 3.78M4.57 8.78 11.43 12.22'/%3E%3C/svg%3E") no-repeat center / contain;
+}

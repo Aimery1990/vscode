@@ -24,6 +24,7 @@ import { findTicketIdMentions, splitTicketIdMentions, ticketIdMentionAt, uniqueT
 import { ITicketSearchEntry } from '../common/ticketSearch.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 /**
  * Clickable ticket ID mentions (UI-31).
@@ -64,7 +65,7 @@ const BUILT_IN_TYPE_ICONS: Readonly<Record<string, ThemeIcon>> = {
 	case: Codicon.beaker,
 	issue: Codicon.bug,
 	analysis: Codicon.graph,
-	workflow: Codicon.githubAction,
+	workflow: WORKFLOW_ICON,
 	note: Codicon.book,
 	[FREESTYLE_TICKET_TYPE]: Codicon.edit,
 };

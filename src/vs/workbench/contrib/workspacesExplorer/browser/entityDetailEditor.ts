@@ -170,6 +170,7 @@ import { MediaSubtitlesPanel } from './mediaSubtitles/mediaSubtitlesPanel.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { ATTACHMENT_DOWNLOAD_LABEL, ATTACHMENT_DOWNLOAD_TOOLTIP, ATTACHMENT_OPEN_TOOLTIP, attachmentOpenKind, isPlainAttachmentName } from '../common/ticketAttachmentOpen.js';
 import { IMediaSubtitleStore, readMediaSubtitleDocument, writeMediaSubtitleDocument } from '../../voiceModels/browser/mediaSubtitleJob.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 const ttPolicy = createTrustedTypesPolicy('entityDetailEditor', { createHTML: (value: string) => value })
 	|| createTrustedTypesPolicy('htmlToMarkdown', { createHTML: (value: string) => value });
@@ -23498,7 +23499,7 @@ ${rawErr}
 					),
 					...(sw.id ? [
 						$<HTMLButtonElement>('button.btn-secondary.wf-step-open-subworkflow', { type: 'button', 'data-sub-workflow-id': textOf(String(sw.id)), style: 'display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; font-size: 11px; border-radius: 5px; cursor: pointer;' },
-							part('codicon', $('span.codicon.codicon-type-hierarchy-sub', { style: 'font-size: 12px;' })),
+							part('codicon', $('span' + ThemeIcon.asCSSSelector(WORKFLOW_ICON), { style: 'font-size: 12px;' })),
 							$('span', undefined, 'Show flowchart')
 						)
 					] : [])
@@ -26584,7 +26585,7 @@ ${rawErr}
 			),
 			...(wfNode ? [
 				$('div', { style: 'display: flex; align-items: center; gap: 10px; padding: 10px 16px; margin-bottom: 18px; border-radius: 8px; background: linear-gradient(90deg, rgba(45, 212, 191, 0.14) 0%, rgba(56, 189, 248, 0.08) 100%); border: 1px solid rgba(45, 212, 191, 0.35);' },
-					part('codicon', $('span.codicon.codicon-type-hierarchy-sub', { style: 'font-size: 16px; color: #2dd4bf;' })),
+					part('codicon', $('span' + ThemeIcon.asCSSSelector(WORKFLOW_ICON), { style: 'font-size: 16px; color: #2dd4bf;' })),
 					$('div', { style: 'display: flex; flex-direction: column; gap: 2px; min-width: 0;' },
 						$('span', { style: 'font-size: 11.5px; font-weight: 700; color: #2dd4bf; letter-spacing: 0.04em; text-transform: uppercase;' },
 							'Workflow Node'

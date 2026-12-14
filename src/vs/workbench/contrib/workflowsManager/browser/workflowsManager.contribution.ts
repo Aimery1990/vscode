@@ -6,7 +6,6 @@ import { localize, localize2 } from '../../../../nls.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewsRegistry, ViewContainer, ViewContainerLocation, IViewDescriptor } from '../../../common/views.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -48,6 +47,8 @@ import './restoreTabsPrompt.js';
 import './runTicketCommands.js';
 import './ticketAutoRunner.js';
 import './runRecords.contribution.js';
+import { WORKFLOW_ICON } from '../common/workflowIcon.js';
+import './media/workflowIcon.css';
 
 export const WORKFLOWS_MANAGER_VIEWLET_ID = 'workbench.view.workflowsManager';
 
@@ -57,12 +58,8 @@ registerSingleton(IWorkflowExecutionService, WorkflowExecutionService, Instantia
 registerSingleton(ITicketWorkflowRuntimeService, TicketWorkflowRuntime, InstantiationType.Delayed);
 registerSingleton(IHumanDecisionService, HumanDecisionService, InstantiationType.Delayed);
 
-// 2. Register Icon (GithubAction is the unified Workflow Icon)
-const workflowsManagerIcon = registerIcon(
-	'workflows-manager-view-icon',
-	Codicon.githubAction,
-	localize('workflowsManagerIcon', 'View icon of the Workflows Manager view.')
-);
+// 2. The view icon: the one Workflow icon (UI-130)
+const workflowsManagerIcon = WORKFLOW_ICON;
 
 // 3. Register View Container (order: 3)
 const viewContainer: ViewContainer = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({

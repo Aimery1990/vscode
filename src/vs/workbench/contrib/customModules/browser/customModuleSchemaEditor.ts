@@ -96,6 +96,7 @@ import { showTemplateMergePanel } from '../../workspacesExplorer/browser/templat
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 
 /**
@@ -7412,7 +7413,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const subTitle = append(subHeader, $('div', {
 						style: 'font-size: 11.5px; font-weight: 600; color: #22d3ee; display: inline-flex; align-items: center; gap: 6px;'
 					}));
-					append(subTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.layers)));
+					append(subTitle, $('span' + ThemeIcon.asCSSSelector(WORKFLOW_ICON)));
 					append(subTitle, $('span', {}, `Sub-Workflow: ${field.subWorkflowName || field.subWorkflowId || '(unlinked)'}`));
 					// Template designer (CI-38): pick the sub_workflow ticket on the card; outputs below stay read-only
 					const isTemplateCard = !(this.input instanceof CustomModuleSchemaEditorInput && this.input.isFlowchartNodeMode);
