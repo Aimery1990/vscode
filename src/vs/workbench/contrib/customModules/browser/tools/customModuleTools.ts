@@ -948,7 +948,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					}
 
 					if (fieldType === 'table') {
-						cleanField.tableDbEngine = 'sqlite';
+						// CI-150: the author's "In-Ticket JSON Only" (engine 'none') is a setting of the template: kept
+						cleanField.tableDbEngine = cleanField.tableDbEngine === 'none' ? 'none' : 'sqlite';
 						if (f.tableDbPath !== undefined) {
 							cleanField.tableDbPath = String(f.tableDbPath).trim();
 						} else if (!cleanField.tableDbPath) {

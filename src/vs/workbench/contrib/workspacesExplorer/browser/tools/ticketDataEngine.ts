@@ -2839,7 +2839,7 @@ export class TicketDataEngine {
 			const propMatch = content.match(propRegex);
 
 			// CI-136: a Data Table card with no rows stored yet: '/add' writes its JSON value {columns, rows} (the
-			// template's columns, plus a TEXT column for each new key), never a Markdown block
+			// template's columns and rows, plus a TEXT column for each new key), never a Markdown block
 			if (field?.type === 'table' && !(propMatch && propMatch[2].trim().startsWith('{'))) {
 				const rowsToAdd = (Array.isArray(val) ? val : [val]).filter((r): r is IJsonObject => !!r && typeof r === 'object' && !Array.isArray(r));
 				if (rowsToAdd.length === 0) {
@@ -2856,7 +2856,11 @@ export class TicketDataEngine {
 						}
 					}
 				}
-				return this._writeCustomLine(content, listKey, JSON.stringify({ columns, rows: rowsToAdd }), propRegex, !!propMatch);
+				// CI-150: the rows the ticket shows until it has its own are its template's (the copy in its snapshot): the new
+				// rows go after them (a table bound to a SQLite file keeps its rows in that file, as before)
+				const boundToFile = (field.tableDbEngine || 'sqlite') === 'sqlite' && !!String(field.tableDbPath ?? '').trim();
+				const defaultRows: IJsonObject[] = !boundToFile && Array.isArray(field.tableRows) ? JSON.parse(JSON.stringify(field.tableRows)) : [];
+				return this._writeCustomLine(content, listKey, JSON.stringify({ columns, rows: [...defaultRows, ...rowsToAdd] }), propRegex, !!propMatch);
 			}
 
 			// Check if listKey is a Data Table JSON object ({ columns, rows, ... })

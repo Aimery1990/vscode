@@ -6,7 +6,7 @@ import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
-import { ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
+import { ICustomField, ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { ICustomModulesService } from '../../common/customModules.js';
 import { GenerateCustomModuleTool } from '../../browser/tools/customModuleTools.js';
@@ -156,5 +156,27 @@ suite('ANYAG-0371 generateCustomModule: ignored inputs are visible, the result n
 		assert.strictEqual(fields.find(f => f.id === 'jobs')?.tableAutoWriteDb, false);
 		assert.strictEqual(fields.find(f => f.id === 'auto_jobs')?.tableAutoWriteDb, true);
 		assert.strictEqual(fields.find(f => f.id === 'old_jobs')?.tableAutoWriteDb, undefined, 'an existing card is not rewritten');
+	});
+
+	test('CI-150: a save keeps the data and settings the author left in the template (audio, rows, cached rows, response, model, In-Ticket JSON Only)', async () => {
+		const audio = `data:audio/wav;base64,${'UklGRg'.repeat(100)}`;
+		const rows = [{ job: 'Author row' }];
+		const template: ICustomModule = {
+			...savedTemplate(), fields: [...savedTemplate().fields!,
+			{ id: 'speak', label: 'Speak', type: 'tts', ttsVoice: 'Kore', ttsAudioDataUrl: audio },
+			{ id: 'jobs', label: 'Jobs', type: 'table', tableDbEngine: 'none', tableRows: rows, lastQueryRows: rows } as ICustomField,
+			{ id: 'api', label: 'API', type: 'http_request', httpResponseBody: '{"a":1}', httpResponseStatus: 200 } as ICustomField,
+			{ id: 'ask', label: 'Ask', type: 'prompt', targetProvider: 'openai', targetModel: 'gpt-4o-mini' }]
+		};
+		const { tool, saved } = createTool([template]);
+		const res = await invoke(tool, { module_id: 'expense', description: 'changed', auto_open: false, fields: template.fields!.filter(f => f.id !== 'title').map(f => ({ id: f.id, label: f.label, type: f.type })) });
+		assert.ok(!res.toolResultError, String(res.toolResultError));
+		const byId = Object.fromEntries(saved[0][0].fields!.map(f => [f.id, f as ICustomField & Record<string, unknown>]));
+		assert.strictEqual(byId.speak.ttsAudioDataUrl, audio);
+		assert.strictEqual(byId.jobs.tableDbEngine, 'none');
+		assert.deepStrictEqual(byId.jobs.tableRows, rows);
+		assert.deepStrictEqual(byId.jobs.lastQueryRows, rows);
+		assert.strictEqual(byId.api.httpResponseBody, '{"a":1}');
+		assert.strictEqual(byId.ask.targetModel, 'gpt-4o-mini');
 	});
 });

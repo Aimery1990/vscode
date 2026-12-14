@@ -240,6 +240,21 @@ suite('CI-136 ticket tools: code does what the tool reference says (B1)', () => 
 		assert.ok(!(await read('CIX-0002')).includes('Item '), 'no Markdown block');
 	});
 
+	test('CI-150: /add on a Data Table the ticket has no rows of yet keeps the template\'s rows (the ones the ticket shows) first', async () => {
+		const tplUri = URI.joinPath(ws, '.agents', 'entity_type', 'cix.yaml');
+		const ledgerOf = async () => JSON.parse(((await engine.getTicketDataForTool('CIX-0000', 'CIX-0002')).self_defined_data as Record<string, string>).Ledger);
+		await write(tplUri, stringifyYaml({ id: 'cix', name: 'Cix', fields: FIELDS.map(f => f.id === 'ledger' ? { ...f, tableDbEngine: 'none', tableRows: [{ id: 1, amount: 10 }, { id: 2, amount: 20 }] } as ICustomField : f) }));
+		const tplBefore = (await fileService.readFile(tplUri)).value.toString();
+		await engine.updateTicket({ workspace_id: 'CIX-0000', ticket_id: 'CIX-0002', updates: { '/Custom/Ledger/add': { id: 3, amount: 30 } }, worklog_record: worklog });
+		assert.deepStrictEqual((await ledgerOf()).rows, [{ id: 1, amount: 10 }, { id: 2, amount: 20 }, { id: 3, amount: 30 }]);
+		assert.strictEqual((await fileService.readFile(tplUri)).value.toString(), tplBefore, 'the template is not changed by the ticket\'s edit');
+		// a table bound to a SQLite file keeps its rows in that file: only the new rows are written to the ticket
+		await write(tplUri, stringifyYaml({ id: 'cix', name: 'Cix', fields: FIELDS.map(f => f.id === 'ledger' ? { ...f, tableDbPath: 'data/ledger.sqlite', tableRows: [{ id: 1, amount: 10 }] } as ICustomField : f) }));
+		await write(md('CIX-0002'), ticketMd('CIX-0002', 'cix', {}));
+		await engine.updateTicket({ workspace_id: 'CIX-0000', ticket_id: 'CIX-0002', updates: { '/Custom/Ledger/add': { id: 3, amount: 30 } }, worklog_record: worklog });
+		assert.deepStrictEqual((await ledgerOf()).rows, [{ id: 3, amount: 30 }]);
+	});
+
 	test('08: Attachment card: missing files are left out and listed; /remove drops the Links line; no attachments/ folder is created', async () => {
 		const res = await engine.updateTicket({ workspace_id: 'CIX-0000', ticket_id: 'CIX-0002', updates: { '/Custom/Files': [{ name: 'cv.pdf' }, { name: 'nope.pdf' }] }, worklog_record: worklog });
 		assert.deepStrictEqual(res.missing_attachments, ['nope.pdf']);
