@@ -6,9 +6,11 @@
  * CI-157: a loop whose condition can never change stops with a plain error instead of running until the step limit
  * (100000 steps, hours at the normal pace).
  *
- * Each time the node that closes a loop (a node with a link back to an earlier node) finishes, the engine records the
- * values of the variables its outgoing conditions read. When they are the same for LOOP_STALL_LIMIT finishes in a row,
- * nothing inside the loop changes what the loop checks, so it would never end. Conditions that call a function
+ * Each time the node that closes a loop (a node with a link back to an earlier node) finishes, the engine checks the
+ * variables its outgoing conditions read. A round is stalled when none of them was assigned during it (by a card
+ * output, a Python assignment or a node operation; the same value counts as assigned) and none changed. After
+ * LOOP_STALL_LIMIT stalled rounds in a row nothing inside the loop touches what the loop checks, so it would never end.
+ * A polling loop whose card writes the same status every round keeps running. Conditions that call a function
  * (e.g. `CHECK_STATUS() == 'done'`) can change without any variable changing, so they are never judged.
  */
 
@@ -58,21 +60,40 @@ export function loopConditionFingerprint(names: readonly string[], vars: Readonl
 	}).join('\u0001');
 }
 
-/** Counts, per loop-closing node, how many finishes in a row left its condition variables unchanged. */
+/**
+ * Counts, per loop-closing node, how many finishes in a row were "stalled": NONE of the condition variables was
+ * assigned during the round (by a card output, a Python assignment or a node operation, even to the same value) and
+ * their values did not change. A polling loop whose card writes the same status every round is never stalled.
+ */
 export class LoopStallTracker {
-	private readonly _last = new Map<string, { fp: string; same: number }>();
+	private readonly _versions = new Map<string, number>();
+	private readonly _last = new Map<string, { fp: string; versions: string; same: number }>();
 
 	constructor(readonly limit: number = LOOP_STALL_LIMIT) { }
 
-	/** Records one finish of `nodeId`; returns how many finishes in a row had this same fingerprint (1 = changed). */
-	record(nodeId: string, fingerprint: string): number {
+	/** Something in the run assigned these variables (the value may be the same as before). */
+	noteAssigned(names: Iterable<string>): void {
+		for (const raw of names) {
+			const n = (raw || '').replace(/^@/, '').trim();
+			if (n) {
+				this._versions.set(n, (this._versions.get(n) ?? 0) + 1);
+			}
+		}
+	}
+
+	/**
+	 * Records one finish of `nodeId` whose conditions read `names` (current values: `fingerprint`); returns how many
+	 * stalled finishes in a row there were (0 = this round assigned or changed a condition variable).
+	 */
+	record(nodeId: string, names: readonly string[], fingerprint: string): number {
+		const versions = names.map(n => this._versions.get(n) ?? 0).join(',');
 		const prev = this._last.get(nodeId);
-		const same = prev && prev.fp === fingerprint ? prev.same + 1 : 1;
-		this._last.set(nodeId, { fp: fingerprint, same });
+		const same = prev && prev.fp === fingerprint && prev.versions === versions ? prev.same + 1 : 0;
+		this._last.set(nodeId, { fp: fingerprint, versions, same });
 		return same;
 	}
 
-	/** True once `limit` finishes in a row saw the same values (the loop cannot end on its own). */
+	/** True once `limit` stalled finishes in a row were seen (the loop cannot end on its own). */
 	isStalled(nodeId: string): boolean {
 		return (this._last.get(nodeId)?.same ?? 0) >= this.limit;
 	}

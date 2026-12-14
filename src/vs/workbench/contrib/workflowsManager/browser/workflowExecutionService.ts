@@ -81,7 +81,7 @@ import { isActiveRunStatus, markStaleRunInterrupted, settleUnfinishedNodes, stop
 import { markStepFinished, markStepRunning, resetStepStates } from '../common/capsuleRunState.js';
 import { detectBackEdges, isBackEdge, mustDrainBeforeStart, reachableFrom } from '../common/workflowScheduling.js';
 import { describeKernelStop, isAbandonedKernelDir, KERNEL_DIR_PREFIX, KERNEL_EXIT_FILE, KERNEL_HEARTBEAT_FILE, KERNEL_READY_FILE, KERNEL_READY_TIMEOUT_MS, KERNEL_STDERR_FILE, kernelDirName, kernelLiveness, kernelRestartFailedMessage, kernelStoppedDuringStepMessage, parseHeartbeatMs, parseKernelExitInfo } from '../common/pythonKernelHealth.js';
-import { nodeVariableSkipReason, nodeVariablesToApplyAfterCards } from '../common/workflowNodeVariables.js';
+import { nodeVariableSkipReason, nodeVariablesToApplyAfterCards, variablesSetByCards } from '../common/workflowNodeVariables.js';
 import { LoopStallTracker, loopConditionFingerprint, loopConditionVariables, loopStalledMessage } from '../common/workflowLoopGuard.js';
 import { isWindows } from '../../../../base/common/platform.js';
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
@@ -4485,15 +4485,29 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		if (!names) {
 			return;
 		}
+		const tracker = this._loopStallTracker(run);
+		const same = tracker.record(node.id, names, loopConditionFingerprint(names, run.contextVariables));
+		if (same >= tracker.limit) {
+			throw new Error(loopStalledMessage(node.label || node.id, names, same));
+		}
+	}
+
+	private _loopStallTracker(run: IWorkflowExecutionRun): LoopStallTracker {
 		let tracker = this._loopStallTrackers.get(run);
 		if (!tracker) {
 			tracker = new LoopStallTracker();
 			this._loopStallTrackers.set(run, tracker);
 		}
-		const same = tracker.record(node.id, loopConditionFingerprint(names, run.contextVariables));
-		if (same >= tracker.limit) {
-			throw new Error(loopStalledMessage(node.label || node.id, names, same));
+		return tracker;
+	}
+
+	/** CI-157: a card finished: the variables it assigns (output variable, Python assignments) count as assigned for the loop guard. */
+	private _noteStepAssignments(run: IWorkflowExecutionRun, step: INodePipelineStep, extra?: string): void {
+		const names = variablesSetByCards([step]);
+		if (extra) {
+			names.add(extra);
 		}
+		this._loopStallTracker(run).noteAssigned(names);
 	}
 
 	private _syncNodeVariablesAfterExecution(
@@ -4699,6 +4713,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					}
 
 					run.contextVariables[cleanVarName] = assignedVal;
+					this._loopStallTracker(run).noteAssigned([cleanVarName]);
 					v.currentValue = assignedVal;
 					const valPreviewStr = typeof assignedVal === 'object' && assignedVal !== null
 						? JSON.stringify(assignedVal)
@@ -5018,6 +5033,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							stepComp.lastExecutionLog = `>>> Sub-Workflow '${subDef.name}' completed in ${stepComp.lastExecutionDurationMs}ms\nInputs: ${JSON.stringify(resolvedInputs)}\nOutputs: ${childOutput === null ? 'None' : JSON.stringify(childOutput, null, 2)}`;
 							this._onDidUpdateNodeComponents.fire({ workflowUri: this._canvasUriOf(run), nodeId: node.id, node });
 							this._emitLog(run, 'info', `[Step #${i + 1}] Sub-Workflow '${subDef.name}' completed (${stepComp.lastExecutionDurationMs}ms) -> ${outVarName} = ${childOutPreview}`, { nodeId: node.id });
+							this._noteStepAssignments(run, step, outVarName);
 							markStepFinished(state, i, step.id, stepOutcome, Date.now());
 							this._notifyRunChanged(run);
 							break;
@@ -5292,6 +5308,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 								await this._persistAndNotifyNodeComponents(run, node);
 							}
 						}
+						this._noteStepAssignments(run, step);
 						markStepFinished(state, i, step.id, stepOutcome, Date.now());
 						this._notifyRunChanged(run);
 						break;
