@@ -421,6 +421,11 @@ export interface IPythonScriptRunOptions {
 	 * run fails with an error naming the setting, without running.
 	 */
 	readonly timeLimitSec?: unknown;
+	/**
+	 * CI-155: the workflow run's run folder: the script starts inside it and CREATE_TICKETS paths are relative to it
+	 * ("." = the run folder). Unset: the workspace folder given, as before.
+	 */
+	readonly runFolderUri?: URI;
 }
 
 export interface IVirtualEnvResult {
@@ -716,7 +721,12 @@ export interface ITicketWorkflowRuntimeService {
 		contextVariables: Record<string, unknown>,
 		humanDecisionContext?: IHumanDecisionContext,
 		/** CI-141: the workflow run's call chain (an AI Agent node passes it on to the runs it starts). */
-		callChain?: ISubWorkflowCallChain
+		callChain?: ISubWorkflowCallChain,
+		/**
+		 * CI-155: the workflow run's run folder: Python and Shell cards start in it, Create Tickets paths are relative to it,
+		 * Text to Speech audio is saved in it. Unset: as before.
+		 */
+		runFolderUri?: URI
 	): Promise<IPrimitiveExecutionStepResult>;
 
 	/**
@@ -4200,7 +4210,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		field: IRuntimeCustomField,
 		contextVariables: Record<string, unknown>,
 		humanDecisionContext?: IHumanDecisionContext,
-		callChain?: ISubWorkflowCallChain
+		callChain?: ISubWorkflowCallChain,
+		runFolderUri?: URI
 	): Promise<IPrimitiveExecutionStepResult> {
 		const stepStart = Date.now();
 		const executedAt = new Date().toLocaleTimeString();
@@ -4411,7 +4422,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				case 'python': {
 					const rawCode = field.pythonCode || field.defaultValue || field.defaultContent || '';
 					const interpolatedCode = this._interpolateVariables(rawCode, contextVariables);
-					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec });
+					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec, ...(runFolderUri ? { runFolderUri } : {}) });
 					// CI-153: keep the full output (shortened only for display)
 					const fullPyOutput = pyRes.output || '(Script pipeline completed with no stdout/stderr output)';
 					field.pythonOutput = fullPyOutput;
@@ -4685,7 +4696,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						if (!ttsRes.success || !ttsRes.audioBuffer) {
 							throw new Error(`Text to Speech '${fieldLabel}' failed: ${ttsRes.error || 'synthesis failed'}`);
 						}
-						const attachDir = URI.joinPath(workUri, 'attachments');
+						// CI-155: with a run folder the audio is one of the run's results
+						const attachDir = URI.joinPath(runFolderUri ?? workUri, 'attachments');
 						if (!(await this.fileService.exists(attachDir))) {
 							await this.fileService.createFolder(attachDir);
 						}
@@ -4916,7 +4928,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const nodeName = humanDecisionContext?.workflowNodeLabel;
 					const shellRes = await this.executeShellComponent(shellConfig, {
 						contextVariables,
-						baseDir: workUri.fsPath,
+						// CI-155: with a run folder the script starts inside it
+						baseDir: (runFolderUri ?? workUri).fsPath,
 						confirmationMarkers: [field.shellConfirmedHash],
 						confirmWhere: nodeName ? `the workflow node '${nodeName}' (component '${fieldLabel}')` : `the workflow node with the component '${fieldLabel}'`
 					});
@@ -5029,7 +5042,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						}
 					}
 					const createdTicketRes = await this.createTicket({
-						workspaceUri: wsUri,
+						// CI-155: the Ticket Path is relative to the run folder when the run has one ("." = the run folder)
+						workspaceUri: runFolderUri ?? wsUri,
 						targetPath: tPath,
 						ticketType: tType,
 						title: tTitle,
@@ -8646,7 +8660,8 @@ atexit.register(_anyagent_capture_exit_output)
 			const terminal = await this.terminalService.createTerminal({
 				config: {
 					name: 'AnyAgent Python Runner',
-					cwd: wsUri,
+					// CI-155: a workflow run with a run folder starts the script inside it
+					cwd: options?.runFolderUri ?? wsUri,
 					hideFromUser: true
 				}
 			});
@@ -8726,7 +8741,8 @@ atexit.register(_anyagent_capture_exit_output)
 								// CI-136: ticket_type and title are required (no silent "Task" / "New Ticket");
 								// description and field_values are passed on like the tool does
 								const createdTicketRes = await this.createTicketForPython({
-									workspaceUri: wsUri,
+									// CI-155: relative to the run folder when the workflow run has one
+									workspaceUri: options?.runFolderUri ?? wsUri,
 									targetPath: payload.targetPath || '.',
 									ticketType: typeof payload.ticketType === 'string' ? payload.ticketType : '',
 									title: typeof payload.title === 'string' ? payload.title : '',
@@ -8762,7 +8778,7 @@ atexit.register(_anyagent_capture_exit_output)
 							} else if (fn === 'GET_TICKET') {
 								rpcResult = await this.getTicketForPython(wsUri, payload.target, payload.field);
 							} else if (fn === 'GET_TICKETS') {
-								rpcResult = await this.getTicketsForPython(wsUri, isWorkflowRecord(payload) ? payload : {});
+								rpcResult = await this.getTicketsForPython(options?.runFolderUri ?? wsUri, isWorkflowRecord(payload) ? payload : {});
 							} else if (fn === 'GET_PRIMITIVES_CATALOG') {
 								// CI-136: available in ticket Python cards too (it used to exist only in workflow Python)
 								rpcResult = await this.getPrimitivesCatalog(wsUri);

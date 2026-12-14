@@ -72,6 +72,8 @@ export interface ITicketRunBeginInfo {
 	readonly totalSteps?: number;
 	/** Epoch ms (default now). */
 	readonly startedAt?: number;
+	/** CI-155: the run folder of a workflow run (URI string). */
+	readonly runFolder?: string;
 }
 
 export interface ITicketRunEndInfo {
@@ -85,6 +87,8 @@ export interface ITicketRunEndInfo {
 	readonly nodes?: readonly IRunNodeDetail[];
 	/** Epoch ms (default now). */
 	readonly endedAt?: number;
+	/** CI-155: the run folder of a workflow run (URI string). */
+	readonly runFolder?: string;
 }
 
 export interface ITicketRunActivityService {

@@ -24,6 +24,9 @@ import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entity
 import { ITicketRunActivityService } from '../common/ticketRunActivity.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, formatAbsoluteRunTime, formatRunDuration, IRunNodeDetail, IRunStepDetail, isRunInProgress, ITicketRunDetails, ITicketRunRecord, RUN_DETAIL_TEXT_LIMIT, RUN_DETAIL_TRUNCATION_TEXT, runRecordDurationMs, RunStepStatus } from '../common/ticketRunHistory.js';
 import { WorkflowEditorInput } from './workflowEditorInput.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { REVEAL_TICKET_COMMAND_ID } from '../../workspacesExplorer/common/ticketReveal.js';
+import { describeRunFolder, runFolderNameOf } from '../common/workflowRunFolder.js';
 
 /**
  * UI-51: the read-only record of ONE run ("Run #3 of ANYAG-0202"), like a CI build page: when it ran, who started it,
@@ -127,7 +130,8 @@ export class RunRecordEditor extends EditorPane {
 		@IThemeService themeService: IThemeService,
 		@IStorageService storageService: IStorageService,
 		@IEditorService private readonly _editorService: IEditorService,
-		@ITicketRunActivityService private readonly _activity: ITicketRunActivityService
+		@ITicketRunActivityService private readonly _activity: ITicketRunActivityService,
+		@ICommandService private readonly _commandService: ICommandService
 	) {
 		super(RunRecordEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -216,6 +220,13 @@ export class RunRecordEditor extends EditorPane {
 		row('Ended', r.endedAt ? formatAbsoluteRunTime(r.endedAt) : isRunInProgress(r) ? 'Still running' : undefined);
 		row('Duration', formatRunDuration(runRecordDurationMs(r, now)));
 		row('Run by', describeRunRecordBy(r) || undefined);
+		if (r.runFolder) {
+			// CI-155: the folder holding what this run produced
+			const name = runFolderNameOf(r.runFolder);
+			const folderLink = $<HTMLButtonElement>('button.anyag-runrec-link', { type: 'button', 'data-run-folder': name, title: `Show ${name} in the Workspaces view (${describeRunFolder(name) ?? 'this run'}: the tickets and files this run produced)\n${URI.parse(r.runFolder).fsPath}` }, name);
+			folderLink.onclick = () => { void this._commandService.executeCommand(REVEAL_TICKET_COMMAND_ID, URI.parse(r.runFolder!), name); };
+			row('Run folder', folderLink);
+		}
 		if (d?.statusBefore || d?.statusAfter) {
 			row('Status', `${d.statusBefore ?? '?'} → ${d.statusAfter ?? (isRunInProgress(r) ? '(running)' : '?')}`);
 		}

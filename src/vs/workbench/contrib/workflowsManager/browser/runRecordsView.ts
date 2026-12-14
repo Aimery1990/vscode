@@ -40,6 +40,7 @@ import { RUN_TICKET_COMMAND_ID, RUN_TICKET_WITH_CHILDREN_COMMAND_ID } from './ru
 import { RunRecordEditorInput } from './runRecordEditor.js';
 import { openSubWorkflowTicketCanvas } from './subWorkflowLiveView.js';
 import { WorkflowEditorInput } from './workflowEditorInput.js';
+import { describeRunFolder, runFolderNameOf } from '../common/workflowRunFolder.js';
 
 /**
  * UI-51: the "Records" view (activity bar, clock icon): looking back at what ran. Nothing runs from here except the
@@ -105,6 +106,10 @@ const STYLE = `
 .anyag-rec-more { align-self: flex-start; }
 .anyag-rec-empty, .anyag-rec-help { color: var(--vscode-descriptionForeground); line-height: 1.5; font-size: 10.5px; }
 .anyag-rec-empty { padding: 4px 2px; }
+.anyag-rec-folder { display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--vscode-button-border, transparent); background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); font: inherit; font-size: 10px; line-height: 14px; padding: 0 6px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+.anyag-rec-folder:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.anyag-rec-folder:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.anyag-rec-folder .codicon { font-size: 11px; }
 .anyag-rec-help { margin-top: auto; padding-top: 6px; border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.2)); }
 `;
 
@@ -636,6 +641,16 @@ export class RunRecordsView extends ViewPane {
 			append(row, $('span.anyag-rec-num', undefined, `#${r.runNumber ?? '?'}`));
 		}
 		this._appendRunFacts(row, r, now, isLive, this._activity.isLive(r.id) ? this._activity.getLiveRuns().find(l => l.runId === r.id) : undefined, false);
+		if (r.runFolder) {
+			// CI-155: the folder holding what this run produced
+			const folderUri = URI.parse(r.runFolder);
+			const name = runFolderNameOf(r.runFolder);
+			const btn = append(row, $<HTMLButtonElement>('button.anyag-rec-folder', { type: 'button', 'data-run-folder': name, title: `Show the run folder ${name} in the Workspaces view (${describeRunFolder(name) ?? 'this run'}: the tickets and files this run produced)`, 'aria-label': `Show the run folder ${name}` }));
+			append(btn, $('span' + ThemeIcon.asCSSSelector(Codicon.folderOpened), { 'aria-hidden': 'true' }));
+			append(btn, $('span', undefined, 'Run folder'));
+			btn.onclick = e => { e.stopPropagation(); void this._commandService.executeCommand(REVEAL_TICKET_COMMAND_ID, folderUri, name); };
+			btn.onkeydown = e => e.stopPropagation();
+		}
 		const open = () => this._editorService.openEditor(new RunRecordEditorInput(r.id, `Run #${r.runNumber ?? '?'} of ${r.ticketId}`), { pinned: true });
 		row.onclick = e => { e.stopPropagation(); void open(); };
 		row.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); void open(); } };

@@ -18,7 +18,7 @@ import { IWorkflowExecutionService, IWorkflowResumeOptions, IWorkflowResumeOutco
 import { ISubWorkflowCallChain, SubWorkflowCallGraphRoot, checkSubWorkflowCall, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, findSubWorkflowCallCycle, findTemplateByTicketType, formatSubWorkflowCycleError, subWorkflowCallFrame, withSubWorkflowCallParentRun } from '../common/subWorkflowCallGraph.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { ITicketCreateOptions, ITicketGetResult, ITicketRunResult, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
-import { ITicketRunActivityService } from '../common/ticketRunActivity.js';
+import { ITicketRunActivityService, workflowTicketFolder } from '../common/ticketRunActivity.js';
 import { WorkflowRunRecorder } from './ticketRunActivityService.js';
 import { aiPressRefusal, aiPressWorklogRecord, IHumanDecision, IHumanDecisionService, IPendingHumanDecision, publishTicketDecisionsToWorkflow, ticketDecisionAliasPrefix, ticketFolderPathOf } from '../common/humanDecision.js';
 import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWorklogStorage.js';
@@ -58,6 +58,7 @@ import {
 } from '../common/subWorkflowTicket.js';
 import { externalizeVoiceNoteAudio, IVoiceNoteAudioPlan } from '../common/subWorkflowVoiceNotes.js';
 import { applyVoiceNoteAudioPlan, hydrateVoiceNoteAudio } from '../common/subWorkflowVoiceNoteFiles.js';
+import { chooseRunFolder, formatRunFolderLog, formatRunFolderName, isRunFoldersOn, nextRunFolderNumber, RUN_FOLDER_LOG_FILE_NAME, RUN_FOLDERS_SETTING_KEY, runFolderNameOf } from '../common/workflowRunFolder.js';
 import {
 	ISubWorkflowDefinition,
 	SUB_WORKFLOWS_STORAGE_KEY,
@@ -105,6 +106,8 @@ interface IInternalWorkflowRun extends IWorkflowExecutionRun {
 	_callChain?: ISubWorkflowCallChain;
 	/** A Sub-Workflow run: the ticket folder whose own canvas shows its nodes (node component updates go there). */
 	_canvasUri?: string;
+	/** CI-155: run-log.txt was written into the run folder for this run. */
+	_runFolderLogWritten?: boolean;
 }
 
 /** Callers (the Workflow editor, Sub-Workflow runs) pass the in-memory flowchart as `initialData`. */
@@ -202,6 +205,8 @@ interface IFlowchartData {
 	nodes: IFlowchartNode[];
 	links: IFlowchartLink[];
 	pythonPath?: string;
+	/** CI-155: "Put each run's results in its own folder" (only `true` is on). */
+	runFolders?: boolean;
 }
 
 /** `value[key]` with plain JS property-access semantics (primitives are auto-boxed, the key is coerced). */
@@ -1204,7 +1209,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			parentWorkflowUri: parentRun.workflowUri,
 			callerNodeId: callerNode?.id,
 			callerNodeLabel: callerNode?.label,
-			logs: []
+			logs: [],
+			// CI-155: a Sub-Workflow run puts its results into the run folder of the run that called it
+			...(parentRun.runFolderUri ? { runFolderUri: parentRun.runFolderUri } : {})
 		};
 		(childRun as IInternalWorkflowRun)._callChain = extendSubWorkflowCallChain(parentChain, frame, childRunId);
 		const childCanvasUri = subDef.ticketFolderUri || childWorkflowUri;
@@ -2955,7 +2962,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					contextVariables: r.contextVariables || {},
 					nodeStates: r.nodeStates || {},
 					linkStates: r.linkStates || {},
-					logs: (r.logs || []).slice(-100)
+					logs: (r.logs || []).slice(-100),
+					...(r.runFolderUri ? { runFolderUri: r.runFolderUri } : {})
 				}));
 				jsonStr = JSON.stringify(minimalRuns);
 			} catch (fallbackErr) {
@@ -2980,7 +2988,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				contextVariables: r.contextVariables || {},
 				nodeStates: r.nodeStates || {},
 				linkStates: r.linkStates || {},
-				logs: (r.logs || []).slice(-50)
+				logs: (r.logs || []).slice(-50),
+				...(r.runFolderUri ? { runFolderUri: r.runFolderUri } : {})
 			}));
 			jsonStr = JSON.stringify(minimalRuns);
 		}
@@ -3408,6 +3417,11 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		const maxRunNumber = priorRuns.reduce((max, r) => Math.max(max, r.runNumber || 0), 0);
 		const runNumber = maxRunNumber + 1;
 
+		// CI-155: the run folder ("Put each run's results in its own folder"): a new one for a run from Start, the folder of
+		// the continued run for "Run from here" / selected nodes; none when the setting is off
+		const runStartedAt = Date.now();
+		const runFolderUri = await this._prepareRunFolder(uriStr, isRunFoldersOn(flowchartData) || await this._isRunFoldersOnInFile(uriStr), isPartialRun, priorStateSource?.runFolderUri, runStartedAt);
+
 		const isFullSpeed = Boolean(options?.fullSpeed);
 		// CI-57: a fresh run starts with empty node states, link states and visited nodes; a partial run clears the nodes it
 		// re-runs and keeps the earlier results of all other nodes, each marked `carriedOverFromRunId`
@@ -3424,14 +3438,15 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			trigger: 'manual',
 			currentNodeId: undefined,
 			visitedNodeIds: initialStates.visitedNodeIds,
-			startedAt: Date.now(),
+			startedAt: runStartedAt,
 			updatedAt: Date.now(),
 			contextVariables: { ...inheritedContextVariables, ...(options?.initialInputs || {}) },
 			nodeStates: initialStates.nodeStates,
 			linkStates: initialStates.linkStates,
 			executionPath: [],
 			logs: [],
-			...(options?.historyRecordId ? { historyRecordId: options.historyRecordId } : {})
+			...(options?.historyRecordId ? { historyRecordId: options.historyRecordId } : {}),
+			...(runFolderUri ? { runFolderUri } : {})
 		};
 		(run as IInternalWorkflowRun)._callChain = options?.callChain
 			? extendSubWorkflowCallChain(options.callChain, workflowFrame, runId)
@@ -3461,6 +3476,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._cancelledRuns.delete(runId);
 
 		this._emitLog(run, 'info', `Workflow execution initiated: '${workflowName}' (${isFullSpeed ? 'full-speed' : run.mode} mode)`);
+		if (runFolderUri) {
+			this._emitLog(run, 'info', `Run folder: ${runFolderNameOf(runFolderUri)} (${URI.parse(runFolderUri).fsPath})`);
+		}
 		this._notifyRunChanged(run);
 
 		// Execute asynchronously
@@ -4954,7 +4972,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 									run.contextVariables,
 									{ workflowRunId: run.runId, workflowNodeId: node.id, workflowNodeLabel: node.label },
 									// CI-141: an AI Agent node passes the run's call chain on to the runs it starts
-									this._callChainOf(run)
+									this._callChainOf(run),
+									// CI-155: Python / Shell start in the run folder, created tickets and audio go there
+									run.runFolderUri ? URI.parse(run.runFolderUri) : undefined
 								);
 							} finally {
 								if (voiceFolder) {
@@ -5615,7 +5635,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				if (opts.auto_run !== undefined && opts.autoRun === undefined) {
 					opts.autoRun = opts.auto_run === true;
 				}
-				opts.workspaceUri = workflowDir;
+				// CI-155: the Ticket Path is relative to the run folder when the workflow has one ("." = the run folder)
+				opts.workspaceUri = run.runFolderUri ? URI.parse(run.runFolderUri) : workflowDir;
 
 				const createParamKeys = Object.keys(opts.parameters || {});
 				const createParamSummary = createParamKeys.length > 0
@@ -5666,7 +5687,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				// {ticketId, entityUri, field, value, found}. A ticket given instead of filters is read like GET_TICKET.
 				const rawTarget = kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticket_id ?? kwargs.ticketIdOrPath ?? kwargs.id ?? args[0];
 				if (rawTarget === undefined || rawTarget === null) {
-					result = await this.ticketRuntimeService.getTicketsForPython(workflowDir, kwargs);
+					result = await this.ticketRuntimeService.getTicketsForPython(run.runFolderUri ? URI.parse(run.runFolderUri) : workflowDir, kwargs); // CI-155: a path is relative to the run folder
 				} else {
 					const getRes = await this.ticketRuntimeService.getTicketForPython(workflowDir, rawTarget, kwargs.field);
 					if (getRes && typeof getRes === 'object') {
@@ -6604,7 +6625,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						return {
 							nodes: parsed.nodes,
 							links: Array.isArray(parsed.links) ? parsed.links : Array.isArray(parsed.connections) ? parsed.connections : Array.isArray(parsed.edges) ? parsed.edges : [],
-							pythonPath: parsed.pythonPath
+							pythonPath: parsed.pythonPath,
+							...(isRunFoldersOn(parsed) ? { [RUN_FOLDERS_SETTING_KEY]: true } : {})
 						};
 					}
 					if (parsed?.customMetadata?.['flowchartJson']) {
@@ -6729,6 +6751,93 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 		this._onDidChangeRunState.fire(run);
 		this._schedulePersist(run.workflowUri);
+		if (run.runFolderUri && (run.status === 'completed' || run.status === 'failed' || run.status === 'stopped') && !(run as IInternalWorkflowRun)._runFolderLogWritten) {
+			(run as IInternalWorkflowRun)._runFolderLogWritten = true;
+			void this._writeRunFolderLog(run);
+		}
+	}
+
+	/** The folder of a workflow (its URI may be the folder or a JSON file inside it). */
+	private _workflowFolderOf(uriStr: string): URI {
+		return URI.parse(workflowTicketFolder(uriStr));
+	}
+
+	/** CI-155: the setting as saved in the workflow's canvas file (the editor may hand over a copy without it). */
+	private async _isRunFoldersOnInFile(uriStr: string): Promise<boolean> {
+		try {
+			const raw = URI.parse(uriStr);
+			const file = /\.(json|workflow)$/i.test(raw.path) ? raw : URI.joinPath(raw, '.agents', 'workflow_flowchart.json');
+			if (!/workflow_flowchart\.json$/.test(file.path) || !(await this.fileService.exists(file))) {
+				return false;
+			}
+			return isRunFoldersOn(JSON.parse((await this.fileService.readFile(file)).value.toString()));
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * CI-155: the folder this run puts its results in, or undefined when the setting is off. A run from Start gets a new
+	 * folder `run-NNN_YYYY-MM-DD_HHMM` directly under the workflow ticket (NNN: one more than the highest run folder there);
+	 * a partial run ("Run from here", selected nodes) reuses the folder of the run it continues. Throws a plain sentence
+	 * (with the raw error after it) when the folder cannot be made: the run does not start.
+	 */
+	private async _prepareRunFolder(uriStr: string, settingOn: boolean, isPartialRun: boolean, continuedRunFolderUri: string | undefined, startedAt: number): Promise<string | undefined> {
+		const choice = chooseRunFolder(settingOn, isPartialRun, continuedRunFolderUri);
+		if (choice.kind === 'off') {
+			return undefined;
+		}
+		const workflowFolder = this._workflowFolderOf(uriStr);
+		let folder: URI;
+		if (choice.kind === 'reuse') {
+			folder = URI.parse(choice.folderUri);
+		} else {
+			let names: string[] = [];
+			try {
+				names = ((await this.fileService.resolve(workflowFolder)).children || []).filter(c => c.isDirectory).map(c => c.name);
+			} catch {
+				names = [];
+			}
+			folder = URI.joinPath(workflowFolder, formatRunFolderName(nextRunFolderNumber(names), new Date(startedAt)));
+		}
+		try {
+			if (!(await this.fileService.exists(folder))) {
+				await this.fileService.createFolder(folder);
+			}
+		} catch (err) {
+			throw new Error(`The run folder ${folder.fsPath} could not be created, so the run did not start. ${err?.message || String(err)}`);
+		}
+		return folder.toString();
+	}
+
+	/** CI-155: run-log.txt in the run folder (a continued run adds its log below the earlier one). */
+	private async _writeRunFolderLog(run: IWorkflowExecutionRun): Promise<void> {
+		if (!run.runFolderUri) {
+			return;
+		}
+		const file = URI.joinPath(URI.parse(run.runFolderUri), RUN_FOLDER_LOG_FILE_NAME);
+		try {
+			const text = formatRunFolderLog({
+				runNumber: run.runNumber,
+				workflowName: run.workflowName,
+				status: run.status,
+				startedAt: run.startedAt,
+				completedAt: run.completedAt,
+				error: run.error,
+				logs: (run.logs || []).map(l => ({ timestamp: l.timestamp, level: l.level, message: l.message, nodeLabel: l.nodeId ? run.nodeStates?.[l.nodeId]?.nodeLabel : undefined }))
+			}, runFolderNameOf(run.runFolderUri));
+			let before = '';
+			try {
+				if (await this.fileService.exists(file)) {
+					before = (await this.fileService.readFile(file)).value.toString() + '\n----- Continued run -----\n';
+				}
+			} catch {
+				before = '';
+			}
+			await this.fileService.writeFile(file, VSBuffer.fromString(before + text));
+		} catch (err) {
+			this.logService.warn(`[WorkflowExecution] Could not write ${RUN_FOLDER_LOG_FILE_NAME} into the run folder ${run.runFolderUri}:`, err);
+		}
 	}
 
 	private readonly _nodeComponentPersistDebounceMap = new Map<string, ReturnType<typeof setTimeout>>();
@@ -7406,7 +7515,8 @@ finally:
 			const terminal = await this.terminalService.createTerminal({
 				config: {
 					name: `Workflow Python Kernel (${run.runId})`,
-					cwd: workflowDir.fsPath,
+					// CI-155: with a run folder, Python starts inside it (the files it writes are the run's)
+					cwd: run.runFolderUri ? URI.parse(run.runFolderUri).fsPath : workflowDir.fsPath,
 					hideFromUser: true
 				}
 			});
@@ -7897,7 +8007,8 @@ finally:
 						return _match;
 					});
 				}
-				opts.workspaceUri = workflowDir;
+				// CI-155: the Ticket Path is relative to the run folder when the workflow has one ("." = the run folder)
+				opts.workspaceUri = run.runFolderUri ? URI.parse(run.runFolderUri) : workflowDir;
 				const createParamKeys = Object.keys(opts.parameters || {});
 				const createParamSummary = createParamKeys.length > 0
 					? createParamKeys.map(k => `${k}=${this._fastPreviewString(opts.parameters?.[k], 80)}`).join(', ')
@@ -7923,7 +8034,7 @@ finally:
 				// {ticketId, entityUri, field, value, found}. A ticket given instead of filters is read like GET_TICKET.
 				const rawTarget = kwargs.ticket ?? kwargs.tickets ?? kwargs.ticket_name ?? kwargs.ticket_id ?? kwargs.ticketIdOrPath ?? kwargs.id ?? args[0];
 				if (rawTarget === undefined || rawTarget === null) {
-					result = await this.ticketRuntimeService.getTicketsForPython(workflowDir, kwargs);
+					result = await this.ticketRuntimeService.getTicketsForPython(run.runFolderUri ? URI.parse(run.runFolderUri) : workflowDir, kwargs); // CI-155: a path is relative to the run folder
 				} else {
 					result = await this.ticketRuntimeService.getTicketForPython(workflowDir, rawTarget, kwargs.field);
 				}

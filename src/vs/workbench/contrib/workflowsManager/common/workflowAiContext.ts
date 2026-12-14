@@ -209,7 +209,8 @@ export function workflowRulesForAi(): string[] {
 		'The Inputs card (type parameters) in the first step node is the input of the whole workflow; the Output card (type output) in the last step node is its result.',
 		'A run waits for a person ONLY at an Action Buttons card (type button_group): it stops there until a person clicks one of its buttons, and the clicked label is the card\'s variable (branch with @review == \'Approve\'). Words in a node title or description (review, approval, manual ...) never make a run wait. Where a person must approve or confirm, put an Action Buttons card in that step.',
 		'Whether the AI may press an Action Buttons card for the user is the user\'s choice: the card setting "Let the AI press these buttons" (allowAiPress, default off). Off: anyagent_resume_workflow_step refuses and you ask the user to click. On: you may press when the user asked you to decide; the press is written to the ticket\'s Work Log. Only a person can turn it on.',
-		'Secrets are never written as plain text: use a credential reference {{credential:Title/item}} (names below) or a {variable}.'
+		'Secrets are never written as plain text: use a credential reference {{credential:Title/item}} (names below) or a {variable}.',
+		'Run folders (workflow setting "Put each run\'s results in its own folder", settings.run_folders of anyagent_get_workflow; on for new workflows): each run gets a new folder under the workflow ticket, e.g. run-003_2026-12-14_0157. A Create Tickets card / CREATE_TICKETS path is relative to it ("." = the run folder, "sub/dir" a folder inside it), Python and Shell cards start inside it (reach workflow files with ../), and a Sub-Workflow called by the run uses the same folder. Off: paths are relative to the workflow ticket folder as before.'
 	];
 }
 

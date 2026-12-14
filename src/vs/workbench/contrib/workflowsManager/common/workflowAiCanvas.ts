@@ -29,6 +29,7 @@ import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
 import { routeLinks } from './workflowLinkRouting.js';
+import { isRunFoldersOn, RUN_FOLDERS_AI_SETTING, RUN_FOLDERS_SETTING_KEY } from './workflowRunFolder.js';
 
 type Json = Record<string, unknown>;
 
@@ -326,6 +327,8 @@ export function describeWorkflowForAi(raw: unknown, kind: 'workflow' | 'sub_work
 		...(lock.locked && lock.lockedBy ? { locked_by: lock.lockedBy } : {}),
 		...(lock.locked && lock.lockedAt ? { locked_at: lock.lockedAt } : {}),
 		start_node: start ? String(start.id) : null,
+		// CI-155: workflow settings (a Sub-Workflow runs in the run folder of the workflow that calls it)
+		...(kind === 'workflow' ? { settings: { [RUN_FOLDERS_AI_SETTING]: isRunFoldersOn(raw) } } : {}),
 		node_count: nodes.length,
 		link_count: links.length,
 		nodes,
@@ -530,8 +533,8 @@ function runBlockingContractWarnings(data: { nodes: Json[]; links: Json[] }): IA
 
 /** CI-147: the operations that work on a selection (several nodes / a link / cards), see {@link SELECTION_OPS}. */
 export type WorkflowSelectionOpName = 'split_node' | 'merge_nodes' | 'insert_node' | 'duplicate_nodes' | 'align_nodes' | 'distribute_nodes' | 'layout_nodes' | 'move_card' | 'copy_card' | 'update_link' | 'add_loop' | 'add_branch';
-export type WorkflowEditOpName = 'add_node' | 'update_node' | 'remove_node' | 'add_link' | 'remove_link' | 'set_link_condition' | 'add_card' | 'update_card' | 'remove_card' | WorkflowSelectionOpName;
-export const WORKFLOW_EDIT_OPS: readonly WorkflowEditOpName[] = ['add_node', 'update_node', 'remove_node', 'add_link', 'remove_link', 'set_link_condition', 'add_card', 'update_card', 'remove_card', 'split_node', 'merge_nodes', 'insert_node', 'duplicate_nodes', 'align_nodes', 'distribute_nodes', 'layout_nodes', 'move_card', 'copy_card', 'update_link', 'add_loop', 'add_branch'];
+export type WorkflowEditOpName = 'add_node' | 'update_node' | 'remove_node' | 'add_link' | 'remove_link' | 'set_link_condition' | 'add_card' | 'update_card' | 'remove_card' | 'set_workflow_settings' | WorkflowSelectionOpName;
+export const WORKFLOW_EDIT_OPS: readonly WorkflowEditOpName[] = ['add_node', 'update_node', 'remove_node', 'add_link', 'remove_link', 'set_link_condition', 'add_card', 'update_card', 'remove_card', 'split_node', 'merge_nodes', 'insert_node', 'duplicate_nodes', 'align_nodes', 'distribute_nodes', 'layout_nodes', 'move_card', 'copy_card', 'update_link', 'add_loop', 'add_branch', 'set_workflow_settings'];
 
 export interface IWorkflowEditResult {
 	readonly ok: boolean;
@@ -1939,7 +1942,8 @@ const KNOWN_KEYS: Readonly<Record<WorkflowEditOpName, readonly string[]>> = {
 	set_link_condition: ['op', 'link', 'from', 'to', 'condition'],
 	add_card: ['op', 'node', 'type', 'title', 'variable', 'settings', 'ignore_error', 'disabled', 'index'],
 	update_card: ['op', 'node', 'card', 'title', 'variable', 'settings', 'ignore_error', 'disabled'],
-	remove_card: ['op', 'node', 'card']
+	remove_card: ['op', 'node', 'card'],
+	set_workflow_settings: ['op', RUN_FOLDERS_AI_SETTING]
 };
 
 /**
@@ -2259,6 +2263,19 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 					done.push(`removed card '${String(comp.label)}' from node ${String(node.id)}`);
 					break;
 				}
+				case 'set_workflow_settings': {
+					// CI-155: "Put each run's results in its own folder"
+					const value = op[RUN_FOLDERS_AI_SETTING];
+					if (value === undefined) {
+						throw new EditError(`set_workflow_settings needs "${RUN_FOLDERS_AI_SETTING}": true or false.`);
+					}
+					if (typeof value !== 'boolean') {
+						throw new EditError(`"${RUN_FOLDERS_AI_SETTING}" must be true or false.`);
+					}
+					data[RUN_FOLDERS_SETTING_KEY] = value;
+					done.push(`set "Put each run's results in its own folder" ${value ? 'on' : 'off'}`);
+					break;
+				}
 			}
 		} catch (err) {
 			const msg = err instanceof EditError ? err.message : (err instanceof Error ? err.message : String(err));
@@ -2273,7 +2290,8 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 
 /** A new canvas for a workflow ticket that has no canvas file yet: a Start node only. */
 export function emptyWorkflowCanvas(): Json & { nodes: Json[]; links: Json[] } {
-	return { nodes: [{ id: 'start', type: 'circle', x: 200, y: 40, width: 64, height: 64, label: 'Start' }], links: [], routingMode: 'orthogonal' };
+	// CI-155: a new workflow puts each run's results in its own folder
+	return { nodes: [{ id: 'start', type: 'circle', x: 200, y: 40, width: 64, height: 64, label: 'Start' }], links: [], routingMode: 'orthogonal', [RUN_FOLDERS_SETTING_KEY]: true };
 }
 
 /**

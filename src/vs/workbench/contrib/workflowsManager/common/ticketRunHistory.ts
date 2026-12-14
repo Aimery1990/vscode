@@ -74,6 +74,8 @@ export interface ITicketRunRecord {
 	readonly source?: 'app' | 'cli';
 	/** CI-141: kind `card`: the title of the one card that ran. */
 	readonly onlyCard?: string;
+	/** CI-155: a workflow run with run folders on: the folder holding what the run produced (URI string). */
+	readonly runFolder?: string;
 }
 
 export interface IRunHistoryIndex {
@@ -149,7 +151,7 @@ function parseRecord(value: unknown): ITicketRunRecord | undefined {
 	const rec: { -readonly [K in keyof ITicketRunRecord]: ITicketRunRecord[K] } = {
 		id, kind: raw.kind === 'workflow' ? 'workflow' : raw.kind === 'card' ? 'card' : 'ticket', ticketPath, ticketId: str(raw, 'ticketId') || ticketPath.split('/').filter(Boolean).pop() || ticketPath, startedAt, outcome
 	};
-	for (const k of ['workspace', 'title', 'type', 'endedAt', 'failedStep', 'error', 'waitingAt', 'checkFailed', 'runBy', 'runByName', 'batchId', 'batchRootId', 'parentRunId', 'onlyCard'] as const) {
+	for (const k of ['workspace', 'title', 'type', 'endedAt', 'failedStep', 'error', 'waitingAt', 'checkFailed', 'runBy', 'runByName', 'batchId', 'batchRootId', 'parentRunId', 'onlyCard', 'runFolder'] as const) {
 		const v = str(raw, k);
 		if (v) {
 			rec[k] = v;

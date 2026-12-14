@@ -1271,7 +1271,9 @@ export async function createWorkflowDialog(
 							{ id: 'edge_1', from: 'start_node', to: 'step_1', fromPort: 'right', toPort: 'left' }
 						],
 						routingMode: 'orthogonal',
-						viewport: { x: 0, y: 0, zoom: 1 }
+						viewport: { x: 0, y: 0, zoom: 1 },
+						// CI-155: a new workflow puts each run's results in its own folder
+						runFolders: true
 					};
 					await fileService.writeFile(flowchartJsonUri, VSBuffer.fromString(JSON.stringify(initialData, null, 2)));
 				}

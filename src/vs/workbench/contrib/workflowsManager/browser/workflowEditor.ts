@@ -41,6 +41,7 @@ import { isOutlineBlankClickTarget, OutlineListOverscroll } from './outlineListO
 import { URI } from '../../../../base/common/uri.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { showRunStatusSettingsPopover } from './runStatusSettingControl.js';
+import { runFoldersButtonTitle, showRunFolderSettingPopover } from './runFolderSettingControl.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
@@ -178,6 +179,8 @@ interface IFlowchartData {
 	locked?: boolean;
 	lockedAt?: string;
 	lockedBy?: string;
+	/** CI-155: "Put each run's results in its own folder" (true: on; missing: off, as every workflow made before). */
+	runFolders?: boolean;
 }
 
 /**
@@ -245,6 +248,7 @@ interface IRawFlowchartFile {
 	locked?: unknown;
 	lockedAt?: unknown;
 	lockedBy?: unknown;
+	runFolders?: unknown;
 }
 
 /**
@@ -1199,6 +1203,8 @@ export class WorkflowEditor extends EditorPane {
 					pythonPath: parsed?.pythonPath || undefined,
 					...(typeof parsed?.statusOnSuccessfulRun === 'string' ? { statusOnSuccessfulRun: parsed.statusOnSuccessfulRun } : {}),
 					...(typeof parsed?.statusOnFailedRun === 'string' ? { statusOnFailedRun: parsed.statusOnFailedRun } : {}),
+					// CI-155: kept exactly as stored (a canvas without it stays without it)
+					...(typeof parsed?.runFolders === 'boolean' ? { runFolders: parsed.runFolders } : {}),
 					// CI-100: the lock is part of the file
 					...(parsed?.locked === true ? { locked: true, ...(typeof parsed.lockedAt === 'string' ? { lockedAt: parsed.lockedAt } : {}), ...(typeof parsed.lockedBy === 'string' ? { lockedBy: parsed.lockedBy } : {}) } : {})
 				};
@@ -1275,7 +1281,9 @@ export class WorkflowEditor extends EditorPane {
 							{ id: 'link5', from: 'opt1', to: 'end', style: 'arrow-single' },
 							{ id: 'link6', from: 'opt2', to: 'end', style: 'arrow-single' }
 						],
-						routingMode: 'orthogonal'
+						routingMode: 'orthogonal',
+						// CI-155: a new workflow puts each run's results in its own folder
+						runFolders: true
 					};
 				}
 				this._activeRoutingMode = this._data.routingMode || 'orthogonal';
@@ -4991,6 +4999,37 @@ export class WorkflowEditor extends EditorPane {
 		afterRunBtn.onclick = () => {
 			void this._openRunStatusSettings(afterRunBtn);
 		};
+
+		// 8. CI-155: Run Folders ("Put each run's results in its own folder")
+		if (!this._subWorkflowTicket) {
+			const runFoldersOn = this._data.runFolders === true;
+			const runFoldersBtn = append(execGrid, $(`.workflow-toolbar-item.exec-btn${this._isToolbarCompact ? '.compact-item' : ''}`));
+			toolbarTooltipItems.push(runFoldersBtn);
+			runFoldersBtn.setAttribute('data-role', 'workflow-run-folders-btn');
+			runFoldersBtn.setAttribute('data-run-folders', runFoldersOn ? 'on' : 'off');
+			runFoldersBtn.setAttribute('role', 'button');
+			runFoldersBtn.setAttribute('aria-label', runFoldersButtonTitle(runFoldersOn));
+			runFoldersBtn.title = runFoldersButtonTitle(runFoldersOn);
+			append(runFoldersBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.folderLibrary)));
+			if (!this._isToolbarCompact) {
+				append(runFoldersBtn, $('.item-label')).textContent = 'Run Folders';
+			}
+			runFoldersBtn.onmousedown = (e) => {
+				e.stopPropagation();
+			};
+			runFoldersBtn.onclick = () => {
+				showRunFolderSettingPopover(runFoldersBtn, {
+					on: this._data.runFolders === true,
+					onChange: on => {
+						this._data.runFolders = on;
+						runFoldersBtn.setAttribute('data-run-folders', on ? 'on' : 'off');
+						runFoldersBtn.title = runFoldersButtonTitle(on);
+						runFoldersBtn.setAttribute('aria-label', runFoldersButtonTitle(on));
+						void this._saveFlowchartData(false, true);
+					}
+				});
+			};
+		}
 
 		if (this._isToolbarCompact) {
 			append(parent, $('.workflow-compact-divider'));

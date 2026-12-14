@@ -176,7 +176,8 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 			...(info.batchId ? { batchId: info.batchId } : {}),
 			...(info.batchRootId ? { batchRootId: info.batchRootId } : {}),
 			...(info.parentRunId ? { parentRunId: info.parentRunId } : {}),
-			...(info.onlyCard ? { onlyCard: info.onlyCard } : {})
+			...(info.onlyCard ? { onlyCard: info.onlyCard } : {}),
+			...(info.runFolder ? { runFolder: info.runFolder } : {})
 		};
 		this._track(this._history.append(record, { recordId: runId, ...(info.previousStatus ? { statusBefore: info.previousStatus } : {}) }), 'record a run start');
 		this._fire(run);
@@ -229,7 +230,7 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 			...(info.steps ? { steps: info.steps } : {}),
 			...(info.nodes ? { nodes: info.nodes } : {})
 		};
-		this._track(this._history.update(runId, { outcome: info.outcome, endedAt, waitingAt: undefined, ...(info.failedStep ? { failedStep: info.failedStep } : {}), ...(error ? { error } : {}), ...checks }, details), 'record a run end');
+		this._track(this._history.update(runId, { outcome: info.outcome, endedAt, waitingAt: undefined, ...(info.failedStep ? { failedStep: info.failedStep } : {}), ...(error ? { error } : {}), ...(info.runFolder ? { runFolder: info.runFolder } : {}), ...checks }, details), 'record a run end');
 		if (run) {
 			this._onDidChangeRunState.fire({ ticketUri: run.ticketUri, workspace: run.workspace, state: 'ended', run: { ...run }, outcome: info.outcome });
 		}
@@ -335,7 +336,8 @@ export class WorkflowRunRecorder implements IDisposable {
 					...(status === 'failed' && failedNode ? { failedStep: failedNode.label } : {}),
 					...(status === 'failed' && (snapshot.error || failedNode?.error) ? { error: snapshot.error || failedNode?.error } : {}),
 					...(snapshot.nodes ? { nodes: snapshot.nodes } : {}),
-					...(snapshot.completedAt ? { endedAt: snapshot.completedAt } : {})
+					...(snapshot.completedAt ? { endedAt: snapshot.completedAt } : {}),
+					...(run.runFolderUri ? { runFolder: run.runFolderUri } : {})
 				});
 				this._records.delete(run.runId);
 				this._chains.delete(run.runId);
@@ -373,6 +375,8 @@ export class WorkflowRunRecorder implements IDisposable {
 			title: snap?.title || run.workflowName,
 			type: 'workflow',
 			startedAt: run.startedAt,
+			// CI-155: a Sub-Workflow run's results are in the caller's run folder (shown on the caller's record)
+			...(run.runFolderUri && !run.isSubWorkflowRun ? { runFolder: run.runFolderUri } : {}),
 			...(run.isSubWorkflowRun ? { runBy: 'Workflow', ...(parentRecord ? { parentRunId: parentRecord } : {}) } : {})
 		});
 	}

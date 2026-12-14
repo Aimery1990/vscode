@@ -279,6 +279,12 @@ export interface IWorkflowExecutionRun {
 	 * progress and waits into that record.
 	 */
 	historyRecordId?: string;
+	/**
+	 * CI-155: the run folder (URI string) when the workflow has "Put each run's results in its own folder" on: tickets the
+	 * run creates, files its Python / Shell cards write and run-log.txt go there. A Sub-Workflow run uses the folder of
+	 * the run that called it. Unset: the setting is off (everything as before).
+	 */
+	runFolderUri?: string;
 }
 
 export type WorkflowLinkStatus = 'passed' | 'rejected' | 'error';

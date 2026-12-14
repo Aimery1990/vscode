@@ -169,6 +169,8 @@ export class ExecuteWorkflowTool implements IToolImpl {
 				mode: run.mode,
 				startedNewRun,
 				startedAt: run.startedAt,
+				// CI-155: where this run puts its results (workflow setting run_folders)
+				...(run.runFolderUri ? { runFolder: URI.parse(run.runFolderUri).fsPath } : {}),
 				visitedNodeIds: run.visitedNodeIds,
 				contextVariables: run.contextVariables,
 				note: startedNewRun
@@ -278,6 +280,7 @@ export class GetWorkflowStateTool implements IToolImpl {
 				startedAt: run.startedAt,
 				...(run.completedAt ? { completedAt: run.completedAt } : {}),
 				...(run.error ? { error: run.error } : {}),
+				...(run.runFolderUri ? { runFolder: URI.parse(run.runFolderUri).fsPath } : {}),
 				currentNodeId: run.currentNodeId,
 				visitedNodeIds: run.visitedNodeIds,
 				nodeStates: run.nodeStates,

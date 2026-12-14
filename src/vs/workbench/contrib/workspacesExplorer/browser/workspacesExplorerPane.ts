@@ -85,6 +85,7 @@ import { readTicketMdForFields } from '../common/ticketMdRead.js';
 import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
 import { appendTicketLabelChips, appendTicketMarker, appendTicketNoStatusChip, appendTicketResultMarker, appendTicketRunningChip, appendTicketStatusChip, buildCustomModulesVisualMap, hexToRgba, resolveTicketTypeVisual } from './ticketRowVisuals.js';
 import { ITicketRunActivityService, liveRunChipInput } from '../../workflowsManager/common/ticketRunActivity.js';
+import { describeRunFolder, isRunFolderName } from '../../workflowsManager/common/workflowRunFolder.js';
 import { renderLabelDefinitionsEditor } from './workspaceLabelsEditor.js';
 import { IWorkspacePin, isWorkspacePinned, orderByPins, parseWorkspacePins, pinWorkspace, serializeWorkspacePins, unpinWorkspace, WORKSPACE_PINS_STORAGE_KEY } from '../common/workspacePins.js';
 import { readTicketFileResolved } from './ticketFieldFiles.js';
@@ -3136,6 +3137,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 				badgeText = 'WORKSPACE';
 				badgeBg = 'rgba(56, 189, 248, 0.2)';
 				badgeFg = '#38bdf8';
+			} else if (child.type === 'folder' && isRunFolderName(child.name)) {
+				// CI-155: a workflow's run folder (everything one run produced)
+				childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.folderLibrary)));
+				childIcon.style.color = 'var(--vscode-charts-blue, #3b82f6)';
+				childIcon.classList.add('anyagent-run-folder-icon');
+				badgeText = 'RUN';
+				badgeBg = 'rgba(59, 130, 246, 0.16)';
+				badgeFg = 'var(--vscode-charts-blue, #3b82f6)';
+				childRow.setAttribute('data-run-folder', child.name);
 			} else if (child.type === 'folder') {
 				childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.folder)));
 				childIcon.style.opacity = '0.8';
@@ -3164,9 +3174,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 				style: 'font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0;'
 			}));
 			this._appendHighlightedText(childTitleSpan, childDisplayText, searchMatch ? findMatchRange(childDisplayText, search!.result.query) : undefined, false);
+			const runFolderText = child.type === 'folder' ? describeRunFolder(child.name) : undefined;
 			childTitleSpan.title = isTicketEntity
 				? `${childDisplayText} [${childTicketId} · ${badgeText}] (${child.uri.fsPath})`
-				: `${childDisplayText} (${child.uri.fsPath})`;
+				: runFolderText
+					? `Run folder: ${runFolderText}. The tickets and files this run of the workflow produced. (${child.uri.fsPath})`
+					: `${childDisplayText} (${child.uri.fsPath})`;
 			const filterPathText = isFilterPath ? describeFilterPathRow(child.status, filterVerdict.matchingBelow) : undefined;
 			if (filterPathText) {
 				childTitleSpan.title = `${filterPathText}\n${childTitleSpan.title}`;
@@ -3228,7 +3241,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				this._appendHighlightedText(badge, displayedBadgeText, searchMatch && isTicketEntity ? findMatchRange(displayedBadgeText, search!.result.query) : undefined, true);
 				badge.title = isTicketEntity
 					? `Ticket ID: ${childTicketId} · Type: ${badgeText}`
-					: `Entity Type: ${badgeText}`;
+					: runFolderText ? `Run folder: ${runFolderText}` : `Entity Type: ${badgeText}`;
 			}
 
 			if (isRemoved && !statusCategory) {

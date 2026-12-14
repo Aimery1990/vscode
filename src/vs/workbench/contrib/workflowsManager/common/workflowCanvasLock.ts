@@ -98,7 +98,7 @@ function stripped(value: unknown, depth: number): unknown {
 }
 
 /** Workflow-wide settings saved with a workflow canvas (part of its definition). */
-const CANVAS_SETTING_KEYS = ['routingMode', 'pythonPath', 'statusOnSuccessfulRun', 'statusOnFailedRun'] as const;
+const CANVAS_SETTING_KEYS = ['routingMode', 'pythonPath', 'statusOnSuccessfulRun', 'statusOnFailedRun', 'runFolders'] as const;
 
 /**
  * The definition of a canvas as one comparable string: its nodes and links with sorted keys, without run telemetry and

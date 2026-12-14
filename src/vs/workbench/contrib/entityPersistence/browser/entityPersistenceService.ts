@@ -575,7 +575,9 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 								label: 'Proceed'
 							}
 						],
-						routingMode: 'orthogonal'
+						routingMode: 'orthogonal',
+						// CI-155: a new workflow puts each run's results in its own folder (a canvas without it is off)
+						runFolders: true
 					};
 					flowchartContent = JSON.stringify(initialFlowchart, null, 2);
 				}

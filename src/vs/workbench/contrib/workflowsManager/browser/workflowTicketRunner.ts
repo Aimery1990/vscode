@@ -193,7 +193,8 @@ export async function runWorkflowTicket(deps: IWorkflowTicketRunnerDeps, req: IW
 					...(failure ? { error: failure.error } : {}),
 					...(statusAfter ? { statusAfter } : {}),
 					nodes: workflowNodeDetails(ended),
-					...(ended.completedAt ? { endedAt: ended.completedAt } : {})
+					...(ended.completedAt ? { endedAt: ended.completedAt } : {}),
+					...(ended.runFolderUri ? { runFolder: ended.runFolderUri } : {})
 				});
 			}
 			const lastOutput = [...stepResults].reverse().find(s => s.status === 'success' && s.output !== undefined)?.output;
