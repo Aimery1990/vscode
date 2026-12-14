@@ -97,13 +97,15 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 		// CI-144: read, build and change a workflow canvas; read what is around it first
 		instantiationService.invokeFunction(accessor => {
 			const vault = accessor.get(ICredentialVaultService);
+			const customModulesService = accessor.get(ICustomModulesService);
 			const canvasDeps: IWorkflowCanvasToolDeps = {
 				resolver: ticketEngine,
 				fileService: accessor.get(IFileService),
 				notificationService: accessor.get(INotificationService),
 				resolveIOContract: data => executionService.resolveWorkflowIOContract(data),
 				listCredentialNames: () => vault.listNames(),
-				checkCallCycle: (root, contextUri, workspaceUri) => executionService.checkSubWorkflowCallCycle(root, contextUri, workspaceUri)
+				checkCallCycle: (root, contextUri, workspaceUri) => executionService.checkSubWorkflowCallCycle(root, contextUri, workspaceUri),
+				listTicketTypes: workspaceUri => customModulesService.getCustomModules(workspaceUri)
 			};
 			for (const tool of [new GetWorkflowContextTool(canvasDeps), new GetWorkflowTool(canvasDeps), new EditWorkflowTool(canvasDeps)]) {
 				registerSafe(tool.getToolData(), tool);

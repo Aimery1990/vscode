@@ -64,6 +64,7 @@ import { IMediaFileFacts } from '../../voiceModels/common/subtitleConfig.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { clashesWithBuiltInTicketType } from '../common/templateNameClash.js';
+import { buildTicketTypeChoice, canonicalTicketType, findTicketTypeTemplate, isVariableTicketType } from '../common/ticketTypeChoice.js';
 import { checkTemplateCallCycle, renderSubWorkflowPickerRow, resolveSubWorkflowContract } from './subWorkflowTemplateCard.js';
 import { isVoiceNoteAudioRelPath } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
 import { IWorkflowExecutionService } from '../../workflowsManager/common/workflowExecutionService.js';
@@ -1607,7 +1608,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			const newField = createComponentField(bc, fields, {
 				defaultModel: resolveDefaultModel({ providerId: 'gemini', modelId: 'gemini-2.5-flash' }),
 				// Freestyle tickets can only be created manually in the UI: never default to a reserved-name template
-				defaultTicketType: allWorkspaceModules.find(m => !clashesWithBuiltInTicketType(m))?.name || ''
+				defaultTicketType: allWorkspaceModules.find(m => !clashesWithBuiltInTicketType(m))?.id || ''
 			});
 			if (typeof insertIndex === 'number' && insertIndex >= 0 && insertIndex <= fields.length) {
 				const safeInsertIndex = Math.max(1, insertIndex);
@@ -15006,6 +15007,26 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					};
 
 					const normalizeTypeSlug = (s: string): string => (s || '').trim().toLowerCase().replace(/[-_\s]+/g, ' ');
+					// CI-154: the Ticket Type dropdowns list templates by id (the stored form) and select the stored type in any
+					// form (id, name, other spelling); a type no template has is shown as "(not found)" with a warning line
+					const fillTicketTypeSelect = (select: HTMLSelectElement, warnEl: HTMLElement, placeholder: string, consequence: string, allowSubWorkflow: boolean) => {
+						const choice = buildTicketTypeChoice(allWorkspaceModules, field.wfTicketType, { placeholder, consequence, allowSubWorkflow });
+						clearNode(select);
+						for (const o of choice.options) {
+							const opt = append(select, $('option', { value: o.value }, o.label)) as HTMLOptionElement;
+							opt.selected = o.selected;
+						}
+						select.title = choice.missing ? `Ticket Type "${choice.missing}" was not found` : (select.selectedOptions[0]?.textContent || '');
+						clearNode(warnEl);
+						warnEl.style.display = choice.warning ? 'flex' : 'none';
+						if (choice.warning) {
+							append(warnEl, $('span.codicon.codicon-warning', { style: 'flex-shrink: 0; margin-top: 1px;' }));
+							append(warnEl, $('span', undefined, choice.warning));
+						}
+					};
+					const appendTicketTypeWarning = (parent: HTMLElement): HTMLElement => append(parent, $('div.wf-ticket-type-warning', {
+						style: 'display: none; align-items: flex-start; gap: 6px; font-size: 11px; line-height: 1.4; padding: 5px 8px; border-radius: 4px; color: var(--vscode-editorWarning-foreground, #cca700); background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 12%, transparent); border: 1px solid color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 40%, transparent);'
+					}));
 					const resolvedTicketInfoCache = new Map<string, { ticketType?: string; schema?: ICustomModule }>();
 					const pendingTicketInfoFetches = new Set<string>();
 
@@ -15107,7 +15128,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						// 3. Direct match with module name / id / normalized slug
 						const directMod = findModuleByType(trimmed);
 						if (directMod) {
-							return directMod.name;
+							return directMod.id;
 						}
 
 						return '';
@@ -15216,14 +15237,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const typeSelect = append(typeRow, $('select.monaco-select', {
 							style: 'padding: 4px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(168, 85, 247, 0.4); background: #14141d; color: #e9d5ff; min-width: 200px; cursor: pointer;'
 						})) as HTMLSelectElement;
-						append(typeSelect, $('option', { value: '' }, '-- Select Ticket Type --'));
 						// Freestyle tickets can only be created manually in the UI: not offered here
-						allWorkspaceModules.filter(m => !clashesWithBuiltInTicketType(m)).forEach(m => {
-							const opt = append(typeSelect, $('option', { value: m.name }, m.name)) as HTMLOptionElement;
-							if ((field.wfTicketType || '').toLowerCase() === (m.name || '').toLowerCase()) {
-								opt.selected = true;
-							}
-						});
+						const createTypeWarning = appendTicketTypeWarning(wfBox);
+						const fillCreateTypeSelect = () => fillTicketTypeSelect(typeSelect, createTypeWarning, '-- Select Ticket Type --', 'Running this card will fail and create no ticket.', true);
+						fillCreateTypeSelect();
 
 						// Row 2: Ticket Title
 						const titleRow = append(wfBox, $('div', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
@@ -15277,10 +15294,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								: 'Inputs (Select a Ticket Type above to load its Inputs schema)'));
 
 							if (schemaParams.length === 0) {
+								const typeKnown = !selectedType || isVariableTicketType(selectedType) || !!findTicketTypeTemplate(allWorkspaceModules, selectedType);
 								append(paramsContainer, $('div', {
 									style: 'font-size: 11px; opacity: 0.6; font-style: italic;'
-								}, selectedType ? `Ticket type "${selectedType}" has no Inputs parameters defined.` : 'No Ticket Type selected.'));
-								return;
+								}, !selectedType ? 'No Ticket Type selected.' : typeKnown ? `Ticket type "${selectedType}" has no Inputs parameters defined.` : `Ticket type "${selectedType}" was not found, so its Inputs are unknown.`));
 							}
 
 							schemaParams.forEach(p => {
@@ -15326,10 +15343,38 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								pInp.oninput = saveParamVal;
 								renderQuickInsertChipsForInput(pWrap, pInp, saveParamVal);
 							});
+							// CI-154: a template without Inputs: the stored values (e.g. card ids such as "description") are all passed and
+							// fill the new ticket's cards of that id or name; listed here so nothing the run uses is hidden
+							const inputNames = new Set(schemaParams.map(p => p.name.toLowerCase()));
+							const otherKeys = schemaParams.length > 0 ? [] : Object.keys(field.wfTicketParams || {}).filter(k => k.trim() && !inputNames.has(k.toLowerCase()));
+							if (otherKeys.length > 0) {
+								append(paramsContainer, $('div', {
+									style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #c084fc; letter-spacing: 0.04em; margin-top: 4px;'
+								}, `Other values (${otherKeys.length})`));
+								append(paramsContainer, $('div', { style: 'font-size: 11px; opacity: 0.7;' }, 'Each value fills the new ticket\'s card with this id or name.'));
+								otherKeys.forEach(k => {
+									const oRow = append(paramsContainer, $('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; padding: 4px 8px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.07);' }));
+									append(oRow, $('span', { style: 'font-size: 11.5px; font-weight: 600; font-family: var(--vscode-editor-font-family, monospace); min-width: 110px; flex-shrink: 0;' }, k));
+									const oInp = append(oRow, $('input.monaco-inputbox.wf-ticket-other-value', {
+										type: 'text',
+										style: 'flex: 1; min-width: 120px; padding: 4px 8px; font-size: 11.5px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.35); color: inherit; font-family: var(--vscode-editor-font-family, monospace);'
+									})) as HTMLInputElement;
+									oInp.value = String(field.wfTicketParams?.[k] ?? '');
+									oInp.oninput = () => {
+										if (!field.wfTicketParams) {
+											field.wfTicketParams = {};
+										}
+										field.wfTicketParams[k] = oInp.value;
+										this._syncDraft();
+										this._persistCurrentModule().catch(() => { });
+									};
+								});
+							}
 						};
 
 						typeSelect.onchange = () => {
 							field.wfTicketType = typeSelect.value;
+							fillCreateTypeSelect();
 							renderDynamicParams();
 							this._syncDraft();
 							this._persistCurrentModule().catch(() => { });
@@ -15355,13 +15400,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const schemaSelect = append(schemaRow, $('select.monaco-select', {
 							style: 'padding: 4px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(168, 85, 247, 0.4); background: #14141d; color: #e9d5ff; min-width: 200px; cursor: pointer;'
 						})) as HTMLSelectElement;
-						append(schemaSelect, $('option', { value: '' }, '-- Auto-detect from Create Tickets / Select Type --'));
-						allWorkspaceModules.forEach(m => {
-							const opt = append(schemaSelect, $('option', { value: m.name }, m.name)) as HTMLOptionElement;
-							if ((field.wfTicketType || '').toLowerCase() === (m.name || '').toLowerCase()) {
-								opt.selected = true;
-							}
-						});
+						const runTypeWarning = appendTicketTypeWarning(wfBox);
+						const fillRunTypeSelect = () => fillTicketTypeSelect(schemaSelect, runTypeWarning, '-- Auto-detect from Create Tickets / Select Type --', 'Its Inputs cannot be listed here.', false);
+						fillRunTypeSelect();
 
 						const paramsContainer = append(wfBox, $('div', {
 							style: 'display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08);'
@@ -15422,9 +15463,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								(m.name || '').toLowerCase() === detected.toLowerCase() ||
 								(m.id || '').toLowerCase() === detected.toLowerCase()
 							);
-							const canonical = matchedMod ? matchedMod.name : detected;
+							const canonical = matchedMod ? matchedMod.id : detected;
 							field.wfTicketType = canonical;
-							schemaSelect.value = canonical;
+							fillRunTypeSelect();
 						};
 
 						const renderRunParams = () => {
@@ -15529,6 +15570,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						renderWorkflowTicketVariableChips(targetRow, targetInp, onTargetUpdated);
 						schemaSelect.onchange = () => {
 							field.wfTicketType = schemaSelect.value;
+							fillRunTypeSelect();
 							renderRunParams();
 							refreshPythonPreview();
 							this._syncDraft();
@@ -15701,15 +15743,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const typeSelect = append(typeTop, $('select.monaco-select', {
 							style: 'padding: 4px 10px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(168, 85, 247, 0.4); background: #14141d; color: #e9d5ff; min-width: 200px;'
 						})) as HTMLSelectElement;
-						append(typeSelect, $('option', { value: '' }, '-- Auto-detect from Ticket --'));
-						allWorkspaceModules.forEach(m => {
-							const opt = append(typeSelect, $('option', { value: m.name }, m.name)) as HTMLOptionElement;
-							if ((field.wfTicketType || '').toLowerCase() === (m.name || '').toLowerCase()) {
-								opt.selected = true;
-							}
-						});
 						const typeBadge = append(typeTop, $('span', { style: 'display: inline-flex; align-items: center; margin-left: 4px;' })) as HTMLElement;
 						append(typeRow, $('span', { style: 'font-size: 10px; color: #94a3b8; margin-left: 113px;' }, 'Auto-detected from selected Ticket/Variable, or manually select to enforce the schema.'));
+						const outputsTypeWarning = appendTicketTypeWarning(typeRow);
+						const fillOutputsTypeSelect = () => fillTicketTypeSelect(typeSelect, outputsTypeWarning, '-- Auto-detect from Ticket --', 'Its Output fields cannot be listed here.', true);
+						fillOutputsTypeSelect();
 
 						// 3. Field (Visual Output Property Selector)
 						const fieldSection = append(wfBox, $('div', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
@@ -15732,16 +15770,17 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							clearNode(typeBadge);
 							const detected = detectTicketType(field.wfTicketTarget || '');
 							if (isTargetChange && detected) {
-								if (!field.wfTicketType || allWorkspaceModules.some(m => m.name.toLowerCase() === (field.wfTicketType || '').toLowerCase())) {
-									field.wfTicketType = detected;
-									typeSelect.value = detected;
+								if (!field.wfTicketType || findTicketTypeTemplate(allWorkspaceModules, field.wfTicketType)) {
+									field.wfTicketType = canonicalTicketType(allWorkspaceModules, detected);
+									fillOutputsTypeSelect();
 								}
 							}
-							if (field.wfTicketType && detected && field.wfTicketType.toLowerCase() === detected.toLowerCase()) {
+							const sameAsDetected = !!field.wfTicketType && !!detected && canonicalTicketType(allWorkspaceModules, field.wfTicketType).toLowerCase() === canonicalTicketType(allWorkspaceModules, detected).toLowerCase();
+							if (sameAsDetected) {
 								append(typeBadge, $('span', {
 									style: 'font-size: 10.5px; color: #38bdf8; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); padding: 1px 7px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;'
 								}, `Auto-detected: ${detected}`));
-							} else if (field.wfTicketType && detected && field.wfTicketType.toLowerCase() !== detected.toLowerCase()) {
+							} else if (field.wfTicketType && detected) {
 								append(typeBadge, $('span', {
 									style: 'font-size: 10.5px; color: #e9d5ff; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35); padding: 1px 7px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;'
 								}, `Override: ${field.wfTicketType} (Detected: ${detected})`));
@@ -15779,6 +15818,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 						typeSelect.onchange = () => {
 							field.wfTicketType = typeSelect.value;
+							fillOutputsTypeSelect();
 							updateTypeBadgeAndInference(false);
 							refreshFieldSelector();
 							refreshPythonPreview();

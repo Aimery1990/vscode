@@ -11,6 +11,7 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
+import { ITicketTypeTemplate } from '../../../customModules/common/ticketTypeChoice.js';
 import { TicketWorklogStorage } from '../../../workspacesExplorer/browser/ticketWorklogStorage.js';
 import { readCanvasLock } from '../../common/workflowCanvasLock.js';
 import { IWorkflowIOContract } from '../../common/workflowExecutionModel.js';
@@ -52,6 +53,8 @@ export interface IWorkflowCanvasToolDeps {
 	readonly listCredentialNames?: () => Promise<readonly IWorkflowContextCredentialNames[]>;
 	/** CI-146: the run engine's Sub-Workflow call-cycle check (`checkSubWorkflowCallCycle`): a cycle stops every run. */
 	readonly checkCallCycle?: (root: SubWorkflowCallGraphRoot, contextUri: string, workspaceUri: URI) => Promise<string | undefined>;
+	/** CI-154: the templates of a workspace (global + its own): a card's Ticket Type is stored as the template id. */
+	readonly listTicketTypes?: (workspaceUri: URI) => Promise<readonly ITicketTypeTemplate[]>;
 }
 
 /**
@@ -353,7 +356,13 @@ export class EditWorkflowTool implements IToolImpl {
 				base = emptyWorkflowCanvas();
 			}
 			const canvasPart = target.kind === 'sub_workflow' ? { nodes: (base as { nodes?: unknown })?.nodes ?? [], links: (base as { links?: unknown })?.links ?? [] } : base;
-			const result = applyWorkflowEdits(canvasPart, params?.operations);
+			let ticketTypes: readonly ITicketTypeTemplate[] | undefined;
+			try {
+				ticketTypes = await this.deps.listTicketTypes?.(target.workspaceUri);
+			} catch {
+				ticketTypes = undefined; // the types are then stored as given; the card settings still read them
+			}
+			const result = applyWorkflowEdits(canvasPart, params?.operations, { ticketTypes });
 			if (!result.ok || !result.data) {
 				return toolError(result.error ?? 'The operations could not be applied; nothing was changed.', { ticket_id: target.ticketId });
 			}

@@ -21,6 +21,8 @@
 
 import { getComponentSpec, getAiConfigProps, IComponentConfigProp } from '../../customModules/common/componentRegistry.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../customModules/common/componentConfigSchema.js';
+import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
+import { canonicalTicketType, findTicketTypeTemplate, isVariableTicketType, ITicketTypeTemplate } from '../../customModules/common/ticketTypeChoice.js';
 import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { readCanvasLock } from './workflowCanvasLock.js';
@@ -550,6 +552,32 @@ export interface IWorkflowEditResult {
 export interface IWorkflowEditOptions {
 	/** Unique id generator (tests pass a counter). */
 	readonly newId?: (prefix: string) => string;
+	/**
+	 * CI-154: the templates of the workspace (global + its own). Given, a card's Ticket Type (`wfTicketType`) is stored
+	 * as the template id whatever form the AI gave (id, name, other spelling), the form the card settings read; a type
+	 * no template has is refused for Create Tickets / Get Tickets. Left out, the type is stored as given.
+	 */
+	readonly ticketTypes?: readonly ITicketTypeTemplate[];
+}
+
+/** The templates of the running applyWorkflowEdits call (it is synchronous); see IWorkflowEditOptions.ticketTypes. */
+let currentTicketTypes: readonly ITicketTypeTemplate[] | undefined;
+
+/** CI-154: the Ticket Type a card stores: the template id (see IWorkflowEditOptions.ticketTypes). */
+function normalizeCardTicketType(comp: Json, type: string): void {
+	const templates = currentTicketTypes;
+	const raw = typeof comp.wfTicketType === 'string' ? comp.wfTicketType.trim() : '';
+	if (!templates || !raw || isVariableTicketType(raw)) {
+		return;
+	}
+	const canonical = canonicalTicketType(templates, raw);
+	if (findTicketTypeTemplate(templates, raw) || isSubWorkflowTicketType(raw)) {
+		comp.wfTicketType = canonical;
+		return;
+	}
+	if (type === 'create_tickets' || type === 'get_tickets') {
+		throw new EditError(`wfTicketType '${raw}': no template has this id or name. Use a template id: ${templates.filter(t => t && t.id).map(t => t.id).join(', ') || '(none)'}; or create the template first.`);
+	}
 }
 
 class EditError extends Error { }
@@ -781,6 +809,9 @@ function applySettings(comp: Json, type: string, settings: unknown, newId: (p: s
 		if (prop && v !== undefined && v !== null) {
 			comp[k] = coerceComponentConfigValue(prop, v);
 		}
+	}
+	if (plain.wfTicketType !== undefined) {
+		normalizeCardTicketType(comp, type);
 	}
 }
 
@@ -1916,6 +1947,16 @@ const KNOWN_KEYS: Readonly<Record<WorkflowEditOpName, readonly string[]>> = {
  * the copy; the first problem returns `{ok: false, error}` naming the operation, and the caller writes nothing.
  */
 export function applyWorkflowEdits(raw: unknown, operations: unknown, options: IWorkflowEditOptions = {}): IWorkflowEditResult {
+	const previousTicketTypes = currentTicketTypes;
+	currentTicketTypes = options.ticketTypes;
+	try {
+		return applyWorkflowEditsWith(raw, operations, options);
+	} finally {
+		currentTicketTypes = previousTicketTypes;
+	}
+}
+
+function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWorkflowEditOptions): IWorkflowEditResult {
 	let counter = 0;
 	const stamp = Date.now().toString(36);
 	const newId = options.newId ?? ((p: string) => `${p}_${stamp}_${(++counter).toString(36)}`);

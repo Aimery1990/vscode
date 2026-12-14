@@ -22,6 +22,7 @@ import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
+import { ticketTypeNotFoundError } from '../../customModules/common/ticketTypeChoice.js';
 import { SKIP_REASON_DISABLED } from '../common/stepOutcome.js';
 import { GET_TICKETS_NO_FILTER_ERROR, pickTicketField, ticketFieldItem, unknownTicketFieldError } from '../common/ticketFieldPick.js';
 import { PYTHON_TIME_LIMIT_KEY, judgePythonScriptEnd, pickPythonTimeLimitSetting, pythonScriptNeedsHostRpc, pythonTimeLimitMs, resolvePythonTimeLimit } from '../common/pythonScriptLimit.js';
@@ -849,6 +850,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 			if (isSubWorkflowTicketType(ticketType)) {
 				return await this._createSubWorkflowTicket(options, parentFolderUri, title);
+			}
+			// CI-154: a type no template has is refused (it used to create a ticket of that unknown type, with no cards)
+			if (!matchedModule) {
+				throw new Error(ticketTypeNotFoundError(ticketType, allModules));
 			}
 			const rootWsUri = await this.workspacesExplorerService.findWorkspaceRootUri(parentFolderUri);
 
@@ -3627,7 +3632,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						}
 
 						case 'create_tickets': {
-							const tType = this._interpolateVariables(field.wfTicketType || 'Task', contextVariables).trim();
+							const tType = this._interpolateVariables(field.wfTicketType || '', contextVariables).trim();
+							if (!tType) {
+								throw new Error(`Create Tickets card "${fieldLabel}" has no Ticket Type. Choose one in the card's settings; no ticket was created.`);
+							}
 							const tTitle = this._interpolateVariables(field.wfTicketTitle || `Ticket ${fieldLabel}`, contextVariables).trim();
 							const tPath = this._interpolateVariables(field.wfTicketPath || '.', contextVariables).trim();
 							const resolvedParams: Record<string, unknown> = {};
@@ -5002,7 +5010,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					break;
 				}
 				case 'create_tickets': {
-					const tType = this._interpolateVariables(field.wfTicketType || 'Task', contextVariables).trim();
+					const tType = this._interpolateVariables(field.wfTicketType || '', contextVariables).trim();
+					if (!tType) {
+						throw new Error(`Create Tickets card "${fieldLabel}" has no Ticket Type. Choose one in the card's settings; no ticket was created.`);
+					}
 					const tTitle = this._interpolateVariables(field.wfTicketTitle || `Ticket ${fieldLabel}`, contextVariables).trim();
 					const tPath = this._interpolateVariables(field.wfTicketPath || '.', contextVariables).trim();
 					const resolvedParams: Record<string, unknown> = {};
