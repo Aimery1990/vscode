@@ -486,6 +486,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		if (!this._container || this._isRestoringScroll || !this._currentScrollKey) {
 			return;
 		}
+		if (this.input instanceof CustomModuleSchemaEditorInput && this.input.isFlowchartNodeMode && !this._userHasScrolledSinceRender) {
+			// UI-134: a node panel remembers only a scroll the person made (see markUserManualScroll)
+			return;
+		}
 		const mainViewport = this._getRenderedViewport(this._mainViewportEl);
 		const leftLibrary = this._getRenderedViewport(this._toolboxEl);
 		if (!mainViewport || mainViewport.clientHeight <= 0) {
@@ -931,7 +935,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		}));
 
 		const targetScrollState = this._getSavedScrollState(scrollKey);
-		const markUserManualScroll = () => {
+		const markUserManualScroll = (e: Event) => {
+			// UI-134: in a node panel only a real scroll (wheel, touch, the scroll bar) is remembered; a scroll the browser
+			// makes by itself (focusing a box, revealing a button) is not restored after a re-render, so the heading and
+			// the Node text section stay in view
+			if (isFlowchartNodeMode && (e.type === 'pointerdown' || e.type === 'keydown') && e.target !== mainViewport) {
+				return;
+			}
 			this._userHasScrolledSinceRender = true;
 			this._isRestoringScroll = false;
 		};
@@ -940,7 +950,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			leftLibrary.addEventListener(evtName, markUserManualScroll, { passive: true });
 		}
 		mainViewport.addEventListener('scroll', () => {
-			if (this._isRestoringScroll || mainViewport.clientHeight <= 0 || !scrollKey) {
+			if (this._isRestoringScroll || mainViewport.clientHeight <= 0 || !scrollKey || (isFlowchartNodeMode && !this._userHasScrolledSinceRender)) {
 				return;
 			}
 			const prev = savedSchemaScrollStateByKey.get(scrollKey) || { mainScrollTop: 0, toolboxScrollTop: 0 };
@@ -16214,8 +16224,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}
 
 			// Persistent Drop Zone at the bottom of the right canvas!
+			// UI-134: colours from the theme (customModules.css), readable in dark and light
 			const bottomDropZone = append(rightCanvas, $('.canvas-drop-zone', {
-				style: 'flex: 1; min-height: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border: 2px dashed rgba(255, 255, 255, 0.12); border-radius: 8px; background: rgba(255, 255, 255, 0.015); color: rgba(255, 255, 255, 0.45); font-size: 11.5px; transition: all 0.2s ease;'
+				style: 'flex: 1; min-height: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border-width: 2px; border-style: dashed; border-radius: 8px; font-size: 11.5px; transition: all 0.2s ease;'
 			}));
 			if (isEmbeddedFieldMode) {
 				bottomDropZone.style.display = 'none';
@@ -16224,25 +16235,19 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				e.preventDefault();
 				e.stopPropagation();
 				if (e.dataTransfer) { e.dataTransfer.dropEffect = currentDraggingItem?.source === 'canvas' ? 'move' : 'copy'; }
-				bottomDropZone.style.borderColor = '#38bdf8';
-				bottomDropZone.style.background = 'rgba(56, 189, 248, 0.08)';
-				bottomDropZone.style.color = '#38bdf8';
+				bottomDropZone.classList.add('drag-over');
 			};
 			bottomDropZone.ondragleave = () => {
-				bottomDropZone.style.borderColor = 'rgba(255, 255, 255, 0.12)';
-				bottomDropZone.style.background = 'rgba(255, 255, 255, 0.015)';
-				bottomDropZone.style.color = 'rgba(255, 255, 255, 0.45)';
+				bottomDropZone.classList.remove('drag-over');
 			};
 			bottomDropZone.ondrop = (e) => {
 				e.preventDefault();
 				e.stopPropagation();
-				bottomDropZone.style.borderColor = 'rgba(255, 255, 255, 0.12)';
-				bottomDropZone.style.background = 'rgba(255, 255, 255, 0.015)';
-				bottomDropZone.style.color = 'rgba(255, 255, 255, 0.45)';
+				bottomDropZone.classList.remove('drag-over');
 				handleItemDrop(undefined, 'after', e);
 			};
 
-			append(bottomDropZone, $('span' + ThemeIcon.asCSSSelector(Codicon.plus), { style: 'font-size: 20px; opacity: 0.6;' }));
+			append(bottomDropZone, $('span' + ThemeIcon.asCSSSelector(Codicon.plus), { style: 'font-size: 20px;' }));
 			append(bottomDropZone, $('span', { style: 'font-weight: 500;' }, 'Drop components here to append to schema (or click on the left)'));
 
 			bottomDropZone.addEventListener('mouseenter', () => {
@@ -16818,8 +16823,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		append(previewFooterBtn, $('span', {}, 'Preview Ticket'));
 		previewFooterBtn.onclick = handlePreviewTicket;
 
+		// UI-134: theme colours (the light theme showed white text on a light button)
 		const cancelBtn = append(footerRight, $('button.monaco-button', {
-			style: 'padding: 6px 16px; font-size: 12px; border-radius: 6px; cursor: pointer; background: rgba(255, 255, 255, 0.08); color: #e0e0e0; border: 1px solid rgba(255, 255, 255, 0.15);'
+			style: 'padding: 6px 16px; font-size: 12px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: 1px solid var(--vscode-button-border, transparent);'
 		}));
 		cancelBtn.innerText = 'Cancel';
 		cancelBtn.onclick = () => {
@@ -16848,7 +16854,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					return;
 				}
 				this._syncDraft(true);
-				saveBtn.innerText = '✓ Node Saved';
+				clearNode(saveBtn); append(saveBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.check), { style: 'margin-right: 4px; vertical-align: -2px;' })); append(saveBtn, $('span', {}, 'Node Saved')); // UI-134: codicon, no emoji
 				saveBtn.style.background = '#10b981';
 				setTimeout(() => {
 					if (saveBtn.isConnected) {
@@ -16864,7 +16870,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				activeMod.updatedAt = Date.now();
 				// CI-87: the explicit save is the one that makes a new version
 				await this._persistCurrentModule({ explicit: true });
-				saveBtn.innerText = '✓ Schema Saved';
+				clearNode(saveBtn); append(saveBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.check), { style: 'margin-right: 4px; vertical-align: -2px;' })); append(saveBtn, $('span', {}, 'Schema Saved')); // UI-134: codicon, no emoji
 				saveBtn.style.background = '#10b981';
 				setTimeout(() => {
 					if (saveBtn.isConnected) {

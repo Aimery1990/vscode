@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { WORKFLOW_TRANSIENT_KEYS } from './workflowTransientFields.js';
+
 /**
  * CI-100: workflow / Sub-Workflow canvas lock and external-change decisions (pure, shared by the canvas, the services,
  * the AI tools and the CLI scripts).
@@ -85,7 +87,7 @@ function stripped(value: unknown, depth: number): unknown {
 	}
 	const out: Record<string, unknown> = {};
 	for (const key of Object.keys(value).sort()) {
-		if (CANVAS_RUNTIME_ONLY_KEYS.has(key) || CANVAS_AUDIO_KEYS.has(key)) {
+		if (CANVAS_RUNTIME_ONLY_KEYS.has(key) || CANVAS_AUDIO_KEYS.has(key) || WORKFLOW_TRANSIENT_KEYS.has(key)) {
 			continue;
 		}
 		const v = value[key];

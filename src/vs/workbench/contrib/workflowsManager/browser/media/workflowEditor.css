@@ -9499,3 +9499,79 @@ Node Component Palette & Configuration Modal
 	color: var(--vscode-button-foreground, #ffffff);
 	pointer-events: none;
 }
+
+/* UI-134: the Properties & Styling strip in theme-aware colours: text >= 4.5:1, control borders >= 3:1 (dark and light) */
+.workflow-editor-inspector {
+	--wf-insp-accent: #22d3ee;
+	--wf-insp-active-fg: #22d3ee;
+	--wf-insp-active-bg: rgba(13, 148, 136, 0.3);
+	--wf-insp-control-border: color-mix(in srgb, var(--vscode-foreground) 50%, transparent);
+	--wf-insp-hover-bg: rgba(255, 255, 255, 0.08);
+	--wf-io-ok: #6ee7b7;
+	--wf-io-error: #fca5a5;
+	--wf-io-in: #c084fc;
+	--wf-io-in-strong: #e9d5ff;
+	--wf-io-out: #34d399;
+	--wf-io-out-strong: #d1fae5;
+	--wf-io-format: #7dd3fc;
+	--wf-insp-link: #38bdf8;
+}
+
+.monaco-workbench.vs .workflow-editor-inspector {
+	--wf-insp-accent: #0e7490;
+	--wf-insp-active-fg: #155e75;
+	--wf-insp-active-bg: rgba(13, 148, 136, 0.16);
+	--wf-insp-control-border: color-mix(in srgb, var(--vscode-foreground) 62%, transparent);
+	--wf-insp-hover-bg: rgba(0, 0, 0, 0.06);
+	--wf-io-ok: #047857;
+	--wf-io-error: #b91c1c;
+	--wf-io-in: #7e22ce;
+	--wf-io-in-strong: #6b21a8;
+	--wf-io-out: #047857;
+	--wf-io-out-strong: #065f46;
+	--wf-io-format: #0369a1;
+	--wf-insp-link: #0369a1;
+}
+
+.workflow-editor-inspector .workflow-inspector-title {
+	color: var(--wf-insp-accent);
+}
+
+.workflow-editor-inspector .workflow-format-row:not(.grid-2x2),
+.workflow-editor-inspector .workflow-format-row.grid-2x2 .workflow-format-btn,
+.workflow-editor-inspector .workflow-format-btn.full-width,
+.workflow-editor-inspector .workflow-color-swatch-btn {
+	border-color: var(--wf-insp-control-border);
+}
+
+.workflow-editor-inspector .workflow-format-btn:hover,
+.workflow-editor-inspector .workflow-format-row.grid-2x2 .workflow-format-btn:hover {
+	background: var(--wf-insp-hover-bg);
+	color: var(--vscode-foreground);
+}
+
+.workflow-editor-inspector .workflow-format-btn.active,
+.workflow-editor-inspector .workflow-format-row.grid-2x2 .workflow-format-btn.active {
+	background: var(--wf-insp-active-bg);
+	border-color: #0d9488;
+	color: var(--wf-insp-active-fg);
+}
+
+.workflow-editor-inspector .workflow-color-swatch-btn:hover,
+.workflow-editor-inspector .workflow-color-swatch-btn.active {
+	border-color: var(--vscode-foreground);
+}
+
+.workflow-editor-inspector .workflow-color-swatch-btn.active {
+	box-shadow: 0 0 0 2px var(--vscode-sideBar-background, #181818), 0 0 0 3.5px var(--wf-insp-accent);
+}
+
+.workflow-editor-inspector .var-icon-badge {
+	color: var(--wf-insp-link);
+}
+
+.workflow-editor-inspector .workflow-format-btn.full-width.wf-insp-link-btn {
+	background: rgba(56, 189, 248, 0.12);
+	border-color: color-mix(in srgb, var(--wf-insp-link) 75%, transparent);
+	color: var(--wf-insp-link);
+}

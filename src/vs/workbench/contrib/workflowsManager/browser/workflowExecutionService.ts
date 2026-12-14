@@ -59,6 +59,7 @@ import {
 import { externalizeVoiceNoteAudio, IVoiceNoteAudioPlan } from '../common/subWorkflowVoiceNotes.js';
 import { applyVoiceNoteAudioPlan, hydrateVoiceNoteAudio } from '../common/subWorkflowVoiceNoteFiles.js';
 import { chooseRunFolder, formatRunFolderLog, formatRunFolderName, isRunFoldersOn, nextRunFolderNumber, RUN_FOLDER_LOG_FILE_NAME, RUN_FOLDERS_SETTING_KEY, runFolderNameOf } from '../common/workflowRunFolder.js';
+import { serializeFlowchart, stripTransientFields } from '../common/workflowTransientFields.js';
 import {
 	ISubWorkflowDefinition,
 	SUB_WORKFLOWS_STORAGE_KEY,
@@ -1727,8 +1728,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		if (!def || !def.ticketFolderUri) {
 			return undefined;
 		}
-		const nodes: IFlowchartNode[] = JSON.parse(JSON.stringify(canvas.nodes || []));
-		const links: IFlowchartLink[] = JSON.parse(JSON.stringify(canvas.links || []));
+		// UI-134: the canvas' double-click times are UI state, never saved
+		const nodes: IFlowchartNode[] = JSON.parse(serializeFlowchart(canvas.nodes || []));
+		const links: IFlowchartLink[] = JSON.parse(serializeFlowchart(canvas.links || []));
 		const contract = this.resolveWorkflowIOContract({ nodes, links });
 		const next: ISubWorkflowDefinition = {
 			...def,
@@ -6686,6 +6688,10 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	private async _loadFlowchartData(uriStr: string, options?: IWorkflowEngineOptions): Promise<IFlowchartData | undefined> {
 		const data = await this._loadFlowchartDataRaw(uriStr, options);
+		if (data && !initialFlowchartData(options)) {
+			// UI-134: double-click times left in older files are not a user's choice of the start node; ignore them
+			stripTransientFields(data);
+		}
 		// Migrate renamed component types (e.g. legacy 'result' -> 'output') so the engine only sees current ids
 		return data ? normalizeLegacyFieldTypes(data) : data;
 	}

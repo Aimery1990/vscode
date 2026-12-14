@@ -17,6 +17,7 @@ import { AgentCanvasSelectionPublisher, canvasSelectionOf } from './agentCanvasS
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
 import { applyNodeText, nodeHoverText, nodePanelName, readNodeText } from '../common/workflowNodeText.js';
+import { serializeFlowchart, withoutTransientFields } from '../common/workflowTransientFields.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { $, append, clearNode, h, addDisposableListener, getActiveWindow, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
@@ -1127,7 +1128,7 @@ export class WorkflowEditor extends EditorPane {
 			this._activeRoutingMode = this._data.routingMode || 'orthogonal';
 			this._undoStack = [];
 			this._redoStack = [];
-			this._lastSavedStateJson = JSON.stringify(this._data);
+			this._lastSavedStateJson = serializeFlowchart(this._data);
 			this._rebindOpenNodeSchemaEditors();
 			return;
 		}
@@ -1244,7 +1245,7 @@ export class WorkflowEditor extends EditorPane {
 					if (snapshot && (!snapshot.customMetadata || !snapshot.customMetadata['flowchartJson'])) {
 						snapshot.customMetadata = {
 							...(snapshot.customMetadata || {}),
-							flowchartJson: JSON.stringify(this._data, null, 2)
+							flowchartJson: serializeFlowchart(this._data, 2)
 						};
 						await this._entityPersistenceService.saveSnapshot(snapshot);
 					}
@@ -1305,7 +1306,7 @@ export class WorkflowEditor extends EditorPane {
 			// Initialize history baseline
 			this._undoStack = [];
 			this._redoStack = [];
-			this._lastSavedStateJson = JSON.stringify(this._data);
+			this._lastSavedStateJson = serializeFlowchart(this._data);
 			if (loadedFromDisk !== undefined) {
 				// CI-100: what this canvas knows of its file (its own later writes are recognised by content)
 				this._canvasSync.recordLoaded(loadedFromDisk);
@@ -1387,7 +1388,7 @@ export class WorkflowEditor extends EditorPane {
 
 		try {
 			// Single JSON.stringify pass (avoids duplicating multi-MB serialization on every edit)
-			const jsonStr = JSON.stringify(this._data);
+			const jsonStr = serializeFlowchart(this._data);
 
 			if (!skipHistory && !this._isUndoingOrRedoing) {
 				if (this._lastSavedStateJson && this._lastSavedStateJson !== jsonStr) {
@@ -1444,7 +1445,7 @@ export class WorkflowEditor extends EditorPane {
 				const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
 				if (snapshot) {
 					const lightFlowchartJson = jsonStr.length > 500_000
-						? JSON.stringify(this._data, (key, value) => key === 'audioDataUrl' ? undefined : value)
+						? JSON.stringify(this._data, (key, value) => key === 'audioDataUrl' ? undefined : withoutTransientFields(key, value))
 						: jsonStr;
 					snapshot.customMetadata = {
 						...(snapshot.customMetadata || {}),
@@ -8369,9 +8370,7 @@ export class WorkflowEditor extends EditorPane {
 
 						const openPipelineBtn = append(varSec, $('.workflow-format-btn.full-width'));
 						openPipelineBtn.style.marginTop = '6px';
-						openPipelineBtn.style.background = 'rgba(56, 189, 248, 0.15)';
-						openPipelineBtn.style.borderColor = 'rgba(56, 189, 248, 0.4)';
-						openPipelineBtn.style.color = '#38bdf8';
+						openPipelineBtn.classList.add('wf-insp-link-btn'); // UI-134: theme colours in workflowEditor.css
 						append(openPipelineBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.listOrdered)));
 						append(openPipelineBtn, $('span', {}, localize('openPipelineBtn', ' Execution Pipeline')));
 						openPipelineBtn.title = localize('openPipelineTitle', 'Configure step-by-step execution order and variable mapping for this node');
@@ -8654,9 +8653,7 @@ export class WorkflowEditor extends EditorPane {
 
 						const openPipelineBtn = append(actRow, $('.workflow-format-btn.full-width'));
 						openPipelineBtn.style.marginTop = '6px';
-						openPipelineBtn.style.background = 'rgba(56, 189, 248, 0.15)';
-						openPipelineBtn.style.borderColor = 'rgba(56, 189, 248, 0.4)';
-						openPipelineBtn.style.color = '#38bdf8';
+						openPipelineBtn.classList.add('wf-insp-link-btn'); // UI-134: theme colours in workflowEditor.css
 						append(openPipelineBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.listOrdered)));
 						append(openPipelineBtn, $('span', {}, localize('openPipelineBtn', ' Execution Pipeline')));
 						openPipelineBtn.title = localize('openPipelineTitle', 'Configure step-by-step execution order and variable mapping for this node');
@@ -8708,7 +8705,7 @@ export class WorkflowEditor extends EditorPane {
 			const ioContract = this._workflowExecutionService.resolveWorkflowIOContract(this._data);
 			const ioSec = append(parent, $('.workflow-toolbar-section'));
 			ioSec.style.marginTop = '10px';
-			ioSec.style.borderTop = '1px solid rgba(255,255,255,0.08)';
+			ioSec.style.borderTop = '1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25))';
 			ioSec.style.paddingTop = '10px';
 
 			const ioTitleRow = append(ioSec, $('div', {
@@ -8716,7 +8713,7 @@ export class WorkflowEditor extends EditorPane {
 			}));
 			append(ioTitleRow, $('.workflow-toolbar-title', { style: 'margin: 0;' }, 'WORKFLOW I/O CONTRACT'));
 			append(ioTitleRow, $('span', {
-				style: `font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; ${ioContract.isValid ? 'background: rgba(52, 211, 153, 0.16); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.35);' : 'background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4);'}`
+				style: `font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; ${ioContract.isValid ? 'background: rgba(52, 211, 153, 0.16); color: var(--wf-io-ok); border: 1px solid rgba(52, 211, 153, 0.35);' : 'background: rgba(239, 68, 68, 0.16); color: var(--wf-io-error); border: 1px solid rgba(239, 68, 68, 0.4);'}`
 			}, ioContract.isValid ? 'VALID' : 'ERROR'));
 
 			// Inputs Block
@@ -8724,13 +8721,13 @@ export class WorkflowEditor extends EditorPane {
 				style: 'display: flex; flex-direction: column; gap: 4px; padding: 7px 8px; border-radius: 5px; background: rgba(168, 85, 247, 0.06); border: 1px solid rgba(192, 132, 252, 0.22); margin-bottom: 6px;'
 			}));
 			const inHeader = append(inCard, $('div', {
-				style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; font-weight: 600; color: #c084fc;'
+				style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; font-weight: 600; color: var(--wf-io-in);'
 			}));
 			append(inHeader, $('span', {}, `Inputs (${ioContract.inputs.length})`));
 			if (ioContract.inputNodeId) {
 				const inNodeChip = append(inHeader, $('button', {
 					type: 'button',
-					style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px; background: rgba(192, 132, 252, 0.14); border: 1px solid rgba(192, 132, 252, 0.35); color: #e9d5ff; cursor: pointer; max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+					style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px; background: rgba(192, 132, 252, 0.14); border: 1px solid rgba(192, 132, 252, 0.35); color: var(--wf-io-in-strong); cursor: pointer; max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
 					title: `Entry Input Node: ${ioContract.inputNodeLabel} (click to open)`
 				}, ioContract.inputNodeLabel || ioContract.inputNodeId)) as HTMLButtonElement;
 				inNodeChip.onclick = () => {
@@ -8743,11 +8740,11 @@ export class WorkflowEditor extends EditorPane {
 
 			if (ioContract.inputError) {
 				append(inCard, $('div', {
-					style: 'font-size: 10.5px; color: #fca5a5; line-height: 1.35;'
+					style: 'font-size: 10.5px; color: var(--wf-io-error); line-height: 1.35;'
 				}, ioContract.inputError));
 			} else if (ioContract.inputs.length === 0) {
 				append(inCard, $('div', {
-					style: 'font-size: 10.5px; opacity: 0.55; font-style: italic;'
+					style: 'font-size: 10.5px; color: var(--vscode-descriptionForeground); font-style: italic;'
 				}, 'No input parameters defined on entry node.'));
 			} else {
 				for (const inp of ioContract.inputs) {
@@ -8755,10 +8752,10 @@ export class WorkflowEditor extends EditorPane {
 						style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; padding: 2px 4px; border-radius: 3px; background: rgba(0,0,0,0.2);'
 					}));
 					append(row, $('span', {
-						style: 'font-family: var(--vscode-editor-font-family, monospace); color: #e9d5ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;'
+						style: 'font-family: var(--vscode-editor-font-family, monospace); color: var(--wf-io-in-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;'
 					}, inp.name));
 					append(row, $('span', {
-						style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90px;',
+						style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90px;',
 						title: inp.defaultValue ? `Default: ${inp.defaultValue}` : 'No default value'
 					}, inp.defaultValue ? `= ${inp.defaultValue}` : '(empty)'));
 				}
@@ -8769,13 +8766,13 @@ export class WorkflowEditor extends EditorPane {
 				style: 'display: flex; flex-direction: column; gap: 4px; padding: 7px 8px; border-radius: 5px; background: rgba(16, 185, 129, 0.06); border: 1px solid rgba(52, 211, 153, 0.22);'
 			}));
 			const outHeader = append(outCard, $('div', {
-				style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; font-weight: 600; color: #34d399;'
+				style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; font-weight: 600; color: var(--wf-io-out);'
 			}));
 			append(outHeader, $('span', {}, `Outputs (${ioContract.outputs.length})`));
 			if (ioContract.outputNodeId) {
 				const outNodeChip = append(outHeader, $('button', {
 					type: 'button',
-					style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px; background: rgba(52, 211, 153, 0.14); border: 1px solid rgba(52, 211, 153, 0.35); color: #d1fae5; cursor: pointer; max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+					style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px; background: rgba(52, 211, 153, 0.14); border: 1px solid rgba(52, 211, 153, 0.35); color: var(--wf-io-out-strong); cursor: pointer; max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
 					title: `Final Output Node: ${ioContract.outputNodeLabel} (click to open)`
 				}, ioContract.outputNodeLabel || ioContract.outputNodeId)) as HTMLButtonElement;
 				outNodeChip.onclick = () => {
@@ -8788,11 +8785,11 @@ export class WorkflowEditor extends EditorPane {
 
 			if (ioContract.outputError) {
 				append(outCard, $('div', {
-					style: 'font-size: 10.5px; color: #fca5a5; line-height: 1.35;'
+					style: 'font-size: 10.5px; color: var(--wf-io-error); line-height: 1.35;'
 				}, ioContract.outputError));
 			} else if (ioContract.outputs.length === 0) {
 				append(outCard, $('div', {
-					style: 'font-size: 10.5px; opacity: 0.55; font-style: italic;'
+					style: 'font-size: 10.5px; color: var(--vscode-descriptionForeground); font-style: italic;'
 				}, 'No outputs defined on final node.'));
 			} else {
 				for (const out of ioContract.outputs) {
@@ -8800,11 +8797,11 @@ export class WorkflowEditor extends EditorPane {
 						style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; padding: 2px 4px; border-radius: 3px; background: rgba(0,0,0,0.2);'
 					}));
 					append(row, $('span', {
-						style: 'color: #d1fae5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+						style: 'color: var(--wf-io-out-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
 						title: `${out.label} (var: ${out.varName})`
 					}, out.label));
 					append(row, $('span', {
-						style: 'font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.3); text-transform: uppercase; flex-shrink: 0;'
+						style: 'font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(56, 189, 248, 0.14); color: var(--wf-io-format); border: 1px solid rgba(56, 189, 248, 0.3); text-transform: uppercase; flex-shrink: 0;'
 					}, (out.defaultFormat || 'json').toUpperCase()));
 				}
 			}
@@ -19997,7 +19994,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		const prevStateJson = this._undoStack.pop()!;
-		const currentStateJson = JSON.stringify(this._data);
+		const currentStateJson = serializeFlowchart(this._data);
 		this._redoStack.push(currentStateJson);
 
 		this._isUndoingOrRedoing = true;
@@ -20040,7 +20037,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		const nextStateJson = this._redoStack.pop()!;
-		const currentStateJson = JSON.stringify(this._data);
+		const currentStateJson = serializeFlowchart(this._data);
 		this._undoStack.push(currentStateJson);
 
 		this._isUndoingOrRedoing = true;
@@ -20110,7 +20107,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		// Explicitly record history snapshot before grouping
-		const beforeState = JSON.stringify(this._data);
+		const beforeState = serializeFlowchart(this._data);
 		this._undoStack.push(beforeState);
 		if (this._undoStack.length > 60) {
 			this._undoStack.shift();
@@ -20125,7 +20122,7 @@ export class WorkflowEditor extends EditorPane {
 			}
 		}
 
-		this._lastSavedStateJson = JSON.stringify(this._data);
+		this._lastSavedStateJson = serializeFlowchart(this._data);
 		this._saveFlowchartData(true);
 		this._renderNodes();
 		this._drawLinks();
@@ -20150,7 +20147,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		// Explicitly record history snapshot before ungrouping
-		const beforeState = JSON.stringify(this._data);
+		const beforeState = serializeFlowchart(this._data);
 		this._undoStack.push(beforeState);
 		if (this._undoStack.length > 60) {
 			this._undoStack.shift();
@@ -20163,7 +20160,7 @@ export class WorkflowEditor extends EditorPane {
 			}
 		}
 
-		this._lastSavedStateJson = JSON.stringify(this._data);
+		this._lastSavedStateJson = serializeFlowchart(this._data);
 		this._saveFlowchartData(true);
 		this._renderNodes();
 		this._drawLinks();
@@ -20174,7 +20171,7 @@ export class WorkflowEditor extends EditorPane {
 		if (this._copiedNodes.length === 0) { return; }
 
 		// Record undo snapshot before paste
-		const beforeState = JSON.stringify(this._data);
+		const beforeState = serializeFlowchart(this._data);
 		this._undoStack.push(beforeState);
 		if (this._undoStack.length > 60) {
 			this._undoStack.shift();

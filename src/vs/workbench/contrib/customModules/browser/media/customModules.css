@@ -1140,3 +1140,20 @@
 		padding-right: 4px !important;
 	}
 }
+
+/* UI-134: the schema / node panel drop zone in theme colours (text >= 4.5:1, dashed border >= 3:1 in dark and light) */
+.custom-module-schema-editor .canvas-drop-zone {
+	border-color: color-mix(in srgb, var(--vscode-foreground) 50%, transparent);
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+}
+
+.monaco-workbench.vs .custom-module-schema-editor .canvas-drop-zone {
+	border-color: color-mix(in srgb, var(--vscode-foreground) 62%, transparent);
+}
+
+.custom-module-schema-editor .canvas-drop-zone.drag-over {
+	border-color: var(--vscode-focusBorder);
+	background: color-mix(in srgb, var(--vscode-focusBorder) 8%, transparent);
+	color: var(--vscode-foreground);
+}

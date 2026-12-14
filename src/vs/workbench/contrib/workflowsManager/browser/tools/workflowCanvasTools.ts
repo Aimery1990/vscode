@@ -22,6 +22,7 @@ import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite } from '../workflowCanvasLockGuard.js';
 import { WORKFLOW_ICON } from '../../common/workflowIcon.js';
+import { serializeFlowchart } from '../../common/workflowTransientFields.js';
 
 /*
  * CI-144 (ANYAG-0628): the AI reads, builds and changes a workflow's canvas:
@@ -376,7 +377,7 @@ export class EditWorkflowTool implements IToolImpl {
 			const next = result.data;
 			if (target.kind === 'workflow') {
 				await guardCanvasWrite(fileService, target.fileUri, next, { source: SOURCE, notificationService: this.deps.notificationService });
-				await fileService.writeFile(target.fileUri, VSBuffer.fromString(JSON.stringify(next)));
+				await fileService.writeFile(target.fileUri, VSBuffer.fromString(serializeFlowchart(next)));
 			} else {
 				await this._writeSubWorkflow(target, base, next);
 			}
