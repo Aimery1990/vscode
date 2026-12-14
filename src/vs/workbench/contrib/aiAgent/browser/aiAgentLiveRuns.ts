@@ -75,6 +75,18 @@ class AiAgentLiveRuns {
 		this._onDidChange.fire(key);
 	}
 
+	/**
+	 * CI-152: a run that ended before it started (no goal, a {variable} without a value ...): the card shows this result
+	 * instead of an older one. Does nothing while the card is running (that run's own result comes with `finish`).
+	 */
+	ended(key: string, result: IAiAgentRunRecord): void {
+		if (this.isRunning(key)) {
+			return;
+		}
+		this.runs.set(key, { key, startedAt: Date.now(), maxSteps: 0, step: 0, toolCalls: 0, tokens: 0, text: '', trace: [], notices: [], changes: [], result, cts: new CancellationTokenSource() });
+		this._onDidChange.fire(key);
+	}
+
 	/** Stops a running card. Returns false when it is not running. */
 	stop(key: string): boolean {
 		const run = this.runs.get(key);

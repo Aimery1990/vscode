@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { AGENT_EFFORTS, AgentEffort, AgentStopReason, IAgentUsage } from './agentLoop.js';
+import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions } from './aiAgentToolGroups.js';
 
@@ -328,4 +328,83 @@ export function parseJsonAnswer(text: string): { value?: unknown; error?: string
 	} catch (e) {
 		return { error: `The answer is not valid JSON (${e instanceof Error ? e.message : String(e)}).` };
 	}
+}
+
+/*
+ * CI-152: the card's "Answer" section (shown like the AI Prompt card's output): the answer of the last run, the empty
+ * state, and a failed run's error as one plain sentence first and the original error below it.
+ */
+
+/** Empty state of the card's Answer box (a card that never ran). */
+export const AI_AGENT_NO_ANSWER_TEXT = 'No answer yet. Run the card to see the answer here.';
+
+/** A run record of a run that failed before the agent started (e.g. a {variable} without a value). */
+export function failedAiAgentRunRecord(error: string, model?: string, provider?: string): IAiAgentRunRecord {
+	return { output: '', trace: [], usage: { input: 0, output: 0, total: 0 }, stopReason: 'error', notices: [], lastExecuted: new Date().toISOString(), steps: 0, toolCalls: 0, durationMs: 0, model, provider, error, changes: [] };
+}
+
+/**
+ * The answer as the card shows it: a text answer as it is, any other value (a JSON answer) pretty-printed. The value
+ * later cards get from {variable} is the same answer (a JSON answer is passed as the value itself).
+ */
+export function formatAiAgentAnswer(output: unknown): { readonly text: string; readonly json: boolean } {
+	if (output === undefined || output === null) {
+		return { text: '', json: false };
+	}
+	if (typeof output === 'string') {
+		return { text: output, json: false };
+	}
+	try {
+		return { text: JSON.stringify(output, null, 2) ?? String(output), json: true };
+	} catch {
+		return { text: String(output), json: false };
+	}
+}
+
+const STOP_SENTENCES: Readonly<Record<Exclude<AgentStopReason, 'done' | 'error'>, string>> = {
+	max_steps: 'The agent used all its steps before it finished. Raise "Max steps" or make the goal smaller.',
+	timeout: 'The run took longer than the time limit. Raise "Time limit" or make the goal smaller.',
+	token_budget: 'The run used up its token limit. Raise "Token limit" or make the goal smaller.',
+	cancelled: 'The run was stopped before it finished.'
+};
+
+/**
+ * A failed (or stopped) run's error for people: one plain sentence, then the original error as it came (never left
+ * out; the caller masks secrets before showing it). `original` is undefined when the error already is that sentence.
+ */
+export function explainAiAgentError(stopReason: AgentStopReason, error: string | undefined): { readonly sentence: string; readonly original?: string } {
+	const raw = String(error ?? '').trim();
+	// an error that already has the plain sentence first (e.g. input too long)
+	const split = raw.match(/^([\s\S]*?)\n+Original error:\s*([\s\S]+)$/);
+	if (split) {
+		return { sentence: split[1].trim(), original: split[2].trim() };
+	}
+	if (stopReason !== 'done' && stopReason !== 'error') {
+		const sentence = STOP_SENTENCES[stopReason];
+		return { sentence, original: raw && raw !== describeStopReason(stopReason) ? raw : undefined };
+	}
+	if (!raw) {
+		return { sentence: 'The run failed, and no error message was given.' };
+	}
+	const status = Number(raw.match(/\bHTTP\s+(\d{3})\b/i)?.[1] ?? raw.match(/\bstatus(?:\s+code)?\s*[:=]?\s*(\d{3})\b/i)?.[1] ?? NaN);
+	let sentence: string | undefined;
+	if (status === 401 || status === 403 || /\b(unauthori[sz]ed|invalid[\s_-]*(api[\s_-]*)?key|incorrect api key|api key not valid|authentication)\b/i.test(raw)) {
+		sentence = 'The model provider did not accept the API key. Check the credential of this model in Manage credentials.';
+	} else if (status === 429 || /\b(rate[\s_-]*limit|quota|too many requests|insufficient[\s_-]*balance)\b/i.test(raw)) {
+		sentence = 'The model provider refused the request because of a rate limit or a used-up quota. Wait a moment and run again, or check the account.';
+	} else if (status === 404 || /\bmodel\b[^\n]*\b(not found|does not exist|not exist)\b/i.test(raw)) {
+		sentence = 'The model provider could not find the model or the address. Check the model ID and the credential\'s endpoint.';
+	} else if (status >= 500 && status < 600) {
+		sentence = 'The model provider had a problem on its side. Run again later.';
+	} else if (/\b(ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|getaddrinfo|socket hang up|network|fetch failed)\b/i.test(raw)) {
+		sentence = 'Could not reach the model provider. Check the network connection and the credential\'s endpoint.';
+	} else if (status >= 400 && status < 500) {
+		sentence = 'The model provider refused the request. The original error below says why.';
+	}
+	if (sentence) {
+		return { sentence, original: raw };
+	}
+	// errors the app wrote itself are already plain sentences (e.g. "The AI Agent has no goal. ...")
+	const plain = raw.length <= 400 && !/[\n{}<>]/.test(raw) && !/\b(Error|Exception)\b:/.test(raw);
+	return plain ? { sentence: raw } : { sentence: 'The run failed. The original error below says why.', original: raw };
 }

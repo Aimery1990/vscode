@@ -169,7 +169,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 	}
 	const c = input.config;
 	if (!input.goal.trim()) {
-		return emptyRecord('error', 'The AI Agent has no goal. Write what it should do in "Goal".', startedAt);
+		// CI-152: the card shows this result (not the one of an earlier run)
+		const noGoal = emptyRecord('error', 'The AI Agent has no goal. Write what it should do in "Goal".', startedAt);
+		aiAgentLiveRuns.ended(input.cardKey, noGoal);
+		return noGoal;
 	}
 	const cts = new CancellationTokenSource(input.token);
 	const live = aiAgentLiveRuns.start(input.cardKey, c.agentMaxSteps, cts);

@@ -7,17 +7,19 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_LIMITS, AiAgentConfigKey, AiAgentScope, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_LIMITS, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
-import { accButton, accPill, accSelectWrap } from './componentCardStyles.js';
+import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap } from './componentCardStyles.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
  * - the settings form (goal, rules, cards the agent can read, model, thinking strength, tools (CI-143: a dropdown with
  *   the permission grid), change scope, limits, answer format);
- * - the run view (status line, notices, what the agent changed (CI-141: from the successful tool calls, each item opens what
- *   it names), the steps (collapsed, expandable), the final answer with Copy).
+ * - the run view (CI-152: first the Answer section like the AI Prompt card's output, with the run status, Copy and a failed
+ *   run's error; then notices, what the agent changed (CI-141: from the successful tool calls, each item opens what
+ *   it names), the steps (collapsed, expandable)).
  * Plain-language labels, codicons only, text buttons for the less known actions.
  */
 
@@ -436,36 +438,96 @@ function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
 	}
 }
 
-/** Renders the run part of the card (status line, notices, steps, answer) into `parent` (replaces its content). */
+/** "2026-12-13 23:40:12" (local time) of an ISO time; the text as it is when it is not a time. */
+function formatRunTime(iso: string): string {
+	const d = new Date(iso);
+	if (!iso || isNaN(d.getTime())) {
+		return iso;
+	}
+	const p = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/**
+ * CI-152: a failed / stopped run's error: one plain sentence first, then "Original error:" with the error as it came
+ * (secrets masked), never left out.
+ */
+function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord): void {
+	const { sentence, original } = explainAiAgentError(rec.stopReason, rec.error);
+	const box = append(parent, $('div.ai-agent-error', { role: 'alert', style: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px;' }));
+	append(box, $('div.ai-agent-error-sentence', { style: 'display: flex; gap: 6px; align-items: flex-start; color: var(--vscode-errorForeground);' },
+		$(`span${ThemeIcon.asCSSSelector(Codicon.error)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px;' }), $('span', undefined, sentence)));
+	if (original) {
+		append(box, $('div.ai-agent-error-original-label', { style: HINT_STYLE }, 'Original error:'));
+		append(box, $('pre.ai-agent-error-original', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto; opacity: 0.9;` }, maskSecretsInTextForWeb(original)));
+	}
+}
+
+/**
+ * Renders the run part of the card into `parent` (replaces its content). CI-152: first the "Answer" section, drawn like
+ * the AI Prompt card's "Execution output" (header with the run status and Copy, the answer box: a text answer as it is,
+ * a JSON answer pretty-printed; the empty state of a card that never ran); a failed run's error (plain sentence, then
+ * the original error); then the notices, what the agent changed and the steps (collapsed).
+ */
 export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunViewState, onCopy: (text: string) => void, onOpen?: (change: IAiAgentChange) => void): void {
 	clearNode(parent);
-	const root = append(parent, $('div.ai-agent-run-view', { style: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;' }));
-	const rec = state.record;
-	if (!state.running && !rec) {
-		append(root, $('div.ai-agent-run-empty', { style: HINT_STYLE }, 'Not run yet. Click Run, or run the ticket.'));
+	const root = append(parent, $('div.ai-agent-run-view', { style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
+	const rec = state.running ? undefined : state.record;
+	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
+	const done = rec?.stopReason === 'done';
+
+	// 1. Answer (the AI Prompt card's output section)
+	let statusPill: HTMLElement;
+	if (state.running) {
+		statusPill = accPill('Running', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
+	} else if (rec) {
+		statusPill = accPill(done ? 'Done' : (rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason)), done ? 'success' : 'warning', done ? Codicon.check : Codicon.warning, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason });
+	} else {
+		statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
+	}
+	const aside: HTMLElement[] = [];
+	if (!state.running && answer.text) {
+		const copy = accIconButton(Codicon.copy, 'Copy answer', undefined, 'ai-agent-copy-answer');
+		copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(answer.text); };
+		aside.push(copy);
+	}
+	const section = append(root, accSection('acc-output-section ai-agent-answer-box', ...accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill], aside })));
+	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
+	if (state.running || rec) {
+		const statusText = state.running
+			? formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0 })
+			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'} · ${Math.round(rec!.durationMs / 1000)} s · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
+		const statusRow = append(section, $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px; flex-wrap: wrap;` }));
+		if (state.running) {
+			append(statusRow, $(`span${ThemeIcon.asCSSSelector(Codicon.loading)}.codicon-modifier-spin`, { 'aria-hidden': 'true' }));
+		}
+		append(statusRow, $('span.ai-agent-status-text', undefined, statusText));
+	}
+	if (rec && !done) {
+		renderRunError(section, rec);
+	}
+	const box = append(section, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
+	if (answer.text) {
+		box.textContent = answer.text;
+	} else if (state.running) {
+		append(box, accOutputPlaceholder('The agent is working. The answer appears here when it is done.'));
+	} else if (rec) {
+		append(box, accOutputPlaceholder(done ? 'The agent gave an empty answer.' : 'No answer: the run did not finish. See the error above.'));
+	} else {
+		const empty = append(box, accOutputPlaceholder(AI_AGENT_NO_ANSWER_TEXT));
+		empty.classList.add('ai-agent-run-empty');
 		return;
 	}
-	// status line
-	const statusRow = append(root, $('div.ai-agent-status', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px;' }));
-	if (state.running) {
-		append(statusRow, $(`span${ThemeIcon.asCSSSelector(Codicon.loading)}.codicon-modifier-spin`, { 'aria-hidden': 'true' }));
-		append(statusRow, $('span.ai-agent-status-text', undefined, formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0 })));
-	} else if (rec) {
-		const ok = rec.stopReason === 'done';
-		append(statusRow, accPill(ok ? 'Done' : (rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason)), ok ? 'success' : 'warning', ok ? Codicon.check : Codicon.warning, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason }));
-		append(statusRow, $('span.ai-agent-status-text', undefined, `${rec.steps} step${rec.steps === 1 ? '' : 's'} · ${rec.toolCalls} tool call${rec.toolCalls === 1 ? '' : 's'} · ${Math.round(rec.durationMs / 1000)} s · ${formatTokens(rec.usage.total)} tokens${rec.usage.estimated ? ' (estimated)' : ''}${rec.model ? ` · ${rec.model}` : ''}`));
-		if (rec.error && !ok) {
-			append(root, $('div.ai-agent-error', { style: 'font-size: 12px; color: var(--vscode-errorForeground);' }, rec.error));
-		}
-	}
-	// notices
+
+	// 2. notices
 	for (const n of (state.running ? state.notices : (rec?.notices ?? []))) {
 		const answerWarning = n.startsWith('Check the answer:');
 		append(root, $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
 			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, n)));
 	}
+	// 3. what the agent changed
 	renderChanges(root, state.running ? (state.changes ?? []) : (rec?.changes ?? []), state.running, onOpen);
-	// steps (collapsed list; each step expands)
+	// 4. steps (collapsed list; each step expands)
 	const trace = state.running ? state.trace : (rec?.trace ?? []);
 	if (trace.length > 0) {
 		const steps = append(root, $('details.ai-agent-steps', { ...(state.running ? { open: '' } : {}) })) as HTMLDetailsElement;
@@ -492,17 +554,5 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 				copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(t.text || ''); };
 			}
 		}
-	}
-	// answer
-	const answer = state.running ? (state.streamingText || '') : (rec ? (typeof rec.output === 'string' ? rec.output : JSON.stringify(rec.output, null, 2)) : '');
-	if (answer) {
-		const box = append(root, $('div.ai-agent-answer-box', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
-		const head = append(box, $('div', { style: 'display: flex; align-items: center; justify-content: space-between; gap: 8px;' }));
-		append(head, $('span', { style: LABEL_STYLE }, state.running ? 'Writing…' : (rec?.stopReason === 'done' ? 'Answer' : 'Partial answer')));
-		if (!state.running) {
-			const copy = append(head, accButton('Copy answer', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-copy-answer' })) as HTMLButtonElement;
-			copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(answer); };
-		}
-		append(box, $('div.ai-agent-answer', { style: `font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow: auto;${typeof rec?.output === 'string' || state.running ? '' : ` ${MONO}`}` }, answer));
 	}
 }

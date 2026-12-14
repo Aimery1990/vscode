@@ -53,7 +53,7 @@ import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { buildAiAgentTicketValue, effectiveAiAgentConfig, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
@@ -6430,14 +6430,20 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	}, isCancelled: () => boolean, onMessage?: (message: string) => void): Promise<{ output: unknown; record: IAiAgentRunRecord; ticketValue: Record<string, unknown>; error?: string }> {
 		const ticketConfig = pickAiAgentConfig(parseAiAgentTicketValue(storedValue));
 		const config = effectiveAiAgentConfig(pickAiAgentConfig(field), ticketConfig);
+		// CI-152: a run that cannot start is stored like any failed run, so the card shows why (not "No answer yet")
+		const notStarted = (message: string) => {
+			const failed = failedAiAgentRunRecord(message, config.targetModel, config.targetProvider);
+			aiAgentLiveRuns.ended(where.cardKey, failed);
+			return { output: failed.output, record: failed, ticketValue: buildAiAgentTicketValue(ticketConfig, failed), error: message };
+		};
 		if (hasCredentialReference(config.agentGoal) || hasCredentialReference(config.agentInstructions)) {
-			throw new Error(`AI Agent '${fieldLabel}' was not started: an AI Agent cannot receive credentials. Remove the {{credential:...}} reference from its goal or rules.`);
+			return notStarted(`AI Agent '${fieldLabel}' was not started: an AI Agent cannot receive credentials. Remove the {{credential:...}} reference from its goal or rules.`);
 		}
 		const goal = this._interpolateVariables(config.agentGoal, contextVariables);
 		const instructions = this._interpolateVariables(config.agentInstructions, contextVariables);
 		const missing = [...findUnresolvedTemplateVariables(config.agentGoal, goal), ...findUnresolvedTemplateVariables(config.agentInstructions, instructions)];
 		if (missing.length > 0) {
-			throw new Error(`AI Agent '${fieldLabel}' was not started: no value found for ${[...new Set(missing)].map(v => `{${v}}`).join(', ')}. Run the card that produces ${missing.length > 1 ? 'these variables' : 'this variable'} first, or fix the variable name.`);
+			return notStarted(`AI Agent '${fieldLabel}' was not started: no value found for ${[...new Set(missing)].map(v => `{${v}}`).join(', ')}. Run the card that produces ${missing.length > 1 ? 'these variables' : 'this variable'} first, or fix the variable name.`);
 		}
 		const contextCards = config.agentContextCards.map(label => {
 			let raw: unknown = contextVariables[label];
