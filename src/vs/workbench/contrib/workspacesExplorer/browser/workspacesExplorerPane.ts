@@ -22,7 +22,9 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IFileDialogService, IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
-import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
+import { countNoun, formatBulkProgress, formatBulkResult, IBulkFailure, IBulkResultMessage } from '../common/bulkActionReport.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -707,7 +709,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 	/** Closes the open editors of `folders` and everything below them (before they are moved or deleted). */
 	private async _closeEditorsUnder(folders: readonly URI[]): Promise<void> {
 		const toClose = this.editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => {
-			const target = (editor as EditorInput & { workflowUri?: URI }).workflowUri || editor.resource;
+			// UI-136: a ticket page (EntityDetailEditorInput) names its folder in `entityUri` (its resource is a page URI)
+			const target = (editor as EditorInput & { workflowUri?: URI; entityUri?: URI }).workflowUri || (editor as EditorInput & { entityUri?: URI }).entityUri || editor.resource;
 			return !!target && folders.some(f => this.uriIdentityService.extUri.isEqualOrParent(target, f));
 		});
 		if (toClose.length > 0) {
@@ -844,7 +847,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 		await this._closeEditorsUnder(plan.moves.map(m => m.folderUri));
 		let res;
 		try {
-			res = await ops.moveTickets(items.map(it => it.uri), pick.target, 'User', root);
+			// UI-136: a progress notification for many tickets ("Moving 5 of 12...")
+			res = await this._withBulkProgress(plan.moves.length, report => ops.moveTickets(items.map(it => it.uri), pick.target, 'User', root, index => report(formatBulkProgress('Moving', index, plan.moves.length))));
 		} catch (err) {
 			this.notificationService.error(err instanceof TicketRelationValidationError
 				? `Nothing was moved to ${targetName}. ${err.problems.map(p => `${p.ref}: ${p.problem}`).join(' | ')}`
@@ -856,8 +860,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (res.success) {
 			this.notificationService.status(`Moved ${res.moved.length} ticket(s) to ${targetName}${carried}.`, { hideAfter: 3000 });
 		} else {
+			// UI-136: a plain sentence (what moved, what did not), then the original error
 			const moved = res.moved.map(m => m.ticket_id);
-			this.notificationService.error(`Move stopped: ${res.error}. Moved: ${moved.length > 0 ? moved.join(', ') : 'none'}. Not moved: ${res.not_moved.length > 0 ? res.not_moved.map(m => m.ticket_id).join(', ') : 'none'}.`);
+			const notMoved = res.not_moved.map(m => m.ticket_id);
+			this.notificationService.error(`The move stopped: moved ${moved.length > 0 ? moved.join(', ') : 'none'} to ${targetName}; not moved: ${notMoved.length > 0 ? notMoved.join(', ') : 'none'}. Original error: ${res.error}`);
 		}
 		// keep the moved tickets selected and visible under the target
 		this.workspacesExplorerService.refreshCaches(root);
@@ -994,68 +1000,97 @@ export class MainWorkspaceViewPane extends ViewPane {
 		// Close any open editor tabs belonging to the deleted items
 		await this._closeEditorsUnder(topLevelItems.map(it => it.uri));
 
-		let deletedCount = 0;
+		// UI-136: the tickets go through one shared batch (each workspace scanned once), with a progress notification
+		// ("Deleting 5 of 12...") and an end message that lists every item not deleted with its original error
+		const total = topLevelItems.length;
+		const tickets = topLevelItems.filter(it => this._isTicketItem(it));
+		const plainItems = topLevelItems.filter(it => !this._isTicketItem(it));
+		const failed: IBulkFailure[] = [];
+		const incomplete: IBulkFailure[] = [];
 		let invalidatedEntries = 0;
-		const failures: string[] = [];
-		for (const item of topLevelItems) {
-			const label = item.ticketId || item.name;
-			if (this._isTicketItem(item)) {
-				// CI-118: the shared logic of anyagent_delete_ticket (references marked Invalid and records written first)
-				try {
-					const res = await this._relationOps.deleteTicketTree(item.uri, { mode: 'trash', actor: 'User', source: 'Workspaces pane: Delete' });
-					invalidatedEntries += res.references_invalidated.length;
-					if (res.moved_to_os_trash) {
-						deletedCount++;
-					}
-					const lines = this._deleteFailureLines(res);
-					if (lines.length > 0) {
-						failures.push(`${label}: ${lines.join('; ')}`);
-					}
-				} catch (err) {
-					failures.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+		await this._withBulkProgress(total, async report => {
+			// CI-118: the shared logic of anyagent_delete_ticket (references marked Invalid and records written first)
+			const outcomes = tickets.length === 0 ? [] : await this._relationOps.deleteTicketTrees(tickets.map(it => it.uri), { mode: 'trash', actor: 'User', source: 'Workspaces pane: Delete' },
+				index => report(formatBulkProgress('Deleting', index, total)));
+			outcomes.forEach((o, i) => {
+				const label = this._bulkLabel(tickets[i]);
+				if (!o.result) {
+					failed.push({ label, error: o.error ?? 'unknown error' });
+					return;
 				}
-				continue;
-			}
-			if (item.type === 'folder') {
-				// a plain folder may hold tickets: their entries in the other tickets' relations are marked Invalid first
-				try {
-					const root = await this._relationOps.workspaceRootOf(item.uri);
-					if (root) {
-						const all = await this._relationOps.scanWorkspaceTickets(root);
-						const inside = all.filter(t => this.uriIdentityService.extUri.isEqualOrParent(t.folderUri, item.uri));
-						if (inside.length > 0) {
-							const refs = await this._relationOps.invalidateReferences(all, inside.map(t => t.id), inside, 'User');
-							invalidatedEntries += refs.invalidated.length;
-							if (refs.failed.length > 0) {
-								failures.push(`${label}: ${refs.failed.map(f => `${f.field} ${f.id} in ${f.ticket_id} not marked Invalid (${f.error})`).join('; ')}`);
+				invalidatedEntries += o.result.references_invalidated.length;
+				const lines = this._deleteFailureLines(o.result);
+				if (!o.result.moved_to_os_trash) {
+					failed.push({ label, error: lines.join('; ') || 'not moved to the Trash' });
+				} else if (lines.length > 0) {
+					incomplete.push({ label, error: lines.join('; ') });
+				}
+			});
+			for (let j = 0; j < plainItems.length; j++) {
+				const item = plainItems[j];
+				const label = this._bulkLabel(item);
+				report(formatBulkProgress('Deleting', tickets.length + j, total));
+				if (item.type === 'folder') {
+					// a plain folder may hold tickets: their entries in the other tickets' relations are marked Invalid first
+					try {
+						const root = await this._relationOps.workspaceRootOf(item.uri);
+						if (root) {
+							const all = await this._relationOps.scanWorkspaceTickets(root);
+							const inside = all.filter(t => this.uriIdentityService.extUri.isEqualOrParent(t.folderUri, item.uri));
+							if (inside.length > 0) {
+								const refs = await this._relationOps.invalidateReferences(all, inside.map(t => t.id), inside, 'User');
+								invalidatedEntries += refs.invalidated.length;
+								if (refs.failed.length > 0) {
+									incomplete.push({ label, error: refs.failed.map(f => `${f.field} ${f.id} in ${f.ticket_id} not marked Invalid (${f.error})`).join('; ') });
+								}
 							}
 						}
+					} catch (err) {
+						incomplete.push({ label, error: err instanceof Error ? err.message : String(err) });
 					}
-				} catch (err) {
-					failures.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
 				}
-			}
-			try {
-				await this.fileService.del(item.uri, { recursive: true, useTrash: true });
-				deletedCount++;
-			} catch {
 				try {
-					await this.fileService.del(item.uri, { recursive: true, useTrash: false });
-					deletedCount++;
-				} catch (err) {
-					failures.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+					await this.fileService.del(item.uri, { recursive: true, useTrash: true });
+				} catch {
+					try {
+						await this.fileService.del(item.uri, { recursive: true, useTrash: false });
+					} catch (err) {
+						failed.push({ label, error: err instanceof Error ? err.message : String(err) });
+					}
 				}
 			}
-		}
+		});
 
 		this.selectedItemIds.clear();
 		this.selectedItemId = undefined;
 		this.lastSelectedAnchorId = undefined;
-		if (failures.length > 0) {
-			this.notificationService.error(`Delete: ${failures.join(' | ')}`);
-		}
-		this.notificationService.info(`Deleted ${deletedCount} item(s).${invalidatedEntries > 0 ? ` ${invalidatedEntries} relation entr${invalidatedEntries === 1 ? 'y' : 'ies'} marked Invalid.` : ''}`);
+		this._showBulkResult(formatBulkResult({
+			total, doneVerb: 'Deleted', notDoneVerb: 'deleted', noun: plainItems.length === 0 ? 'ticket' : 'item', failed, incomplete,
+			extra: invalidatedEntries > 0 ? `${invalidatedEntries} relation entr${invalidatedEntries === 1 ? 'y' : 'ies'} marked Invalid.` : undefined
+		}));
 		await this.renderContent();
+	}
+
+	/** UI-136: the ID (else the name) of a row, for progress and end messages. */
+	private _bulkLabel(item: IWorkspaceChildItem): string {
+		return item.ticketId || this.workspacesExplorerService.getMetadataSnapshot(item.uri)?.ticketId || item.code || item.name;
+	}
+
+	/**
+	 * UI-136: runs a bulk action on `total` rows; from 2 rows on, a progress notification shows each step's line
+	 * ("Deleting 5 of 12..."), so a long batch is never a silent wait.
+	 */
+	private async _withBulkProgress<T>(total: number, task: (report: (message: string) => void) => Promise<T>): Promise<T> {
+		if (total <= 1) {
+			return task(() => { });
+		}
+		const progressService = this.instantiationService.invokeFunction(accessor => accessor.get(IProgressService));
+		return progressService.withProgress({ location: ProgressLocation.Notification, delay: 0 }, progress => task(message => progress.report({ message })));
+	}
+
+	/** UI-136: the end message of a bulk action: a notification (error / warning / info), never nothing. */
+	private _showBulkResult(result: IBulkResultMessage): void {
+		this.notificationService.notify({ severity: result.severity === 'error' ? Severity.Error : result.severity === 'warning' ? Severity.Warning : Severity.Info, message: result.message });
 	}
 
 	/** UI-91: moves a workspace folder to the OS trash after the user confirms, then takes it off the list. */
@@ -1089,33 +1124,38 @@ export class MainWorkspaceViewPane extends ViewPane {
 			return;
 		}
 		// CI-118: the shared logic of anyagent_delete_ticket: each ticket and its children become Removed after their IDs
-		// were marked Invalid in Link To / Linked By / Depends On of the other tickets (CI-130); each one gets a record
-		let updatedCount = 0;
+		// were marked Invalid in Link To / Linked By / Depends On of the other tickets (CI-130); each one gets a record.
+		// UI-136: one shared batch (each workspace scanned once), progress for many, an end message that is never silent
+		const tickets = this._topLevelItems(items).filter(it => this._isTicketItem(it));
 		let cascaded = 0;
 		let invalidatedEntries = 0;
-		const failures: string[] = [];
-		for (const item of this._topLevelItems(items).filter(it => this._isTicketItem(it))) {
-			const label = item.ticketId || item.name;
-			try {
-				const res = await this._relationOps.deleteTicketTree(item.uri, { mode: 'remove', actor: 'User', source: 'Workspaces pane: Remove from Workspace' });
-				if (res.status_set_to) {
-					updatedCount++;
+		const failed: IBulkFailure[] = [];
+		const incomplete: IBulkFailure[] = [];
+		await this._withBulkProgress(tickets.length, async report => {
+			const outcomes = await this._relationOps.deleteTicketTrees(tickets.map(it => it.uri), { mode: 'remove', actor: 'User', source: 'Workspaces pane: Remove from Workspace' },
+				index => report(formatBulkProgress('Removing', index, tickets.length)));
+			outcomes.forEach((o, i) => {
+				const label = this._bulkLabel(tickets[i]);
+				if (!o.result) {
+					failed.push({ label, error: o.error ?? 'unknown error' });
+					return;
 				}
-				cascaded += res.cascaded_child_tickets.length;
-				invalidatedEntries += res.references_invalidated.length;
-				const lines = this._deleteFailureLines(res);
-				if (lines.length > 0) {
-					failures.push(`${label}: ${lines.join('; ')}`);
+				cascaded += o.result.cascaded_child_tickets.length;
+				invalidatedEntries += o.result.references_invalidated.length;
+				const lines = this._deleteFailureLines(o.result);
+				if (!o.result.status_set_to) {
+					failed.push({ label, error: lines.join('; ') || 'status not set' });
+				} else if (lines.length > 0) {
+					incomplete.push({ label, error: lines.join('; ') });
 				}
-			} catch (err) {
-				failures.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
-			}
-		}
+			});
+		});
 		this.selectedItemIds.clear();
-		if (failures.length > 0) {
-			this.notificationService.error(`Remove from Workspace: ${failures.join(' | ')}`);
-		}
-		this.notificationService.info(`Marked ${updatedCount} ticket(s) as Removed${cascaded > 0 ? ` (with ${cascaded} child ticket(s))` : ''}.${invalidatedEntries > 0 ? ` ${invalidatedEntries} relation entr${invalidatedEntries === 1 ? 'y' : 'ies'} marked Invalid.` : ''}`);
+		const extras = [
+			cascaded > 0 ? `${countNoun(cascaded, 'child ticket')} removed with them.` : '',
+			invalidatedEntries > 0 ? `${invalidatedEntries} relation entr${invalidatedEntries === 1 ? 'y' : 'ies'} marked Invalid.` : ''
+		].filter(Boolean).join(' ');
+		this._showBulkResult(formatBulkResult({ total: tickets.length, doneVerb: 'Removed', notDoneVerb: 'removed', noun: 'ticket', failed, incomplete, extra: extras || undefined }));
 		await this.renderContent();
 	}
 
@@ -1228,27 +1268,30 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const allHave = (field: 'status' | 'priority', value: string) => current.every(c => (c[field] ?? '').trim().toLowerCase() === value.toLowerCase());
 		const suffix = targets.length > 1 ? ` (${targets.length} Tickets)` : '';
 
-		const runForAll = async (label: string, apply: (item: IWorkspaceChildItem) => Promise<boolean>) => {
-			let changed = 0;
-			let skipped = 0;
-			const failures: string[] = [];
-			for (const item of targets) {
-				try {
-					if (await apply(item)) {
-						changed++;
-					} else {
-						skipped++;
+		// UI-136: progress for many tickets, one end message for several (failures with their original errors)
+		const runForAll = async (label: string, value: string, apply: (item: IWorkspaceChildItem) => Promise<boolean>) => {
+			const failed: IBulkFailure[] = [];
+			const skipped: string[] = [];
+			await this._withBulkProgress(targets.length, async report => {
+				for (let i = 0; i < targets.length; i++) {
+					const item = targets[i];
+					report(formatBulkProgress(`Setting ${label}`, i, targets.length));
+					try {
+						if (!await apply(item)) {
+							skipped.push(this._bulkLabel(item));
+						}
+					} catch (err) {
+						failed.push({ label: this._bulkLabel(item), error: err instanceof Error ? err.message : String(err) });
+						console.error(`[WorkspacesExplorer] Failed to set ${label} of '${item.name}':`, err);
 					}
-				} catch (err) {
-					failures.push(`${item.ticketId || item.name}: ${err instanceof Error ? err.message : String(err)}`);
-					console.error(`[WorkspacesExplorer] Failed to set ${label} of '${item.name}':`, err);
 				}
-			}
-			if (failures.length > 0) {
-				this.notificationService.error(`Failed to set ${label} of ${failures.length} ticket(s): ${failures.join('; ')}`);
-			}
-			if (skipped > 0) {
-				this.notificationService.info(`Set ${label} of ${changed} ticket(s); ${skipped} skipped (value not in their lifecycle).`);
+			});
+			if (failed.length > 0 || skipped.length > 0 || targets.length > 1) {
+				const res = formatBulkResult({
+					total: targets.length - skipped.length, doneVerb: `Set ${label} to ${value} for`, notDoneVerb: 'changed', noun: 'ticket', failed,
+					extra: skipped.length > 0 ? `${countNoun(skipped.length, 'ticket')} skipped (${value} is not in their lifecycle): ${skipped.join(', ')}.` : undefined
+				});
+				this._showBulkResult(res.severity === 'info' && skipped.length > 0 ? { severity: 'warning', message: res.message } : res);
 			}
 			await this.renderContent();
 		};
@@ -1268,7 +1311,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					tooltip: `${option.status} (${option.category})`,
 					checked: allHave('status', option.status),
 					enabled: !option.isOutsideLifecycle,
-					run: () => runForAll('status', async item => {
+					run: () => runForAll('status', option.status, async item => {
 						const match = findStatusOption((await lifecycleOf(item)).options, option.status);
 						if (!match) {
 							return false;
@@ -1285,7 +1328,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			label: p.isOutsideLevels ? `${p.level} (non-standard)` : p.level,
 			checked: allHave('priority', p.level),
 			enabled: !p.isOutsideLevels,
-			run: () => runForAll('priority', async item => {
+			run: () => runForAll('priority', p.level, async item => {
 				await this.workspacesExplorerService.setEntityPriority(item.uri, p.level, 'User');
 				return true;
 			})

@@ -12,7 +12,7 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { readIndependentFromParent } from '../../common/ticketFollowChildren.js';
-import { hasTopLevelTicketField, readFileRange, readTicketMdForFields, TICKET_MD_HEAD_BYTES, TICKET_MD_MAX_BYTES, TICKET_MD_TAIL_BYTES, TICKET_MD_TREE_FIELDS, trimToCompleteLines } from '../../common/ticketMdRead.js';
+import { hasTopLevelTicketField, readFileRange, readTicketMdForFields, readTicketMdMetadataText, TICKET_MD_HEAD_BYTES, TICKET_MD_MAX_BYTES, TICKET_MD_TAIL_BYTES, TICKET_MD_TREE_FIELDS, trimToCompleteLines } from '../../common/ticketMdRead.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../../common/workspaceLifecycle.js';
 
 /** A ticket.md shaped like ANYAG-0202: stored card results push Status / Labels / the Link section past 8 KB. */
@@ -170,6 +170,27 @@ suite('ticketMdRead (UI-43)', () => {
 		const read = await readTicketMdForFields(fileService, uri, TICKET_MD_TREE_FIELDS);
 		assert.deepStrictEqual([read.truncated, read.headAndTail], [false, undefined]);
 		assert.strictEqual(readTicketStatus(read.text), 'Done');
+	});
+
+	test('UI-136: readTicketMdMetadataText: small file whole, big file head + trailing section, else whole', async () => {
+		const small = longTicketMd(2);
+		await fileService.writeFile(uri, VSBuffer.fromString(small));
+		assert.strictEqual(await readTicketMdMetadataText(fileService, uri), small);
+		const big = longTicketMd(6500);
+		await fileService.writeFile(uri, VSBuffer.fromString(big));
+		let whole = 0;
+		const readFile = fileService.readFile.bind(fileService);
+		fileService.readFile = (resource, options, token) => { whole++; return readFile(resource, options, token); };
+		const text = await readTicketMdMetadataText(fileService, uri);
+		assert.strictEqual(whole, 0);
+		assert.ok(text.length < TICKET_MD_HEAD_BYTES + TICKET_MD_TAIL_BYTES);
+		assert.deepStrictEqual([readTicketStatus(text), readTopLevelMetadata(text, 'Link To'), readIndependentFromParent(text), readTopLevelMetadata(text, 'Ticket ID')], ['Done', 'None', true, 'ANYAG-0202']);
+		// the trailing section is not in the tail: the whole file (nothing cut)
+		const odd = longTicketMd(200) + `\n### Notes\n${'- note line\n'.repeat(3000)}`;
+		await fileService.writeFile(uri, VSBuffer.fromString(odd));
+		assert.strictEqual(await readTicketMdMetadataText(fileService, uri), odd);
+		assert.strictEqual(whole, 1);
+		await assert.rejects(readTicketMdMetadataText(fileService, URI.from({ scheme: Schemas.inMemory, path: '/missing.md' })));
 	});
 
 	test('helpers', () => {

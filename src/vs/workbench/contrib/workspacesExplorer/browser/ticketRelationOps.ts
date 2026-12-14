@@ -19,6 +19,7 @@ import { findWaitCycles, findWaitPath, IWaitEdge, mutualLinkProblem, NOTHING_CHA
 import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder.js';
 import { parseDependsOnEntries, setDependsOnLine } from '../common/ticketDependencies.js';
 import { readTicketFileResolved, ticketConfigDirOf } from './ticketFieldFiles.js';
+import { readTicketMdMetadataText } from '../common/ticketMdRead.js';
 import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
 
 /*
@@ -37,6 +38,18 @@ async function readText(fileService: IFileService, uri: URI): Promise<string | u
 }
 
 /**
+ * UI-136: a ticket.md with all its top-level metadata lines (see `readTicketMdMetadataText`): a big file is read as its
+ * head and trailing section, not whole. For the scans that only parse those lines; writes always re-read the whole file.
+ */
+async function readMetadataText(fileService: IFileService, uri: URI): Promise<string | undefined> {
+	try {
+		return await readTicketMdMetadataText(fileService, uri);
+	} catch {
+		return undefined;
+	}
+}
+
+/**
  * The workspace root folder of a ticket folder: the nearest folder (the folder itself or an ancestor) whose ticket.md
  * says `Ticket Type: workspace` (or that has a legacy `.agents/workspace.md`); else the highest ancestor with a
  * ticket.md; undefined when no folder on the way has one.
@@ -45,7 +58,7 @@ export async function findTicketWorkspaceRoot(fileService: IFileService, folderU
 	let curr: URI | undefined = folderUri;
 	let highest: URI | undefined;
 	for (let i = 0; curr && i < 64; i++) {
-		const content = await readText(fileService, URI.joinPath(curr, '.agents', 'ticket.md')) ?? await readText(fileService, URI.joinPath(curr, 'ticket.md'));
+		const content = await readMetadataText(fileService, URI.joinPath(curr, '.agents', 'ticket.md')) ?? await readMetadataText(fileService, URI.joinPath(curr, 'ticket.md'));
 		if (content !== undefined) {
 			if (WORKSPACE_TYPE_RE.test(content)) {
 				return curr;
@@ -238,6 +251,27 @@ export interface ITicketDeleteOptions {
 	readonly workspaceRoot?: URI;
 }
 
+/** UI-136: one ticket of {@link TicketRelationOps.deleteTicketTrees}: its result, or the error that stopped it. */
+export interface ITicketDeleteOutcome {
+	readonly folderUri: URI;
+	readonly result?: ITicketDeleteResult;
+	/** The original error text (nothing was done for this ticket, or the step that threw). */
+	readonly error?: string;
+}
+
+/** UI-136: the scans a delete batch shares. */
+interface IDeleteBatch {
+	/** Every ticket of the workspace `root` (scanned once per batch). */
+	listOf(root: URI): Promise<IWorkspaceTicket[]>;
+	/** The tickets of every other managed workspace. */
+	othersOf(root: URI): Promise<IWorkspaceTicket[]>;
+	/** Takes trashed tickets off the shared list of `root`. */
+	drop(root: URI, gone: readonly IWorkspaceTicket[]): void;
+	/** A workspace whose caches are refreshed at the end. */
+	touch(root: URI): void;
+	refresh(): void;
+}
+
 export interface ITicketDeleteResult {
 	/** Everything done (references cleaned, records written, status set / folder trashed). */
 	success: boolean;
@@ -365,6 +399,8 @@ export interface ITicketBatchMovePlan {
 	readonly moves: ITicketBatchMoveItem[];
 	readonly carried: { item: ITicketBatchMoveItem; under: ITicketBatchMoveItem }[];
 	readonly problems: IBatchMoveProblem[];
+	/** UI-136: the workspace scan the plan was made from (reused by the moves, so the batch scans once). */
+	readonly tickets?: readonly IWorkspaceTicket[];
 }
 
 export interface ITicketBatchMoveResult {
@@ -457,7 +493,7 @@ export class TicketRelationOps {
 			}
 			return status ? (await fn)(status) : undefined;
 		};
-		const read = (uri: URI) => io(() => readText(this.fileService, uri));
+		const read = (uri: URI) => io(() => readMetadataText(this.fileService, uri));
 		return async (folder, children) => {
 			const listed = (name: string, dir: boolean) => !children || children.some(c => c.isDirectory === dir && c.name.toLowerCase() === name);
 			let mdUri = URI.joinPath(folder, '.agents', 'ticket.md');
@@ -1425,7 +1461,7 @@ export class TicketRelationOps {
 	 * descendant is rewritten, and a move record (from -> to) is written on the moved ticket. Refused (nothing moves):
 	 * the workspace root, a target inside the ticket itself, another workspace, a missing target, a name collision.
 	 */
-	async moveTicket(folderUri: URI, targetParent: URI, actor: TicketChangeActorInput, workspaceRoot?: URI): Promise<ITicketMoveResult> {
+	async moveTicket(folderUri: URI, targetParent: URI, actor: TicketChangeActorInput, workspaceRoot?: URI, scanned?: readonly IWorkspaceTicket[]): Promise<ITicketMoveResult> {
 		const root = workspaceRoot ?? await this.workspaceRootOf(folderUri);
 		if (!root) {
 			throw new Error(`No workspace contains ${folderUri.fsPath}.`);
@@ -1439,7 +1475,8 @@ export class TicketRelationOps {
 		if (isEqualOrParent(targetParent, folderUri)) {
 			throw new Error('A ticket cannot be moved into itself or into one of its own child tickets.');
 		}
-		const all = await this.scanWorkspaceTickets(root);
+		// UI-136: a batch move passes the scan of its plan (the other moved folders are disjoint from this one)
+		const all = scanned ?? await this.scanWorkspaceTickets(root);
 		const ticket = all.find(t => isEqual(t.folderUri, folderUri));
 		if (!ticket) {
 			throw new Error(`No ticket.md in ${folderUri.fsPath}: not a ticket.`);
@@ -1531,7 +1568,7 @@ export class TicketRelationOps {
 				problems[i] = p;
 			}
 		}
-		return { workspaceRoot: root, targetParent, target, targetLabel, moves: plan.moves, carried: plan.carried, problems };
+		return { workspaceRoot: root, targetParent, target, targetLabel, moves: plan.moves, carried: plan.carried, problems, tickets: all };
 	}
 
 	/**
@@ -1541,7 +1578,7 @@ export class TicketRelationOps {
 	 * inside another selected ticket travels with it. When a move fails, the batch stops: the result lists what moved
 	 * and what did not.
 	 */
-	async moveTickets(folderUris: readonly URI[], targetParent: URI, actor: TicketChangeActorInput, workspaceRoot?: URI): Promise<ITicketBatchMoveResult> {
+	async moveTickets(folderUris: readonly URI[], targetParent: URI, actor: TicketChangeActorInput, workspaceRoot?: URI, onProgress?: (index: number, total: number, folderUri: URI) => void): Promise<ITicketBatchMoveResult> {
 		const plan = await this.planMoveTickets(folderUris, targetParent, workspaceRoot);
 		if (plan.problems.length > 0) {
 			throw new TicketRelationValidationError(`Nothing was moved.\n${formatBatchMoveProblems(plan.problems)}`, plan.problems.map(p => ({ ref: p.ticket, problem: p.problem })));
@@ -1556,8 +1593,9 @@ export class TicketRelationOps {
 		};
 		for (let i = 0; i < plan.moves.length; i++) {
 			const item = plan.moves[i];
+			onProgress?.(i, plan.moves.length, item.folderUri);
 			try {
-				const res = await this.moveTicket(item.folderUri, targetParent, actor, plan.workspaceRoot);
+				const res = await this.moveTicket(item.folderUri, targetParent, actor, plan.workspaceRoot, plan.tickets);
 				result.moved.push(res);
 				if (!res.success) {
 					result.error = `${res.ticket_id} moved, but: ${res.failed.map(f => `${f.ticket_id}: ${f.error}`).join('; ')}`;
@@ -1734,6 +1772,76 @@ export class TicketRelationOps {
 	 * OS trash (`trash`). Nothing is swallowed: the result lists every entry marked and every entry that failed.
 	 */
 	async deleteTicketTree(folderUri: URI, options: ITicketDeleteOptions): Promise<ITicketDeleteResult> {
+		const batch = this._deleteBatch();
+		try {
+			return await this._deleteTicketTreeIn(batch, folderUri, options);
+		} finally {
+			batch.refresh();
+		}
+	}
+
+	/**
+	 * UI-136: deletes (`trash`) or removes (`remove`) several tickets, each with the rules of {@link deleteTicketTree},
+	 * one after the other. The workspaces are scanned ONCE for the whole batch (before, each ticket rescanned its own and
+	 * every other managed workspace), and the caches are refreshed once at the end. A ticket that fails does not stop
+	 * the others: its outcome carries the error. `onProgress` is called before each ticket (0-based index).
+	 */
+	async deleteTicketTrees(folderUris: readonly URI[], options: ITicketDeleteOptions, onProgress?: (index: number, total: number, folderUri: URI) => void): Promise<ITicketDeleteOutcome[]> {
+		const batch = this._deleteBatch();
+		const outcomes: ITicketDeleteOutcome[] = [];
+		try {
+			for (let i = 0; i < folderUris.length; i++) {
+				const folderUri = folderUris[i];
+				onProgress?.(i, folderUris.length, folderUri);
+				try {
+					outcomes.push({ folderUri, result: await this._deleteTicketTreeIn(batch, folderUri, options) });
+				} catch (err) {
+					outcomes.push({ folderUri, error: errorText(err) });
+				}
+			}
+		} finally {
+			batch.refresh();
+		}
+		return outcomes;
+	}
+
+	/** UI-136: the scans one delete batch shares (each workspace scanned once, on first use) and the roots it touched. */
+	private _deleteBatch(): IDeleteBatch {
+		const lists = new Map<string, Promise<IWorkspaceTicket[]>>();
+		const touched = new Map<string, URI>();
+		let managed: Promise<URI[]> | undefined;
+		const listOf = (root: URI) => {
+			let l = lists.get(root.toString());
+			if (!l) {
+				l = this.scanWorkspaceTickets(root);
+				lists.set(root.toString(), l);
+			}
+			return l;
+		};
+		return {
+			listOf,
+			othersOf: async root => {
+				managed ??= this._managedWorkspaceRoots().then(ms => ms.map(m => m.root));
+				const roots = (await managed).filter(r => !isEqual(r, root));
+				return (await Promise.all(roots.map(listOf))).flat();
+			},
+			drop: (root, gone) => {
+				const l = lists.get(root.toString());
+				if (l) {
+					lists.set(root.toString(), l.then(all => all.filter(t => !gone.includes(t))));
+				}
+			},
+			touch: root => { touched.set(root.toString(), root); },
+			refresh: () => {
+				for (const root of touched.values()) {
+					this.workspacesExplorerService.refreshCaches(root);
+				}
+				touched.clear();
+			}
+		};
+	}
+
+	private async _deleteTicketTreeIn(batch: IDeleteBatch, folderUri: URI, options: ITicketDeleteOptions): Promise<ITicketDeleteResult> {
 		const workspaceRoot = options.workspaceRoot ?? await this.workspaceRootOf(folderUri);
 		if (!workspaceRoot) {
 			throw new Error(`No workspace contains ${folderUri.fsPath}.`);
@@ -1741,7 +1849,7 @@ export class TicketRelationOps {
 		if (isEqual(folderUri, workspaceRoot)) {
 			throw new Error('The workspace root ticket cannot be deleted here (remove or trash the workspace from its card).');
 		}
-		const all = await this.scanWorkspaceTickets(workspaceRoot);
+		const all = await batch.listOf(workspaceRoot);
 		const subtree = all.filter(t => isEqualOrParent(t.folderUri, folderUri));
 		const target = subtree.find(t => isEqual(t.folderUri, folderUri));
 		if (!target) {
@@ -1755,7 +1863,7 @@ export class TicketRelationOps {
 			records_written: [], records_failed: [], status_failed: [], moved_to_os_trash: false, errors: []
 		};
 		// UI-102: the tickets of the other managed workspaces (their entries may name the deleted tickets)
-		const others = await this.scanOtherWorkspaceTickets(workspaceRoot);
+		const others = await batch.othersOf(workspaceRoot);
 		const known = (id: string) => all.some(t => sameTicketId(t.id, id)) || others.some(t => sameTicketId(t.id, id));
 		result.unresolved_references = [...new Set(subtree.flatMap(t => TICKET_RELATION_FIELDS.flatMap(f => readRelationIds(t.content, f))).filter(id => !known(id)).map(id => id.toUpperCase()))];
 
@@ -1826,6 +1934,7 @@ export class TicketRelationOps {
 			try {
 				await this.fileService.del(folderUri, { recursive: true, useTrash: true });
 				result.moved_to_os_trash = true;
+				batch.drop(workspaceRoot, subtree);
 				for (const t of subtree) {
 					await this.workspacesExplorerService.removeSnapshot(t.folderUri).catch(() => undefined);
 				}
@@ -1834,7 +1943,7 @@ export class TicketRelationOps {
 			}
 		}
 		for (const root of touchedRoots) {
-			this.workspacesExplorerService.refreshCaches(root);
+			batch.touch(root);
 		}
 
 		const failures = result.references_failed.length + result.records_failed.length + result.status_failed.length + result.errors.length;

@@ -194,6 +194,55 @@ suite('Ticket relations on disk (CI-118)', () => {
 		assert.deepStrictEqual(res.records_written, ['REL-0001', 'REL-0011']);
 	});
 
+	test('UI-136: a batch delete scans each workspace once, deletes every ticket even when one fails, refreshes once', async () => {
+		let scans = 0;
+		const refreshed: string[] = [];
+		const service = {
+			getWorkspaces: async () => [{ name: 'Rel', code: 'REL', uri: ws }],
+			getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO,
+			removeSnapshot: async () => { },
+			refreshCaches: (root: URI) => { refreshed.push(root.path); }
+		} as unknown as IWorkspacesExplorerService;
+		const ops = new TicketRelationOps(fileService, service);
+		const scan0 = ops.scanWorkspaceTickets.bind(ops);
+		ops.scanWorkspaceTickets = async (root: URI) => { scans++; return scan0(root); };
+		// the in-memory file system has no trash: a "trash" here deletes, except REL-0003, which fails like a locked folder
+		const del0 = fileService.del.bind(fileService);
+		fileService.del = async (resource, options) => {
+			if (resource.path.endsWith('/REL-0003')) {
+				throw new Error('EPERM: operation not permitted, rename \'/ws/REL-0003\'');
+			}
+			return del0(resource, { ...options, useTrash: false });
+		};
+		const progress: string[] = [];
+		const out = await ops.deleteTicketTrees([at('REL-0002'), at('REL-0003'), at('REL-0004'), at('REL-0777')], { mode: 'trash', actor: 'User', source: 'test' },
+			(i, total, uri) => progress.push(`${i + 1}/${total} ${uri.path}`));
+		assert.deepStrictEqual(progress, ['1/4 /ws/REL-0002', '2/4 /ws/REL-0003', '3/4 /ws/REL-0004', '4/4 /ws/REL-0777']);
+		assert.strictEqual(scans, 1, 'the workspace is scanned once for the whole batch');
+		assert.deepStrictEqual(refreshed, ['/ws'], 'the caches are refreshed once, at the end');
+		assert.deepStrictEqual(out.map(o => o.result?.moved_to_os_trash ?? 'error'), [true, false, true, 'error']);
+		assert.ok(out[1].result!.errors.some(e => /Could not move REL-0003 to the Trash: EPERM/.test(e)), out[1].result!.errors.join('|'));
+		assert.match(out[3].error ?? '', /No ticket\.md in .*REL-0777/);
+		assert.deepStrictEqual([await fileService.exists(at('REL-0002')), await fileService.exists(at('REL-0003')), await fileService.exists(at('REL-0004'))], [false, true, false]);
+		// references to every deleted ticket were marked Invalid (REL-0001 -> REL-0002; REL-0011 and REL-0003 -> REL-0004 ...)
+		assert.deepStrictEqual(readInvalidRelationIds(await read(at('REL-0001')), 'Link To'), ['REL-0002']);
+		assert.deepStrictEqual(readInvalidRelationIds(await read(at('REL-0001', 'REL-0011')), 'Link To'), ['REL-0003']);
+	});
+
+	test('UI-136: the relation scan reads a big ticket.md as head + trailing section, not whole', async () => {
+		const big = ticketMd('REL-0002', { linkedBy: 'REL-0001' }).replace('- **Current AI Agent**: None', `### Self Defined Data (If any)\n- **Self Defined Data Value**:\n${'  - **Job**: ' + 'x'.repeat(200) + '\n'}`.repeat(1) + `${'  - **Job**: y\n'.repeat(60000)}\n- **Current AI Agent**: None`);
+		assert.ok(big.length > 500_000);
+		await write(at('REL-0002'), big);
+		let wholeReads = 0;
+		const readFile0 = fileService.readFile.bind(fileService);
+		fileService.readFile = (resource, options, token) => { if (resource.path.endsWith('REL-0002/.agents/ticket.md')) { wholeReads++; } return readFile0(resource, options, token); };
+		const ops = new TicketRelationOps(fileService, { getWorkspaces: async () => [], getStatusInfoForTicket: async () => DEFAULT_TICKET_STATUS_INFO } as unknown as IWorkspacesExplorerService);
+		const t = (await ops.scanWorkspaceTickets(ws)).find(x => x.id === 'REL-0002')!;
+		assert.strictEqual(wholeReads, 0, 'not read whole');
+		assert.ok(t.content.length < 30_000, `${t.content.length} chars`);
+		assert.deepStrictEqual([readRelationIds(t.content, 'Linked By'), readTicketStatus(t.content), readTicketPath(t.content), t.title], [['REL-0001'], 'Todo', undefined, 'REL-0002']);
+	});
+
 	test('delete refuses the workspace root and a missing ticket', async () => {
 		await assert.rejects(engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: '/', worklog_record: worklog }), /workspace root/);
 		await assert.rejects(engine.deleteTicket({ workspace_id: 'REL-0000', ticket_id: 'REL-0777', worklog_record: worklog }), /not found/);

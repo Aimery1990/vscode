@@ -103,3 +103,28 @@ export async function readTicketMdForFields(fileService: IFileService, uri: URI,
 		? { text: full.value.toString(), truncated: false }
 		: { text: trimToCompleteLines(full.value.toString()), truncated: true };
 }
+
+/**
+ * UI-136: the text of a ticket.md with all its top-level metadata lines (Overview, Ticket Path, Status, the Link section
+ * with Link To / Linked By / Depends On, Follow Children, ...), for the relation scans of every ticket of a workspace.
+ * A small file is read whole. A big one (a workflow ticket keeping whole job pages: the Find-Jobs ticket.md files
+ * average 5 MB, 6 GB in all) is read as its head plus its trailing section when the last
+ * {@link TICKET_MD_TAIL_BYTES} hold that section; only otherwise is it read whole (nothing is ever cut).
+ * Before, every relation scan read each ticket.md whole: deleting one ticket read all 6 GB and froze the window.
+ * Throws like `readFile` when the file is missing.
+ */
+export async function readTicketMdMetadataText(fileService: IFileService, uri: URI): Promise<string> {
+	const head = await readFileRange(fileService, uri, { length: TICKET_MD_HEAD_BYTES });
+	if (head.value.byteLength >= head.size) {
+		return head.value.toString();
+	}
+	if (head.size > TICKET_MD_HEAD_BYTES + TICKET_MD_TAIL_BYTES) {
+		const tail = await readFileRange(fileService, uri, { position: head.size - TICKET_MD_TAIL_BYTES });
+		const raw = tail.value.toString();
+		const tailText = raw.slice(raw.indexOf('\n') + 1); // the first line may be cut
+		if (hasTopLevelTicketField(tailText, TRAILING_SECTION_ANCHORS)) {
+			return `${trimToCompleteLines(head.value.toString())}${tailText}`;
+		}
+	}
+	return (await fileService.readFile(uri)).value.toString();
+}
