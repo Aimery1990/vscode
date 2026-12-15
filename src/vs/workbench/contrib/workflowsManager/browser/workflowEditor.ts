@@ -8328,339 +8328,309 @@ export class WorkflowEditor extends EditorPane {
 		if (selNodeCount === 1) {
 			const selId = Array.from(this._selectedNodeIds)[0];
 			const selectedNode = this._data.nodes.find(n => n.id === selId);
-			if (selectedNode) {
+			// UI-142: a node without variables shows nothing here. Adding a variable is in the node's
+			// right-click menu ("Context Variable [V]...") and the pipeline opens from the node's "N steps" chip.
+			const nodeVars = selectedNode ? this._getNodeVariables(selectedNode) : [];
+			if (selectedNode && nodeVars.length > 0) {
 				const varSec = append(parent, $('.workflow-toolbar-section.variable-inspector-section'));
 				if (!this._isInspectorCompact) {
 					const varTitle = append(varSec, $('.workflow-toolbar-title'));
 					varTitle.textContent = localize('nodeVariableTitle', 'Output Context Variable');
 				}
 
-				const nodeVars = this._getNodeVariables(selectedNode);
 				if (this._isInspectorCompact) {
-					if (nodeVars.length === 0) {
-						const compactAddBtn = append(varSec, $('.workflow-compact-color-btn'));
-						compactAddBtn.title = localize('bindVarTitle', 'Bind Context Variable to Node');
-						const vTag = append(compactAddBtn, $('.var-icon-badge'));
-						vTag.textContent = '[V]';
-						compactAddBtn.onclick = (e) => {
-							e.stopPropagation();
-							this._bindVariableToNode(selectedNode);
-						};
-					} else {
-						const compactVarBtn = append(varSec, $('.workflow-compact-color-btn.active'));
-						compactVarBtn.title = `Variables: ${nodeVars.map(v => v.name).join(', ')} (Click to manage in Variables Table)`;
-						const vTag = append(compactVarBtn, $('.var-icon-badge'));
-						vTag.textContent = '[V]';
-						compactVarBtn.onclick = (e) => {
-							e.stopPropagation();
-							this._openDrawerTab('vars', selectedNode.id);
-						};
-					}
+					const compactVarBtn = append(varSec, $('.workflow-compact-color-btn.active'));
+					compactVarBtn.title = `Variables: ${nodeVars.map(v => v.name).join(', ')} (Click to manage in Variables Table)`;
+					const vTag = append(compactVarBtn, $('.var-icon-badge'));
+					vTag.textContent = '[V]';
+					compactVarBtn.onclick = (e) => {
+						e.stopPropagation();
+						this._openDrawerTab('vars', selectedNode.id);
+					};
 					append(parent, $('.workflow-compact-divider'));
 				} else {
-					if (nodeVars.length === 0) {
-						const addVarBtn = append(varSec, $('.workflow-format-btn.full-width'));
-						const vTag = append(addVarBtn, $('.var-icon-badge'));
-						vTag.textContent = '[V]';
-						append(addVarBtn, $('span')).textContent = localize('addVar', ' Bind Output Variable');
-						addVarBtn.title = localize('addVarTitle', 'Bind an output variable to this node for data flow and branching');
-						addVarBtn.onclick = () => {
-							this._openNodeVariableInlineEditor(selectedNode);
+					const varForm = append(varSec, $('.workflow-var-form'));
+
+					this._updateExistingVarsDatalist();
+
+					for (let i = 0; i < nodeVars.length; i++) {
+						const v = nodeVars[i];
+						const varCard = append(varForm, $('.workflow-var-card'));
+						varCard.style.padding = '8px 10px';
+						varCard.style.marginBottom = '8px';
+						varCard.style.borderRadius = '4px';
+						varCard.style.border = '1px solid var(--vscode-widget-border, rgba(255,255,255,0.12))';
+						varCard.style.background = 'var(--vscode-editor-background, rgba(0,0,0,0.2))';
+
+						// Check if this variable was already defined in an earlier/other node
+						const otherNodesWithVar = (this._data?.nodes || []).filter(n => n.id !== selectedNode.id && this._getNodeVariables(n).some(ov => ov.name === v.name));
+						const isUpdatingExisting = otherNodesWithVar.length > 0;
+
+						// Card Top Header: [V] badge on left, Trash Button on top-right!
+						const cardHeader = append(varCard, $('.var-card-header'));
+						const headerTitle = append(cardHeader, $('.var-card-title'));
+						headerTitle.style.display = 'flex';
+						headerTitle.style.alignItems = 'center';
+						headerTitle.style.gap = '6px';
+						const vBadge = append(headerTitle, $('.var-icon-badge'));
+						vBadge.textContent = '[V]';
+						const labelText = append(headerTitle, $('span'));
+						labelText.textContent = isUpdatingExisting ? `Update @${v.name}` : `Variable ${nodeVars.length > 1 ? `#${i + 1}` : ''}`;
+						labelText.style.fontSize = '11px';
+						labelText.style.fontWeight = '600';
+						labelText.style.color = isUpdatingExisting ? '#38bdf8' : 'var(--vscode-foreground, #cccccc)';
+
+						const unbindBtn = append(cardHeader, $('.top-right-delete-btn'));
+						unbindBtn.title = localize('unbindVar', 'Delete variable from node');
+						append(unbindBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
+						unbindBtn.onclick = () => {
+							this._unbindVariableFromNode(selectedNode, v);
 						};
 
-						const openPipelineBtn = append(varSec, $('.workflow-format-btn.full-width'));
-						openPipelineBtn.style.marginTop = '6px';
-						openPipelineBtn.classList.add('wf-insp-link-btn'); // UI-134: theme colours in workflowEditor.css
-						append(openPipelineBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.listOrdered)));
-						append(openPipelineBtn, $('span', {}, localize('openPipelineBtn', ' Execution Pipeline')));
-						openPipelineBtn.title = localize('openPipelineTitle', 'Configure step-by-step execution order and variable mapping for this node');
-						openPipelineBtn.onclick = () => {
-							this._openNodePipelinePanel(selectedNode.id);
+						// Variable Name Row (with datalist for known variables!)
+						const nameRow = append(varCard, $('.workflow-var-row'));
+						const nameLabel = append(nameRow, $('.workflow-var-label'));
+						nameLabel.textContent = localize('varName', 'Name:');
+						const nameInput = append(nameRow, $('input.workflow-var-input')) as HTMLInputElement;
+						nameInput.style.width = '100%';
+						nameInput.style.boxSizing = 'border-box';
+						nameInput.type = 'text';
+						nameInput.value = v.name;
+						nameInput.setAttribute('list', 'workflow-existing-vars-list');
+						nameInput.placeholder = 'e.g. status, count, monitor1';
+						nameInput.onchange = () => {
+							const cleaned = nameInput.value.trim().replace(/^@/, '').replace(/[^a-zA-Z0-9_\u4e00-\u9fa5]/g, '_') || `var_${i + 1}`;
+							nameInput.value = cleaned;
+							const oldName = v.name;
+							v.name = cleaned;
+
+							if (!Array.isArray(selectedNode.outputVariables)) {
+								selectedNode.outputVariables = [];
+							}
+							const found = selectedNode.outputVariables.find(x => x.name === oldName || x.name === cleaned);
+							if (found) {
+								found.name = cleaned;
+							} else {
+								selectedNode.outputVariables.push({ name: cleaned, initialValue: v.initialValue || 'None', expression: v.expression });
+							}
+
+							if (selectedNode.outputVariable && (selectedNode.outputVariable.name === oldName || selectedNode.outputVariable.name === cleaned)) {
+								selectedNode.outputVariable.name = cleaned;
+							} else if (!selectedNode.outputVariable) {
+								selectedNode.outputVariable = selectedNode.outputVariables[0];
+							}
+
+							if (selectedNode.pipeline) {
+								const step = selectedNode.pipeline.find(s => s.type === 'set_variable' && (s.targetVariable === oldName || s.targetVariable === `@${oldName}`));
+								if (step) {
+									step.targetVariable = cleaned;
+								}
+							}
+
+							this._saveFlowchartData();
+							this._renderNodes();
+							this._refreshVariablesDrawer();
 						};
-					} else {
-						const varForm = append(varSec, $('.workflow-var-form'));
+						const findInspectorTicket = (rawRef?: string) => {
+							if (!rawRef) { return undefined; }
+							const clean = rawRef.trim().replace(/^@/, '').replace(/^=\s*/, '');
+							if (clean === 'ticket' || clean === 'ticket.output') { return selectedNode.imports?.[0]; }
+							return (selectedNode.imports || []).find(imp =>
+								imp.name === clean ||
+								imp.name.replace(/[^a-zA-Z0-9_]/g, '_') === clean ||
+								imp.name.toLowerCase() === clean.toLowerCase() ||
+								imp.name.replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase() === clean.toLowerCase()
+							);
+						};
 
-						this._updateExistingVarsDatalist();
+						const boundTicket = findInspectorTicket(v.expression) || findInspectorTicket(v.initialValue);
+						if (boundTicket) {
+							const ticketBanner = append(varCard, $('.workflow-var-ticket-banner'));
+							ticketBanner.style.display = 'flex';
+							ticketBanner.style.alignItems = 'center';
+							ticketBanner.style.gap = '5px';
+							ticketBanner.style.marginTop = '6px';
+							ticketBanner.style.padding = '3px 6px';
+							ticketBanner.style.borderRadius = '4px';
+							ticketBanner.style.background = 'rgba(168, 85, 247, 0.15)';
+							ticketBanner.style.border = '1px solid rgba(168, 85, 247, 0.4)';
+							ticketBanner.style.fontSize = '11px';
+							ticketBanner.style.color = '#c084fc';
+							append(ticketBanner, $('span' + ThemeIcon.asCSSSelector(Codicon.checklist)));
+							append(ticketBanner, $('span', {}, `Captures Ticket Output: ${boundTicket.name}`));
+						}
 
-						for (let i = 0; i < nodeVars.length; i++) {
-							const v = nodeVars[i];
-							const varCard = append(varForm, $('.workflow-var-card'));
-							varCard.style.padding = '8px 10px';
-							varCard.style.marginBottom = '8px';
-							varCard.style.borderRadius = '4px';
-							varCard.style.border = '1px solid var(--vscode-widget-border, rgba(255,255,255,0.12))';
-							varCard.style.background = 'var(--vscode-editor-background, rgba(0,0,0,0.2))';
-
-							// Check if this variable was already defined in an earlier/other node
-							const otherNodesWithVar = (this._data?.nodes || []).filter(n => n.id !== selectedNode.id && this._getNodeVariables(n).some(ov => ov.name === v.name));
-							const isUpdatingExisting = otherNodesWithVar.length > 0;
-
-							// Card Top Header: [V] badge on left, Trash Button on top-right!
-							const cardHeader = append(varCard, $('.var-card-header'));
-							const headerTitle = append(cardHeader, $('.var-card-title'));
-							headerTitle.style.display = 'flex';
-							headerTitle.style.alignItems = 'center';
-							headerTitle.style.gap = '6px';
-							const vBadge = append(headerTitle, $('.var-icon-badge'));
-							vBadge.textContent = '[V]';
-							const labelText = append(headerTitle, $('span'));
-							labelText.textContent = isUpdatingExisting ? `Update @${v.name}` : `Variable ${nodeVars.length > 1 ? `#${i + 1}` : ''}`;
-							labelText.style.fontSize = '11px';
-							labelText.style.fontWeight = '600';
-							labelText.style.color = isUpdatingExisting ? '#38bdf8' : 'var(--vscode-foreground, #cccccc)';
-
-							const unbindBtn = append(cardHeader, $('.top-right-delete-btn'));
-							unbindBtn.title = localize('unbindVar', 'Delete variable from node');
-							append(unbindBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
-							unbindBtn.onclick = () => {
-								this._unbindVariableFromNode(selectedNode, v);
-							};
-
-							// Variable Name Row (with datalist for known variables!)
-							const nameRow = append(varCard, $('.workflow-var-row'));
-							const nameLabel = append(nameRow, $('.workflow-var-label'));
-							nameLabel.textContent = localize('varName', 'Name:');
-							const nameInput = append(nameRow, $('input.workflow-var-input')) as HTMLInputElement;
-							nameInput.style.width = '100%';
-							nameInput.style.boxSizing = 'border-box';
-							nameInput.type = 'text';
-							nameInput.value = v.name;
-							nameInput.setAttribute('list', 'workflow-existing-vars-list');
-							nameInput.placeholder = 'e.g. status, count, monitor1';
-							nameInput.onchange = () => {
-								const cleaned = nameInput.value.trim().replace(/^@/, '').replace(/[^a-zA-Z0-9_\u4e00-\u9fa5]/g, '_') || `var_${i + 1}`;
-								nameInput.value = cleaned;
-								const oldName = v.name;
-								v.name = cleaned;
+						if (isUpdatingExisting) {
+							// This node is modifying an existing variable from an upstream node!
+							const exprRow = append(varCard, $('.workflow-var-row'));
+							exprRow.style.marginTop = '6px';
+							const exprLabel = append(exprRow, $('.workflow-var-label'));
+							exprLabel.textContent = localize('varOperation', 'Operation / Assignment:');
+							const exprInput = append(exprRow, $('input.workflow-var-input')) as HTMLInputElement;
+							exprInput.style.width = '100%';
+							exprInput.style.boxSizing = 'border-box';
+							exprInput.type = 'text';
+							exprInput.value = v.expression || '';
+							exprInput.placeholder = 'e.g. += 1, -= 1, = ticket.output, = \'DONE\'';
+							exprInput.onchange = () => {
+								const newExpr = exprInput.value.trim() || undefined;
+								v.expression = newExpr;
 
 								if (!Array.isArray(selectedNode.outputVariables)) {
 									selectedNode.outputVariables = [];
 								}
-								const found = selectedNode.outputVariables.find(x => x.name === oldName || x.name === cleaned);
+								const found = selectedNode.outputVariables.find(x => x.name === v.name);
 								if (found) {
-									found.name = cleaned;
-								} else {
-									selectedNode.outputVariables.push({ name: cleaned, initialValue: v.initialValue || 'None', expression: v.expression });
+									found.expression = newExpr;
 								}
-
-								if (selectedNode.outputVariable && (selectedNode.outputVariable.name === oldName || selectedNode.outputVariable.name === cleaned)) {
-									selectedNode.outputVariable.name = cleaned;
-								} else if (!selectedNode.outputVariable) {
-									selectedNode.outputVariable = selectedNode.outputVariables[0];
+								if (selectedNode.outputVariable && selectedNode.outputVariable.name === v.name) {
+									selectedNode.outputVariable.expression = newExpr;
 								}
-
 								if (selectedNode.pipeline) {
-									const step = selectedNode.pipeline.find(s => s.type === 'set_variable' && (s.targetVariable === oldName || s.targetVariable === `@${oldName}`));
+									const step = selectedNode.pipeline.find(s => s.type === 'set_variable' && (s.targetVariable === v.name || s.targetVariable === `@${v.name}`));
 									if (step) {
-										step.targetVariable = cleaned;
+										step.expression = newExpr || v.initialValue || 'None';
 									}
 								}
 
 								this._saveFlowchartData();
 								this._renderNodes();
+								this._drawLinks();
 								this._refreshVariablesDrawer();
 							};
-							const findInspectorTicket = (rawRef?: string) => {
-								if (!rawRef) { return undefined; }
-								const clean = rawRef.trim().replace(/^@/, '').replace(/^=\s*/, '');
-								if (clean === 'ticket' || clean === 'ticket.output') { return selectedNode.imports?.[0]; }
-								return (selectedNode.imports || []).find(imp =>
-									imp.name === clean ||
-									imp.name.replace(/[^a-zA-Z0-9_]/g, '_') === clean ||
-									imp.name.toLowerCase() === clean.toLowerCase() ||
-									imp.name.replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase() === clean.toLowerCase()
-								);
+
+							const noteRow = append(varCard, $('.workflow-var-note'));
+							noteRow.style.fontSize = '10px';
+							noteRow.style.color = '#94a3b8';
+							noteRow.style.marginTop = '4px';
+							noteRow.textContent = `Initial value defined in '${otherNodesWithVar[0].label}': ${otherNodesWithVar[0].outputVariables?.find(x => x.name === v.name)?.initialValue || 'None'}`;
+						} else {
+							// First definition node: Initial Value + optional operation
+							const initRow = append(varCard, $('.workflow-var-row'));
+							initRow.style.marginTop = '6px';
+							const initLabel = append(initRow, $('.workflow-var-label'));
+							initLabel.textContent = localize('varInit', 'Initial Value:');
+							const initInput = append(initRow, $('input.workflow-var-input')) as HTMLInputElement;
+							initInput.style.width = '100%';
+							initInput.style.boxSizing = 'border-box';
+							initInput.type = 'text';
+							initInput.value = v.initialValue || 'None';
+							initInput.placeholder = '0, None, True, \'admin\'';
+							initInput.onchange = () => {
+								const newVal = initInput.value.trim() || 'None';
+								v.initialValue = newVal;
+
+								if (!Array.isArray(selectedNode.outputVariables)) {
+									selectedNode.outputVariables = [];
+								}
+								const found = selectedNode.outputVariables.find(x => x.name === v.name);
+								if (found) {
+									found.initialValue = newVal;
+								} else {
+									selectedNode.outputVariables.push({ name: v.name, initialValue: newVal, expression: v.expression });
+								}
+								if (selectedNode.outputVariable && selectedNode.outputVariable.name === v.name) {
+									selectedNode.outputVariable.initialValue = newVal;
+								} else if (!selectedNode.outputVariable) {
+									selectedNode.outputVariable = selectedNode.outputVariables[0];
+								}
+								if (selectedNode.pipeline) {
+									const step = selectedNode.pipeline.find(s => s.type === 'set_variable' && (s.targetVariable === v.name || s.targetVariable === `@${v.name}`));
+									if (step) {
+										step.expression = step.expression || newVal;
+									}
+								}
+
+								this._saveFlowchartData();
+								this._renderNodes();
+								this._drawLinks();
+								this._refreshVariablesDrawer();
 							};
 
-							const boundTicket = findInspectorTicket(v.expression) || findInspectorTicket(v.initialValue);
-							if (boundTicket) {
-								const ticketBanner = append(varCard, $('.workflow-var-ticket-banner'));
-								ticketBanner.style.display = 'flex';
-								ticketBanner.style.alignItems = 'center';
-								ticketBanner.style.gap = '5px';
-								ticketBanner.style.marginTop = '6px';
-								ticketBanner.style.padding = '3px 6px';
-								ticketBanner.style.borderRadius = '4px';
-								ticketBanner.style.background = 'rgba(168, 85, 247, 0.15)';
-								ticketBanner.style.border = '1px solid rgba(168, 85, 247, 0.4)';
-								ticketBanner.style.fontSize = '11px';
-								ticketBanner.style.color = '#c084fc';
-								append(ticketBanner, $('span' + ThemeIcon.asCSSSelector(Codicon.checklist)));
-								append(ticketBanner, $('span', {}, `Captures Ticket Output: ${boundTicket.name}`));
-							}
+							const exprRow = append(varCard, $('.workflow-var-row'));
+							exprRow.style.marginTop = '6px';
+							const exprLabel = append(exprRow, $('.workflow-var-label'));
+							exprLabel.textContent = localize('varExprOpt', 'Operation on this Node (Optional):');
+							const exprInput = append(exprRow, $('input.workflow-var-input')) as HTMLInputElement;
+							exprInput.style.width = '100%';
+							exprInput.style.boxSizing = 'border-box';
+							exprInput.type = 'text';
+							exprInput.value = v.expression || '';
+							exprInput.placeholder = 'e.g. += 1, = ticket.output (optional)';
+							exprInput.onchange = () => {
+								const newExpr = exprInput.value.trim() || undefined;
+								v.expression = newExpr;
 
-							if (isUpdatingExisting) {
-								// This node is modifying an existing variable from an upstream node!
-								const exprRow = append(varCard, $('.workflow-var-row'));
-								exprRow.style.marginTop = '6px';
-								const exprLabel = append(exprRow, $('.workflow-var-label'));
-								exprLabel.textContent = localize('varOperation', 'Operation / Assignment:');
-								const exprInput = append(exprRow, $('input.workflow-var-input')) as HTMLInputElement;
-								exprInput.style.width = '100%';
-								exprInput.style.boxSizing = 'border-box';
-								exprInput.type = 'text';
-								exprInput.value = v.expression || '';
-								exprInput.placeholder = 'e.g. += 1, -= 1, = ticket.output, = \'DONE\'';
-								exprInput.onchange = () => {
-									const newExpr = exprInput.value.trim() || undefined;
-									v.expression = newExpr;
+								if (!Array.isArray(selectedNode.outputVariables)) {
+									selectedNode.outputVariables = [];
+								}
+								const found = selectedNode.outputVariables.find(x => x.name === v.name);
+								if (found) {
+									found.expression = newExpr;
+								}
+								if (selectedNode.outputVariable && selectedNode.outputVariable.name === v.name) {
+									selectedNode.outputVariable.expression = newExpr;
+								}
+								if (selectedNode.pipeline) {
+									const step = selectedNode.pipeline.find(s => s.type === 'set_variable' && (s.targetVariable === v.name || s.targetVariable === `@${v.name}`));
+									if (step) {
+										step.expression = newExpr || v.initialValue || 'None';
+									}
+								}
 
-									if (!Array.isArray(selectedNode.outputVariables)) {
-										selectedNode.outputVariables = [];
-									}
-									const found = selectedNode.outputVariables.find(x => x.name === v.name);
-									if (found) {
-										found.expression = newExpr;
-									}
-									if (selectedNode.outputVariable && selectedNode.outputVariable.name === v.name) {
-										selectedNode.outputVariable.expression = newExpr;
-									}
-									if (selectedNode.pipeline) {
-										const step = selectedNode.pipeline.find(s => s.type === 'set_variable' && (s.targetVariable === v.name || s.targetVariable === `@${v.name}`));
-										if (step) {
-											step.expression = newExpr || v.initialValue || 'None';
-										}
-									}
-
-									this._saveFlowchartData();
-									this._renderNodes();
-									this._drawLinks();
-									this._refreshVariablesDrawer();
-								};
-
-								const noteRow = append(varCard, $('.workflow-var-note'));
-								noteRow.style.fontSize = '10px';
-								noteRow.style.color = '#94a3b8';
-								noteRow.style.marginTop = '4px';
-								noteRow.textContent = `Initial value defined in '${otherNodesWithVar[0].label}': ${otherNodesWithVar[0].outputVariables?.find(x => x.name === v.name)?.initialValue || 'None'}`;
-							} else {
-								// First definition node: Initial Value + optional operation
-								const initRow = append(varCard, $('.workflow-var-row'));
-								initRow.style.marginTop = '6px';
-								const initLabel = append(initRow, $('.workflow-var-label'));
-								initLabel.textContent = localize('varInit', 'Initial Value:');
-								const initInput = append(initRow, $('input.workflow-var-input')) as HTMLInputElement;
-								initInput.style.width = '100%';
-								initInput.style.boxSizing = 'border-box';
-								initInput.type = 'text';
-								initInput.value = v.initialValue || 'None';
-								initInput.placeholder = '0, None, True, \'admin\'';
-								initInput.onchange = () => {
-									const newVal = initInput.value.trim() || 'None';
-									v.initialValue = newVal;
-
-									if (!Array.isArray(selectedNode.outputVariables)) {
-										selectedNode.outputVariables = [];
-									}
-									const found = selectedNode.outputVariables.find(x => x.name === v.name);
-									if (found) {
-										found.initialValue = newVal;
-									} else {
-										selectedNode.outputVariables.push({ name: v.name, initialValue: newVal, expression: v.expression });
-									}
-									if (selectedNode.outputVariable && selectedNode.outputVariable.name === v.name) {
-										selectedNode.outputVariable.initialValue = newVal;
-									} else if (!selectedNode.outputVariable) {
-										selectedNode.outputVariable = selectedNode.outputVariables[0];
-									}
-									if (selectedNode.pipeline) {
-										const step = selectedNode.pipeline.find(s => s.type === 'set_variable' && (s.targetVariable === v.name || s.targetVariable === `@${v.name}`));
-										if (step) {
-											step.expression = step.expression || newVal;
-										}
-									}
-
-									this._saveFlowchartData();
-									this._renderNodes();
-									this._drawLinks();
-									this._refreshVariablesDrawer();
-								};
-
-								const exprRow = append(varCard, $('.workflow-var-row'));
-								exprRow.style.marginTop = '6px';
-								const exprLabel = append(exprRow, $('.workflow-var-label'));
-								exprLabel.textContent = localize('varExprOpt', 'Operation on this Node (Optional):');
-								const exprInput = append(exprRow, $('input.workflow-var-input')) as HTMLInputElement;
-								exprInput.style.width = '100%';
-								exprInput.style.boxSizing = 'border-box';
-								exprInput.type = 'text';
-								exprInput.value = v.expression || '';
-								exprInput.placeholder = 'e.g. += 1, = ticket.output (optional)';
-								exprInput.onchange = () => {
-									const newExpr = exprInput.value.trim() || undefined;
-									v.expression = newExpr;
-
-									if (!Array.isArray(selectedNode.outputVariables)) {
-										selectedNode.outputVariables = [];
-									}
-									const found = selectedNode.outputVariables.find(x => x.name === v.name);
-									if (found) {
-										found.expression = newExpr;
-									}
-									if (selectedNode.outputVariable && selectedNode.outputVariable.name === v.name) {
-										selectedNode.outputVariable.expression = newExpr;
-									}
-									if (selectedNode.pipeline) {
-										const step = selectedNode.pipeline.find(s => s.type === 'set_variable' && (s.targetVariable === v.name || s.targetVariable === `@${v.name}`));
-										if (step) {
-											step.expression = newExpr || v.initialValue || 'None';
-										}
-									}
-
-									this._saveFlowchartData();
-									this._renderNodes();
-									this._drawLinks();
-									this._refreshVariablesDrawer();
-								};
-							}
-
-							// CI-157: an operation a card on this node already performs does not run again after the cards: say so
-							const skipReason = nodeVariableSkipReason(selectedNode.pipeline, v);
-							if (skipReason) {
-								const warnRow = append(varCard, $('.workflow-var-skip-warning'));
-								warnRow.setAttribute('data-role', 'node-var-skip-warning');
-								warnRow.style.display = 'flex';
-								warnRow.style.alignItems = 'flex-start';
-								warnRow.style.gap = '5px';
-								warnRow.style.marginTop = '6px';
-								warnRow.style.fontSize = '11px';
-								warnRow.style.lineHeight = '1.4';
-								warnRow.style.color = 'var(--vscode-editorWarning-foreground, #cca700)';
-								append(warnRow, $('span' + ThemeIcon.asCSSSelector(Codicon.warning)));
-								append(warnRow, $('span', {}, skipReason));
-							}
+								this._saveFlowchartData();
+								this._renderNodes();
+								this._drawLinks();
+								this._refreshVariablesDrawer();
+							};
 						}
 
-						// Actions: Add Variable to Node & Manage in Table
-						const actRow = append(varForm, $('.workflow-var-actions-row'));
-						actRow.style.marginTop = '6px';
-
-						const addAnotherVarBtn = append(actRow, $('.workflow-format-btn.full-width'));
-						addAnotherVarBtn.style.marginBottom = '6px';
-						append(addAnotherVarBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.plus)));
-						append(addAnotherVarBtn, $('span')).textContent = localize('addAnotherVar', ' Add Variable to Node');
-						addAnotherVarBtn.onclick = () => {
-							this._openNodeVariableInlineEditor(selectedNode);
-						};
-
-						const viewTableBtn = append(actRow, $('.workflow-format-btn.full-width'));
-						append(viewTableBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.listUnordered)));
-						append(viewTableBtn, $('span')).textContent = localize('manageInTable', ' Manage in Variables Table');
-						viewTableBtn.title = localize('viewInTableTitle', 'Open and edit in bottom Context Variables table');
-						viewTableBtn.onclick = () => {
-							this._openDrawerTab('vars', selectedNode.id);
-						};
-
-						const openPipelineBtn = append(actRow, $('.workflow-format-btn.full-width'));
-						openPipelineBtn.style.marginTop = '6px';
-						openPipelineBtn.classList.add('wf-insp-link-btn'); // UI-134: theme colours in workflowEditor.css
-						append(openPipelineBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.listOrdered)));
-						append(openPipelineBtn, $('span', {}, localize('openPipelineBtn', ' Execution Pipeline')));
-						openPipelineBtn.title = localize('openPipelineTitle', 'Configure step-by-step execution order and variable mapping for this node');
-						openPipelineBtn.onclick = () => {
-							this._openNodePipelinePanel(selectedNode.id);
-						};
+						// CI-157: an operation a card on this node already performs does not run again after the cards: say so
+						const skipReason = nodeVariableSkipReason(selectedNode.pipeline, v);
+						if (skipReason) {
+							const warnRow = append(varCard, $('.workflow-var-skip-warning'));
+							warnRow.setAttribute('data-role', 'node-var-skip-warning');
+							warnRow.style.display = 'flex';
+							warnRow.style.alignItems = 'flex-start';
+							warnRow.style.gap = '5px';
+							warnRow.style.marginTop = '6px';
+							warnRow.style.fontSize = '11px';
+							warnRow.style.lineHeight = '1.4';
+							warnRow.style.color = 'var(--vscode-editorWarning-foreground, #cca700)';
+							append(warnRow, $('span' + ThemeIcon.asCSSSelector(Codicon.warning)));
+							append(warnRow, $('span', {}, skipReason));
+						}
 					}
+
+					// Actions: Add Variable to Node & Manage in Table
+					const actRow = append(varForm, $('.workflow-var-actions-row'));
+					actRow.style.marginTop = '6px';
+
+					const addAnotherVarBtn = append(actRow, $('.workflow-format-btn.full-width'));
+					addAnotherVarBtn.style.marginBottom = '6px';
+					append(addAnotherVarBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.plus)));
+					append(addAnotherVarBtn, $('span')).textContent = localize('addAnotherVar', ' Add Variable to Node');
+					addAnotherVarBtn.onclick = () => {
+						this._openNodeVariableInlineEditor(selectedNode);
+					};
+
+					const viewTableBtn = append(actRow, $('.workflow-format-btn.full-width'));
+					append(viewTableBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.listUnordered)));
+					append(viewTableBtn, $('span')).textContent = localize('manageInTable', ' Manage in Variables Table');
+					viewTableBtn.title = localize('viewInTableTitle', 'Open and edit in bottom Context Variables table');
+					viewTableBtn.onclick = () => {
+						this._openDrawerTab('vars', selectedNode.id);
+					};
+
+					const openPipelineBtn = append(actRow, $('.workflow-format-btn.full-width'));
+					openPipelineBtn.style.marginTop = '6px';
+					openPipelineBtn.classList.add('wf-insp-link-btn'); // UI-134: theme colours in workflowEditor.css
+					append(openPipelineBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.listOrdered)));
+					append(openPipelineBtn, $('span', {}, localize('openPipelineBtn', ' Execution Pipeline')));
+					openPipelineBtn.title = localize('openPipelineTitle', 'Configure step-by-step execution order and variable mapping for this node');
+					openPipelineBtn.onclick = () => {
+						this._openNodePipelinePanel(selectedNode.id);
+					};
 				}
 			}
 		}
@@ -15291,30 +15261,6 @@ export class WorkflowEditor extends EditorPane {
 			idx++;
 		}
 		return `var_${idx}`;
-	}
-
-	private _bindVariableToNode(targetNode: IFlowchartNode, varName?: string, initialValue: string = 'None'): void {
-		const vars = this._getNodeVariables(targetNode);
-		const name = varName || this._generateNextVarName();
-		const existing = vars.find(v => v.name === name);
-		if (existing) {
-			existing.initialValue = initialValue || 'None';
-		} else {
-			vars.push({
-				name,
-				initialValue: initialValue || 'None'
-			});
-		}
-		targetNode.outputVariables = vars;
-		targetNode.outputVariable = vars[0];
-		this._saveFlowchartData();
-		this._renderNodes();
-		this._drawLinks();
-		if (this._inspectorEl) {
-			this._renderInspector(this._inspectorEl);
-		}
-		this._refreshVariablesDrawer();
-		this._notificationService.status(localize('varBound', "Bound context variable '{0}' (initial: {1}) to node '{2}'.", name, initialValue, targetNode.label), { hideAfter: 3000 });
 	}
 
 	private _drawTempLink(
