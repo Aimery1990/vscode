@@ -1,0 +1,56 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ATTACHMENT_TEXT_MAX, attachmentsPromptBlock, dragHasFiles, imageMimeType, isTextAttachment, pastedFileName, splitDataUrl } from '../../common/agentCentralAttachments.js';
+
+suite('UI-145 Agent Central attachments (paste / drop)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('pasted clipboard images are numbered; real file names are kept', () => {
+		assert.strictEqual(pastedFileName('image.png', 'image/png', 1), 'Pasted image 1.png');
+		assert.strictEqual(pastedFileName('', 'image/jpeg', 2), 'Pasted image 2.jpg');
+		assert.strictEqual(pastedFileName('Screenshot 2026-12-15 at 10.00.00.png', 'image/png', 3), 'Screenshot 2026-12-15 at 10.00.00.png');
+	});
+
+	test('image and text detection by type or name', () => {
+		assert.strictEqual(imageMimeType('a.PNG', ''), 'image/png');
+		assert.strictEqual(imageMimeType('x', 'image/webp'), 'image/webp');
+		assert.strictEqual(imageMimeType('report.pdf', 'application/pdf'), undefined);
+		assert.ok(isTextAttachment('notes.md', ''));
+		assert.ok(isTextAttachment('x', 'text/plain'));
+		assert.ok(!isTextAttachment('a.zip', 'application/zip'));
+	});
+
+	test('splitDataUrl and dragHasFiles', () => {
+		assert.deepStrictEqual(splitDataUrl('data:image/png;base64,AAAA'), { mimeType: 'image/png', base64: 'AAAA' });
+		assert.deepStrictEqual(splitDataUrl('data:;base64,QQ=='), { mimeType: 'application/octet-stream', base64: 'QQ==' });
+		assert.strictEqual(splitDataUrl('blob:xyz'), undefined);
+		assert.ok(dragHasFiles(['text/plain', 'Files']));
+		assert.ok(!dragHasFiles(['text/uri-list']));
+		assert.ok(!dragHasFiles(undefined));
+	});
+
+	test('the message part lists every attachment (numbered, one per line) and carries text file content', () => {
+		const block = attachmentsPromptBlock([
+			{ name: 'shot.png', size: 2048, image: true },
+			{ name: 'notes.txt', size: 5, text: 'hello' },
+			{ name: 'data.zip', size: 3000 }
+		]);
+		assert.strictEqual(block, [
+			'Attached files:',
+			'1. shot.png (image, sent with this message)',
+			'2. notes.txt (text file, content below)',
+			'3. data.zip (2.9 KB; its content is not sent, only its name)',
+			'',
+			'--- notes.txt ---',
+			'hello',
+			'--- end of notes.txt ---'
+		].join('\n'));
+		assert.strictEqual(attachmentsPromptBlock([]), '');
+		const long = attachmentsPromptBlock([{ name: 'big.log', size: 1, text: 'x'.repeat(ATTACHMENT_TEXT_MAX + 10) }]);
+		assert.ok(long.includes('... (10 more characters not sent)'));
+	});
+});

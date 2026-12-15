@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
-import { conversationTurns, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, imageDataUrl, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, parseArgs, readBody, SseParser } from './llmHttp.js';
@@ -25,9 +25,20 @@ export function cleanOpenAiBase(baseUrl: string | undefined): string {
 
 interface IChatMessage {
 	role: 'system' | 'user' | 'assistant' | 'tool';
-	content: string;
+	/** UI-145: the current user message with images is a list of parts (text + image_url). */
+	content: string | object[];
 	tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
 	tool_call_id?: string;
+}
+
+/** UI-145: Chat Completions content of a user message with images. */
+function chatContent(text: string, images: readonly IAgentImage[]): string | object[] {
+	return images.length ? [{ type: 'text', text }, ...images.map(i => ({ type: 'image_url', image_url: { url: imageDataUrl(i) } }))] : text;
+}
+
+/** UI-145: Responses API content of a user message with images. */
+function responsesContent(text: string, images: readonly IAgentImage[]): string | object[] {
+	return images.length ? [{ type: 'input_text', text }, ...images.map(i => ({ type: 'input_image', image_url: imageDataUrl(i) }))] : text;
 }
 
 function providerLabel(providerId: string): string {
@@ -42,9 +53,18 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	private effort: IEffortParams;
 	private noticeSent = false;
 
-	constructor(private readonly options: ILlmAdapterOptions, effort?: IEffortParams) {
+	/** UI-145: the images of the current user message (emptied when the model refuses them). */
+	private images: readonly IAgentImage[];
+	private readonly current: Record<string, unknown>;
+	private readonly currentText: string;
+
+	constructor(private readonly options: ILlmAdapterOptions, effort?: IEffortParams, images?: readonly IAgentImage[]) {
 		this.input = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
 		this.historyCount = this.input.length - 1;
+		this.images = images ?? options.userImages ?? [];
+		this.current = this.input[this.input.length - 1];
+		this.currentText = String(this.current.content ?? '');
+		this.current.content = responsesContent(this.currentText, this.images);
 		this.effort = effort ?? effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
 	}
 
@@ -58,7 +78,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 				parts.push({ kind: 'tool_result', latest: i > lastCall, get: () => String(item.output ?? ''), set: t => { item.output = t; } });
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images);
 	}
 
 	private body(): object {
@@ -81,7 +101,13 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		for (let attempt = 0; attempt < 3 && !isHttpOk(resp); attempt++) {
 			const err = errorMessageFromBody(resp.res.statusCode, await readBody(resp, ctx.token), name);
 			const lower = err.toLowerCase();
-			if (this.effort.responses && isEffortRejection(resp.res.statusCode, err)) {
+			if (this.images.length && isImageRejection(resp.res.statusCode, err)) {
+				// UI-145: the model takes no images: the message once more without them, with a visible notice
+				this.images = [];
+				this.current.content = this.currentText;
+				ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
+				resp = await send('aiAgent.openai.responses.noImages');
+			} else if (this.effort.responses && isEffortRejection(resp.res.statusCode, err)) {
 				this.effort = { support: 'no' };
 				this.noticeSent = true;
 				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
@@ -164,10 +190,18 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 	private useReasoningEffortNone = false;
 	private disableTools = false;
 	private responses: OpenAiResponsesAdapter | undefined;
+	/** UI-145: the images of the current user message (emptied when the model refuses them). */
+	private images: readonly IAgentImage[];
+	private current: IChatMessage;
+	private readonly currentText: string;
 
 	constructor(private readonly options: ILlmAdapterOptions) {
 		this.messages = [{ role: 'system', content: options.systemPrompt }, ...conversationTurns(options.history, options.userMessage).map((t): IChatMessage => ({ role: t.role, content: t.text }))];
 		this.historyCount = this.messages.length - 2;
+		this.images = options.userImages ?? [];
+		this.current = this.messages[this.messages.length - 1];
+		this.currentText = String(this.current.content);
+		this.current.content = chatContent(this.currentText, this.images);
 		this.effort = effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
 	}
 
@@ -181,12 +215,12 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		const parts: IShrinkableText[] = [];
 		this.messages.forEach((m, i) => {
 			if (i >= offset && i < offset + this.historyCount && !(offset === 0 && i === 0)) {
-				parts.push({ kind: 'history', get: () => m.content, set: t => { m.content = t; } });
+				parts.push({ kind: 'history', get: () => String(m.content), set: t => { m.content = t; } });
 			} else if (m.role === 'tool') {
-				parts.push({ kind: 'tool_result', latest: i > lastAssistant, get: () => m.content, set: t => { m.content = t; } });
+				parts.push({ kind: 'tool_result', latest: i > lastAssistant, get: () => String(m.content), set: t => { m.content = t; } });
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images);
 	}
 
 	private body(): object {
@@ -223,6 +257,13 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 					errMsg = errorMessageFromBody(response.res.statusCode, await readBody(response, ctx.token), name);
 				}
 			};
+			// UI-145: the model takes no images: the message once more without them, with a visible notice
+			if (this.images.length && isImageRejection(response.res.statusCode, errMsg)) {
+				this.images = [];
+				this.current.content = this.currentText;
+				ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
+				await retry('aiAgent.openai.chat.noImages');
+			}
 			// The reasoning strength of this run is not accepted: once more without it, with a visible notice
 			if (this.effort.chat && isEffortRejection(response.res.statusCode, errMsg)) {
 				this.effort = { support: 'no' };
@@ -239,10 +280,14 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			if (!isHttpOk(response)) {
 				const lower = errMsg.toLowerCase();
 				if ((lower.includes('\'system\'') || (lower.includes('role') && lower.includes('messages[0]'))) && this.messages[0]?.role === 'system') {
-					const sysText = this.messages[0].content;
+					const sysText = String(this.messages[0].content);
 					this.messages = this.messages.slice(1);
-					if (this.messages[0]?.role === 'user') {
-						this.messages[0] = { role: 'user', content: `${sysText}\n\n${this.messages[0].content}` };
+					const first = this.messages[0];
+					if (first?.role === 'user') {
+						// UI-145: the first user message may be the current one with images (a list of parts)
+						first.content = Array.isArray(first.content)
+							? [{ type: 'text', text: `${sysText}\n\n${this.currentText}` }, ...first.content.slice(1)]
+							: `${sysText}\n\n${first.content}`;
 					}
 					await retry('aiAgent.openai.chat.noSystemRole');
 				}
@@ -251,7 +296,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			if (!isHttpOk(response)) {
 				const lower = errMsg.toLowerCase();
 				if (lower.includes('/v1/responses') || lower.includes('v1/responses') || lower.includes('responses endpoint')) {
-					this.responses = new OpenAiResponsesAdapter(this.options, this.effort);
+					this.responses = new OpenAiResponsesAdapter(this.options, this.effort, this.images);
 					return this.responses.runTurn(ctx);
 				}
 			}

@@ -57,10 +57,42 @@ export interface IAgentHistoryMessage {
 	readonly text: string;
 }
 
+/** UI-145: an image sent with the current user message (base64 data, no `data:` prefix). */
+export interface IAgentImage {
+	readonly name: string;
+	/** e.g. image/png, image/jpeg */
+	readonly mimeType: string;
+	readonly base64: string;
+}
+
+/** UI-145: shown when the model refused the images and the message was sent again without them. */
+export const IMAGES_NOT_SUPPORTED_NOTICE = 'This model cannot read images, so the message was sent without them. Pick a model that can read images and send again.';
+
+/** UI-145: whether a provider error says the model takes no image input (then the images are left out once). */
+export function isImageRejection(status: number | undefined, message: string): boolean {
+	if (status !== undefined && status !== 400 && status !== 415 && status !== 422) {
+		return false;
+	}
+	const lower = String(message ?? '').toLowerCase();
+	return /image|vision|multimodal|multi-modal|image_url|input_image|inline_data/.test(lower);
+}
+
+/** UI-145: the `data:` URL of an image. */
+export function imageDataUrl(image: IAgentImage): string {
+	return `data:${image.mimeType};base64,${image.base64}`;
+}
+
+/** UI-145: characters of the image data in a request (left out when the request size is measured). */
+export function imagesChars(images: readonly IAgentImage[] | undefined): number {
+	return (images ?? []).reduce((n, i) => n + i.base64.length + i.mimeType.length + 32, 0);
+}
+
 export interface IAgentLoopRequest {
 	readonly provider: IAgentLoopProvider;
 	readonly systemPrompt: string;
 	readonly userMessage: string;
+	/** UI-145: images sent with `userMessage` (vision models). A model that refuses them gets the message without them once, with IMAGES_NOT_SUPPORTED_NOTICE. */
+	readonly userImages?: readonly IAgentImage[];
 	/** CI-146: the earlier turns of the conversation, oldest first (sent before `userMessage`). */
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];

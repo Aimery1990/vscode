@@ -7,7 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
-import { AgentEffort, IAgentHistoryMessage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { AgentEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
 import { IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
 
 /*
@@ -153,7 +153,9 @@ export interface ILlmAdapter {
  * CI-148: {@link shrinkToFit} over a request body: `bodyChars` is the length of the whole JSON body, `parts` the texts
  * in it that may be shortened; the rest (system prompt, tools, framing) is the fixed overhead.
  */
-export function fitRequestBody(bodyChars: number, parts: readonly IShrinkableText[], maxChars: number): IShrinkReport {
+export function fitRequestBody(bodyChars: number, parts: readonly IShrinkableText[], maxChars: number, images?: readonly IAgentImage[]): IShrinkReport {
+	// UI-145: image data does not count as text (it never gets shortened, and the model counts it by pixels)
+	bodyChars = Math.max(0, bodyChars - imagesChars(images));
 	const partChars = parts.reduce((n, p) => n + sentLength(p.get()), 0);
 	return shrinkToFit(parts, Math.max(0, bodyChars - partChars), maxChars);
 }
@@ -163,6 +165,8 @@ export interface ILlmAdapterOptions {
 	readonly provider: IAgentLoopProvider;
 	readonly systemPrompt: string;
 	readonly userMessage: string;
+	/** UI-145: images sent with `userMessage`. */
+	readonly userImages?: readonly IAgentImage[];
 	/** CI-146: earlier turns of the conversation, sent before `userMessage` (see conversationTurns). */
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];

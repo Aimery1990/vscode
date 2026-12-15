@@ -23,7 +23,7 @@ import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/l
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
-import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentLoopProvider } from '../../aiAgent/common/agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
@@ -50,6 +50,8 @@ import { Emitter } from '../../../../base/common/event.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService, IMemoryChange, IMemoryChatSource, MEMORY_TOOL_IDS, MEMORY_WRITE_TOOL_ID } from '../common/agentMemory.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
+import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, splitDataUrl } from '../common/agentCentralAttachments.js';
+import { decodeBase64 } from '../../../../base/common/buffer.js';
 
 interface IAttachment {
 	name: string;
@@ -58,6 +60,64 @@ interface IAttachment {
 	url?: string;
 	isAudio?: boolean;
 	duration?: number;
+	/** UI-145: the file type (empty when unknown). */
+	mimeType?: string;
+	/** UI-145: an image: the chip shows a thumbnail and the image is sent to the model. */
+	isImage?: boolean;
+	/** UI-145: resolves when the file has been read into `content`. */
+	reading?: Promise<void>;
+}
+
+/** UI-145: the files of a paste (a copied image or file); empty for a text paste. */
+function filesOfClipboard(data: DataTransfer | null): File[] {
+	if (!data) {
+		return [];
+	}
+	const files: File[] = [];
+	for (const item of Array.from(data.items ?? [])) {
+		if (item.kind === 'file') {
+			const file = item.getAsFile();
+			if (file) {
+				files.push(file);
+			}
+		}
+	}
+	return files.length ? files : Array.from(data.files ?? []);
+}
+
+/**
+ * UI-145: an image as the model gets it: PNG / JPEG / GIF / WebP up to MODEL_IMAGE_MAX_SIDE pixels and
+ * MODEL_IMAGE_MAX_BASE64 characters are sent as they are; others are drawn into a canvas (scaled down) and sent as PNG,
+ * or JPEG when the PNG is still too large. Undefined when the image cannot be read.
+ */
+async function imageForModel(name: string, mimeType: string, base64: string): Promise<IAgentImage | undefined> {
+	const img = document.createElement('img');
+	const loaded = await new Promise<boolean>(resolve => {
+		img.onload = () => resolve(true);
+		img.onerror = () => resolve(false);
+		img.src = `data:${mimeType};base64,${base64}`;
+	});
+	if (!loaded || !img.naturalWidth || !img.naturalHeight) {
+		return MODEL_IMAGE_MIME_TYPES.includes(mimeType) && base64.length <= MODEL_IMAGE_MAX_BASE64 ? { name, mimeType, base64 } : undefined;
+	}
+	const longest = Math.max(img.naturalWidth, img.naturalHeight);
+	if (MODEL_IMAGE_MIME_TYPES.includes(mimeType) && longest <= MODEL_IMAGE_MAX_SIDE && base64.length <= MODEL_IMAGE_MAX_BASE64) {
+		return { name, mimeType, base64 };
+	}
+	const scale = Math.min(1, MODEL_IMAGE_MAX_SIDE / longest);
+	const canvas = document.createElement('canvas');
+	canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+	canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+	const ctx = canvas.getContext('2d');
+	if (!ctx) {
+		return undefined;
+	}
+	ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+	let out = splitDataUrl(canvas.toDataURL('image/png'));
+	if (!out || out.base64.length > MODEL_IMAGE_MAX_BASE64) {
+		out = splitDataUrl(canvas.toDataURL('image/jpeg', 0.85));
+	}
+	return out ? { name, mimeType: out.mimeType, base64: out.base64 } : undefined;
 }
 
 /** UI-129: the codicon shown on an attachment chip, from the file type. */
@@ -430,6 +490,10 @@ export class CenteredChatWidget extends Disposable {
 	private readonly requestService: IRequestService;
 
 	private activeAttachments: IAttachment[] = [];
+	/** UI-145: numbers the pasted images ("Pasted image 1.png", ...). */
+	private pastedImageCount = 0;
+	/** UI-145: dragenter / dragleave of files over the chat (the drop highlight shows while it is above 0). */
+	private fileDragDepth = 0;
 	private isDragging = false;
 	private dragStartX = 0;
 	private dragStartY = 0;
@@ -2710,6 +2774,7 @@ export class CenteredChatWidget extends Disposable {
 
 		// Event handlers
 		this.viewDisposables.add(addDisposableListener(fileInput, 'change', (e: Event) => this.handleFileSelection(e)));
+		this.setupPasteAndDrop(inputArea);
 		this.viewDisposables.add(addDisposableListener(this.sendBtn, 'click', () => {
 			if (this.isSending && !this.isStreaming) {
 				return;
@@ -3898,23 +3963,147 @@ export class CenteredChatWidget extends Disposable {
 	private handleFileSelection(e: Event): void {
 		const target = e.target as HTMLInputElement;
 		if (!target.files || target.files.length === 0) { return; }
+		this.addFilesAsAttachments(Array.from(target.files), 'picker');
+		target.value = '';
+	}
 
-		for (let i = 0; i < target.files.length; i++) {
-			const file = target.files[i];
+	/**
+	 * UI-145: Cmd+V of an image (a screenshot on the clipboard, an image copied in a browser or Preview) adds it as an
+	 * attachment; a paste without files pastes text as before. Files dragged from Finder, the desktop or the screenshot
+	 * thumbnail anywhere onto the chat are attached (never opened in an editor); while they are over the chat the input box
+	 * shows "Drop to attach".
+	 */
+	private setupPasteAndDrop(inputArea: HTMLElement): void {
+		const hint = append(inputArea, $('.centered-chat-drop-hint'));
+		append(hint, $('span.codicon.codicon-attach'));
+		append(hint, $('span')).textContent = DROP_TO_ATTACH_TEXT;
+		const setHighlight = (on: boolean) => inputArea.classList.toggle('drop-target', on);
+
+		if (this.inputField) {
+			this.viewDisposables.add(addDisposableListener(this.inputField, 'paste', (e: ClipboardEvent) => {
+				const files = filesOfClipboard(e.clipboardData);
+				if (files.length === 0) {
+					return;
+				}
+				e.preventDefault();
+				this.addFilesAsAttachments(files, 'paste');
+			}));
+		}
+		const root = this.element;
+		if (!root) {
+			return;
+		}
+		this.viewDisposables.add(addDisposableListener(root, 'dragenter', (e: DragEvent) => {
+			if (!dragHasFiles(e.dataTransfer?.types)) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			this.fileDragDepth++;
+			setHighlight(true);
+		}));
+		this.viewDisposables.add(addDisposableListener(root, 'dragover', (e: DragEvent) => {
+			if (!dragHasFiles(e.dataTransfer?.types)) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			if (e.dataTransfer) {
+				e.dataTransfer.dropEffect = 'copy';
+			}
+			setHighlight(true);
+		}));
+		this.viewDisposables.add(addDisposableListener(root, 'dragleave', (e: DragEvent) => {
+			if (!dragHasFiles(e.dataTransfer?.types)) {
+				return;
+			}
+			e.stopPropagation();
+			this.fileDragDepth = Math.max(0, this.fileDragDepth - 1);
+			if (this.fileDragDepth === 0) {
+				setHighlight(false);
+			}
+		}));
+		this.viewDisposables.add(addDisposableListener(root, 'drop', (e: DragEvent) => {
+			this.fileDragDepth = 0;
+			setHighlight(false);
+			if (!dragHasFiles(e.dataTransfer?.types)) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			const files = Array.from(e.dataTransfer?.files ?? []);
+			if (files.length) {
+				this.addFilesAsAttachments(files, 'drop');
+				this.inputField?.focus();
+			}
+		}));
+		// a drag that ends elsewhere (Esc, dropped outside) never leaves the highlight on
+		this.viewDisposables.add(addDisposableListener(root.ownerDocument, 'dragend', () => { this.fileDragDepth = 0; setHighlight(false); }));
+	}
+
+	/** UI-145: reads files into the attachment chips (in the order given). */
+	private addFilesAsAttachments(files: readonly File[], source: 'picker' | 'paste' | 'drop'): void {
+		for (const file of files) {
+			const mimeType = file.type || '';
+			const isImage = !!imageMimeType(file.name, mimeType);
+			const name = source === 'paste' && isImage && pastedFileName(file.name, mimeType, 0) !== file.name
+				? pastedFileName(file.name, mimeType, ++this.pastedImageCount)
+				: (file.name || 'Pasted file');
+			const attach: IAttachment = {
+				name,
+				content: '',
+				size: file.size,
+				mimeType,
+				isImage,
+				url: mimeType.startsWith('audio/') || isImage ? URL.createObjectURL(file) : undefined,
+				isAudio: mimeType.startsWith('audio/')
+			};
+			this.activeAttachments.push(attach);
 			const reader = new FileReader();
 			reader.onload = () => {
-				this.activeAttachments.push({
-					name: file.name,
-					content: reader.result as string,
-					size: file.size,
-					url: file.type.startsWith('audio/') || file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
-					isAudio: file.type.startsWith('audio/')
-				});
-				this.renderAttachmentTags();
+				attach.content = typeof reader.result === 'string' ? reader.result : '';
 			};
 			reader.readAsDataURL(file);
+			attach.reading = new Promise<void>(resolve => {
+				reader.onloadend = () => resolve();
+			});
 		}
-		target.value = '';
+		this.renderAttachmentTags();
+	}
+
+	/**
+	 * UI-145: what goes to the model for the attachments: the images (scaled down / converted to a type every vision
+	 * provider takes) and the message part that lists all of them (with the content of text files). Voice notes are left
+	 * out (they are transcribed into the text).
+	 */
+	private async attachmentsForModel(attachments: readonly IAttachment[]): Promise<{ images: IAgentImage[]; block: string }> {
+		const images: IAgentImage[] = [];
+		const listed: IAttachmentForPrompt[] = [];
+		for (const att of attachments) {
+			if (att.isAudio) {
+				continue;
+			}
+			await att.reading;
+			const data = splitDataUrl(att.content);
+			if (att.isImage && data) {
+				const image = await imageForModel(att.name, data.mimeType, data.base64);
+				if (image) {
+					images.push(image);
+					listed.push({ name: att.name, size: att.size, image: true });
+					continue;
+				}
+			}
+			let text: string | undefined;
+			if (data && isTextAttachment(att.name, att.mimeType || data.mimeType)) {
+				try {
+					text = decodeBase64(data.base64).toString();
+				} catch {
+					text = undefined;
+				}
+			}
+			listed.push({ name: att.name, size: att.size, text });
+		}
+		return { images, block: attachmentsPromptBlock(listed) };
 	}
 
 	private renderAttachmentTags(): void {
@@ -3932,7 +4121,14 @@ export class CenteredChatWidget extends Disposable {
 			const tag = append(this.attachmentsContainer!, $('.centered-chat-attachment-tag'));
 			tag.setAttribute('role', 'listitem');
 			tag.title = attach.size > 0 ? `${attach.name} (${formatAttachmentSize(attach.size)})` : attach.name;
-			append(tag, $(`span.codicon.codicon-${attachmentIcon(attach)}`));
+			if (attach.isImage && attach.url) {
+				// UI-145: an image chip shows the image
+				const thumb = append(tag, $('img.centered-chat-attachment-thumb')) as HTMLImageElement;
+				thumb.src = attach.url;
+				thumb.alt = '';
+			} else {
+				append(tag, $(`span.codicon.codicon-${attachmentIcon(attach)}`));
+			}
 			const nameSpan = append(tag, $('span.centered-chat-attachment-name'));
 			nameSpan.textContent = attach.name;
 
@@ -4391,15 +4587,26 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		}
 
-		if (this.activeAttachments.length > 0) {
-			this.activeAttachments.forEach(att => {
+		// UI-145: the attachments of this message (images go to the model as images, see attachmentsForModel)
+		const sentAttachments = this.activeAttachments.slice();
+		if (sentAttachments.length > 0) {
+			sentAttachments.forEach(att => {
 				const attachmentLabel = append(userMsg, $('div'));
 				attachmentLabel.style.fontSize = '9px';
 				attachmentLabel.style.opacity = '0.7';
 				attachmentLabel.style.marginBottom = '4px';
 				attachmentLabel.style.fontWeight = 'bold';
 				attachmentLabel.textContent = `Attached: ${att.name}`;
+				if (att.isImage && att.url) {
+					const thumb = append(userMsg, $('img.centered-chat-msg-attachment-thumb')) as HTMLImageElement;
+					thumb.src = att.url;
+					thumb.alt = att.name;
+				}
 			});
+		}
+		const forModel = await this.attachmentsForModel(sentAttachments);
+		if (forModel.block) {
+			fullPrompt = fullPrompt ? `${fullPrompt}\n\n${forModel.block}` : forModel.block;
 		}
 
 		if (displayText) {
@@ -4506,10 +4713,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 
 		// 2. Start Real Streaming Response (combine hidden pre-injected prompt when sending to AI without exposing it in UI)
-		await this.startStreamingResponse(llmPayloadPrompt, cred, apiKey);
+		await this.startStreamingResponse(llmPayloadPrompt, cred, apiKey, forModel.images, sentAttachments.filter(a => a.isImage));
 	}
 
-	private async startStreamingResponse(prompt: string, cred: IAgentCredential, apiKey: string | undefined): Promise<void> {
+	/**
+	 * `images` go with the prompt (UI-145); when the model cannot read images the answer says so in one sentence and
+	 * `imageAttachments` are put back into the input so they can be sent again with another model.
+	 */
+	private async startStreamingResponse(prompt: string, cred: IAgentCredential, apiKey: string | undefined, images?: readonly IAgentImage[], imageAttachments?: readonly IAttachment[]): Promise<void> {
 		if (!this.messagesContainer) { return; }
 
 		this.isStreaming = true;
@@ -4609,7 +4820,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				cancellationTokenSource: cts,
 				onToken,
 				history,
-				extras
+				extras,
+				images,
+				onImagesRefused: () => {
+					// UI-145: keep the images: back into the input (unless the user already added them again)
+					const back = (imageAttachments ?? []).filter(a => !this.activeAttachments.includes(a));
+					if (back.length && sessionId === this.currentSessionId) {
+						this.activeAttachments.push(...back);
+						this.renderAttachmentTags();
+					}
+				}
 			});
 			// UI-123: Stop ends the answer at once, also while the model has not sent anything yet or a tool is running
 			// (the agent loop returns 'cancelled' without throwing; a tool may take a while to notice the stop)
@@ -4950,6 +5170,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		history?: readonly IAgentHistoryMessage[];
 		/** CI-162: filled with the memory writes and found chats of this answer */
 		extras?: IAnswerExtras;
+		/** UI-145: images sent with the prompt */
+		images?: readonly IAgentImage[];
+		/** UI-145: called when the model refused the images (the message was sent without them) */
+		onImagesRefused?: () => void;
 	}): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
@@ -4963,6 +5187,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			provider: chatLoopProvider(providerId, modelId, apiKey, customUrl),
 			systemPrompt,
 			userMessage: prompt,
+			userImages: options.images,
 			history: options.history,
 			tools,
 			effort: 'default',
@@ -4972,6 +5197,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			onEvent: e => {
 				if (e.kind === 'text_delta') {
 					onToken(e.text);
+				} else if (e.kind === 'notice' && e.text === IMAGES_NOT_SUPPORTED_NOTICE) {
+					// UI-145: one plain sentence in the answer; the images stay in the input
+					onToken(`*${IMAGES_NOT_SUPPORTED_NOTICE}*\n\n`);
+					options.onImagesRefused?.();
 				}
 			}
 		}, cancellationTokenSource.token);

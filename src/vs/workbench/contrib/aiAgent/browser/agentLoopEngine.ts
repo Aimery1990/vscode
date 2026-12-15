@@ -53,6 +53,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		provider: request.provider,
 		systemPrompt: request.systemPrompt,
 		userMessage: request.userMessage,
+		userImages: request.userImages,
 		history: request.history,
 		tools: request.tools,
 		effort: request.effort

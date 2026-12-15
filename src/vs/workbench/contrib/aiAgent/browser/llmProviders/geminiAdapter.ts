@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { conversationTurns, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser } from './llmHttp.js';
@@ -28,10 +28,14 @@ export class GeminiAdapter implements ILlmAdapter {
 	private readonly historyCount: number;
 	private effort: IEffortParams;
 	private noticeSent = false;
+	/** UI-145: the images of the current user message (emptied when the model refuses them). */
+	private images: readonly IAgentImage[];
 
 	constructor(private readonly options: ILlmAdapterOptions) {
 		this.contents = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role === 'assistant' ? 'model' as const : 'user' as const, parts: [{ text: t.text }] }));
 		this.historyCount = this.contents.length - 1;
+		this.images = options.userImages ?? [];
+		this.contents[this.contents.length - 1].parts.push(...this.images.map(i => ({ inline_data: { mime_type: i.mimeType, data: i.base64 } })));
 		this.effort = effortParamsFor('gemini', options.provider.model, options.effort);
 	}
 
@@ -51,7 +55,7 @@ export class GeminiAdapter implements ILlmAdapter {
 				}
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images);
 	}
 
 	private body(): object {
@@ -75,7 +79,14 @@ export class GeminiAdapter implements ILlmAdapter {
 		try {
 			response = await postJson(this.options.transport, url, headers, this.body(), ctx.token, 'GEMINI API', 'aiAgent.gemini');
 		} catch (err) {
-			if (err instanceof LlmHttpError && this.effort.geminiThinkingConfig && isEffortRejection(err.status, err.message)) {
+			if (err instanceof LlmHttpError && this.images.length && isImageRejection(err.status, err.message)) {
+				// UI-145: the model takes no images: the message once more without them, with a visible notice
+				this.images = [];
+				const current = this.contents[this.historyCount];
+				current.parts = current.parts.filter(part => !part.inline_data);
+				ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
+				response = await postJson(this.options.transport, url, headers, this.body(), ctx.token, 'GEMINI API', 'aiAgent.gemini.noImages');
+			} else if (err instanceof LlmHttpError && this.effort.geminiThinkingConfig && isEffortRejection(err.status, err.message)) {
 				this.effort = { support: 'no' };
 				this.noticeSent = true;
 				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);

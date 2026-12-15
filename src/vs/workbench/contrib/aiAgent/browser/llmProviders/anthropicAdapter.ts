@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { conversationTurns, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, parseArgs, postJson, readBody, SseParser } from './llmHttp.js';
@@ -25,10 +25,20 @@ export class AnthropicAdapter implements ILlmAdapter {
 	private readonly historyCount: number;
 	private effort: IEffortParams;
 	private noticeSent = false;
+	/** UI-145: the images of the current user message (emptied when the model refuses them). */
+	private images: readonly IAgentImage[];
+	private readonly current: { role: 'user' | 'assistant'; content: string | IBlock[] };
+	private readonly currentText: string;
 
 	constructor(private readonly options: ILlmAdapterOptions) {
 		this.messages = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
 		this.historyCount = this.messages.length - 1;
+		this.images = options.userImages ?? [];
+		this.current = this.messages[this.messages.length - 1];
+		this.currentText = String(this.current.content);
+		if (this.images.length) {
+			this.current.content = [...this.images.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mimeType, data: i.base64 } })), { type: 'text', text: this.currentText }];
+		}
 		this.effort = effortParamsFor('anthropic', options.provider.model, options.effort);
 	}
 
@@ -46,7 +56,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 				}
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images);
 	}
 
 	private body(): object {
@@ -73,7 +83,13 @@ export class AnthropicAdapter implements ILlmAdapter {
 		try {
 			response = await postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', 'aiAgent.anthropic');
 		} catch (err) {
-			if (err instanceof LlmHttpError && this.effort.anthropic && isEffortRejection(err.status, err.message)) {
+			if (err instanceof LlmHttpError && this.images.length && isImageRejection(err.status, err.message)) {
+				// UI-145: the model takes no images: the message once more without them, with a visible notice
+				this.images = [];
+				this.current.content = this.currentText;
+				ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
+				response = await postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', 'aiAgent.anthropic.noImages');
+			} else if (err instanceof LlmHttpError && this.effort.anthropic && isEffortRejection(err.status, err.message)) {
 				this.effort = { support: 'no' };
 				this.noticeSent = true;
 				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);

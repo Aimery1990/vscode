@@ -1,0 +1,121 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * UI-145: files and images attached to an Agent Central message (the "+" button, Cmd+V of an image, drag & drop from
+ * Finder). Images go to the model as images (vision models); a text file's content goes in the message; any other file
+ * is named in the message with a line saying its content is not sent.
+ */
+
+/** The text of the drop highlight over the input box. */
+export const DROP_TO_ATTACH_TEXT = 'Drop to attach';
+
+/** Image types every vision provider takes as they are; other images are converted to PNG first. */
+export const MODEL_IMAGE_MIME_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+/** Longest side of an image sent to the model (a larger one is scaled down first). */
+export const MODEL_IMAGE_MAX_SIDE = 2048;
+
+/** Most base64 characters of one image sent to the model (a larger one is re-encoded as JPEG). */
+export const MODEL_IMAGE_MAX_BASE64 = 5_000_000;
+
+/** Most characters of a text file's content put in the message. */
+export const ATTACHMENT_TEXT_MAX = 100_000;
+
+const IMAGE_EXTENSIONS: Record<string, string> = {
+	png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+	bmp: 'image/bmp', svg: 'image/svg+xml', tif: 'image/tiff', tiff: 'image/tiff', heic: 'image/heic', ico: 'image/x-icon'
+};
+
+const TEXT_EXTENSIONS = new Set(['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'jsonl', 'yaml', 'yml', 'xml', 'html', 'htm', 'css', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'sh', 'zsh', 'java', 'c', 'h', 'cpp', 'hpp', 'go', 'rs', 'rb', 'php', 'swift', 'kt', 'sql', 'log', 'ini', 'toml', 'cfg', 'conf', 'env.example']);
+
+function extensionOf(name: string): string {
+	const i = name.lastIndexOf('.');
+	return i >= 0 ? name.slice(i + 1).toLowerCase() : '';
+}
+
+/** The image type of a file (from its type, else its name), or undefined when it is not an image. */
+export function imageMimeType(name: string, mimeType: string | undefined): string | undefined {
+	if (mimeType && mimeType.startsWith('image/')) {
+		return mimeType;
+	}
+	return IMAGE_EXTENSIONS[extensionOf(name)];
+}
+
+/** Whether a file is text whose content can go in the message. */
+export function isTextAttachment(name: string, mimeType: string | undefined): boolean {
+	if (mimeType && (mimeType.startsWith('text/') || mimeType === 'application/json' || mimeType === 'application/xml')) {
+		return true;
+	}
+	return TEXT_EXTENSIONS.has(extensionOf(name));
+}
+
+/**
+ * The chip name of a pasted file: clipboard images come as "image.png" (or with no name); they are numbered
+ * "Pasted image 1.png", "Pasted image 2.png" ... so several pastes stay apart.
+ */
+export function pastedFileName(originalName: string, mimeType: string | undefined, index: number): string {
+	const generic = !originalName || /^image\.(png|jpe?g|gif|webp|bmp|tiff?)$/i.test(originalName);
+	if (!generic) {
+		return originalName;
+	}
+	const ext = mimeType === 'image/jpeg' ? 'jpg' : (mimeType?.startsWith('image/') ? mimeType.slice(6).replace('svg+xml', 'svg') : (extensionOf(originalName) || 'png'));
+	return `Pasted image ${index}.${ext}`;
+}
+
+/** The type and base64 data of a `data:` URL, or undefined when it is not a base64 data URL. */
+export function splitDataUrl(dataUrl: string): { mimeType: string; base64: string } | undefined {
+	const m = /^data:([^;,]*)(?:;[^,]*)*;base64,(.*)$/s.exec(dataUrl || '');
+	return m ? { mimeType: m[1] || 'application/octet-stream', base64: m[2] } : undefined;
+}
+
+/** Whether a drag carries files from outside the app (Finder, desktop, a screenshot thumbnail). */
+export function dragHasFiles(types: readonly string[] | undefined): boolean {
+	return !!types && Array.from(types).includes('Files');
+}
+
+/** What the message says about one attachment. */
+export interface IAttachmentForPrompt {
+	readonly name: string;
+	readonly size: number;
+	/** Sent to the model as an image. */
+	readonly image?: boolean;
+	/** The content of a text file (undefined: not text). */
+	readonly text?: string;
+}
+
+function sizeLabel(bytes: number): string {
+	if (bytes < 1024) {
+		return `${bytes} B`;
+	}
+	if (bytes < 1024 * 1024) {
+		return `${(bytes / 1024).toFixed(1)} KB`;
+	}
+	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * The part of the message that lists the attachments (numbered, one per line), then the content of each text file.
+ * Empty when there are none.
+ */
+export function attachmentsPromptBlock(attachments: readonly IAttachmentForPrompt[]): string {
+	if (attachments.length === 0) {
+		return '';
+	}
+	const lines = attachments.map((a, i) => {
+		const what = a.image
+			? 'image, sent with this message'
+			: a.text !== undefined
+				? 'text file, content below'
+				: `${sizeLabel(a.size)}; its content is not sent, only its name`;
+		return `${i + 1}. ${a.name} (${what})`;
+	});
+	const contents = attachments.filter(a => !a.image && a.text !== undefined).map(a => {
+		const text = a.text!.length > ATTACHMENT_TEXT_MAX
+			? `${a.text!.slice(0, ATTACHMENT_TEXT_MAX)}\n... (${a.text!.length - ATTACHMENT_TEXT_MAX} more characters not sent)`
+			: a.text!;
+		return `--- ${a.name} ---\n${text}\n--- end of ${a.name} ---`;
+	});
+	return [`Attached files:\n${lines.join('\n')}`, ...contents].join('\n\n');
+}
