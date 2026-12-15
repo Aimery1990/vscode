@@ -130,8 +130,12 @@ export class ImplicitContextAttachmentWidget extends Disposable {
 					e.preventDefault();
 					if (!context.enabled) {
 						await this.convertToRegularAttachment(context);
+						context.enabled = false;
+					} else {
+						// UI-140 (ANYAG-0710): x removes the suggestion (until another file is suggested) instead of
+						// turning it back into a dashed "+" suggestion.
+						this.attachment.dismiss(context);
 					}
-					context.enabled = false;
 				}));
 			} else {
 				const pinButtonMsg = localize('pinSelection', "Pin selection");

@@ -10,12 +10,11 @@ import { Schemas } from '../../../../../base/common/network.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { getCodeEditor, ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
+import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
 import { isLocation, Location } from '../../../../../editor/common/languages.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
-import { EditorsOrder } from '../../../../common/editor.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { getNotebookEditorFromEditorPane, INotebookEditor } from '../../../notebook/browser/notebookBrowser.js';
 import { WebviewEditor } from '../../../webviewPanel/browser/webviewEditor.js';
@@ -129,29 +128,16 @@ export class ChatImplicitContextContribution extends Disposable implements IWork
 	}
 
 	private findActiveCodeEditor(): ICodeEditor | undefined {
+		// UI-140 (ANYAG-0710): the suggestion follows only the ACTIVE editor tab. `getActiveCodeEditor()` is the code
+		// editor of the active tab (text / diff / composite editor) or null when the active tab is something else
+		// (an AnyAgent workflow canvas, ticket page, Settings, ...). The upstream fallback to other visible text
+		// editors is gone: a file in another group, or no file at all, must not be suggested then.
 		const codeEditor = this.codeEditorService.getActiveCodeEditor();
-		if (codeEditor) {
-			const model = codeEditor.getModel();
-			if (model?.uri.scheme === Schemas.vscodeNotebookCell) {
-				return undefined;
-			}
-
-			if (model) {
-				return codeEditor;
-			}
+		const model = codeEditor?.getModel();
+		if (!codeEditor || !model || model.uri.scheme === Schemas.vscodeNotebookCell) {
+			return undefined;
 		}
-		for (const codeOrDiffEditor of this.editorService.getVisibleTextEditorControls(EditorsOrder.MOST_RECENTLY_ACTIVE)) {
-			const codeEditor = getCodeEditor(codeOrDiffEditor);
-			if (!codeEditor) {
-				continue;
-			}
-
-			const model = codeEditor.getModel();
-			if (model) {
-				return codeEditor;
-			}
-		}
-		return undefined;
+		return codeEditor;
 	}
 
 	private findActiveWebviewEditor(): WebviewEditor | undefined {
@@ -279,13 +265,10 @@ export class ChatImplicitContextContribution extends Disposable implements IWork
 			const setting = this._implicitContextEnablement[widget.location];
 			const isFirstInteraction = widget.viewModel?.getItems().length === 0;
 			if ((setting === 'always' || setting === 'first' && isFirstInteraction)) {
-				// When there's a non-code active editor (e.g. Settings is open), preserve
-				// existing values so the attachment bar stays visible.
-				// But when there's no active editor at all, clear the values.
-				const hasActiveEditor = !!this.editorService.activeEditor;
-				if (newValue !== undefined || !widget.input.implicitContext.hasValue || !hasActiveEditor) {
-					widget.input.implicitContext.setValues([{ value: newValue, isSelection }, { value: providerContext, isSelection: false }]);
-				}
+				// UI-140 (ANYAG-0710): always replace the values. Upstream kept the previous suggestion while a non-text
+				// editor was active, so a file closed long ago (e.g. a ticket's worklog.md) stayed suggested forever
+				// while a workflow canvas or ticket page was the active tab.
+				widget.input.implicitContext.setValues([{ value: newValue, isSelection }, { value: providerContext, isSelection: false }]);
 			} else {
 				widget.input.implicitContext.setValues([]);
 			}
@@ -298,6 +281,20 @@ function isEntireCellVisible(cellModel: ITextModel, visibleRanges: IRange[]): bo
 		return true;
 	}
 	return false;
+}
+
+/** UI-140: the file an implicit context value points at (a file, a range in a file, or a provider item's resource). */
+export function implicitValueUri(value: Location | URI | StringChatContextValue | undefined): URI | undefined {
+	if (!value) {
+		return undefined;
+	}
+	if (URI.isUri(value)) {
+		return value;
+	}
+	if (isStringImplicitContextValue(value)) {
+		return value.resourceUri ?? value.uri;
+	}
+	return value.uri;
 }
 
 interface ImplicitContextWithSelection {
@@ -313,6 +310,12 @@ export class ChatImplicitContexts extends Disposable {
 	private readonly _valuesDisposables: DisposableStore = this._register(new DisposableStore());
 	private _enabled = false;
 
+	/**
+	 * UI-140 (ANYAG-0710): the file whose suggestion the user dismissed (x). It is not suggested again until another
+	 * file is suggested. A selection in that file is still shown (the user made it on purpose).
+	 */
+	private _dismissedUri: URI | undefined;
+
 	setValues(values: ImplicitContextWithSelection[]): void {
 		this._valuesDisposables.clear();
 		this._values.clearAndDisposeAll();
@@ -322,7 +325,13 @@ export class ChatImplicitContexts extends Disposable {
 			return;
 		}
 
-		const definedValues = values.filter(value => value.value !== undefined);
+		const mainUri = implicitValueUri(values[0]?.value);
+		if (this._dismissedUri && mainUri && !isEqual(mainUri, this._dismissedUri)) {
+			this._dismissedUri = undefined;
+		}
+		const dismissed = this._dismissedUri;
+		const definedValues = values.filter(value => value.value !== undefined
+			&& !(dismissed && !value.isSelection && isEqual(implicitValueUri(value.value), dismissed)));
 		for (const value of definedValues) {
 			const implicitContext = new ChatImplicitContext();
 			implicitContext.setValue(value.value, value.isSelection);
@@ -339,6 +348,25 @@ export class ChatImplicitContexts extends Disposable {
 
 	get values(): ChatImplicitContext[] {
 		return Array.from(this._values.keys());
+	}
+
+	/** UI-140: removes the suggestion of this file (and its other non-selection suggestions) until another file is suggested. */
+	dismiss(context: ChatImplicitContext | URI): void {
+		const uri = URI.isUri(context) ? context : implicitValueUri(context.value);
+		if (!uri) {
+			return;
+		}
+		this._dismissedUri = uri;
+		for (const v of this.values) {
+			if (!v.isSelection && isEqual(implicitValueUri(v.value), uri)) {
+				this._values.deleteAndDispose(v);
+			}
+		}
+		this._onDidChangeValue.fire();
+	}
+
+	get dismissedUri(): URI | undefined {
+		return this._dismissedUri;
 	}
 
 	get hasEnabled(): boolean {
@@ -374,7 +402,9 @@ export class ChatImplicitContexts extends Disposable {
 		return this.values.flatMap(v => {
 			if (v.enabled) {
 				return v.toBaseEntries();
-			} else if (includeAllLocations && isLocation(v.value)) {
+			} else if (includeAllLocations && v.isSelection && isLocation(v.value)) {
+				// UI-140: only a selection (shown solid) goes along without being added; a dashed (not added)
+				// suggestion, e.g. a notebook cell's visible range, is never sent.
 				return v.toBaseEntries();
 			}
 			return [];
