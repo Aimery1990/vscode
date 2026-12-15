@@ -9,9 +9,9 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import {
 	AGENT_CENTRAL_SUMMARY_RETRY_MS, AGENT_CENTRAL_SUMMARY_TRIGGER_CHARS, compressionRetryAllowed, IChatSummaryFailure, prepareAgentCentralHistory
 } from '../../common/agentCentralCompression.js';
-import { webChatSummary, webFolderPath, webMemorySource } from '../../common/agentCentralWebChat.js';
+import { webChatSummary, webFolderPath, webMemoryChangeLines, webMemorySource } from '../../common/agentCentralWebChat.js';
 import { chatSearchKeywords, searchChatHistory } from '../../common/agentChatHistorySearch.js';
-import { buildMemoryPromptBlock, describeMemoryChange, IMemoryFileAccess, MemoryFolderStore, parseChatSource, planMemoryUndo } from '../../common/agentMemory.js';
+import { buildMemoryPromptBlock, describeMemoryChange, IMemoryChange, IMemoryFileAccess, MemoryFolderStore, parseChatSource, planMemoryUndo } from '../../common/agentMemory.js';
 import {
 	buildCleanupRequest, describeCleanupSuggestion, findMemoryMentions, findNearDuplicateNames, findStaleMentions, namesNearlySame, needsCleanupSuggestion, parseCleanupSuggestions
 } from '../../common/agentMemoryCheck.js';
@@ -146,11 +146,18 @@ suite('CI-162 memory P3', () => {
 		const problems = findStaleMentions([
 			{ scope: 'workspace', name: 'tracker', description: 'Issues go to ANYAG-0123', body: 'Also ANYAG-0001. Use template "Weekly Report".' },
 			{ scope: 'user', name: 'ok', description: 'Nothing', body: 'Plain.' }
-		], { ticketExists: id => id === 'ANYAG-0001', templateExists: n => n.toLowerCase() === 'task', ticketsComplete: true });
+		], { isWorkspaceCode: c => c === 'ANYAG', ticketExists: id => id === 'ANYAG-0001', templateExists: n => n.toLowerCase() === 'task', ticketsComplete: true });
 		assert.deepStrictEqual(problems.map(p => p.text), ['Mentions ANYAG-0123, which no longer exists.', 'Mentions the template "Weekly Report", which no longer exists.']);
 		assert.deepStrictEqual(problems.map(p => [p.scope, p.name, p.kind]), [['workspace', 'tracker', 'ticket'], ['workspace', 'tracker', 'template']]);
-		const partial = findStaleMentions([{ scope: 'user', name: 'x', description: '', body: 'ANYAG-0999' }], { ticketExists: () => false, templateExists: () => true, ticketsComplete: false });
+		const partial = findStaleMentions([{ scope: 'user', name: 'x', description: '', body: 'ANYAG-0999' }], { isWorkspaceCode: c => c === 'ANYAG', ticketExists: () => false, templateExists: () => true, ticketsComplete: false });
 		assert.match(partial[0].text, /was not found \(not every ticket could be searched\)/);
+	});
+
+	test('stale mentions: only CODE-1234 with a known workspace code is a ticket ID (ISO-8601, UTF-8000 are never flagged)', () => {
+		const lookup = { isWorkspaceCode: (c: string) => ['ANYAG', 'FINDJ', 'DEMOW'].includes(c), ticketExists: (id: string) => id === 'FINDJ-3436', templateExists: () => true, ticketsComplete: true };
+		const problems = findStaleMentions([{ scope: 'user', name: 'dates', description: 'Dates in ISO-8601', body: 'Files are UTF-8000 encoded, see RFC-3339, FINDJ-3436, DEMOW-0042 and ANYAG-0123.' }], lookup);
+		assert.deepStrictEqual(problems.map(p => p.mention), ['DEMOW-0042', 'ANYAG-0123']);
+		assert.deepStrictEqual(findStaleMentions([{ scope: 'user', name: 'x', description: 'ISO-8601', body: 'UTF-8000' }], lookup), []);
 	});
 
 	test('near-duplicate names and when a clean-up suggestion is asked', () => {
@@ -200,5 +207,20 @@ suite('CI-162 memory P3', () => {
 		assert.strictEqual(webFolderPath('/data/ws/.agents/memory', '/Users/demo/'), '/data/ws/.agents/memory');
 		assert.strictEqual(webMemorySource('Agent Central chat "Plan" 2026-12-14 (session: session_1)', parseChatSource), 'Chat "Plan" 2026-12-14');
 		assert.strictEqual(webMemorySource('', parseChatSource), 'Unknown');
+	});
+
+	test('web: the "Memory updated" lines of an answer (words of the desktop line, no file text)', () => {
+		assert.strictEqual(webMemoryChangeLines(undefined, describeMemoryChange), undefined);
+		assert.strictEqual(webMemoryChangeLines([], describeMemoryChange), undefined);
+		const changes: IMemoryChange[] = [
+			{ scope: 'user', folder: '/u', name: 'no-tables', done: 'added', after: 'A', at: 1 },
+			{ scope: 'workspace', folder: '/w', name: 'report-day', done: 'updated', before: 'OLD', after: 'NEW', at: 2, undone: true }
+		];
+		const lines = webMemoryChangeLines(changes, describeMemoryChange);
+		assert.deepStrictEqual(lines, [
+			{ index: 0, name: 'no-tables', scope: 'user', done: 'added', detail: 'added to User memory', undone: false },
+			{ index: 1, name: 'report-day', scope: 'workspace', done: 'updated', detail: 'updated in Workspace memory', undone: true }
+		]);
+		assert.ok(!JSON.stringify(lines).includes('OLD'), 'the old text stays on the computer');
 	});
 });

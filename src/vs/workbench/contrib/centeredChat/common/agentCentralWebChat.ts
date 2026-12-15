@@ -34,6 +34,8 @@ export const AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID = '_anyagent.agentCentral.we
 /** CI-162: the Memory list of AnyAgent Web (read + delete only, like the desktop Memory panel without editing). */
 export const AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID = '_anyagent.agentCentral.webMemory.list';
 export const AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID = '_anyagent.agentCentral.webMemory.delete';
+/** CI-162: Undo of a memory change shown under a web chat answer ("Memory updated: <name>"). */
+export const AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID = '_anyagent.agentCentral.webMemory.undo';
 
 export function isAgentCentralWebTool(toolId: string): boolean {
 	return AGENT_CENTRAL_WEB_TOOL_IDS.includes(toolId);
@@ -54,6 +56,28 @@ export interface IWebChatMessage {
 	readonly text: string;
 	/** false while the computer is still writing this reply */
 	readonly done: boolean;
+	/** CI-162: the memory writes of this answer (the "Memory updated: <name>" lines; Undo goes through memory.undo) */
+	readonly memory_changes?: readonly IWebMemoryChangeLine[];
+}
+
+/** CI-162: one "Memory updated" line of a web chat answer (no file text is sent; the computer keeps it for Undo). */
+export interface IWebMemoryChangeLine {
+	/** Its place in the answer's list (memory.undo names it by message id + index). */
+	readonly index: number;
+	readonly name: string;
+	readonly scope: 'user' | 'workspace';
+	readonly done: 'added' | 'updated' | 'deleted';
+	/** "added to User memory", "updated in Workspace memory", ... (the desktop line's words) */
+	readonly detail: string;
+	readonly undone: boolean;
+}
+
+/** CI-162: the memory change lines of an answer for the website (undefined when it has none). */
+export function webMemoryChangeLines(changes: readonly { readonly name: string; readonly scope: 'user' | 'workspace'; readonly done: 'added' | 'updated' | 'deleted'; readonly undone?: boolean }[] | undefined, describe: (c: { scope: 'user' | 'workspace'; done: 'added' | 'updated' | 'deleted' }) => string): IWebMemoryChangeLine[] | undefined {
+	if (!Array.isArray(changes) || !changes.length) {
+		return undefined;
+	}
+	return changes.filter(c => c && typeof c.name === 'string').map((c, index) => ({ index, name: c.name, scope: c.scope, done: c.done, detail: describe(c), undone: !!c.undone }));
 }
 
 export interface IWebChatSendResult {
@@ -109,6 +133,8 @@ export interface IWebMemoryItem {
 	readonly type: string;
 	readonly created: string;
 	readonly updated: string;
+	/** The whole memory file (front matter and text): what Copy copies, like the desktop panel's Copy. */
+	readonly file_text: string;
 	/** The source as the desktop panel shows it: `Chat "<title>" <date>` for a chat, else the source text. */
 	readonly source: string;
 	readonly body: string;

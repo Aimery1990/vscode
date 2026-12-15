@@ -33,7 +33,7 @@ import { IAction } from '../../../../base/common/actions.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
 
 const chatIcon = registerIcon('centered-chat-icon', Codicon.sparkleFilled, localize('chatIcon', 'Icon for centered AI chat central.'));
 const TOGGLE_CENTERED_CHAT_COMMAND_ID = 'workbench.action.chat.toggleCenteredChatPopup';
@@ -206,6 +206,11 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 		}));
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, (_accessor, args?: { session_id?: string; after?: string }): IWebChatPollResult => {
 			return this.widget.pollWebMessages(String(args?.session_id ?? ''), args?.after ? String(args.after) : undefined);
+		}));
+
+		// CI-162: Undo of a "Memory updated" line of a web chat answer
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, (_accessor, args?: { session_id?: string; message_id?: string; index?: number }) => {
+			return this.widget.undoWebMemoryChange(String(args?.session_id ?? ''), String(args?.message_id ?? ''), Number(args?.index));
 		}));
 
 		// Register the view item mapping

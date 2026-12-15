@@ -58,6 +58,11 @@ export interface IMemoryMentionProblem {
 }
 
 export interface IMentionLookup {
+	/**
+	 * Whether `code` is the code of a managed workspace (ANYAG, FINDJ, ...). Only `CODE-1234` with a known code counts as
+	 * a ticket ID, so ISO-8601 or UTF-8000 are never flagged.
+	 */
+	isWorkspaceCode(code: string): boolean;
 	ticketExists(id: string): boolean;
 	templateExists(name: string): boolean;
 	/** False when the ticket search did not reach every ticket (a ticket not found may still exist). */
@@ -70,12 +75,13 @@ export function findStaleMentions(memories: readonly Pick<IMemoryRecord, 'scope'
 	for (const m of memories) {
 		const found = findMemoryMentions(`${m.description}\n${m.body}`);
 		for (const id of found.tickets) {
-			if (!lookup.ticketExists(id)) {
-				out.push({
-					scope: m.scope, name: m.name, kind: 'ticket', mention: id,
-					text: lookup.ticketsComplete ? `Mentions ${id}, which no longer exists.` : `Mentions ${id}, which was not found (not every ticket could be searched).`
-				});
+			if (!lookup.isWorkspaceCode(id.replace(/-\d+$/, '')) || lookup.ticketExists(id)) {
+				continue;
 			}
+			out.push({
+				scope: m.scope, name: m.name, kind: 'ticket', mention: id,
+				text: lookup.ticketsComplete ? `Mentions ${id}, which no longer exists.` : `Mentions ${id}, which was not found (not every ticket could be searched).`
+			});
 		}
 		for (const t of found.templates) {
 			if (!lookup.templateExists(t)) {

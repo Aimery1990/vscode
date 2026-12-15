@@ -29,10 +29,13 @@ CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, async
 		const label = scope === 'user' ? 'User' : `Workspace: ${s.workspace?.name ?? ''}${s.workspace?.code ? ` (${s.workspace.code})` : ''}`;
 		try {
 			const list = await s.store.list();
-			groups.push({
-				scope, label, folder: webFolderPath(s.store.folder.fsPath, home),
-				memories: list.map(m => ({ name: m.name, description: m.description, type: m.type, created: m.created, updated: m.updated, source: webMemorySource(m.source, parseChatSource), body: m.body }))
-			});
+			const memories = [];
+			for (const m of list) {
+				// Copy on the web copies the whole file, like the desktop panel's Copy
+				const fileText = await s.store.readRaw(m.name).catch(() => undefined);
+				memories.push({ name: m.name, description: m.description, type: m.type, created: m.created, updated: m.updated, file_text: fileText ?? m.body, source: webMemorySource(m.source, parseChatSource), body: m.body });
+			}
+			groups.push({ scope, label, folder: webFolderPath(s.store.folder.fsPath, home), memories });
 		} catch (err) {
 			groups.push({ scope, label, folder: webFolderPath(s.store.folder.fsPath, home), memories: [], error: `Could not read the memories. Original error: ${(err as Error)?.message || err}` });
 		}

@@ -48,6 +48,9 @@ suite('AnyAgent Web: only read requests and chat are answered (ANYAG-0573)', () 
 		assert.deepStrictEqual(planAnyAgentWebRequest('memory.delete', { scope: 'workspace', name: ' report-day ', body: 'x', action: 'add' }), { kind: 'memoryDelete', scope: 'workspace', name: 'report-day' });
 		assert.strictEqual(planAnyAgentWebRequest('memory.delete', { scope: 'global', name: 'x' }).kind, 'error');
 		assert.strictEqual(planAnyAgentWebRequest('memory.delete', { scope: 'user' }).kind, 'error');
+		assert.deepStrictEqual(planAnyAgentWebRequest('memory.undo', { session_id: 's1', message_id: 'm4', index: 1, body: 'x' }), { kind: 'memoryUndo', sessionId: 's1', messageId: 'm4', index: 1 });
+		assert.strictEqual(planAnyAgentWebRequest('memory.undo', { session_id: 's1', message_id: 'm4', index: -1 }).kind, 'error');
+		assert.strictEqual(planAnyAgentWebRequest('memory.undo', { session_id: 's1', index: 0 }).kind, 'error');
 		for (const m of ['memory.write', 'memory.update', 'memory.add', 'memory.edit']) {
 			assert.deepStrictEqual(planAnyAgentWebRequest(m, { scope: 'user', name: 'x' }), { kind: 'error', error: NOT_ALLOWED_FROM_WEB }, m);
 		}

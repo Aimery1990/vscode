@@ -27,7 +27,7 @@ import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentLoopPr
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webChatSummary, webToolRefusal } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webChatSummary, webMemoryChangeLines, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
@@ -3082,7 +3082,11 @@ export class CenteredChatWidget extends Disposable {
 		if (!session) {
 			throw new Error('This conversation is not on the computer any more. Start a new one.');
 		}
-		const messages: IWebChatMessage[] = session.messages.map(m => ({ id: m.id ?? '', role: m.role, text: m.content, done: true }));
+		const messages: IWebChatMessage[] = session.messages.map(m => {
+			// CI-162: the "Memory updated" lines of an answer (Undo through memory.undo)
+			const lines = m.role === 'assistant' ? webMemoryChangeLines(m.memoryChanges, describeMemoryChange) : undefined;
+			return { id: m.id ?? '', role: m.role, text: m.content, done: true, ...(lines ? { memory_changes: lines } : {}) };
+		});
 		const reply = this.webReplies.get(sessionId);
 		const busy = !!reply && !reply.done;
 		if (reply && busy) {
@@ -4817,15 +4821,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					undo.onclick = async e => {
 						e.stopPropagation();
 						undo.disabled = true;
-						const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
-						const r = await memory.undo(change);
-						if (!r.ok) {
-							draw(r.error);
-							return;
-						}
-						change.undone = true;
-						this.saveSessions(this.sessions, sessionId);
-						draw();
+						const r = await this.undoMemoryChange(sessionId, change);
+						draw(r.ok ? undefined : r.error);
 					};
 				}
 				if (error) {
@@ -4853,6 +4850,43 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				};
 			}
 		}
+	}
+
+	/** CI-162: Undo of one memory change of an answer; on success the change is saved as undone with the chat. */
+	private async undoMemoryChange(sessionId: string, change: IMemoryChange): Promise<{ ok: true; result: 'removed' | 'restored' } | { ok: false; error: string }> {
+		if (change.undone) {
+			return { ok: false, error: `The change of "${change.name}" was already undone.` };
+		}
+		const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+		const r = await memory.undo(change);
+		if (r.ok) {
+			change.undone = true;
+			this.saveSessions(this.sessions, sessionId);
+		}
+		return r;
+	}
+
+	/**
+	 * CI-162: Undo from AnyAgent Web of the memory change `index` of the answer `messageId` of the web chat `sessionId`
+	 * (the same Undo as the desktop line). Throws a plain error when it cannot be undone.
+	 */
+	public async undoWebMemoryChange(sessionId: string, messageId: string, index: number): Promise<{ undone: string; result: 'removed' | 'restored' }> {
+		this.ensureSessionsLoaded();
+		const session = this.sessions.find(s => s.id === sessionId && s.source === 'web');
+		if (!session) {
+			throw new Error('This conversation is not on the computer any more.');
+		}
+		const message = session.messages.find(m => m.id === messageId && m.role === 'assistant');
+		const change = message?.memoryChanges?.[index];
+		if (!message || !change) {
+			throw new Error('That memory change was not found in this conversation.');
+		}
+		const r = await this.undoMemoryChange(sessionId, change);
+		if (!r.ok) {
+			throw new Error(r.error);
+		}
+		this.refreshIfShowing(sessionId);
+		return { undone: change.name, result: r.result };
 	}
 
 	/**

@@ -232,8 +232,9 @@ export class AgentMemoryPanel extends Disposable {
 	// ---------------------------------------------------------------------------------------------------------------
 
 	/** The ticket IDs and template names that exist now (for the stale-mention check). */
-	private async knownNames(): Promise<{ tickets: Set<string>; templates: Set<string>; complete: boolean }> {
+	private async knownNames(): Promise<{ codes: Set<string>; tickets: Set<string>; templates: Set<string>; complete: boolean }> {
 		const tickets = new Set<string>();
+		const codes = new Set<string>();
 		let complete = true;
 		try {
 			const index = await this.workspacesExplorerService.getTicketSearchIndex();
@@ -250,7 +251,9 @@ export class AgentMemoryPanel extends Disposable {
 			for (const w of await this.workspacesExplorerService.getWorkspaces()) {
 				const code = w.code || await this.workspacesExplorerService.resolveWorkspaceCode(w.uri).catch(() => '');
 				if (code) {
-					tickets.add(`${code.toUpperCase().replace(/-0000$/, '')}-0000`);
+					const c = code.toUpperCase().replace(/-0000$/, '');
+					codes.add(c);
+					tickets.add(`${c}-0000`);
 				}
 			}
 		} catch { /* the index has the tickets */ }
@@ -261,7 +264,7 @@ export class AgentMemoryPanel extends Disposable {
 				templates.add(String(m.id || '').toLowerCase());
 			}
 		} catch { /* none */ }
-		return { tickets, templates, complete };
+		return { codes, tickets, templates, complete };
 	}
 
 	private async checkMemories(): Promise<void> {
@@ -293,6 +296,7 @@ export class AgentMemoryPanel extends Disposable {
 		}
 		// 1. mentions of tickets / templates that no longer exist
 		const problems: IMemoryMentionProblem[] = findStaleMentions(scopes.flatMap(x => x.memories), {
+			isWorkspaceCode: code => known.codes.has(code.toUpperCase()),
 			ticketExists: id => known.tickets.has(id.toUpperCase()),
 			templateExists: name => known.templates.has(name.toLowerCase()),
 			ticketsComplete: known.complete
