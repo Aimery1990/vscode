@@ -5691,23 +5691,23 @@ export class WorkflowEditor extends EditorPane {
 		// 4. Footer hint
 		const footer = append(popover, $('.ticket-popover-footer'));
 		append(footer, $('span' + ThemeIcon.asCSSSelector(Codicon.linkExternal)));
-		append(footer, $('span', {}, 'Double-click to open in Editor Tab (Click to configure in Pipeline)'));
+		append(footer, $('span', {}, 'Click to open it in an editor tab'));
 
+		// UI-143: a click opens the ticket (the pipeline panel this used to open is switched off)
 		popover.onclick = (e) => {
 			e.stopPropagation();
-			this._hideTicketPopover();
-			this._openNodePipelinePanel(node.id, ticket.name);
-		};
-
-		popover.ondblclick = (e) => {
-			e.stopPropagation();
-			e.preventDefault();
-			this._hideTicketPopover();
+			if (e.detail > 1) { return; } // second click of a double-click: already opening
+			this._hideTicketPopover(true);
 			this._openModuleInEditor({
 				type: ticket.type || 'ticket',
 				name: ticket.name,
 				uri: ticket.uri
 			});
+		};
+
+		popover.ondblclick = (e) => {
+			e.stopPropagation();
+			e.preventDefault();
 		};
 
 		// Position popover relative to targetEl
@@ -12400,7 +12400,7 @@ export class WorkflowEditor extends EditorPane {
 					pipeBadge.style.color = '#38bdf8';
 					pipeBadge.style.border = '1px solid rgba(56, 189, 248, 0.45)';
 					pipeBadge.style.cursor = 'pointer';
-					pipeBadge.title = `Pipeline: ${visiblePipelineEntries.length} step(s) configured — Click to open Node Component Editor on the right`;
+					pipeBadge.title = `${visiblePipelineEntries.length} step(s) on this node. Click to open the node's panel on the right (add or edit components).`;
 					append(pipeBadge, $('span' + ThemeIcon.asCSSSelector(Codicon.threeBars)));
 					append(pipeBadge, $('span.badge-text', {}, `${visiblePipelineEntries.length} steps`));
 					pipeBadge.onmousedown = (e) => {
@@ -12414,22 +12414,14 @@ export class WorkflowEditor extends EditorPane {
 							return;
 						}
 						e.stopPropagation();
+						if (e.detail > 1) { return; }
 						this._hideTicketPopover();
-						if (node.pipeline?.some(s => !!s.component)) {
-							this._openNodeComponentsInSideEditor(node);
-						} else {
-							this._openNodePipelinePanel(node.id);
-						}
+						// UI-143: always the node's panel (it keeps non-component steps and lets the user add one)
+						this._openNodeComponentsInSideEditor(node);
 					};
 					pipeBadge.ondblclick = (e) => {
 						e.stopPropagation();
 						e.preventDefault();
-						this._hideTicketPopover();
-						if (node.pipeline?.some(s => !!s.component)) {
-							this._openNodeComponentsInSideEditor(node);
-						} else {
-							this._openNodePipelinePanel(node.id);
-						}
 					};
 
 					for (let visibleIdx = 0; visibleIdx < visiblePipelineEntries.length; visibleIdx++) {
@@ -12455,7 +12447,7 @@ export class WorkflowEditor extends EditorPane {
 								append(badgeText, $('span.badge-param-text', {}, `(${paramText})`));
 							}
 
-							badge.title = `[Step #${stepNumber} RUN] ${typeLabel}: ${step.ticketName}${paramText ? `\nPARAM: ${paramText}` : ''}\n(Drag to reorder · Double-click to open in Tab · Click to edit in Pipeline)`;
+							badge.title = `[Step #${stepNumber} RUN] ${typeLabel}: ${step.ticketName}${paramText ? `\nPARAM: ${paramText}` : ''}\n(Drag to reorder · Click to open it in a tab)`;
 
 							badge.onmouseenter = () => {
 								this._showTicketPopover(badge, { name: step.ticketName || '', type: step.ticketType || 'ticket', uri: step.ticketUri, parameters: step.parameters }, node, stepNumber);
@@ -12475,22 +12467,18 @@ export class WorkflowEditor extends EditorPane {
 								if (wfCapsuleJustDraggedAt.get(badge) && Date.now() - wfCapsuleJustDraggedAt.get(badge)! < 250) {
 									return;
 								}
-								this._hideTicketPopover();
-								this._openNodePipelinePanel(node.id, step.ticketName);
-							};
-							badge.ondblclick = (e) => {
-								if ((e.target as HTMLElement | null)?.closest('.capsule-resize-handle')) {
-									e.stopPropagation();
-									return;
-								}
-								e.stopPropagation();
-								e.preventDefault();
-								this._hideTicketPopover();
+								if (e.detail > 1) { return; }
+								this._hideTicketPopover(true);
+								// UI-143: a click opens the ticket (the pipeline panel this used to open is switched off)
 								this._openModuleInEditor({
 									type: step.ticketType || 'ticket',
-									name: step.ticketName,
+									name: step.ticketName || '',
 									uri: step.ticketUri
 								});
+							};
+							badge.ondblclick = (e) => {
+								e.stopPropagation();
+								e.preventDefault();
 							};
 							nodeDom.capsules.push(badge);
 							this._attachCapsuleDragReorder(badge, badgesContainer, node, i, badgeText);
@@ -12526,7 +12514,7 @@ export class WorkflowEditor extends EditorPane {
 							append(badgeText, $('span.badge-param-text', {}, `(${paramText})`));
 						}
 
-						badge.title = paramText ? `${typeLabel}: ${t.name}\nPARAM: ${paramText}\n(Double-click to open in Tab, click to edit in Pipeline)` : `${typeLabel}: ${t.name}\n(Double-click to open in Tab, click to edit in Pipeline)`;
+						badge.title = paramText ? `${typeLabel}: ${t.name}\nPARAM: ${paramText}\n(Click to open it in a tab)` : `${typeLabel}: ${t.name}\n(Click to open it in a tab)`;
 
 						badge.onmouseenter = () => {
 							this._showTicketPopover(badge, t, node);
@@ -12534,20 +12522,27 @@ export class WorkflowEditor extends EditorPane {
 						badge.onmouseleave = () => {
 							this._hideTicketPopover();
 						};
+						// UI-143: keep the press on the badge (the node would otherwise re-render under it and take the click)
+						badge.onmousedown = (e) => {
+							if (e.shiftKey || e.ctrlKey || e.metaKey) {
+								return;
+							}
+							e.stopPropagation();
+						};
 						badge.onclick = (e) => {
 							e.stopPropagation();
-							this._hideTicketPopover();
-							this._openNodePipelinePanel(node.id, t.name);
-						};
-						badge.ondblclick = (e) => {
-							e.stopPropagation();
-							e.preventDefault();
-							this._hideTicketPopover();
+							if (e.detail > 1) { return; }
+							this._hideTicketPopover(true);
+							// UI-143: a click opens the ticket (the pipeline panel this used to open is switched off)
 							this._openModuleInEditor({
 								type: t.type || 'ticket',
 								name: t.name,
 								uri: t.uri
 							});
+						};
+						badge.ondblclick = (e) => {
+							e.stopPropagation();
+							e.preventDefault();
 						};
 					}
 				}
