@@ -22,6 +22,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
+import { toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
@@ -4926,7 +4927,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[]) => void): Promise<string> {
 		const formattedArgs = cutForChat(JSON.stringify(args, null, 2));
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 		if (web && !isAgentCentralWebTool(toolId)) {
@@ -4952,6 +4953,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
+			// CI-169: sentences the tool meant for the user are shown under the answer even when the model leaves them out
+			if (!error && onUserNotes) {
+				const notes = userNotesFromToolResult(resultContent);
+				if (notes.length) {
+					onUserNotes(notes);
+				}
+			}
 			// CI-162: a memory write shows "Memory updated" (with Undo) under the answer; found chats can be opened from it
 			const change = toolId === MEMORY_WRITE_TOOL_ID ? memory?.takeChangeForCall(callId) : undefined;
 			if (change && !error) {
@@ -5187,6 +5195,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}));
 		// CI-167: a repeated read is not run again; building raises the step limit
 		const repeats = new AgentCentralRepeatedReads();
+		const userNotes: string[] = [];
 		let step = 0;
 		const result = await runAgentLoop(this.requestService, {
 			provider: chatLoopProvider(providerId, modelId, apiKey, customUrl),
@@ -5203,7 +5212,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				if (repeated) {
 					return { text: repeated, blocked: repeated };
 				}
-				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras);
+				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, notes => userNotes.push(...notes));
 				repeats.done(call.name);
 				return { text };
 			},
@@ -5223,6 +5232,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}, cancellationTokenSource.token);
 		if (result.stopReason === 'error') {
 			throw new Error(result.error || 'The AI model call failed.');
+		}
+		const notesSection = toolNotesSection(userNotes);
+		if (notesSection) {
+			onToken(`\n\n${notesSection}`);
 		}
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
