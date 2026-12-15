@@ -55,6 +55,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { IEntityPersistenceService, ICustomModule, ICustomField, IOutputSpec, CustomFieldType, IVoiceNoteClip, IParameterDefinition, generateSmartPythonVarName, sanitizePythonVarName, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshCommandsList, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { AI_PROMPT_ICON, getComponentSpec, getNodeComponentPalette, componentTypeTag } from '../../customModules/common/componentRegistry.js';
+import { filterInstalledComponents } from '../../market/common/marketInstalled.js';
 import { getSubWorkflowTicketVisual } from '../../customModules/common/subWorkflowType.js';
 import { findWorkflowNameReferences } from '../../customModules/common/componentNames.js';
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
@@ -5184,8 +5185,8 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		const varGrid = append(varSec, $(`.workflow-shape-grid${this._isToolbarCompact ? '.compact-1col' : ''}`));
-		// Generated from the component registry (CI-30)
-		const nodeComponentPalette = getNodeComponentPalette();
+		// Generated from the component registry (CI-30); UI-153: only the installed components (deleted ones are in the Market)
+		const nodeComponentPalette = filterInstalledComponents(getNodeComponentPalette(), item => item.compType);
 
 		for (const itemDef of nodeComponentPalette) {
 			const fnItem = append(varGrid, $(`.workflow-toolbar-item.function-toolbar-item.node-component-palette-item${this._isToolbarCompact ? '.compact-item' : ''}`));

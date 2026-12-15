@@ -70,7 +70,9 @@ import { checkTemplateCallCycle, renderSubWorkflowPickerRow, resolveSubWorkflowC
 import { isVoiceNoteAudioRelPath } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
 import { IWorkflowExecutionService } from '../../workflowsManager/common/workflowExecutionService.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
-import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField } from '../common/componentPalette.js';
+import { IComponentPaletteItem, createComponentField, createCompositeComponentField, installedComponentPalette } from '../common/componentPalette.js';
+import { renderDeletedComponentNotice } from '../../market/browser/deletedComponentNotice.js';
+import { marketInstalledState, OPEN_MARKET_ITEM_COMMAND_ID } from '../../market/common/marketInstalled.js';
 import { sortByComponentLabel } from '../common/componentSort.js';
 import { propagateComponentLabelRename } from '../common/componentSchemaEdits.js';
 import { describeRenameReferences, findComponentNameReferences } from '../common/componentNames.js';
@@ -1624,7 +1626,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			style: `display: flex; flex-direction: column; gap: 6px; ${this._isToolboxCompact ? 'align-items: center;' : ''}`
 		}));
 
-		const baseComponents = BASE_COMPONENT_PALETTE;
+		// UI-153: only the installed components are offered (a deleted one is in the Market for Get)
+		const baseComponents = installedComponentPalette();
 
 		// Right Main Area: Canvas appended inside scrollable wrapper
 		const rightCanvas = append(wrapper, $('.designer-canvas', {
@@ -2381,6 +2384,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				const undefinedVarCard = undefinedVarCards.get(field.id);
 				if (undefinedVarCard) {
 					append(fieldCard, renderUndefinedVariablesWarning(undefinedVarCard, 'template', card => addUndefinedToInputs(card)));
+				}
+				// UI-153: a card of a deleted component still works; one line says so, with "Open in Market"
+				const deletedNotice = renderDeletedComponentNotice(field.type, type => { void this._commandService.executeCommand(OPEN_MARKET_ITEM_COMMAND_ID, type); });
+				if (deletedNotice) {
+					append(fieldCard, deletedNotice);
 				}
 				// UI-79: the AI Prompt settings use the shared settings style. In the settings dialog (embedded mode) the
 				// dialog frame has the title, "Enabled" and "Ignore errors": the designer card header is not shown.
@@ -3356,7 +3364,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								{ type: 'attachment', label: 'Attachment' },
 								{ type: 'prompt', label: 'AI Prompt' }
 							];
-							sortByComponentLabel(availableSubTypes, st => st.label).forEach(st => {
+							// UI-153: deleted components are not offered (the sub-field's own type always stays in the list)
+							sortByComponentLabel(availableSubTypes.filter(st => st.type === subF.type || marketInstalledState.isComponentInstalled(st.type)), st => st.label).forEach(st => {
 								append(subTypeSelect, $('option', { value: st.type }, st.label));
 							});
 							subTypeSelect.value = subF.type;
@@ -16404,6 +16413,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}));
 			this._attachInstantTooltip(item, `${bc.label}: Drag or Click to Add`, '#38bdf8');
 			item.setAttribute('draggable', 'true');
+			item.dataset.type = bc.type;
 			item.ondragstart = (e) => {
 				currentDraggingItem = { source: 'palette', type: bc.type };
 				e.dataTransfer?.setData('text/plain', bc.type);

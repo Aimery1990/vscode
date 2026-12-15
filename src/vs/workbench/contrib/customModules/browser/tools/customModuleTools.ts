@@ -25,6 +25,7 @@ import { ITEM_LINES_RULE, normalizeItemLinesValue } from '../../../workspacesExp
 import { compactBlobsForAi, ICompactReport } from '../../../aiAgent/common/toolResultFit.js';
 import { ITemplateSource, setTemplateSource, templateSourceOf } from '../../common/templateVersions.js';
 import { addDefaultTemplateCards, IDefaultCardsResult, missingDefaultCards, missingDefaultCardsSentence } from '../../common/templateDefaultCards.js';
+import { ensureComponentsInstalled, installedComponentsSentence, marketInstalledState } from '../../../market/common/marketInstalled.js';
 import { addVariablesToInputs, ambiguousVariablesSentence, findUndefinedCardVariables, inputCandidateNames, setInCodeSentences, usedByMap, variableKey } from '../../common/selfContainedInputs.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
@@ -310,7 +311,7 @@ export class ListCustomModulesTool implements IToolImpl {
 			toolReferenceName: 'listCustomModules',
 			displayName: localize('customModules.tool.list.displayName', "List Custom Modules & Component Library"),
 			userDescription: localize('customModules.tool.list.userDescription', "List existing custom modules, base primitives, and reusable classes"),
-			modelDescription: `List all existing Custom Modules (ticket templates), the available Base Primitives (${describeBasePrimitives()}), and reusable composite component classes. Use this to discover available field building blocks before synthesizing a custom module schema. Without module_id it returns a SHORT LIST: each template's id, name, storageScope, built_in, disabled, field_count and the start of its Type Definition (no cards, no Type Prompt, no statuses), each base primitive's type, label and first sentence, each reusable class's item fields. For the full definition of ONE template (every card with all its settings, its Type Prompt and statuses, needed before you change its cards) pass module_id (and field_id for one card only); for one base primitive in full (description, example, outputs, notes) pass primitive_type; for one reusable class pass class_id. Binary data (inline audio, images) and cached query rows are never returned.`,
+			modelDescription: `List all existing Custom Modules (ticket templates), the available Base Primitives (${describeBasePrimitives()}), and reusable composite component classes. base_primitives lists only the components INSTALLED on this computer (the user can Get or Delete each component in the Market); not_installed_components lists the others ({type, label}). You may still use a not-installed component: anyagent_generate_custom_module installs it automatically and says so in installed: [...]; tell the user. Use this to discover available field building blocks before synthesizing a custom module schema. Without module_id it returns a SHORT LIST: each template's id, name, storageScope, built_in, disabled, field_count and the start of its Type Definition (no cards, no Type Prompt, no statuses), each base primitive's type, label and first sentence, each reusable class's item fields. For the full definition of ONE template (every card with all its settings, its Type Prompt and statuses, needed before you change its cards) pass module_id (and field_id for one card only); for one base primitive in full (description, example, outputs, notes) pass primitive_type; for one reusable class pass class_id. Binary data (inline audio, images) and cached query rows are never returned.`,
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.layout,
@@ -403,14 +404,19 @@ export class ListCustomModulesTool implements IToolImpl {
 				item_fields: (c.itemFields || []).map(summarizeFieldForAi)
 			}));
 
-			const basePrimitives = buildBasePrimitives();
+			const allPrimitives = buildBasePrimitives();
+			// UI-153: the components the user deleted in the Market are listed apart (the AI may still use them: they are installed automatically)
+			const basePrimitives = allPrimitives.filter(p => marketInstalledState.isComponentInstalled(p.type));
+			const notInstalled = allPrimitives.filter(p => !marketInstalledState.isComponentInstalled(p.type));
 			// CI-148: compact JSON (no indentation): 24 real templates are about 20k characters this way, 35k indented
 			return toolResult(JSON.stringify({
 				custom_modules: modulesSummary,
 				base_primitives: basePrimitives.map(p => ({ type: p.type, label: p.label, summary: firstSentence(p.description) })),
+				not_installed_components: notInstalled.map(p => ({ type: p.type, label: p.label })),
+				...(notInstalled.length ? { not_installed_hint: 'These components are not installed on this computer (Market). Using one in a card installs it automatically; the result then says installed: [...] and you tell the user.' } : {}),
 				reusable_classes: reusableClassesSummary,
 				detail_hint: 'This is a short list (no cards). Call anyagent_list_custom_modules again with module_id for one template in full: its cards with all settings, Type Prompt and statuses (field_id for one card); primitive_type for one base primitive in full; class_id for one reusable class. To find the templates a workflow creates tickets from, read the workflow with anyagent_get_workflow (ticket_templates) instead of opening templates one by one.'
-			}), `Found ${modules.length} custom module(s), ${basePrimitives.length} base primitive types, and ${reusableClassesSummary.length} reusable class(es).`);
+			}), `Found ${modules.length} custom module(s), ${basePrimitives.length} base primitive types${notInstalled.length ? ` installed (${notInstalled.length} more not installed)` : ''}, and ${reusableClassesSummary.length} reusable class(es).`);
 		} catch (err) {
 			return toolError(`Failed to list custom modules: ${(err as Error).message || err}`);
 		}
@@ -515,6 +521,29 @@ export interface ICardChanges {
 	readonly unchanged: string[];
 }
 
+/**
+ * UI-153: the component types of the cards (and Container sub-fields) that are new in `after` or have another type
+ * than before: these are the components a template change "uses" and installs when they are not installed.
+ */
+export function newCardComponentTypes(before: readonly ICustomField[], after: readonly ICustomField[]): string[] {
+	const old = new Map(before.map(f => [(f.id || '').toLowerCase(), f]));
+	const types = new Set<string>();
+	for (const f of after) {
+		const prev = old.get((f.id || '').toLowerCase());
+		if (!prev || prev.type !== f.type) {
+			types.add(f.type);
+		}
+		const prevSubs = new Map((prev?.itemFields ?? []).map(sf => [(sf.id || '').toLowerCase(), sf]));
+		for (const sub of f.itemFields ?? []) {
+			const prevSub = prevSubs.get((sub.id || '').toLowerCase());
+			if (!prevSub || prevSub.type !== sub.type) {
+				types.add(sub.type);
+			}
+		}
+	}
+	return [...types];
+}
+
 export function diffTemplateCards(before: readonly ICustomField[], after: readonly ICustomField[]): ICardChanges {
 	const byId = (fields: readonly ICustomField[]) => new Map(fields.map(f => [(f.id || '').toLowerCase(), f]));
 	const old = byId(before);
@@ -598,6 +627,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			displayName: localize('customModules.tool.generate.displayName', "Generate Custom Module"),
 			userDescription: localize('customModules.tool.generate.userDescription', "Create or synthesize a custom module schema with Type Definition, Type Prompt, and fields"),
 			modelDescription: 'Create a new Custom Module (ticket template) or update an existing one (same module_id, case-insensitive). Writes the template YAML; a new template opens in the Schema Designer (auto_open). '
+				+ 'Every component type may be used, also one that is not installed on this computer (the user can delete components in the Market; anyagent_list_custom_modules lists them in not_installed_components): a new card (or a card given another type) of a not-installed component installs it automatically, and the result says installed: ["browser"] and tell_the_user; tell the user it was installed. Nothing is ever uninstalled. '
 				+ 'UPDATE RULES: only the parameters you send change; omitted ones keep their saved value. `fields` REPLACES THE WHOLE CARD LIST: every existing card you do not list is REMOVED from the template, so to add or change one card send ALL cards you want to keep (read them with listCustomModules and module_id first; a card you send with only its id, label and type keeps its saved settings). Omit `fields` (or send []) to keep every card. '
 				+ 'A listed card with the id of an existing card (or, when no id matches, its label) modifies that card: it keeps its saved settings and its saved label (labels of existing cards never change; renaming is not possible), and only the settings you send change. A card with a new id is added with the label you give. The Title card is always first and cannot be changed (a Title card you send is ignored). '
 				+ 'ERRORS (nothing is saved): a card without id, label or type; an unknown type; two cards with the same id; an unknown or invalid `config` setting; a plain-text secret; an unknown status category; an invalid storage_scope. '
@@ -1241,6 +1271,10 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				}
 			}
 
+			// UI-153: a card added (or given another type) with a component that is not installed installs it (the AI tells the user)
+			const marketInstall = await ensureComponentsInstalled(newCardComponentTypes(existingMod?.fields ?? [], newModule.fields ?? []));
+			const installedNote = installedComponentsSentence(marketInstall.installed);
+
 			// ANYAG-0371: exactly what changed: template settings, cards added / changed / removed, inputs not applied
 			const cards = diffTemplateCards(existingMod?.fields ?? [], newModule.fields ?? []);
 			const settingsChanged: string[] = [];
@@ -1301,8 +1335,11 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					}
 				} : {}),
 				...(missingCards.length ? { missing_default_cards: missingCards } : {}),
-				...(defaultCards?.message || missingCards.length ? { tell_the_user: defaultCards?.message || missingDefaultCardsSentence(missingCards) } : {})
-			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s) (${cardSummary}${settingsChanged.length > 0 ? `; settings changed: ${settingsChanged.join(', ')}` : ''}).${inputsAdded.length > 0 ? ` Added to the Inputs card (the cards use them and nothing in the template defined them): ${inputsAdded.map(a => `{${a.name}}`).join(', ')}.` : ''}${defaultCards?.message ? ` ${defaultCards.message}` : ''}${missingCards.length ? ` ${missingDefaultCardsSentence(missingCards)}` : ''}${allIgnored.length > 0 ? ` Not applied: ${allIgnored.join(' ')}` : ''}`);
+				// UI-153: components installed from the Market because the new cards use them
+				...(marketInstall.installed.length ? { installed: marketInstall.installed } : {}),
+				...(marketInstall.error ? { install_error: marketInstall.error } : {}),
+				...(defaultCards?.message || missingCards.length || installedNote ? { tell_the_user: [defaultCards?.message || (missingCards.length ? missingDefaultCardsSentence(missingCards) : ''), installedNote].filter(x => !!x).join(' ') } : {})
+			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s) (${cardSummary}${settingsChanged.length > 0 ? `; settings changed: ${settingsChanged.join(', ')}` : ''}).${installedNote ? ` ${installedNote}` : ''}${inputsAdded.length > 0 ? ` Added to the Inputs card (the cards use them and nothing in the template defined them): ${inputsAdded.map(a => `{${a.name}}`).join(', ')}.` : ''}${defaultCards?.message ? ` ${defaultCards.message}` : ''}${missingCards.length ? ` ${missingDefaultCardsSentence(missingCards)}` : ''}${allIgnored.length > 0 ? ` Not applied: ${allIgnored.join(' ')}` : ''}`);
 		} catch (err) {
 			return toolError(`Failed to generate custom module: ${(err as Error).message || err}`);
 		}

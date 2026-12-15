@@ -113,7 +113,9 @@ import { FOLLOW_CHILDREN_FIELD_KEY, INDEPENDENT_FROM_PARENT_FIELD_KEY, isFollowO
 import { FREESTYLE_SCHEMA_FILE_NAME, createDefaultFreestyleSchema, isFreestyleTicketType, normalizeFreestyleSchema, readFreestyleSchema, writeFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_ICON, getSubWorkflowTicketVisual, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
-import { BASE_COMPONENT_PALETTE, IComponentPaletteItem, createComponentField, createCompositeComponentField, findPaletteItem } from '../../customModules/common/componentPalette.js';
+import { IComponentPaletteItem, createComponentField, createCompositeComponentField, findPaletteItem, installedComponentPalette } from '../../customModules/common/componentPalette.js';
+import { renderDeletedComponentNotice } from '../../market/browser/deletedComponentNotice.js';
+import { OPEN_MARKET_ITEM_COMMAND_ID } from '../../market/common/marketInstalled.js';
 import { sortByComponentLabel } from '../../customModules/common/componentSort.js';
 import { insertComponent, isBuiltInDescriptionField, isDescriptionComponent, isTitleComponent, moveComponent, removeComponent, renameComponent, renameComponentValueKey } from '../../customModules/common/componentSchemaEdits.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
@@ -2032,7 +2034,8 @@ export class EntityDetailEditor extends EditorPane {
 			$('div.component-toolbox-hint', undefined, 'Click a component to append it, or drag it onto the ticket to insert it at that position.'),
 			$('div.component-toolbox-section', undefined, 'Base Primitives'),
 			$('div.component-toolbox-list', undefined,
-				...BASE_COMPONENT_PALETTE.map(item => this._buildComponentToolboxItem(item.label, item.icon, { kind: 'base', type: item.type }, item))
+				// UI-153: only the installed components (a deleted one is in the Market for Get)
+				...installedComponentPalette().map(item => this._buildComponentToolboxItem(item.label, item.icon, { kind: 'base', type: item.type }, item))
 			),
 			classesSection,
 			classesList
@@ -2781,6 +2784,27 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		await this._saveCustomFieldDirectly(fieldKey, next);
+	}
+
+	/**
+	 * UI-153: a card whose component was deleted from the Market still opens and runs; it shows one small line below its
+	 * header with "Open in Market" (Get brings the component back).
+	 */
+	private _addDeletedComponentNotices(content: readonly Node[]): void {
+		for (const node of content) {
+			if (!isHTMLElement(node) || !node.classList.contains('section-card') || Array.from(node.children).some(ch => ch.classList.contains('anyag-deleted-component'))) {
+				continue;
+			}
+			const notice = renderDeletedComponentNotice(node.getAttribute('data-field-type') || '', type => { void this._commandService.executeCommand(OPEN_MARKET_ITEM_COMMAND_ID, type); });
+			if (notice) {
+				const header = node.firstElementChild;
+				if (header) {
+					header.after(notice);
+				} else {
+					node.prepend(notice);
+				}
+			}
+		}
 	}
 
 	/** UI-80 (group B): the cards of the adopted component types get the shared card chrome (see `_accAdoptCard`). */
@@ -26672,6 +26696,7 @@ ${rawErr}
 		// editable chip of the Freestyle structure toolbar replaces it while the component toolbox is open
 		// UI-80 (group B): these cards get the shared card chrome before the chips / "Ignore errors" parts are added
 		this._accAdoptCards(customFieldsContent);
+		this._addDeletedComponentNotices(customFieldsContent);
 		this._addViewModeOutputVariableChips(customFieldsContent, componentCardStarts, customModule?.fields ?? []);
 		this._addTypeGuessedChips(customFieldsContent, typeGuessedCardStarts);
 		if (!wfNode) {

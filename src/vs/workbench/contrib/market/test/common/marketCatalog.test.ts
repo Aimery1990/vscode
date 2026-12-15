@@ -6,7 +6,8 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { COMPONENT_SPECS, getAllComponentSpecs } from '../../../customModules/common/componentRegistry.js';
 import { compareComponentLabels } from '../../../customModules/common/componentSort.js';
-import { filterMarketComponents, getMarketComponents, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_SECTIONS } from '../../common/marketCatalog.js';
+import { COMPONENT_TAGS, filterMarketByScope, filterMarketByTag, filterMarketComponents, getMarketComponents, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_SCOPES, MARKET_SECTIONS, MARKET_TAGS, marketListEntries } from '../../common/marketCatalog.js';
+import { DEFAULT_INSTALLED_COMPONENTS, MarketInstalledState } from '../../common/marketInstalled.js';
 
 suite('marketCatalog (UI-53)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -55,5 +56,46 @@ suite('marketCatalog (UI-53)', () => {
 		assert.deepStrictEqual(MARKET_SECTIONS.map(s => s.label), ['Components', 'Templates', 'Workflows']);
 		assert.ok(MARKET_SECTIONS.filter(s => s.id !== 'components').every(s => /^Coming soon/.test(s.comingSoon ?? '')));
 		assert.ok(/^Coming soon: connect to the official AnyAgent Market/.test(MARKET_BROWSE_ONLINE_MESSAGE));
+	});
+
+	// ---- UI-153: Apps, tags, scopes ----
+
+	test('UI-153: every component is an App (kind component, id = type) with tags from the official list', () => {
+		assert.deepStrictEqual([...MARKET_TAGS], ['AI', 'Tickets', 'Files', 'Web', 'Data', 'DevOps', 'Notifications', 'Testing', 'Documents', 'Input']);
+		assert.ok(MARKET_TAGS.every(t => /^[A-Za-z]+$/.test(t)), 'one word, no slashes');
+		assert.deepStrictEqual(Object.keys(COMPONENT_TAGS).sort(), Object.keys(COMPONENT_SPECS).sort());
+		for (const e of getMarketComponents()) {
+			assert.strictEqual(e.kind, 'component');
+			assert.strictEqual(e.id, e.type);
+			assert.strictEqual(e.publisher, 'AnyAgent');
+			assert.ok(e.tags.length > 0, `${e.type}: tags`);
+			assert.ok(e.tags.every(t => (MARKET_TAGS as readonly string[]).includes(t)), `${e.type}: ${e.tags.join(',')}`);
+			assert.strictEqual(e.isDefault, (DEFAULT_INSTALLED_COMPONENTS as readonly string[]).includes(e.type));
+		}
+	});
+
+	test('UI-153: tag filter (AI shows AI Prompt and AI Agent) and search matches tags', () => {
+		const all = getMarketComponents();
+		const ai = filterMarketByTag(all, 'AI').map(e => e.type);
+		assert.ok(ai.includes('prompt') && ai.includes('ai_agent'), ai.join(','));
+		assert.ok(!ai.includes('text'));
+		assert.deepStrictEqual(filterMarketByTag(all, 'ai').map(e => e.type), ai, 'case-insensitive');
+		assert.strictEqual(filterMarketByTag(all, undefined).length, all.length);
+		const devops = filterMarketComponents(all, 'devops').map(e => e.type);
+		assert.ok(devops.includes('shell') && devops.includes('ssh') && devops.includes('git'), devops.join(','));
+		assert.ok(filterMarketComponents(all, 'notifications').some(e => e.type === 'http_request'));
+	});
+
+	test('UI-153: the switch All / AnyAgent / Installed', () => {
+		assert.deepStrictEqual(MARKET_SCOPES.map(s => s.label), ['All', 'AnyAgent', 'Installed']);
+		const all = getMarketComponents();
+		const state = new MarketInstalledState();
+		assert.strictEqual(filterMarketByScope(all, 'installed', state).length, all.length, 'nothing loaded: all installed');
+		state.set({ version: 1, installed: DEFAULT_INSTALLED_COMPONENTS.map(id => ({ kind: 'component', id })), updatedAt: '' });
+		assert.strictEqual(filterMarketByScope(all, 'installed', state).length, 24);
+		assert.strictEqual(filterMarketByScope(all, 'anyagent', state).length, all.length);
+		assert.strictEqual(filterMarketByScope(all, 'all', state).length, all.length);
+		const installedAi = marketListEntries(all, { scope: 'installed', tag: 'AI', query: 'agent' }, state).map(e => e.type);
+		assert.deepStrictEqual(installedAi, ['ai_agent']);
 	});
 });

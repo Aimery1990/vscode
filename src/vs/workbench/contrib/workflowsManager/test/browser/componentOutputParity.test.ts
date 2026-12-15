@@ -16,6 +16,7 @@ import { IAgentCredentialService } from '../../../agentsManager/common/agentsMan
 import { ILanguageModelToolsService } from '../../../chat/common/tools/languageModelToolsService.js';
 import { FakeLlmTransport } from '../../../aiAgent/test/browser/fakeLlmTransport.js';
 import { COMPONENT_SPECS, IComponentSpec } from '../../../customModules/common/componentRegistry.js';
+import { marketInstalledState } from '../../../market/common/marketInstalled.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
 import { CustomFieldType, ICustomField, ICustomModule, IEntityPersistenceService, IGitRunResult, IShellRunResult } from '../../../entityPersistence/common/entityPersistence.js';
 import { ITerminalService } from '../../../terminal/browser/terminal.js';
@@ -207,6 +208,24 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 			assert.deepStrictEqual(shape(inNode), shape(inTicket));
 		});
 	}
+
+	// UI-153: deleting a component in the Market only hides it from the lists for NEW cards; the runtime never checks it
+	test('UI-153: cards of deleted (not installed) components still run in a ticket and in a node', async () => {
+		marketInstalledState.set({ version: 1, installed: [{ kind: 'component', id: 'text' }], updatedAt: '' });
+		try {
+			assert.ok(!marketInstalledState.isComponentInstalled('python') && !marketInstalledState.isComponentInstalled('browser'));
+			const py = field('python', { id: 'py_card', label: 'Py Card' });
+			for (const vars of [await ticketVariables(py), await nodeVariables(py)]) {
+				assert.deepStrictEqual(vars['Py Card'], PY_RESULT);
+			}
+			const web = field('browser', { id: 'web', label: 'Web' });
+			const inTicket = await ticketVariables(web);
+			assert.deepStrictEqual(shape(await nodeVariables(web)), shape(inTicket));
+			assert.ok(Object.keys(inTicket).includes('Web'));
+		} finally {
+			marketInstalledState.set(undefined);
+		}
+	});
 
 	test('every registry output is published in both runs (no ticket-only / node-only outputs)', () => {
 		for (const spec of Object.values(COMPONENT_SPECS)) {

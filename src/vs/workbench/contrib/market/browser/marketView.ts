@@ -21,7 +21,9 @@ import { ICustomModule } from '../../entityPersistence/common/entityPersistence.
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { openComponentDetail } from '../../customModules/browser/componentDetailEditorInput.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { filterMarketComponents, getMarketComponents, IMarketComponentEntry, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_SECTIONS, MarketSectionId } from '../common/marketCatalog.js';
+import { getMarketComponents, IMarketComponentEntry, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_SCOPES, MARKET_SECTIONS, MARKET_TAGS, MarketScope, MarketSectionId, marketListEntries } from '../common/marketCatalog.js';
+import { marketInstalledState } from '../common/marketInstalled.js';
+import { IMarketInstallService } from '../common/marketInstallService.js';
 
 /**
  * UI-53: the "Market" view (activity bar, right below Custom Modules), the first step of the future store. Three
@@ -30,6 +32,8 @@ import { filterMarketComponents, getMarketComponents, IMarketComponentEntry, MAR
  * editor tab), Templates (the installed templates, read-only, plus a
  * coming-soon note) and Workflows (a coming-soon note). There is no Tickets section: a ticket is an instance of a
  * template, so tickets are not shared.
+ * UI-153: every component is an App: the Components section has the switch All / AnyAgent / Installed, a tag filter
+ * bar, and per row the icon, name, one-line description and a Get button or "Installed".
  */
 
 export const MARKET_VIEW_ID = 'workbench.view.anyagentMarket.main';
@@ -56,7 +60,7 @@ const STYLE = `
 .anyag-mkt-section-title { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin-top: 2px; }
 .anyag-mkt-count { font-weight: 400; text-transform: none; letter-spacing: 0; padding: 0 5px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); font-size: 9.5px; line-height: 14px; }
 .anyag-mkt-list { display: flex; flex-direction: column; gap: 2px; }
-.anyag-mkt-item { display: flex; flex-direction: column; gap: 2px; border-radius: 4px; padding: 4px 5px; cursor: pointer; min-width: 0; }
+.anyag-mkt-item { display: flex; flex-direction: row; align-items: center; gap: 6px; border-radius: 4px; padding: 4px 5px; cursor: pointer; min-width: 0; }
 .anyag-mkt-item:hover { background: var(--vscode-list-hoverBackground); }
 .anyag-mkt-item:focus-visible, .anyag-mkt-tab:focus-visible, .anyag-mkt-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .anyag-mkt-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -64,6 +68,20 @@ const STYLE = `
 .anyag-mkt-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 600; }
 .anyag-mkt-chip { flex-shrink: 0; font-size: 9.5px; line-height: 14px; padding: 0 5px; border-radius: 3px; border: 1px solid rgba(128, 128, 128, 0.35); color: var(--vscode-descriptionForeground); }
 .anyag-mkt-builtin { border-color: transparent; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
+.anyag-mkt-scopes { display: inline-flex; flex-shrink: 0; align-self: flex-start; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35)); border-radius: 4px; overflow: hidden; }
+.anyag-mkt-tagbar { display: flex; flex-wrap: wrap; gap: 4px; }
+.anyag-mkt-tagbtn { border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35)); background: transparent; color: var(--vscode-foreground); font: inherit; font-size: 10.5px; line-height: 15px; padding: 0 7px; border-radius: 8px; cursor: pointer; }
+.anyag-mkt-tagbtn:hover { background: var(--vscode-toolbar-hoverBackground); }
+.anyag-mkt-tagbtn[aria-pressed="true"] { border-color: transparent; background: var(--vscode-inputOption-activeBackground, var(--vscode-button-background)); color: var(--vscode-inputOption-activeForeground, var(--vscode-button-foreground)); }
+.anyag-mkt-tagbtn:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.anyag-mkt-text { display: flex; flex-direction: column; gap: 1px; flex: 1 1 auto; min-width: 0; }
+.anyag-mkt-desc { color: var(--vscode-descriptionForeground); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anyag-mkt-get { flex-shrink: 0; border: 1px solid var(--vscode-button-border, transparent); background: var(--vscode-button-background); color: var(--vscode-button-foreground); font: inherit; font-size: 10.5px; font-weight: 600; padding: 1px 10px; border-radius: 10px; cursor: pointer; }
+.anyag-mkt-get:hover { background: var(--vscode-button-hoverBackground); }
+.anyag-mkt-get:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.anyag-mkt-installed { flex-shrink: 0; display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; color: var(--vscode-descriptionForeground); padding: 1px 4px; }
+.anyag-mkt-installed .codicon { font-size: 12px; color: var(--vscode-testing-iconPassed, var(--vscode-charts-green, var(--vscode-foreground))); }
+.anyag-mkt-item.revealed { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .anyag-mkt-empty { color: var(--vscode-descriptionForeground); line-height: 1.5; font-size: 10.5px; padding: 4px 2px; }
 .anyag-mkt-template { display: flex; align-items: center; gap: 6px; padding: 3px 5px; min-width: 0; }
 .anyag-mkt-template .codicon { font-size: 13px; flex-shrink: 0; }
@@ -81,6 +99,10 @@ export class MarketView extends ViewPane {
 	private _root: HTMLElement | undefined;
 	private _section: MarketSectionId = 'components';
 	private _query = '';
+	/** UI-153: the top switch (All / AnyAgent / Installed) and the tag filter. */
+	private _scope: MarketScope = 'all';
+	private _tag: string | undefined;
+	private _revealId: string | undefined;
 	private _showBrowseNotice = false;
 	private readonly _components: readonly IMarketComponentEntry[] = getMarketComponents();
 	private _templates: readonly ICustomModule[] | undefined;
@@ -101,9 +123,11 @@ export class MarketView extends ViewPane {
 		@IHoverService hoverService: IHoverService,
 		@ICustomModulesService private readonly _customModules: ICustomModulesService,
 		@INotificationService private readonly _notificationService: INotificationService,
-		@IEditorService private readonly _editorService: IEditorService
+		@IEditorService private readonly _editorService: IEditorService,
+		@IMarketInstallService private readonly _market: IMarketInstallService
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
+		this._register(this._market.onDidChange(() => { if (this._section === 'components') { this._renderComponentList(); } }));
 		this._register(this._customModules.onDidChangeModules(() => { this._templates = undefined; if (this._section === 'templates') { this._render(); } }));
 	}
 
@@ -167,8 +191,21 @@ export class MarketView extends ViewPane {
 	// ---- Components ----
 
 	private _renderComponents(body: HTMLElement): void {
+		// UI-153: top switch All / AnyAgent / Installed (organizations come later)
+		const scopes = append(body, $('div.anyag-mkt-scopes', { role: 'tablist', 'aria-label': 'Which Apps' }));
+		for (const scope of MARKET_SCOPES) {
+			const btn = append(scopes, $('button.anyag-mkt-tab.anyag-mkt-scope', { type: 'button', role: 'tab', 'data-scope': scope.id, 'aria-selected': String(scope.id === this._scope), title: scope.title }));
+			btn.textContent = scope.label;
+			btn.onclick = () => {
+				if (this._scope !== scope.id) {
+					this._scope = scope.id;
+					this._render();
+				}
+			};
+		}
+
 		const toolbar = append(body, $('div.anyag-mkt-toolbar'));
-		const search = append(toolbar, $<HTMLInputElement>('input.anyag-mkt-search', { type: 'search', placeholder: 'Search components', 'aria-label': 'Search components' }));
+		const search = append(toolbar, $<HTMLInputElement>('input.anyag-mkt-search', { type: 'search', placeholder: 'Search Apps or tags', 'aria-label': 'Search Apps or tags' }));
 		search.value = this._query;
 		search.oninput = () => {
 			this._query = search.value;
@@ -183,6 +220,18 @@ export class MarketView extends ViewPane {
 			this._render();
 		};
 
+		// UI-153: tag filter bar (one tag at a time; click again to show all)
+		const tags = append(body, $('div.anyag-mkt-tagbar', { role: 'toolbar', 'aria-label': 'Filter by tag' }));
+		for (const tag of MARKET_TAGS) {
+			const pressed = this._tag === tag;
+			const btn = append(tags, $('button.anyag-mkt-tagbtn', { type: 'button', 'data-tag': tag, 'aria-pressed': String(pressed), title: pressed ? `Show every tag again` : `Show only Apps tagged ${tag}` }));
+			btn.textContent = tag;
+			btn.onclick = () => {
+				this._tag = pressed ? undefined : tag;
+				this._render();
+			};
+		}
+
 		if (this._showBrowseNotice) {
 			const notice = this._appendNotice(body, Codicon.globe, MARKET_BROWSE_ONLINE_MESSAGE, 'anyag-mkt-browse-notice');
 			const close = append(notice, $('button.anyag-mkt-btn', { type: 'button', title: 'Hide this message' }));
@@ -191,7 +240,7 @@ export class MarketView extends ViewPane {
 		}
 
 		const title = append(body, $('div.anyag-mkt-section-title'));
-		append(title, $('span')).textContent = 'Built-in components';
+		append(title, $('span')).textContent = this._scope === 'installed' ? 'Installed components' : 'Components';
 		this._countEl = append(title, $('span.anyag-mkt-count.anyag-mkt-components-count'));
 		this._listEl = append(body, $('div.anyag-mkt-list.anyag-mkt-components', { role: 'list' }));
 		this._renderComponentList();
@@ -203,13 +252,15 @@ export class MarketView extends ViewPane {
 			return;
 		}
 		clearNode(list);
-		const shown = filterMarketComponents(this._components, this._query);
+		const inScope = marketListEntries(this._components, { scope: this._scope }, marketInstalledState);
+		const shown = marketListEntries(this._components, { scope: this._scope, tag: this._tag, query: this._query }, marketInstalledState);
 		if (this._countEl) {
-			this._countEl.textContent = shown.length === this._components.length ? String(shown.length) : `${shown.length} of ${this._components.length}`;
+			this._countEl.textContent = shown.length === inScope.length ? String(shown.length) : `${shown.length} of ${inScope.length}`;
 			this._countEl.title = `${shown.length} shown`;
 		}
 		if (!shown.length) {
-			append(list, $('div.anyag-mkt-empty')).textContent = `No component matches "${this._query.trim()}".`;
+			const filters = [this._tag ? `tag ${this._tag}` : '', this._query.trim() ? `"${this._query.trim()}"` : ''].filter(x => !!x).join(' and ');
+			append(list, $('div.anyag-mkt-empty')).textContent = filters ? `No component matches ${filters}.` : 'No component here yet.';
 			return;
 		}
 		for (const entry of shown) {
@@ -218,13 +269,37 @@ export class MarketView extends ViewPane {
 	}
 
 	private _renderComponent(list: HTMLElement, entry: IMarketComponentEntry): void {
-		const item = append(list, $('div.anyag-mkt-item', { role: 'listitem', tabIndex: 0, 'data-type': entry.type }));
-		item.title = `${entry.name}: ${entry.description}\nClick to open its details.`;
-		const line = append(item, $('div.anyag-mkt-line'));
-		append(line, $(`span.anyag-mkt-icon${ThemeIcon.asCSSSelector(entry.icon)}`));
-		append(line, $('span.anyag-mkt-name')).textContent = entry.name;
-		// UI-152: no category chip (Input / Processing / ... meant nothing to users); search still matches it
-		append(line, $('span.anyag-mkt-chip.anyag-mkt-builtin', { title: 'Ships with AnyAgent' })).textContent = 'Built-in';
+		const installed = marketInstalledState.isInstalled(entry.kind, entry.id);
+		const item = append(list, $('div.anyag-mkt-item', { role: 'listitem', tabIndex: 0, 'data-type': entry.type, 'data-id': entry.id, 'data-kind': entry.kind, 'data-installed': String(installed), 'data-tags': entry.tags.join(',') }));
+		item.title = `${entry.name}: ${entry.description}\nTags: ${entry.tags.join(', ')}\nClick to open its details.`;
+		append(item, $(`span.anyag-mkt-icon${ThemeIcon.asCSSSelector(entry.icon)}`));
+		const text = append(item, $('div.anyag-mkt-text'));
+		append(text, $('span.anyag-mkt-name')).textContent = entry.name;
+		append(text, $('span.anyag-mkt-desc')).textContent = entry.description;
+		// UI-153: Get (installs at once: every component ships with the app) or Installed (Delete is on the detail page)
+		if (installed) {
+			const state = append(item, $('span.anyag-mkt-installed', { title: 'Installed. Open the details to delete it.' }));
+			append(state, $(ThemeIcon.asCSSSelector(Codicon.check)));
+			append(state, $('span')).textContent = 'Installed';
+		} else {
+			const get = append(item, $<HTMLButtonElement>('button.anyag-mkt-get', { type: 'button', title: `Get ${entry.name}: it is offered for new cards again` }));
+			get.textContent = 'Get';
+			get.onclick = async e => {
+				e.stopPropagation();
+				get.disabled = true;
+				try {
+					await this._market.install([{ kind: entry.kind, id: entry.id }], 'user');
+				} catch (err) {
+					get.disabled = false;
+					this._notificationService.error(`Could not get ${entry.name}. Original error: ${err instanceof Error ? err.message : String(err)}`);
+				}
+			};
+		}
+		if (this._revealId === entry.id) {
+			item.classList.add('revealed');
+			this._revealId = undefined;
+			setTimeout(() => item.scrollIntoView({ block: 'nearest' }), 0);
+		}
 
 		// UI-77: the list is a directory; the details open in an editor tab (one tab per component)
 		const open = () => { void openComponentDetail(this._editorService, entry.type); };
@@ -235,6 +310,16 @@ export class MarketView extends ViewPane {
 				open();
 			}
 		};
+	}
+
+	/** UI-153 ("Open in Market" on a card of a deleted component): shows the component's row (all filters cleared). */
+	revealComponent(id: string): void {
+		this._section = 'components';
+		this._scope = 'all';
+		this._tag = undefined;
+		this._query = '';
+		this._revealId = id;
+		this._render();
 	}
 
 	// ---- Templates (read-only) ----

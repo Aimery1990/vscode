@@ -6,6 +6,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { CustomFieldType, IActionButton, ICompositeComponent, ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import { COMPONENT_SPECS, IComponentSpec, TEMPLATE_PALETTE_ORDER } from './componentRegistry.js';
 import { sortByComponentLabel } from './componentSort.js';
+import { filterInstalledComponents } from '../../market/common/marketInstalled.js';
 
 /**
  * One entry of the component toolbox ("Base Primitives"): shown by the template designer's palette and by the
@@ -65,6 +66,14 @@ export const BASE_COMPONENT_PALETTE: readonly IComponentPaletteItem[] = sortByCo
 		...PALETTE_FACTORIES[spec.type]
 	};
 }), item => item.label);
+
+/**
+ * UI-153: the toolbox entries of the INSTALLED components (template designer and Freestyle toolbox). A deleted component
+ * is left out here only: existing cards of it still open and run, and {@link findPaletteItem} still finds it.
+ */
+export function installedComponentPalette(): IComponentPaletteItem[] {
+	return filterInstalledComponents(BASE_COMPONENT_PALETTE, item => item.type);
+}
 
 /** Looks up a base component by its type (e.g. the payload of a toolbox drag). */
 export function findPaletteItem(type: string): IComponentPaletteItem | undefined {

@@ -18,7 +18,13 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { componentDetailToMarkdown, IComponentDetail } from '../common/componentDetail.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Event } from '../../../../base/common/event.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ComponentDetailEditorInput } from './componentDetailEditorInput.js';
+import { componentTags } from '../../market/common/marketCatalog.js';
+import { deleteConfirmDetail, marketInstalledState } from '../../market/common/marketInstalled.js';
+import { IMarketComponentUsage, IMarketInstallService } from '../../market/common/marketInstallService.js';
 
 /**
  * UI-77: one scrollable page with everything about a component type: overview, facts, inputs, outputs (published
@@ -43,6 +49,20 @@ const STYLE = `
 .anyag-cdt-chip { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35)); color: var(--vscode-descriptionForeground); }
 .anyag-cdt-chip.builtin { border-color: transparent; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
 .anyag-cdt-purpose { color: var(--vscode-descriptionForeground); }
+.anyag-cdt-market { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.anyag-cdt-market-state { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--vscode-descriptionForeground); }
+.anyag-cdt-market-state .codicon { font-size: 14px; }
+.anyag-cdt-market-state.installed .codicon { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green, var(--vscode-foreground))); }
+.anyag-cdt-btn { display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 12px; padding: 3px 12px; border-radius: 4px; cursor: pointer; border: 1px solid var(--vscode-button-border, transparent); }
+.anyag-cdt-btn.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.anyag-cdt-btn.primary:hover { background: var(--vscode-button-hoverBackground); }
+.anyag-cdt-btn.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+.anyag-cdt-btn.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.anyag-cdt-btn:disabled { opacity: 0.6; cursor: default; }
+.anyag-cdt-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.anyag-cdt-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.anyag-cdt-tag { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 8px; background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.12)); color: var(--vscode-foreground); }
+.anyag-cdt-usage { font-size: 12px; color: var(--vscode-descriptionForeground); }
 .anyag-cdt-section { display: flex; flex-direction: column; gap: 8px; }
 .anyag-cdt-h { display: flex; align-items: center; gap: 8px; margin: 0; padding-bottom: 4px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25)); }
 .anyag-cdt-h .codicon { font-size: 14px; color: var(--vscode-textLink-foreground); }
@@ -94,10 +114,81 @@ const COPIED_TITLE = 'Copied';
 const COPIED_MS = 1500;
 
 /**
- * Renders the detail page of a component into `parent` (exported for tests). With `copy`, the header gets a
- * "Copy all information" icon button (UI-78) that hands the page as Markdown to `copy`.
+ * UI-153: the Market part of a component's detail page (Get / Delete, tags, where it is used). Absent for a Reusable
+ * Class (not a Market App).
  */
-export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, copy?: (markdown: string) => Promise<void>, disposables?: DisposableStore): void {
+export interface IComponentDetailMarket {
+	readonly tags: readonly string[];
+	isInstalled(): boolean;
+	readonly onDidChange: Event<void>;
+	/** Installs the component (no download: every component ships with the app). */
+	get(): Promise<void>;
+	/** Deletes the component; asks first when something uses it. Resolves false when the user cancelled. */
+	delete(): Promise<boolean>;
+	/** Templates / workflows on this computer that use it. */
+	usage(): Promise<IMarketComponentUsage>;
+}
+
+/** "Used in 3 templates / 1 workflow on this computer" (UI-153). */
+export function usageLine(usage: IMarketComponentUsage): string {
+	const t = usage.templates.length;
+	const w = usage.workflows.length;
+	return `Used in ${t} template${t === 1 ? '' : 's'} / ${w} workflow${w === 1 ? '' : 's'} on this computer`;
+}
+
+function renderMarketBar(headerText: HTMLElement, market: IComponentDetailMarket, disposables?: DisposableStore): void {
+	const bar = append(headerText, $('div.anyag-cdt-market'));
+	const tags = append(headerText, $('div.anyag-cdt-tags', { 'aria-label': 'Tags' }));
+	for (const tag of market.tags) {
+		append(tags, $('span.anyag-cdt-tag', { 'data-tag': tag, title: `Tag: ${tag}` })).textContent = tag;
+	}
+	const usageEl = append(headerText, $('div.anyag-cdt-usage', { title: 'Templates (global and workspace copies) and workflow canvases on this computer that have a card of this component' }));
+	usageEl.textContent = 'Checking where it is used...';
+	let usageSeq = 0;
+	const refreshUsage = () => {
+		const seq = ++usageSeq;
+		market.usage().then(u => {
+			if (seq === usageSeq) {
+				usageEl.textContent = usageLine(u);
+				usageEl.dataset.templates = String(u.templates.length);
+				usageEl.dataset.workflows = String(u.workflows.length);
+				usageEl.title = [...u.templates.map(n => `Template: ${n}`), ...u.workflows.map(n => `Workflow: ${n}`)].join('\n') || 'No template or workflow on this computer uses it.';
+			}
+		}, () => { if (seq === usageSeq) { usageEl.textContent = 'Could not check where it is used.'; } });
+	};
+	const draw = () => {
+		clearNode(bar);
+		const installed = market.isInstalled();
+		bar.dataset.installed = String(installed);
+		const state = append(bar, $(`span.anyag-cdt-market-state${installed ? '.installed' : ''}`));
+		append(state, $(ThemeIcon.asCSSSelector(installed ? Codicon.passFilled : Codicon.circleLargeOutline)));
+		append(state, $('span')).textContent = installed ? 'Installed' : 'Not installed';
+		const btn = append(bar, $<HTMLButtonElement>(`button.anyag-cdt-btn.${installed ? 'secondary.anyag-cdt-delete' : 'primary.anyag-cdt-get'}`, {
+			type: 'button',
+			title: installed ? 'Delete this component: it is no longer offered for new cards; existing cards keep working' : 'Get this component: it is offered again for new cards'
+		}));
+		append(btn, $(ThemeIcon.asCSSSelector(installed ? Codicon.trash : Codicon.cloudDownload)));
+		append(btn, $('span')).textContent = installed ? 'Delete' : 'Get';
+		btn.onclick = async () => {
+			btn.disabled = true;
+			try {
+				await (installed ? market.delete() : market.get());
+			} finally {
+				btn.disabled = false;
+			}
+		};
+	};
+	draw();
+	refreshUsage();
+	disposables?.add(market.onDidChange(() => draw()));
+}
+
+/**
+ * Renders the detail page of a component into `parent` (exported for tests). With `copy`, the header gets a
+ * "Copy all information" icon button (UI-78) that hands the page as Markdown to `copy`. With `market` (UI-153), the
+ * header gets Get / Delete, the tags and where the component is used.
+ */
+export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, copy?: (markdown: string) => Promise<void>, disposables?: DisposableStore, market?: IComponentDetailMarket): void {
 	const page = append(parent, $('div.anyag-cdt-page', { 'data-type': d.type }));
 
 	// Header
@@ -115,6 +206,9 @@ export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, 
 	}
 	if (d.purpose && d.purpose !== d.summary) {
 		append(headerText, $('div.anyag-cdt-purpose')).textContent = d.purpose;
+	}
+	if (market) {
+		renderMarketBar(headerText, market, disposables);
 	}
 	if (copy) {
 		const btn = append(header, $<HTMLButtonElement>('button.anyag-cdt-copy', { type: 'button', title: COPY_TITLE, 'aria-label': COPY_TITLE }));
@@ -277,7 +371,10 @@ export class ComponentDetailEditor extends EditorPane {
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IThemeService themeService: IThemeService,
 		@IStorageService storageService: IStorageService,
-		@IClipboardService private readonly _clipboardService: IClipboardService
+		@IClipboardService private readonly _clipboardService: IClipboardService,
+		@IMarketInstallService private readonly _market: IMarketInstallService,
+		@IDialogService private readonly _dialogService: IDialogService,
+		@INotificationService private readonly _notificationService: INotificationService
 	) {
 		super(ComponentDetailEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -295,7 +392,51 @@ export class ComponentDetailEditor extends EditorPane {
 		clearNode(this._root);
 		this._root.scrollTop = 0;
 		this._renderDisposables.clear();
-		renderComponentDetail(this._root, input.detail, text => this._clipboardService.writeText(text), this._renderDisposables);
+		renderComponentDetail(this._root, input.detail, text => this._clipboardService.writeText(text), this._renderDisposables, this._marketFor(input.detail));
+	}
+
+	/** UI-153: Get / Delete of a component (a Reusable Class is not a Market App: no Market part). */
+	private _marketFor(d: IComponentDetail): IComponentDetailMarket | undefined {
+		if (!d.builtIn) {
+			return undefined;
+		}
+		const ref = { kind: 'component' as const, id: d.type };
+		return {
+			tags: componentTags(d.type),
+			isInstalled: () => marketInstalledState.isInstalled(ref.kind, ref.id),
+			onDidChange: this._market.onDidChange,
+			usage: () => this._market.componentUsage(d.type),
+			get: async () => {
+				try {
+					await this._market.install([ref], 'user');
+				} catch (err) {
+					this._notificationService.error(`Could not get ${d.name}. Original error: ${err instanceof Error ? err.message : String(err)}`);
+				}
+			},
+			delete: async () => {
+				const usage = await this._market.componentUsage(d.type).catch(() => ({ templates: [], workflows: [] }));
+				const detail = deleteConfirmDetail(usage.templates.length, usage.workflows.length);
+				if (detail) {
+					const { confirmed } = await this._dialogService.confirm({
+						type: 'warning',
+						message: `Delete ${d.name}?`,
+						detail,
+						primaryButton: 'Delete',
+						cancelButton: 'Cancel'
+					});
+					if (!confirmed) {
+						return false;
+					}
+				}
+				try {
+					await this._market.uninstall(ref);
+					return true;
+				} catch (err) {
+					this._notificationService.error(`Could not delete ${d.name}. Original error: ${err instanceof Error ? err.message : String(err)}`);
+					return false;
+				}
+			}
+		};
 	}
 
 	override clearInput(): void {
