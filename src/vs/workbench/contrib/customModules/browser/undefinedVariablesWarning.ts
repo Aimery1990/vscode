@@ -5,7 +5,7 @@
 import { $, append } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { ambiguousVariablesSentence, ICardUndefinedVariables, undefinedVariablesWarning } from '../common/selfContainedInputs.js';
+import { ambiguousVariablesSentence, ICardUndefinedVariables, inputCandidateNames, setInCodeSentences, undefinedVariablesWarning } from '../common/selfContainedInputs.js';
 
 /** CSS class of the warning line (template designer and ticket page). */
 export const UNDEFINED_VARIABLES_WARNING_CLASS = 'undefined-variables-warning';
@@ -28,6 +28,8 @@ export function renderUndefinedVariablesWarning(card: ICardUndefinedVariables, w
 	if (card.variables.length) {
 		sentences.push(undefinedVariablesWarning(card.variables, where));
 	}
+	// CI-165: a name set only inside a code card is published from that card, never added as an Input
+	sentences.push(...setInCodeSentences([card]));
 	if (hint) {
 		sentences.push(hint);
 	}
@@ -35,10 +37,11 @@ export function renderUndefinedVariablesWarning(card: ICardUndefinedVariables, w
 		sentences.push(ambiguousVariablesSentence(card.fieldLabel, card.ambiguous));
 	}
 	append(box, $('span.undefined-variables-text', { style: 'flex: 1 1 260px; min-width: 0;' }, sentences.join(' ')));
-	if (onAdd && card.variables.length) {
+	const addable = inputCandidateNames([card]);
+	if (onAdd && addable.length) {
 		const button = append(box, $<HTMLButtonElement>(`button.${UNDEFINED_VARIABLES_ADD_CLASS}`, {
 			type: 'button',
-			title: `Add ${card.variables.map(v => `{${v}}`).join(', ')} to the Inputs card (created if there is none)`,
+			title: `Add ${addable.map(v => `{${v}}`).join(', ')} to the Inputs card (created if there is none)`,
 			style: 'flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border-radius: 4px; font-size: 12px; cursor: pointer; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent);'
 		}));
 		append(button, $('span' + ThemeIcon.asCSSSelector(Codicon.add), { style: 'font-size: 12px;' }));
