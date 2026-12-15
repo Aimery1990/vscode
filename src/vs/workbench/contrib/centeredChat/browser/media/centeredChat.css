@@ -1009,6 +1009,36 @@ Streaming & Markdown Output Styles
 	padding: 0;
 }
 
+/* UI-151: a tool call is a quoted block ("AI Invoking Tool" / Parameters / Result / "Tool Completed Successfully").
+	Without a rule here it had the browser's 40px left AND right margins (more per nesting level), which in the narrow
+	side bar left the block and its text a thin column. It now spans the answer, marked by a thin bar on the left. */
+.centered-chat-ai-markdown-content blockquote {
+	margin: 8px 0;
+	padding: 2px 0 2px 10px;
+	border-left: 3px solid var(--vscode-textBlockQuote-border, rgba(128, 128, 128, 0.45));
+	min-width: 0;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+
+.centered-chat-ai-markdown-content blockquote blockquote {
+	margin: 6px 0;
+	padding-left: 8px;
+}
+
+.centered-chat-ai-markdown-content blockquote > :first-child {
+	margin-top: 0;
+}
+
+.centered-chat-ai-markdown-content blockquote > :last-child {
+	margin-bottom: 0;
+}
+
+.centered-chat-ai-markdown-content pre {
+	max-width: 100%;
+	box-sizing: border-box;
+}
+
 .centered-chat-ai-markdown-content ul,
 .centered-chat-ai-markdown-content ol {
 	margin: 4px 0 8px 18px;
