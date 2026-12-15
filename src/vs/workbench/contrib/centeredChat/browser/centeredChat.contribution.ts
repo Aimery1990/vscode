@@ -18,6 +18,10 @@ import { CenteredChatWidget, ICenteredChatOpenContext } from './centeredChatWidg
 import './agentCentralToolsDev.contribution.js';
 import './agentFocusService.js';
 import './agentCentralSideView.js';
+import './agentMemoryService.js';
+import './agentMemoryTools.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
@@ -31,6 +35,9 @@ import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COM
 const chatIcon = registerIcon('centered-chat-icon', Codicon.sparkleFilled, localize('chatIcon', 'Icon for centered AI chat central.'));
 const TOGGLE_CENTERED_CHAT_COMMAND_ID = 'workbench.action.chat.toggleCenteredChatPopup';
 const OPEN_DEFAULT_BROWSER_TAB_COMMAND_ID = 'workbench.action.browser.openDefaultTab';
+
+/** CI-161: dev command that returns (and logs) the Agent Central system prompt. */
+export const DEV_SHOW_AGENT_CENTRAL_SYSTEM_PROMPT_COMMAND_ID = 'workbench.action.anyagent.dev.showAgentCentralSystemPrompt';
 
 // Decoupled communication event for title bar click triggers
 const onToggleCenteredChat = new Emitter<ICenteredChatOpenContext | undefined>();
@@ -156,10 +163,34 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 
 	constructor(
 		@IActionViewItemService actionViewItemService: IActionViewItemService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService
 	) {
 		super();
 		this.widget = this.instantiationService.createInstance(CenteredChatWidget);
+
+		// CI-161: "AnyAgent (Dev): Show Agent Central System Prompt" (development builds only): the system prompt the next
+		// Agent Central message gets, written to the window log as `[AnyAgentDevTool] Agent Central system prompt: "<JSON>"`
+		if (!environmentService.isBuilt) {
+			const widget = this.widget;
+			this._register(registerAction2(class DevShowAgentCentralSystemPromptAction extends Action2 {
+				constructor() {
+					super({
+						id: DEV_SHOW_AGENT_CENTRAL_SYSTEM_PROMPT_COMMAND_ID,
+						title: localize2('devShowAgentCentralSystemPrompt', "Show Agent Central System Prompt"),
+						category: localize2('anyAgentDevCategory', "AnyAgent (Dev)"),
+						f1: true
+					});
+				}
+
+				async run(accessor: ServicesAccessor, args?: { web?: boolean }): Promise<string> {
+					const logService = accessor.get(ILogService);
+					const prompt = await widget.getSystemPromptForDev(!!args?.web);
+					logService.info(`[AnyAgentDevTool] Agent Central system prompt: ${JSON.stringify(prompt)}`);
+					return prompt;
+				}
+			}));
+		}
 
 		// Subscribe to the menu click event triggers
 		this._register(onToggleCenteredChat.event((context) => {

@@ -24,7 +24,8 @@ suite('CI-136 Agent Central tool list', () => {
 		'anyagent_delete_custom_module', 'anyagent_list_credentials',
 		'anyagent_get_workflow_context', 'anyagent_get_workflow', 'anyagent_edit_workflow',
 		'anyagent_execute_workflow', 'anyagent_get_workflow_state', 'anyagent_resume_workflow_step', 'anyagent_stop_workflow',
-		'CREATE_TICKETS', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'GET_PRIMITIVES_CATALOG'
+		'CREATE_TICKETS', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'GET_PRIMITIVES_CATALOG',
+		'anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write'
 	];
 
 	const toolData = (id: string): IToolData => ({ id, displayName: id, modelDescription: id, source: ToolDataSource.Internal });
@@ -33,9 +34,9 @@ suite('CI-136 Agent Central tool list', () => {
 		return { getTool: id => map.get(id), getAllToolsIncludingDisabled: () => map.values() };
 	};
 
-	test('the list has all 32 AnyAgent tools, each once', () => {
+	test('the list has all 35 AnyAgent tools, each once', () => {
 		assert.deepStrictEqual([...AGENT_CENTRAL_TOOL_IDS].sort(), [...EXPECTED].sort());
-		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 32);
+		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 35);
 	});
 
 	test('every registered listed tool is given; an unregistered one is skipped; another anyagent_* tool is added; other tools are not', () => {

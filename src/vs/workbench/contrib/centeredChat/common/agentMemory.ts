@@ -1,0 +1,557 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Event } from '../../../../base/common/event.js';
+import { URI } from '../../../../base/common/uri.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+
+/*
+ * CI-161 (ANYAG-0702): long-term memory of Agent Central (memory phase P2).
+ *
+ * Two scopes, each a folder of plain Markdown files the user can also edit by hand:
+ *   User       `<AnyAgent global folder>/memory/` (default `~/.anyagent/memory/`): the user's own preferences.
+ *   Workspace  `<workspace folder>/.agents/memory/`: the conventions and decisions of one workspace.
+ * One file per memory, `<name>.md`, with a front matter (name, description, type, created, updated, source) and the
+ * memory text as body. `MEMORY.md` in the same folder is the index, one line per memory:
+ *   - [name](name.md) — description
+ * The index is rebuilt from the memory files every time a memory is added, changed or deleted.
+ *
+ * This file has the pure rules (parse / write a memory, the index, the secret check, the system prompt block) and the
+ * store that applies them to a folder through a small file access interface (the desktop gives it the file service;
+ * the unit tests give it a map). Workflow AI Agent / AI Prompt cards never use memory: only Agent Central does.
+ */
+
+export type MemoryScope = 'user' | 'workspace';
+export type MemoryType = 'preference' | 'correction' | 'decision' | 'fact';
+
+export const MEMORY_SCOPES: readonly MemoryScope[] = ['user', 'workspace'];
+export const MEMORY_TYPES: readonly MemoryType[] = ['preference', 'correction', 'decision', 'fact'];
+export const MEMORY_INDEX_FILE = 'MEMORY.md';
+/** At most this many lines of one scope's index go into the system prompt. */
+export const MEMORY_INDEX_MAX_LINES = 200;
+/** A memory's text may not be longer than this (memories are short notes). */
+export const MEMORY_BODY_MAX_CHARS = 8000;
+/** The folder of a workspace's memories, below the workspace folder. */
+export const WORKSPACE_MEMORY_SUBPATH = ['.agents', 'memory'] as const;
+/** The folder of the user's memories, below the AnyAgent global folder. */
+export const USER_MEMORY_SUBFOLDER = 'memory';
+
+/** Env var that replaces the User memory folder (tests run on a temporary folder). */
+export const MEMORY_USER_ROOT_ENV = 'ANYAGENT_MEMORY_USER_ROOT';
+/** Hidden setting (application storage) that replaces the User memory folder; the env var wins. */
+export const MEMORY_USER_ROOT_STORAGE_KEY = 'anyagent.memory.userRoot';
+/** The "Use memory" switch of the Memory panel (application storage, on when never set). */
+export const MEMORY_ENABLED_STORAGE_KEY = 'anyagent.memory.enabled';
+
+export const MEMORY_LIST_TOOL_ID = 'anyagent_memory_list';
+export const MEMORY_READ_TOOL_ID = 'anyagent_memory_read';
+export const MEMORY_WRITE_TOOL_ID = 'anyagent_memory_write';
+export const MEMORY_TOOL_IDS: readonly string[] = [MEMORY_LIST_TOOL_ID, MEMORY_READ_TOOL_ID, MEMORY_WRITE_TOOL_ID];
+
+export interface IMemoryRecord {
+	readonly scope: MemoryScope;
+	/** The file name without `.md`: lower case letters, digits and `-`. */
+	readonly name: string;
+	readonly description: string;
+	readonly type: MemoryType;
+	readonly created: string;
+	readonly updated: string;
+	/** Where the memory came from, e.g. `Agent Central chat "Plan the week" 2026-12-14 (session: session_123)`. */
+	readonly source: string;
+	readonly body: string;
+	/** The memory file (absolute path). */
+	readonly file: string;
+}
+
+/** The chat a memory was written from (the Memory panel jumps back to it). */
+export interface IMemoryChatSource {
+	readonly sessionId: string;
+	readonly title: string;
+	/** `YYYY-MM-DD` */
+	readonly date: string;
+}
+
+export const MEMORY_OFF_MESSAGE = 'Memory is off: the user turned off "Use memory" in Agent Central (Memory button). Nothing is read or saved. Tell the user they can turn it on there.';
+
+// ---------------------------------------------------------------------------------------------------------------
+// Names, dates, sources
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * The file name of a memory from what the AI or the user typed: lower case, every run of other characters becomes one
+ * `-`, at most 60 characters ("Favourite test colour" -> "favourite-test-colour"). Empty when nothing is left.
+ */
+export function normalizeMemoryName(raw: unknown): string {
+	const text = String(raw ?? '').trim().replace(/\.md$/i, '').toLowerCase();
+	return text.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/g, '');
+}
+
+export function isMemoryScope(value: unknown): value is MemoryScope {
+	return value === 'user' || value === 'workspace';
+}
+
+export function isMemoryType(value: unknown): value is MemoryType {
+	return typeof value === 'string' && (MEMORY_TYPES as readonly string[]).includes(value);
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** `YYYY-MM-DD HH:mm:ss` in local time. */
+export function formatMemoryTime(date: Date): string {
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** The `source` text of a memory written from an Agent Central chat. */
+export function formatChatSource(source: IMemoryChatSource): string {
+	const title = source.title.replace(/["\s]+/g, ' ').trim() || 'New chat';
+	return `Agent Central chat "${title}" ${source.date} (session: ${source.sessionId})`;
+}
+
+/** The chat of a `source` text written by {@link formatChatSource}, or undefined when it is not a chat. */
+export function parseChatSource(source: string): IMemoryChatSource | undefined {
+	const m = /^Agent Central chat "(.*)" (\d{4}-\d{2}-\d{2}) \(session: ([^)\s]+)\)\s*$/.exec(source.trim());
+	return m ? { title: m[1], date: m[2], sessionId: m[3] } : undefined;
+}
+
+/** One line of text: newlines and runs of spaces become one space. */
+function oneLine(text: string): string {
+	return text.replace(/\s+/g, ' ').trim();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Memory file: front matter + body
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface IParsedMemoryFile {
+	readonly name?: string;
+	readonly description?: string;
+	readonly type?: string;
+	readonly created?: string;
+	readonly updated?: string;
+	readonly source?: string;
+	readonly body: string;
+}
+
+function unquote(value: string): string {
+	const v = value.trim();
+	if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+		try {
+			const parsed = JSON.parse(v);
+			if (typeof parsed === 'string') {
+				return parsed;
+			}
+		} catch { /* keep as typed */ }
+	}
+	if (v.length >= 2 && v.startsWith('\'') && v.endsWith('\'')) {
+		return v.slice(1, -1).replace(/''/g, '\'');
+	}
+	return v;
+}
+
+/** Reads a memory file. A file without a front matter is all body (a hand-written note still counts). */
+export function parseMemoryFile(text: string): IParsedMemoryFile {
+	const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+	const m = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)([\s\S]*)$/.exec(normalized);
+	if (!m) {
+		return { body: normalized.trim() };
+	}
+	const fields: Record<string, string> = {};
+	for (const line of m[1].split('\n')) {
+		const kv = /^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s?(.*)$/.exec(line);
+		if (kv) {
+			fields[kv[1].toLowerCase()] = unquote(kv[2]);
+		}
+	}
+	return { name: fields.name, description: fields.description, type: fields.type, created: fields.created, updated: fields.updated, source: fields.source, body: m[2].replace(/^\n+/, '').replace(/\s+$/, '') };
+}
+
+/** A front matter value on one line; quoted (JSON style) only when YAML would misread it. */
+function fmValue(value: string): string {
+	const v = oneLine(value);
+	return v === '' || /^[\s"'`{[>|&*!%@#-]|: | #|:$/.test(v) ? JSON.stringify(v) : v;
+}
+
+/** The text of a memory file. */
+export function serializeMemoryFile(m: Pick<IMemoryRecord, 'name' | 'description' | 'type' | 'created' | 'updated' | 'source' | 'body'>): string {
+	return [
+		'---',
+		`name: ${fmValue(m.name)}`,
+		`description: ${fmValue(m.description)}`,
+		`type: ${m.type}`,
+		`created: ${fmValue(m.created)}`,
+		`updated: ${fmValue(m.updated)}`,
+		`source: ${fmValue(m.source)}`,
+		'---',
+		m.body.replace(/\r\n/g, '\n').trim(),
+		''
+	].join('\n');
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Index
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Newest first, then by name. */
+export function sortMemories<T extends Pick<IMemoryRecord, 'name' | 'updated'>>(memories: readonly T[]): T[] {
+	return [...memories].sort((a, b) => (b.updated || '').localeCompare(a.updated || '') || a.name.localeCompare(b.name));
+}
+
+/** One index line: `- [name](name.md) — description`. */
+export function memoryIndexLine(m: Pick<IMemoryRecord, 'name' | 'description'>): string {
+	const description = oneLine(m.description) || '(no description)';
+	return `- [${m.name}](${m.name}.md) — ${description}`;
+}
+
+/** The text of `MEMORY.md`: a heading, one plain line, then one line per memory (newest first). */
+export function buildMemoryIndex(scope: MemoryScope, memories: readonly Pick<IMemoryRecord, 'name' | 'description' | 'updated'>[]): string {
+	const lines = sortMemories(memories).map(memoryIndexLine);
+	return [
+		`# ${scope === 'user' ? 'User' : 'Workspace'} memory`,
+		'',
+		'One line per memory. AnyAgent rebuilds this list from the memory files whenever a memory is added, changed or deleted.',
+		'',
+		...lines,
+		''
+	].join('\n');
+}
+
+/**
+ * The index lines for the system prompt: at most {@link MEMORY_INDEX_MAX_LINES} lines. When there are more memories, the
+ * last line says how many are not shown (the AI can list them with the list tool).
+ */
+export function capMemoryIndexLines(lines: readonly string[], max = MEMORY_INDEX_MAX_LINES): string[] {
+	if (lines.length <= max) {
+		return [...lines];
+	}
+	const shown = lines.slice(0, max - 1);
+	return [...shown, `- (${lines.length - shown.length} more memories are not listed here; call ${MEMORY_LIST_TOOL_ID} to see all of them.)`];
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Secrets
+// ---------------------------------------------------------------------------------------------------------------
+
+const SECRET_PATTERNS: readonly { readonly re: RegExp; readonly what: string }[] = [
+	{ re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, what: 'a private key' },
+	{ re: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}/, what: 'an API key (sk-...)' },
+	{ re: /\bAKIA[0-9A-Z]{16}\b/, what: 'an AWS access key' },
+	{ re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}/, what: 'a GitHub token' },
+	{ re: /\bxox[abposr]-[A-Za-z0-9-]{10,}/, what: 'a Slack token' },
+	{ re: /\bAIza[0-9A-Za-z_-]{30,}/, what: 'a Google API key' },
+	{ re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, what: 'a login token (JWT)' },
+	{ re: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i, what: 'a bearer token' },
+	// "password: hunter22", "api key = abc123xyz", "my token is x9!f..." (the value has a digit or a symbol, so "the token
+	// is valid" is not refused)
+	{ re: /\b(?:password|passwd|pwd|passcode|api[ _-]?key|apikey|secret|client[ _-]?secret|access[ _-]?key|private[ _-]?key|token|auth[ _-]?token)s?\b\s*(?:is|=|:)\s*["']?(?=[^\s"']*[0-9!@#$%^&*_+=/])[^\s"']{6,}/i, what: 'a password, key or token' }
+];
+
+/** True for a long run of letters and digits that looks random (both letters and digits, 32+ characters). */
+function looksLikeRandomKey(word: string): boolean {
+	return word.length >= 32 && /[A-Za-z]/.test(word) && /\d/.test(word) && !/^[a-z]+(?:-[a-z]+)*$/.test(word);
+}
+
+/**
+ * Why `text` must not be saved as a memory (it looks like a password, API key or token), or undefined when it is fine.
+ * The reason never repeats the secret.
+ */
+export function findSecretInMemory(text: string): string | undefined {
+	for (const p of SECRET_PATTERNS) {
+		if (p.re.test(text)) {
+			return p.what;
+		}
+	}
+	for (const word of text.split(/[^A-Za-z0-9_+/=-]+/)) {
+		if (looksLikeRandomKey(word)) {
+			return 'a long random string (it looks like a key or token)';
+		}
+	}
+	return undefined;
+}
+
+/** The refusal text for a memory that looks like it holds a secret. */
+export function secretRefusal(what: string): string {
+	return `Not saved: the memory looks like it contains ${what}. Passwords, API keys and tokens are never kept in memory. Keep secrets in Settings → Credentials instead.`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Close names (for "not found")
+// ---------------------------------------------------------------------------------------------------------------
+
+function editDistance(a: string, b: string): number {
+	const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+	for (let i = 1; i <= a.length; i++) {
+		let prev = dp[0];
+		dp[0] = i;
+		for (let j = 1; j <= b.length; j++) {
+			const tmp = dp[j];
+			dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+			prev = tmp;
+		}
+	}
+	return dp[b.length];
+}
+
+/** Up to 5 names close to `wanted` (shared words, one contains the other, or a few letters apart), best first. */
+export function closeMemoryNames(wanted: string, names: readonly string[]): string[] {
+	const w = normalizeMemoryName(wanted);
+	if (!w) {
+		return [...names].slice(0, 5);
+	}
+	const words = new Set(w.split('-').filter(x => x.length > 2));
+	const scored = names.map(n => {
+		const shared = n.split('-').filter(x => words.has(x)).length;
+		const contains = n.includes(w) || w.includes(n);
+		const dist = editDistance(w, n);
+		const score = (contains ? 10 : 0) + shared * 3 + (dist <= Math.max(2, Math.floor(w.length / 4)) ? 5 : 0);
+		return { n, score, dist };
+	}).filter(x => x.score > 0);
+	scored.sort((a, b) => b.score - a.score || a.dist - b.dist || a.n.localeCompare(b.n));
+	return scored.slice(0, 5).map(x => x.n);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The store: one scope folder
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The file operations the store needs (the desktop uses the file service, tests a map). */
+export interface IMemoryFileAccess {
+	/** The text of the file, or undefined when it does not exist. */
+	readText(file: URI): Promise<string | undefined>;
+	/** Writes the file (creating its folders). */
+	writeText(file: URI, text: string): Promise<void>;
+	/** Deletes the file (no error when it is already gone). */
+	delete(file: URI): Promise<void>;
+	/** The names of the files directly in `folder`; empty when the folder does not exist. */
+	listFileNames(folder: URI): Promise<string[]>;
+}
+
+export interface IMemoryWriteRequest {
+	readonly action: 'add' | 'update' | 'delete';
+	readonly name: string;
+	readonly description?: string;
+	readonly type?: string;
+	readonly body?: string;
+	/** What the AI or the panel gives as source; replaced by the chat when the write comes from a chat. */
+	readonly source?: string;
+}
+
+export type MemoryWriteResult =
+	| { readonly ok: true; readonly done: 'added' | 'updated' | 'deleted'; readonly memory: IMemoryRecord; readonly indexFile: string; readonly note?: string }
+	| { readonly ok: false; readonly error: string; readonly closeNames?: readonly string[] };
+
+/** The memories of one scope folder. */
+export class MemoryFolderStore {
+
+	constructor(
+		readonly scope: MemoryScope,
+		readonly folder: URI,
+		private readonly files: IMemoryFileAccess,
+		private readonly now: () => Date = () => new Date()
+	) { }
+
+	get indexFile(): URI {
+		return URI.joinPath(this.folder, MEMORY_INDEX_FILE);
+	}
+
+	fileOf(name: string): URI {
+		return URI.joinPath(this.folder, `${name}.md`);
+	}
+
+	/** Every memory file of the folder (newest first). A file that cannot be read is left out. */
+	async list(): Promise<IMemoryRecord[]> {
+		const names = (await this.files.listFileNames(this.folder))
+			.filter(f => /\.md$/i.test(f) && f !== MEMORY_INDEX_FILE && !f.startsWith('.'))
+			.map(f => f.replace(/\.md$/i, ''));
+		const out: IMemoryRecord[] = [];
+		for (const fileName of names) {
+			const memory = await this.readFile(fileName);
+			if (memory) {
+				out.push(memory);
+			}
+		}
+		return sortMemories(out);
+	}
+
+	/** One memory by name (normalized), or undefined. */
+	async read(name: string): Promise<IMemoryRecord | undefined> {
+		const clean = normalizeMemoryName(name);
+		return clean ? this.readFile(clean) : undefined;
+	}
+
+	/** The whole memory file as it is on disk (front matter and text), or undefined. */
+	async readRaw(name: string): Promise<string | undefined> {
+		const clean = normalizeMemoryName(name);
+		return clean ? this.files.readText(this.fileOf(clean)) : undefined;
+	}
+
+	private async readFile(fileName: string): Promise<IMemoryRecord | undefined> {
+		const file = URI.joinPath(this.folder, `${fileName}.md`);
+		let text: string | undefined;
+		try {
+			text = await this.files.readText(file);
+		} catch {
+			return undefined;
+		}
+		if (text === undefined) {
+			return undefined;
+		}
+		const p = parseMemoryFile(text);
+		return {
+			scope: this.scope,
+			name: fileName,
+			description: oneLine(p.description || '') || oneLine(p.body).slice(0, 120),
+			type: isMemoryType(p.type) ? p.type : 'fact',
+			created: p.created || '',
+			updated: p.updated || p.created || '',
+			source: p.source || '',
+			body: p.body,
+			file: file.fsPath
+		};
+	}
+
+	/** Rebuilds `MEMORY.md` from the memory files. */
+	async rebuildIndex(): Promise<void> {
+		const memories = await this.list();
+		await this.files.writeText(this.indexFile, buildMemoryIndex(this.scope, memories));
+	}
+
+	/**
+	 * Adds, updates or deletes one memory and rebuilds the index. Adding a name that exists updates it (never a
+	 * duplicate). A text that looks like a password, key or token is refused. Nothing is written on an error.
+	 */
+	async write(req: IMemoryWriteRequest): Promise<MemoryWriteResult> {
+		const name = normalizeMemoryName(req.name);
+		if (!name) {
+			return { ok: false, error: 'The memory needs a name (letters or digits, e.g. "reply-in-english").' };
+		}
+		const existing = await this.read(name);
+		if (req.action === 'delete') {
+			if (!existing) {
+				const close = closeMemoryNames(name, (await this.list()).map(m => m.name));
+				return { ok: false, error: `No ${this.scope} memory named "${name}". Nothing was deleted.${close.length ? ` Close names: ${close.join(', ')}.` : ''}`, closeNames: close };
+			}
+			await this.files.delete(this.fileOf(name));
+			await this.rebuildIndex();
+			return { ok: true, done: 'deleted', memory: existing, indexFile: this.indexFile.fsPath };
+		}
+		if (req.action !== 'add' && req.action !== 'update') {
+			return { ok: false, error: `Unknown action "${String(req.action)}". Use add, update or delete.` };
+		}
+		if (req.action === 'update' && !existing) {
+			const close = closeMemoryNames(name, (await this.list()).map(m => m.name));
+			return { ok: false, error: `No ${this.scope} memory named "${name}" to update.${close.length ? ` Close names: ${close.join(', ')}.` : ''} Use action "add" to make a new one.`, closeNames: close };
+		}
+		if (req.type !== undefined && req.type !== null && req.type !== '' && !isMemoryType(req.type)) {
+			return { ok: false, error: `Unknown type "${String(req.type)}". Use one of: ${MEMORY_TYPES.join(', ')}.` };
+		}
+		const body = (req.body ?? existing?.body ?? '').replace(/\r\n/g, '\n').trim();
+		const description = oneLine(req.description ?? existing?.description ?? '') || oneLine(body).slice(0, 120);
+		if (!body && !description) {
+			return { ok: false, error: 'The memory is empty: give its text (body) or a description.' };
+		}
+		if (body.length > MEMORY_BODY_MAX_CHARS) {
+			return { ok: false, error: `The memory text is too long (${body.length} characters; at most ${MEMORY_BODY_MAX_CHARS}). Keep a memory to a short note.` };
+		}
+		const secret = findSecretInMemory(`${name}\n${description}\n${body}`);
+		if (secret) {
+			return { ok: false, error: secretRefusal(secret) };
+		}
+		const now = formatMemoryTime(this.now());
+		const memory: IMemoryRecord = {
+			scope: this.scope,
+			name,
+			description,
+			type: isMemoryType(req.type) ? req.type : (existing?.type ?? 'fact'),
+			created: existing?.created || now,
+			updated: now,
+			source: oneLine(req.source ?? '') || existing?.source || 'Unknown',
+			body: body || description,
+			file: this.fileOf(name).fsPath
+		};
+		await this.files.writeText(this.fileOf(name), serializeMemoryFile(memory));
+		await this.rebuildIndex();
+		const note = req.action === 'add' && existing ? `A ${this.scope} memory named "${name}" already existed, so it was updated instead of adding a duplicate.` : undefined;
+		return { ok: true, done: existing ? 'updated' : 'added', memory, indexFile: this.indexFile.fsPath, note };
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// System prompt block
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface IMemoryPromptScope {
+	/** e.g. `User memory` or `Workspace memory of "Demo" (workspace_id DEMO)` */
+	readonly label: string;
+	readonly scope: MemoryScope;
+	readonly folder: string;
+	readonly memories: readonly Pick<IMemoryRecord, 'name' | 'description' | 'updated'>[];
+}
+
+/**
+ * The long-term memory block of the Agent Central system prompt: the rules and the index of each scope (at most
+ * {@link MEMORY_INDEX_MAX_LINES} lines each). With memory off: one line saying so, no index.
+ */
+export function buildMemoryPromptBlock(enabled: boolean, scopes: readonly IMemoryPromptScope[], workspaceNote?: string): string {
+	if (!enabled) {
+		return `=== LONG-TERM MEMORY (OFF) ===
+The user turned off "Use memory" (Agent Central → Memory). Do not read or save memories. If the user asks you to remember or forget something, say that memory is off and that they can turn on "Use memory" in Agent Central → Memory.`;
+	}
+	const parts: string[] = [];
+	for (const s of scopes) {
+		const lines = capMemoryIndexLines(sortMemories(s.memories).map(memoryIndexLine));
+		parts.push(`${s.label} (scope "${s.scope}", folder ${s.folder}, ${s.memories.length} ${s.memories.length === 1 ? 'memory' : 'memories'}):\n${lines.length ? lines.join('\n') : '(none yet)'}`);
+	}
+	if (workspaceNote) {
+		parts.push(workspaceNote);
+	}
+	return `=== LONG-TERM MEMORY ===
+Memories are short notes kept between conversations. User memory: the user's own preferences, used in every workspace. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description).
+1. When a memory looks relevant to the request, read its full text with ${MEMORY_READ_TOOL_ID} (scope + name) before you rely on it.
+2. When the user says "remember ...", "from now on ...", "always ..." or similar, save it with ${MEMORY_WRITE_TOOL_ID} (action "add"; scope "user" for the user's own preferences, "workspace" for this workspace's conventions; a short name like "reply-in-english", a one-line description, a type: preference, correction, decision or fact). Then tell the user what was saved and where (User or Workspace memory, and the file).
+3. When the user says "forget ..." or "don't remember ...", delete the matching memory with ${MEMORY_WRITE_TOOL_ID} (action "delete") and tell the user which memory was deleted.
+4. Before adding, check the indexes: when a memory about the same thing exists, update it (action "update" with its name) instead of adding a second one.
+5. Never save passwords, API keys or tokens (they are refused).
+
+${parts.join('\n\n')}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The service (desktop): both scopes, the "Use memory" switch, the tools and the Memory panel use it
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface IMemoryWorkspaceTarget {
+	readonly folder: URI;
+	/** The workspace's name (its folder name). */
+	readonly name: string;
+	readonly code?: string;
+}
+
+export type MemoryWorkspaceResolution = { readonly ok: true; readonly target: IMemoryWorkspaceTarget } | { readonly ok: false; readonly error: string };
+
+export interface IAgentMemoryService {
+	readonly _serviceBrand: undefined;
+	/** A memory was added, changed or deleted here, or "Use memory" changed. */
+	readonly onDidChange: Event<void>;
+	/** The "Use memory" switch (on by default). */
+	isEnabled(): boolean;
+	setEnabled(enabled: boolean): void;
+	/** The User memory folder. */
+	userFolder(): URI;
+	/**
+	 * The workspace of the Workspace scope: `workspaceId` (code, root ticket ID, name or folder path) when given, else
+	 * the current workspace (the one open in the window, else the first in the Workspaces pane).
+	 */
+	resolveWorkspace(workspaceId?: string): Promise<MemoryWorkspaceResolution>;
+	/** The store of one scope (Workspace: of the resolved workspace). */
+	store(scope: MemoryScope, workspaceId?: string): Promise<{ ok: true; store: MemoryFolderStore; workspace?: IMemoryWorkspaceTarget } | { ok: false; error: string }>;
+	/** Adds / updates / deletes a memory; `chat` (the chat the request came from) becomes its source. */
+	write(scope: MemoryScope, req: IMemoryWriteRequest, workspaceId?: string, chat?: IMemoryChatSource): Promise<MemoryWriteResult>;
+	/** The long-term memory block of the Agent Central system prompt (see {@link buildMemoryPromptBlock}). */
+	buildPromptBlock(workspaceId?: string): Promise<string>;
+	/** Agent Central tells which chat a tool call comes from (so a written memory gets that chat as source). */
+	setChatSourceForCall(callId: string, source: IMemoryChatSource | undefined): void;
+	chatSourceForCall(callId: string): IMemoryChatSource | undefined;
+}
+
+export const IAgentMemoryService = createDecorator<IAgentMemoryService>('agentMemoryService');

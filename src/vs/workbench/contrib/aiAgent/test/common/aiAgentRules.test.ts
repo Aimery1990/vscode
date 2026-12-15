@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { AGENT_CENTRAL_TOOL_IDS } from '../../../centeredChat/common/agentCentralTools.js';
+import { AGENT_CENTRAL_ONLY_TOOL_IDS, AGENT_CENTRAL_TOOL_IDS } from '../../../centeredChat/common/agentCentralTools.js';
 import { anthropicThinkingKind, effortParamsFor, geminiThinkingKind, isEffortKnownUnsupported, isEffortRejection } from '../../common/agentEffort.js';
 import { aiAgentConfigProblems, effectiveAiAgentConfig, parseJsonAnswer, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, IAiAgentGuardContext } from '../../common/aiAgentGuard.js';
@@ -25,8 +25,11 @@ suite('CI-140 AI Agent rules', () => {
 	test('permissions (CI-143): every Agent Central tool is in a permission; only the template write tool is in two; defaults', () => {
 		for (const id of AGENT_CENTRAL_TOOL_IDS) {
 			const perms = permissionsOfTool(id);
-			assert.strictEqual(perms.length, id === 'anyagent_generate_custom_module' ? 2 : 1, `${id} is in ${perms.length} permissions`);
+			// CI-161: the memory tools are Agent Central only (no AI Agent card uses memory)
+			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : id === 'anyagent_generate_custom_module' ? 2 : 1;
+			assert.strictEqual(perms.length, expected, `${id} is in ${perms.length} permissions`);
 		}
+		assert.deepStrictEqual([...AGENT_CENTRAL_ONLY_TOOL_IDS], ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write']);
 		const all = AI_AGENT_PERMISSIONS.flatMap(p => p.tools);
 		assert.deepStrictEqual(all.filter(id => !AGENT_CENTRAL_TOOL_IDS.includes(id)), []);
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.add']);

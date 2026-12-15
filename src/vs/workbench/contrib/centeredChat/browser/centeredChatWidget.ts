@@ -48,6 +48,8 @@ import { AGENT_FOCUS_VIEW_LABELS, AgentFocusView, buildFocusContextBlock, buildF
 import { AgentFocusTracker } from './agentFocusTracker.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import { IAgentMemoryService, IMemoryChatSource, MEMORY_TOOL_IDS } from '../common/agentMemory.js';
+import { AgentMemoryPanel } from './agentMemoryPanel.js';
 
 interface IAttachment {
 	name: string;
@@ -2461,6 +2463,14 @@ export class CenteredChatWidget extends Disposable {
 			this.toggleHistoryDropdown();
 		}));
 
+		// CI-161: Memory button (a text button: the panel lists, edits and deletes the long-term memories)
+		const memoryBtn = append(controls, $('button.centered-chat-header-btn.agent-memory-btn'));
+		append(memoryBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.book)));
+		append(memoryBtn, $('span.centered-chat-header-btn-label', {}, 'Memory'));
+		memoryBtn.title = 'Memory: the notes the AI keeps between chats';
+		memoryBtn.setAttribute('aria-label', 'Memory');
+		memoryBtn.setAttribute('aria-expanded', 'false');
+
 		// Zen Toggle (Collapse) Button
 		const toggleZenBtn = append(controls, $('.centered-chat-popup-zen-btn'));
 		toggleZenBtn.style.cursor = 'pointer';
@@ -2487,6 +2497,28 @@ export class CenteredChatWidget extends Disposable {
 		// Floating History Dropdown Container
 		this.historyDropdown = append(this.element, $('.centered-chat-history-dropdown'));
 		this.historyDropdown.style.display = 'none';
+
+		// CI-161: the Memory panel (over the messages, below the header)
+		const memoryPanel = this.viewDisposables.add(this.instantiationService.createInstance(AgentMemoryPanel, this.element, {
+			openChat: (sessionId: string) => {
+				if (!this.sessions.some(x => x.id === sessionId)) {
+					return false;
+				}
+				this.switchSession(sessionId);
+				return true;
+			},
+			workspaceId: () => this.ticketFocus?.workspaceId,
+			top: () => header.offsetHeight
+		}));
+		this.viewDisposables.add(memoryPanel.onDidChangeOpen(open => {
+			memoryBtn.classList.toggle('open', open);
+			memoryBtn.setAttribute('aria-expanded', String(open));
+		}));
+		this.viewDisposables.add(addDisposableListener(memoryBtn, 'click', e => {
+			e.stopPropagation();
+			this.closeHistoryDropdown();
+			memoryPanel.toggle();
+		}));
 
 		// Close History Dropdown on click outside
 		this.viewDisposables.add(addDisposableListener(this.element, 'click', (e) => {
@@ -2995,6 +3027,7 @@ export class CenteredChatWidget extends Disposable {
 					prompt: clean,
 					apiKey: model.apiKey || '',
 					customUrl: model.cred.customUrl,
+					chatSessionId: webSessionId,
 					cancellationTokenSource: cts,
 					onToken: delta => { reply.text += delta; },
 					web: true,
@@ -4032,6 +4065,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		} catch (err) {
 			console.warn('Failed to retrieve dynamic workspaces for system prompt:', err);
 		}
+		prompt += await this.memoryPromptBlock(web);
 		if (web) {
 			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
 		}
@@ -4043,6 +4077,26 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			prompt += `\n\n${this.pendingFocusPrompt}`;
 		}
 		return prompt;
+	}
+
+	/**
+	 * CI-161: the long-term memory block of the system prompt (User + the workspace's index, or one line when "Use
+	 * memory" is off). Empty when it cannot be built (the chat still works).
+	 */
+	private async memoryPromptBlock(web: boolean): Promise<string> {
+		try {
+			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+			return `\n\n${await memory.buildPromptBlock(web ? undefined : this.ticketFocus?.workspaceId)}`;
+		} catch (err) {
+			console.warn('Failed to build the memory block of the system prompt:', err);
+			return '';
+		}
+	}
+
+	/** CI-161: the system prompt the next message would get (dev command for automated tests). */
+	public getSystemPromptForDev(web = false): Promise<string> {
+		this.ensureSessionsLoaded();
+		return this.getDynamicSystemPrompt(web);
 	}
 
 	/**
@@ -4517,6 +4571,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				prompt,
 				apiKey: apiKey || '',
 				customUrl: cred.customUrl,
+				chatSessionId: sessionId,
 				cancellationTokenSource: cts,
 				onToken,
 				history
@@ -4609,7 +4664,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string): Promise<string> {
 		const formattedArgs = cutForChat(JSON.stringify(args, null, 2));
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 		if (web && !isAgentCentralWebTool(toolId)) {
@@ -4622,6 +4677,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (mismatch) {
 			onToken(`>\n> **Different ticket:** ${mismatch}\n`);
 		}
+		const memorySource = MEMORY_TOOL_IDS.includes(toolId) ? this.memoryChatSource(chatSessionId) : undefined;
+		const memory = memorySource ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
+		memory?.setChatSourceForCall(callId, memorySource);
 		try {
 			const result = await this.languageModelToolsService.invokeTool(
 				{ callId, toolId, parameters: args, context: undefined },
@@ -4656,7 +4714,20 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		} catch (err) {
 			onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
 			return `Tool execution error: ${err.message || String(err)}`;
+		} finally {
+			memory?.setChatSourceForCall(callId, undefined);
 		}
+	}
+
+	/** CI-161: the chat a memory tool call comes from (title and date of that chat), for the memory's source. */
+	private memoryChatSource(sessionId: string | undefined): IMemoryChatSource | undefined {
+		const session = sessionId ? this.sessions.find(s => s.id === sessionId) : undefined;
+		if (!session) {
+			return undefined;
+		}
+		const d = new Date(session.createdAt || Date.now());
+		const pad = (n: number) => String(n).padStart(2, '0');
+		return { sessionId: session.id, title: chatDisplayName(session), date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
 	}
 
 	/** CI-136: the tools Agent Central gives its model; ANYAG-0573: only the read tools in an AnyAgent Web conversation. */
@@ -4676,6 +4747,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		prompt: string;
 		apiKey: string;
 		customUrl?: string;
+		/** CI-161: the chat being answered (a memory written in it gets this chat as source) */
+		chatSessionId?: string;
 		cancellationTokenSource: CancellationTokenSource;
 		onToken: (token: string) => void;
 		/** ANYAG-0573: a conversation from AnyAgent Web (read tools only, no ticket focus of this window) */
@@ -4700,7 +4773,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			effort: 'default',
 			maxSteps: AGENT_CENTRAL_MAX_STEPS
 		}, {
-			invokeTool: async (call, token) => ({ text: await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web) }),
+			invokeTool: async (call, token) => ({ text: await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId) }),
 			onEvent: e => {
 				if (e.kind === 'text_delta') {
 					onToken(e.text);

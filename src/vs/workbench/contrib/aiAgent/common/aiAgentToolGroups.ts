@@ -8,7 +8,7 @@
  * ticked permission IDs in `agentTools` (a flat string list, e.g. ["tickets.read", "templates.read"]).
  *
  * Every Agent Central tool (centeredChat/common/agentCentralTools.ts) is in at least one permission (the tests check
- * it). Only anyagent_generate_custom_module is in two (templates.create and templates.change): which one a call needs
+ * it), except the CI-161 long-term memory tools (AGENT_CENTRAL_ONLY_TOOL_IDS): workflow cards never use memory. Only anyagent_generate_custom_module is in two (templates.create and templates.change): which one a call needs
  * depends on whether the template exists (aiAgentGuard.ts). The model is given only the tools of the ticked
  * permissions and every call is checked again before it runs. A registered tool in no permission is never given to a
  * card (Agent Central still gets it).
