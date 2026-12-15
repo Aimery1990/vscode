@@ -21,11 +21,12 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
-import { agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
+import { agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
-import { AgentStopReason, IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentLoopProvider } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
+import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
@@ -186,6 +187,16 @@ function cutForChat(text: string): string {
 	return text.length > CHAT_TOOL_TEXT_MAX ? `${text.slice(0, CHAT_TOOL_TEXT_MAX)}\n... (${text.length - CHAT_TOOL_TEXT_MAX} more characters not shown here)` : text;
 }
 
+/** CI-140: the provider of an Agent Central model call (CI-160: also of the call that summarizes the chat). */
+function chatLoopProvider(providerId: string, modelId: string, apiKey: string, customUrl?: string): IAgentLoopProvider {
+	const sanitizedModel = modelId.replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
+	const model = sanitizedModel || resolveDefaultModelId(providerId, fallbackModelFor(providerId));
+	const baseUrl = providerId === 'anthropic' || providerId === 'gemini'
+		? undefined
+		: (customUrl || (isOpenAICompatibleProvider(providerId) ? getDefaultBaseUrl(providerId) : undefined));
+	return { providerId, model, apiKey, baseUrl };
+}
+
 const STORAGE_KEY_MODEL_ID = 'anyagent.centeredChat.activeModelId';
 const STORAGE_KEY_SESSIONS = 'anyagent.centeredChat.sessions.v1';
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
@@ -243,6 +254,10 @@ export interface IChatSessionRecord {
 	/** ANYAG-0573: 'web' = the conversation comes from AnyAgent Web (read-only tools) */
 	source?: 'web';
 	messages: IChatMessageRecord[];
+	/** CI-160: the summary of the earlier messages the AI gets instead of them (the messages stay; see agentCentralCompression) */
+	summary?: IChatSummary;
+	/** CI-160: the last compression that failed (shown in the chat with its original error) */
+	summaryFailure?: IChatSummaryFailure;
 }
 
 /** An object entry of a generic field option list. */
@@ -2972,6 +2987,8 @@ export class CenteredChatWidget extends Disposable {
 		const timeout = setTimeout(() => cts.cancel(), 5 * 60_000);
 		(async () => {
 			try {
+				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
+				const history = await this.historyBefore(webSessionId, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl), cts.token);
 				await this.executeLlmStreamRequest({
 					providerId: model.cred.providerId,
 					modelId: model.modelId,
@@ -2981,7 +2998,7 @@ export class CenteredChatWidget extends Disposable {
 					cancellationTokenSource: cts,
 					onToken: delta => { reply.text += delta; },
 					web: true,
-					history: this.historyBefore(webSessionId)
+					history
 				});
 				if (cts.token.isCancellationRequested) {
 					reply.text += '\n\n*(The answer took too long and was stopped.)*';
@@ -3012,6 +3029,12 @@ export class CenteredChatWidget extends Disposable {
 		if (reply && busy) {
 			messages.push({ id: reply.messageId, role: 'assistant', text: reply.text, done: false });
 		}
+		// CI-160: a failed compression is shown on the web above the answer it concerns (the saved answer is not changed)
+		const failure = session.summaryFailure;
+		const failed = failure ? messages[failure.beforeIndex] : undefined;
+		if (failure && failed && failed.role === 'assistant') {
+			messages[failure.beforeIndex] = { ...failed, text: `*${AGENT_CENTRAL_SUMMARY_FAILED_TEXT}*\n\nOriginal error: ${failure.error}\n\n${failed.text}` };
+		}
 		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after) };
 	}
 
@@ -3040,7 +3063,7 @@ export class CenteredChatWidget extends Disposable {
 
 		for (const msg of session.messages) {
 			if (msg.role === 'user') {
-				const userMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-user'));
+				const userMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-user.centered-chat-msg-record'));
 				if (msg.locatorTag) {
 					const locBar = append(userMsg, $('.centered-chat-context-locator-tag-bubble'));
 					locBar.textContent = msg.locatorTag;
@@ -3068,7 +3091,7 @@ export class CenteredChatWidget extends Disposable {
 					this.copyToClipboard(msg.content, copyLabel);
 				};
 			} else {
-				const aiMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-ai'));
+				const aiMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-ai.centered-chat-msg-record'));
 				if (msg.modelBadge) {
 					const aiHeader = append(aiMsg, $('.centered-chat-msg-ai-header'));
 					const modelBadge = append(aiHeader, $('.centered-chat-msg-model-badge'));
@@ -3104,7 +3127,71 @@ export class CenteredChatWidget extends Disposable {
 			}
 		}
 
+		this.renderSummaryMarks(session);
 		this.scrollToBottom();
+	}
+
+	/**
+	 * CI-160: the divider after the last message the AI now gets as a summary ("View summary" shows the summary, Copy
+	 * copies all of it), and the note of a compression that failed (a plain sentence and the original error), placed
+	 * among the message bubbles of `session` (the bubbles marked .centered-chat-msg-record, one per message, in order).
+	 */
+	private renderSummaryMarks(session: IChatSessionRecord): void {
+		const container = this.messagesContainer;
+		if (!container) {
+			return;
+		}
+		for (const old of findDescendants(container, el => el.classList.contains('centered-chat-summary-mark'))) {
+			old.remove();
+		}
+		const records = Array.from(container.children).filter(el => el.classList.contains('centered-chat-msg-record')) as HTMLElement[];
+		const covered = coveredCount(session.summary, session.messages.length);
+		if (covered > 0 && session.summary && records[covered - 1]) {
+			const summaryText = session.summary.text;
+			const mark = $('.centered-chat-summary-mark.centered-chat-summary-divider');
+			const line = append(mark, $('.centered-chat-summary-divider-line'));
+			const label = append(line, $('span.centered-chat-summary-divider-text'));
+			label.textContent = AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT;
+			const viewBtn = append(line, $('button.centered-chat-summary-view-btn')) as HTMLButtonElement;
+			viewBtn.textContent = 'View summary';
+			viewBtn.title = 'Show the summary of the earlier messages that the AI gets instead of them';
+			const panel = append(mark, $('.centered-chat-summary-panel'));
+			panel.style.display = 'none';
+			const pre = append(panel, $('.centered-chat-summary-text'));
+			pre.textContent = summaryText;
+			const panelFooter = append(panel, $('.centered-chat-summary-panel-footer'));
+			const copyBtn = append(panelFooter, $('button.centered-chat-bubble-copy-btn.centered-chat-summary-copy-btn'));
+			copyBtn.title = 'Copy the whole summary';
+			append(copyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
+			const copyLabel = append(copyBtn, $('span'));
+			copyLabel.textContent = 'Copy';
+			copyBtn.onclick = e => {
+				e.stopPropagation();
+				this.copyToClipboard(summaryText, copyLabel);
+			};
+			viewBtn.onclick = e => {
+				e.stopPropagation();
+				const open = panel.style.display === 'none';
+				panel.style.display = open ? '' : 'none';
+				viewBtn.textContent = open ? 'Hide summary' : 'View summary';
+			};
+			records[covered - 1].after(mark);
+		}
+		const failure = session.summaryFailure;
+		if (failure && typeof failure.error === 'string') {
+			const mark = $('.centered-chat-summary-mark.centered-chat-summary-failure');
+			const head = append(mark, $('.centered-chat-summary-failure-text'));
+			append(head, $('span' + ThemeIcon.asCSSSelector(Codicon.warning)));
+			append(head, $('span')).textContent = AGENT_CENTRAL_SUMMARY_FAILED_TEXT;
+			const raw = append(mark, $('.centered-chat-summary-failure-error'));
+			raw.textContent = `Original error: ${failure.error}`;
+			const before = records[failure.beforeIndex];
+			if (before) {
+				before.before(mark);
+			} else if (failure.beforeIndex >= records.length) {
+				container.appendChild(mark);
+			}
+		}
 	}
 
 	/**
@@ -4011,7 +4098,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 
 		// 1. Render User Message Bubble
-		const userMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-user'));
+		const userMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-user.centered-chat-msg-record'));
 		const userHeader = append(userMsg, $('.centered-chat-msg-user-header'));
 		const userBadge = append(userHeader, $('.centered-chat-msg-user-badge'));
 		userBadge.textContent = 'You';
@@ -4349,7 +4436,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const streamSessionDisposables = new DisposableStore();
 
 		// Render AI Message Bubble
-		const aiMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-ai'));
+		const aiMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-ai.centered-chat-msg-record'));
 
 		const aiHeader = append(aiMsg, $('.centered-chat-msg-ai-header'));
 		const modelBadge = append(aiHeader, $('.centered-chat-msg-model-badge'));
@@ -4412,6 +4499,18 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 
 		try {
+			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
+			let summarizing: HTMLElement | undefined;
+			const history = await this.historyBefore(sessionId, chatLoopProvider(cred.providerId, this.activeModelId, apiKey || '', cred.customUrl), cts.token, () => {
+				summarizing = $('span.centered-chat-summarizing');
+				summarizing.textContent = 'Summarizing earlier messages for the AI...';
+				aiContent.insertBefore(summarizing, typingCursor);
+			});
+			summarizing?.remove();
+			const historySession = this.sessions.find(s => s.id === sessionId);
+			if (historySession && sessionId === this.currentSessionId) {
+				this.renderSummaryMarks(historySession);
+			}
 			const request = this.executeLlmStreamRequest({
 				providerId: cred.providerId,
 				modelId: this.activeModelId,
@@ -4420,7 +4519,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				customUrl: cred.customUrl,
 				cancellationTokenSource: cts,
 				onToken,
-				history: this.historyBefore(sessionId)
+				history
 			});
 			// UI-123: Stop ends the answer at once, also while the model has not sent anything yet or a tool is running
 			// (the agent loop returns 'cancelled' without throwing; a tool may take a while to notice the stop)
@@ -4586,19 +4685,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
-		const sanitizedModel = modelId.replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
-		const model = sanitizedModel || resolveDefaultModelId(providerId, fallbackModelFor(providerId));
 		const systemPrompt = await this.getDynamicSystemPrompt(web);
 		const tools = this.chatToolData(web).map(tool => ({
 			name: tool.id,
 			description: tool.modelDescription || tool.userDescription || tool.displayName,
 			inputSchema: tool.inputSchema || { type: 'object', properties: {} }
 		}));
-		const baseUrl = providerId === 'anthropic' || providerId === 'gemini'
-			? undefined
-			: (customUrl || (isOpenAICompatibleProvider(providerId) ? getDefaultBaseUrl(providerId) : undefined));
 		const result = await runAgentLoop(this.requestService, {
-			provider: { providerId, model, apiKey, baseUrl },
+			provider: chatLoopProvider(providerId, modelId, apiKey, customUrl),
 			systemPrompt,
 			userMessage: prompt,
 			history: options.history,
@@ -4623,13 +4717,44 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return result.stopReason;
 	}
 
-	/** CI-146: the earlier turns of a conversation for the model: its messages before the last one (the message being answered). */
-	private historyBefore(sessionId: string | undefined): IAgentHistoryMessage[] {
+	/**
+	 * CI-146: the earlier turns of a conversation for the model: its messages before the last one (the message being
+	 * answered). CI-160: the chat's summary of earlier messages and the newest turns; when the turns after the summary are
+	 * too long, the chat's own model (`provider`, the one answering) first writes the new summary, which is saved with the
+	 * chat. A failure is saved too (the chat shows it) and the newest turns are sent as before. Nothing extra is called
+	 * below the limit.
+	 */
+	private async historyBefore(sessionId: string | undefined, provider: IAgentLoopProvider, token: CancellationToken, onSummarizing?: () => void): Promise<IAgentHistoryMessage[]> {
 		const session = this.sessions.find(s => s.id === sessionId);
 		if (!session || session.messages.length < 2) {
 			return [];
 		}
-		return buildAgentCentralHistory(session.messages.slice(0, -1));
+		const earlier = session.messages.slice(0, -1);
+		const prepared = await prepareAgentCentralHistory(earlier, session.summary, async (systemPrompt, userMessage, t) => {
+			onSummarizing?.();
+			const result = await runAgentLoop(this.requestService, {
+				provider,
+				systemPrompt,
+				userMessage,
+				tools: [],
+				effort: 'default',
+				maxSteps: 1
+			}, { invokeTool: async () => ({ text: 'No tools here.', isError: true }) }, t);
+			if (result.stopReason !== 'done') {
+				throw new Error(result.error || describeStopReason(result.stopReason, result.error));
+			}
+			return result.finalText;
+		}, token);
+		if (prepared.summary) {
+			session.summary = prepared.summary;
+			session.summaryFailure = undefined;
+			this.saveSessions(this.sessions, session.id);
+		} else if (prepared.error) {
+			// shown before the answer to the message being sent (the next message of the chat)
+			session.summaryFailure = { beforeIndex: session.messages.length, error: prepared.error };
+			this.saveSessions(this.sessions, session.id);
+		}
+		return prepared.history;
 	}
 
 	private abortStreaming(): void {

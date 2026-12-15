@@ -63,7 +63,8 @@ export function summarizeToolBlocks(text: string): string {
 	return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function cutMiddle(text: string, max: number): string {
+/** One long turn cut in the middle to `max` characters (with a note). */
+export function cutMiddle(text: string, max: number): string {
 	if (text.length <= max) {
 		return text;
 	}
