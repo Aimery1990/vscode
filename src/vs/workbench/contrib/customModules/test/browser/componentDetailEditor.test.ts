@@ -31,6 +31,11 @@ suite('componentDetailEditor (UI-77)', () => {
 				assert.ok(text.includes(ex), `${type}: syntax ${ex}`);
 			}
 			assert.strictEqual(host.querySelectorAll('.anyag-cdt-step').length, d.pipeline.steps.length);
+			// UI-152: no Input / Processing / ... category chip or fact; Built-in stays
+			const chips = [...host.querySelectorAll('.anyag-cdt-chip')].map(c => c.textContent);
+			assert.ok(!chips.includes(d.category), `${type}: category chip ${d.category}`);
+			assert.ok(chips.includes('Built-in'), `${type}: Built-in chip`);
+			assert.ok(![...host.querySelectorAll('.anyag-cdt-facts dt')].some(dt => dt.textContent === 'Category'), `${type}: Category fact`);
 		}
 	});
 

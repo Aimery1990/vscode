@@ -106,9 +106,7 @@ export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, 
 	const headerText = append(header, $('div.anyag-cdt-header-text'));
 	append(headerText, $('h1.anyag-cdt-title')).textContent = d.name;
 	const chips = append(headerText, $('div.anyag-cdt-chips'));
-	if (d.category) {
-		append(chips, $('span.anyag-cdt-chip', { title: 'Category' })).textContent = d.category;
-	}
+	// UI-152: no Input / Processing / ... category chip; the group chip says what the component is
 	if (d.group) {
 		append(chips, $('span.anyag-cdt-chip', { title: 'Group' })).textContent = d.group;
 	}
@@ -163,7 +161,9 @@ export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, 
 		append(facts, $('dd')).textContent = value;
 	};
 	fact('Type', d.type);
-	fact('Category', d.group && d.category ? `${d.category} (${d.group})` : (d.category || d.group));
+	if (d.group) {
+		fact('Group', d.group);
+	}
 	fact('Use in', d.usableIn.join(', '));
 	fact('Source', d.source);
 

@@ -223,7 +223,7 @@ export class MarketView extends ViewPane {
 		const line = append(item, $('div.anyag-mkt-line'));
 		append(line, $(`span.anyag-mkt-icon${ThemeIcon.asCSSSelector(entry.icon)}`));
 		append(line, $('span.anyag-mkt-name')).textContent = entry.name;
-		append(line, $('span.anyag-mkt-chip.anyag-mkt-category', { title: `Category: ${entry.category}` })).textContent = entry.category;
+		// UI-152: no category chip (Input / Processing / ... meant nothing to users); search still matches it
 		append(line, $('span.anyag-mkt-chip.anyag-mkt-builtin', { title: 'Ships with AnyAgent' })).textContent = 'Built-in';
 
 		// UI-77: the list is a directory; the details open in an editor tab (one tab per component)

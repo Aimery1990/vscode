@@ -50,7 +50,8 @@ suite('componentDetail (UI-77)', () => {
 			const d = getComponentDetail(spec.type);
 			const md = componentDetailToMarkdown(d);
 			assert.ok(md.startsWith(`# ${d.name}\n`), `${spec.type}: title`);
-			for (const part of [d.category, d.group, 'Built-in', d.summary, `**Type**: \``, '**Category**:', '**Use in**:', '**Source**:', d.pipeline.headline, d.variableResolution]) {
+			assert.ok(!md.includes('**Category**') && !md.split('\n').some(l => l.split(' | ').includes(d.category)), `${spec.type}: UI-152 no category chip`);
+			for (const part of [d.group, 'Built-in', d.summary, `**Type**: \``, '**Group**:', '**Use in**:', '**Source**:', d.pipeline.headline, d.variableResolution]) {
 				assert.ok(md.includes(part), `${spec.type}: ${part}`);
 			}
 			for (const i of d.inputs) {

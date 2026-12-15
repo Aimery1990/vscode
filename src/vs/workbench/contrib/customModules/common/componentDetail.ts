@@ -150,7 +150,7 @@ export function componentDetailToMarkdown(d: IComponentDetail): string {
 	const blank = () => { if (out.length && out[out.length - 1] !== '') { out.push(''); } };
 	out.push(`# ${d.name}`);
 	blank();
-	const chips = [d.category, d.group, d.builtIn ? 'Built-in' : ''].filter(c => !!c);
+	const chips = [d.group, d.builtIn ? 'Built-in' : ''].filter(c => !!c); // UI-152: no category chip
 	if (chips.length) {
 		out.push(chips.join(' | '));
 		blank();
@@ -169,7 +169,9 @@ export function componentDetailToMarkdown(d: IComponentDetail): string {
 	}
 	blank();
 	out.push(`- **Type**: ${mdCode(d.type)}`);
-	out.push(`- **Category**: ${d.group && d.category ? `${d.category} (${d.group})` : (d.category || d.group)}`);
+	if (d.group) {
+		out.push(`- **Group**: ${d.group}`);
+	}
 	out.push(`- **Use in**: ${d.usableIn.join(', ')}`);
 	out.push(`- **Source**: ${d.source}`);
 	blank();
