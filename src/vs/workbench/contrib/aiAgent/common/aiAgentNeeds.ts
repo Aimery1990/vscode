@@ -54,10 +54,28 @@ export interface IAiAgentPermissionProblem {
 	readonly scopeFix?: AiAgentScope;
 	/** The full agentTools list to set (ticked + missing). */
 	readonly fixTools: readonly AiAgentPermissionId[];
-	/** One plain paragraph (English) for the card and the tool result. */
+	/** One plain paragraph (English) for the AI (tool results): names, the exact JSON fix. Not shown on the card. */
 	readonly message: string;
+	/** UI-150: the same problem for people (the warning on the card): no JSON, no tool names. */
+	readonly ui: IAiAgentPermissionWarningText;
 	/** The settings to give update_card ({agentTools, agentScope?}). */
 	readonly fixSettings: { readonly agentTools: readonly AiAgentPermissionId[]; readonly agentScope?: AiAgentScope };
+}
+
+/**
+ * UI-150 (ANYAG-0746): the warning on the AI Agent card, for people: a short title, what is wrong (one sentence per
+ * line), the numbered steps to fix it, an optional tip and the label of the one-click fix button. Plain English, no JSON,
+ * no tool names.
+ */
+export interface IAiAgentPermissionWarningText {
+	readonly title: string;
+	/** What is wrong, one sentence per item. */
+	readonly problems: readonly string[];
+	/** "How to fix:" steps, in order. */
+	readonly steps: readonly string[];
+	readonly tip?: string;
+	/** The one-click fix ("Tick the missing permissions" ...); undefined when only the text must change. */
+	readonly fixButton?: string;
 }
 
 const SUBJECT = {
@@ -123,6 +141,29 @@ const CARD_NAMES: readonly { readonly re: RegExp; readonly instead: string; read
 	{ re: /\bbutton_group\b/, instead: 'button_group is the Action Buttons card: an AI Agent cannot wait for a person; put an Action Buttons card in the node' },
 	{ re: /\bDISPLAY\s*\(/, instead: 'DISPLAY is a Python helper of the Python card, not a tool: the AI Agent\'s answer is shown on its card' }
 ];
+
+/** UI-150: card names in plain words (what the name is, and what to do instead). */
+const CARD_NAMES_PLAIN: Readonly<Record<string, { readonly card: string; readonly instead: string }>> = {
+	create_tickets: { card: 'the Create Tickets card', instead: 'let the agent create the ticket itself ("Create tickets"), or put a Create Tickets card in the step instead' },
+	run_tickets: { card: 'the Run Tickets card', instead: 'let the agent run the ticket itself ("Run tickets and workflows"), or put a Run Tickets card in the step instead' },
+	get_outputs: { card: 'the Get Outputs card', instead: 'the agent reads outputs itself with "Read tickets"' },
+	http_request: { card: 'the HTTP Request card', instead: 'an agent cannot call web addresses: put an HTTP Request card in the step instead' },
+	sub_workflow: { card: 'the Call Sub-Workflow card', instead: 'put a Call Sub-Workflow card in the step, or let the agent run the workflow ("Run tickets and workflows")' },
+	button_group: { card: 'the Action Buttons card', instead: 'an agent cannot wait for a person: put an Action Buttons card in the step instead' },
+	display: { card: 'a helper of the Python card', instead: 'the agent\'s answer is shown on its card, nothing else is needed' }
+};
+
+/** UI-150: what a permission lets the agent do, as words after "asks it to". */
+const PERMISSION_VERBS: Readonly<Record<AiAgentPermissionId, string>> = {
+	'tickets.read': 'read tickets', 'tickets.create': 'create tickets', 'tickets.change': 'change tickets', 'tickets.delete': 'delete tickets',
+	'tickets.run': 'run tickets or workflows', 'templates.read': 'read templates', 'templates.create': 'create templates', 'templates.change': 'change templates',
+	'templates.delete': 'delete templates', 'workspaces.read': 'use other workspaces', 'workspaces.add': 'add workspaces'
+};
+
+/** "a", "a and b", "a, b and c". */
+function listWords(items: readonly string[]): string {
+	return items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
 
 const ALL_TOOL_NAMES: readonly { readonly tool: string; readonly permissions: readonly AiAgentPermissionId[] }[] = (() => {
 	const map = new Map<string, AiAgentPermissionId[]>();
@@ -281,11 +322,53 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 		parts.push(`In a workflow node the agent has no ticket of its own, so "Tickets the agent may change" must be "Whole workspace" (agentScope "workspace"); now it is "${scope}", which allows no ticket changes.`);
 	}
 	const fixSettings = { agentTools: fixTools, ...(scopeFix ? { agentScope: scopeFix } : {}) };
+	const ui = permissionWarningText(goal, rules, missing, cardNames, scopeFix, scope);
 	const how = nodeId !== undefined
 		? `Fix: anyagent_edit_workflow update_card ${JSON.stringify({ node: nodeId, card: cardTitle, settings: fixSettings })}`
 		: `Fix: tick ${fixTools.map(id => `"${permissionById(id)?.label ?? id}"`).join(', ')} under "Tools the agent may use"${scopeFix ? ' and set "Tickets the agent may change" to "Whole workspace"' : ''} (settings ${JSON.stringify(fixSettings)})`;
 	parts.push(`${how}${missing.includes('tickets.create') ? '. To make a document ticket from a template, a Create Tickets card (type create_tickets: wfTicketType = the template id, wfTicketTitle, wfTicketParams = its Inputs) is simpler and more reliable than an AI Agent; an AI Prompt card before it can write the text' : ''}.`);
-	return { missing, needs, cardNames, scopeFix, fixTools, fixSettings, message: parts.join(' ') };
+	return { missing, needs, cardNames, scopeFix, fixTools, fixSettings, message: parts.join(' '), ui };
+}
+
+const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = { ticket: 'This ticket', children: 'This ticket and its children', workspace: 'Whole workspace' };
+
+/** UI-150: the people-facing text of the warning (see IAiAgentPermissionWarningText). */
+function permissionWarningText(goal: string, rules: string, missing: readonly AiAgentPermissionId[], cardNames: readonly IAiAgentCardNameUse[], scopeFix: AiAgentScope | undefined, scope: AiAgentScope): IAiAgentPermissionWarningText {
+	const problems: string[] = [];
+	const steps: string[] = [];
+	if (missing.length > 0) {
+		// which text asks for it: the goal (or both), else the rules
+		const inGoal = new Set<AiAgentPermissionId>([...aiAgentNeededPermissions(goal).map(n => n.permission), ...aiAgentCardNameUses(goal).flatMap(c => c.permission ? [c.permission] : [])]);
+		const fromGoal = missing.filter(id => inGoal.has(id));
+		const fromRules = missing.filter(id => !inGoal.has(id));
+		for (const [who, ids] of [['The goal', fromGoal], ['The rules', fromRules]] as const) {
+			if (ids.length === 0) {
+				continue;
+			}
+			const labels = ids.map(id => `"${permissionById(id)?.label ?? id}"`);
+			problems.push(`${who} ${who === 'The goal' ? 'asks' : 'ask'} it to ${listWords(ids.map(id => PERMISSION_VERBS[id] ?? id))}, but ${listWords(labels)} ${ids.length === 1 ? 'is' : 'are'} not ticked.`);
+		}
+		const labels = missing.map(id => `"${permissionById(id)?.label ?? id}"`);
+		steps.push(`Under "Tools the agent may use", tick ${listWords(labels)}.`);
+	}
+	if (scopeFix) {
+		problems.push(`In a workflow step the agent has no ticket of its own, so it can change tickets only when "Tickets the agent may change" is "${SCOPE_WORDS[scopeFix]}". Now it is "${SCOPE_WORDS[scope]}".`);
+		steps.push(`Set "Tickets the agent may change" to "${SCOPE_WORDS[scopeFix]}".`);
+	}
+	for (const c of cardNames) {
+		const plain = CARD_NAMES_PLAIN[c.name.toLowerCase()] ?? { card: 'a card', instead: c.instead };
+		problems.push(`The text names ${c.name}, which is ${plain.card}, not something the agent can use.`);
+		steps.push(`Change the text that names ${c.name}: ${plain.instead}.`);
+	}
+	const title = missing.length > 1 ? 'This agent is missing permissions'
+		: missing.length === 1 ? 'This agent is missing a permission'
+			: scopeFix ? 'This agent cannot change tickets here'
+				: 'The goal names a card as if it were a tool';
+	const fixButton = missing.length > 0 && scopeFix ? 'Tick the missing permissions and set Whole workspace'
+		: missing.length > 0 ? 'Tick the missing permissions'
+			: scopeFix ? 'Set Whole workspace' : undefined;
+	const tip = missing.includes('tickets.create') ? 'Tip: to make a document ticket from a template, a Create Tickets card is simpler than an AI Agent. An AI Prompt card before it can write the text.' : undefined;
+	return { title, problems, steps, ...(tip ? { tip } : {}), ...(fixButton ? { fixButton } : {}) };
 }
 
 /**

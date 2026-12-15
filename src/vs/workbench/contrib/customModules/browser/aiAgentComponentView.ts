@@ -310,8 +310,11 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	scopeSelect.disabled = ro;
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
 
-	// CI-167: the same warning anyagent_edit_workflow gives (agent_missing_permission), on the card
-	const permWarning = append(root, $('div.ai-agent-permission-warning', { role: 'status', 'data-role': 'ai-agent-permission-warning', style: 'display: none; gap: 6px; align-items: flex-start; font-size: 11.5px; line-height: 1.45; padding: 6px 8px; border-radius: 4px; border: 1px solid var(--vscode-editorWarning-foreground, #d7ba7d); color: var(--vscode-foreground);' }));
+	// CI-167: the same problem anyagent_edit_workflow reports (agent_missing_permission), on the card. UI-150: for people:
+	// the warning icon and a short title on the first row, then the body over the full width (what is wrong, the
+	// numbered steps, a tip, the one-click fix); long words wrap, nothing runs out of the box. No JSON here: the AI gets
+	// the full message with the exact fix in the tool results.
+	const permWarning = append(root, $('div.ai-agent-permission-warning', { role: 'status', 'data-role': 'ai-agent-permission-warning', style: 'display: none; flex-direction: column; gap: 4px; box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word; font-size: 11.5px; line-height: 1.45; padding: 6px 8px; border-radius: 4px; border: 1px solid var(--vscode-editorWarning-foreground, #d7ba7d); color: var(--vscode-foreground);' }));
 	refreshPermissionWarning = () => {
 		const problem = aiAgentPermissionProblem({
 			agentGoal: config.agentGoal ?? fb.agentGoal,
@@ -321,12 +324,48 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		}, !!options.inWorkflowNode, options.cardTitle || 'AI Agent');
 		clearNode(permWarning);
 		permWarning.style.display = problem ? 'flex' : 'none';
-		if (problem) {
-			append(permWarning, $(`span${ThemeIcon.asCSSSelector(Codicon.warning)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #d7ba7d); flex: none; margin-top: 1px;' }));
-			const body = append(permWarning, $('span.ai-agent-permission-warning-text'));
-			body.textContent = problem.message;
-			permWarning.setAttribute('data-missing', problem.missing.join(','));
+		if (!problem) {
+			permWarning.removeAttribute('data-missing');
+			return;
 		}
+		const text = problem.ui;
+		const head = append(permWarning, $('div.ai-agent-permission-warning-head', { style: 'display: flex; align-items: flex-start; gap: 6px; min-width: 0;' }));
+		// the icon stays on the title's first line when the title wraps
+		append(head, $(`span.ai-agent-permission-warning-icon${ThemeIcon.asCSSSelector(Codicon.warning)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #d7ba7d); flex: none; margin-top: 1px;' }));
+		append(head, $('span.ai-agent-permission-warning-title', { style: 'font-weight: 600; min-width: 0;' }, text.title));
+		const body = append(permWarning, $('div.ai-agent-permission-warning-body', { style: 'display: flex; flex-direction: column; gap: 2px; min-width: 0;' }));
+		for (const line of text.problems) {
+			append(body, $('div.ai-agent-permission-warning-problem', undefined, line));
+		}
+		if (text.steps.length > 0) {
+			append(body, $('div.ai-agent-permission-warning-steps-title', { style: 'font-weight: 600; margin-top: 4px;' }, 'How to fix:'));
+			text.steps.forEach((step, i) => append(body, $('div.ai-agent-permission-warning-step', undefined, `${i + 1}. ${step}`)));
+		}
+		if (text.tip) {
+			append(body, $('div.ai-agent-permission-warning-tip', { style: `${HINT_STYLE} margin-top: 4px;` }, text.tip));
+		}
+		if (text.fixButton && !ro) {
+			const row = append(body, $('div.ai-agent-permission-warning-actions', { style: 'display: flex; flex-wrap: wrap; margin-top: 6px; min-width: 0;' }));
+			const fix = append(row, accButton(text.fixButton, 'secondary', { small: true, className: 'ai-agent-permission-fix-btn', attrs: { title: problem.scopeFix ? 'Ticks the missing permissions under "Tools the agent may use" and sets "Tickets the agent may change" to "Whole workspace".' : 'Ticks the missing permissions under "Tools the agent may use".' } }));
+			fix.style.maxWidth = '100%';
+			fix.style.whiteSpace = 'normal';
+			fix.style.textAlign = 'left';
+			fix.style.height = 'auto'; // a long label may wrap at a narrow width (the shared small button is one line high)
+			fix.style.minHeight = '24px';
+			fix.style.padding = '3px 10px';
+			fix.onclick = ev => {
+				ev.preventDefault();
+				config.agentTools = [...problem.fixTools];
+				refresh();
+				emit('agentTools');
+				if (problem.scopeFix) {
+					config.agentScope = problem.scopeFix;
+					scopeSelect.value = problem.scopeFix;
+					emit('agentScope');
+				}
+			};
+		}
+		permWarning.setAttribute('data-missing', problem.missing.join(','));
 	};
 	refreshPermissionWarning();
 

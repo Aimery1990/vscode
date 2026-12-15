@@ -4368,6 +4368,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					append(agentBox, $('div.acc-section-subtitle', { style: 'margin-top: 0;' }, 'Give the agent a goal. The agent works on its own over several steps with the tools you tick, then answers. Run the card on a ticket to see the steps.'));
 					const cardChoices = fields.slice(0, fIdx).filter(f => f.id !== 'title' && f.id !== 'description').map(f => f.label || f.id).filter(Boolean);
 					const formMount = append(agentBox, $('div'));
+					let agentSaveTimer: ReturnType<typeof setTimeout> | undefined;
 					const renderAgentForm = (modelChoices: readonly IAiAgentModelChoice[], defaultModelLabel: string | undefined) => {
 						clearNode(formMount);
 						renderAiAgentConfigForm(formMount, pickAiAgentConfig(field), next => {
@@ -4376,6 +4377,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								Reflect.set(field, key, val === '' ? undefined : val);
 							}
 							this._syncDraft();
+							// UI-150: auto-saved like the other settings (CI-87); typing in the goal saves once it pauses
+							if (agentSaveTimer) { clearTimeout(agentSaveTimer); }
+							agentSaveTimer = setTimeout(() => { agentSaveTimer = undefined; this._persistCurrentModule().catch(() => { }); }, 400);
 						}, { cardChoices, modelChoices, defaultModelLabel, inWorkflowNode: this.input instanceof CustomModuleSchemaEditorInput && !!this.input.isFlowchartNodeMode, cardTitle: field.label || field.id });
 					};
 					renderAgentForm([], undefined);
