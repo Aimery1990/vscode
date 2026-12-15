@@ -17,6 +17,8 @@ import { ICustomField, ICustomModule, IEntityPersistenceService, generateSmartPy
 import { IWorkflowExecutionService, IWorkflowResumeOptions, IWorkflowResumeOutcome, IWorkflowStopOutcome, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
 import { ISubWorkflowCallChain, SubWorkflowCallGraphRoot, checkSubWorkflowCall, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, findSubWorkflowCallCycle, findTemplateByTicketType, formatSubWorkflowCycleError, subWorkflowCallFrame, withSubWorkflowCallParentRun } from '../common/subWorkflowCallGraph.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
+import { findTicketTypeTemplate } from '../../customModules/common/ticketTypeChoice.js';
+import { inputNamesOf, inputsFromRunContext } from '../../customModules/common/selfContainedInputs.js';
 import { ITicketCreateOptions, ITicketGetResult, ITicketRunResult, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 import { ITicketRunActivityService, workflowTicketFolder } from '../common/ticketRunActivity.js';
 import { WorkflowRunRecorder } from './ticketRunActivityService.js';
@@ -3054,6 +3056,32 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 	}
 
+
+	/**
+	 * CI-159: CREATE_TICKETS in a workflow fills the new ticket's Inputs from the run's own variables of the same names:
+	 * only Inputs the new ticket's template declares, only those the call's params do not give, never the built-in
+	 * ticket values ({title}, {description}, ...). See inputsFromRunContext. Mutates `opts`; never throws.
+	 */
+	private async _fillNewTicketInputsFromRun(run: IWorkflowExecutionRun, opts: IRpcTicketCreateOptions, nodeId: string): Promise<void> {
+		try {
+			const workspace = opts.workspaceUri ? (typeof opts.workspaceUri === 'string' ? URI.parse(opts.workspaceUri) : opts.workspaceUri) : undefined;
+			const template = findTicketTypeTemplate(await this.customModulesService.getCustomModules(workspace), String(opts.ticketType ?? ''));
+			const given = { ...(isWorkflowRecord(opts.parameters) ? opts.parameters : {}), ...(isWorkflowRecord(opts.fieldValues) ? opts.fieldValues : {}) };
+			const fromRun = inputsFromRunContext(inputNamesOf(template?.fields), given, run.contextVariables ?? {});
+			const names = Object.keys(fromRun);
+			if (!names.length) {
+				return;
+			}
+			opts.parameters = { ...(isWorkflowRecord(opts.parameters) ? opts.parameters : {}), ...fromRun };
+			if (isWorkflowRecord(opts.fieldValues)) {
+				opts.fieldValues = { ...opts.fieldValues, ...fromRun };
+			}
+			this._emitLog(run, 'info', `[CREATE_TICKETS] Inputs of the new ticket filled from this run's variables: ${names.join(', ')}`, { nodeId });
+		} catch (err) {
+			this.logService.warn('[WorkflowExecution] could not read the new ticket\'s Inputs', err);
+		}
+	}
+
 	private _fastPreviewString(val: unknown, maxLen: number = 180): string {
 		if (val === undefined) { return 'undefined'; }
 		if (val === null) { return 'null'; }
@@ -5727,6 +5755,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				// CI-155: the Ticket Path is relative to the run folder when the workflow has one ("." = the run folder)
 				opts.workspaceUri = run.runFolderUri ? URI.parse(run.runFolderUri) : workflowDir;
 
+				// CI-159: the new ticket's Inputs the call does not give are filled from this run's variables of the same names
+				await this._fillNewTicketInputsFromRun(run, opts, node.id);
 				const createParamKeys = Object.keys(opts.parameters || {});
 				const createParamSummary = createParamKeys.length > 0
 					? createParamKeys.map(k => `${k}=${this._fastPreviewString(opts.parameters?.[k], 80)}`).join(', ')
@@ -8302,6 +8332,8 @@ finally:
 				}
 				// CI-155: the Ticket Path is relative to the run folder when the workflow has one ("." = the run folder)
 				opts.workspaceUri = run.runFolderUri ? URI.parse(run.runFolderUri) : workflowDir;
+				// CI-159: the new ticket's Inputs the call does not give are filled from this run's variables of the same names
+				await this._fillNewTicketInputsFromRun(run, opts, node.id);
 				const createParamKeys = Object.keys(opts.parameters || {});
 				const createParamSummary = createParamKeys.length > 0
 					? createParamKeys.map(k => `${k}=${this._fastPreviewString(opts.parameters?.[k], 80)}`).join(', ')
