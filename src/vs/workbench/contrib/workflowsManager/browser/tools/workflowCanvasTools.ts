@@ -11,7 +11,7 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
-import { ITicketTypeTemplate } from '../../../customModules/common/ticketTypeChoice.js';
+import { findTicketTypeTemplate, ITicketTypeTemplate } from '../../../customModules/common/ticketTypeChoice.js';
 import { TicketWorklogStorage } from '../../../workspacesExplorer/browser/ticketWorklogStorage.js';
 import { readCanvasLock } from '../../common/workflowCanvasLock.js';
 import { IWorkflowIOContract } from '../../common/workflowExecutionModel.js';
@@ -23,6 +23,9 @@ import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../.
 import { guardCanvasWrite, reportBlockedCanvasWrite } from '../workflowCanvasLockGuard.js';
 import { WORKFLOW_ICON } from '../../common/workflowIcon.js';
 import { serializeFlowchart } from '../../common/workflowTransientFields.js';
+import { ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
+import { setTemplateSource, templateSourceOf } from '../../../customModules/common/templateVersions.js';
+import { collectCreateTicketsUses, findWorkflowUndefinedVariables, ICreateTicketsUse, planTemplateInputs, runVariablesBefore, templateFillInfo, templateUpdateSentence, UNDEFINED_WORKFLOW_VARIABLES_SUGGESTION } from '../../common/workflowTemplateInputs.js';
 
 /*
  * CI-144 (ANYAG-0628): the AI reads, builds and changes a workflow's canvas:
@@ -57,6 +60,42 @@ export interface IWorkflowCanvasToolDeps {
 	readonly checkCallCycle?: (root: SubWorkflowCallGraphRoot, contextUri: string, workspaceUri: URI) => Promise<string | undefined>;
 	/** CI-154: the templates of a workspace (global + its own): a card's Ticket Type is stored as the template id. */
 	readonly listTicketTypes?: (workspaceUri: URI) => Promise<readonly ITicketTypeTemplate[]>;
+	/** CI-164: the templates Create Tickets reads, to give them the Inputs their cards use (see IWorkflowTemplateStore). */
+	readonly templates?: IWorkflowTemplateStore;
+}
+
+/** CI-164: the templates of a workspace as Create Tickets reads them (a workspace copy wins), and saving them. */
+export interface IWorkflowTemplateStore {
+	/** Every template of the workspace (ICustomModulesService.getCustomModules). */
+	list(workspaceUri: URI): Promise<ICustomModule[]>;
+	/** Saves the full list (ICustomModulesService.saveCustomModules, an explicit save: the old version goes to the Version History). */
+	save(templates: ICustomModule[], workspaceUri: URI): Promise<void>;
+	/** The template's file and its Version History folder (ICustomModulesService.getTemplateSaveLocation). */
+	location(template: ICustomModule, workspaceUri: URI): Promise<{ readonly file: URI; readonly historyDir: URI }>;
+}
+
+interface ITemplateUpdated {
+	readonly template: string;
+	readonly name: string;
+	readonly inputs_added: { readonly name: string; readonly used_by: readonly string[] }[];
+	readonly created_inputs_card: boolean;
+	/** The kept copy of the template before the change (a file of its Version History). */
+	readonly backup?: string;
+	readonly created_by: string[];
+	readonly filled_from_workflow_variables: string[];
+	readonly given_by_create_tickets_params: string[];
+	readonly new_tickets_need_values: string[];
+	readonly message: string;
+}
+
+interface ITemplateNotUpdated {
+	readonly template: string;
+	readonly reason: string;
+}
+
+function stamp(d: Date): string {
+	const p = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
 /**
@@ -240,7 +279,9 @@ const EDIT_DESCRIPTION = [
 	'SKELETON: when the user asks only for the flow / the frame / the logic, add nodes with a title and a description and link them, without cards; the cards can be added later.',
 	'Link conditions: no condition on all outgoing links of a node = they all run at the same time; "fail" / "no" / "reject" / "false" = only when the node before failed or was rejected (the error branch); "yes" / "ok" / "always" / "success" / "true" / "pass" / "continue" always pass; other text is a Python expression over the variables, e.g. "attempt < 3". A loop is a link back to an earlier node: give it an exit (a conditioned link out, e.g. "attempt >= 3") and a conditioned link back (e.g. "attempt < 3").',
 	'IMPORTANT run rule: a run waits for a person ONLY at an Action Buttons card (type button_group); a node title or description never makes it wait (a step titled "Manager review" without buttons runs straight through). Where a person must approve or confirm, add an Action Buttons card to that step, e.g. {"op": "add_card", "node": "review", "type": "button_group", "title": "Review", "settings": {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "Approve the release?"}}, and branch with link conditions @review == \'Approve\' / @review == \'Reject\'. The card setting "Let the AI press these buttons" (allowAiPress) is the user\'s choice (default off) and cannot be set by the AI.',
-	'Returns: done (what each operation did), created (the ids of new nodes, links and cards with their variables), moved_down_to_avoid_overlap (nodes pushed down because a node above grew), the nodes and links after the change, and warnings (no Start, unreachable nodes, dead ends, loops without an exit or without conditions, steps that say a person must act but have no Action Buttons card, cards missing a required setting, two cards with the same variable, and the problems that stop every run before it starts: more than one Output node (multiple_outputs), no single first step for the Inputs (unclear_input), a Sub-Workflow calling itself (sub_workflow_cycle)). Fix the warnings that are mistakes with another call; a warning that says "A run will NOT start" is always a mistake.'
+	'TICKETS THIS WORKFLOW CREATES MUST RUN ON THEIR OWN: after the canvas is saved, every template a Create Tickets card (wfTicketType) or a Python CREATE_TICKETS(ticket_type="...") call names is checked: the {variables} its runnable cards (AI Agent, AI Prompt, Python, ...) use that no Input or card of the template defines are added to the template\'s Inputs card (the Inputs card is created when the template has none; existing Inputs, their defaults and all other template data stay as they are; the old version is kept in the template\'s Version History). Only templates this workflow uses are checked; a complete template is not written. A template whose card reads a part of a value nothing defines ({x.y}) is not changed and is listed in templates_not_updated. When the workflow has a variable with the same name (a workflow Input, a card variable or node variable of an earlier step), Create Tickets fills the new ticket\'s Input from it when it runs; otherwise give the value in the Create Tickets params (wfTicketParams) or add a workflow Input with that name.',
+	'The workflow\'s own cards are checked too: {variables} that nothing in the workflow sets (no workflow Input, card, card variable, node variable, Python assignment or built-in value such as {title}) are listed in undefined_variables; nothing is changed for them (the right value cannot be guessed) and they are not an error.',
+	'Returns: done (what each operation did), created (the ids of new nodes, links and cards with their variables), moved_down_to_avoid_overlap (nodes pushed down because a node above grew), the nodes and links after the change, and warnings (no Start, unreachable nodes, dead ends, loops without an exit or without conditions, steps that say a person must act but have no Action Buttons card, cards missing a required setting, two cards with the same variable, and the problems that stop every run before it starts: more than one Output node (multiple_outputs), no single first step for the Inputs (unclear_input), a Sub-Workflow calling itself (sub_workflow_cycle)). Fix the warnings that are mistakes with another call; a warning that says "A run will NOT start" is always a mistake. When templates were checked: templates_updated [{template, name, inputs_added [{name, used_by}], created_inputs_card, backup (the kept old version), created_by, filled_from_workflow_variables, given_by_create_tickets_params, new_tickets_need_values, message}], templates_not_updated [{template, reason}] and tell_the_user (plain sentences: tell the user what was added to which template and which values the new tickets still need). undefined_variables [{node, node_id, card, names}] with undefined_variables_suggestion.'
 ].join('\n');
 
 export class EditWorkflowTool implements IToolImpl {
@@ -383,6 +424,9 @@ export class EditWorkflowTool implements IToolImpl {
 			}
 			await this._log(target, params?.worklog_record, result.done);
 			const warnings = await canvasWarnings(this.deps, target, next);
+			// CI-164: the tickets this workflow creates must run on their own; the workflow's own cards' unknown names are listed
+			const templates = await this._completeCreatedTicketTemplates(target, next);
+			const undefinedVariables = findWorkflowUndefinedVariables(next);
 			const summary = {
 				success: true,
 				ticket_id: target.ticketId,
@@ -393,12 +437,93 @@ export class EditWorkflowTool implements IToolImpl {
 				...(result.moved.length ? { moved_down_to_avoid_overlap: result.moved } : {}),
 				nodes: next.nodes.map(n => ({ id: String(n.id), title: String(n.label), shape: n.type === 'diamond' ? 'decision' : n.type === 'circle' ? String(n.label).trim().toLowerCase() === 'start' ? 'start' : 'end' : 'step', cards: Array.isArray(n.pipeline) ? n.pipeline.length : 0, size: { width: Math.round(Number(n.width)), height: Math.round(Number(n.height)) }, ...(typeof n.description === 'string' ? { description: n.description } : {}) })),
 				links: next.links.map(l => ({ id: String(l.id), from: String(l.from), to: String(l.to), ...(typeof l.label === 'string' && l.label ? { condition: l.label } : {}) })),
-				warnings
+				warnings,
+				...(templates.updated.length ? { templates_updated: templates.updated } : {}),
+				...(templates.notUpdated.length ? { templates_not_updated: templates.notUpdated } : {}),
+				...(undefinedVariables.length ? { undefined_variables: undefinedVariables, undefined_variables_suggestion: UNDEFINED_WORKFLOW_VARIABLES_SUGGESTION } : {}),
+				...(templates.updated.length || templates.notUpdated.length ? { tell_the_user: [...templates.updated.map(t => t.message), ...templates.notUpdated.map(t => t.reason)].join(' ') } : {})
 			};
-			return toolResult(summary, `Changed workflow ${target.ticketId}: ${result.done.length} operation(s), ${next.nodes.length} node(s), ${next.links.length} link(s)${warnings.length ? `, ${warnings.length} warning(s)` : ''}`);
+			return toolResult(summary, `Changed workflow ${target.ticketId}: ${result.done.length} operation(s), ${next.nodes.length} node(s), ${next.links.length} link(s)${warnings.length ? `, ${warnings.length} warning(s)` : ''}${templates.updated.length ? `, Inputs added to ${templates.updated.length} template(s)` : ''}`);
 		} catch (err) {
 			return toolError(`${errorText(err)} Nothing was changed.`);
 		}
+	}
+
+	/**
+	 * CI-164: every template a Create Tickets step of the saved canvas names gets the Inputs its runnable cards use but
+	 * no Input or card defines (planTemplateInputs, the CI-159 rules), saved with an explicit save so the old version is
+	 * kept in its Version History. Only templates this workflow uses are read; a template that is complete is not
+	 * written. A template whose card reads a part of an undefined value ({x.y}) is not changed (reported). Never throws.
+	 */
+	private async _completeCreatedTicketTemplates(target: IWorkflowTarget, next: unknown): Promise<{ updated: ITemplateUpdated[]; notUpdated: ITemplateNotUpdated[] }> {
+		const updated: ITemplateUpdated[] = [];
+		const notUpdated: ITemplateNotUpdated[] = [];
+		const store = this.deps.templates;
+		const uses = collectCreateTicketsUses(next);
+		if (!store || !uses.length) {
+			return { updated, notUpdated };
+		}
+		let modules: ICustomModule[];
+		try {
+			modules = await store.list(target.workspaceUri);
+		} catch (err) {
+			return { updated, notUpdated: [{ template: uses.map(u => u.ticketType).join(', '), reason: `The templates could not be read, so the Inputs of the tickets this workflow creates were not checked. Original error: ${errorText(err)}` }] };
+		}
+		const groups = new Map<ICustomModule, ICreateTicketsUse[]>();
+		for (const use of uses) {
+			const mod = findTicketTypeTemplate(modules, use.ticketType);
+			if (mod && !isWorkflowTicketType(mod.id) && !isSubWorkflowTicketType(mod.id)) {
+				groups.set(mod, [...(groups.get(mod) ?? []), use]);
+			}
+		}
+		const { fileService } = this.deps;
+		for (const [mod, group] of groups) {
+			const plan = planTemplateInputs(mod.fields);
+			if (plan.refused) {
+				notUpdated.push({ template: mod.id, reason: `Template "${mod.name || mod.id}" was not changed: ${plan.refused} Fix the template with anyagent_generate_custom_module.` });
+				continue;
+			}
+			if (!plan.fields) {
+				continue;
+			}
+			try {
+				const loc = await store.location(mod, target.workspaceUri);
+				const listHistory = async () => (await fileService.exists(loc.historyDir)) ? ((await fileService.resolve(loc.historyDir)).children ?? []).filter(c => !c.isDirectory && /^v\d+_.*\.ya?ml$/.test(c.name)).map(c => c.name) : [];
+				const before = new Set(await listHistory());
+				const oldContent = (await fileService.exists(loc.file)) ? (await fileService.readFile(loc.file)).value : undefined;
+				const changed: ICustomModule = { ...JSON.parse(JSON.stringify(mod)), fields: plan.fields };
+				const source = templateSourceOf(mod);
+				if (source) {
+					setTemplateSource(changed, source); // a workspace copy is saved back to that copy
+				}
+				const all = modules.map(m => m === mod ? changed : m);
+				await store.save(all, target.workspaceUri);
+				modules = all;
+				let backup = (await listHistory()).find(n => !before.has(n));
+				if (!backup && oldContent) {
+					// the save kept no copy (e.g. the file had been changed by hand since its last version): keep one here
+					backup = `v${typeof mod.version === 'number' ? mod.version : 1}_${stamp(new Date())}.yaml`;
+					await fileService.writeFile(URI.joinPath(loc.historyDir, backup), oldContent);
+				}
+				const names = plan.inputsAdded.map(a => a.name);
+				const fill = templateFillInfo(names, group.map(u => ({ runVariables: runVariablesBefore(next, u.nodeId, u.stepIndex), givenParams: u.givenParams })));
+				updated.push({
+					template: mod.id,
+					name: mod.name || mod.id,
+					inputs_added: plan.inputsAdded,
+					created_inputs_card: plan.createdInputsCard,
+					...(backup ? { backup: URI.joinPath(loc.historyDir, backup).fsPath } : {}),
+					created_by: group.map(u => `${u.nodeTitle} / ${u.card}`),
+					filled_from_workflow_variables: fill.fromRun,
+					given_by_create_tickets_params: fill.fromParams,
+					new_tickets_need_values: fill.needValues,
+					message: templateUpdateSentence(mod.name || mod.id, names, fill, plan.createdInputsCard, !!backup)
+				});
+			} catch (err) {
+				notUpdated.push({ template: mod.id, reason: `Template "${mod.name || mod.id}" needs Inputs for ${plan.inputsAdded.map(a => `{${a.name}}`).join(', ')}, but it could not be saved, so it was not changed. Original error: ${errorText(err)}` });
+			}
+		}
+		return { updated, notUpdated };
 	}
 
 	/** A Sub-Workflow keeps its canvas in its definition: nodes, links and the inputs / outputs they give, plus the ticket.md summary. */

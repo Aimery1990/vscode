@@ -104,7 +104,13 @@ export function changesFromToolResult(tool: string, args: Readonly<Record<string
 			// CI-144: the workflow canvas of a ticket
 			const id = str(r.ticket_id) ?? str(args.ticket_id);
 			const n = Array.isArray(r.done) ? r.done.length : 0;
-			return id ? [ticket('changed', id, tool, undefined, `workflow canvas (${n} change${n === 1 ? '' : 's'})`)] : [];
+			// CI-164: the templates its Create Tickets steps use that got the Inputs their cards need
+			const templates: IAiAgentChange[] = (Array.isArray(r.templates_updated) ? r.templates_updated.filter(isRecord) : []).flatMap(t => {
+				const tid = str(t.template);
+				const added = Array.isArray(t.inputs_added) ? t.inputs_added.filter(isRecord).map(a => str(a.name)).filter((x): x is string => !!x) : [];
+				return tid ? [{ kind: 'template' as const, id: tid, open: 'template' as const, target: tid, tool, ...(str(t.name) ? { title: str(t.name) } : {}), what: `Inputs added: ${added.join(', ')}` }] : [];
+			});
+			return [...(id ? [ticket('changed', id, tool, undefined, `workflow canvas (${n} change${n === 1 ? '' : 's'})`)] : []), ...templates];
 		}
 		case 'anyagent_manage_attachments':
 		case 'anyagent_operate_ticket_table': {

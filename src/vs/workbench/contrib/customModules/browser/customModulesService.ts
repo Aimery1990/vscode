@@ -441,6 +441,25 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		return undefined;
 	}
 
+	/** CI-164: see ICustomModulesService.getTemplateSaveLocation. */
+	async getTemplateSaveLocation(module: ICustomModule, workspaceUri?: URI): Promise<{ readonly file: URI; readonly historyDir: URI }> {
+		return this._templateSaveLocation(module, await this._resolveTargetWorkspaceUri(workspaceUri), this.getGlobalEntityTypeDir());
+	}
+
+	/** The file a save writes a template to and its history folder (CI-84: a workspace copy is saved back to that copy). */
+	private _templateSaveLocation(m: ICustomModule, targetUri: URI | undefined, globalDir: URI): { file: URI; historyDir: URI } {
+		const filename = `${m.id}.yaml`;
+		const source = templateSourceOf(m);
+		const workspaceCopyFile = source?.kind === 'workspace' ? source.uri : undefined;
+		if (workspaceCopyFile) {
+			return { file: workspaceCopyFile, historyDir: templateHistoryDir(dirname(dirname(dirname(workspaceCopyFile))), m.id) };
+		}
+		if (m.storageScope === 'workspace' && targetUri) {
+			return { file: URI.joinPath(targetUri, '.agents', 'entity_type', filename), historyDir: templateHistoryDir(targetUri, m.id) };
+		}
+		return { file: URI.joinPath(globalDir, filename), historyDir: globalTemplateHistoryDir(globalDir, m.id) };
+	}
+
 	/**
 	 * Saves the templates. CI-87: `autoSave` (the designer persisting each edit) keeps every template's version and
 	 * writes no history entry; any other save is explicit and makes a new version when the content differs from the
@@ -518,10 +537,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				// CI-84: a module loaded from a workspace copy is saved back to that copy (never to the global template)
 				const source = templateSourceOf(m);
 				const workspaceCopyFile = source?.kind === 'workspace' ? source.uri : undefined;
-				const primaryFile = workspaceCopyFile
-					?? ((m.storageScope === 'workspace' && targetUri)
-						? URI.joinPath(targetUri, '.agents', 'entity_type', filename)
-						: URI.joinPath(globalDir, filename));
+				const { file: primaryFile, historyDir } = this._templateSaveLocation(m, targetUri, globalDir);
 
 				let existingMod: ICustomModule | null = null;
 				if (await this.fileService.exists(primaryFile)) {
@@ -529,9 +545,6 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				}
 
 				// CI-84 / CI-87: the version follows the last versioned content; auto-saves never make a version
-				const historyDir = workspaceCopyFile
-					? templateHistoryDir(dirname(dirname(dirname(workspaceCopyFile))), m.id)
-					: (m.storageScope === 'workspace' && targetUri) ? templateHistoryDir(targetUri, m.id) : globalTemplateHistoryDir(globalDir, m.id);
 				let plan: ITemplateSavePlan;
 				try {
 					plan = await prepareTemplateSave(this.fileService, historyDir, primaryFile, existingMod, m, !!options?.autoSave);

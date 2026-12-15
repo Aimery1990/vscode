@@ -106,7 +106,13 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 				resolveIOContract: data => executionService.resolveWorkflowIOContract(data),
 				listCredentialNames: () => vault.listNames(),
 				checkCallCycle: (root, contextUri, workspaceUri) => executionService.checkSubWorkflowCallCycle(root, contextUri, workspaceUri),
-				listTicketTypes: async workspaceUri => withBuiltInTicketTypes(await customModulesService.getCustomModules(workspaceUri))
+				listTicketTypes: async workspaceUri => withBuiltInTicketTypes(await customModulesService.getCustomModules(workspaceUri)),
+				// CI-164: the templates Create Tickets reads (a workspace copy wins), saved with an explicit save (Version History)
+				templates: {
+					list: workspaceUri => customModulesService.getCustomModules(workspaceUri),
+					save: (templates, workspaceUri) => customModulesService.saveCustomModules(templates, workspaceUri, { throwOnError: true }),
+					location: (template, workspaceUri) => customModulesService.getTemplateSaveLocation(template, workspaceUri)
+				}
 			};
 			for (const tool of [new GetWorkflowContextTool(canvasDeps), new GetWorkflowTool(canvasDeps), new EditWorkflowTool(canvasDeps)]) {
 				registerSafe(tool.getToolData(), tool);

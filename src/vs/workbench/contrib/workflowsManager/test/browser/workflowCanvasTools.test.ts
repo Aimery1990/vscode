@@ -20,6 +20,7 @@ import { applyWorkflowEdits, checkWorkflowGraph, describeWorkflowForAi, WORKFLOW
 import { isSecretLikeFileName } from '../../common/workflowAiContext.js';
 import { EditWorkflowTool, GetWorkflowContextTool, GetWorkflowTool, IWorkflowCanvasToolDeps } from '../../browser/tools/workflowCanvasTools.js';
 import { summarizeTicketRunForTool } from '../../browser/tools/workflowTools.js';
+import { ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
 
 /*
  * CI-144: the AI builds a workflow canvas. anyagent_edit_workflow: all or nothing, the AI's own ids for new nodes, the
@@ -385,5 +386,84 @@ suite('CI-144 AI builds workflow canvases', () => {
 		const s = summarizeTicketRunForTool({ success: true, ticketId: 'CIW-0002', kind: 'workflow', status: 'success', durationMs: 5, workflowRunId: 'run-123', stepResults: [] }, 'AI Agent');
 		assert.strictEqual(s.runId, 'run-123');
 		assert.strictEqual(summarizeTicketRunForTool({ success: true, ticketId: 'T', durationMs: 5, workflowRunId: 'x', stepResults: [] }, 'AI Agent').runId, undefined, 'a plain ticket run has no run ID');
+	});
+
+	test('CI-164: saving a workflow gives the templates its Create Tickets steps use the missing Inputs (backup kept); complete templates and unused ones are not written; unknown names of its own cards are listed', async () => {
+		const tplDir = URI.from({ scheme: Schemas.inMemory, path: '/global/entity_type' });
+		const histDir = (id: string) => URI.joinPath(tplDir, '.history', id);
+		const title = { id: 'title', label: 'Title', type: 'text', required: true };
+		const agent = { id: 'ai_agent_1', label: 'Generate Spec', type: 'ai_agent', agentGoal: 'Spec for {project_name} on {technology_stack}.', targetModel: 'kept-model' };
+		const store: ICustomModule[] = [
+			{ id: 'spec-like', name: 'Spec Like', fields: [title, agent] } as ICustomModule,
+			{ id: 'complete', name: 'Complete', fields: [title, { id: 'inputs', label: 'Inputs', type: 'parameters', parameters: [{ id: 'p1', name: 'project_name', defaultValue: 'Kept' }, { id: 'p2', name: 'technology_stack', defaultValue: '' }] }, agent] } as ICustomModule,
+			{ id: 'unused', name: 'Unused', fields: [title, agent] } as ICustomModule
+		];
+		for (const m of store) {
+			await write(URI.joinPath(tplDir, `${m.id}.yaml`), JSON.stringify(m));
+		}
+		const saved: string[] = [];
+		deps = {
+			...deps, templates: {
+				list: async () => store.map(m => JSON.parse(JSON.stringify(m))),
+				save: async all => {
+					for (const m of all) {
+						const file = URI.joinPath(tplDir, `${m.id}.yaml`);
+						const old = (await fs.readFile(file)).value.toString();
+						if (old !== JSON.stringify(m)) {
+							saved.push(m.id);
+							await fs.writeFile(URI.joinPath(histDir(m.id), 'v1_20261214-000000.yaml'), VSBuffer.fromString(old));
+							await write(file, JSON.stringify(m));
+						}
+					}
+				},
+				location: async m => ({ file: URI.joinPath(tplDir, `${m.id}.yaml`), historyDir: histDir(m.id) })
+			}
+		};
+		const r = await invoke(new EditWorkflowTool(deps), {
+			ticket_id: 'CIW-0002', operations: [
+				{ op: 'add_card', node: 'n1', type: 'parameters', title: 'Project Inputs', settings: { parameters: [{ name: 'project_name', default_value: 'Shop' }] } },
+				{
+					op: 'add_node', id: 'mk', title: 'Create specs', cards: [
+						{ type: 'create_tickets', title: 'Create Spec', settings: { wfTicketType: 'spec-like', wfTicketTitle: 'Spec', wfTicketParams: {} } },
+						{ type: 'create_tickets', title: 'Create Complete', settings: { wfTicketType: 'complete', wfTicketTitle: 'C', wfTicketParams: {} } },
+						{ type: 'prompt', title: 'Summarize', settings: { defaultContent: 'Summarize {project_name} and {mystery_value}' } }
+					]
+				},
+				{ op: 'add_link', from: 'n1', to: 'mk' }
+			]
+		});
+		assert.strictEqual(r.error, undefined, r.text);
+		assert.deepStrictEqual(saved, ['spec-like'], 'only the incomplete template the workflow uses is written');
+		const updated = r.data.templates_updated as Json[];
+		assert.strictEqual(updated.length, 1, r.text);
+		assert.deepStrictEqual(updated[0].inputs_added, [{ name: 'project_name', used_by: ['Generate Spec'] }, { name: 'technology_stack', used_by: ['Generate Spec'] }]);
+		assert.strictEqual(updated[0].backup, URI.joinPath(histDir('spec-like'), 'v1_20261214-000000.yaml').fsPath);
+		assert.deepStrictEqual(updated[0].filled_from_workflow_variables, ['project_name']);
+		assert.deepStrictEqual(updated[0].new_tickets_need_values, ['technology_stack']);
+		assert.match(String(r.data.tell_the_user), /Create Tickets fills \{project_name\} automatically.*no variable named \{technology_stack\}, so the new tickets will need a value/);
+		const disk = JSON.parse((await fs.readFile(URI.joinPath(tplDir, 'spec-like.yaml'))).value.toString());
+		assert.deepStrictEqual(disk.fields.map((f: Json) => f.id), ['title', 'inputs', 'ai_agent_1']);
+		assert.strictEqual(disk.fields[2].targetModel, 'kept-model', 'other template data is kept');
+		assert.deepStrictEqual(r.data.undefined_variables, [{ node: 'Create specs', node_id: 'mk', card: 'Summarize', names: ['mystery_value'] }]);
+		assert.ok(String(r.data.undefined_variables_suggestion).includes('Nothing was changed for them'));
+		assert.deepStrictEqual(changesFromToolResult('anyagent_edit_workflow', { ticket_id: 'CIW-0002' }, r.text).map(c => [c.kind, c.id, c.what]), [['changed', 'CIW-0002', 'workflow canvas (3 changes)'], ['template', 'spec-like', 'Inputs added: project_name, technology_stack']]);
+		// a second save: the template is complete now, nothing is written again
+		saved.length = 0;
+		store[0] = disk;
+		const again = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0002', operations: [{ op: 'update_node', node: 'mk', description: 'Make the specs' }] });
+		assert.strictEqual(again.error, undefined, again.text);
+		assert.deepStrictEqual(saved, []);
+		assert.strictEqual(again.data.templates_updated, undefined);
+	});
+
+	test('CI-164: a template card reading {x.y} of an undefined x is not changed; the canvas is still saved', async () => {
+		const bad = { id: 'bad', name: 'Bad', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'chk', label: 'Check Api', type: 'check', checkValue: '{api.status}' }] } as ICustomModule;
+		let saves = 0;
+		deps = { ...deps, templates: { list: async () => [bad], save: async () => { saves++; }, location: async () => { throw new Error('not reached'); } } };
+		const r = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0002', operations: [{ op: 'add_card', node: 'n1', type: 'create_tickets', title: 'Make', settings: { wfTicketType: 'bad', wfTicketTitle: 'B', wfTicketParams: {} } }] });
+		assert.strictEqual(r.error, undefined, r.text);
+		assert.strictEqual(saves, 0);
+		assert.match(String((r.data.templates_not_updated as Json[])[0].reason), /^Template "Bad" was not changed: Card "Check Api" uses \{api\.status\}/);
+		assert.ok((await readJson(flowchart('CIW-0002'))).nodes.find((n: Json) => n.id === 'n1').pipeline.length === 1);
 	});
 });
