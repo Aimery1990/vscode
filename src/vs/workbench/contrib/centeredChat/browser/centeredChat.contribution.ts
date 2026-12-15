@@ -18,6 +18,7 @@ import { CenteredChatWidget, ICenteredChatOpenContext } from './centeredChatWidg
 import './agentCentralToolsDev.contribution.js';
 import './agentFocusService.js';
 import './agentCentralSideView.js';
+import './builtInChatSwitch.js';
 import './agentMemoryService.js';
 import './agentMemoryTools.js';
 import { ILogService } from '../../../../platform/log/common/log.js';

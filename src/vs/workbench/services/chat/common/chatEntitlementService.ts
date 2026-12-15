@@ -33,6 +33,14 @@ import { IObservable, observableFromEvent } from '../../../../base/common/observ
 import { IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IDefaultAccount, IEntitlementsData } from '../../../../base/common/defaultAccount.js';
 
+/**
+ * AnyAgent (UI-141): the one switch for VS Code's built-in AI chat (Chat view, title-bar chat button,
+ * status-bar entry, "Chat: ..." commands and their shortcuts). Off by default: AnyAgent's own chat is
+ * Agent Central. Turning it on (`"anyagent.builtInChat.enabled": true`) brings everything back.
+ * Unlike `chat.disableAIFeatures` it does not disable any extension; chat services keep running.
+ */
+export const ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING = 'anyagent.builtInChat.enabled';
+
 export namespace ChatEntitlementContextKeys {
 
 	export const Setup = {
@@ -1391,7 +1399,7 @@ export class ChatEntitlementContext extends Disposable {
 
 	private registerListeners(): void {
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(ChatEntitlementContext.CHAT_DISABLED_CONFIGURATION_KEY)) {
+			if (e.affectsConfiguration(ChatEntitlementContext.CHAT_DISABLED_CONFIGURATION_KEY) || e.affectsConfiguration(ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING)) {
 				this.updateContext();
 			}
 		}));
@@ -1400,7 +1408,11 @@ export class ChatEntitlementContext extends Disposable {
 	private _forceHidden = false;
 
 	private withConfiguration(state: IChatEntitlementContextState): IChatEntitlementContextState {
-		if (this._forceHidden || this.configurationService.getValue(ChatEntitlementContext.CHAT_DISABLED_CONFIGURATION_KEY) === true) {
+		if (
+			this._forceHidden ||
+			this.configurationService.getValue(ChatEntitlementContext.CHAT_DISABLED_CONFIGURATION_KEY) === true ||
+			this.configurationService.getValue(ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING) === false // AnyAgent: built-in chat switched off (UI-141)
+		) {
 			return {
 				...state,
 				hidden: true
