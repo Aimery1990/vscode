@@ -71,7 +71,7 @@ export const AGENT_CENTRAL_ONLY_TOOL_IDS: readonly string[] = ['anyagent_memory_
  * default (AI_AGENT_DEFAULTS.agentMaxSteps): building, running and watching a workflow took more than 8; when the limit
  * is reached the answer says so and "continue" goes on (agentCentralStepLimitMessage).
  */
-export const AGENT_CENTRAL_MAX_STEPS = 20;
+export const AGENT_CENTRAL_MAX_STEPS = 40; // CI-170: was 20
 
 /** The fixed tool IDs, in the order the model sees them. */
 export const AGENT_CENTRAL_TOOL_IDS: readonly string[] = AGENT_CENTRAL_TOOLS.map(t => t.id);

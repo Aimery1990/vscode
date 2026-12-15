@@ -10,6 +10,7 @@ import { aiAgentPermissionProblem } from '../../common/aiAgentNeeds.js';
  * UI-150 (ANYAG-0746): the permission warning on the AI Agent card is for people (title, what is wrong, numbered steps,
  * tip, fix button; no JSON, no tool names), while the AI keeps the full message with the exact JSON fix.
  */
+// CI-171: the default now creates and runs tickets; the read-only cards below tick only the read permissions
 suite('UI-150 AI Agent permission warning text', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -18,7 +19,7 @@ suite('UI-150 AI Agent permission warning text', () => {
 	const noJson = (s: string) => !/[{}\[\]]/.test(s) && !/agentTools|agentScope|update_card|anyagent_/.test(s);
 
 	test('workflow node, read only, goal creates tickets: title, problem, two steps, tip, button', () => {
-		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules }, true, 'Create Spec', 'req')!;
+		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'Create Spec', 'req')!;
 		const ui = p.ui;
 		assert.strictEqual(ui.title, 'This agent is missing a permission');
 		assert.deepStrictEqual([...ui.problems], [
@@ -41,7 +42,7 @@ suite('UI-150 AI Agent permission warning text', () => {
 	});
 
 	test('ticket card (not a node): no scope step; only the rules ask; several missing permissions', () => {
-		const p = aiAgentPermissionProblem({ agentGoal: 'Summarize the open tickets.', agentInstructions: 'Then update the parent ticket and run the workflow DEMO-0005.' }, false)!;
+		const p = aiAgentPermissionProblem({ agentGoal: 'Summarize the open tickets.', agentInstructions: 'Then update the parent ticket and run the workflow DEMO-0005.', agentTools: ['tickets.read', 'templates.read'] }, false)!;
 		assert.strictEqual(p.ui.title, 'This agent is missing permissions');
 		assert.deepStrictEqual([...p.ui.problems], ['The rules ask it to change tickets and run tickets or workflows, but "Change tickets" and "Run tickets and workflows" are not ticked.']);
 		assert.deepStrictEqual([...p.ui.steps], ['Under "Tools the agent may use", tick "Change tickets" and "Run tickets and workflows".']);
@@ -67,7 +68,9 @@ suite('UI-150 AI Agent permission warning text', () => {
 	});
 
 	test('after the fix there is no warning', () => {
-		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules }, true)!;
+		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true)!;
 		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, ...p.fixSettings }, true), undefined);
+		// CI-171: a new card (no agentTools, no scope) in a node may create tickets on the whole workspace: no warning
+		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules }, true), undefined);
 	});
 });

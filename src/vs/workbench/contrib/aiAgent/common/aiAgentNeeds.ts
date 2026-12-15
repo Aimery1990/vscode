@@ -306,7 +306,8 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 		return undefined;
 	}
 	const tools = ticked(card.agentTools);
-	const scope = (typeof card.agentScope === 'string' && ['ticket', 'children', 'workspace'].includes(card.agentScope) ? card.agentScope : 'children') as AiAgentScope;
+	// CI-171: in a workflow node a card without agentScope works on the whole workspace (ticketWorkflowRuntime.ts)
+	const scope = (typeof card.agentScope === 'string' && ['ticket', 'children', 'workspace'].includes(card.agentScope) ? card.agentScope : inWorkflowNode ? 'workspace' : 'children') as AiAgentScope;
 	const needs = aiAgentNeededPermissions(goal, rules);
 	const cardNames = aiAgentCardNameUses(goal, rules).filter(c => !c.permission || !has(tools, c.permission));
 	const missingSet = new Set<AiAgentPermissionId>(needs.filter(n => !has(tools, n.permission)).map(n => n.permission));
@@ -341,8 +342,9 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 	const ui = permissionWarningText(goal, rules, missing, cardNames, scopeFix, scope);
 	const highRisk = missing.filter(id => !isLowRiskPermission(id));
 	// CI-169: a high-risk permission is ticked only by a person (the button on the card) or when the user allowed it in the chat
+	const askFirst = highRisk.filter(id => ASK_USER_FIRST_PERMISSIONS.includes(id));
 	const highRiskNote = highRisk.length > 0
-		? ` ${listWords(highRisk.map(id => `"${permissionById(id)?.label ?? id}"`))} ${highRisk.length === 1 ? 'is' : 'are'} high-risk: the AI never ticks ${highRisk.length === 1 ? 'it' : 'them'} on its own. Explain to the user why the card needs ${highRisk.length === 1 ? 'it' : 'them'} and ask them to press "${ui.fixButton ?? 'Tick the missing permissions'}" on the card; only when the user allowed it in this chat, add "user_said" (their words) to the update_card below.`
+		? ` ${listWords(highRisk.map(id => `"${permissionById(id)?.label ?? id}"`))} ${highRisk.length === 1 ? 'is' : 'are'} high-risk: the AI never ticks ${highRisk.length === 1 ? 'it' : 'them'} on its own.${askFirst.length > 0 ? ` For ${listWords(askFirst.map(id => `"${permissionById(id)?.label ?? id}"`))}: STOP and ask the user in the chat whether the card may do that; when they confirm, go on right away with the update_card below plus "user_said" (their words).` : ''} Otherwise explain to the user why the card needs ${highRisk.length === 1 ? 'it' : 'them'} and ask them to press "${ui.fixButton ?? 'Tick the missing permissions'}" on the card, or to allow it in the chat; only when the user allowed it in this chat, add "user_said" (their words) to the update_card below.`
 		: '';
 	const how = nodeId !== undefined
 		? `${highRiskNote ? `${highRiskNote.trim()} ` : ''}Fix: anyagent_edit_workflow update_card ${JSON.stringify({ node: nodeId, card: cardTitle, settings: fixSettings })}`
@@ -424,11 +426,15 @@ export function goalChangeNotDone(goal: string, instructions: string, succeeded:
 // ---------------------------------------------------------------------------------------------------------------------
 
 /**
- * Low-risk permissions: reading, creating and changing tickets and templates. anyagent_edit_workflow ticks them on an
- * AI Agent card when its goal / rules need them (and sets "Whole workspace" in a workflow node). Everything else
- * (deleting, running, other workspaces, adding workspaces) is high-risk: never ticked on the AI's own judgement.
+ * Low-risk permissions: reading, creating, changing and (CI-171, a default now) running tickets; reading, creating and
+ * changing templates. anyagent_edit_workflow ticks them on an AI Agent card when its goal / rules need them (and sets
+ * "Whole workspace" in a workflow node). The others (deleting tickets or templates, other workspaces, adding
+ * workspaces) are high-risk: ticked only with the user's own words from the chat (user_said).
  */
-export const LOW_RISK_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.change', 'templates.read', 'templates.create', 'templates.change'];
+export const LOW_RISK_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.run', 'templates.read', 'templates.create', 'templates.change'];
+
+/** CI-171: without the user's words the builder STOPS and asks the user in the chat before it goes on. */
+export const ASK_USER_FIRST_PERMISSIONS: readonly AiAgentPermissionId[] = ['workspaces.read', 'workspaces.add'];
 
 export function isLowRiskPermission(id: AiAgentPermissionId): boolean {
 	return LOW_RISK_AI_AGENT_PERMISSIONS.includes(id);
@@ -450,7 +456,7 @@ export interface IAiAgentGrantResult {
 	/** "workspace" when the change scope was set to Whole workspace (a workflow node, ticket changes). */
 	readonly scopeSet?: AiAgentScope;
 	/** High-risk permissions the card needs or the AI ticked without the user's words: not ticked. */
-	readonly notGranted: readonly (IAiAgentGrantItem & { readonly reason: string })[];
+	readonly notGranted: readonly (IAiAgentGrantItem & { readonly reason: string; readonly askUserNow?: boolean })[];
 }
 
 export interface IAiAgentGrantOptions {
@@ -463,6 +469,14 @@ export interface IAiAgentGrantOptions {
 	readonly by?: string;
 	/** ISO time of the record (tests). */
 	readonly now?: string;
+}
+
+/** Why a high-risk permission was not ticked, and what the calling AI does now (CI-171). */
+function highRiskReason(id: AiAgentPermissionId): string {
+	const label = permissionById(id)?.label ?? id;
+	return ASK_USER_FIRST_PERMISSIONS.includes(id)
+		? `"${label}" is high-risk and the user has not allowed it in this chat: STOP and ask the user in the chat whether this card may ${PERMISSION_VERBS[id]}. When they confirm, go on right away: update_card with this permission and "user_said" (their words).`
+		: `"${label}" is high-risk: the AI ticks it only when the user allowed it in this chat (then give their words in "user_said"). Otherwise explain to the user why the card needs it and ask them to press the button on the card, or to allow it in the chat (then call update_card again with "user_said").`;
 }
 
 /** What the goal ("the goal says ...") or the rules ask for this permission, as the "because" of a grant. */
@@ -499,12 +513,12 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 	const reasonFor = (id: AiAgentPermissionId) => needReason(goal, needs, id)
 		?? (cardNameNeeds.find(c => c.permission === id) ? `the text names ${cardNameNeeds.find(c => c.permission === id)!.name}` : undefined);
 	const label = (id: AiAgentPermissionId) => permissionById(id)?.label ?? id;
-	const notGranted: (IAiAgentGrantItem & { reason: string })[] = [];
+	const notGranted: (IAiAgentGrantItem & { reason: string; askUserNow?: boolean })[] = [];
 	// 2. high-risk ticked by the calling AI in this change
 	for (const id of [...tools]) {
 		if (!before.has(id) && !isLowRiskPermission(id) && !youSaid) {
 			tools.delete(id);
-			notGranted.push({ permission: id, label: label(id), because: reasonFor(id) ?? 'the AI ticked it', reason: `"${label(id)}" is high-risk: the AI may tick it only when the user allowed it in the chat (give their words in "user_said"); otherwise a person ticks it on the card.` });
+			notGranted.push({ permission: id, label: label(id), because: reasonFor(id) ?? 'the AI ticked it', reason: highRiskReason(id), ...(ASK_USER_FIRST_PERMISSIONS.includes(id) ? { askUserNow: true } : {}) });
 		}
 	}
 	// 1. low-risk needs
@@ -517,7 +531,7 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 			tools.add(id);
 			auto.add(id);
 		} else if (!notGranted.some(n => n.permission === id)) {
-			notGranted.push({ permission: id, label: label(id), because: reasonFor(id) ?? '', reason: `"${label(id)}" is high-risk: the AI does not tick it on its own. Explain to the user why the card needs it and ask them to press the button on the card (or, when they allow it in the chat, call update_card again with "user_said").` });
+			notGranted.push({ permission: id, label: label(id), because: reasonFor(id) ?? '', reason: highRiskReason(id), ...(ASK_USER_FIRST_PERMISSIONS.includes(id) ? { askUserNow: true } : {}) });
 		}
 	}
 	const now = order.filter(id => tools.has(id));
@@ -525,9 +539,9 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 	if (changedTools || (card.agentTools === undefined && auto.size > 0)) {
 		card.agentTools = now;
 	}
-	// 3. scope
+	// 3. scope (CI-171: in a node a card without agentScope already works on the whole workspace)
 	let scopeSet: AiAgentScope | undefined;
-	const scope = typeof card.agentScope === 'string' ? card.agentScope : 'children';
+	const scope = typeof card.agentScope === 'string' ? card.agentScope : options.inWorkflowNode ? 'workspace' : 'children';
 	if (options.inWorkflowNode && now.some(id => permissionById(id)?.scoped) && scope !== 'workspace') {
 		card.agentScope = 'workspace';
 		scopeSet = 'workspace';

@@ -572,6 +572,8 @@ export interface IWorkflowEditResult {
 	readonly granted?: IWorkflowPermissionGrant[];
 	/** CI-169: high-risk permissions an AI Agent card needs (or the AI ticked) that were NOT ticked: a person decides. */
 	readonly notGranted?: IWorkflowPermissionGrant[];
+	/** CI-170: limits / timeouts the AI set on cards in this call, with its reason (recorded on the card). */
+	readonly limitsSet?: { readonly node: string; readonly card: string; readonly values: Record<string, number>; readonly because: string }[];
 }
 
 /** CI-169: one permission ticked (or not) on an AI Agent card by anyagent_edit_workflow. */
@@ -582,6 +584,8 @@ export interface IWorkflowPermissionGrant extends IAiAgentGrantItem {
 	readonly reason?: string;
 	/** granted: "Tickets the agent may change" was set to this as well. */
 	readonly agentScope?: string;
+	/** CI-171: notGranted "Use other workspaces" / "Add workspaces": stop and ask the user in the chat first. */
+	readonly askUserNow?: boolean;
 }
 
 export interface IWorkflowEditOptions {
@@ -598,7 +602,38 @@ export interface IWorkflowEditOptions {
 /** The templates of the running applyWorkflowEdits call (it is synchronous); see IWorkflowEditOptions.ticketTypes. */
 let currentTicketTypes: readonly ITicketTypeTemplate[] | undefined;
 /** CI-169: the permission grants of the running applyWorkflowEdits call. */
-let currentGrants: { granted: IWorkflowPermissionGrant[]; notGranted: IWorkflowPermissionGrant[] } | undefined;
+let currentGrants: { granted: IWorkflowPermissionGrant[]; notGranted: IWorkflowPermissionGrant[]; limitsSet: { node: string; card: string; values: Record<string, number>; because: string }[] } | undefined;
+
+/** CI-170: the settings that limit how long / how much a card may run; the AI sets them per task (limits_reason). */
+export const CARD_LIMIT_SETTINGS = ['agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'shellTimeoutSec', 'httpTimeoutMs', 'pythonTimeoutSec'];
+
+/**
+ * CI-170: the AI gave limits in `settings` (and its reason in op.limits_reason): record them on the card (limitsSetBy,
+ * shown on the AI Agent card while the values stay) and list them in the result.
+ */
+function recordCardLimits(node: Json, comp: Json, op: Json): void {
+	const given = isRecord(op.settings) ? Object.keys(op.settings).filter(k => CARD_LIMIT_SETTINGS.includes(k)) : [];
+	const reason = op.limits_reason === undefined || op.limits_reason === null ? '' : String(op.limits_reason).replace(/\s+/g, ' ').trim();
+	if (given.length === 0) {
+		if (reason) {
+			throw new EditError('"limits_reason" goes with the limit settings it explains (e.g. settings {"agentMaxSteps": 60}); none were given.');
+		}
+		return;
+	}
+	const values: Record<string, number> = {};
+	for (const k of given) {
+		if (typeof comp[k] === 'number' && Number.isFinite(comp[k])) {
+			values[k] = comp[k] as number;
+		}
+	}
+	if (Object.keys(values).length === 0) {
+		return;
+	}
+	const old = isRecord(comp.limitsSetBy) && isRecord(comp.limitsSetBy.values) ? comp.limitsSetBy.values as Record<string, number> : {};
+	const because = reason || 'the AI that built this workflow set them (it gave no reason)';
+	comp.limitsSetBy = { by: 'AI (workflow builder)', because, at: new Date().toISOString(), values: { ...old, ...values } };
+	currentGrants?.limitsSet.push({ node: String(node.id), card: String(comp.label || comp.id), values, because });
+}
 
 /** The AI Agent settings whose change makes anyagent_edit_workflow look at the card's permissions again (CI-169). */
 const AGENT_PERMISSION_INPUTS = ['agentGoal', 'agentInstructions', 'agentTools', 'agentScope'];
@@ -1119,6 +1154,7 @@ function addCard(node: Json, op: Json, newId: (p: string) => string, i: number):
 		comp.disabled = op.disabled === true;
 	}
 	grantCardPermissions(node, comp, op, DEFAULT_AI_AGENT_PERMISSIONS);
+	recordCardLimits(node, comp, op);
 	const step: Json = { id: newId('step'), type: 'component', label: title, component: comp };
 	syncStep(step);
 	const pipeline = Array.isArray(node.pipeline) ? node.pipeline : (node.pipeline = []) as unknown[];
@@ -2000,8 +2036,8 @@ const KNOWN_KEYS: Readonly<Record<WorkflowEditOpName, readonly string[]>> = {
 	add_link: ['op', 'id', 'from', 'to', 'condition'],
 	remove_link: ['op', 'link', 'from', 'to'],
 	set_link_condition: ['op', 'link', 'from', 'to', 'condition'],
-	add_card: ['op', 'node', 'type', 'title', 'variable', 'settings', 'ignore_error', 'disabled', 'index', 'user_said'],
-	update_card: ['op', 'node', 'card', 'title', 'variable', 'settings', 'ignore_error', 'disabled', 'user_said'],
+	add_card: ['op', 'node', 'type', 'title', 'variable', 'settings', 'ignore_error', 'disabled', 'index', 'user_said', 'limits_reason'],
+	update_card: ['op', 'node', 'card', 'title', 'variable', 'settings', 'ignore_error', 'disabled', 'user_said', 'limits_reason'],
 	remove_card: ['op', 'node', 'card'],
 	set_workflow_settings: ['op', RUN_FOLDERS_AI_SETTING]
 };
@@ -2014,10 +2050,10 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 	const previousTicketTypes = currentTicketTypes;
 	const previousGrants = currentGrants;
 	currentTicketTypes = options.ticketTypes;
-	const grants = currentGrants = { granted: [], notGranted: [] };
+	const grants: NonNullable<typeof currentGrants> = currentGrants = { granted: [], notGranted: [], limitsSet: [] };
 	try {
 		const result = applyWorkflowEditsWith(raw, operations, options);
-		return result.ok ? { ...result, ...(grants.granted.length ? { granted: grants.granted } : {}), ...(grants.notGranted.length ? { notGranted: grants.notGranted } : {}) } : result;
+		return result.ok ? { ...result, ...(grants.granted.length ? { granted: grants.granted } : {}), ...(grants.notGranted.length ? { notGranted: grants.notGranted } : {}), ...(grants.limitsSet.length ? { limitsSet: grants.limitsSet } : {}) } : result;
 	} finally {
 		currentTicketTypes = previousTicketTypes;
 		currentGrants = previousGrants;
@@ -2318,6 +2354,7 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 					if (op.user_said !== undefined || (isRecord(op.settings) && Object.keys(op.settings).some(k => AGENT_PERMISSION_INPUTS.includes(k)))) {
 						grantCardPermissions(node, comp, op, toolsBefore);
 					}
+					recordCardLimits(node, comp, op);
 					syncStep(step);
 					done.push(`changed card '${String(comp.label)}' in node ${String(node.id)}: ${changed.join(', ')}`);
 					break;
@@ -2377,11 +2414,12 @@ export const WORKFLOW_BUILD_GUIDANCE = [
 	'2. Plan: the steps, the decisions (with the condition on each link), loops (with a counter variable and an exit condition), the inputs (an Inputs card in the first step) and the result (ONE Output card, in ONE last step where the branches meet; an error branch reports without an Output card, otherwise a run does not start).',
 	'3. Build with as few anyagent_edit_workflow calls as you can: one call can add all nodes (with your own ids and their cards) and link them, so a big flow takes a few large calls, not one call per node. Read each template you need once (anyagent_list_custom_modules) and do not read the same thing again. Keep the Start node; link Start to the first step and the last steps to an End node. Give every step a short title and a description of what it does.',
 	'4. Build RUNNABLE steps: each step gets the cards that do its work. Only when the user explicitly asks for only the flow, the frame, the outline or the logic: build the SKELETON (nodes with title and description, links with conditions), no cards.',
-	'4a. A document (or any ticket) made from a template: use a Create Tickets card (type create_tickets: wfTicketType = the template id, wfTicketTitle, wfTicketParams = the template\'s Inputs, e.g. {"content": "{req_doc}"}); when the content must be written first, put an AI Prompt card (type prompt) before it in the same step and pass its variable. Prefer this to an AI Agent: it needs no permissions and always does the same thing.',
-	'4b. Use an AI Agent card (type ai_agent) only for work that needs several looks and decisions. Its tools come only from its permissions: agentTools (default ["tickets.read", "templates.read"], read only) and agentScope. Card names such as CREATE_TICKETS, create_tickets or RUN_TICKETS are not tools it has unless the permission is ticked.',
-	'4c. Permissions are part of the plan: for each AI Agent card decide what it must read, create, change, delete or run, and set agentTools + agentScope in the same add_card / add_node / update_card, e.g. creating a ticket and then changing its status: {"agentTools": ["tickets.read", "templates.read", "tickets.create", "tickets.change"], "agentScope": "workspace"} (in a workflow node agentScope must be "workspace" for any ticket change). Low-risk permissions (read / create / change tickets and templates) that the goal needs are ticked for you if you forget, and recorded on the card with the reason (permissions_granted in the result). High-risk ones (delete tickets, run tickets and workflows, delete templates, use other workspaces, add workspaces): tick them only when the user explicitly allowed that kind of action in this chat, and give "user_said" with the user\'s words quoted on that card; when the user\'s message allows an action (e.g. "create templates or tickets as needed"), pass that permission on to the cards that need it and quote their words. Otherwise leave them out, explain why the card needs them and ask the user to press "Tick the missing permissions" on the card (permissions_not_granted, agent_missing_permission).',
+	'4a. For every step judge: is it better done as a TICKET (a Create Tickets card that creates a ticket from a template: wfTicketType = the template id, wfTicketTitle, wfTicketParams = the template\'s Inputs, e.g. {"content": "{req_doc}"}; or a Run Tickets card that runs a ticket) or as cards directly in the node (AI Prompt to write text, Python, HTTP Request, Shell, Get Tickets ...)? When neither is clearly better, prefer tickets: a ticket leaves a trace and holds its result after the run. When the content must be written first, put an AI Prompt card (type prompt) before the Create Tickets card in the same step and pass its variable. When no existing template fits, first create one (anyagent_generate_custom_module, with Inputs and Output cards), then create the tickets from it.',
+	'4b. By default, put concrete cards in each node. Use an AI Agent card (type ai_agent) when the step really needs open-ended multi-step judgement, or when the user asks for it; in special cases a node may be mostly AI Agent. Its tools come only from its permissions: agentTools (a new card has ["tickets.read", "tickets.create", "tickets.run", "templates.read"]) and agentScope (in a workflow node a card without agentScope works on the whole workspace). Card names such as CREATE_TICKETS, create_tickets or RUN_TICKETS are not tools it has unless the permission is ticked.',
+	'4c. Permissions are part of the plan: for each AI Agent card decide what it must read, create, change, delete or run, and set agentTools + agentScope in the same add_card / add_node / update_card, e.g. creating a ticket and then changing its status: {"agentTools": ["tickets.read", "tickets.create", "tickets.change", "tickets.run", "templates.read"]}. When the user\'s message asks for or allows an action ("please add / delete / change ...", "create templates or tickets as needed"), that is their approval: tick the matching permission on the cards that need it and give "user_said" with their words quoted (recorded on the card). Low-risk needs they did not mention (change tickets, create / change templates) are ticked for you when the goal needs them, with the reason recorded (permissions_granted). Deleting tickets or templates without the user\'s words: leave it out, explain why the card needs it and ask the user (permissions_not_granted). Using other workspaces or adding workspaces without the user\'s words: STOP and ask the user in the chat before you go on (stop_and_ask_the_user); when they confirm, go on right away.',
+	'4d. Limits: set limits that fit each task (AI Agent: agentMaxSteps, default 40; agentTimeLimitSec, default 1200; agentMaxTokens, default 800000. Other cards: shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs) and give "limits_reason" on that card (e.g. "the goal creates 8 tickets"); say them in your answer. The aim is a usable result for the user, not a run that ends with nothing produced.',
 	'5. Cover what the user did not say, where it fits: a failure / error branch (a link with condition "fail" to a step that handles or reports the error), empty or missing input (a check right after the input), retries with a limit (counter variable + "attempt < 3" back / "attempt >= 3" out), an exit condition for every loop, a person approving risky or irreversible steps (an Action Buttons card), timeouts on long steps (e.g. shellTimeoutSec, httpTimeoutMs), telling the user the result at the end, and steps that are safe to run again (rerunning the workflow does not duplicate tickets, files or messages).',
 	'6. A run waits for a person ONLY at an Action Buttons card (type button_group); a node title or description never makes it wait. Where a person must approve or confirm, put an Action Buttons card in that step (e.g. buttons Approve / Reject, a waitingPrompt saying what to check) and branch on its variable (@review == \'Approve\'). Whether the AI may press those buttons for the user is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
 	`7. After building, read the warnings of the result and fix the mistakes (a warning that says "A run will NOT start" must be fixed). Then answer with a short summary of the flow, followed by a line with exactly this heading, word for word: ${WHAT_I_ADDED_HEADING}`,
-	'   (do not reword it: not "Things I added", not "What I added that you did not mention"). Under it, a numbered list (each item on its own line: what and why), so the user can keep or remove each one. Include every permission ticked on an AI Agent card (permissions_granted: the card, the permission and why, e.g. "Create tickets on card Make report: the goal says create a ticket"); permissions_not_granted go in a separate sentence that asks the user.'
+	'   (do not reword it: not "Things I added", not "What I added that you did not mention"). Under it, a numbered list (each item on its own line: what and why), so the user can keep or remove each one. Include every permission ticked on an AI Agent card (permissions_granted: the card, the permission and why, e.g. "Change tickets on card Close task: the goal says change its status") and the limits you set (limits_set, with why); permissions_not_granted go in a separate sentence that asks the user.'
 ].join('\n');

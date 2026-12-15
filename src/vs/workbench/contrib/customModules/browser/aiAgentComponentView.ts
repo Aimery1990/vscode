@@ -8,7 +8,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_LIMITS, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
-import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
@@ -103,7 +103,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const root = append(parent, $('div.ai-agent-config-form', { style: 'display: flex; flex-direction: column; gap: 10px;' }));
 	// CI-167: the permission warning (goal / rules need a permission that is not ticked); placed under the tools below
 	let refreshPermissionWarning = () => { };
-	const emit = (key: AiAgentConfigKey) => { onChange({ ...config }, key); refreshPermissionWarning(); };
+	let refreshLimitsLine = () => { };
+	const emit = (key: AiAgentConfigKey) => { onChange({ ...config }, key); refreshPermissionWarning(); refreshLimitsLine(); };
 
 	// 1. Goal
 	const goalBox = field(root, 'Goal');
@@ -247,10 +248,23 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		summaryText.title = summarizePermissions(now);
 		boxes.forEach((cb, id) => cb.checked = now.includes(id));
 		clearNode(grantsBox);
+		// CI-171: which ticked permissions are the defaults, and where every other one came from
 		const grants = activeToolGrants(config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy, now);
-		grantsBox.style.display = grants.length ? 'flex' : 'none';
+		const labelOf = (id: AiAgentPermissionId) => permissionById(id)?.label ?? id;
+		const defaults = DEFAULT_AI_AGENT_PERMISSIONS.filter(id => now.includes(id));
+		const others = now.filter(id => !DEFAULT_AI_AGENT_PERMISSIONS.includes(id) && !grants.some(g => g.permission === id));
+		grantsBox.style.display = 'flex';
+		if (defaults.length) {
+			append(grantsBox, $('div.ai-agent-tools-default-line', undefined, `Ticked by default: ${defaults.map(labelOf).join(', ')}`));
+		}
 		for (const g of grants) {
-			append(grantsBox, $('div.ai-agent-tools-granted-line', { 'data-permission': g.permission, title: `${g.by}${g.at ? `, ${g.at}` : ''}` }, `Ticked by the AI that built this workflow: ${permissionById(g.permission)?.label ?? g.permission} - ${g.because}`));
+			append(grantsBox, $('div.ai-agent-tools-granted-line', { 'data-permission': g.permission, title: `${g.by}${g.at ? `, ${g.at}` : ''}` }, `Ticked by the AI that built this workflow: ${labelOf(g.permission)} - ${g.because}`));
+		}
+		if (others.length) {
+			append(grantsBox, $('div.ai-agent-tools-other-line', undefined, `Ticked on this card: ${others.map(labelOf).join(', ')}`));
+		}
+		if (!defaults.length && !grants.length && !others.length) {
+			grantsBox.style.display = 'none';
 		}
 	};
 	const tick = (id: AiAgentPermissionId, on: boolean) => {
@@ -321,7 +335,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	for (const [value, label] of Object.entries(SCOPE_LABELS)) {
 		append(scopeSelect, $('option', { value }, label));
 	}
-	scopeSelect.value = config.agentScope ?? fb.agentScope ?? AI_AGENT_DEFAULTS.agentScope;
+	// CI-171: in a workflow node a card without a scope works on the whole workspace
+	scopeSelect.value = config.agentScope ?? fb.agentScope ?? (options.inWorkflowNode ? 'workspace' : AI_AGENT_DEFAULTS.agentScope);
 	scopeSelect.disabled = ro;
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
 
@@ -416,6 +431,16 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	limit('agentMaxSteps', `Max steps (${AI_AGENT_LIMITS.agentMaxSteps.min}-${AI_AGENT_LIMITS.agentMaxSteps.max})`);
 	limit('agentTimeLimitSec', 'Time limit (seconds)');
 	limit('agentMaxTokens', 'Token limit');
+	// CI-170: the limits the AI that built the workflow set, with why (while the values are still the ones it set)
+	const limitsLine = append(limitsBox, $('div.ai-agent-limits-set-by', { 'data-role': 'ai-agent-limits-set-by', style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
+	refreshLimitsLine = () => {
+		const rec = config.limitsSetBy ?? fb.limitsSetBy;
+		const words: Record<string, (v: number) => string> = { agentMaxSteps: v => `${v} steps`, agentTimeLimitSec: v => `${v} s`, agentMaxTokens: v => `${v} tokens` };
+		const still = rec ? Object.entries(rec.values).filter(([k, v]) => words[k] && (config[k as 'agentMaxSteps'] ?? fb[k as 'agentMaxSteps']) === v) : [];
+		limitsLine.textContent = rec && still.length ? `Limits set by the AI that built this workflow: ${still.map(([k, v]) => words[k](v)).join(', ')} - ${rec.because}` : '';
+		limitsLine.style.display = limitsLine.textContent ? 'block' : 'none';
+	};
+	refreshLimitsLine();
 
 	// 8. Answer format (CI-143: the app's select)
 	const formatBox = field(root, 'Answer format');

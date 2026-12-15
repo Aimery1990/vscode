@@ -6523,7 +6523,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		readonly storedValues?: Readonly<Record<string, unknown>>;
 	}, isCancelled: () => boolean, onMessage?: (message: string) => void): Promise<{ output: unknown; record: IAiAgentRunRecord; ticketValue: Record<string, unknown>; error?: string }> {
 		const ticketConfig = pickAiAgentConfig(parseAiAgentTicketValue(storedValue));
-		const config = effectiveAiAgentConfig(pickAiAgentConfig(field), ticketConfig);
+		const templateConfig = pickAiAgentConfig(field);
+		const resolved = effectiveAiAgentConfig(templateConfig, ticketConfig);
+		// CI-171: in a workflow node (no ticket of its own) a card that sets no change scope works on the whole workspace,
+		// so its default permissions (create and run tickets) can work
+		const config = !where.ticket && !ticketConfig.agentScope && !templateConfig.agentScope ? { ...resolved, agentScope: 'workspace' as const } : resolved;
 		// CI-152: a run that cannot start is stored like any failed run, so the card shows why (not "No answer yet")
 		const notStarted = (message: string) => {
 			const failed = failedAiAgentRunRecord(message, config.targetModel, config.targetProvider);

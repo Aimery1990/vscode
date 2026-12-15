@@ -94,8 +94,8 @@ suite('CI-146 Agent Central conversation history', () => {
 		assert.strictEqual(fitChatAnswerForDisplay('short'), 'short');
 	});
 
-	test('step limit: 20, the AI Agent default; the message says how many steps and to say continue', () => {
-		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, 20);
+	test('step limit: 40 (CI-170), the AI Agent default; the message says how many steps and to say continue', () => {
+		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, 40);
 		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, AI_AGENT_DEFAULTS.agentMaxSteps);
 		const m = agentCentralStepLimitMessage(20);
 		assert.match(m, /I stopped after 20 steps/);

@@ -47,7 +47,7 @@ suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 	});
 
 	test('problem: the DEMOW card (read only) gets the missing permission, the scope and the exact fix', () => {
-		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules }, true, 'Create Requirements Specification Ticket', 'requirements')!;
+		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'Create Requirements Specification Ticket', 'requirements')!;
 		assert.deepStrictEqual([...p.missing], ['tickets.create']);
 		assert.strictEqual(p.scopeFix, 'workspace');
 		assert.deepStrictEqual(p.fixSettings, { agentTools: ['tickets.read', 'tickets.create', 'templates.read'], agentScope: 'workspace' });
@@ -62,14 +62,14 @@ suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 		// read-only goal: nothing to say
 		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: 'Summarize the open tickets.' }, true), undefined);
 		// card form wording (no node): tick the permissions
-		assert.match(aiAgentPermissionProblem({ agentGoal: demoGoal }, true)!.message, /Fix: tick "Read tickets", "Create tickets", "Read templates" under "Tools the agent may use" and set "Tickets the agent may change" to "Whole workspace"/);
+		assert.match(aiAgentPermissionProblem({ agentGoal: demoGoal, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true)!.message, /Fix: tick "Read tickets", "Create tickets", "Read templates" under "Tools the agent may use" and set "Tickets the agent may change" to "Whole workspace"/);
 	});
 
 	test('anyagent_edit_workflow / get_workflow warnings: agent_missing_permission with node, card and fix', () => {
 		const canvas = {
 			nodes: [
 				{ id: 'start', type: 'circle', label: 'Start' },
-				{ id: 'req', type: 'round-rect', label: 'Requirements', pipeline: [{ id: 's1', type: 'component', component: { id: 'c1', type: 'ai_agent', label: 'Create Spec', agentGoal: demoGoal, agentInstructions: demoRules, outputVariableName: 'spec' } }] },
+				{ id: 'req', type: 'round-rect', label: 'Requirements', pipeline: [{ id: 's1', type: 'component', component: { id: 'c1', type: 'ai_agent', label: 'Create Spec', agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children', outputVariableName: 'spec' } }] },
 				{ id: 'end', type: 'circle', label: 'End' }
 			],
 			links: [{ id: 'l1', from: 'start', to: 'req' }, { id: 'l2', from: 'req', to: 'end' }]

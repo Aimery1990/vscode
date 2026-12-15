@@ -102,7 +102,11 @@ export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = [
 
 export const AI_AGENT_PERMISSION_IDS: readonly AiAgentPermissionId[] = AI_AGENT_PERMISSIONS.map(p => p.id);
 
-export const DEFAULT_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'templates.read'];
+/**
+ * CI-171 (ANYAG-0753): a new AI Agent card may read tickets and templates, create tickets and run tickets and workflows.
+ * A card that stores no agentTools gets this default too (the user's decision: it widens what such older cards may do).
+ */
+export const DEFAULT_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read'];
 
 /** The grid of the settings: rows and columns (a cell without a permission stays empty). */
 export const AI_AGENT_GRID_ROWS: readonly { readonly subject: AiAgentSubject; readonly label: string }[] = [

@@ -14,7 +14,7 @@ import { AGENT_CENTRAL_MAX_STEPS } from '../../common/agentCentralTools.js';
 
 /*
  * CI-167 (ANYAG-0744): Agent Central building a workflow: a repeated read (same tool, same arguments, nothing changed
- * since) is not run again; once it builds, the step limit is 30; the limit message says what is saved and to say continue.
+ * since) is not run again; once it builds, the step limit is 60 (CI-170); the limit message says what is saved and to say continue.
  */
 suite('CI-167 Agent Central repeated reads and build step limit', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -39,26 +39,26 @@ suite('CI-167 Agent Central repeated reads and build step limit', () => {
 		assert.strictEqual(r2.check('anyagent_edit_workflow', { ticket_id: 'SYN-0001' }, 4), undefined);
 	});
 
-	test('building raises the step limit to 30; the limit message offers to continue', async () => {
-		assert.strictEqual(AGENT_CENTRAL_BUILD_MAX_STEPS, 30);
+	test('building raises the step limit to 60; the limit message offers to continue', async () => {
+		assert.strictEqual(AGENT_CENTRAL_BUILD_MAX_STEPS, 60);
 		const r = new AgentCentralRepeatedReads();
-		assert.strictEqual(r.stepLimit(AGENT_CENTRAL_MAX_STEPS), 20);
+		assert.strictEqual(r.stepLimit(AGENT_CENTRAL_MAX_STEPS), 40);
 		r.done('anyagent_edit_workflow');
 		assert.ok(r.isBuilding);
-		assert.strictEqual(r.stepLimit(AGENT_CENTRAL_MAX_STEPS), 30);
-		const m = agentCentralStepLimitMessage(30, true);
-		assert.match(m, /I stopped after 30 steps/);
+		assert.strictEqual(r.stepLimit(AGENT_CENTRAL_MAX_STEPS), 60);
+		const m = agentCentralStepLimitMessage(60, true);
+		assert.match(m, /I stopped after 60 steps/);
 		assert.match(m, /What I built so far is saved/);
 		assert.match(m, /Say "continue"/);
 		// the loop reads the limit before every step
 		const provider: IAgentLoopProvider = { providerId: 'custom-openai', model: 'm', apiKey: 'k-123456', baseUrl: 'http://127.0.0.1:1/v1' };
-		const replies: ScriptedReply[] = Array.from({ length: 40 }, (_, k) => ({ tools: [{ name: k === 0 ? 'anyagent_edit_workflow' : 'anyagent_get_workflow', args: { k } }] }));
+		const replies: ScriptedReply[] = Array.from({ length: 70 }, (_, k) => ({ tools: [{ name: k === 0 ? 'anyagent_edit_workflow' : 'anyagent_get_workflow', args: { k } }] }));
 		const loop = new AgentCentralRepeatedReads();
 		const result = await runAgentLoop(new FakeLlmTransport(replies), { provider, systemPrompt: 'S', userMessage: 'U', tools: [{ name: 'anyagent_edit_workflow', description: 'e', inputSchema: { type: 'object' } }, { name: 'anyagent_get_workflow', description: 'g', inputSchema: { type: 'object' } }], effort: 'default' as AgentEffort, maxSteps: 20 }, {
 			invokeTool: async c => { loop.done(c.name); return { text: 'ok' }; },
 			stepLimit: () => loop.stepLimit(20)
 		}, CancellationToken.None);
 		assert.strictEqual(result.stopReason, 'max_steps');
-		assert.strictEqual(result.steps, 30);
+		assert.strictEqual(result.steps, 60);
 	});
 });

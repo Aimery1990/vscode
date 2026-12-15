@@ -22,9 +22,10 @@ export const AI_AGENT_DEFAULTS = {
 	agentEffort: 'medium' as AgentEffort,
 	agentTools: DEFAULT_AI_AGENT_PERMISSIONS,
 	agentScope: 'children' as AiAgentScope,
-	agentMaxSteps: 20,
-	agentTimeLimitSec: 600,
-	agentMaxTokens: 400000,
+	// CI-170 (ANYAG-0752): 20 / 600 s / 400000 -> 40 / 1200 s / 800000 (cards that store their own values keep them)
+	agentMaxSteps: 40,
+	agentTimeLimitSec: 1200,
+	agentMaxTokens: 800000,
 	agentAnswerFormat: 'text' as AiAgentAnswerFormat
 } as const;
 
@@ -46,7 +47,9 @@ export const AI_AGENT_CONFIG_KEYS = [
 	// CI-163: "Use workspace memory" (default off)
 	'useWorkspaceMemory',
 	// CI-169: which permissions the AI that built the workflow ticked, and why (shown under "Tools the agent may use")
-	'agentToolsGrantedBy'
+	'agentToolsGrantedBy',
+	// CI-170: the limits the AI that built the workflow set, and why (shown under "Limits")
+	'limitsSetBy'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
@@ -72,6 +75,33 @@ export interface IAiAgentConfig {
 	useWorkspaceMemory?: boolean;
 	/** CI-169: the permissions the AI that built the workflow ticked, and why (a record for people; never a permission itself). */
 	agentToolsGrantedBy?: IAiAgentToolGrant[];
+	/** CI-170: the limits the AI that built the workflow set, and why (a record for people). */
+	limitsSetBy?: ILimitsRecord;
+}
+
+/**
+ * CI-170 (ANYAG-0752): the limits (steps, time, tokens; timeouts of other cards) an AI set on a card while building the
+ * workflow, with why. Shown on the AI Agent card while the values are still the ones it set.
+ */
+export interface ILimitsRecord {
+	readonly by: string;
+	readonly because: string;
+	readonly at: string;
+	/** The setting names and the values the AI set, e.g. {"agentMaxSteps": 60}. */
+	readonly values: Readonly<Record<string, number>>;
+}
+
+export function normalizeLimitsRecord(value: unknown): ILimitsRecord | undefined {
+	if (!isRecord(value) || !isRecord(value.values)) {
+		return undefined;
+	}
+	const values: Record<string, number> = {};
+	for (const [k, v] of Object.entries(value.values)) {
+		if (typeof v === 'number' && Number.isFinite(v)) {
+			values[k] = v;
+		}
+	}
+	return Object.keys(values).length === 0 ? undefined : { by: typeof value.by === 'string' && value.by ? value.by : 'AI', because: typeof value.because === 'string' ? value.because : '', at: typeof value.at === 'string' ? value.at : '', values };
 }
 
 /**
@@ -220,6 +250,8 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (typeof source.useWorkspaceMemory === 'boolean' || source.useWorkspaceMemory === 'true' || source.useWorkspaceMemory === 'false') { out.useWorkspaceMemory = source.useWorkspaceMemory === true || source.useWorkspaceMemory === 'true'; }
 	const grants = normalizeToolGrants(source.agentToolsGrantedBy);
 	if (grants.length > 0) { out.agentToolsGrantedBy = grants; }
+	const limits = normalizeLimitsRecord(source.limitsSetBy);
+	if (limits) { out.limitsSetBy = limits; }
 	return out;
 }
 

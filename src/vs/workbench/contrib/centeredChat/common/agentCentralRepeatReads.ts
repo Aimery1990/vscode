@@ -14,7 +14,7 @@ import { AI_AGENT_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js'
  */
 
 /** CI-167: the step limit of an Agent Central answer that is building a workflow or template. */
-export const AGENT_CENTRAL_BUILD_MAX_STEPS = 30;
+export const AGENT_CENTRAL_BUILD_MAX_STEPS = 60; // CI-170: was 30
 
 /** The tools that build: a call to one of them raises the step limit of the answer. */
 export const AGENT_CENTRAL_BUILD_TOOLS: readonly string[] = ['anyagent_edit_workflow', 'anyagent_generate_custom_module'];

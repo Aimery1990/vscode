@@ -62,7 +62,8 @@ suite('CI-140 AI Agent card run', () => {
 	}
 
 	test('only the ticked groups reach the model; the credential ID of the card is used', async () => {
-		const { record, transport } = await runCard({ agentGoal: 'g' }, [{ text: 'answer' }]);
+		// CI-171: the default now also creates and runs tickets: a read-only card ticks only the read permissions
+		const { record, transport } = await runCard({ agentGoal: 'g', agentTools: ['tickets.read', 'templates.read'] }, [{ text: 'answer' }]);
 		assert.strictEqual(record.stopReason, 'done');
 		const r0 = transport.requests[0];
 		assert.strictEqual(r0.url, 'http://127.0.0.1:9/v1/chat/completions');

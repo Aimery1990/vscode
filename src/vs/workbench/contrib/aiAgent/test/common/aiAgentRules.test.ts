@@ -35,7 +35,7 @@ suite('CI-140 AI Agent rules', () => {
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.read', 'workspaces.add']);
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => p.scoped).map(p => p.id), ['tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run']);
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => !p.changes).map(p => p.id), ['tickets.read', 'templates.read', 'workspaces.read']);
-		assert.deepStrictEqual([...DEFAULT_AI_AGENT_PERMISSIONS], ['tickets.read', 'templates.read']);
+		assert.deepStrictEqual([...DEFAULT_AI_AGENT_PERMISSIONS], ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read']); // CI-171
 		// no tool runs a template: the grid cell Templates / Run stays empty
 		assert.strictEqual(permissionAt('templates', 'run'), undefined);
 		assert.strictEqual(permissionsOfTool('anyagent_delete_ticket')[0].id, 'tickets.delete');
@@ -115,9 +115,9 @@ suite('CI-140 AI Agent rules', () => {
 		assert.strictEqual(checkSubWorkflowCall(frames, { kind: 'ai_agent', key: '/ws/T-1#agent', label: 'AI Agent' }), undefined);
 	});
 
-	test('settings: defaults (Medium, tickets.read + templates.read, children, 20 / 600 / 400000, text); ticket wins; limits clamped', () => {
+	test('settings: defaults (Medium, CI-171 tickets.read + create + run + templates.read, children, CI-170 40 / 1200 / 800000, text); ticket wins; limits clamped', () => {
 		const d = effectiveAiAgentConfig({}, {});
-		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['tickets.read', 'templates.read'], 'children', 20, 600, 400000, 'text']);
+		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read'], 'children', 40, 1200, 800000, 'text']);
 		const t = effectiveAiAgentConfig(pickAiAgentConfig({ agentGoal: 'T', agentEffort: 'low', agentMaxSteps: 199, targetModel: 'm1', targetProvider: 'openai' }), pickAiAgentConfig({ agentGoal: 'mine', agentEffort: 'HIGH', agentTools: ['tickets.read', 'tickets.change', 'bogus'], agentMaxSteps: '5', targetCredentialId: 'c2' }));
 		assert.deepStrictEqual([t.agentGoal, t.agentEffort, [...t.agentTools], t.agentMaxSteps], ['mine', 'high', ['tickets.read', 'tickets.change'], 5]);
 		// the ticket's own model choice is kept together (credential without the template's model)
