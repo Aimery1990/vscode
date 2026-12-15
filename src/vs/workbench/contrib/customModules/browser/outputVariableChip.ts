@@ -52,7 +52,7 @@ const MAX_LISTED_REFERENCES = 12;
  */
 export function outputVariableChipTooltip(field: ICustomField, name: string): string {
 	// CI-72: the shape of the output is visible (no invisible rules)
-	const lines = [`Exported variable of this card — click to copy ${formatOutputVariableReference(name)}`, `Output: ${describeComponentOutput(field.type)}`, ''];
+	const lines = [`Variable Name of this card — click to copy ${formatOutputVariableReference(name)}`, `Output: ${describeComponentOutput(field.type)}`, ''];
 	for (const e of getOutputVariableHoverEntries(field, name)) {
 		lines.push(`${e.reference} — ${e.description}`);
 	}
@@ -84,14 +84,14 @@ export function renderOutputVariableChip(options: IOutputVariableChipOptions): H
 	const copyBtn = $<HTMLButtonElement>('button.anyagent-output-var-chip-copy', {
 		type: 'button',
 		title: clashText ? `${clashText}\n\n${outputVariableChipTooltip(field, name)}` : outputVariableChipTooltip(field, name),
-		'aria-label': `Exported variable ${name}: copy ${reference}`
+		'aria-label': `Variable Name ${name}: copy ${reference}`
 	},
 		$('span.anyagent-output-var-chip-arrow', { 'aria-hidden': 'true' }, '→'),
 		nameEl,
 		...(clashText ? [$(`span.anyagent-output-var-chip-duplicate${ThemeIcon.asCSSSelector(Codicon.warning)}`, { 'aria-label': clashText })] : [])
 	);
 	const edit = options.edit;
-	const editBtn = edit ? $<HTMLButtonElement>('button.anyagent-output-var-chip-edit', { type: 'button', title: 'Rename Exported Variable', 'aria-label': 'Rename Exported Variable' },
+	const editBtn = edit ? $<HTMLButtonElement>('button.anyagent-output-var-chip-edit', { type: 'button', title: 'Edit Variable Name', 'aria-label': 'Edit Variable Name' },
 		$(`span${ThemeIcon.asCSSSelector(Codicon.edit)}`)
 	) : undefined;
 	const chip = $(`span.anyagent-output-var-chip${edit ? '' : '.readonly'}${clashText ? '.duplicate' : ''}`, { 'data-output-var': name, 'data-component-id': field.id }, copyBtn, ...(editBtn ? [editBtn] : []));
@@ -134,7 +134,7 @@ export function renderOutputVariableChip(options: IOutputVariableChipOptions): H
 	};
 
 	const startEdit = () => {
-		const input = $<HTMLInputElement>('input.anyagent-output-var-chip-input', { type: 'text', spellcheck: 'false', 'aria-label': 'Output variable name' });
+		const input = $<HTMLInputElement>('input.anyagent-output-var-chip-input', { type: 'text', spellcheck: 'false', 'aria-label': 'Variable Name' });
 		input.value = name;
 		input.size = Math.max(8, name.length + 2);
 		copyBtn.style.display = 'none';
@@ -170,7 +170,7 @@ export function renderOutputVariableChip(options: IOutputVariableChipOptions): H
 			copyBtn.style.display = '';
 			editBtn.style.display = '';
 			if (commit && !error && value && value !== name) {
-				renameTo(value).catch(err => options.notificationService.error(`Failed to rename the output variable: ${err}`));
+				renameTo(value).catch(err => options.notificationService.error(`Failed to rename the Variable Name: ${err}`));
 			}
 		};
 		input.oninput = () => {

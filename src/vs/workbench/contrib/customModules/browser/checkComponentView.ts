@@ -138,7 +138,7 @@ export function renderCheckResultView(container: HTMLElement, result: ICheckRunR
 	}
 	append(box, $('div', { style: 'font-size: 11px; opacity: 0.75;' }, 'Checked value:'));
 	append(box, $('pre.check-result-actual', { style: 'margin: 0; padding: 4px 6px; max-height: 160px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 11px; background: rgba(0, 0, 0, 0.25); border-radius: 4px;' }, result.actual === '' ? '(empty)' : result.actual));
-	append(box, $('div.check-result-output', { style: 'font-size: 11px; opacity: 0.8;', title: 'What this card\'s output variable holds (true when the Check passed, false when it did not)' }, `Output: ${checkMainOutput(result)}`));
+	append(box, $('div.check-result-output', { style: 'font-size: 11px; opacity: 0.8;', title: 'What this card\'s Variable Name holds (true when the Check passed, false when it did not)' }, `Output: ${checkMainOutput(result)}`));
 }
 
 export interface IIgnoreErrorToggleOptions {

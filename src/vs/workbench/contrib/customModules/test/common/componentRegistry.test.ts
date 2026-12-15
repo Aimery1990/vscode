@@ -224,6 +224,13 @@ suite('validateComponentConfig', () => {
 		assert.deepStrictEqual(codes('button_group', { waitingPrompt: { text: 'x' } }), ['type:waitingPrompt']);
 	});
 
+	test('UI-147: help and AI texts call the field "Variable Name", never "output variable" / "exported variable"', () => {
+		const all = JSON.stringify([getAllComponentSpecs(), COMMON_COMPONENT_PROPS, CARD_OUTPUT_RULES, describeAiConfigProps(), getAllComponentSpecs().map(s => getPrimitiveGuide(s.type)), buildPrimitivesCatalog()]);
+		const old = all.match(/.{0,40}(?:output|exported) variable.{0,40}/gi) ?? [];
+		assert.deepStrictEqual(old, []);
+		assert.ok(CARD_OUTPUT_RULES.includes('Variable Name'));
+	});
+
 	test('CI-69: docs, help and AI catalogs describe only the card rules (no sub-fields, no derived names)', () => {
 		const derived = /\{[^{}]*\.(?:ok|exitCode|stdout|stderr|command|repoPath|branch|commit|cwd|durationMs|id|label|at|by|rows|json|output|sqlOutput|table|columns|dbPath|tableName)\}|\}_[a-z]|\{[A-Z][^{}]*_(?:result|status|ok|data|body|raw|url|logs|code|output|rows|payload)\}|_result\}|"[^"]*_result"|<var>_|label_key|Subtitles\}|Sub-fields? \./;
 		const texts: string[] = [];

@@ -106,7 +106,7 @@ export interface IComponentOutputVar {
  * variable (generated from the title, renamable) used as {var} in the ticket or workflow and as the plain variable
  * `var` in Python. Nothing else is advertised.
  */
-export const CARD_OUTPUT_RULES = 'Rule 1: in Python the card\'s title is its key: TICKET_CONTEXT["<Title>"] gives the card\'s output (e.g. TICKET_CONTEXT["Log Step"]). Rule 2: each card may have an exported variable related to its title: for the title "Log Step" the system can typically generate log_step, or the user specifies their own exported variable name. Write {log_step} to use the output in this ticket or in a workflow; in Python log_step is also a plain variable with the same output.';
+export const CARD_OUTPUT_RULES = 'Rule 1: in Python the card\'s title is its key: TICKET_CONTEXT["<Title>"] gives the card\'s output (e.g. TICKET_CONTEXT["Log Step"]). Rule 2: each card may have a Variable Name related to its title: for the title "Log Step" the system can typically generate log_step, or the user specifies their own Variable Name. Write {log_step} to use the output in this ticket or in a workflow; in Python log_step is also a plain variable with the same output.';
 
 /** The outputs that are documented and shown (the internal compatibility names are left out). */
 export function documentedOutputs(outputs: readonly IComponentOutputVar[]): IComponentOutputVar[] {
@@ -178,10 +178,10 @@ export const COMMON_COMPONENT_PROPS = [
 	{ name: 'id', kind: 'string', role: 'structured', required: true, description: 'Stable component id (letters, digits, _ and -).' },
 	{ name: 'label', kind: 'string', role: 'structured', required: true, description: 'Display name. Ticket values are stored under it, so do not rename components that already hold data.' },
 	{ name: 'type', kind: 'string', role: 'structured', required: true, description: 'Component type id.' },
-	{ name: 'outputVariableName', kind: 'string', description: 'The card\'s exported variable, related to its title: for "AI Prompt" the system can typically generate ai_prompt, or the user specifies their own name. Used as {name} in the ticket or a workflow, and as the plain variable name in Python.' },
+	{ name: 'outputVariableName', kind: 'string', description: 'The card\'s Variable Name, related to its title: for "AI Prompt" the system can typically generate ai_prompt, or the user specifies their own name. Used as {name} in the ticket or a workflow, and as the plain variable name in Python.' },
 	{ name: 'outputVariableManual', kind: 'boolean', role: 'state', description: 'True once the user typed outputVariableName by hand (it then no longer follows the label).' },
 	{ name: 'disabled', kind: 'boolean', default: false, description: 'Skip this component when running.' },
-	{ name: 'ignoreError', kind: 'boolean', default: false, description: 'Runnable cards only (git, shell, python, http_request, prompt, tts, browser, table, ssh, create_tickets, run_tickets, get_outputs, sub_workflow, check ...): "Ignore error". When true and this card fails, the run goes on with the next card and the failure does not count against the ticket\'s result (no failed run, no failure mark); the card shows "Failed (ignored)" and its output variable still holds what it published on failure (git / shell: the error output, i.e. stderr; other cards: the error text). Off by default.' },
+	{ name: 'ignoreError', kind: 'boolean', default: false, description: 'Runnable cards only (git, shell, python, http_request, prompt, tts, browser, table, ssh, create_tickets, run_tickets, get_outputs, sub_workflow, check ...): "Ignore error". When true and this card fails, the run goes on with the next card and the failure does not count against the ticket\'s result (no failed run, no failure mark); the card shows "Failed (ignored)" and its Variable Name still holds what it published on failure (git / shell: the error output, i.e. stderr; other cards: the error text). Off by default.' },
 	{ name: 'required', kind: 'boolean', default: false, description: 'Ticket form: the value must be filled in.' },
 	{ name: 'defaultValue', kind: 'string', role: 'state', description: 'Seed value written when the component is created (e.g. the Python template); read only as a fallback.' }
 ] as const satisfies readonly IComponentConfigProp[];
@@ -225,7 +225,7 @@ function builtinHelp(title: string, summary: string, designerConfig: IComponentH
 		designerConfig,
 		headline: `How ${title} Runs`,
 		steps,
-		variableResolution: '{Output Variable}',
+		variableResolution: '{Variable Name}',
 		downstreamPassing,
 		syntaxExamples,
 		tips
@@ -400,7 +400,7 @@ export const COMPONENT_SPECS = {
 		},
 		notes: [
 			'agentTools permissions: tickets.read, templates.read (default), tickets.create, tickets.change, tickets.delete, tickets.run, templates.create, templates.change, templates.delete, workspaces.add. Ticked permissions act without asking; keep agentScope as small as the task allows.',
-			'The answer is a summary for later cards; the real work is done by the tools. changes (in the card value) lists what the successful tool calls changed; the output variable is the answer only.',
+			'The answer is a summary for later cards; the real work is done by the tools. changes (in the card value) lists what the successful tool calls changed; the Variable Name is the answer only.',
 			'Reaching the step, time or token limit fails the card; the partial answer stays on the card.',
 			'The run steps (trace), token usage and stop reason are stored in the ticket value; read them with anyagent_get_ticket_data. Run only this card with anyagent_run_ticket only_card.'
 		],
@@ -867,7 +867,7 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket'],
 		ai: 'exposed',
 		purpose: 'Asserts a value of the run (usually an earlier card\'s output): passes or fails the card.',
-		description: 'Checks one value. checkValue is text with {variables} (typically exactly one earlier card\'s output variable, e.g. "{checkout_nope}"), resolved when the card runs. checkMode: text (default) or number. checkCriteria: text {conditions: [{op: equals | contains | like, value, ignoreCase (default true)}]} (passes when ANY condition matches; like: * = any characters, ? = one character), number {equals: N} or {min, minInclusive, max, maxInclusive} (either bound optional). Pass: the card succeeds and shows "Passed" with the value. Fail: the card fails with "Expected <value name> <condition>, got <value>", which fails the ticket run like any failing card unless ignoreError is true on the Check. The card\'s output variable holds a boolean: true when the Check passed, false when it did not (the reason is shown on the card, not in a variable). A Check is the only component that judges a value: a field value (e.g. a select set to "Error") never makes a run unsuccessful by itself. Pair it with ignoreError: true on the card it checks to test expected failures (e.g. a git card that must fail with "did not match").',
+		description: 'Checks one value. checkValue is text with {variables} (typically exactly one earlier card\'s Variable Name, e.g. "{checkout_nope}"), resolved when the card runs. checkMode: text (default) or number. checkCriteria: text {conditions: [{op: equals | contains | like, value, ignoreCase (default true)}]} (passes when ANY condition matches; like: * = any characters, ? = one character), number {equals: N} or {min, minInclusive, max, maxInclusive} (either bound optional). Pass: the card succeeds and shows "Passed" with the value. Fail: the card fails with "Expected <value name> <condition>, got <value>", which fails the ticket run like any failing card unless ignoreError is true on the Check. The card\'s Variable Name holds a boolean: true when the Check passed, false when it did not (the reason is shown on the card, not in a variable). A Check is the only component that judges a value: a field value (e.g. a select set to "Error") never makes a run unsuccessful by itself. Pair it with ignoreError: true on the card it checks to test expected failures (e.g. a git card that must fail with "did not match").',
 		runtime: 'Merges the ticket\'s own settings over the template, resolves {variables} in checkValue with the run\'s variables, judges the value (text conditions / number criteria), stores the result under checkLastResult in the ticket value and publishes true / false. A failed check fails the step (the run stops, unless ignoreError).',
 		props: [
 			{ name: 'checkValue', kind: 'string', required: true, ticketValue: true, description: 'The value to check: text with {variables}, e.g. "{checkout_nope}".' },
@@ -896,7 +896,7 @@ export const COMPONENT_SPECS = {
 			badge: 'Testing & Assertions',
 			summary: 'Checks a value of the run, usually the output of an earlier card: passes (green "Passed") or fails the card (red "Expected ..., got ...") and with it the ticket run.',
 			designerConfig: [
-				{ name: 'Value to check', desc: 'Text with {variables}; the Insert Context chips add an earlier card\'s output variable.' },
+				{ name: 'Value to check', desc: 'Text with {variables}; the Insert Context chips add an earlier card\'s Variable Name.' },
 				{ name: 'Mode', desc: 'Text (equals / contains / matches pattern, ignore case, any of several conditions) or Number (equals / range).' }
 			],
 			headline: 'How a Ticket Run Executes a Check',
@@ -1222,7 +1222,7 @@ export const COMPONENT_SPECS = {
 		ai: 'exposed',
 		purpose: 'Creates a new ticket from a template and returns its handle.',
 		description: 'Creates a new ticket from another template when this ticket runs. Settings: wfTicketType (template id, required), wfTicketTitle (supports {var}; default "New Ticket"), wfTicketPath (folder, default "."), wfTicketParams {inputName: value or {var}} matching the template Inputs. Output: a ticket handle {success, ticketId, ticketName, ticketType, entityUri, targetFolder, fields} usable by Run Tickets / Get Outputs as {var}. In workflow nodes it compiles to Python: v = CREATE_TICKETS(ticket_type=..., title=..., path=..., params={...}). Freestyle tickets cannot be created here. wfTicketType "sub_workflow" creates a reusable sub-workflow ticket: wfTicketPath must be the parent workflow folder (or inside it) and wfTicketParams.definition may hold {name, nodes, links, inputs, outputs} (validated; omitted = empty sub-workflow).',
-		runtime: 'Creates the ticket folder and files from the template, filling the given Inputs, and stores the ticket handle in the output variable. In a workflow run with run folders on, the folder (wfTicketPath) is relative to that run\'s folder (run-NNN_date_time under the workflow ticket). Freestyle tickets cannot be created this way. wfTicketType "sub_workflow" creates a reusable sub-workflow ticket: wfTicketPath must be the parent workflow folder (or a folder inside it; "." when the workflow itself runs), and the optional wfTicketParams.definition {name, nodes, links, inputs, outputs} (object or JSON) is validated; without it the sub-workflow is empty (no nodes).',
+		runtime: 'Creates the ticket folder and files from the template, filling the given Inputs, and stores the ticket handle in the Variable Name. In a workflow run with run folders on, the folder (wfTicketPath) is relative to that run\'s folder (run-NNN_date_time under the workflow ticket). Freestyle tickets cannot be created this way. wfTicketType "sub_workflow" creates a reusable sub-workflow ticket: wfTicketPath must be the parent workflow folder (or a folder inside it; "." when the workflow itself runs), and the optional wfTicketParams.definition {name, nodes, links, inputs, outputs} (object or JSON) is validated; without it the sub-workflow is empty (no nodes).',
 		props: [
 			{ name: 'wfTicketType', kind: 'string', required: true, description: 'Template id (a template name is accepted and stored as its id). A type no template has makes the run fail; nothing is created.' },
 			{ name: 'wfTicketTitle', kind: 'string', default: 'New Ticket', description: 'Title; supports {var}.' },
@@ -1248,7 +1248,7 @@ export const COMPONENT_SPECS = {
 			],
 			[
 				{ step: '1. Create', detail: 'Creates the ticket folder and files from the template, filling the Inputs you gave.' },
-				{ step: '2. Return a handle', detail: 'Returns a ticket handle (ticketId, entityUri, fields) stored in the output variable.' }
+				{ step: '2. Return a handle', detail: 'Returns a ticket handle (ticketId, entityUri, fields) stored in the Variable Name.' }
 			],
 			'Pass the handle to Run Tickets or Get Outputs as {variable}.',
 			['new_ticket = CREATE_TICKETS(ticket_type="training_run", title="Run {run_no}", params={"lr": "{lr}"})'],
@@ -1266,7 +1266,7 @@ export const COMPONENT_SPECS = {
 		ai: 'exposed',
 		purpose: 'Runs all components of another ticket and returns its result.',
 		description: 'Runs another ticket. Settings: wfTicketTarget (ticket id or {var} handle from Create Tickets, required), wfTicketParams {inputName: value} to override the ticket Inputs. Output: {success, ticketId, status: "success" | "failed", output (the ticket Output dictionary), error, durationMs}.',
-		runtime: 'Executes the target ticket components top to bottom with the given Inputs and stores {success, status, output, error} in the output variable.',
+		runtime: 'Executes the target ticket components top to bottom with the given Inputs and stores {success, status, output, error} in the Variable Name.',
 		props: [
 			{ name: 'wfTicketTarget', kind: 'string', required: true, description: 'Ticket id, or {var} holding a handle.' },
 			{ name: 'wfTicketParams', kind: 'object', description: 'Inputs overrides {name: value}.' }
@@ -1352,12 +1352,12 @@ export const COMPONENT_SPECS = {
 		notes: ['For several tickets use Get Tickets.'],
 		help: {
 			badge: 'Workflow Built-in Primitives',
-			summary: 'Queries and fetches a single specific ticket by Ticket ID or Ticket Variable reference. Supports optional direct field extraction (e.g. status, title, outputs) into the output variable.',
+			summary: 'Queries and fetches a single specific ticket by Ticket ID or Ticket Variable reference. Supports optional direct field extraction (e.g. status, title, outputs) into the Variable Name.',
 			designerConfig: [
 				{ name: 'Ticket ID', desc: 'Direct ticket identifier (e.g. FINDJ-0002 or variable expression {job_id}).' },
 				{ name: 'Ticket Variable', desc: 'Reference to an existing upstream ticket variable or handle (e.g. {created_ticket_1}).' },
 				{ name: 'Field (Optional)', desc: 'Extracts a specific property value directly (e.g. status, title, custom field) instead of the entire ticket dictionary.' },
-				{ name: 'Output Variable', desc: 'Python variable name where the returned ticket data or extracted field is stored.' }
+				{ name: 'Variable Name', desc: 'Python variable name where the returned ticket data or extracted field is stored.' }
 			],
 			headline: 'How get_ticket Executes',
 			steps: [
@@ -1365,8 +1365,8 @@ export const COMPONENT_SPECS = {
 				{ step: '2. Metadata & Outputs Ingestion', detail: 'Loads the ticket markdown, snapshot data, custom metadata, and output components.' },
 				{ step: '3. Field Extraction & Return', detail: 'If Field is specified, extracts only that attribute; otherwise returns the complete Ticket object.' }
 			],
-			variableResolution: 'Stores result in the designated Output Variable and exports to contextVariables.',
-			downstreamPassing: 'Downstream Python scripts or Prompt steps can directly read the output variable.',
+			variableResolution: 'Stores result in the designated Variable Name and exports to contextVariables.',
+			downstreamPassing: 'Downstream Python scripts or Prompt steps can directly read the Variable Name.',
 			syntaxExamples: ['job_status = get_ticket(ticket_id="FINDJ-0002", field="status")', 'ticket_data = get_ticket(ticket=created_ticket)'],
 			tips: [
 				'You can provide either Ticket ID or Ticket Variable to identify which ticket to fetch.',
@@ -1777,7 +1777,7 @@ export const COMPONENT_SPECS = {
 			headline: 'How RUN_TICKETS Executes Dynamic List Container',
 			steps: [
 				{ step: '1. Item Records', detail: 'Reads the saved entries. Each entry becomes one object keyed by sub-field label, e.g. { "Item Name": "Taxi", "Amount": "12" }; an entry title is kept as "_title". Values stay as saved (text).' },
-				{ step: '2. Publish as JSON Array', detail: 'Publishes the array under the output variable name (outputVariableName, or the name generated from the label, e.g. expense_items) (Python: TICKET_CONTEXT["<Title>"]).' },
+				{ step: '2. Publish as JSON Array', detail: 'Publishes the array under the Variable Name (outputVariableName, or the name generated from the label, e.g. expense_items) (Python: TICKET_CONTEXT["<Title>"]).' },
 				{ step: '3. Done Status', detail: 'The card is marked Done like any input. An empty list is Done too and publishes [].' }
 			],
 			variableResolution: '{expense_items} in the ticket or workflow, TICKET_CONTEXT["Expense Items"] in Python.',
@@ -1859,7 +1859,7 @@ export const COMPONENT_SPECS = {
 		notes: [
 			'A run that reaches the buttons waits for a person: only add it where a human decision is wanted. It is the only way to make a run wait for a person; words in a node title (review, approval, ...) never do.',
 			'"Let the AI press these buttons" (allowAiPress, default off) is the user\'s choice: off = the AI tools refuse to press and the AI asks the user; on = the AI may press, and each press goes to the ticket\'s Work Log. The AI never turns it on.',
-			'Branch in a workflow with link conditions on the output variable: @review == \'Approve\' / @review == \'Reject\' (title "Review" -> review). This works for the buttons directly in a node and for a node that runs a ticket containing them (if a variable of that name already exists, the latest decision wins).',
+			'Branch in a workflow with link conditions on the Variable Name: @review == \'Approve\' / @review == \'Reject\' (title "Review" -> review). This works for the buttons directly in a node and for a node that runs a ticket containing them (if a variable of that name already exists, the latest decision wins).',
 			'Old data may use the legacy type id "button"; it is migrated to "button_group" on load.'
 		],
 		help: {
@@ -2006,7 +2006,7 @@ export const COMPONENT_SPECS = {
 				{ step: '3. Run', detail: 'Runs the sub-workflow with the given Inputs, using the latest saved definition of the sub_workflow ticket (its own canvas). The workflow it was extracted from is not read.' },
 				{ step: '4. Return outputs', detail: 'Returns the sub-workflow Output: the value itself if there is one output item, otherwise a dictionary keyed by output name. A failed sub-workflow marks the step Failed.' }
 			],
-			'Later steps read the result from the output variable.',
+			'Later steps read the result from the Variable Name.',
 			['{call_sub_workflow}', 'TICKET_CONTEXT["Call Sub-Workflow"]'],
 			['To create a new sub-workflow, select nodes on a workflow canvas and encapsulate them (Workflow Outline > Encapsulate Selected Nodes): the nodes move into the new sub_workflow ticket and are replaced by one node calling it. Or create a sub_workflow ticket from code / AI: CREATE_TICKETS(ticket_type="sub_workflow", path=<parent workflow folder>, params={"definition": {"name": ..., "nodes": [...], "links": [...], "inputs": [...], "outputs": [...]}}). It must be created inside a workflow folder; without a definition it starts empty. This component only calls existing ones.', 'Recursion is never allowed: saving a template or workflow whose calls form a cycle shows an error naming the chain, and such a run refuses to start.']),
 		templatePalette: { defaultName: 'Call Sub-Workflow' }

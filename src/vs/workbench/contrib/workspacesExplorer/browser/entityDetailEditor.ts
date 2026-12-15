@@ -2421,7 +2421,7 @@ export class EntityDetailEditor extends EditorPane {
 			const draftPromptField = findDraftField(input.draftModule);
 			const canIgnore = canIgnoreError(field.type);
 			const enabledToggle = accToggle({ checked: !draftPromptField?.disabled, ariaLabel: 'Enabled', title: 'Enabled: the component runs. Off: it is skipped during execution.' });
-			const ignoreToggle = accToggle({ checked: isIgnoreErrorOn(draftPromptField ?? field), ariaLabel: 'Ignore errors', variant: 'warning', title: 'Ignore errors: a failure of this component does not stop the run (its output variable holds the error).' });
+			const ignoreToggle = accToggle({ checked: isIgnoreErrorOn(draftPromptField ?? field), ariaLabel: 'Ignore errors', variant: 'warning', title: 'Ignore errors: a failure of this component does not stop the run (its Variable Name holds the error).' });
 			applyFrameToggles = target => {
 				target.disabled = !enabledToggle.isChecked();
 				if (canIgnore) {

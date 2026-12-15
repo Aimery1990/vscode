@@ -324,7 +324,7 @@ export function publishOutputVariableAliases(context: Record<string, unknown>, t
 export function validateOutputVariableName(name: string, fields: readonly ICustomField[], selfId: string): string | undefined {
 	const value = name.trim();
 	if (!value) {
-		return 'The variable name cannot be empty.';
+		return 'The Variable Name cannot be empty.';
 	}
 	if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) {
 		return 'Use letters, digits and _ only, not starting with a digit.';

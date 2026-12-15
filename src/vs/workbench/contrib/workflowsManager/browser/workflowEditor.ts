@@ -6868,7 +6868,7 @@ export class WorkflowEditor extends EditorPane {
 							seen.add(cleanName);
 							result.push({
 								label: cleanName,
-								detail: 'OUTPUT VAR',
+								detail: 'VARIABLE NAME',
 								insertText: cleanName,
 								isVariable: true
 							});
@@ -6902,7 +6902,7 @@ export class WorkflowEditor extends EditorPane {
 								seen.add(cleanName);
 								result.push({
 									label: cleanName,
-									detail: 'OUTPUT VAR',
+									detail: 'VARIABLE NAME',
 									insertText: cleanName,
 									isVariable: true
 								});
@@ -7012,7 +7012,7 @@ export class WorkflowEditor extends EditorPane {
 					itemEl.classList.add('selected');
 				}
 
-				if (item.isVariable || item.detail === 'VARIABLE' || item.detail === 'OUTPUT VAR') {
+				if (item.isVariable || item.detail === 'VARIABLE' || item.detail === 'VARIABLE NAME') {
 					append(itemEl, $('span.item-icon.var-tag-icon', {}, '[V]'));
 				} else if (item.icon) {
 					append(itemEl, $('span.item-icon' + ThemeIcon.asCSSSelector(item.icon)));
@@ -8355,7 +8355,7 @@ export class WorkflowEditor extends EditorPane {
 				const varSec = append(parent, $('.workflow-toolbar-section.variable-inspector-section'));
 				if (!this._isInspectorCompact) {
 					const varTitle = append(varSec, $('.workflow-toolbar-title'));
-					varTitle.textContent = localize('nodeVariableTitle', 'Output Context Variable');
+					varTitle.textContent = localize('nodeVariableTitle', 'Variable Names');
 				}
 
 				if (this._isInspectorCompact) {
@@ -14269,7 +14269,7 @@ export class WorkflowEditor extends EditorPane {
 								name: cleanV,
 								type: 'var',
 								badgeLabel: 'VAR',
-								detail: `Output Variable [${n.label}]`
+								detail: `Variable Name [${n.label}]`
 							});
 						}
 					}

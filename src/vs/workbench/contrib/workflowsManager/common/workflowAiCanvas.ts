@@ -1029,7 +1029,7 @@ function setVariable(comp: Json, raw: unknown): void {
 	}
 	const v = String(raw ?? '').trim().replace(/^\{|\}$/g, '');
 	if (NO_VARIABLE_TYPES.has(String(comp.type))) {
-		throw new EditError(`a ${String(comp.type)} card has no output variable.`);
+		throw new EditError(`a ${String(comp.type)} card has no Variable Name.`);
 	}
 	if (!PY_IDENT.test(v)) {
 		throw new EditError(`variable '${String(raw)}' must be a Python name (letters, digits, _; not starting with a digit), e.g. "job_list".`);

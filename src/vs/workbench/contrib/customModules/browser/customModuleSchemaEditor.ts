@@ -2950,17 +2950,17 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}));
 						const outVarLabelWrap = append(outVarRow, $('span', {
 							style: 'font-size: 11px; color: #38bdf8; opacity: 0.9; font-weight: 600; min-width: 75px; display: inline-flex; align-items: center; gap: 4px;',
-							title: 'Python variable name that stores the execution result of this component'
+							title: 'Variable Name: the name that holds the result of this component (use it as {name} or in Python)'
 						}));
 						append(outVarLabelWrap, $('span' + ThemeIcon.asCSSSelector(Codicon.symbolVariable), { style: 'font-size: 12px;' }));
-						append(outVarLabelWrap, $('span', {}, 'Output Var:'));
+						append(outVarLabelWrap, $('span', {}, 'Variable Name:'));
 
 						const outVarInputWrap = append(outVarRow, $('div', {
 							style: 'flex: 1; min-width: 150px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'
 						}));
 						outputVarInput = append(outVarInputWrap, $('input.monaco-inputbox', {
 							placeholder: generateUniqueOutputVariableName(field, fields),
-							title: 'Edit Python output variable name (or click Auto to smart-derive from Field Label)',
+							title: 'Edit the Variable Name (or click Auto to make one from the Field Label)',
 							style: 'flex: 1; min-width: 120px; padding: 4px 9px; font-size: 11.5px; font-weight: 600; font-family: var(--vscode-editor-font-family, monospace); border-radius: 5px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(14, 165, 233, 0.08); color: #7dd3fc;'
 						})) as HTMLInputElement;
 						outputVarInput.value = field.outputVariableName || generateUniqueOutputVariableName(field, fields);
@@ -3061,7 +3061,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							e.stopPropagation();
 							const varToCopy = field.outputVariableName || generateUniqueOutputVariableName(field, fields);
 							this._clipboardService.writeText(varToCopy);
-							this.notificationService.status(`Copied output variable: ${varToCopy}`, { hideAfter: 3000 });
+							this.notificationService.status(`Copied Variable Name: ${varToCopy}`, { hideAfter: 3000 });
 						};
 						if (isAccSettingsCard) {
 							// UI-79: "Output variable" field: name, "Auto", copy icon
@@ -3075,7 +3075,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							if (copyText) {
 								copyText.classList.add(ACC_HIDDEN_CLASS);
 							}
-							identityPanel?.appendChild(accField('Output variable', $('div.acc-row', undefined, outputVarInput, outputVarAutoBadge, copyVarBtn)));
+							identityPanel?.appendChild(accField('Variable Name', $('div.acc-row', undefined, outputVarInput, outputVarAutoBadge, copyVarBtn)));
 						}
 					}
 				}
@@ -15732,7 +15732,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const fInp = append(fTop, $('input.monaco-inputbox', {
 								type: 'text',
 								placeholder: 'Variable name (e.g. job_status)',
-								title: 'Output Variable Name defined in the Ticket Template',
+								title: 'Variable Name defined in the Ticket Template',
 								style: 'flex: 1 1 0; min-width: 0; padding: 4px 8px; font-size: 11.5px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.3); color: inherit; font-family: var(--vscode-editor-font-family, monospace);'
 							})) as HTMLInputElement;
 							fInp.value = matchedCandidate?.varName || field.wfTicketField || '';
@@ -15982,7 +15982,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const fInp = append(fTop, $('input.monaco-inputbox', {
 								type: 'text',
 								placeholder: 'Variable / field name',
-								title: 'Output Variable Name defined in the Ticket Template',
+								title: 'Variable Name defined in the Ticket Template',
 								style: 'flex: 1 1 0; min-width: 0; padding: 4px 8px; font-size: 11.5px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.3); color: inherit; font-family: var(--vscode-editor-font-family, monospace);'
 							})) as HTMLInputElement;
 							fInp.value = matchedCandidate?.varName || field.wfTicketField || '';
