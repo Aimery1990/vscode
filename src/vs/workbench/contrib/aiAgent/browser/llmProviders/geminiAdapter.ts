@@ -165,6 +165,12 @@ export class GeminiAdapter implements ILlmAdapter {
 	}
 
 	addUserMessage(text: string): void {
+		// CI-165: after tool results with no model reply in between (an empty reply), the text joins that user turn
+		const last = this.contents[this.contents.length - 1];
+		if (last && last.role === 'user' && last.parts.some(p => !!p.functionResponse)) {
+			last.parts = [...last.parts, { text }];
+			return;
+		}
 		this.contents.push({ role: 'user', parts: [{ text }] });
 	}
 }

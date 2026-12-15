@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
-import { AI_MAY_CHANGE_TEMPLATES_PARAM, collectCreateTicketsUses, withAiAgentTemplatePermission, createTicketsTypesInCode, findWorkflowUndefinedVariables, planTemplateInputs, runVariablesBefore, templateFillInfo, templateUpdateSentence } from '../../common/workflowTemplateInputs.js';
+import { AI_MAY_CHANGE_TEMPLATES_PARAM, collectCreateTicketsUses, describeWorkflowTicketTemplates, ticketTemplatesHint, withAiAgentTemplatePermission, createTicketsTypesInCode, findWorkflowUndefinedVariables, planTemplateInputs, runVariablesBefore, templateFillInfo, templateUpdateSentence } from '../../common/workflowTemplateInputs.js';
 
 /* CI-164: anyagent_edit_workflow makes the tickets a workflow creates able to run on their own. */
 suite('CI-164 workflow template Inputs', () => {
@@ -109,5 +109,32 @@ suite('CI-164 workflow template Inputs', () => {
 		assert.deepStrictEqual(withAiAgentTemplatePermission('anyagent_edit_workflow', { ticket_id: 'X', [AI_MAY_CHANGE_TEMPLATES_PARAM]: true }, false)[AI_MAY_CHANGE_TEMPLATES_PARAM], false, 'the model cannot grant it itself');
 		assert.deepStrictEqual(withAiAgentTemplatePermission('anyagent_edit_workflow', {}, true), { [AI_MAY_CHANGE_TEMPLATES_PARAM]: true });
 		assert.deepStrictEqual(withAiAgentTemplatePermission('anyagent_update_ticket', { ticket_id: 'X' }, false), { ticket_id: 'X' });
+	});
+	test('CI-165: the templates a workflow creates tickets from, with the Inputs each misses, and the exact call that fixes them', () => {
+		const data = flow('Spec TPL');
+		data.nodes[2].pipeline!.push(step({ id: 'ct2', label: 'Create Done', type: 'create_tickets', wfTicketType: 'done-tpl' }));
+		data.nodes[2].pipeline!.push(step({ id: 'ct3', label: 'Create Lost', type: 'create_tickets', wfTicketType: 'nowhere' }));
+		data.nodes[2].pipeline!.push(step({ id: 'ct4', label: 'Create Flow', type: 'create_tickets', wfTicketType: 'workflow' }));
+		const templates = [
+			{ id: 'spec-tpl', name: 'Spec TPL', storageScope: 'workspace', fields: spec() },
+			{ id: 'done-tpl', name: 'Done', fields: [title, { id: 'inputs', label: 'Inputs', type: 'parameters', parameters: [{ id: 'a', name: 'project_name' }] }, { id: 'p', label: 'P', type: 'prompt', defaultContent: 'About {project_name}' }] as ICustomField[] },
+			{ id: 'workflow', name: 'Workflow', fields: [] },
+			{ id: 'v-model-decoy', name: 'Decoy', fields: spec() }
+		];
+		const report = describeWorkflowTicketTemplates(data, templates);
+		assert.deepStrictEqual(report, [
+			{ node: 'Create Specs', node_id: 'mk', card: 'Create Spec', ticket_type: 'Spec TPL', template: 'spec-tpl', template_name: 'Spec TPL', storage: 'workspace', missing_inputs: ['project_name', 'technology_stack'], missing_inputs_used_by: { project_name: ['Generate Spec'], technology_stack: ['Generate Spec'] }, status: 'missing_inputs' },
+			{ node: 'Create Specs', node_id: 'mk', card: 'Create Done', ticket_type: 'done-tpl', template: 'done-tpl', template_name: 'Done', storage: 'global', missing_inputs: [], status: 'complete' },
+			{ node: 'Create Specs', node_id: 'mk', card: 'Create Lost', ticket_type: 'nowhere', missing_inputs: [], status: 'template_not_found' }
+		]);
+		const hint = ticketTemplatesHint(report, 'DEMOW')!;
+		assert.ok(hint.includes('call anyagent_generate_custom_module once per template with only the workspace and the template id, e.g. {"workspace_id": "DEMOW", "module_id": "spec-tpl"}'), hint);
+		assert.match(hint, /Templates to fix: spec-tpl\. Change only these templates\./);
+		assert.match(hint, /No template has the Ticket Type "nowhere"/);
+		assert.ok(!hint.includes('decoy'));
+		assert.strictEqual(ticketTemplatesHint(report.filter(r => r.status === 'complete'), 'DEMOW'), undefined);
+		const ambiguous = describeWorkflowTicketTemplates(flow(), [{ id: 'spec-tpl', fields: [title, { id: 'c', label: 'Check Api', type: 'check', checkValue: '{api.status}' } as ICustomField] }]);
+		assert.deepStrictEqual([ambiguous[0].status, ambiguous[0].needs_a_card], ['missing_inputs', ['{api.status}']]);
+		assert.match(ticketTemplatesHint(ambiguous, undefined)!, /^Template spec-tpl reads a part of a value nothing defines/);
 	});
 });

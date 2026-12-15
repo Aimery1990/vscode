@@ -180,6 +180,12 @@ export class AnthropicAdapter implements ILlmAdapter {
 	}
 
 	addUserMessage(text: string): void {
+		// CI-165: after tool results with no assistant reply in between (an empty reply), the text joins that user turn
+		const last = this.messages[this.messages.length - 1];
+		if (last && last.role === 'user' && Array.isArray(last.content)) {
+			last.content = [...last.content, { type: 'text', text }];
+			return;
+		}
 		this.messages.push({ role: 'user', content: text });
 	}
 }

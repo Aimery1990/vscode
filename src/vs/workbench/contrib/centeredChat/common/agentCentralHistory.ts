@@ -142,6 +142,14 @@ export function agentCentralStepLimitMessage(steps: number): string {
 	return `**I stopped after ${steps} steps** (the most I take for one message) before I finished. Say "continue" and I will go on from here.`;
 }
 
+/**
+ * CI-165: the line Agent Central adds when the model twice replied with nothing (no text, no tool call) after it had
+ * used tools: the answer never ends silently. "continue" goes on (the next message carries this conversation).
+ */
+export function agentCentralEmptyAnswerMessage(): string {
+	return '**The AI stopped without an answer.** Say "continue" and it will go on from here.';
+}
+
 /** The markdown renderer drops everything after 100,000 characters; an answer is shown in full only below this. */
 export const CHAT_ANSWER_DISPLAY_MAX = 90000;
 

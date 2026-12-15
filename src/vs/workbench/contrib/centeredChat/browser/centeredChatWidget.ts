@@ -21,7 +21,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
-import { agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
+import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
@@ -5210,6 +5210,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
 			onToken(`\n\n${agentCentralStepLimitMessage(result.steps)}`);
+		}
+		if (result.emptyAnswer) {
+			// CI-165: the model replied with nothing twice after using tools (it was told once to go on)
+			onToken(`\n\n${agentCentralEmptyAnswerMessage()}`);
 		}
 		return result.stopReason;
 	}

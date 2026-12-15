@@ -4,8 +4,10 @@
 
 import { ICustomField, IParameterDefinition } from '../../entityPersistence/common/entityPersistence.js';
 import { addVariablesToInputs, ambiguousVariablesSentence, definedVariableKeys, findUndefinedCardVariables, TICKET_BUILT_IN_VARIABLES, undefinedVariableNames, usedByMap, variableKey } from '../../customModules/common/selfContainedInputs.js';
-import { isVariableTicketType } from '../../customModules/common/ticketTypeChoice.js';
+import { findTicketTypeTemplate, isVariableTicketType } from '../../customModules/common/ticketTypeChoice.js';
 import { assignedNamesInCode } from './workflowNodeVariables.js';
+import { isWorkflowTicketType } from './workflowTicketRun.js';
+import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 
 /*
  * CI-164 (ANYAG-0728): when the AI saves a workflow (anyagent_edit_workflow), the tickets it creates must be able to run
@@ -389,4 +391,97 @@ export function templateUpdateSentence(templateName: string, names: readonly str
 		parts.push(`This workflow has no variable named ${joinNames(fill.needValues)}, so the new tickets will need ${fill.needValues.length === 1 ? 'a value' : 'values'}: add ${fill.needValues.length === 1 ? 'it' : 'them'} to the Create Tickets params, add a workflow Input with the same name, or fill ${fill.needValues.length === 1 ? 'it' : 'them'} in on each new ticket.`);
 	}
 	return parts.join(' ');
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-165: the templates of the tickets a workflow creates, as anyagent_get_workflow reports them
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** A template as the report reads it (ICustomModule). */
+export interface IReportTemplate {
+	readonly id: string;
+	readonly name?: string;
+	readonly storageScope?: string;
+	readonly fields?: readonly ICustomField[];
+}
+
+export interface IWorkflowTicketTemplate {
+	readonly node: string;
+	readonly node_id: string;
+	/** The card that creates the tickets (a Create Tickets card, or a Python card / line calling CREATE_TICKETS). */
+	readonly card: string;
+	/** The Ticket Type as the card writes it. */
+	readonly ticket_type: string;
+	/** The template id (missing when no template has this id or name). */
+	readonly template?: string;
+	readonly template_name?: string;
+	/** Where the template that new tickets use is saved: global, or the workspace's own copy. */
+	readonly storage?: string;
+	/** The {variables} the template's runnable cards use that no Input or card of the template defines. */
+	readonly missing_inputs: string[];
+	/** For each missing Input: the template cards that use it. */
+	readonly missing_inputs_used_by?: Record<string, string[]>;
+	/** References to a part of a value nothing defines ({x.y}): these are not added automatically. */
+	readonly needs_a_card?: string[];
+	/** Plain words: complete / needs Inputs / template not found. */
+	readonly status: 'complete' | 'missing_inputs' | 'template_not_found';
+}
+
+/**
+ * CI-165: every template a Create Tickets step of the workflow names (collectCreateTicketsUses), with the {variables}
+ * its runnable cards use that the template does not define (findUndefinedCardVariables, the CI-159 / CI-164 rules).
+ * The AI once read 32 templates (54k characters) and 6 unrelated ones by guessing names to find the two this workflow
+ * uses; this names them directly. Workflow and Sub-Workflow ticket types are left out (their tickets carry a canvas).
+ */
+export function describeWorkflowTicketTemplates(data: unknown, templates: readonly IReportTemplate[]): IWorkflowTicketTemplate[] {
+	const out: IWorkflowTicketTemplate[] = [];
+	for (const use of collectCreateTicketsUses(data)) {
+		const base = { node: use.nodeTitle, node_id: use.nodeId, card: use.card, ticket_type: use.ticketType };
+		const mod = findTicketTypeTemplate(templates, use.ticketType);
+		if (mod && (isWorkflowTicketType(mod.id) || isSubWorkflowTicketType(mod.id))) {
+			continue;
+		}
+		if (!mod) {
+			out.push({ ...base, missing_inputs: [], status: 'template_not_found' });
+			continue;
+		}
+		const cards = findUndefinedCardVariables(Array.isArray(mod.fields) ? mod.fields : []);
+		const missing = undefinedVariableNames(cards);
+		const ambiguous = cards.flatMap(c => c.ambiguous.map(a => `{${a}}`));
+		const usedBy = usedByMap(cards);
+		out.push({
+			...base,
+			template: mod.id,
+			template_name: mod.name || mod.id,
+			storage: mod.storageScope === 'workspace' ? 'workspace' : 'global',
+			missing_inputs: missing,
+			...(missing.length ? { missing_inputs_used_by: Object.fromEntries(missing.map(n => [n, usedBy.get(n) ?? []])) } : {}),
+			...(ambiguous.length ? { needs_a_card: ambiguous } : {}),
+			status: missing.length || ambiguous.length ? 'missing_inputs' : 'complete'
+		});
+	}
+	return out;
+}
+
+/**
+ * CI-165: the one-line hint that goes with ticket_templates when a template misses Inputs: the exact call that fixes
+ * it. anyagent_generate_custom_module with only workspace_id and module_id keeps every card and adds each {variable}
+ * that is used but not defined to the template's Inputs card (CI-159).
+ */
+export function ticketTemplatesHint(report: readonly IWorkflowTicketTemplate[], workspaceId: string | undefined): string | undefined {
+	const ids = [...new Set(report.filter(r => r.status === 'missing_inputs' && r.template && !r.needs_a_card?.length).map(r => r.template!))];
+	const ambiguous = [...new Set(report.filter(r => r.needs_a_card?.length && r.template).map(r => r.template!))];
+	const notFound = [...new Set(report.filter(r => r.status === 'template_not_found').map(r => r.ticket_type))];
+	const parts: string[] = [];
+	if (ids.length) {
+		const ws = workspaceId ? `"workspace_id": ${JSON.stringify(workspaceId)}, ` : '';
+		parts.push(`To add the missing Inputs, call anyagent_generate_custom_module once per template with only the workspace and the template id, e.g. {${ws}"module_id": ${JSON.stringify(ids[0])}} (no fields: every card is kept and each missing {variable} is added to the template's Inputs card; the result lists them in changes.inputs_added). Templates to fix: ${ids.join(', ')}. Change only these templates.`);
+	}
+	if (ambiguous.length) {
+		parts.push(`Template${ambiguous.length === 1 ? '' : 's'} ${ambiguous.join(', ')} read${ambiguous.length === 1 ? 's' : ''} a part of a value nothing defines (needs_a_card): add the card that produces it, or use a plain {name}, with anyagent_generate_custom_module (read the template with anyagent_list_custom_modules module_id first).`);
+	}
+	if (notFound.length) {
+		parts.push(`No template has the Ticket Type ${notFound.map(t => `"${t}"`).join(', ')}: correct the Create Tickets card or create that template.`);
+	}
+	return parts.length ? parts.join(' ') : undefined;
 }

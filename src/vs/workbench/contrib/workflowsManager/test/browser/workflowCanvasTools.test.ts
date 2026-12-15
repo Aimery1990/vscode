@@ -456,6 +456,30 @@ suite('CI-144 AI builds workflow canvases', () => {
 		assert.strictEqual(again.data.templates_updated, undefined);
 	});
 
+	test('CI-165: anyagent_get_workflow names the templates its Create Tickets cards use and the Inputs they miss (nothing is written)', async () => {
+		const title = { id: 'title', label: 'Title', type: 'text', required: true };
+		const agent = { id: 'ai_agent_1', label: 'Generate Spec', type: 'ai_agent', agentGoal: 'Spec for {project_name}.', targetModel: 'm' };
+		let saves = 0;
+		const store = [{ id: 'spec-like', name: 'Spec Like', fields: [title, agent] }, { id: 'v-model-spec', name: 'V Model Spec', fields: [title, agent] }] as ICustomModule[];
+		deps = { ...deps, templates: { list: async () => store, save: async () => { saves++; }, location: async () => { throw new Error('not reached'); } } };
+		const plain = await invoke(new GetWorkflowTool(deps), { ticket_id: 'CIW-0002' });
+		assert.strictEqual(plain.data.ticket_templates, undefined, 'a workflow that creates no tickets has no ticket_templates');
+		// add the Create Tickets card with the old tool path (without CI-164 completing the template: no store while editing)
+		const edit = await invoke(new EditWorkflowTool({ ...deps, templates: undefined }), { ticket_id: 'CIW-0002', operations: [{ op: 'add_card', node: 'n1', type: 'create_tickets', title: 'Make Spec', settings: { wfTicketType: 'spec-like', wfTicketTitle: 'S', wfTicketParams: {} } }] });
+		assert.strictEqual(edit.error, undefined, edit.text);
+		const g = await invoke(new GetWorkflowTool(deps), { ticket_id: 'CIW-0002' });
+		assert.strictEqual(g.error, undefined, g.text);
+		const rows = g.data.ticket_templates as Json[];
+		assert.deepStrictEqual(rows.map(r => [r.card, r.template, r.status, (r.missing_inputs as string[]).join(',')]), [['Make Spec', 'spec-like', 'missing_inputs', 'project_name']]);
+		assert.ok(String(g.data.ticket_templates_hint).includes('{"workspace_id": "CIW", "module_id": "spec-like"}'), String(g.data.ticket_templates_hint));
+		assert.ok(!g.text.includes('v-model-spec'));
+		assert.strictEqual(saves, 0);
+		deps = { ...deps, templates: { list: async () => { throw new Error('disk gone'); }, save: async () => { }, location: async () => { throw new Error('x'); } } };
+		const broken = await invoke(new GetWorkflowTool(deps), { ticket_id: 'CIW-0002' });
+		assert.strictEqual(broken.error, undefined);
+		assert.match(String(broken.data.ticket_templates_error), /could not be read\. Original error: disk gone/);
+	});
+
 	test('CI-164: a template card reading {x.y} of an undefined x is not changed; the canvas is still saved', async () => {
 		const bad = { id: 'bad', name: 'Bad', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'chk', label: 'Check Api', type: 'check', checkValue: '{api.status}' }] } as ICustomModule;
 		let saves = 0;

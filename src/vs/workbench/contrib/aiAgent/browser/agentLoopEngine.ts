@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { AgentLoopEvent, AgentStopReason, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
@@ -67,6 +67,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let steps = 0;
 	let toolCalls = 0;
 	let finalText = '';
+	// CI-165: an empty answer after tool calls gets one nudge; a second one ends the run with emptyAnswer
+	let nudged = false;
+	let emptyAnswer = false;
 	let stopReason: AgentStopReason | undefined;
 	let error: string | undefined;
 	const total = (): IAgentUsage => ({ input, output, ...(estimated ? { estimated: true } : {}) });
@@ -156,6 +159,18 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			if (turn.toolCalls.length === 0) {
 				const retry = callbacks.onAnswer?.(turn.text);
 				if (retry === undefined) {
+					// CI-165: a reply with no text and no tool call after the run used tools is not an answer (the model
+					// stopped mid-task): it is told once to go on; a second empty reply ends the run, and the caller says so
+					if (!turn.text.trim() && toolCalls > 0) {
+						if (!nudged) {
+							nudged = true;
+							adapter.addUserMessage(EMPTY_ANSWER_NUDGE);
+							sentChars += EMPTY_ANSWER_NUDGE.length;
+							continue;
+						}
+						emptyAnswer = true;
+						notice(EMPTY_ANSWER_NOTICE);
+					}
 					stopReason = 'done';
 					break;
 				}
@@ -223,5 +238,5 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		}
 		cts.dispose();
 	}
-	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}) };
+	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}) };
 }

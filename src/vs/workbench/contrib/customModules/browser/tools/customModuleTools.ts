@@ -244,25 +244,25 @@ export function summarizeFieldForAi(field: ICustomField): Record<string, unknown
 	};
 }
 
+/** CI-165: the Type Definition of the short list is cut to this many characters. */
+const LIST_TYPE_DEFINITION_MAX = 120;
+
 /**
- * CI-148: one template of the summary list. The list once carried every card with all its saved settings and data:
- * 7.4 million characters for 24 templates (an inline audio data URL and cached query rows were saved in template
- * files), which no model accepts. The summary names the cards; module_id gives one template in full.
+ * CI-148 / CI-165: one template of the short list. The list once carried every card with all its saved settings and
+ * data (7.4 million characters for 24 templates, CI-148), then every card's id, label and type: still 54k characters for
+ * 32 templates, which a model read only to look for the two templates a workflow uses (CI-165). Now one short line per
+ * template; module_id gives one template in full.
  */
 export function summarizeModuleForAi(m: ICustomModule): Record<string, unknown> {
 	return {
 		id: m.id,
 		name: m.name,
-		color: m.color,
 		storageScope: m.storageScope || 'global',
 		// CI-112: the template of a built-in ticket type (editable, never deletable)
 		built_in: isBuiltInTemplate(m),
 		...(m.isDeprecated ? { disabled: true } : {}),
-		type_definition: shortText(m.description),
-		type_prompt: shortText(m.prompt),
 		field_count: m.fields?.length || 0,
-		...(Array.isArray(m.statuses) && m.statuses.length ? { statuses: m.statuses.map(st => st.label) } : {}),
-		fields: (m.fields || []).map(summarizeFieldForAi)
+		type_definition: shortText(m.description, LIST_TYPE_DEFINITION_MAX)
 	};
 }
 
@@ -308,7 +308,7 @@ export class ListCustomModulesTool implements IToolImpl {
 			toolReferenceName: 'listCustomModules',
 			displayName: localize('customModules.tool.list.displayName', "List Custom Modules & Component Library"),
 			userDescription: localize('customModules.tool.list.userDescription', "List existing custom modules, base primitives, and reusable classes"),
-			modelDescription: `List all existing Custom Modules (ticket templates), the available Base Primitives (${describeBasePrimitives()}), and reusable composite component classes. Use this to discover available field building blocks before synthesizing a custom module schema. Without module_id it returns a SUMMARY: each template's id, name, short Type Definition / Type Prompt, statuses and its cards (id, label, type, variable), each base primitive's type, label and first sentence, each reusable class's item fields. For the full definition of ONE template (every card with all its settings, needed before you change its cards) pass module_id (and field_id for one card only); for one base primitive in full (description, example, outputs, notes) pass primitive_type; for one reusable class pass class_id. Binary data (inline audio, images) and cached query rows are never returned.`,
+			modelDescription: `List all existing Custom Modules (ticket templates), the available Base Primitives (${describeBasePrimitives()}), and reusable composite component classes. Use this to discover available field building blocks before synthesizing a custom module schema. Without module_id it returns a SHORT LIST: each template's id, name, storageScope, built_in, disabled, field_count and the start of its Type Definition (no cards, no Type Prompt, no statuses), each base primitive's type, label and first sentence, each reusable class's item fields. For the full definition of ONE template (every card with all its settings, its Type Prompt and statuses, needed before you change its cards) pass module_id (and field_id for one card only); for one base primitive in full (description, example, outputs, notes) pass primitive_type; for one reusable class pass class_id. Binary data (inline audio, images) and cached query rows are never returned.`,
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.layout,
@@ -407,7 +407,7 @@ export class ListCustomModulesTool implements IToolImpl {
 				custom_modules: modulesSummary,
 				base_primitives: basePrimitives.map(p => ({ type: p.type, label: p.label, summary: firstSentence(p.description) })),
 				reusable_classes: reusableClassesSummary,
-				detail_hint: 'This is a summary. Call anyagent_list_custom_modules again with module_id for one template in full (with field_id for one card), primitive_type for one base primitive in full, or class_id for one reusable class.'
+				detail_hint: 'This is a short list (no cards). Call anyagent_list_custom_modules again with module_id for one template in full: its cards with all settings, Type Prompt and statuses (field_id for one card); primitive_type for one base primitive in full; class_id for one reusable class. To find the templates a workflow creates tickets from, read the workflow with anyagent_get_workflow (ticket_templates) instead of opening templates one by one.'
 			}), `Found ${modules.length} custom module(s), ${basePrimitives.length} base primitive types, and ${reusableClassesSummary.length} reusable class(es).`);
 		} catch (err) {
 			return toolError(`Failed to list custom modules: ${(err as Error).message || err}`);

@@ -144,7 +144,18 @@ export interface IAgentLoopResult {
 	readonly notices: readonly string[];
 	/** `error` only: what went wrong (never contains the API key). */
 	readonly error?: string;
+	/**
+	 * CI-165: true when the run ended because the model twice replied with nothing (no text, no tool call) after it had
+	 * used tools (it was told once to go on: EMPTY_ANSWER_NUDGE). `stopReason` is then 'done' with no answer.
+	 */
+	readonly emptyAnswer?: boolean;
 }
+
+/** CI-165: what the model is told when it replies with nothing after using tools (one time per run). */
+export const EMPTY_ANSWER_NUDGE = 'You stopped without giving an answer. Continue the task: call the tools you still need, or give your final answer to the user now.';
+
+/** CI-165: the notice of a run that ended with an empty answer twice. */
+export const EMPTY_ANSWER_NOTICE = 'The AI stopped without an answer: it replied with nothing twice after using tools.';
 
 /** What the caller of a loop provides. */
 export interface IAgentLoopCallbacks {

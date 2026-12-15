@@ -66,7 +66,7 @@ suite('CI-148 list_custom_modules is a compact summary with details on request',
 	teardown(() => disposables.clear());
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('the summary is small: no audio, no cached rows, no card settings; names and types of every card', async () => {
+	test('the summary is small: no audio, no cached rows, no cards (CI-165: one short line per template)', async () => {
 		const res = await run({});
 		assert.strictEqual(res.toolResultError, undefined);
 		const t = text(res);
@@ -74,11 +74,13 @@ suite('CI-148 list_custom_modules is a compact summary with details on request',
 		assert.ok(!t.includes('base64') && !t.includes('lastQueryRows') && !t.includes('Lead delivery') && !t.includes('import sys'));
 		const json = JSON.parse(t);
 		const listening = json.custom_modules.find((m: { id: string }) => m.id === 'listening');
-		assert.deepStrictEqual(Object.keys(listening).filter(k => ['id', 'name', 'color', 'storageScope', 'built_in', 'type_definition', 'type_prompt', 'field_count', 'fields'].includes(k)).length, 9);
-		assert.deepStrictEqual(listening.fields, [{ id: 'text', label: 'Text', type: 'textarea' }, { id: 'speak', label: 'Speak', type: 'tts' }]);
-		assert.match(listening.type_definition, /… \(\d+ more characters: read the template with module_id\)$/);
+		// CI-165: one short line per template, no cards (module_id gives them)
+		assert.deepStrictEqual(Object.keys(listening).sort(), ['built_in', 'field_count', 'id', 'name', 'storageScope', 'type_definition']);
+		assert.strictEqual(listening.field_count, 2);
+		assert.match(listening.type_definition, /^.{120}… \(\d+ more characters: read the template with module_id\)$/);
 		const jobs = json.custom_modules.find((m: { id: string }) => m.id === 'jobs');
-		assert.deepStrictEqual(jobs.fields[1], { id: 'py', label: 'Score', type: 'python', variable: 'score' });
+		assert.strictEqual(jobs.fields, undefined);
+		assert.ok(!t.includes('"Score"') && !t.includes('Speak slowly'));
 		assert.ok(json.base_primitives.length > 30 && json.base_primitives.every((p: { type: string; label: string; summary: string }) => p.type && p.label && p.summary.length <= 245 && Object.keys(p).length === 3));
 		assert.match(json.detail_hint, /module_id for one template in full/);
 		assert.match(String(res.toolResultMessage), /^Found \d+ custom module\(s\), \d+ base primitive types/);
