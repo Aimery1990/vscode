@@ -6,7 +6,7 @@ import { ICustomField, normalizeNumberFieldValue } from '../../../entityPersiste
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, dirname, isEqual, relativePath } from '../../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IFileService, IFileStat } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceChildItem, IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ISqliteTableOperationOptions, ISqliteTableOperationResult, ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
@@ -24,6 +24,7 @@ import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { TicketWorklogStorage } from '../ticketWorklogStorage.js';
 import { readTicketFieldVersion, writeTicketFile } from '../ticketChangeRecorder.js';
 import { readTicketFileResolved } from '../ticketFieldFiles.js';
+import { readTicketMdForFields } from '../../common/ticketMdRead.js';
 import { ticketFieldValueForFile } from '../../common/ticketFieldReferences.js';
 import { ITicketChangeRecord, parseTicketChangeRecords, ticketChangeRecordMatchesField } from '../../common/ticketChangeLog.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
@@ -378,6 +379,60 @@ export interface IOperateTicketTableToolOptions {
 	worklog_record?: IWorklogRecord;
 }
 
+/** UI-148: how many bytes of a ticket.md are read first to find its Workspace ID, Ticket ID and Ticket Type. */
+const TICKET_ID_HEAD_BYTES = 64 * 1024;
+
+/** UI-148: how many file system calls one ticket scan runs at the same time. */
+export const TICKET_SCAN_CONCURRENCY = 24;
+
+/**
+ * UI-148: the shared state of one walk over a workspace's folders. Every folder is listed once (one `resolve`), every
+ * folder is checked for its ticket files once, however many parts of the walk need it; at most
+ * {@link TICKET_SCAN_CONCURRENCY} file system calls run at the same time. File contents are not kept (a ticket.md can
+ * be many MB).
+ */
+interface ITicketScan {
+	io<T>(fn: () => Promise<T>): Promise<T>;
+	readonly dirs: Map<string, Promise<IFileStat | undefined>>;
+	readonly checks: Map<string, Promise<ITicketResolvedPaths | undefined>>;
+}
+
+/** One ticket found by `_collectAllWorkspaceTickets`. */
+interface ICollectedTicket {
+	paths: ITicketResolvedPaths;
+	ticketId: string;
+	ticketType: string;
+	title: string;
+	seqNumber?: number;
+	code?: string;
+}
+
+function newTicketScan(): ITicketScan {
+	let running = 0;
+	const waiting: Array<() => void> = [];
+	return {
+		async io<T>(fn: () => Promise<T>): Promise<T> {
+			if (running >= TICKET_SCAN_CONCURRENCY) {
+				await new Promise<void>(resolve => waiting.push(resolve));
+			} else {
+				running++;
+			}
+			try {
+				return await fn();
+			} finally {
+				const next = waiting.shift();
+				if (next) { next(); } else { running--; }
+			}
+		},
+		dirs: new Map(), checks: new Map()
+	};
+}
+
+/** The folders a ticket scan looks into (hidden folders, `~` folders and node_modules are skipped). */
+function isScannedTicketFolder(child: IFileStat): boolean {
+	return child.isDirectory && !child.name.startsWith('.') && !child.name.startsWith('~') && child.name !== 'node_modules';
+}
+
 export interface ITicketResolvedPaths {
 	folderUri: URI;
 	ticketMdUri: URI;
@@ -726,43 +781,30 @@ export class TicketDataEngine {
 		return undefined;
 	}
 
-	private async _collectAllWorkspaceTickets(workspaceUri: URI): Promise<Array<{
-		paths: ITicketResolvedPaths;
-		ticketId: string;
-		ticketType: string;
-		title: string;
-		seqNumber?: number;
-		code?: string;
-	}>> {
-		const results: Array<{
-			paths: ITicketResolvedPaths;
-			ticketId: string;
-			ticketType: string;
-			title: string;
-			seqNumber?: number;
-			code?: string;
-		}> = [];
+	/**
+	 * Every ticket folder below `workspaceUri` (6 levels deep), parent before its children in folder order.
+	 * UI-148: sibling folders are scanned at the same time and each folder is listed only once (see {@link ITicketScan});
+	 * a folder whose ticket file cannot be read is skipped (before, it stopped the scan of its remaining siblings).
+	 */
+	private async _collectAllWorkspaceTickets(workspaceUri: URI, scan: ITicketScan = newTicketScan()): Promise<ICollectedTicket[]> {
 		const visitedFolders = new Set<string>();
 
-		const scanDir = async (dirUri: URI, depth: number) => {
-			if (depth > 6) { return; }
+		const scanDir = async (dirUri: URI, depth: number): Promise<ICollectedTicket[]> => {
+			if (depth > 6) { return []; }
 			const fsPath = dirUri.fsPath;
-			if (visitedFolders.has(fsPath)) { return; }
+			if (visitedFolders.has(fsPath)) { return []; }
 			visitedFolders.add(fsPath);
 
-			try {
-				const stat = await this.fileService.resolve(dirUri);
-				if (!stat.children) { return; }
-
-				for (const child of stat.children) {
-					if (!child.isDirectory || child.name.startsWith('.') || child.name.startsWith('~') || child.name === 'node_modules') {
-						continue;
-					}
-					const paths = await this._checkFolderForTicketPaths(child.resource);
+			const stat = await this._listFolder(scan, dirUri);
+			if (!stat?.children) { return []; }
+			const perChild = await Promise.all(stat.children.filter(isScannedTicketFolder).map(async child => {
+				const found: ICollectedTicket[] = [];
+				try {
+					const paths = await this._checkFolderForTicketPaths(child.resource, scan);
 					if (paths) {
 						let title = child.name;
 						try {
-							const readme = await this._safeRead(paths.readmeMdUri);
+							const readme = await this._scanRead(scan, paths.readmeMdUri);
 							const parsed = this._parseReadmeMd(readme);
 							if (parsed.title) { title = parsed.title; }
 						} catch { }
@@ -775,7 +817,7 @@ export class TicketDataEngine {
 							seqNumber = parseInt(match[2], 10);
 						}
 
-						results.push({
+						found.push({
 							paths,
 							ticketId: paths.ticketId,
 							ticketType: paths.ticketType || '',
@@ -784,13 +826,16 @@ export class TicketDataEngine {
 							code
 						});
 					}
-					await scanDir(child.resource, depth + 1);
+				} catch {
+					return found;
 				}
-			} catch { }
+				found.push(...await scanDir(child.resource, depth + 1));
+				return found;
+			}));
+			return perChild.flat();
 		};
 
-		await scanDir(workspaceUri, 0);
-		return results;
+		return scanDir(workspaceUri, 0);
 	}
 
 	private async _resolveTicketFuzzyOrSequence(workspaceUri: URI, ticketIdOrPath: string, exactIdOnly = false): Promise<ITicketResolvedPaths | undefined> {
@@ -958,14 +1003,35 @@ export class TicketDataEngine {
 		return results;
 	}
 
-	private async _checkFolderForTicketPaths(folderUri: URI): Promise<ITicketResolvedPaths | undefined> {
+	/**
+	 * The ticket files of a folder, or undefined when it is not a ticket folder. The ticket file is the first of
+	 * ticket.md / agent.md / job.md / task.md / note.md / workspace.md found in `.agents`, else in the folder itself.
+	 * UI-148: decided from one listing of the folder (and of its `.agents`) instead of up to 14 separate checks; a
+	 * name that differs only in upper / lower case is still asked of the file system (case-insensitive disks).
+	 */
+	private _checkFolderForTicketPaths(folderUri: URI, scan: ITicketScan = newTicketScan()): Promise<ITicketResolvedPaths | undefined> {
+		const key = folderUri.toString();
+		let pending = scan.checks.get(key);
+		if (!pending) {
+			pending = this._doCheckFolderForTicketPaths(folderUri, scan);
+			scan.checks.set(key, pending);
+		}
+		return pending;
+	}
+
+	private async _doCheckFolderForTicketPaths(folderUri: URI, scan: ITicketScan): Promise<ITicketResolvedPaths | undefined> {
 		const agentsDir = URI.joinPath(folderUri, '.agents');
 		const altCandidates = ['ticket.md', 'agent.md', 'job.md', 'task.md', 'note.md', 'workspace.md'];
 		let ticketMdUri: URI | undefined;
 
+		const folder = await this._listFolder(scan, folderUri);
+		if (!folder?.children) {
+			return undefined;
+		}
+		const agents = await this._hasFolderEntry(scan, folder, agentsDir) ? await this._listFolder(scan, agentsDir) : undefined;
 		for (const alt of altCandidates) {
 			const inAgents = URI.joinPath(agentsDir, alt);
-			if (await this.fileService.exists(inAgents)) {
+			if (await this._hasFolderEntry(scan, agents, inAgents)) {
 				ticketMdUri = inAgents;
 				break;
 			}
@@ -973,7 +1039,7 @@ export class TicketDataEngine {
 		if (!ticketMdUri) {
 			for (const alt of altCandidates) {
 				const inRoot = URI.joinPath(folderUri, alt);
-				if (await this.fileService.exists(inRoot)) {
+				if (await this._hasFolderEntry(scan, folder, inRoot)) {
 					ticketMdUri = inRoot;
 					break;
 				}
@@ -985,26 +1051,41 @@ export class TicketDataEngine {
 
 		const isAgents = ticketMdUri.path.includes('/.agents/');
 		const baseConfigDir = isAgents ? agentsDir : folderUri;
+		const baseListing = isAgents ? agents : folder;
 
 		const readmeMdUri = URI.joinPath(baseConfigDir, 'README.md');
 		const instructionMdUri = URI.joinPath(baseConfigDir, 'instruction.md');
 		let worklogMdUri = URI.joinPath(baseConfigDir, 'worklog.md');
-		if (!await this.fileService.exists(worklogMdUri)) {
+		if (!await this._hasFolderEntry(scan, baseListing, worklogMdUri)) {
 			const altWorklog = URI.joinPath(baseConfigDir, 'work_log.md');
-			if (await this.fileService.exists(altWorklog)) {
+			if (await this._hasFolderEntry(scan, baseListing, altWorklog)) {
 				worklogMdUri = altWorklog;
 			}
 		}
 
-		// Parse overview to get ticket ID and workspace ID
-		const content = (await this.fileService.readFile(ticketMdUri)).value.toString();
-		let wsMatch = content.match(/^-\s*\*\*Workspace ID\*\*:\s*(.+)$/m);
-		let idMatch = content.match(/^-\s*\*\*Ticket ID\*\*:\s*(.+)$/m);
-		const typeMatch = content.match(/^-\s*\*\*(?:Ticket Type|Entity Type)\*\*:\s*(.+)$/m);
+		// Parse overview to get ticket ID and workspace ID.
+		// UI-148: only the first TICKET_ID_HEAD_BYTES are read (a ticket.md can be many MB; the IDs are at the top). The
+		// head is cut to whole lines, so a line found there is the same first match as in the whole file; when one of
+		// the three lines is not in the head, the whole file is read.
+		const ticketFile = ticketMdUri;
+		const head = (await scan.io(() => this.fileService.readFile(ticketFile, { length: TICKET_ID_HEAD_BYTES }))).value;
+		const cut = head.byteLength >= TICKET_ID_HEAD_BYTES;
+		let content = head.toString();
+		if (cut) { content = content.slice(0, content.lastIndexOf('\n') + 1); }
+		const matchIds = (text: string) => [
+			text.match(/^-\s*\*\*Workspace ID\*\*:\s*(.+)$/m),
+			text.match(/^-\s*\*\*Ticket ID\*\*:\s*(.+)$/m),
+			text.match(/^-\s*\*\*(?:Ticket Type|Entity Type)\*\*:\s*(.+)$/m)
+		] as const;
+		let [wsMatch, idMatch, typeMatch] = matchIds(content);
+		if (cut && (!wsMatch || !idMatch || !typeMatch)) {
+			content = (await scan.io(() => this.fileService.readFile(ticketFile))).value.toString();
+			[wsMatch, idMatch, typeMatch] = matchIds(content);
+		}
 
 		// Fallback to instruction.md or README.md if not in ticket.md
-		if ((!wsMatch || !idMatch) && await this.fileService.exists(instructionMdUri)) {
-			const instContent = (await this.fileService.readFile(instructionMdUri)).value.toString();
+		if ((!wsMatch || !idMatch) && await this._hasFolderEntry(scan, baseListing, instructionMdUri)) {
+			const instContent = (await scan.io(() => this.fileService.readFile(instructionMdUri))).value.toString();
 			if (!wsMatch) { wsMatch = instContent.match(/^-\s*\*\*Workspace ID\*\*:\s*(.+)$/m); }
 			if (!idMatch) { idMatch = instContent.match(/^-\s*\*\*Ticket ID\*\*:\s*(.+)$/m); }
 		}
@@ -1023,6 +1104,58 @@ export class TicketDataEngine {
 		};
 	}
 
+	/** UI-148: the folder with its direct children, listed once per scan; undefined when it cannot be listed. */
+	private _listFolder(scan: ITicketScan, folderUri: URI): Promise<IFileStat | undefined> {
+		const key = folderUri.toString();
+		let pending = scan.dirs.get(key);
+		if (!pending) {
+			pending = scan.io(() => this.fileService.resolve(folderUri)).then(stat => stat, () => undefined);
+			scan.dirs.set(key, pending);
+		}
+		return pending;
+	}
+
+	/**
+	 * UI-148: whether `uri` (a direct child of the listed folder `folder`) exists, from the listing. Only a name that
+	 * differs in upper / lower case is asked of the file system, so a case-insensitive disk answers as before.
+	 */
+	private async _hasFolderEntry(scan: ITicketScan, folder: IFileStat | undefined, uri: URI): Promise<boolean> {
+		if (!folder?.children) {
+			return false;
+		}
+		const name = basename(uri);
+		if (folder.children.some(c => c.name === name)) {
+			return true;
+		}
+		const lower = name.toLowerCase();
+		if (!folder.children.some(c => c.name.toLowerCase() === lower)) {
+			return false;
+		}
+		return scan.io(() => this.fileService.exists(uri));
+	}
+
+	/** UI-148: {@link _safeRead}, using the scan's folder listing instead of an `exists` call. */
+	private async _scanRead(scan: ITicketScan, uri: URI): Promise<string> {
+		const folder = await this._listFolder(scan, dirname(uri));
+		if (!await this._hasFolderEntry(scan, folder, uri)) {
+			return '';
+		}
+		return scan.io(() => readTicketFileResolved(this.fileService, uri));
+	}
+
+	/**
+	 * UI-148: the text of a ticket.md with its top-level `field` line, read like the Workspaces tree reads it (the top of
+	 * the file, then its trailing section, see `readTicketMdForFields`) instead of the whole file (a ticket.md can be
+	 * many MB); '' when there is no such file.
+	 */
+	private async _scanReadFields(scan: ITicketScan, uri: URI, field: string): Promise<string> {
+		const folder = await this._listFolder(scan, dirname(uri));
+		if (!await this._hasFolderEntry(scan, folder, uri)) {
+			return '';
+		}
+		return (await scan.io(() => readTicketMdForFields(this.fileService, uri, [field]))).text;
+	}
+
 	/**
 	 * Builds an ultra-compact, token-dense ASCII skeleton tree of the workspace tickets.
 	 * Compresses hierarchical information by 95% compared to raw JSON.
@@ -1031,70 +1164,84 @@ export class TicketDataEngine {
 	 * `strictDepth` (ANYAG-0366, queryWorkspaceTree): exactly `maxDepth` levels are listed; a ticket on the last level
 	 * that has children shows `(N sub-items)` instead. Without it, small branches are expanded up to two levels deeper.
 	 */
-	public async buildCompactWorkspaceTree(workspaceUri: URI, activeTicketId?: string, maxDepth: number = 2, strictDepth = false): Promise<string> {
+	public buildCompactWorkspaceTree(workspaceUri: URI, activeTicketId?: string, maxDepth: number = 2, strictDepth = false): Promise<string> {
+		return this._buildCompactWorkspaceTree(workspaceUri, activeTicketId, maxDepth, strictDepth, newTicketScan());
+	}
+
+	/**
+	 * UI-148: the sub-tickets of each folder are found once (the "sub-items" count and the expanded branch share them),
+	 * title and status are read only for the printed lines, and sibling branches are built at the same time; the text is
+	 * the same as building them one by one.
+	 */
+	private async _buildCompactWorkspaceTree(workspaceUri: URI, activeTicketId: string | undefined, maxDepth: number, strictDepth: boolean, scan: ITicketScan): Promise<string> {
 		// UI-73: a short text tag instead of an emoji (this text is shown in the chat)
 		const typeEmoji = (type: string): string => `[${(type || 'ticket').toLowerCase()}]`;
 
-		const getDirectSubTickets = async (folderUri: URI): Promise<Array<{ paths: ITicketResolvedPaths; title: string; status: string }>> => {
-			const items: Array<{ paths: ITicketResolvedPaths; title: string; status: string }> = [];
+		// the sub-ticket folders of a folder (found once per folder); title and status are read only for printed lines
+		const subTicketsByFolder = new Map<string, Promise<Array<{ paths: ITicketResolvedPaths; name: string }>>>();
+		const getDirectSubTickets = (folderUri: URI): Promise<Array<{ paths: ITicketResolvedPaths; name: string }>> => {
+			const key = folderUri.toString();
+			let pending = subTicketsByFolder.get(key);
+			if (!pending) {
+				pending = (async () => {
+					const stat = await this._listFolder(scan, folderUri);
+					if (!stat?.children) { return []; }
+					const items = await Promise.all(stat.children.filter(isScannedTicketFolder).map(async child => {
+						try {
+							const paths = await this._checkFolderForTicketPaths(child.resource, scan);
+							return paths ? { paths, name: child.name } : undefined;
+						} catch {
+							return undefined;
+						}
+					}));
+					return items.filter((item): item is { paths: ITicketResolvedPaths; name: string } => !!item);
+				})();
+				subTicketsByFolder.set(key, pending);
+			}
+			return pending;
+		};
+		const describe = async (item: { paths: ITicketResolvedPaths; name: string }): Promise<{ title: string; status: string }> => {
+			let title = item.name;
+			let status = 'Todo';
 			try {
-				const stat = await this.fileService.resolve(folderUri);
-				if (!stat.children) { return items; }
-				for (const child of stat.children) {
-					if (!child.isDirectory || child.name.startsWith('.') || child.name.startsWith('~') || child.name === 'node_modules') {
-						continue;
-					}
-					const paths = await this._checkFolderForTicketPaths(child.resource);
-					if (paths) {
-						let title = child.name;
-						let status = 'Todo';
-						try {
-							const readme = await this._safeRead(paths.readmeMdUri);
-							const parsedR = this._parseReadmeMd(readme);
-							if (parsedR.title) { title = parsedR.title; }
-						} catch { }
-						try {
-							const ticket = await this._safeRead(paths.ticketMdUri);
-							const parsedT = this._parseTicketMd(ticket);
-							if (parsedT.status) { status = parsedT.status; }
-						} catch { }
-
-						items.push({ paths, title, status });
-					}
-				}
+				const readme = await this._scanRead(scan, item.paths.readmeMdUri);
+				const parsedR = this._parseReadmeMd(readme);
+				if (parsedR.title) { title = parsedR.title; }
 			} catch { }
-			return items;
+			try {
+				const ticket = await this._scanReadFields(scan, item.paths.ticketMdUri, 'Status');
+				const parsedT = this._parseTicketMd(ticket);
+				if (parsedT.status) { status = parsedT.status; }
+			} catch { }
+			return { title, status };
 		};
 
 		const renderBranch = async (dirUri: URI, prefix: string, depth: number): Promise<string[]> => {
-			const lines: string[] = [];
 			const subTickets = await getDirectSubTickets(dirUri);
-			if (subTickets.length === 0) { return lines; }
+			if (subTickets.length === 0) { return []; }
 
-			for (let i = 0; i < subTickets.length; i++) {
-				const item = subTickets[i];
+			const blocks = await Promise.all(subTickets.map(async (sub, i): Promise<string[]> => {
 				const isLast = (i === subTickets.length - 1);
 				const pointer = isLast ? '└\u2500\u2500 ' : '├\u2500\u2500 ';
 				const nextPrefix = prefix + (isLast ? '    ' : '\u2502   ');
 
-				const emoji = typeEmoji(item.paths.ticketType);
-				const isFocus = !!(activeTicketId && (item.paths.ticketId === activeTicketId || item.paths.ticketId.toLowerCase() === activeTicketId.toLowerCase()));
+				const emoji = typeEmoji(sub.paths.ticketType);
+				const isFocus = !!(activeTicketId && (sub.paths.ticketId === activeTicketId || sub.paths.ticketId.toLowerCase() === activeTicketId.toLowerCase()));
 				const focusBadge = isFocus ? ' [CURRENT FOCUS]' : '';
 
-				const grandChildren = await getDirectSubTickets(item.paths.folderUri);
+				const [item, grandChildren] = await Promise.all([describe(sub), getDirectSubTickets(sub.paths.folderUri)]);
 				const shouldExpand = strictDepth ? depth < maxDepth : ((depth < maxDepth) || isFocus || (grandChildren.length <= 5 && depth <= maxDepth + 1));
 
 				if (grandChildren.length > 0 && !shouldExpand) {
-					lines.push(`${prefix}${pointer}${emoji} ${item.paths.ticketId} [${item.paths.ticketType}] ${item.title} (Status: ${item.status}, ${grandChildren.length} sub-items)${focusBadge}`);
-				} else {
-					lines.push(`${prefix}${pointer}${emoji} ${item.paths.ticketId} [${item.paths.ticketType}] ${item.title} (Status: ${item.status})${focusBadge}`);
-					if (grandChildren.length > 0) {
-						const childLines = await renderBranch(item.paths.folderUri, nextPrefix, depth + 1);
-						lines.push(...childLines);
-					}
+					return [`${prefix}${pointer}${emoji} ${sub.paths.ticketId} [${sub.paths.ticketType}] ${item.title} (Status: ${item.status}, ${grandChildren.length} sub-items)${focusBadge}`];
 				}
-			}
-			return lines;
+				const lines = [`${prefix}${pointer}${emoji} ${sub.paths.ticketId} [${sub.paths.ticketType}] ${item.title} (Status: ${item.status})${focusBadge}`];
+				if (grandChildren.length > 0) {
+					lines.push(...await renderBranch(sub.paths.folderUri, nextPrefix, depth + 1));
+				}
+				return lines;
+			}));
+			return blocks.flat();
 		};
 
 		const treeLines = await renderBranch(workspaceUri, '  ', 1);
@@ -1134,13 +1281,19 @@ export class TicketDataEngine {
 
 		const query = (options.query || '').trim().toLowerCase();
 
-		const allTickets = await this._collectAllWorkspaceTickets(baseUri);
+		// UI-148: the list of all tickets and the tree are built at the same time from one shared scan (each folder is
+		// listed and checked once), so a workspace with thousands of folders answers in seconds
+		const scan = newTicketScan();
+		const [allTickets, treeView] = await Promise.all([
+			this._collectAllWorkspaceTickets(baseUri, scan),
+			this._buildCompactWorkspaceTree(baseUri, undefined, maxDepth, true, scan)
+		]);
 		let matches = allTickets;
 		const labelFilter = (options.label || '').trim();
 		const labelsByTicket = new Map<string, string[]>();
 		if (labelFilter) {
 			const withLabels = await Promise.all(matches.map(async t => {
-				const labels = readTicketLabels(await this._safeRead(t.paths.ticketMdUri));
+				const labels = readTicketLabels(await this._scanReadFields(scan, t.paths.ticketMdUri, 'Labels'));
 				labelsByTicket.set(t.paths.ticketMdUri.toString(), labels);
 				return { t, ok: hasTicketLabel(labels, labelFilter) };
 			}));
@@ -1155,8 +1308,6 @@ export class TicketDataEngine {
 				(t.seqNumber !== undefined && String(t.seqNumber) === query)
 			);
 		}
-
-		const treeView = await this.buildCompactWorkspaceTree(baseUri, undefined, maxDepth, true);
 
 		return {
 			workspace_id: options.workspace_id,

@@ -22,6 +22,7 @@ import { maskCardValuesForAi, maskSecretsInTextForWeb } from '../../workspacesEx
 import { parseTicketSummary, TICKET_SUMMARY_FILE } from '../../workspacesExplorer/common/ticketSummary.js';
 import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetailEditor.js';
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { readTicketMdForFields } from '../../workspacesExplorer/common/ticketMdRead.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
@@ -169,8 +170,9 @@ export class AnyAgentWebDetails {
 					}
 					if (s.resource) {
 						const resource = s.resource;
-						reads.push(this.fileService.readFile(joinPath(resource, '.agents', 'ticket.md')).then(c => {
-							node.labels = readTicketLabels(c.value.toString()).map(maskSecretsInTextForWeb);
+						// UI-148: only the top and the trailing section of the file (a ticket.md can be many MB)
+						reads.push(readTicketMdForFields(this.fileService, joinPath(resource, '.agents', 'ticket.md'), ['Labels']).then(c => {
+							node.labels = readTicketLabels(c.text).map(maskSecretsInTextForWeb);
 						}, () => { /* no labels */ }));
 					}
 				}
