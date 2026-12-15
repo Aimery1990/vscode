@@ -42,7 +42,9 @@ export const AI_AGENT_TRACE_RESULT_LIMIT = 2000;
 /** The settings keys (the same names on the template and in the ticket value). */
 export const AI_AGENT_CONFIG_KEYS = [
 	'agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId',
-	'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema'
+	'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema',
+	// CI-163: "Use workspace memory" (default off)
+	'useWorkspaceMemory'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
@@ -64,6 +66,8 @@ export interface IAiAgentConfig {
 	agentMaxTokens?: number;
 	agentAnswerFormat?: AiAgentAnswerFormat;
 	agentAnswerSchema?: string;
+	/** CI-163: the prompt gets the workspace's memory index (read only). Default off. */
+	useWorkspaceMemory?: boolean;
 }
 
 /** The settings a run uses: every setting has a value. */
@@ -82,6 +86,7 @@ export interface IResolvedAiAgentConfig {
 	readonly agentMaxTokens: number;
 	readonly agentAnswerFormat: AiAgentAnswerFormat;
 	readonly agentAnswerSchema: string;
+	readonly useWorkspaceMemory: boolean;
 }
 
 /** One line of a run's step list. */
@@ -169,6 +174,7 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	const format = enumOf(source.agentAnswerFormat, AI_AGENT_ANSWER_FORMATS);
 	if (format) { out.agentAnswerFormat = format; }
 	if (str(source.agentAnswerSchema) !== undefined) { out.agentAnswerSchema = str(source.agentAnswerSchema); }
+	if (typeof source.useWorkspaceMemory === 'boolean' || source.useWorkspaceMemory === 'true' || source.useWorkspaceMemory === 'false') { out.useWorkspaceMemory = source.useWorkspaceMemory === true || source.useWorkspaceMemory === 'true'; }
 	return out;
 }
 
@@ -200,7 +206,8 @@ export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgen
 		agentTimeLimitSec: clamp(pick('agentTimeLimitSec'), AI_AGENT_DEFAULTS.agentTimeLimitSec, AI_AGENT_LIMITS.agentTimeLimitSec),
 		agentMaxTokens: clamp(pick('agentMaxTokens'), AI_AGENT_DEFAULTS.agentMaxTokens, AI_AGENT_LIMITS.agentMaxTokens),
 		agentAnswerFormat: pick('agentAnswerFormat') ?? AI_AGENT_DEFAULTS.agentAnswerFormat,
-		agentAnswerSchema: pick('agentAnswerSchema') ?? ''
+		agentAnswerSchema: pick('agentAnswerSchema') ?? '',
+		useWorkspaceMemory: pick('useWorkspaceMemory') ?? false
 	};
 }
 

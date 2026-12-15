@@ -69,6 +69,8 @@ export interface IAiAgentCardRunInput {
 	readonly instructions: string;
 	/** The values of the cards the agent is shown (secrets already masked). */
 	readonly contextCards: readonly { readonly label: string; readonly value: string }[];
+	/** CI-163: "Use workspace memory" is on: the workspace memory block (cardWorkspaceMemory.ts); undefined when off. */
+	readonly memoryBlock?: string;
 	readonly chainTicketIds: readonly string[];
 	/** Keys of the AI Agent cards running this one (outermost first). */
 	readonly agentFramesOnChain: readonly string[];
@@ -84,7 +86,7 @@ const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
 };
 
 /** The card's system prompt (not the Agent Central one). */
-export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions'>, toolIds: readonly string[]): string {
+export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock'>, toolIds: readonly string[]): string {
 	const c = input.config;
 	const uses = new Map(AGENT_CENTRAL_TOOLS.map(t => [t.id, t.use]));
 	const lines: string[] = [];
@@ -126,6 +128,10 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 		lines.push(`Final answer format: JSON. When you are done, call the tool ${SUBMIT_FINAL_ANSWER_TOOL} once with {"answer": <your JSON answer>}${c.agentAnswerSchema.trim() ? `; the answer must match this JSON Schema:\n${c.agentAnswerSchema.trim()}\n` : '. '}If the answer is not accepted, the result says why: fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`);
 	} else {
 		lines.push('Final answer format: plain text (Markdown allowed). Keep it to what the goal asks for.');
+	}
+	if (input.memoryBlock) {
+		// CI-163: only with "Use workspace memory" on; read only (no memory tools)
+		lines.push(input.memoryBlock);
 	}
 	if (input.instructions.trim()) {
 		lines.push(`=== RULES FROM THE USER ===\n${input.instructions.trim()}`);

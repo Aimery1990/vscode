@@ -188,7 +188,8 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentTimeLimitSec: { kind: 'number', note: '10-1800' },
 			agentMaxTokens: { kind: 'number', note: '10000-2000000' },
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
-			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' }
+			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' },
+			useWorkspaceMemory: { kind: 'boolean', note: '"Use workspace memory": true gives the agent the workspace\'s memory list (read only); default false' }
 		},
 		runKeys: [...AI_AGENT_RUN_KEYS],
 		checkAll: value => aiAgentConfigProblems(value)

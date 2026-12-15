@@ -86,6 +86,7 @@ import { IAiAgentModelChoice, renderAiAgentConfigForm } from './aiAgentComponent
 import { renderUndefinedVariablesWarning } from './undefinedVariablesWarning.js';
 import { addVariablesToInputs, findUndefinedCardVariables, ICardUndefinedVariables, usedByMap } from '../common/selfContainedInputs.js';
 import { AI_AGENT_CONFIG_KEYS, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL, isCardMemoryOn } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { AI_PRESS_SETTING_HINT, AI_PRESS_SETTING_LABEL, DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
@@ -5172,6 +5173,23 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const fl = (f.label || f.id || '').toLowerCase().trim();
 						return ft !== 'output' && fl !== 'output';
 					});
+
+					// CI-163: "Use workspace memory" (default off): the workspace's memory list is sent before the prompt
+					const memoryRow = append(promptSchemaBox, accPanel('prompt-settings-memory'));
+					const memoryToggle = accToggle({
+						checked: isCardMemoryOn(field.useWorkspaceMemory),
+						ariaLabel: CARD_MEMORY_LABEL,
+						title: CARD_MEMORY_HELP,
+						className: 'prompt-settings-memory-toggle',
+						onChange: on => {
+							field.useWorkspaceMemory = on;
+							this._syncDraft();
+							this._persistCurrentModule().catch(() => { });
+						}
+					});
+					for (const el of accSectionHeader('Workspace memory', { aside: [accToggleRow(CARD_MEMORY_LABEL, memoryToggle)], subtitle: CARD_MEMORY_HELP })) {
+						append(memoryRow, el);
+					}
 
 					if (field.promptPreInjectedVisible === undefined) {
 						field.promptPreInjectedVisible = false;

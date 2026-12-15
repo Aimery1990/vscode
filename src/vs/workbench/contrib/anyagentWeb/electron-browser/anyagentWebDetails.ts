@@ -19,6 +19,7 @@ import { collectFailingDescendants, countFailing, describeFailingFraction, descr
 import { countSubtree, describeChildCountPill, ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { parseWorklogEntries, worklogEntriesNewestFirst } from '../../workspacesExplorer/common/ticketWorklogPaging.js';
 import { maskCardValuesForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { parseTicketSummary, TICKET_SUMMARY_FILE } from '../../workspacesExplorer/common/ticketSummary.js';
 import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetailEditor.js';
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
@@ -212,6 +213,15 @@ export class AnyAgentWebDetails {
 			result.ticket_json = maskTicketJsonForWeb(built.json);
 		} catch {
 			// no copy button content: the website hides the button
+		}
+		// CI-163: the ticket summary (the website shows it read-only, collapsed, with Copy = the whole file)
+		try {
+			const summary = parseTicketSummary((await this.fileService.readFile(joinPath(folder, '.agents', TICKET_SUMMARY_FILE))).value.toString());
+			if (summary) {
+				result.summary = { body: maskSecretsInTextForWeb(summary.body), text: maskSecretsInTextForWeb(summary.text), updated: summary.updated, covers_until: summary.coversUntil };
+			}
+		} catch {
+			// no summary yet
 		}
 		for (const uri of [joinPath(folder, '.agents', 'worklog.md'), joinPath(folder, '.agents', 'work_log.md'), joinPath(folder, 'worklog.md'), joinPath(folder, 'work_log.md')]) {
 			let text: string;

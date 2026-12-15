@@ -4,7 +4,7 @@
 
 import { $, addDisposableListener, append, clearNode, Dimension, DisposableResizeObserver, EventType, getActiveElement, getWindow, h, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement, isSVGElement, reset } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { getWCOTitlebarAreaRect, isFullscreen } from '../../../../base/browser/browser.js';
 import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT, hasNativeTitlebar } from '../../../../platform/window/common/window.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -89,6 +89,9 @@ import { AI_AGENT_SETTINGS_TITLE, IAiAgentModelChoice, renderAiAgentConfigForm, 
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
 import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { ITicketSummaryService } from '../common/ticketSummary.js';
+import { ITicketSummarySection, renderTicketSummarySection } from './ticketSummarySection.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
@@ -1303,6 +1306,10 @@ export class EntityDetailEditor extends EditorPane {
 	private _previewWorkLog: string = '';
 	/** UI-41: how many Work Log entries the user paged in, for the ticket shown (`key` = its URI). */
 	private _worklogShown: { key: string; count: number } | undefined;
+	/** CI-163: the Summary section of the page shown (replaced on every render). */
+	private readonly _ticketSummarySection = this._register(new MutableDisposable<ITicketSummarySection>());
+	/** CI-163: whether the user opened the Summary section, for the ticket shown (kept across re-renders). */
+	private _ticketSummaryExpanded: { key: string; expanded: boolean } | undefined;
 	private _currentScrollKey: string = '';
 	private _isRestoringScroll: boolean = false;
 	private _userHasScrolledSinceRender: boolean = false;
@@ -13654,7 +13661,11 @@ ${rawErr}
 			const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
 			const promptDefaultModel = getGlobalDefaultModel();
 			const targetProviderId = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || (promptDefaultModel && modelId === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined);
-			const res = await credService.executePrompt(modelId, interpolatedPrompt, undefined, targetProviderId);
+			// CI-163: "Use workspace memory" on (card setting): the workspace memory index before the prompt
+			const memoryBlock = card.getAttribute('data-use-workspace-memory') === 'true' && this._entityUri
+				? await loadCardMemoryBlock(async uri => { try { return (await this._fileService.readFile(uri)).value.toString(); } catch { return undefined; } }, await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri))
+				: undefined;
+			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memoryBlock), undefined, targetProviderId);
 
 			this._inFlightPromptRuns.delete(fieldKey);
 			mainWindow.clearInterval(elapsedTimer);
@@ -23642,6 +23653,37 @@ ${rawErr}
 	}
 
 
+	/**
+	 * CI-163: the Summary section (`.agents/summary.md`) of the ticket shown; none in the template / node preview. The
+	 * section of the previous render is disposed.
+	 */
+	private _buildTicketSummaryCard(): HTMLElement[] {
+		this._ticketSummarySection.clear();
+		if (this._isPreviewMode || !this._entityUri) {
+			return [];
+		}
+		let service: ITicketSummaryService;
+		try {
+			service = this._instantiationService.invokeFunction(accessor => accessor.get(ITicketSummaryService));
+		} catch {
+			return [];
+		}
+		const ticketFolder = this._entityUri.path.endsWith('.md') ? ticketFolderOfFile(this._entityUri) : this._entityUri;
+		const key = ticketFolder.toString();
+		const section = renderTicketSummarySection({
+			ticketFolder,
+			service,
+			expanded: this._ticketSummaryExpanded?.key === key ? this._ticketSummaryExpanded.expanded : false,
+			onExpandedChange: expanded => { this._ticketSummaryExpanded = { key, expanded }; },
+			copy: text => {
+				this._clipboardService.writeText(text);
+				this._notificationService.status('Copied the full summary.', { hideAfter: 3000 });
+			}
+		});
+		this._ticketSummarySection.value = section;
+		return [section.element];
+	}
+
 	/** CI-54: re-renders only the Work Logs list (e.g. after a Data Table card logged its SQL), not the whole page. */
 	private async _refreshWorkLogSection(): Promise<void> {
 		const host = this._pageParts.workLogsContainer;
@@ -24029,6 +24071,8 @@ ${rawErr}
 			defaultFormat?: string;
 			defaultContent?: string;
 			promptPreInjectedVisible?: boolean;
+			/** CI-163: "Use workspace memory" of an AI Prompt card. */
+			useWorkspaceMemory?: boolean;
 			promptUserInputVisible?: boolean;
 			defaultUserPrompt?: string;
 			defaultUserPrompts?: string[];
@@ -24203,6 +24247,7 @@ ${rawErr}
 					defaultFormat: f.defaultFormat,
 					defaultContent: f.defaultContent,
 					promptPreInjectedVisible: f.promptPreInjectedVisible,
+					useWorkspaceMemory: f.useWorkspaceMemory,
 					defaultUserPrompt: f.defaultUserPrompt,
 					targetModel: f.targetModel,
 					targetProvider: f.targetProvider,
@@ -25499,7 +25544,7 @@ ${rawErr}
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -26885,6 +26930,8 @@ ${rawErr}
 					] : []),
 					...customFieldsContent,
 					...(isFreestyleTicket ? [this._buildFreestyleAddComponentsCard()] : []),
+					// CI-163: the ticket summary (collapsed by default), above the Work Logs
+					...this._buildTicketSummaryCard(),
 					part('sectionCards', withParts(() => $('div.section-card', { style: `max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden;${this._isPreviewMode ? ' display: none;' : ''}` },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('span', undefined, 'Work Logs'),

@@ -4,8 +4,21 @@
 
 import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { replaceWorklogMdSummaryBlock, TICKET_CHANGE_ENTRY_KIND, ticketChangeCoalescer } from '../common/ticketChangeLog.js';
+
+/** CI-163: a new work log entry was saved (the ticket summary counts new entries). */
+export interface ITicketWorklogSaved {
+	/** The ticket's `.agents` folder. */
+	readonly configDir: URI;
+	/** The file name of the entry's first part. */
+	readonly file: string;
+}
+
+const onDidSaveTicketWorklogEmitter = new Emitter<ITicketWorklogSaved>();
+/** CI-163: fires after every new work log entry of any ticket (written by any writer in this window). */
+export const onDidSaveTicketWorklog = onDidSaveTicketWorklogEmitter.event;
 
 /**
  * Default size threshold for splitting large worklog files (512 KB)
@@ -260,7 +273,13 @@ export class TicketWorklogStorage {
 	 */
 	public async saveWorklog(entityUri: URI, record: IWorklogRecord, options?: { customDate?: Date; splitThresholdBytes?: number }): Promise<IWorklogEntry> {
 		const env = await this.resolveAndEnsureTicketEnvironment(entityUri);
-		return serializeByWorklogsDir(env.worklogsDir.toString(), () => this._saveWorklogIn(env, record, options));
+		const entry = await serializeByWorklogsDir(env.worklogsDir.toString(), () => this._saveWorklogIn(env, record, options));
+		try {
+			onDidSaveTicketWorklogEmitter.fire({ configDir: env.configDir, file: entry.meta.partFiles[0] });
+		} catch (err) {
+			console.warn('[TicketWorklogStorage] A listener of new work log entries failed:', err);
+		}
+		return entry;
 	}
 
 	private async _saveWorklogIn(env: ITicketStorageEnvironment, record: IWorklogRecord, options?: { customDate?: Date; splitThresholdBytes?: number }): Promise<IWorklogEntry> {

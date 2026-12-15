@@ -11,7 +11,8 @@ import { AI_AGENT_DEFAULTS, AI_AGENT_LIMITS, AI_AGENT_NO_ANSWER_TEXT, AiAgentCon
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap } from './componentCardStyles.js';
+import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
+import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
@@ -358,6 +359,20 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		schemaBox.style.display = current === 'json' ? 'flex' : 'none';
 	}
 	updateFormat();
+
+	// 9. CI-163: "Use workspace memory" (default off; the ticket's own choice wins over the template's)
+	const memoryBox = append(root, $('div.ai-agent-field.ai-agent-memory-field', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
+	const memoryOn = () => config.useWorkspaceMemory ?? fb.useWorkspaceMemory ?? false;
+	const memoryToggle = accToggle({
+		checked: memoryOn(),
+		ariaLabel: CARD_MEMORY_LABEL,
+		title: CARD_MEMORY_HELP,
+		className: 'ai-agent-memory-toggle',
+		disabled: ro,
+		onChange: on => { config.useWorkspaceMemory = on; emit('useWorkspaceMemory'); }
+	});
+	append(memoryBox, accToggleRow(CARD_MEMORY_LABEL, memoryToggle, 'default', 'ai-agent-memory-row'));
+	append(memoryBox, $('div.ai-agent-memory-help', { style: HINT_STYLE }, CARD_MEMORY_HELP));
 }
 
 /** What the run view shows: a run going on (live) or the last stored run. */

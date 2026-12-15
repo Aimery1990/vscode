@@ -315,6 +315,7 @@ export const COMPONENT_SPECS = {
 			{ name: 'targetCredentialId', kind: 'string', description: 'Credential to use. Default: matched automatically (aliyun: the first Alibaba Cloud credential whose region has text-to-speech, e.g. Singapore).' },
 			{ name: 'promptPreInjectedVisible', kind: 'boolean', role: 'editor', description: 'Show the pre-injected instruction on the ticket card.' },
 			{ name: 'promptUserInputVisible', kind: 'boolean', role: 'editor', description: 'Show the user prompt box on the ticket card.' },
+			{ name: 'useWorkspaceMemory', kind: 'boolean', default: false, description: '"Use workspace memory" switch (CI-163, default false = off). true: the list of this workspace\'s saved memories (<workspace>/.agents/memory/MEMORY.md, one line per memory, read only, it may be outdated) is sent before the prompt. The card never gets memory tools.' },
 			{ name: 'debugPromptOutput', kind: 'string', role: 'state', description: 'Last reply of a node run (capped).' }
 		],
 		outputs: [
@@ -382,7 +383,8 @@ export const COMPONENT_SPECS = {
 			{ name: 'agentTimeLimitSec', kind: 'number', default: 600, ticketValue: true, description: 'Time limit of one run in seconds (10-1800).' },
 			{ name: 'agentMaxTokens', kind: 'number', default: 400000, ticketValue: true, description: 'Token limit of one run, input + output (10000-2000000).' },
 			{ name: 'agentAnswerFormat', kind: 'string', enum: ['text', 'json'], default: 'text', ticketValue: true, description: 'text (a written summary) or json (a structured result for later cards: an object / list, checked against agentAnswerSchema).' },
-			{ name: 'agentAnswerSchema', kind: 'string', ticketValue: true, description: 'json only: the JSON Schema the answer must match (checked; an answer that does not match goes back to the model to fix, else the card fails).' }
+			{ name: 'agentAnswerSchema', kind: 'string', ticketValue: true, description: 'json only: the JSON Schema the answer must match (checked; an answer that does not match goes back to the model to fix, else the card fails).' },
+			{ name: 'useWorkspaceMemory', kind: 'boolean', default: false, ticketValue: true, description: '"Use workspace memory" switch (CI-163, default false = off). true: the agent\'s system prompt gets the list of this workspace\'s saved memories (<workspace>/.agents/memory/MEMORY.md, one line per memory, read only, it may be outdated). The agent never gets memory tools.' }
 		],
 		outputs: [
 			{ name: '{var}', type: 'string | object', when: 'both', description: 'the final answer (text; the parsed JSON value when agentAnswerFormat is json)', example: '"Ticket ANYAG-0012 has 3 open tasks: ..."' },

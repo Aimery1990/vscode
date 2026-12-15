@@ -16,6 +16,7 @@ import { formatTicketTimestamp, readTicketRecency, stampTicketLastUpdated, ticke
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { TicketWorklogStorage } from './ticketWorklogStorage.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { Emitter } from '../../../../base/common/event.js';
 
 /*
  * Ticket field change recorder (CI-50): the shared write path of a ticket's field files.
@@ -34,6 +35,30 @@ import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyag
 export interface ITicketFileWrite {
 	readonly uri: URI;
 	readonly content: string;
+}
+
+/** CI-163: a ticket's Status changed (recorded in its work log). */
+export interface ITicketStatusChanged {
+	/** The ticket's `.agents` folder. */
+	readonly configDir: URI;
+	readonly oldStatus: string;
+	readonly newStatus: string;
+}
+
+const onDidRecordTicketStatusChangeEmitter = new Emitter<ITicketStatusChanged>();
+/** CI-163: fires after a Status change was recorded in a ticket's work log (any writer in this window). */
+export const onDidRecordTicketStatusChange = onDidRecordTicketStatusChangeEmitter.event;
+
+function fireStatusChanges(configDir: URI, changes: readonly ITicketFieldChange[]): void {
+	for (const c of changes) {
+		if (c.field === 'status' && c.newValue.trim() !== c.oldValue.trim()) {
+			try {
+				onDidRecordTicketStatusChangeEmitter.fire({ configDir, oldStatus: c.oldValue.trim(), newStatus: c.newValue.trim() });
+			} catch (err) {
+				console.warn('[TicketChangeRecorder] A listener of status changes failed:', err);
+			}
+		}
+	}
 }
 
 /** Writes are serialized per ticket config folder so that "read old, write new, diff" never interleaves. */
@@ -232,6 +257,11 @@ async function buildRecords(fileService: IFileService, configDir: URI, changes: 
  * saved within the coalescing window and no other entry was written since, otherwise as a new entry.
  */
 export async function recordTicketFieldChanges(fileService: IFileService, configDir: URI, changes: readonly ITicketFieldChange[], actor: ITicketChangeActor, now: Date = new Date()): Promise<void> {
+	await recordTicketFieldChangesIn(fileService, configDir, changes, actor, now);
+	fireStatusChanges(configDir, changes);
+}
+
+async function recordTicketFieldChangesIn(fileService: IFileService, configDir: URI, changes: readonly ITicketFieldChange[], actor: ITicketChangeActor, now: Date): Promise<void> {
 	const storage = new TicketWorklogStorage(fileService);
 	const ticketKey = URI.joinPath(configDir, 'Worklogs').toString();
 	const nowMs = now.getTime();

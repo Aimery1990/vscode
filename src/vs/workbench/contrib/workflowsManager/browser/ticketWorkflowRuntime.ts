@@ -57,6 +57,7 @@ import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, create
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
+import { isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
@@ -2454,7 +2455,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							} else {
 								this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
 								try {
-									aiResponse = await this._executePrompt(promptModel, interpolatedPrompt, promptProvider, field.targetCredentialId);
+									// CI-163: "Use workspace memory" on: the workspace memory index before the prompt
+									const promptMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._cardMemoryBlock(ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri) : undefined;
+									aiResponse = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, promptMemory), promptProvider, field.targetCredentialId);
 								} catch (promptErr) {
 									this.logService.warn(`[TicketWorkflowRuntime] AI Prompt call failed, checking for existing output:`, promptErr);
 								}
@@ -4380,7 +4383,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						rawAiResp = directTableJson;
 					} else {
 						this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
-						rawAiResp = await this._executePrompt(promptModel, interpolatedPrompt, promptProvider, field.targetCredentialId);
+						// CI-163: "Use workspace memory" on: the memory index of the workspace the node runs in
+						const nodeMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._cardMemoryBlock(wsUri) : undefined;
+						rawAiResp = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, nodeMemory), promptProvider, field.targetCredentialId);
 						if (!rawAiResp || /"error"\s*:\s*"[^"]*(?:rows|records|preview|omitted|batches)/i.test(rawAiResp) || rawAiResp.startsWith('[AI ')) {
 							const fallbackTableJson = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, undefined, true);
 							if (fallbackTableJson !== undefined) {
@@ -6600,6 +6605,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				goal,
 				instructions,
 				contextCards,
+				memoryBlock: config.useWorkspaceMemory ? await this._cardMemoryBlock(where.ticket?.folder ?? wsUri) : undefined,
 				chainTicketIds: callChainTicketIds(frames),
 				agentFramesOnChain: callChainAiAgentKeys(frames),
 				token: cts.token,
@@ -6613,6 +6619,33 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const ticketValue = buildAiAgentTicketValue(ticketConfig, record);
 		const failed = record.stopReason !== 'done';
 		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
+	}
+
+	/**
+	 * CI-163: the workspace memory block of an AI Agent / AI Prompt card with "Use workspace memory" on: the index of the
+	 * memory of the workspace that contains `near` (a ticket folder or the workspace). No folder: the "no memories" block.
+	 */
+	private async _cardMemoryBlock(near: URI | undefined): Promise<string> {
+		let root: URI | undefined;
+		if (near) {
+			try {
+				root = await this.workspacesExplorerService.findWorkspaceRootUri(near);
+			} catch {
+				root = near;
+			}
+		}
+		if (!root) {
+			return loadCardMemoryBlock(async () => undefined, URI.file('/'));
+		}
+		const block = await loadCardMemoryBlock(async uri => {
+			try {
+				return (await this.fileService.readFile(uri)).value.toString();
+			} catch {
+				return undefined;
+			}
+		}, root);
+		this.logService.info(`[TicketWorkflowRuntime] Use workspace memory: the card gets the memory index of ${root.fsPath}.`);
+		return block;
 	}
 
 	/**

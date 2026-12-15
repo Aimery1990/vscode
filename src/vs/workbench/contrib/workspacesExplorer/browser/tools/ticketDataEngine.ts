@@ -47,7 +47,8 @@ import { isPlainAttachmentName } from '../../common/ticketAttachmentOpen.js';
 import { addAttachmentEntries, removeAttachmentEntry } from '../../common/attachmentFieldEdit.js';
 import { withTicketAttachmentChange } from '../ticketAttachmentIntegrity.js';
 import { hideSecretValuesForAi } from '../../../customModules/browser/tools/customModuleTools.js';
-import { maskCardValuesForAi, maskJsonTextForAi } from '../../common/aiSecretMask.js';
+import { maskCardValuesForAi, maskJsonTextForAi, maskSecretsInTextForWeb } from '../../common/aiSecretMask.js';
+import { ITicketSummaryService, TicketSummaryRefreshResult } from '../../common/ticketSummary.js';
 
 /** Loosely-typed JSON object (tool parameters, parsed ticket values). */
 type IJsonObject = { [key: string]: unknown };
@@ -1204,7 +1205,9 @@ export class TicketDataEngine {
 		const fullData = maskTicketDataSecretsForAi(await this._getFullTicketData(workspaceId, ticketId));
 		const resolvedNote = this._resolvedTicketNote(ticketId, fullData.ticket_id, fullData.ticket_path);
 		if (!fieldPath || fieldPath === '/' || fieldPath === '') {
-			return resolvedNote ? { ...fullData, resolved_note: resolvedNote } : fullData;
+			// CI-163: the ticket summary with the work log entries after it; related tickets: their summary only
+			const summaries = await this._summariesForAi(workspaceId, ticketId, fullData);
+			return { ...fullData, ...summaries, ...(resolvedNote ? { resolved_note: resolvedNote } : {}) };
 		}
 		return {
 			ticket_id: fullData.ticket_id,
@@ -1213,6 +1216,91 @@ export class TicketDataEngine {
 			value: this._extractExistingField(fullData, fieldPath),
 			...(resolvedNote ? { resolved_note: resolvedNote } : {})
 		};
+	}
+
+	private _summaryService(): ITicketSummaryService | undefined {
+		try {
+			return this.instantiationService.invokeFunction(accessor => accessor.get(ITicketSummaryService));
+		} catch {
+			return undefined;
+		}
+	}
+
+	/**
+	 * CI-163: `ticket_summary` (the summary of the ticket and the work log entries written after it) and
+	 * `related_ticket_summaries` (parent, children and linked tickets of the same workspace that have a summary: the
+	 * summary only). Reading them never fails the ticket read.
+	 */
+	private async _summariesForAi(workspaceId: string, ticketId: string, fullData: { ticket_id: string; children: readonly { ticket_id: string; full_path: string }[]; links: { link_to: string; linked_by: string; depends_on: string } }): Promise<IJsonObject> {
+		const service = this._summaryService();
+		if (!service) {
+			return {};
+		}
+		try {
+			const wsUri = await this.findWorkspaceUri(workspaceId, ticketId);
+			const paths = wsUri ? await this.resolveTicketPaths(wsUri, ticketId) : undefined;
+			if (!wsUri || !paths) {
+				return {};
+			}
+			const own = await service.readForAi(paths.folderUri);
+			const ticketSummary = {
+				...own,
+				summary: own.summary === null ? null : maskSecretsInTextForWeb(own.summary),
+				entries_after_summary_shown: own.entries_after_summary_shown.map(e => ({ ...e, text: maskSecretsInTextForWeb(e.text) }))
+			};
+			const related: { folder: URI; ticket_id: string; relation: string }[] = [];
+			const seen = new Set<string>([paths.folderUri.toString()]);
+			const add = (folder: URI | undefined, id: string, relation: string) => {
+				if (folder && !seen.has(folder.toString()) && related.length < 30) {
+					seen.add(folder.toString());
+					related.push({ folder, ticket_id: id, relation });
+				}
+			};
+			const isRoot = (computeTicketPath(wsUri.path, paths.folderUri.path) ?? ROOT_TICKET_PATH) === ROOT_TICKET_PATH;
+			if (!isRoot) {
+				const parent = dirname(paths.folderUri);
+				add(parent, (await this._checkFolderForTicketPaths(parent))?.ticketId ?? '', 'parent');
+			}
+			for (const child of fullData.children) {
+				add(child.full_path ? URI.joinPath(wsUri, ...child.full_path.split('/').filter(Boolean)) : undefined, child.ticket_id, 'child');
+			}
+			for (const [field, relation] of [['link_to', 'link_to'], ['linked_by', 'linked_by'], ['depends_on', 'depends_on']] as const) {
+				for (const id of parseTicketIdList(fullData.links[field])) {
+					if (related.length >= 30) {
+						break;
+					}
+					try {
+						const p = await this.resolveTicketPaths(wsUri, id);
+						add(p?.folderUri, id, relation);
+					} catch {
+						// a ticket of another workspace or a missing one: no summary
+					}
+				}
+			}
+			const relatedSummaries: IJsonObject[] = [];
+			for (const r of related) {
+				const s = await service.read(r.folder);
+				if (s?.body) {
+					relatedSummaries.push({ ticket_id: r.ticket_id || s.ticket, relation: r.relation, summary: maskSecretsInTextForWeb(s.body), covers_until: s.coversUntil || null, updated: s.updated || null });
+				}
+			}
+			return { ticket_summary: ticketSummary, related_ticket_summaries: relatedSummaries };
+		} catch (err) {
+			return { ticket_summary_error: `The ticket summary could not be read: ${err instanceof Error ? err.message : String(err)}` };
+		}
+	}
+
+	/** CI-163: makes the ticket's summary now (anyagent_get_ticket_data refresh_summary: true). */
+	public async refreshTicketSummary(workspaceId: string, ticketId: string): Promise<TicketSummaryRefreshResult> {
+		const service = this._summaryService();
+		if (!service) {
+			return { status: 'failed', message: 'The summary could not be made: the ticket summary service is not available.', error: 'ITicketSummaryService not registered' };
+		}
+		const wsUri = await this.findWorkspaceUri(workspaceId, ticketId);
+		if (!wsUri) { throw new Error(`Workspace '${workspaceId}' not found.`); }
+		const paths = await this.resolveTicketPaths(wsUri, ticketId);
+		if (!paths) { throw new Error(`Ticket '${ticketId}' not found in workspace '${workspaceId}'.`); }
+		return service.refresh(paths.folderUri, 'ai');
 	}
 
 	/** A note when the ticket a reference resolved to is not the ticket ID the caller named (CI-53). */

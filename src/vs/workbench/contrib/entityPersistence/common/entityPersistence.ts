@@ -788,6 +788,8 @@ export interface ICustomField {
 	/** text | json */
 	agentAnswerFormat?: string;
 	agentAnswerSchema?: string;
+	/** CI-163: AI Agent / AI Prompt card: the prompt gets the workspace's memory index (read only). Default off. */
+	useWorkspaceMemory?: boolean;
 	promptPreInjectedVisible?: boolean;
 	promptUserInputVisible?: boolean;
 	defaultUserPrompt?: string;

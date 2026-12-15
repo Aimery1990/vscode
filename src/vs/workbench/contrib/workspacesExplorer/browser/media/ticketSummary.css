@@ -1,0 +1,129 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/* CI-163: the Summary section of the ticket page (theme colors only, so dark and light look right) */
+
+.entity-detail-editor .ticket-summary-card .ticket-summary-title {
+	margin-bottom: 0;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+
+.entity-detail-editor .ticket-summary-card.expanded .ticket-summary-title {
+	margin-bottom: 12px;
+}
+
+.entity-detail-editor .ticket-summary-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: var(--vscode-editor-foreground);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.entity-detail-editor .ticket-summary-toggle .codicon {
+	font-size: 14px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.entity-detail-editor .ticket-summary-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	font-weight: 400;
+}
+
+.entity-detail-editor .ticket-summary-updated {
+	font-size: 11.5px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.entity-detail-editor .ticket-summary-copy {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 24px;
+	padding: 0;
+	border-radius: 5px;
+	border: 1px solid var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.35));
+	background: transparent;
+	color: var(--vscode-foreground);
+	cursor: pointer;
+}
+
+.entity-detail-editor .ticket-summary-copy:hover:not(:disabled) {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.entity-detail-editor .ticket-summary-copy:disabled,
+.entity-detail-editor .ticket-summary-refresh:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.entity-detail-editor .ticket-summary-body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.entity-detail-editor .ticket-summary-card:not(.expanded) .ticket-summary-body {
+	display: none;
+}
+
+.entity-detail-editor .ticket-summary-text {
+	margin: 0;
+	padding: 12px 14px;
+	border-radius: 6px;
+	border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25));
+	background: var(--vscode-textCodeBlock-background);
+	color: var(--vscode-editor-foreground);
+	font-family: inherit;
+	font-size: 0.9em;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 420px;
+	overflow-y: auto;
+	user-select: text;
+}
+
+.entity-detail-editor .ticket-summary-empty,
+.entity-detail-editor .ticket-summary-covers {
+	font-size: 12px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.entity-detail-editor .ticket-summary-note {
+	font-size: 12px;
+	line-height: 1.45;
+	color: var(--vscode-foreground);
+}
+
+.entity-detail-editor .ticket-summary-note.is-error .ticket-summary-note-sentence {
+	color: var(--vscode-errorForeground);
+}
+
+.entity-detail-editor .ticket-summary-note-original-label {
+	margin-top: 4px;
+	font-weight: 600;
+}
+
+.entity-detail-editor .ticket-summary-note-original {
+	margin: 2px 0 0;
+	padding: 6px 8px;
+	border-radius: 4px;
+	background: var(--vscode-textCodeBlock-background);
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 11.5px;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
