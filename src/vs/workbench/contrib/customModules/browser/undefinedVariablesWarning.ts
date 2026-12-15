@@ -15,9 +15,9 @@ export const UNDEFINED_VARIABLES_ADD_CLASS = 'undefined-variables-add-btn';
 /**
  * CI-159: the one plain warning a runnable card shows when it uses `{variables}` that no Input or card of its ticket /
  * template defines: a warning icon, the sentence, and the text button "Add to Inputs" (when `onAdd` is given and the
- * card has names an Input can hold). Themed with the editor's warning and button colors (dark and light).
+ * card has names an Input can hold), plus an optional `hint` sentence (UI-146: the ticket page says where to fix it). Themed with the editor's warning and button colors (dark and light).
  */
-export function renderUndefinedVariablesWarning(card: ICardUndefinedVariables, where: 'ticket' | 'template', onAdd?: (card: ICardUndefinedVariables, button: HTMLButtonElement) => void): HTMLElement {
+export function renderUndefinedVariablesWarning(card: ICardUndefinedVariables, where: 'ticket' | 'template', onAdd?: (card: ICardUndefinedVariables, button: HTMLButtonElement) => void, hint?: string): HTMLElement {
 	const box = $(`div.${UNDEFINED_VARIABLES_WARNING_CLASS}`, {
 		role: 'status',
 		'data-variables': card.variables.join(','),
@@ -27,6 +27,9 @@ export function renderUndefinedVariablesWarning(card: ICardUndefinedVariables, w
 	const sentences: string[] = [];
 	if (card.variables.length) {
 		sentences.push(undefinedVariablesWarning(card.variables, where));
+	}
+	if (hint) {
+		sentences.push(hint);
 	}
 	if (card.ambiguous.length) {
 		sentences.push(ambiguousVariablesSentence(card.fieldLabel, card.ambiguous));

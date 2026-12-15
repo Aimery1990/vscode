@@ -135,8 +135,8 @@ import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecre
 import { renderVariableTable } from '../../customModules/browser/variableTableView.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { isBuiltInTemplate, isRetiredTemplateId } from '../../customModules/common/builtInTemplates.js';
-import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, normalizeTemplateFields, readRemovedValues, readTemplateSnapshot, snapshotContentHash, templateUpdateSteps, templateVersionOf, TemplateStepDecision, versionLabel } from '../../customModules/common/templateSnapshot.js';
-import { addVariablesToInputs, findUndefinedCardVariables, ICardUndefinedVariables, usedByMap } from '../../customModules/common/selfContainedInputs.js';
+import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
+import { findUndefinedCardVariables } from '../../customModules/common/selfContainedInputs.js';
 import { renderUndefinedVariablesWarning } from '../../customModules/browser/undefinedVariablesWarning.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
@@ -146,7 +146,7 @@ import { parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/t
 import { ICustomValuesMerge, mergeCustomValuesForSave, parseTicketMdValues } from '../common/ticketCustomValues.js';
 import { IPythonRunInfo, PYTHON_RUN_TONE_COLOR, applyPythonExitBadge, pythonRunForSave, pythonRunStatus, readPythonRunInfo } from './pythonRunState.js';
 import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionControls, buildTemplateVersionHint, TEMPLATE_VERSION_HINT_CSS } from './ticketTemplateNotice.js';
-import { applyTemplateDecisionsToTicket, dismissTemplateVersionHint, ticketMdUriOf } from './ticketTemplateUpdate.js';
+import { dismissTemplateVersionHint, ticketMdUriOf } from './ticketTemplateUpdate.js';
 import { askNewTicketsChoice, runTicketVersionChange } from './ticketTemplateUpdateFlow.js';
 import { showTicketVersionComparePanel } from './templateMergePanel.js';
 import { ticketVersionTemplate } from '../../customModules/common/ticketVersionCompare.js';
@@ -3025,8 +3025,9 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
-	 * CI-159: a runnable card that uses `{variables}` no Input or card of this ticket defines shows one plain warning
-	 * below its title, with "Add to Inputs" when the structure can be changed from here (see _addUndefinedVariablesToInputs).
+	 * CI-159 / UI-146: a runnable card that uses `{variables}` no Input or card of this ticket defines shows one plain
+	 * warning below its title. A ticket is a finished copy of its template, so the ticket page never changes the structure
+	 * (no "Add to Inputs" here): the warning says to fix the template and update the ticket.
 	 */
 	private _addUndefinedVariableWarnings(content: readonly Node[], starts: readonly { fieldId: string; start: number }[], fields: readonly ICustomField[], storedValues: Readonly<Record<string, unknown>>): void {
 		if (!fields.length || this._isEmbeddedInWorkflow) {
@@ -3036,14 +3037,20 @@ export class EntityDetailEditor extends EditorPane {
 		if (!cards.length) {
 			return;
 		}
-		const canAdd = !this._isPreviewMode && !!this._entityUri && (this._isFreestyleStructureEditable() || (!isFreestyleTicketType(this._entityType) && !!this._lastCustomModule?.id));
+		const freestyle = isFreestyleTicketType(this._entityType);
+		const templateName = this._lastCustomModule?.name || this._lastCustomModule?.id;
+		const hint = freestyle
+			? 'Add an Input with that name to this ticket with the component toolbox.'
+			: templateName
+				? `Fix it in template "${templateName}" (add them to its Inputs), then update this ticket to the new template version.`
+				: 'Fix it in the template this ticket was made from, then update this ticket to the new template version.';
 		for (const card of cards) {
 			const entry = starts.find(s => (s.fieldId || '').toLowerCase() === (card.fieldId || '').toLowerCase());
 			const el = entry ? content[entry.start] : undefined;
 			if (!isHTMLElement(el) || !el.classList.contains('section-card')) {
 				continue;
 			}
-			const warning = renderUndefinedVariablesWarning(card, 'ticket', canAdd ? c => { void this._addUndefinedVariablesToInputs(c); } : undefined);
+			const warning = renderUndefinedVariablesWarning(card, 'ticket', undefined, card.variables.length ? hint : undefined);
 			warning.style.margin = '6px 0 10px';
 			const titleRow = Array.from(el.children).find(c => c.classList.contains('section-title')) ?? el.firstElementChild;
 			if (titleRow) {
@@ -3051,58 +3058,6 @@ export class EntityDetailEditor extends EditorPane {
 			} else {
 				el.prepend(warning);
 			}
-		}
-	}
-
-	/**
-	 * CI-159 "Add to Inputs" on the ticket page. A Freestyle ticket: its own structure gets the Inputs. A template ticket:
-	 * the structure lives in the template (as "Component settings..." does), so the template this ticket's workspace uses
-	 * gets the Inputs (a new version), and this ticket is brought to it when it was on the latest template (otherwise
-	 * the usual "Template changed" notice offers the update). Nothing else of the ticket changes.
-	 */
-	private async _addUndefinedVariablesToInputs(card: ICardUndefinedVariables): Promise<void> {
-		const usedBy = usedByMap([card]);
-		const names = card.variables.map(v => `{${v}}`).join(', ');
-		if (this._isFreestyleStructureEditable()) {
-			await this._queueFreestyleStructureEdit(schema => {
-				const addition = addVariablesToInputs(schema.fields ?? [], card.variables, { usedBy });
-				return addition.added.length ? { next: { ...schema, fields: addition.fields }, revealFieldId: addition.inputsCardId } : undefined;
-			});
-			return;
-		}
-		const ticketUri = this._entityUri;
-		const typeId = this._lastCustomModule?.id;
-		if (!ticketUri || !typeId) {
-			return;
-		}
-		try {
-			const wsRoot = await this._findWorkspaceRootForTicket(ticketUri);
-			const modules = await this._customModulesService.getCustomModules(wsRoot);
-			const template = modules.find(m => (m.id || '').toLowerCase() === typeId.toLowerCase());
-			if (!template) {
-				throw new Error(`the template '${typeId}' of this ticket was not found`);
-			}
-			const wasOnLatest = !this._templateChange || !this._templateChange.state.changed;
-			const addition = addVariablesToInputs(template.fields ?? [], card.variables, { usedBy });
-			if (addition.added.length) {
-				template.fields = addition.fields;
-				template.updatedAt = Date.now();
-				await this._customModulesService.saveCustomModules(modules, wsRoot, { throwOnError: true });
-			}
-			const snapshot = await readTemplateSnapshot(this._fileService, ticketUri);
-			if (snapshot && wasOnLatest) {
-				const live = (await this._customModulesService.getCustomModules(wsRoot)).find(m => (m.id || '').toLowerCase() === typeId.toLowerCase()) ?? template;
-				const decisions = new Map<string, TemplateStepDecision>(templateUpdateSteps(snapshot.fields, normalizeTemplateFields(live)).map(step => [step.key, 'apply']));
-				const res = await applyTemplateDecisionsToTicket(this._fileService, ticketUri, live, decisions, 'User', new Date(), { targetVersion: templateVersionOf(live) });
-				if (!res.ok) {
-					throw new Error(res.error || 'the ticket could not be updated to the template');
-				}
-			} else if (snapshot) {
-				this._notificationService.info(`Added ${names} to the Inputs of template "${template.name || template.id}". This ticket uses an older version of the template: update it to the latest template to get them.`);
-			}
-			await this._resolvePathsAndLoadData();
-		} catch (err) {
-			this._notificationService.error(`Could not add ${names} to the Inputs: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 
