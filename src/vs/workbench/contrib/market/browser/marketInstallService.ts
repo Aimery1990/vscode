@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -50,6 +51,7 @@ export class MarketInstallService extends Disposable implements IMarketInstallSe
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
 		@IWorkflowsManagerService private readonly workflowsManagerService: IWorkflowsManagerService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService,
 	) {
 		super();
 		this._register(marketInstalledState.onDidChange(() => this._onDidChange.fire()));
@@ -102,8 +104,10 @@ export class MarketInstallService extends Disposable implements IMarketInstallSe
 			if (again) {
 				this._apply(again);
 			} else {
-				await this._write(file, created);
+				// the decision counts at once; the file is written once the signed-in account is confirmed (AnyAgent
+				// refuses data writes before that, e.g. in the first seconds after a start)
 				this._apply(created);
+				void this._writeFirstListWhenSignedIn(file, created);
 			}
 		}
 		this._watch(file);
@@ -133,6 +137,14 @@ export class MarketInstallService extends Disposable implements IMarketInstallSe
 		} catch {
 			return undefined;
 		}
+	}
+
+	private async _writeFirstListWhenSignedIn(file: URI, created: IInstalledFile): Promise<void> {
+		await this.identityService.whenSignedIn();
+		if (this._store.isDisposed || await this._read(file)) {
+			return; // gone, or another window / a Get / Delete wrote it meanwhile
+		}
+		await this._write(file, this._file ?? created).catch(err => console.error('[Market] could not save the installed Apps:', err));
 	}
 
 	private async _write(file: URI, content: IInstalledFile): Promise<void> {
