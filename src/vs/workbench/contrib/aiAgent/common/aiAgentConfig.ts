@@ -44,7 +44,9 @@ export const AI_AGENT_CONFIG_KEYS = [
 	'agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId',
 	'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema',
 	// CI-163: "Use workspace memory" (default off)
-	'useWorkspaceMemory'
+	'useWorkspaceMemory',
+	// CI-169: which permissions the AI that built the workflow ticked, and why (shown under "Tools the agent may use")
+	'agentToolsGrantedBy'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
@@ -68,6 +70,42 @@ export interface IAiAgentConfig {
 	agentAnswerSchema?: string;
 	/** CI-163: the prompt gets the workspace's memory index (read only). Default off. */
 	useWorkspaceMemory?: boolean;
+	/** CI-169: the permissions the AI that built the workflow ticked, and why (a record for people; never a permission itself). */
+	agentToolsGrantedBy?: IAiAgentToolGrant[];
+}
+
+/**
+ * CI-169 (ANYAG-0751): one permission an AI ticked on the card while building the workflow (anyagent_edit_workflow).
+ * Shown on the card ("Ticked by the AI that built this workflow: Create tickets - the goal says ..."). The record of a
+ * permission goes away when it is unticked. Only a record: what the agent may do is always agentTools.
+ */
+export interface IAiAgentToolGrant {
+	readonly permission: AiAgentPermissionId;
+	/** Who ticked it, e.g. "AI (workflow builder)". */
+	readonly by: string;
+	/** Why, in plain words: 'the goal says "create a ticket"' or 'you said "..."'. */
+	readonly because: string;
+	/** When (ISO time). */
+	readonly at: string;
+}
+
+/** CI-169: the grant records of `value` that are well formed (others are dropped). */
+export function normalizeToolGrants(value: unknown): IAiAgentToolGrant[] {
+	if (!Array.isArray(value)) {
+		return [];
+	}
+	const out: IAiAgentToolGrant[] = [];
+	for (const g of value) {
+		if (!isRecord(g)) {
+			continue;
+		}
+		const permission = normalizePermissions([g.permission])[0];
+		if (!permission || out.some(o => o.permission === permission)) {
+			continue;
+		}
+		out.push({ permission, by: typeof g.by === 'string' && g.by.trim() ? g.by : 'AI', because: typeof g.because === 'string' ? g.because : '', at: typeof g.at === 'string' ? g.at : '' });
+	}
+	return out;
 }
 
 /** The settings a run uses: every setting has a value. */
@@ -180,6 +218,8 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (format) { out.agentAnswerFormat = format; }
 	if (str(source.agentAnswerSchema) !== undefined) { out.agentAnswerSchema = str(source.agentAnswerSchema); }
 	if (typeof source.useWorkspaceMemory === 'boolean' || source.useWorkspaceMemory === 'true' || source.useWorkspaceMemory === 'false') { out.useWorkspaceMemory = source.useWorkspaceMemory === true || source.useWorkspaceMemory === 'true'; }
+	const grants = normalizeToolGrants(source.agentToolsGrantedBy);
+	if (grants.length > 0) { out.agentToolsGrantedBy = grants; }
 	return out;
 }
 

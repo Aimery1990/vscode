@@ -13,7 +13,7 @@ import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange } from '../..
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
-import { aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
+import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { aiAgentRunStatus, formatAiAgentLog, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 
@@ -231,6 +231,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const chevron = append(toggle, $(`span.ai-agent-tools-chevron${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true', style: 'font-size: 14px; flex: none;' }));
 	append(toggle, $('span.ai-agent-tools-title', { style: 'font-size: 12px; font-weight: 600; white-space: nowrap; flex: none;' }, 'Tools the agent may use'));
 	const summaryText = append(toggle, $('span.ai-agent-tools-summary', { style: `${HINT_STYLE} overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;` }));
+	// CI-169: which permissions the AI that built the workflow ticked, and why (visible while collapsed too)
+	const grantsBox = append(toolsBox, $('div.ai-agent-tools-granted', { 'data-role': 'ai-agent-tools-granted', style: `${HINT_STYLE} display: none; flex-direction: column; gap: 1px; padding-left: 20px; overflow-wrap: anywhere;` }));
 	const panel = append(toolsBox, $('div.ai-agent-tools-panel', { style: 'display: none; flex-direction: column; gap: 6px; padding: 4px 0 2px 20px;' }));
 	const setOpen = (open: boolean) => {
 		panel.style.display = open ? 'flex' : 'none';
@@ -244,11 +246,22 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		summaryText.textContent = summarizePermissions(now);
 		summaryText.title = summarizePermissions(now);
 		boxes.forEach((cb, id) => cb.checked = now.includes(id));
+		clearNode(grantsBox);
+		const grants = activeToolGrants(config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy, now);
+		grantsBox.style.display = grants.length ? 'flex' : 'none';
+		for (const g of grants) {
+			append(grantsBox, $('div.ai-agent-tools-granted-line', { 'data-permission': g.permission, title: `${g.by}${g.at ? `, ${g.at}` : ''}` }, `Ticked by the AI that built this workflow: ${permissionById(g.permission)?.label ?? g.permission} - ${g.because}`));
+		}
 	};
 	const tick = (id: AiAgentPermissionId, on: boolean) => {
 		const set = new Set(permissions());
 		if (on) { set.add(id); } else { set.delete(id); }
 		config.agentTools = AI_AGENT_PERMISSIONS.filter(p => set.has(p.id)).map(p => p.id);
+		if (!on && (config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy)?.some(g => g.permission === id)) {
+			// CI-169: unticked by a person: the record of who ticked it goes away
+			const left = activeToolGrants(config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy, config.agentTools);
+			config.agentToolsGrantedBy = left.length ? left : undefined;
+		}
 		refresh();
 		emit('agentTools');
 	};

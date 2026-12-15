@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { AiAgentScope } from './aiAgentConfig.js';
+import { AiAgentScope, IAiAgentToolGrant, normalizeToolGrants } from './aiAgentConfig.js';
 import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionById, TEMPLATE_WRITE_TOOL } from './aiAgentToolGroups.js';
 
 /*
@@ -242,9 +242,25 @@ export function aiAgentNeededPermissions(goal: string | undefined, instructions?
 			}
 		}
 	}
+	// CI-169: a ticket field changed without the word "ticket" ("then change its status", "mark it as done",
+	// "(Chinese) change its status to ...") is a ticket change too
+	for (const re of [STATUS_CHANGE, STATUS_CHANGE_ZH]) {
+		const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+		let m: RegExpExecArray | null;
+		while ((m = g.exec(text))) {
+			if (NEGATION.test(text.slice(Math.max(0, m.index - 30), m.index))) {
+				continue;
+			}
+			add('tickets.change', m.index, m[0]);
+		}
+	}
 	const order = AI_AGENT_PERMISSIONS.map(p => p.id);
 	return [...found.values()].sort((a, b) => order.indexOf(a.permission) - order.indexOf(b.permission));
 }
+
+/** CI-169: changing a ticket's status / priority / labels / fields named without the word "ticket". */
+const STATUS_CHANGE = /\b(?:change|changes|changing|update|updates|updating|set|sets|setting|move|moves)\s+(?:its|their|the|this|that|the new|each)\s+(?:status|state|priority|labels?|fields?)\b|\bmark(?:s|ing)?\s+(?:it|them|the new one)\s+(?:as\s+)?(?:done|in progress|closed|complete|completed)\b/i;
+const STATUS_CHANGE_ZH = /(?:\u4fee\u6539|\u66f4\u65b0|\u8bbe\u7f6e|\u6539\u4e3a|\u6539\u6210|\u6539)[^\u3002\uff0c,\uff1b;.!?\uff01\uff1f\n]{0,8}?\u72b6\u6001|\u72b6\u6001(?:\u6539\u4e3a|\u6539\u6210|\u8bbe\u4e3a|\u8bbe\u7f6e\u4e3a|\u66f4\u65b0\u4e3a)/;
 
 /** CI-167: card type names (and Python helpers) written in the goal / rules as if the AI Agent could call them. */
 export function aiAgentCardNameUses(goal: string | undefined, instructions?: string): IAiAgentCardNameUse[] {
@@ -323,8 +339,13 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 	}
 	const fixSettings = { agentTools: fixTools, ...(scopeFix ? { agentScope: scopeFix } : {}) };
 	const ui = permissionWarningText(goal, rules, missing, cardNames, scopeFix, scope);
+	const highRisk = missing.filter(id => !isLowRiskPermission(id));
+	// CI-169: a high-risk permission is ticked only by a person (the button on the card) or when the user allowed it in the chat
+	const highRiskNote = highRisk.length > 0
+		? ` ${listWords(highRisk.map(id => `"${permissionById(id)?.label ?? id}"`))} ${highRisk.length === 1 ? 'is' : 'are'} high-risk: the AI never ticks ${highRisk.length === 1 ? 'it' : 'them'} on its own. Explain to the user why the card needs ${highRisk.length === 1 ? 'it' : 'them'} and ask them to press "${ui.fixButton ?? 'Tick the missing permissions'}" on the card; only when the user allowed it in this chat, add "user_said" (their words) to the update_card below.`
+		: '';
 	const how = nodeId !== undefined
-		? `Fix: anyagent_edit_workflow update_card ${JSON.stringify({ node: nodeId, card: cardTitle, settings: fixSettings })}`
+		? `${highRiskNote ? `${highRiskNote.trim()} ` : ''}Fix: anyagent_edit_workflow update_card ${JSON.stringify({ node: nodeId, card: cardTitle, settings: fixSettings })}`
 		: `Fix: tick ${fixTools.map(id => `"${permissionById(id)?.label ?? id}"`).join(', ')} under "Tools the agent may use"${scopeFix ? ' and set "Tickets the agent may change" to "Whole workspace"' : ''} (settings ${JSON.stringify(fixSettings)})`;
 	parts.push(`${how}${missing.includes('tickets.create') ? '. To make a document ticket from a template, a Create Tickets card (type create_tickets: wfTicketType = the template id, wfTicketTitle, wfTicketParams = its Inputs) is simpler and more reliable than an AI Agent; an AI Prompt card before it can write the text' : ''}.`);
 	return { missing, needs, cardNames, scopeFix, fixTools, fixSettings, message: parts.join(' '), ui };
@@ -396,4 +417,150 @@ export function goalChangeNotDone(goal: string, instructions: string, succeeded:
 		'templates.create': 'create a template', 'templates.change': 'change a template', 'templates.delete': 'delete a template', 'workspaces.add': 'add a workspace'
 	};
 	return `The AI Agent did not reach its goal: the goal asks it to ${notDone.map(n => words[n.permission] ?? n.permission).join(' and ')} ("${notDone[0].because}"), but no tool call of this run did that.`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-169 (ANYAG-0751): the AI that builds a workflow ticks the low-risk permissions a card needs itself
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Low-risk permissions: reading, creating and changing tickets and templates. anyagent_edit_workflow ticks them on an
+ * AI Agent card when its goal / rules need them (and sets "Whole workspace" in a workflow node). Everything else
+ * (deleting, running, other workspaces, adding workspaces) is high-risk: never ticked on the AI's own judgement.
+ */
+export const LOW_RISK_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.change', 'templates.read', 'templates.create', 'templates.change'];
+
+export function isLowRiskPermission(id: AiAgentPermissionId): boolean {
+	return LOW_RISK_AI_AGENT_PERMISSIONS.includes(id);
+}
+
+/** Who the grant records name for anyagent_edit_workflow. */
+export const AI_WORKFLOW_BUILDER = 'AI (workflow builder)';
+
+export interface IAiAgentGrantItem {
+	readonly permission: AiAgentPermissionId;
+	/** The permission's label, e.g. "Create tickets". */
+	readonly label: string;
+	readonly because: string;
+}
+
+export interface IAiAgentGrantResult {
+	/** Permissions ticked by this change (by the rule or by the calling AI), with why. */
+	readonly granted: readonly IAiAgentGrantItem[];
+	/** "workspace" when the change scope was set to Whole workspace (a workflow node, ticket changes). */
+	readonly scopeSet?: AiAgentScope;
+	/** High-risk permissions the card needs or the AI ticked without the user's words: not ticked. */
+	readonly notGranted: readonly (IAiAgentGrantItem & { readonly reason: string })[];
+}
+
+export interface IAiAgentGrantOptions {
+	/** The card is in a workflow node (ticket changes need agentScope "workspace"). */
+	readonly inWorkflowNode: boolean;
+	/** What was ticked before this change (a new card: the default). */
+	readonly before: readonly AiAgentPermissionId[];
+	/** The user's own words in the chat that allow what the calling AI ticked (needed for high-risk permissions). */
+	readonly userSaid?: string;
+	readonly by?: string;
+	/** ISO time of the record (tests). */
+	readonly now?: string;
+}
+
+/** What the goal ("the goal says ...") or the rules ask for this permission, as the "because" of a grant. */
+function needReason(goal: string, needs: readonly IAiAgentNeed[], permission: AiAgentPermissionId): string | undefined {
+	const need = needs.find(n => n.permission === permission);
+	if (!need) {
+		return undefined;
+	}
+	const inGoal = aiAgentNeededPermissions(goal).some(n => n.permission === permission);
+	return `the ${inGoal ? 'goal says' : 'rules say'} "${need.because}"`;
+}
+
+/**
+ * CI-169: called by anyagent_edit_workflow after an AI Agent card was added or its goal / rules / permissions changed
+ * (`card` is the stored card and is changed in place):
+ * 1. low-risk permissions its goal / rules need that are not ticked are ticked;
+ * 2. high-risk permissions the calling AI ticked in this change stay only with `userSaid` (the user's words), else they
+ *    are unticked again and listed in notGranted; high-risk permissions the text needs are never ticked (notGranted:
+ *    the card keeps its warning and the one-click button for a person);
+ * 3. in a workflow node, a card that may now change tickets gets agentScope "workspace";
+ * 4. every permission ticked by this change (beyond what was ticked before) is recorded in agentToolsGrantedBy with
+ *    who and why; records of permissions that are no longer ticked are removed.
+ */
+export function grantAiAgentPermissions(card: Record<string, unknown>, options: IAiAgentGrantOptions): IAiAgentGrantResult {
+	const goal = typeof card.agentGoal === 'string' ? card.agentGoal : '';
+	const rules = typeof card.agentInstructions === 'string' ? card.agentInstructions : '';
+	const order = AI_AGENT_PERMISSIONS.map(p => p.id);
+	const tools = new Set<AiAgentPermissionId>(ticked(card.agentTools));
+	const before = new Set<AiAgentPermissionId>(options.before);
+	const userSaid = (options.userSaid ?? '').replace(/\s+/g, ' ').trim();
+	const youSaid = userSaid ? `you said "${shorten(userSaid, 160)}"` : '';
+	const needs = aiAgentNeededPermissions(goal, rules);
+	const cardNameNeeds = aiAgentCardNameUses(goal, rules).filter(c => c.permission);
+	const reasonFor = (id: AiAgentPermissionId) => needReason(goal, needs, id)
+		?? (cardNameNeeds.find(c => c.permission === id) ? `the text names ${cardNameNeeds.find(c => c.permission === id)!.name}` : undefined);
+	const label = (id: AiAgentPermissionId) => permissionById(id)?.label ?? id;
+	const notGranted: (IAiAgentGrantItem & { reason: string })[] = [];
+	// 2. high-risk ticked by the calling AI in this change
+	for (const id of [...tools]) {
+		if (!before.has(id) && !isLowRiskPermission(id) && !youSaid) {
+			tools.delete(id);
+			notGranted.push({ permission: id, label: label(id), because: reasonFor(id) ?? 'the AI ticked it', reason: `"${label(id)}" is high-risk: the AI may tick it only when the user allowed it in the chat (give their words in "user_said"); otherwise a person ticks it on the card.` });
+		}
+	}
+	// 1. low-risk needs
+	const auto = new Set<AiAgentPermissionId>();
+	for (const id of [...needs.map(n => n.permission), ...cardNameNeeds.map(c => c.permission!)]) {
+		if (has([...tools], id)) {
+			continue;
+		}
+		if (isLowRiskPermission(id)) {
+			tools.add(id);
+			auto.add(id);
+		} else if (!notGranted.some(n => n.permission === id)) {
+			notGranted.push({ permission: id, label: label(id), because: reasonFor(id) ?? '', reason: `"${label(id)}" is high-risk: the AI does not tick it on its own. Explain to the user why the card needs it and ask them to press the button on the card (or, when they allow it in the chat, call update_card again with "user_said").` });
+		}
+	}
+	const now = order.filter(id => tools.has(id));
+	const changedTools = now.length !== ticked(card.agentTools).length || now.some(id => !ticked(card.agentTools).includes(id));
+	if (changedTools || (card.agentTools === undefined && auto.size > 0)) {
+		card.agentTools = now;
+	}
+	// 3. scope
+	let scopeSet: AiAgentScope | undefined;
+	const scope = typeof card.agentScope === 'string' ? card.agentScope : 'children';
+	if (options.inWorkflowNode && now.some(id => permissionById(id)?.scoped) && scope !== 'workspace') {
+		card.agentScope = 'workspace';
+		scopeSet = 'workspace';
+	}
+	// 4. the records
+	const at = options.now ?? new Date().toISOString();
+	const by = options.by ?? AI_WORKFLOW_BUILDER;
+	const granted: IAiAgentGrantItem[] = [];
+	const records: IAiAgentToolGrant[] = normalizeToolGrants(card.agentToolsGrantedBy).filter(g => tools.has(g.permission));
+	for (const id of now) {
+		if (before.has(id)) {
+			continue;
+		}
+		const because = (isLowRiskPermission(id) ? reasonFor(id) : undefined) ?? (youSaid || reasonFor(id) || 'the AI that built this workflow ticked it (it gave no reason)');
+		granted.push({ permission: id, label: label(id), because });
+		const i = records.findIndex(g => g.permission === id);
+		const record: IAiAgentToolGrant = { permission: id, by, because, at };
+		if (i >= 0) {
+			records[i] = record;
+		} else {
+			records.push(record);
+		}
+	}
+	records.sort((a, b) => order.indexOf(a.permission) - order.indexOf(b.permission));
+	if (records.length > 0) {
+		card.agentToolsGrantedBy = records;
+	} else {
+		delete card.agentToolsGrantedBy;
+	}
+	return { granted, ...(scopeSet ? { scopeSet } : {}), notGranted };
+}
+
+/** CI-169: the grant records still in force (their permission is ticked), for the card. */
+export function activeToolGrants(grants: unknown, tools: readonly AiAgentPermissionId[]): IAiAgentToolGrant[] {
+	return normalizeToolGrants(grants).filter(g => tools.includes(g.permission));
 }

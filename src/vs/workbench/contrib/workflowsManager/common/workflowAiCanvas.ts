@@ -25,7 +25,8 @@ import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowT
 import { canonicalTicketType, findTicketTypeTemplate, isVariableTicketType, ITicketTypeTemplate } from '../../customModules/common/ticketTypeChoice.js';
 import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
+import { aiAgentPermissionProblem, grantAiAgentPermissions, IAiAgentGrantItem } from '../../aiAgent/common/aiAgentNeeds.js';
+import { DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
@@ -567,6 +568,20 @@ export interface IWorkflowEditResult {
 	readonly placed: string[];
 	/** CI-146: node ids moved down so that no two nodes overlap (a node grew when cards were added, ...). */
 	readonly moved: string[];
+	/** CI-169: permissions ticked on AI Agent cards by this call (low-risk needs of the goal, or the AI's own with the user's words). */
+	readonly granted?: IWorkflowPermissionGrant[];
+	/** CI-169: high-risk permissions an AI Agent card needs (or the AI ticked) that were NOT ticked: a person decides. */
+	readonly notGranted?: IWorkflowPermissionGrant[];
+}
+
+/** CI-169: one permission ticked (or not) on an AI Agent card by anyagent_edit_workflow. */
+export interface IWorkflowPermissionGrant extends IAiAgentGrantItem {
+	readonly node: string;
+	readonly card: string;
+	/** notGranted: why not, and what to tell the user. */
+	readonly reason?: string;
+	/** granted: "Tickets the agent may change" was set to this as well. */
+	readonly agentScope?: string;
 }
 
 export interface IWorkflowEditOptions {
@@ -582,6 +597,33 @@ export interface IWorkflowEditOptions {
 
 /** The templates of the running applyWorkflowEdits call (it is synchronous); see IWorkflowEditOptions.ticketTypes. */
 let currentTicketTypes: readonly ITicketTypeTemplate[] | undefined;
+/** CI-169: the permission grants of the running applyWorkflowEdits call. */
+let currentGrants: { granted: IWorkflowPermissionGrant[]; notGranted: IWorkflowPermissionGrant[] } | undefined;
+
+/** The AI Agent settings whose change makes anyagent_edit_workflow look at the card's permissions again (CI-169). */
+const AGENT_PERMISSION_INPUTS = ['agentGoal', 'agentInstructions', 'agentTools', 'agentScope'];
+
+/**
+ * CI-169: after an AI Agent card was added or changed: tick the low-risk permissions its goal needs, keep the AI's own
+ * high-risk ticks only with the user's words (op.user_said), set "Whole workspace" in a node; collect what was done.
+ */
+function grantCardPermissions(node: Json, comp: Json, op: Json, before: readonly string[]): void {
+	const userSaid = op.user_said === undefined || op.user_said === null ? undefined : String(op.user_said);
+	if (String(comp.type) !== 'ai_agent') {
+		if (userSaid !== undefined) {
+			throw new EditError('"user_said" is only for AI Agent cards (type ai_agent): the user\'s words that allow a permission you tick.');
+		}
+		return;
+	}
+	const r = grantAiAgentPermissions(comp, { inWorkflowNode: true, before: normalizePermissions(before), userSaid });
+	const where = { node: String(node.id), card: String(comp.label || comp.id) };
+	for (const g of r.granted) {
+		currentGrants?.granted.push({ ...where, ...g, ...(r.scopeSet ? { agentScope: r.scopeSet } : {}) });
+	}
+	for (const g of r.notGranted) {
+		currentGrants?.notGranted.push({ ...where, ...g });
+	}
+}
 
 /** CI-154: the Ticket Type a card stores: the template id (see IWorkflowEditOptions.ticketTypes). */
 function normalizeCardTicketType(comp: Json, type: string): void {
@@ -1076,6 +1118,7 @@ function addCard(node: Json, op: Json, newId: (p: string) => string, i: number):
 	if (op.disabled !== undefined) {
 		comp.disabled = op.disabled === true;
 	}
+	grantCardPermissions(node, comp, op, DEFAULT_AI_AGENT_PERMISSIONS);
 	const step: Json = { id: newId('step'), type: 'component', label: title, component: comp };
 	syncStep(step);
 	const pipeline = Array.isArray(node.pipeline) ? node.pipeline : (node.pipeline = []) as unknown[];
@@ -1957,8 +2000,8 @@ const KNOWN_KEYS: Readonly<Record<WorkflowEditOpName, readonly string[]>> = {
 	add_link: ['op', 'id', 'from', 'to', 'condition'],
 	remove_link: ['op', 'link', 'from', 'to'],
 	set_link_condition: ['op', 'link', 'from', 'to', 'condition'],
-	add_card: ['op', 'node', 'type', 'title', 'variable', 'settings', 'ignore_error', 'disabled', 'index'],
-	update_card: ['op', 'node', 'card', 'title', 'variable', 'settings', 'ignore_error', 'disabled'],
+	add_card: ['op', 'node', 'type', 'title', 'variable', 'settings', 'ignore_error', 'disabled', 'index', 'user_said'],
+	update_card: ['op', 'node', 'card', 'title', 'variable', 'settings', 'ignore_error', 'disabled', 'user_said'],
 	remove_card: ['op', 'node', 'card'],
 	set_workflow_settings: ['op', RUN_FOLDERS_AI_SETTING]
 };
@@ -1969,11 +2012,15 @@ const KNOWN_KEYS: Readonly<Record<WorkflowEditOpName, readonly string[]>> = {
  */
 export function applyWorkflowEdits(raw: unknown, operations: unknown, options: IWorkflowEditOptions = {}): IWorkflowEditResult {
 	const previousTicketTypes = currentTicketTypes;
+	const previousGrants = currentGrants;
 	currentTicketTypes = options.ticketTypes;
+	const grants = currentGrants = { granted: [], notGranted: [] };
 	try {
-		return applyWorkflowEditsWith(raw, operations, options);
+		const result = applyWorkflowEditsWith(raw, operations, options);
+		return result.ok ? { ...result, ...(grants.granted.length ? { granted: grants.granted } : {}), ...(grants.notGranted.length ? { notGranted: grants.notGranted } : {}) } : result;
 	} finally {
 		currentTicketTypes = previousTicketTypes;
+		currentGrants = previousGrants;
 	}
 }
 
@@ -2233,6 +2280,7 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 					const { step, comp } = findCard(node, op.card);
 					const type = String(comp.type);
 					const changed: string[] = [];
+					const toolsBefore = comp.agentTools === undefined || comp.agentTools === null ? [...DEFAULT_AI_AGENT_PERMISSIONS] : normalizePermissions(comp.agentTools);
 					if (op.title !== undefined) {
 						const t = String(op.title).trim();
 						if (!t) {
@@ -2265,6 +2313,10 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 					}
 					if (changed.length === 0) {
 						throw new EditError('update_card changes nothing: give title, variable, settings, ignore_error or disabled.');
+					}
+					// CI-169: the goal / rules / permissions changed (or the AI gave the user's words): check the permissions again
+					if (op.user_said !== undefined || (isRecord(op.settings) && Object.keys(op.settings).some(k => AGENT_PERMISSION_INPUTS.includes(k)))) {
+						grantCardPermissions(node, comp, op, toolsBefore);
 					}
 					syncStep(step);
 					done.push(`changed card '${String(comp.label)}' in node ${String(node.id)}: ${changed.join(', ')}`);
@@ -2326,9 +2378,10 @@ export const WORKFLOW_BUILD_GUIDANCE = [
 	'3. Build with as few anyagent_edit_workflow calls as you can: one call can add all nodes (with your own ids and their cards) and link them, so a big flow takes a few large calls, not one call per node. Read each template you need once (anyagent_list_custom_modules) and do not read the same thing again. Keep the Start node; link Start to the first step and the last steps to an End node. Give every step a short title and a description of what it does.',
 	'4. Build RUNNABLE steps: each step gets the cards that do its work. Only when the user explicitly asks for only the flow, the frame, the outline or the logic: build the SKELETON (nodes with title and description, links with conditions), no cards.',
 	'4a. A document (or any ticket) made from a template: use a Create Tickets card (type create_tickets: wfTicketType = the template id, wfTicketTitle, wfTicketParams = the template\'s Inputs, e.g. {"content": "{req_doc}"}); when the content must be written first, put an AI Prompt card (type prompt) before it in the same step and pass its variable. Prefer this to an AI Agent: it needs no permissions and always does the same thing.',
-	'4b. Use an AI Agent card (type ai_agent) only for work that needs several looks and decisions. Its tools come only from its permissions: agentTools (default ["tickets.read", "templates.read"], read only) and agentScope. Give it what its goal needs, e.g. creating tickets: {"agentTools": ["tickets.read", "templates.read", "tickets.create"], "agentScope": "workspace"} (in a workflow node agentScope must be "workspace" for any ticket change). Card names such as CREATE_TICKETS, create_tickets or RUN_TICKETS are not tools it has unless the permission is ticked. The result warns (agent_missing_permission) when a card\'s goal needs a permission it lacks: fix it in the same turn.',
+	'4b. Use an AI Agent card (type ai_agent) only for work that needs several looks and decisions. Its tools come only from its permissions: agentTools (default ["tickets.read", "templates.read"], read only) and agentScope. Card names such as CREATE_TICKETS, create_tickets or RUN_TICKETS are not tools it has unless the permission is ticked.',
+	'4c. Permissions are part of the plan: for each AI Agent card decide what it must read, create, change, delete or run, and set agentTools + agentScope in the same add_card / add_node / update_card, e.g. creating a ticket and then changing its status: {"agentTools": ["tickets.read", "templates.read", "tickets.create", "tickets.change"], "agentScope": "workspace"} (in a workflow node agentScope must be "workspace" for any ticket change). Low-risk permissions (read / create / change tickets and templates) that the goal needs are ticked for you if you forget, and recorded on the card with the reason (permissions_granted in the result). High-risk ones (delete tickets, run tickets and workflows, delete templates, use other workspaces, add workspaces): tick them only when the user explicitly allowed that kind of action in this chat, and give "user_said" with the user\'s words quoted on that card; when the user\'s message allows an action (e.g. "create templates or tickets as needed"), pass that permission on to the cards that need it and quote their words. Otherwise leave them out, explain why the card needs them and ask the user to press "Tick the missing permissions" on the card (permissions_not_granted, agent_missing_permission).',
 	'5. Cover what the user did not say, where it fits: a failure / error branch (a link with condition "fail" to a step that handles or reports the error), empty or missing input (a check right after the input), retries with a limit (counter variable + "attempt < 3" back / "attempt >= 3" out), an exit condition for every loop, a person approving risky or irreversible steps (an Action Buttons card), timeouts on long steps (e.g. shellTimeoutSec, httpTimeoutMs), telling the user the result at the end, and steps that are safe to run again (rerunning the workflow does not duplicate tickets, files or messages).',
 	'6. A run waits for a person ONLY at an Action Buttons card (type button_group); a node title or description never makes it wait. Where a person must approve or confirm, put an Action Buttons card in that step (e.g. buttons Approve / Reject, a waitingPrompt saying what to check) and branch on its variable (@review == \'Approve\'). Whether the AI may press those buttons for the user is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
 	`7. After building, read the warnings of the result and fix the mistakes (a warning that says "A run will NOT start" must be fixed). Then answer with a short summary of the flow, followed by a line with exactly this heading, word for word: ${WHAT_I_ADDED_HEADING}`,
-	'   (do not reword it: not "Things I added", not "What I added that you did not mention"). Under it, a numbered list (each item on its own line: what and why), so the user can keep or remove each one.'
+	'   (do not reword it: not "Things I added", not "What I added that you did not mention"). Under it, a numbered list (each item on its own line: what and why), so the user can keep or remove each one. Include every permission ticked on an AI Agent card (permissions_granted: the card, the permission and why, e.g. "Create tickets on card Make report: the goal says create a ticket"); permissions_not_granted go in a separate sentence that asks the user.'
 ].join('\n');
