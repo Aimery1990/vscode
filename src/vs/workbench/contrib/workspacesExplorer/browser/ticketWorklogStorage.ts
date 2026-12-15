@@ -14,6 +14,8 @@ export interface ITicketWorklogSaved {
 	readonly configDir: URI;
 	/** The file name of the entry's first part. */
 	readonly file: string;
+	/** Who wrote it (`update_by`: User, AI Agent, Workflow, ...). */
+	readonly updateBy: string;
 }
 
 const onDidSaveTicketWorklogEmitter = new Emitter<ITicketWorklogSaved>();
@@ -275,7 +277,7 @@ export class TicketWorklogStorage {
 		const env = await this.resolveAndEnsureTicketEnvironment(entityUri);
 		const entry = await serializeByWorklogsDir(env.worklogsDir.toString(), () => this._saveWorklogIn(env, record, options));
 		try {
-			onDidSaveTicketWorklogEmitter.fire({ configDir: env.configDir, file: entry.meta.partFiles[0] });
+			onDidSaveTicketWorklogEmitter.fire({ configDir: env.configDir, file: entry.meta.partFiles[0], updateBy: record.update_by || entry.meta.updateBy || '' });
 		} catch (err) {
 			console.warn('[TicketWorklogStorage] A listener of new work log entries failed:', err);
 		}

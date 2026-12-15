@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	buildTicketSummaryForAi, buildTicketSummaryPrompt, entriesAfter, entryTextForSummary, isClosingStatusCategory, normalizeSummaryBody, parseTicketSummary,
+	automaticSummaryAllowed, buildTicketSummaryForAi, canStartAutomaticSummary, buildTicketSummaryPrompt, entriesAfter, entryTextForSummary, isClosingStatusCategory, normalizeSummaryBody, parseTicketSummary,
 	serializeTicketSummary, summaryTrigger, TICKET_SUMMARY_ENTRY_MAX_CHARS, TICKET_SUMMARY_SECTIONS, worklogFileKey
 } from '../../common/ticketSummary.js';
 
@@ -53,6 +53,14 @@ suite('CI-163 ticket summary (common)', () => {
 		assert.ok(!isClosingStatusCategory('In Progress'));
 		assert.ok(!isClosingStatusCategory('Archived'));
 		assert.ok(!isClosingStatusCategory(undefined));
+	});
+
+	test('automatic summaries: only the user and the AI start them; at most N per hour', () => {
+		assert.ok(canStartAutomaticSummary('User') && canStartAutomaticSummary('AI Agent') && canStartAutomaticSummary('ai agent'));
+		assert.ok(!canStartAutomaticSummary('Workflow') && !canStartAutomaticSummary('Workflow Execution') && !canStartAutomaticSummary('System') && !canStartAutomaticSummary(undefined) && !canStartAutomaticSummary('Unknown'));
+		const now = 10_000_000;
+		assert.deepStrictEqual(automaticSummaryAllowed([now - 3700000, now - 10, now - 20], now, 2), { allowed: false, recent: [now - 10, now - 20] });
+		assert.strictEqual(automaticSummaryAllowed([now - 3700000, now - 10], now, 2).allowed, true);
 	});
 
 	test('incremental input: the old summary plus only the new entries (oldest first); the change records block is left out', () => {

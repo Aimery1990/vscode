@@ -43,17 +43,19 @@ export interface ITicketStatusChanged {
 	readonly configDir: URI;
 	readonly oldStatus: string;
 	readonly newStatus: string;
+	/** Who changed it (User, AI Agent, Workflow, System). */
+	readonly actorKind: string;
 }
 
 const onDidRecordTicketStatusChangeEmitter = new Emitter<ITicketStatusChanged>();
 /** CI-163: fires after a Status change was recorded in a ticket's work log (any writer in this window). */
 export const onDidRecordTicketStatusChange = onDidRecordTicketStatusChangeEmitter.event;
 
-function fireStatusChanges(configDir: URI, changes: readonly ITicketFieldChange[]): void {
+function fireStatusChanges(configDir: URI, changes: readonly ITicketFieldChange[], actor: ITicketChangeActor): void {
 	for (const c of changes) {
 		if (c.field === 'status' && c.newValue.trim() !== c.oldValue.trim()) {
 			try {
-				onDidRecordTicketStatusChangeEmitter.fire({ configDir, oldStatus: c.oldValue.trim(), newStatus: c.newValue.trim() });
+				onDidRecordTicketStatusChangeEmitter.fire({ configDir, oldStatus: c.oldValue.trim(), newStatus: c.newValue.trim(), actorKind: actor.kind });
 			} catch (err) {
 				console.warn('[TicketChangeRecorder] A listener of status changes failed:', err);
 			}
@@ -258,7 +260,7 @@ async function buildRecords(fileService: IFileService, configDir: URI, changes: 
  */
 export async function recordTicketFieldChanges(fileService: IFileService, configDir: URI, changes: readonly ITicketFieldChange[], actor: ITicketChangeActor, now: Date = new Date()): Promise<void> {
 	await recordTicketFieldChangesIn(fileService, configDir, changes, actor, now);
-	fireStatusChanges(configDir, changes);
+	fireStatusChanges(configDir, changes, actor);
 }
 
 async function recordTicketFieldChangesIn(fileService: IFileService, configDir: URI, changes: readonly ITicketFieldChange[], actor: ITicketChangeActor, now: Date): Promise<void> {

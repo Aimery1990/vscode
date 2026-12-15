@@ -21,6 +21,7 @@ import { AccountSignInModal } from './accountSignInModal.js';
 import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredentialService, IAgentModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { TICKET_SUMMARY_AUTO_HELP, TICKET_SUMMARY_AUTO_LABEL, TICKET_SUMMARY_AUTO_STORAGE_KEY } from '../../workspacesExplorer/common/ticketSummary.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IVoiceModel, IVoiceModelService, VOICE_PROVIDER_CATALOG, VoiceModelProvider } from '../../voiceModels/common/voiceModel.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
@@ -447,6 +448,27 @@ export class AccountManagementDialog extends Disposable {
 		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
 	}
 
+	/** CI-163: "Make ticket summaries automatically" (uses the Default Model; on by default). */
+	private renderTicketSummaryCard(page: HTMLElement): void {
+		const card = append(page, $('div.aas-card.aas-ticket-summary-card'));
+		const row = append(card, $('div.aas-row'));
+		append(row, $('div.aas-row-main', undefined,
+			$('div.aas-name.aas-name-sm', undefined, TICKET_SUMMARY_AUTO_LABEL),
+			$('div.aas-desc', undefined, TICKET_SUMMARY_AUTO_HELP)
+		));
+		const on = this._storageService.getBoolean(TICKET_SUMMARY_AUTO_STORAGE_KEY, StorageScope.APPLICATION, true);
+		const label = append(append(row, $('div.aas-row-actions')), $(`label.aas-check${on ? '.aas-check-on' : ''}`));
+		const box = append(label, $<HTMLInputElement>('input.aas-ticket-summary-auto', { type: 'checkbox', 'aria-label': TICKET_SUMMARY_AUTO_LABEL }));
+		box.checked = on;
+		const state = append(label, $('span', undefined, on ? 'On' : 'Off'));
+		box.onchange = () => {
+			this._storageService.store(TICKET_SUMMARY_AUTO_STORAGE_KEY, box.checked, StorageScope.APPLICATION, StorageTarget.USER);
+			label.classList.toggle('aas-check-on', box.checked);
+			state.textContent = box.checked ? 'On' : 'Off';
+			this.notificationService.status(box.checked ? 'Ticket summaries are made automatically.' : 'Ticket summaries are made only when you ask.', { hideAfter: 3000 });
+		};
+	}
+
 	/** Makes clear that prices are estimates, with the catalog age and a manual refresh. */
 	private renderPriceDisclaimer(page: HTMLElement, container: HTMLElement, targetDocument: Document): void {
 		const card = append(page, $('div.aas-card.aas-price-card'));
@@ -569,6 +591,7 @@ export class AccountManagementDialog extends Disposable {
 
 		await this.loadPriceCatalog();
 		await this.renderDefaultModelCard(page, container, targetDocument);
+		this.renderTicketSummaryCard(page);
 		this.renderPriceDisclaimer(page, container, targetDocument);
 
 		// Voice & Audio Speech-to-Text: link to the Voice Models page

@@ -89,7 +89,7 @@ import { AI_AGENT_SETTINGS_TITLE, IAiAgentModelChoice, renderAiAgentConfigForm, 
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
 import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
-import { isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
 import { ITicketSummarySection, renderTicketSummarySection } from './ticketSummarySection.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
@@ -1240,6 +1240,13 @@ function selectOptionLabel(opt: unknown): string {
 /** CI-85: a row of the "Change Template Version" pick. */
 interface IVersionPick extends IQuickPickItem {
 	readonly template: ICustomModule;
+}
+
+/** CI-163: the small label of an AI Agent / AI Prompt card with "Use workspace memory" on. */
+function cardMemoryLabel(): HTMLElement {
+	const pill = accPill(CARD_MEMORY_USED_LABEL, 'neutral', Codicon.book, { title: CARD_MEMORY_HELP });
+	pill.classList.add('card-memory-label');
+	return pill;
 }
 
 export class EntityDetailEditor extends EditorPane {
@@ -19817,6 +19824,15 @@ ${rawErr}
 				}
 			};
 
+			// CI-163: "Use workspace memory" on: a visible label (the settings below may be collapsed)
+			const memoryLabelSlot = append(mount, $('div.card-memory-label-slot'));
+			const showMemoryLabel = () => {
+				clearNode(memoryLabelSlot);
+				if (ticketConfig.useWorkspaceMemory ?? templateConfig.useWorkspaceMemory ?? false) {
+					append(memoryLabelSlot, cardMemoryLabel());
+				}
+			};
+			showMemoryLabel();
 			// Settings (collapsed once the card has a goal)
 			const settings = append(mount, $('details.ai-agent-settings', { ...((ticketConfig.agentGoal || templateConfig.agentGoal) ? {} : { open: '' }) })) as HTMLDetailsElement;
 			append(settings, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; padding: 2px 0;' }, AI_AGENT_SETTINGS_TITLE));
@@ -19841,6 +19857,7 @@ ${rawErr}
 						}
 					}
 					ticketConfig = own;
+					showMemoryLabel();
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
 				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode });
@@ -25564,6 +25581,8 @@ ${rawErr}
 						}))),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.prompt-card-body', { style: 'display: flex; flex-direction: column; gap: 12px; min-width: 0;' },
 							promptSubline.element,
+							// CI-163: "Use workspace memory" on: a visible label
+							...(isCardMemoryOn(fieldItem.useWorkspaceMemory) ? [$('div.card-memory-label-slot', undefined, cardMemoryLabel())] : []),
 							accDivider(),
 							part('promptTargetSelectorRow', $(`div.prompt-target-selector-row.${ACC_HIDDEN_CLASS}`, undefined, targetSelectorRow)),
 							...(preInjectedBlock ? [preInjectedBlock] : []),

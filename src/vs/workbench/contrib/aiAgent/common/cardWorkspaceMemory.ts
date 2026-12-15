@@ -16,6 +16,8 @@ import { MEMORY_INDEX_FILE, MEMORY_INDEX_MAX_LINES, WORKSPACE_MEMORY_SUBPATH } f
 /** The card setting (template field property; for the AI Agent also a ticket value). */
 export const CARD_MEMORY_SETTING = 'useWorkspaceMemory';
 export const CARD_MEMORY_LABEL = 'Use workspace memory';
+/** The label a card with the switch on shows on the ticket page. */
+export const CARD_MEMORY_USED_LABEL = 'Uses workspace memory';
 export const CARD_MEMORY_HELP = 'Give the AI this workspace\'s saved memories list (read only; it may be out of date). Off: the card works without memory.';
 
 export const CARD_MEMORY_HEADING = '=== WORKSPACE MEMORY (read only) ===';

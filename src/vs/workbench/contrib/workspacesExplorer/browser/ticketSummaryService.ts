@@ -7,11 +7,13 @@ import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { env } from '../../../../base/common/process.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import {
-	buildTicketSummaryForAi, buildTicketSummaryPrompt, entriesAfter, formatSummaryTime, ITicketSummary, ITicketSummaryForAi, ITicketSummaryLogEntry,
+	automaticSummaryAllowed, buildTicketSummaryForAi, buildTicketSummaryPrompt, canStartAutomaticSummary, TICKET_SUMMARY_AUTO_LIMIT_ENV, TICKET_SUMMARY_AUTO_PER_HOUR, TICKET_SUMMARY_AUTO_STORAGE_KEY, entriesAfter, formatSummaryTime, ITicketSummary, ITicketSummaryForAi, ITicketSummaryLogEntry,
 	ITicketSummaryService, isClosingStatusCategory, normalizeSummaryBody, parseTicketSummary, serializeTicketSummary, summaryTrigger, TICKET_SUMMARY_AI_NEWER_ENTRIES_MAX,
 	TICKET_SUMMARY_FILE, TICKET_SUMMARY_NO_LOGS_MESSAGE, TICKET_SUMMARY_NO_MODEL_MESSAGE, TicketSummaryReason, TicketSummaryRefreshResult
 } from '../common/ticketSummary.js';
@@ -39,6 +41,8 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 
 	/** How long a burst of new entries is waited for before the rules are checked (tests set it shorter). */
 	static debounceMs = 1500;
+	/** At most this many automatic summaries per hour (env ANYAGENT_TICKET_SUMMARY_AUTO_LIMIT replaces it; tests). */
+	static autoPerHour = TICKET_SUMMARY_AUTO_PER_HOUR;
 
 	private readonly _onDidChangeSummary = this._register(new Emitter<URI>());
 	readonly onDidChangeSummary = this._onDidChangeSummary.event;
@@ -50,17 +54,28 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 	private readonly recheck = new Set<string>();
 	private readonly timers = new Map<string, { handle: ReturnType<typeof setTimeout>; closed: boolean }>();
 	private readonly storage: TicketWorklogStorage;
+	/** Start times of the automatic summaries of the last hour (the hourly limit). */
+	private autoStarted: number[] = [];
 
 	constructor(
 		@IFileService private readonly fileService: IFileService,
 		@IAgentCredentialService private readonly credentials: IAgentCredentialService,
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 		@ILogService private readonly logService: ILogService,
+		@IStorageService private readonly storageService: IStorageService,
 	) {
 		super();
 		this.storage = new TicketWorklogStorage(fileService);
-		this._register(onDidSaveTicketWorklog(e => this.schedule(ticketFolderOfConfigDir(e.configDir), false)));
+		// only changes by the user or the AI start automatic summaries (never workflow runs: they change hundreds of tickets)
+		this._register(onDidSaveTicketWorklog(e => {
+			if (canStartAutomaticSummary(e.updateBy)) {
+				this.schedule(ticketFolderOfConfigDir(e.configDir), false);
+			}
+		}));
 		this._register(onDidRecordTicketStatusChange(e => {
+			if (!canStartAutomaticSummary(e.actorKind)) {
+				return;
+			}
 			void this.isClosingStatus(ticketFolderOfConfigDir(e.configDir), e.newStatus).then(closed => {
 				if (closed) {
 					this.schedule(ticketFolderOfConfigDir(e.configDir), true);
@@ -135,6 +150,18 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 			if (!reason) {
 				return;
 			}
+			if (!this.storageService.getBoolean(TICKET_SUMMARY_AUTO_STORAGE_KEY, StorageScope.APPLICATION, true)) {
+				this.logService.info(`[TicketSummary] ${key}: no automatic summary (${reason}): "Make ticket summaries automatically" is off.`);
+				return;
+			}
+			const perHour = this.autoPerHour();
+			const quota = automaticSummaryAllowed(this.autoStarted, Date.now(), perHour);
+			this.autoStarted = quota.recent;
+			if (!quota.allowed) {
+				this.logService.info(`[TicketSummary] ${key}: no automatic summary (${reason}): the limit of ${perHour} automatic summaries per hour was reached. It is made on the next "Refresh summary" or AI request.`);
+				return;
+			}
+			this.autoStarted.push(Date.now());
 			const result = await this.refresh(ticketFolder, reason);
 			if (result.status === 'made') {
 				this.logService.info(`[TicketSummary] ${key}: summary made (${reason}, ${result.newEntries} new entries).`);
@@ -146,6 +173,11 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 		} catch (err) {
 			this.logService.warn(`[TicketSummary] ${key}: checking the summary rules failed: ${err instanceof Error ? err.message : String(err)}`);
 		}
+	}
+
+	private autoPerHour(): number {
+		const n = Number((env[TICKET_SUMMARY_AUTO_LIMIT_ENV] || '').trim());
+		return Number.isInteger(n) && n >= 0 && (env[TICKET_SUMMARY_AUTO_LIMIT_ENV] || '').trim() !== '' ? n : TicketSummaryService.autoPerHour;
 	}
 
 	refresh(ticketFolder: URI, reason: TicketSummaryReason): Promise<TicketSummaryRefreshResult> {

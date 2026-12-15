@@ -145,6 +145,35 @@ export function summaryTrigger(input: { readonly requested?: 'manual' | 'ai'; re
 }
 
 // ------------------------------------------------------------------------------------------------
+// Automatic summaries: who, how many, the switch
+// ------------------------------------------------------------------------------------------------
+
+/** The setting "Make ticket summaries automatically" (Settings > AI LLM Providers; application storage, default on). */
+export const TICKET_SUMMARY_AUTO_STORAGE_KEY = 'anyagent.ticketSummary.auto';
+export const TICKET_SUMMARY_AUTO_LABEL = 'Make ticket summaries automatically';
+export const TICKET_SUMMARY_AUTO_HELP = 'After 10 new work log entries, or when you or the AI set a ticket to Done or Removed, the Default Model writes a short summary. Changes made by workflow runs never start one.';
+/** At most this many automatic summaries per hour (a request is never limited). */
+export const TICKET_SUMMARY_AUTO_PER_HOUR = 20;
+/** Tests: another hourly limit. */
+export const TICKET_SUMMARY_AUTO_LIMIT_ENV = 'ANYAGENT_TICKET_SUMMARY_AUTO_LIMIT';
+
+/**
+ * Whether a change by this actor (`update_by` of the work log entry / the change actor kind) may start an automatic
+ * summary: only the user and the AI (Agent Central tools, AI Agent). Workflow runs and the system never do, so a run that
+ * creates or finishes hundreds of tickets never spends model calls by itself.
+ */
+export function canStartAutomaticSummary(actor: string | undefined): boolean {
+	const a = (actor || '').trim().toLowerCase();
+	return a === 'user' || a.startsWith('user ') || a === 'ai agent' || a.startsWith('ai agent ');
+}
+
+/** The automatic summaries started within the last hour (the times kept), and whether one more may start. */
+export function automaticSummaryAllowed(startedAt: readonly number[], now: number, perHour: number): { allowed: boolean; recent: number[] } {
+	const recent = startedAt.filter(t => now - t < 3600000);
+	return { allowed: recent.length < perHour, recent };
+}
+
+// ------------------------------------------------------------------------------------------------
 // The model call
 // ------------------------------------------------------------------------------------------------
 

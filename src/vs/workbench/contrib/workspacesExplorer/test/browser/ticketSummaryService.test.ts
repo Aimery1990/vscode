@@ -11,13 +11,14 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IAgentCredentialService, IAgentModelReference } from '../../../agentsManager/common/agentsManager.js';
 import { flushTicketChangeRecorder, writeTicketFile } from '../../browser/ticketChangeRecorder.js';
 import { TicketSummaryService } from '../../browser/ticketSummaryService.js';
 import { TicketWorklogStorage } from '../../browser/ticketWorklogStorage.js';
 import { ticketChangeCoalescer } from '../../common/ticketChangeLog.js';
 import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
-import { parseTicketSummary, TICKET_SUMMARY_NO_MODEL_MESSAGE } from '../../common/ticketSummary.js';
+import { parseTicketSummary, TICKET_SUMMARY_AUTO_STORAGE_KEY, TICKET_SUMMARY_NO_MODEL_MESSAGE } from '../../common/ticketSummary.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 
 const TICKET_MD = '# DEMO-0001\n\n## Overview\n\n- **Workspace ID**: DEMO-0000\n- **Ticket ID**: DEMO-0001\n- **Ticket Type**: task\n\n- **Status**: Todo\n- **Priority**: Medium\n';
@@ -45,6 +46,7 @@ suite('CI-163 ticket summary service', () => {
 	const workspaces = { getStatusInfoForTicket: async () => statusInfo ?? DEFAULT_TICKET_STATUS_INFO } as unknown as IWorkspacesExplorerService;
 	let service: TicketSummaryService;
 	let storage: TicketWorklogStorage;
+	let settings: InMemoryStorageService;
 	let minute = 0;
 
 	setup(async () => {
@@ -58,22 +60,24 @@ suite('CI-163 ticket summary service', () => {
 		calls = [];
 		reply = { success: true, text: MODEL_ANSWER };
 		minute = 0;
-		service = disposables.add(new TicketSummaryService(fileService, credentials, workspaces, new NullLogService()));
+		settings = disposables.add(new InMemoryStorageService());
+		service = disposables.add(new TicketSummaryService(fileService, credentials, workspaces, new NullLogService(), settings));
 		storage = new TicketWorklogStorage(fileService);
 	});
 	teardown(() => {
 		TicketSummaryService.debounceMs = 1500;
+		TicketSummaryService.autoPerHour = 20;
 		ticketChangeCoalescer.clear();
 		disposables.clear();
 	});
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function addEntries(n: number, tag = 'E'): Promise<string[]> {
+	async function addEntries(n: number, tag = 'E', updateBy = 'User'): Promise<string[]> {
 		const files: string[] = [];
 		for (let i = 0; i < n; i++) {
 			minute++;
 			const at = new Date(2026, 11, 14, 10, minute, 0);
-			const e = await storage.saveWorklog(ticket, { raw_content: `## Entry ${tag}${minute}\n\nbody ${tag}${minute}`, update_by: 'User' }, { customDate: at });
+			const e = await storage.saveWorklog(ticket, { raw_content: `## Entry ${tag}${minute}\n\nbody ${tag}${minute}`, update_by: updateBy }, { customDate: at });
 			files.push(e.meta.partFiles[0]);
 		}
 		return files;
@@ -166,6 +170,41 @@ suite('CI-163 ticket summary service', () => {
 		assert.ok(await waitFor(() => fileService.exists(summaryFile())), 'Shipped (Done category) makes the summary');
 		assert.strictEqual(calls.length, 1);
 		assert.ok(calls[0].prompt.includes('status now: Shipped'));
+	});
+
+	test('workflow runs never start an automatic summary (entries or Done); the AI does', async () => {
+		await addEntries(12, 'W', 'Workflow Execution');
+		await wait(150);
+		assert.strictEqual(calls.length, 0, '12 entries of a run: no summary');
+		const md = URI.joinPath(agents, 'ticket.md');
+		await writeTicketFile(fileService, md, TICKET_MD.replace('- **Status**: Todo', '- **Status**: Shipped'), { kind: 'Workflow', name: 'Ticket Run' });
+		await flushTicketChangeRecorder();
+		await wait(150);
+		assert.strictEqual(calls.length, 0, 'Done set by a run: no summary');
+		await writeTicketFile(fileService, md, TICKET_MD.replace('- **Status**: Todo', '- **Status**: Removed'), 'AI Agent');
+		await flushTicketChangeRecorder();
+		assert.ok(await waitFor(() => fileService.exists(summaryFile())), 'Removed set by the AI makes the summary');
+		assert.strictEqual(calls.length, 1);
+	});
+
+	test('the hourly limit of automatic summaries; a request is never limited', async () => {
+		TicketSummaryService.autoPerHour = 1;
+		await addEntries(10);
+		assert.ok(await waitFor(() => fileService.exists(summaryFile())));
+		assert.strictEqual(calls.length, 1);
+		await addEntries(10);
+		await wait(200);
+		assert.strictEqual(calls.length, 1, 'the 2nd automatic summary within the hour is skipped');
+		assert.strictEqual((await service.refresh(ticket, 'manual')).status, 'made');
+		assert.strictEqual(calls.length, 2);
+	});
+
+	test('"Make ticket summaries automatically" off: no automatic summary; a request still works', async () => {
+		settings.store(TICKET_SUMMARY_AUTO_STORAGE_KEY, false, StorageScope.APPLICATION, StorageTarget.USER);
+		await addEntries(10);
+		await wait(200);
+		assert.strictEqual(calls.length, 0);
+		assert.strictEqual((await service.refresh(ticket, 'ai')).status, 'made');
 	});
 
 	test('the AI read: the summary and the entries written after it', async () => {
