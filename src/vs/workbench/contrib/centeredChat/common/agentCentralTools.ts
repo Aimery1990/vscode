@@ -32,7 +32,7 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 	{ id: 'anyagent_manage_attachments', use: 'Put files into a ticket\'s Attachment card, list them, or remove them. Use it for anything about a ticket\'s attached files.' },
 	// Templates and credentials
 	{ id: 'anyagent_list_custom_modules', use: 'List existing custom modules (ticket templates), the Base Primitives catalog, and reusable classes as a short list (id, name, scope, number of cards, short Type Definition); pass module_id for one template in full (field_id for one card), primitive_type for one base primitive.' },
-	{ id: 'anyagent_generate_custom_module', use: 'Create a new Custom Module (ticket template) or change an existing one: Type Definition, Type Prompt, statuses and cards composed from Base Primitives and Reusable Classes.' },
+	{ id: 'anyagent_generate_custom_module', use: 'Create a new Custom Module (ticket template) or change an existing one: Type Definition, Type Prompt, statuses and cards composed from Base Primitives and Reusable Classes. A new template gets an Inputs card and an Output card (added when missing) unless you give no_inputs_reason / no_output_reason.' },
 	{ id: 'anyagent_toggle_custom_module_status', use: 'Disable (deactivate) or re-enable an existing custom module so it hides or shows in ticket type options.' },
 	{ id: 'anyagent_delete_custom_module', use: 'Permanently delete a custom module\'s template file from one scope (the global template, or one workspace\'s own copy).' },
 	{ id: 'anyagent_list_credentials', use: 'List the user\'s credentials (Settings → Credentials) by Title and item name only, with the {{credential:Title/item}} reference to put into secret component settings. You can never read credential values.' },

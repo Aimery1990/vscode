@@ -76,7 +76,7 @@ suite('anyagent_generate_custom_module keeps the names of existing components (C
 			fields: [{ id: 'amount', label: 'Total Amount', type: 'number' }]
 		});
 		assert.strictEqual(result.toolResultError, undefined, textOf(result));
-		assert.deepStrictEqual(saved[0][0].fields?.map(f => f.label), ['Title', 'Total Amount']);
+		assert.deepStrictEqual(saved[0][0].fields?.map(f => f.label), ['Title', 'Inputs', 'Total Amount', 'Output'], 'CI-166: plus the default Inputs and Output cards');
 		assert.strictEqual(JSON.parse(textOf(result)).notes, undefined);
 	});
 });

@@ -23,6 +23,7 @@ import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../
 import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
 import { ITEM_LINES_RULE, normalizeItemLinesValue } from '../../../workspacesExplorer/common/textItems.js';
 import { compactBlobsForAi, ICompactReport } from '../../../aiAgent/common/toolResultFit.js';
+import { addDefaultTemplateCards, IDefaultCardsResult, missingDefaultCards, missingDefaultCardsSentence } from '../../common/templateDefaultCards.js';
 import { addVariablesToInputs, ambiguousVariablesSentence, findUndefinedCardVariables, undefinedVariableNames, usedByMap, variableKey } from '../../common/selfContainedInputs.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
@@ -574,6 +575,10 @@ export interface IGenerateCustomModuleParameters {
 	auto_open?: boolean;
 	/** CI-159: default values of the Inputs added automatically (by name). */
 	input_defaults?: Record<string, unknown>;
+	/** CI-166: a new template without an Inputs card: why it needs none. */
+	no_inputs_reason?: string;
+	/** CI-166: a new template without an Output card: why it needs none. */
+	no_output_reason?: string;
 }
 
 export class GenerateCustomModuleTool implements IToolImpl {
@@ -596,6 +601,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				+ 'A listed card with the id of an existing card (or, when no id matches, its label) modifies that card: it keeps its saved settings and its saved label (labels of existing cards never change; renaming is not possible), and only the settings you send change. A card with a new id is added with the label you give. The Title card is always first and cannot be changed (a Title card you send is ignored). '
 				+ 'ERRORS (nothing is saved): a card without id, label or type; an unknown type; two cards with the same id; an unknown or invalid `config` setting; a plain-text secret; an unknown status category; an invalid storage_scope. '
 				+ 'SELF-CONTAINED RULE: a ticket of the template must be able to run on its own, so every {variable} a runnable card uses (AI Agent goal / rules, AI Prompt text, Python, Shell, HTTP, SSH, Browser URL, Git, Check, Data Table SQL, Create / Run Tickets, ...) must be an Input of the template (the Inputs card, type parameters) or the title / output variable of one of its cards ({title}, {description}, {ticketId}, {ticketName} and {status} always exist). After your change, every variable that is used but not defined is ADDED to the Inputs card (created after Title / Description when the template has none), with a plain description and a default value only when you give one in input_defaults; changes.inputs_added lists them. A reference to a part of an undefined value ({x.y}, {x["k"]}) is an error (nothing is saved): add the card that produces x, or use a plain {name}. Prefer declaring the Inputs yourself (with a description and default) in an Inputs card. A workflow that creates the ticket fills these Inputs from its Create Tickets params and from its own variables of the same names. '
+				+ 'NEW TEMPLATE = A FUNCTION: a new template has an Inputs card (type parameters, "Inputs (Runtime Variables)": its parameters, the values a ticket of it needs) and an Output card (type output: its result, like a return value; outputSpecs with the main product, e.g. {"label": "spec", "fieldKey": "<id of the main card>"} or {"label": "summary", "sourceExpression": "{summary}"}, plus a status item {"label": "success", "sourceExpression": "True"}). Declare both yourself, with real Inputs. Leave one out only when it is truly not needed, and then give the reason in no_inputs_reason / no_output_reason. A new template sent without them and without a reason gets them ADDED: an empty Inputs card after Title / Description and an Output card last (the value of the main card, the last runnable card, plus success: True); default_cards and tell_the_user say what was added or left out (tell the user). Updating an existing template never adds or removes them; missing_default_cards lists the ones it lacks. '
 				+ 'The result reports exactly what happened: changes.settings_changed (template settings), changes.cards {added, changed, removed, unchanged} (each "Label (id, type)"), changes.inputs_added ({name, default?, used_by} of each Input added by the rule above) and changes.ignored (inputs that were NOT applied: keys a card type does not use, a Title card, a kept label, an invalid color, an unused input_defaults entry). '
 				+ 'Example (add a Shell card to an existing template whose only card besides Title is Notes): {"module_id": "expense", "fields": [{"id": "notes", "label": "Notes", "type": "textarea"}, {"id": "list_files", "label": "List Files", "type": "shell", "config": {"shellScript": "ls -la", "shellTimeoutSec": 60, "outputVariableName": "files"}}]}.',
 			source: ToolDataSource.Internal,
@@ -784,6 +790,14 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						type: 'object',
 						description: 'Optional default values, by variable name, for the Inputs this call adds automatically (variables your cards use that no Input or card defines), e.g. {"project_name": "Demo Shop"}. Without one, an added Input has no default. Entries for other names are reported in changes.ignored.',
 						additionalProperties: { type: 'string' }
+					},
+					no_inputs_reason: {
+						type: 'string',
+						description: 'New templates only: the reason this template needs NO Inputs card (e.g. "A plain note: nothing is filled in when a ticket is created"). Without it a new template always gets an Inputs card (an empty one when you send none). Shown to the user in default_cards.'
+					},
+					no_output_reason: {
+						type: 'string',
+						description: 'New templates only: the reason this template needs NO Output card (e.g. "A checklist a person fills in; nothing reads its result"). Without it a new template always gets an Output card (the main card\'s value and success: True when you send none). Shown to the user in default_cards.'
 					}
 				},
 				required: ['module_id']
@@ -1102,6 +1116,21 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				finalFields = addition.fields;
 				inputsAdded = addition.added.map(p => ({ name: p.name, ...(p.defaultValue ? { default: p.defaultValue } : {}), used_by: usedBy.get(p.name) ?? [] }));
 			}
+			// CI-166: a NEW template gets an Inputs card and an Output card (like a function's parameters and return value)
+			// unless the AI says why it needs none; an update never adds them, it reports the missing ones
+			let defaultCards: IDefaultCardsResult | undefined;
+			if (!existingMod) {
+				defaultCards = addDefaultTemplateCards(finalFields, { noInputsReason: params.no_inputs_reason, noOutputReason: params.no_output_reason });
+				finalFields = defaultCards.fields;
+				ignored.push(...defaultCards.reasonsNotUsed);
+			} else {
+				for (const key of ['no_inputs_reason', 'no_output_reason'] as const) {
+					if (typeof params[key] === 'string' && params[key]!.trim()) {
+						ignored.push(`${key}: used only when a template is created; an update never adds or removes the Inputs / Output card.`);
+					}
+				}
+			}
+			const missingCards = existingMod ? missingDefaultCards(finalFields) : [];
 			for (const key of Object.keys(inputDefaults)) {
 				if (!inputsAdded.some(a => variableKey(a.name) === variableKey(key))) {
 					ignored.push(`input_defaults.${key}: not used; it applies only to Inputs added automatically (set the default of an existing Input in its Inputs card's parameters).`);
@@ -1242,8 +1271,19 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				designer_opened: designerOpened,
 				total_custom_modules: updatedModules.length,
 				...(textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
-				...(nameNotes.length > 0 ? { notes: nameNotes } : {})
-			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s) (${cardSummary}${settingsChanged.length > 0 ? `; settings changed: ${settingsChanged.join(', ')}` : ''}).${inputsAdded.length > 0 ? ` Added to the Inputs card (the cards use them and nothing in the template defined them): ${inputsAdded.map(a => `{${a.name}}`).join(', ')}.` : ''}${allIgnored.length > 0 ? ` Not applied: ${allIgnored.join(' ')}` : ''}`);
+				...(nameNotes.length > 0 ? { notes: nameNotes } : {}),
+				// CI-166: the Inputs / Output cards a new template got or was left without (with the reason), or the ones an existing template lacks
+				...(defaultCards ? {
+					default_cards: {
+						added: defaultCards.added,
+						left_out: defaultCards.leftOut,
+						has_inputs: newModule.fields?.some(f => f.type === 'parameters') ?? false,
+						has_output: newModule.fields?.some(f => f.type === 'output') ?? false
+					}
+				} : {}),
+				...(missingCards.length ? { missing_default_cards: missingCards } : {}),
+				...(defaultCards?.message || missingCards.length ? { tell_the_user: defaultCards?.message || missingDefaultCardsSentence(missingCards) } : {})
+			}, `Custom Module '${newModule.name}' (${newModule.id}) successfully ${replaced ? 'updated' : 'created'} with ${newModule.fields?.length || 0} field(s) (${cardSummary}${settingsChanged.length > 0 ? `; settings changed: ${settingsChanged.join(', ')}` : ''}).${inputsAdded.length > 0 ? ` Added to the Inputs card (the cards use them and nothing in the template defined them): ${inputsAdded.map(a => `{${a.name}}`).join(', ')}.` : ''}${defaultCards?.message ? ` ${defaultCards.message}` : ''}${missingCards.length ? ` ${missingDefaultCardsSentence(missingCards)}` : ''}${allIgnored.length > 0 ? ` Not applied: ${allIgnored.join(' ')}` : ''}`);
 		} catch (err) {
 			return toolError(`Failed to generate custom module: ${(err as Error).message || err}`);
 		}

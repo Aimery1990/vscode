@@ -66,7 +66,7 @@ suite('CI-159 generateCustomModule adds missing variables to Inputs', () => {
 		assert.ok(data.changes.cards.added.some((c: string) => /^Inputs \(inputs, parameters\)$/.test(c)), JSON.stringify(data.changes.cards));
 		assert.ok(data.changes.ignored.some((s: string) => s.startsWith('input_defaults.unused_name: not used')));
 		const inputs = data.module.fields.find((f: { type: string }) => f.type === 'parameters');
-		assert.deepStrictEqual(data.module.fields.map((f: { id: string }) => f.id), ['title', 'inputs', 'spec_type', 'ai_agent_1']);
+		assert.deepStrictEqual(data.module.fields.map((f: { id: string }) => f.id), ['title', 'inputs', 'spec_type', 'ai_agent_1', 'output'], 'CI-166: the default Output card is last');
 		assert.deepStrictEqual(inputs.parameters.map((p: { name: string; defaultValue: string }) => [p.name, p.defaultValue]), [['project_name', ''], ['technology_stack', 'TypeScript']]);
 		assert.match(inputs.parameters[0].description, /^Used by \{project_name\} in "Generate Spec \(AI Agent\)"\./);
 		assert.match(res.content.map(c => (c as { value: string }).value).join(' '), /./);

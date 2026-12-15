@@ -139,7 +139,7 @@ suite('ANYAG-0371 generateCustomModule: ignored inputs are visible, the result n
 	test('a new template reports every card as added', async () => {
 		const { tool } = createTool([]);
 		const res = await invoke(tool, { module_id: 'trip', module_name: 'Trip', auto_open: false, fields: [{ id: 'city', label: 'City', type: 'text' }] });
-		assert.deepStrictEqual(json(res).changes.cards.added, ['Title (title, text)', 'City (city, text)']);
+		assert.deepStrictEqual(json(res).changes.cards.added, ['Title (title, text)', 'Inputs (inputs, parameters)', 'City (city, text)', 'Output (output, output)'], 'CI-166: a new template also gets an Inputs and an Output card');
 	});
 
 	test('CI-123b: a new Data Table card is saved with tableAutoWriteDb false; a given value or an existing table keeps its value', async () => {
