@@ -93,6 +93,12 @@ suite('UI-130 the one Workflow icon', () => {
 			assert.strictEqual(m, WORKFLOW_ICON_SVG);
 		}
 		assert.ok(/\.codicon-anyagent-workflow::before/.test(css));
+		// UI-149: the glyph is 1em x 1em in the content box (the size and place of a codicon font glyph), never `contain`
+		// over a box a place made bigger (the editor tab's 16px box plus padding drew it 19px)
+		const sizes = [...css.matchAll(/mask: url\("[^"]+"\) ([^;]+);/g)].map(m => m[1]);
+		assert.deepStrictEqual(sizes, ['no-repeat center / 1em 1em content-box', 'no-repeat center / 1em 1em content-box']);
+		// in a label's icon slot (editor tab, resource labels) a font glyph sits at the left of the slot: so does this one
+		assert.ok(/\.monaco-icon-label\.codicon-anyagent-workflow::before,\s*\.predefined-file-icon\.codicon-anyagent-workflow::before \{[^}]*mask-position: left center;/.test(css));
 		assert.ok(/import '\.\/media\/workflowIcon\.css';/.test(source('workflowsManager/browser/workflowsManager.contribution.ts')), 'the CSS is loaded by the workbench');
 	});
 });

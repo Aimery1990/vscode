@@ -6,6 +6,11 @@
  * UI-130 (ANYAG-0674): the Workflow icon (WORKFLOW_ICON in ../../common/workflowIcon.ts), drawn as a mask in the current
  * text colour wherever the codicon class codicon-anyagent-workflow is rendered: tree rows, tabs, the activity bar,
  * buttons, chips, capsules and $(anyagent-workflow) labels. The mask is WORKFLOW_ICON_SVG with < and > escaped.
+ *
+ * UI-149 (ANYAG-0741): the glyph is always drawn 1em x 1em (the place's codicon font size) in the middle of the CONTENT
+ * box, exactly where a codicon font glyph would be. Some places give the icon box its own size and padding (the editor
+ * tab: 16px wide plus 3px padding each side, 35px tall, at 13px; resource labels: 16 x 22 plus 6px padding): drawn
+ * `contain` over the whole border box there, the glyph grew to 19px or more and touched the text.
  */
 .codicon.codicon-anyagent-workflow::before,
 .codicon-anyagent-workflow::before {
@@ -15,6 +20,16 @@
 	height: 1em;
 	vertical-align: -0.125em;
 	background-color: currentColor;
-	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1' stroke-linecap='round'%3E%3Ccircle cx='3' cy='8' r='1.75'/%3E%3Ccircle cx='13' cy='3' r='1.75'/%3E%3Ccircle cx='13' cy='13' r='1.75'/%3E%3Cpath d='M4.57 7.22 11.43 3.78M4.57 8.78 11.43 12.22'/%3E%3C/svg%3E") no-repeat center / contain;
-	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1' stroke-linecap='round'%3E%3Ccircle cx='3' cy='8' r='1.75'/%3E%3Ccircle cx='13' cy='3' r='1.75'/%3E%3Ccircle cx='13' cy='13' r='1.75'/%3E%3Cpath d='M4.57 7.22 11.43 3.78M4.57 8.78 11.43 12.22'/%3E%3C/svg%3E") no-repeat center / contain;
+	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1' stroke-linecap='round'%3E%3Ccircle cx='3' cy='8' r='1.75'/%3E%3Ccircle cx='13' cy='3' r='1.75'/%3E%3Ccircle cx='13' cy='13' r='1.75'/%3E%3Cpath d='M4.57 7.22 11.43 3.78M4.57 8.78 11.43 12.22'/%3E%3C/svg%3E") no-repeat center / 1em 1em content-box;
+	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1' stroke-linecap='round'%3E%3Ccircle cx='3' cy='8' r='1.75'/%3E%3Ccircle cx='13' cy='3' r='1.75'/%3E%3Ccircle cx='13' cy='13' r='1.75'/%3E%3Cpath d='M4.57 7.22 11.43 3.78M4.57 8.78 11.43 12.22'/%3E%3C/svg%3E") no-repeat center / 1em 1em content-box;
+}
+
+/*
+ * UI-149: in a label's icon slot (editor tabs, resource labels: .monaco-icon-label / .predefined-file-icon) a codicon font
+ * glyph sits at the LEFT of its 16px box (the text is left-aligned there), so the Workflow glyph does too.
+ */
+.monaco-icon-label.codicon-anyagent-workflow::before,
+.predefined-file-icon.codicon-anyagent-workflow::before {
+	-webkit-mask-position: left center;
+	mask-position: left center;
 }
