@@ -16,6 +16,7 @@ import { readCanvasTicketId, reportBlockedCanvasWrite } from './workflowCanvasLo
 import { AgentCanvasSelectionPublisher, canvasSelectionOf } from './agentCanvasSelection.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
+import { ioContractBlocksRun } from '../common/workflowIoContract.js';
 import { applyNodeText, nodeHoverText, nodePanelName, readNodeText } from '../common/workflowNodeText.js';
 import { serializeFlowchart, withoutTransientFields } from '../common/workflowTransientFields.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
@@ -4849,6 +4850,7 @@ export class WorkflowEditor extends EditorPane {
 			if (!this._workflowUri) { return; }
 			try {
 				const { entryNodeId, selectedNodeIds } = this._resolveExecutionOptionsForRun(false);
+				this._warnUnclearStartOrEnd();
 				this._openLogDrawer();
 				this._clearDisplayInspectorCards();
 				await this._workflowExecutionService.executeWorkflow(this._workflowUri, {
@@ -4888,6 +4890,7 @@ export class WorkflowEditor extends EditorPane {
 			if (!this._workflowUri) { return; }
 			try {
 				const { entryNodeId, selectedNodeIds } = this._resolveExecutionOptionsForRun(false);
+				this._warnUnclearStartOrEnd();
 				this._openLogDrawer();
 				this._clearDisplayInspectorCards();
 				await this._workflowExecutionService.executeWorkflow(this._workflowUri, {
@@ -5745,6 +5748,23 @@ export class WorkflowEditor extends EditorPane {
 			return false;
 		}
 		return true;
+	}
+
+	/**
+	 * UI-144: the canvas panel no longer shows the I/O CONTRACT section, so a whole-workflow run (no node selected) of a
+	 * workflow whose start or end is unclear says so when it starts. The run itself goes on as before (it starts from the
+	 * node the canvas picked); the original contract error is kept below the plain sentence.
+	 */
+	private _warnUnclearStartOrEnd(): void {
+		if (this._selectedNodeIds.size > 0 || !this._data || this._isPureDiagram) {
+			return;
+		}
+		const contract = this._workflowExecutionService.resolveWorkflowIOContract(this._data);
+		if (!ioContractBlocksRun(this._data, contract)) {
+			return;
+		}
+		const name = (this.input as WorkflowEditorInput | undefined)?.workflowName || this.input?.getName() || 'Workflow';
+		this._notificationService.warn(`Workflow '${name}' runs, but its start or its end is unclear, so its Inputs or Outputs may not be used. A workflow with an Inputs or Output card needs exactly one first step and one last step.\nOriginal error: ${contract.errors.join(' | ')}`);
 	}
 
 	private _resolveExecutionOptionsForRun(isStepMode: boolean = false): { entryNodeId?: string; selectedNodeIds?: string[] } {
@@ -8660,112 +8680,8 @@ export class WorkflowEditor extends EditorPane {
 			}
 		}
 
-		// Workflow I/O Contract Summary (Unique Entry Input Node & Terminal Output Node)
-		if (!this._isInspectorCompact && !this._isPureDiagram) {
-			const ioContract = this._workflowExecutionService.resolveWorkflowIOContract(this._data);
-			const ioSec = append(parent, $('.workflow-toolbar-section'));
-			ioSec.style.marginTop = '10px';
-			ioSec.style.borderTop = '1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25))';
-			ioSec.style.paddingTop = '10px';
-
-			const ioTitleRow = append(ioSec, $('div', {
-				style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px;'
-			}));
-			append(ioTitleRow, $('.workflow-toolbar-title', { style: 'margin: 0;' }, 'WORKFLOW I/O CONTRACT'));
-			append(ioTitleRow, $('span', {
-				style: `font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; ${ioContract.isValid ? 'background: rgba(52, 211, 153, 0.16); color: var(--wf-io-ok); border: 1px solid rgba(52, 211, 153, 0.35);' : 'background: rgba(239, 68, 68, 0.16); color: var(--wf-io-error); border: 1px solid rgba(239, 68, 68, 0.4);'}`
-			}, ioContract.isValid ? 'VALID' : 'ERROR'));
-
-			// Inputs Block
-			const inCard = append(ioSec, $('div', {
-				style: 'display: flex; flex-direction: column; gap: 4px; padding: 7px 8px; border-radius: 5px; background: rgba(168, 85, 247, 0.06); border: 1px solid rgba(192, 132, 252, 0.22); margin-bottom: 6px;'
-			}));
-			const inHeader = append(inCard, $('div', {
-				style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; font-weight: 600; color: var(--wf-io-in);'
-			}));
-			append(inHeader, $('span', {}, `Inputs (${ioContract.inputs.length})`));
-			if (ioContract.inputNodeId) {
-				const inNodeChip = append(inHeader, $('button', {
-					type: 'button',
-					style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px; background: rgba(192, 132, 252, 0.14); border: 1px solid rgba(192, 132, 252, 0.35); color: var(--wf-io-in-strong); cursor: pointer; max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
-					title: `Entry Input Node: ${ioContract.inputNodeLabel} (click to open)`
-				}, ioContract.inputNodeLabel || ioContract.inputNodeId)) as HTMLButtonElement;
-				inNodeChip.onclick = () => {
-					const targetNode = this._data.nodes.find(n => n.id === ioContract.inputNodeId);
-					if (targetNode) {
-						this._openNodeComponentsInSideEditor(targetNode);
-					}
-				};
-			}
-
-			if (ioContract.inputError) {
-				append(inCard, $('div', {
-					style: 'font-size: 10.5px; color: var(--wf-io-error); line-height: 1.35;'
-				}, ioContract.inputError));
-			} else if (ioContract.inputs.length === 0) {
-				append(inCard, $('div', {
-					style: 'font-size: 10.5px; color: var(--vscode-descriptionForeground); font-style: italic;'
-				}, 'No input parameters defined on entry node.'));
-			} else {
-				for (const inp of ioContract.inputs) {
-					const row = append(inCard, $('div', {
-						style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; padding: 2px 4px; border-radius: 3px; background: rgba(0,0,0,0.2);'
-					}));
-					append(row, $('span', {
-						style: 'font-family: var(--vscode-editor-font-family, monospace); color: var(--wf-io-in-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;'
-					}, inp.name));
-					append(row, $('span', {
-						style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90px;',
-						title: inp.defaultValue ? `Default: ${inp.defaultValue}` : 'No default value'
-					}, inp.defaultValue ? `= ${inp.defaultValue}` : '(empty)'));
-				}
-			}
-
-			// Outputs Block
-			const outCard = append(ioSec, $('div', {
-				style: 'display: flex; flex-direction: column; gap: 4px; padding: 7px 8px; border-radius: 5px; background: rgba(16, 185, 129, 0.06); border: 1px solid rgba(52, 211, 153, 0.22);'
-			}));
-			const outHeader = append(outCard, $('div', {
-				style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; font-weight: 600; color: var(--wf-io-out);'
-			}));
-			append(outHeader, $('span', {}, `Outputs (${ioContract.outputs.length})`));
-			if (ioContract.outputNodeId) {
-				const outNodeChip = append(outHeader, $('button', {
-					type: 'button',
-					style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px; background: rgba(52, 211, 153, 0.14); border: 1px solid rgba(52, 211, 153, 0.35); color: var(--wf-io-out-strong); cursor: pointer; max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
-					title: `Final Output Node: ${ioContract.outputNodeLabel} (click to open)`
-				}, ioContract.outputNodeLabel || ioContract.outputNodeId)) as HTMLButtonElement;
-				outNodeChip.onclick = () => {
-					const targetNode = this._data.nodes.find(n => n.id === ioContract.outputNodeId);
-					if (targetNode) {
-						this._openNodeComponentsInSideEditor(targetNode);
-					}
-				};
-			}
-
-			if (ioContract.outputError) {
-				append(outCard, $('div', {
-					style: 'font-size: 10.5px; color: var(--wf-io-error); line-height: 1.35;'
-				}, ioContract.outputError));
-			} else if (ioContract.outputs.length === 0) {
-				append(outCard, $('div', {
-					style: 'font-size: 10.5px; color: var(--vscode-descriptionForeground); font-style: italic;'
-				}, 'No outputs defined on final node.'));
-			} else {
-				for (const out of ioContract.outputs) {
-					const row = append(outCard, $('div', {
-						style: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; padding: 2px 4px; border-radius: 3px; background: rgba(0,0,0,0.2);'
-					}));
-					append(row, $('span', {
-						style: 'color: var(--wf-io-out-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
-						title: `${out.label} (var: ${out.varName})`
-					}, out.label));
-					append(row, $('span', {
-						style: 'font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(56, 189, 248, 0.14); color: var(--wf-io-format); border: 1px solid rgba(56, 189, 248, 0.3); text-transform: uppercase; flex-shrink: 0;'
-					}, (out.defaultFormat || 'json').toUpperCase()));
-				}
-			}
-		}
+		// UI-144: the Workflow I/O Contract summary is gone (names cut off, could not list many outputs);
+		// a broken contract is reported when the workflow runs.
 	}
 
 	private _updateCanvasDimensions(additionalX?: number, additionalY?: number): void {

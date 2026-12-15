@@ -3807,7 +3807,13 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					this._emitLog(run, 'error', `[Workflow I/O Contract Error] ${errMsg}`);
 				}
 				if (ioContractBlocksRun(data, ioContract)) {
-					throw new Error(ioContract.errors.join(' | '));
+					// UI-144: the canvas no longer shows an I/O CONTRACT panel, so the run says it plainly (raw error kept below)
+					const plain = `Workflow '${run.workflowName}' did not start: its start or its end is unclear. A workflow with an Inputs or Output card needs exactly one first step and one last step.`;
+					const message = `${plain}\nOriginal error: ${ioContract.errors.join(' | ')}`;
+					if (!run.isSubWorkflowRun) {
+						this.notificationService.error(message);
+					}
+					throw new Error(message);
 				}
 			}
 

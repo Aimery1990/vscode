@@ -9507,13 +9507,6 @@ Node Component Palette & Configuration Modal
 	--wf-insp-active-bg: rgba(13, 148, 136, 0.3);
 	--wf-insp-control-border: color-mix(in srgb, var(--vscode-foreground) 50%, transparent);
 	--wf-insp-hover-bg: rgba(255, 255, 255, 0.08);
-	--wf-io-ok: #6ee7b7;
-	--wf-io-error: #fca5a5;
-	--wf-io-in: #c084fc;
-	--wf-io-in-strong: #e9d5ff;
-	--wf-io-out: #34d399;
-	--wf-io-out-strong: #d1fae5;
-	--wf-io-format: #7dd3fc;
 	--wf-insp-link: #38bdf8;
 }
 
@@ -9523,13 +9516,6 @@ Node Component Palette & Configuration Modal
 	--wf-insp-active-bg: rgba(13, 148, 136, 0.16);
 	--wf-insp-control-border: color-mix(in srgb, var(--vscode-foreground) 62%, transparent);
 	--wf-insp-hover-bg: rgba(0, 0, 0, 0.06);
-	--wf-io-ok: #047857;
-	--wf-io-error: #b91c1c;
-	--wf-io-in: #7e22ce;
-	--wf-io-in-strong: #6b21a8;
-	--wf-io-out: #047857;
-	--wf-io-out-strong: #065f46;
-	--wf-io-format: #0369a1;
 	--wf-insp-link: #0369a1;
 }
 

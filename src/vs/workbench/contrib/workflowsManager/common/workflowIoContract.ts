@@ -7,10 +7,10 @@ import { IWorkflowInputParamDef, IWorkflowIOContract, IWorkflowOutputDef } from 
 
 /*
  * CI-146 (ANYAG-0632): the Workflow I/O contract (the one Input node and the one Output node of a workflow), moved here
- * from WorkflowExecutionService.resolveWorkflowIOContract unchanged so the run engine, the canvas' I/O CONTRACT panel
- * and the AI canvas tools (anyagent_edit_workflow / anyagent_get_workflow warnings) use the SAME check. A full run
- * refuses to start when the contract has an error and the workflow has an Inputs or Output card
- * (ioContractBlocksRun).
+ * from WorkflowExecutionService.resolveWorkflowIOContract unchanged so the run engine and the AI canvas tools
+ * (anyagent_edit_workflow / anyagent_get_workflow warnings) use the SAME check. A full run refuses to start when the
+ * contract has an error and the workflow has an Inputs or Output card (ioContractBlocksRun); it then says so in a
+ * plain sentence with the original error (UI-144: the canvas' I/O CONTRACT panel was removed).
  */
 
 /** A step of a node as the contract reads it. */
