@@ -25,7 +25,7 @@ import { WORKFLOW_ICON } from '../../common/workflowIcon.js';
 import { serializeFlowchart } from '../../common/workflowTransientFields.js';
 import { ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
 import { setTemplateSource, templateSourceOf } from '../../../customModules/common/templateVersions.js';
-import { collectCreateTicketsUses, findWorkflowUndefinedVariables, ICreateTicketsUse, planTemplateInputs, runVariablesBefore, templateFillInfo, templateUpdateSentence, UNDEFINED_WORKFLOW_VARIABLES_SUGGESTION } from '../../common/workflowTemplateInputs.js';
+import { AI_MAY_CHANGE_TEMPLATES_PARAM, collectCreateTicketsUses, findWorkflowUndefinedVariables, ICreateTicketsUse, noTemplatePermissionReason, planTemplateInputs, runVariablesBefore, templateFillInfo, templateUpdateSentence, UNDEFINED_WORKFLOW_VARIABLES_SUGGESTION } from '../../common/workflowTemplateInputs.js';
 
 /*
  * CI-144 (ANYAG-0628): the AI reads, builds and changes a workflow's canvas:
@@ -279,7 +279,7 @@ const EDIT_DESCRIPTION = [
 	'SKELETON: when the user asks only for the flow / the frame / the logic, add nodes with a title and a description and link them, without cards; the cards can be added later.',
 	'Link conditions: no condition on all outgoing links of a node = they all run at the same time; "fail" / "no" / "reject" / "false" = only when the node before failed or was rejected (the error branch); "yes" / "ok" / "always" / "success" / "true" / "pass" / "continue" always pass; other text is a Python expression over the variables, e.g. "attempt < 3". A loop is a link back to an earlier node: give it an exit (a conditioned link out, e.g. "attempt >= 3") and a conditioned link back (e.g. "attempt < 3").',
 	'IMPORTANT run rule: a run waits for a person ONLY at an Action Buttons card (type button_group); a node title or description never makes it wait (a step titled "Manager review" without buttons runs straight through). Where a person must approve or confirm, add an Action Buttons card to that step, e.g. {"op": "add_card", "node": "review", "type": "button_group", "title": "Review", "settings": {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "Approve the release?"}}, and branch with link conditions @review == \'Approve\' / @review == \'Reject\'. The card setting "Let the AI press these buttons" (allowAiPress) is the user\'s choice (default off) and cannot be set by the AI.',
-	'TICKETS THIS WORKFLOW CREATES MUST RUN ON THEIR OWN: after the canvas is saved, every template a Create Tickets card (wfTicketType) or a Python CREATE_TICKETS(ticket_type="...") call names is checked: the {variables} its runnable cards (AI Agent, AI Prompt, Python, ...) use that no Input or card of the template defines are added to the template\'s Inputs card (the Inputs card is created when the template has none; existing Inputs, their defaults and all other template data stay as they are; the old version is kept in the template\'s Version History). Only templates this workflow uses are checked; a complete template is not written. A template whose card reads a part of a value nothing defines ({x.y}) is not changed and is listed in templates_not_updated. When the workflow has a variable with the same name (a workflow Input, a card variable or node variable of an earlier step), Create Tickets fills the new ticket\'s Input from it when it runs; otherwise give the value in the Create Tickets params (wfTicketParams) or add a workflow Input with that name.',
+	'TICKETS THIS WORKFLOW CREATES MUST RUN ON THEIR OWN: after the canvas is saved, every template a Create Tickets card (wfTicketType) or a Python CREATE_TICKETS(ticket_type="...") call names is checked: the {variables} its runnable cards (AI Agent, AI Prompt, Python, ...) use that no Input or card of the template defines are added to the template\'s Inputs card (the Inputs card is created when the template has none; existing Inputs, their defaults and all other template data stay as they are; the old version is kept in the template\'s Version History). Only templates this workflow uses are checked; a complete template is not written. Called by an AI Agent card without the "Change templates" permission, no template is changed: they are listed in templates_not_updated (tell the user). A template whose card reads a part of a value nothing defines ({x.y}) is not changed and is listed in templates_not_updated. When the workflow has a variable with the same name (a workflow Input, a card variable or node variable of an earlier step), Create Tickets fills the new ticket\'s Input from it when it runs; otherwise give the value in the Create Tickets params (wfTicketParams) or add a workflow Input with that name.',
 	'The workflow\'s own cards are checked too: {variables} that nothing in the workflow sets (no workflow Input, card, card variable, node variable, Python assignment or built-in value such as {title}) are listed in undefined_variables; nothing is changed for them (the right value cannot be guessed) and they are not an error.',
 	'Returns: done (what each operation did), created (the ids of new nodes, links and cards with their variables), moved_down_to_avoid_overlap (nodes pushed down because a node above grew), the nodes and links after the change, and warnings (no Start, unreachable nodes, dead ends, loops without an exit or without conditions, steps that say a person must act but have no Action Buttons card, cards missing a required setting, two cards with the same variable, and the problems that stop every run before it starts: more than one Output node (multiple_outputs), no single first step for the Inputs (unclear_input), a Sub-Workflow calling itself (sub_workflow_cycle)). Fix the warnings that are mistakes with another call; a warning that says "A run will NOT start" is always a mistake. When templates were checked: templates_updated [{template, name, inputs_added [{name, used_by}], created_inputs_card, backup (the kept old version), created_by, filled_from_workflow_variables, given_by_create_tickets_params, new_tickets_need_values, message}], templates_not_updated [{template, reason}] and tell_the_user (plain sentences: tell the user what was added to which template and which values the new tickets still need). undefined_variables [{node, node_id, card, names}] with undefined_variables_suggestion.'
 ].join('\n');
@@ -425,7 +425,7 @@ export class EditWorkflowTool implements IToolImpl {
 			await this._log(target, params?.worklog_record, result.done);
 			const warnings = await canvasWarnings(this.deps, target, next);
 			// CI-164: the tickets this workflow creates must run on their own; the workflow's own cards' unknown names are listed
-			const templates = await this._completeCreatedTicketTemplates(target, next);
+			const templates = await this._completeCreatedTicketTemplates(target, next, params?.[AI_MAY_CHANGE_TEMPLATES_PARAM] !== false);
 			const undefinedVariables = findWorkflowUndefinedVariables(next);
 			const summary = {
 				success: true,
@@ -455,7 +455,7 @@ export class EditWorkflowTool implements IToolImpl {
 	 * kept in its Version History. Only templates this workflow uses are read; a template that is complete is not
 	 * written. A template whose card reads a part of an undefined value ({x.y}) is not changed (reported). Never throws.
 	 */
-	private async _completeCreatedTicketTemplates(target: IWorkflowTarget, next: unknown): Promise<{ updated: ITemplateUpdated[]; notUpdated: ITemplateNotUpdated[] }> {
+	private async _completeCreatedTicketTemplates(target: IWorkflowTarget, next: unknown, mayChange: boolean): Promise<{ updated: ITemplateUpdated[]; notUpdated: ITemplateNotUpdated[] }> {
 		const updated: ITemplateUpdated[] = [];
 		const notUpdated: ITemplateNotUpdated[] = [];
 		const store = this.deps.templates;
@@ -484,6 +484,11 @@ export class EditWorkflowTool implements IToolImpl {
 				continue;
 			}
 			if (!plan.fields) {
+				continue;
+			}
+			if (!mayChange) {
+				// CI-164: an AI Agent card without the "Change templates" permission (templates.change)
+				notUpdated.push({ template: mod.id, reason: noTemplatePermissionReason(mod.name || mod.id, plan.inputsAdded.map(a => a.name)) });
 				continue;
 			}
 			try {

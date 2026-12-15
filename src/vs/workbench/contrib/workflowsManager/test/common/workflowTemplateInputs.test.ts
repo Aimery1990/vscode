@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
-import { collectCreateTicketsUses, createTicketsTypesInCode, findWorkflowUndefinedVariables, planTemplateInputs, runVariablesBefore, templateFillInfo, templateUpdateSentence } from '../../common/workflowTemplateInputs.js';
+import { AI_MAY_CHANGE_TEMPLATES_PARAM, collectCreateTicketsUses, withAiAgentTemplatePermission, createTicketsTypesInCode, findWorkflowUndefinedVariables, planTemplateInputs, runVariablesBefore, templateFillInfo, templateUpdateSentence } from '../../common/workflowTemplateInputs.js';
 
 /* CI-164: anyagent_edit_workflow makes the tickets a workflow creates able to run on their own. */
 suite('CI-164 workflow template Inputs', () => {
@@ -102,5 +102,12 @@ suite('CI-164 workflow template Inputs', () => {
 		data.nodes[2].pipeline!.push(step({ id: 'ag', label: 'Summarize', type: 'ai_agent', agentGoal: 'Summarize {spec_ticket} for {project_name} ({stack}, try {attempt}, {title}) and {unknown_thing} / {ghost.field}' }));
 		assert.deepStrictEqual(findWorkflowUndefinedVariables(data), [{ node: 'Create Specs', node_id: 'mk', card: 'Summarize', names: ['unknown_thing', 'ghost.field'] }]);
 		assert.deepStrictEqual(findWorkflowUndefinedVariables(flow()), []);
+	});
+
+	test('an AI Agent card\'s anyagent_edit_workflow call carries whether it may change templates; other tools are not changed', () => {
+		assert.deepStrictEqual(withAiAgentTemplatePermission('anyagent_edit_workflow', { ticket_id: 'X' }, false), { ticket_id: 'X', [AI_MAY_CHANGE_TEMPLATES_PARAM]: false });
+		assert.deepStrictEqual(withAiAgentTemplatePermission('anyagent_edit_workflow', { ticket_id: 'X', [AI_MAY_CHANGE_TEMPLATES_PARAM]: true }, false)[AI_MAY_CHANGE_TEMPLATES_PARAM], false, 'the model cannot grant it itself');
+		assert.deepStrictEqual(withAiAgentTemplatePermission('anyagent_edit_workflow', {}, true), { [AI_MAY_CHANGE_TEMPLATES_PARAM]: true });
+		assert.deepStrictEqual(withAiAgentTemplatePermission('anyagent_update_ticket', { ticket_id: 'X' }, false), { ticket_id: 'X' });
 	});
 });

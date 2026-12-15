@@ -20,6 +20,7 @@ import { resolveAgentModel } from './aiAgentModel.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
+import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
 
 /*
  * CI-140: one run of an AI Agent card (ticket run, the card's Run, a workflow node). Builds the card's own system
@@ -263,6 +264,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				// CI-145: a button press is written to the Work Log as this agent's
 				parameters = { ...parameters, [AI_CALLER_PARAM]: `AI Agent "${input.cardLabel || 'AI Agent'}"` };
 			}
+			// CI-164: anyagent_edit_workflow adds missing Inputs to templates only with the "Change templates" permission
+			parameters = withAiAgentTemplatePermission(call.name, parameters, guardCtx.permissions.includes('templates.change'));
 			if (isTemplateChangeTool(call.name)) {
 				// CI-141: templates of its own workspace; the designer is not opened during a run
 				parameters = { ...parameters, ...(parameters.workspace_id === undefined && input.workspace?.code ? { workspace_id: input.workspace.code } : {}), ...(call.name === 'anyagent_generate_custom_module' && parameters.auto_open === undefined ? { auto_open: false } : {}) };

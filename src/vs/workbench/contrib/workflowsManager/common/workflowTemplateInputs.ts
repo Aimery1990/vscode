@@ -17,6 +17,24 @@ import { assignedNamesInCode } from './workflowNodeVariables.js';
 
 type Json = Record<string, unknown>;
 
+/**
+ * CI-164: the parameter an AI Agent card's runner adds to every anyagent_edit_workflow call: true when the card has the
+ * "Change templates" permission (templates.change). `false` = the tool must not change templates (it lists them in
+ * templates_not_updated instead). Agent Central does not add it (full permissions). The runner always sets it, so a
+ * value the model writes itself is replaced.
+ */
+export const AI_MAY_CHANGE_TEMPLATES_PARAM = '_ai_may_change_templates';
+
+/** The parameters an AI Agent card sends to a tool: for anyagent_edit_workflow, with {@link AI_MAY_CHANGE_TEMPLATES_PARAM}. */
+export function withAiAgentTemplatePermission(toolId: string, parameters: Readonly<Record<string, unknown>>, mayChangeTemplates: boolean): Record<string, unknown> {
+	return toolId === 'anyagent_edit_workflow' ? { ...parameters, [AI_MAY_CHANGE_TEMPLATES_PARAM]: mayChangeTemplates } : { ...parameters };
+}
+
+/** The reason a template is not changed when the calling AI Agent card may not change templates. */
+export function noTemplatePermissionReason(templateName: string, names: readonly string[]): string {
+	return `Template "${templateName}" needs Inputs for ${joinNames(names)}, but this AI Agent card may not change templates, so it was not changed. Tick "Change templates" on the card, or add the Inputs to the template yourself; until then the new tickets cannot use these values when run on their own.`;
+}
+
 function isRecord(v: unknown): v is Json {
 	return !!v && typeof v === 'object' && !Array.isArray(v);
 }

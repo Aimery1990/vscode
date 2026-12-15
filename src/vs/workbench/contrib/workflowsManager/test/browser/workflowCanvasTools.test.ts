@@ -466,4 +466,18 @@ suite('CI-144 AI builds workflow canvases', () => {
 		assert.match(String((r.data.templates_not_updated as Json[])[0].reason), /^Template "Bad" was not changed: Card "Check Api" uses \{api\.status\}/);
 		assert.ok((await readJson(flowchart('CIW-0002'))).nodes.find((n: Json) => n.id === 'n1').pipeline.length === 1);
 	});
+
+	test('CI-164: called by an AI Agent card without "Change templates", no template is changed; they are listed with the reason', async () => {
+		const spec = { id: 'spec-like', name: 'Spec Like', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'ai_agent_1', label: 'Generate Spec', type: 'ai_agent', agentGoal: 'Spec for {project_name}.' }] } as ICustomModule;
+		let saves = 0;
+		deps = { ...deps, templates: { list: async () => [spec], save: async () => { saves++; }, location: async () => { throw new Error('not reached'); } } };
+		const r = await invoke(new EditWorkflowTool(deps), { ticket_id: 'CIW-0002', _ai_may_change_templates: false, operations: [{ op: 'add_card', node: 'n1', type: 'create_tickets', title: 'Make', settings: { wfTicketType: 'spec-like', wfTicketTitle: 'S', wfTicketParams: {} } }] });
+		assert.strictEqual(r.error, undefined, r.text);
+		assert.strictEqual(saves, 0);
+		assert.strictEqual(r.data.templates_updated, undefined);
+		const reason = String((r.data.templates_not_updated as Json[])[0].reason);
+		assert.match(reason, /^Template "Spec Like" needs Inputs for \{project_name\}, but this AI Agent card may not change templates, so it was not changed\./);
+		assert.ok(String(r.data.tell_the_user).includes('this AI Agent card may not change templates'));
+		assert.strictEqual((await readJson(flowchart('CIW-0002'))).nodes.find((n: Json) => n.id === 'n1').pipeline.length, 1, 'the canvas is saved');
+	});
 });
