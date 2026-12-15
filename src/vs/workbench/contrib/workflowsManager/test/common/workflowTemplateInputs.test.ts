@@ -128,7 +128,7 @@ suite('CI-164 workflow template Inputs', () => {
 			{ node: 'Create Specs', node_id: 'mk', card: 'Create Lost', ticket_type: 'nowhere', missing_inputs: [], status: 'template_not_found' }
 		]);
 		const hint = ticketTemplatesHint(report, 'DEMOW')!;
-		assert.ok(hint.includes('call anyagent_generate_custom_module once per template with only the workspace and the template id, e.g. {"workspace_id": "DEMOW", "module_id": "spec-tpl"}'), hint);
+		assert.ok(hint.includes('call anyagent_generate_custom_module once per template with only the workspace and the template id, e.g. {"workspace_id": "DEMOW", "module_id": "spec-tpl", "storage_scope": "workspace"}'), hint);
 		assert.match(hint, /Templates to fix: spec-tpl\. Change only these templates\./);
 		assert.match(hint, /No template has the Ticket Type "nowhere"/);
 		assert.ok(!hint.includes('decoy'));

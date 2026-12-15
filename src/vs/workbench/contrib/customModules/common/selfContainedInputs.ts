@@ -245,6 +245,34 @@ export interface ICardUndefinedVariables {
 	readonly variables: string[];
 	/** References whose variable is undefined and that read a part of it (`{x.y}`): adding Input `x` would not be enough. */
 	readonly ambiguous: string[];
+	/**
+	 * CI-165: undefined variables (also in `variables`) that another card of the template assigns only INSIDE its code
+	 * (a Python / Shell card): a card passes on only its result, so these are never Inputs; that card must publish the
+	 * value (its Variable Name) or the reference must change. With the card (title) and its published variable.
+	 */
+	readonly setInCode?: { readonly name: string; readonly card: string; readonly cardVariable: string }[];
+}
+
+/** CI-165: the names a Python / Shell card assigns inside its code (`x = ...`, `NAME=...`, `export NAME=...`), by key. */
+function codeAssignedNames(field: ICustomField): Set<string> {
+	const type = (field.type || '').toLowerCase();
+	if (type === 'python') {
+		const code = String(Reflect.get(field, 'pythonCode') ?? '');
+		const names = pythonLocalNames(code);
+		names.delete(variableKey('OUTPUT'));
+		return names;
+	}
+	if (type === 'shell') {
+		const names = new Set<string>();
+		const re = /^[ \t]*(?:export[ \t]+|local[ \t]+|readonly[ \t]+)?([A-Za-z_]\w*)=/gm;
+		let m: RegExpExecArray | null;
+		const code = String(Reflect.get(field, 'shellScript') ?? '');
+		while ((m = re.exec(code)) !== null) {
+			names.add(variableKey(m[1]));
+		}
+		return names;
+	}
+	return new Set<string>();
 }
 
 function isLegacyCard(field: ICustomField): boolean {
@@ -295,6 +323,12 @@ export function definedVariableKeys(fields: readonly ICustomField[], options: IU
 export function findUndefinedCardVariables(fields: readonly ICustomField[], options: IUndefinedVariablesOptions = {}): ICardUndefinedVariables[] {
 	const defined = definedVariableKeys(fields, options);
 	const result: ICardUndefinedVariables[] = [];
+	// CI-165: the names each enabled Python / Shell card assigns inside its code
+	const resolvedNames = resolveOutputVariableNames(fields.filter(f => f && typeof f === 'object' && !isLegacyCard(f)));
+	const codeCards = fields
+		.filter(f => f && typeof f === 'object' && !f.disabled && !isLegacyCard(f))
+		.map(f => ({ field: f, label: f.label || f.id, variable: outputVariableNameOf(f, f.label || f.id, resolvedNames), names: codeAssignedNames(f) }))
+		.filter(c => c.names.size > 0);
 	for (const field of fields) {
 		if (!field || typeof field !== 'object' || field.disabled || isLegacyCard(field) || !usesVariablesWhenRun(field.type)) {
 			continue;
@@ -332,10 +366,40 @@ export function findUndefinedCardVariables(fields: readonly ICustomField[], opti
 			}
 		}
 		if (variables.length || ambiguous.length) {
-			result.push({ fieldId: field.id, fieldLabel: label, type: field.type, variables, ambiguous });
+			const setInCode: { name: string; card: string; cardVariable: string }[] = [];
+			for (const v of variables) {
+				const owner = codeCards.find(c => c.field !== field && c.names.has(variableKey(v)));
+				if (owner) {
+					setInCode.push({ name: v, card: owner.label, cardVariable: owner.variable });
+				}
+			}
+			result.push({ fieldId: field.id, fieldLabel: label, type: field.type, variables, ambiguous, ...(setInCode.length ? { setInCode } : {}) });
 		}
 	}
 	return result;
+}
+
+/**
+ * CI-165: the undefined variables that may become Inputs: those of {@link undefinedVariableNames} without the names a
+ * Python / Shell card of the template assigns inside its code (see `setInCode`).
+ */
+export function inputCandidateNames(cards: readonly ICardUndefinedVariables[]): string[] {
+	const inCode = new Set(cards.flatMap(c => (c.setInCode ?? []).map(x => variableKey(x.name))));
+	return undefinedVariableNames(cards).filter(n => !inCode.has(variableKey(n)));
+}
+
+/**
+ * CI-165: the plain sentences for names set only inside another card's code: publish the value from that card (its
+ * Variable Name), or change the reference to the card's published variable. Empty when there are none.
+ */
+export function setInCodeSentences(cards: readonly ICardUndefinedVariables[]): string[] {
+	const out: string[] = [];
+	for (const c of cards) {
+		for (const x of c.setInCode ?? []) {
+			out.push(`Card "${c.fieldLabel}" uses {${x.name}}, but {${x.name}} is only set inside the code of card "${x.card}", and a card passes on only its result (OUTPUT in Python, the printed output in Shell), so it is not an Input either. Publish it from that card: set the card's Variable Name (outputVariableName) to "${x.name}" and make its result that value, or change the reference to the card's variable {${x.cardVariable}}.`);
+		}
+	}
+	return out;
 }
 
 /** All undefined variables of {@link findUndefinedCardVariables} (one per key, first use first). */

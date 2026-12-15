@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ICustomField, IParameterDefinition } from '../../entityPersistence/common/entityPersistence.js';
-import { addVariablesToInputs, ambiguousVariablesSentence, definedVariableKeys, findUndefinedCardVariables, TICKET_BUILT_IN_VARIABLES, undefinedVariableNames, usedByMap, variableKey } from '../../customModules/common/selfContainedInputs.js';
+import { addVariablesToInputs, ambiguousVariablesSentence, definedVariableKeys, findUndefinedCardVariables, inputCandidateNames, setInCodeSentences, TICKET_BUILT_IN_VARIABLES, usedByMap, variableKey } from '../../customModules/common/selfContainedInputs.js';
 import { findTicketTypeTemplate, isVariableTicketType } from '../../customModules/common/ticketTypeChoice.js';
 import { assignedNamesInCode } from './workflowNodeVariables.js';
 import { isWorkflowTicketType } from './workflowTicketRun.js';
@@ -165,12 +165,14 @@ export interface ITemplateInputsPlan {
 export function planTemplateInputs(fields: readonly ICustomField[] | undefined): ITemplateInputsPlan {
 	const list = Array.isArray(fields) ? fields : [];
 	const undefinedCards = findUndefinedCardVariables(list);
-	const missing = undefinedVariableNames(undefinedCards);
+	const missing = inputCandidateNames(undefinedCards);
 	const ambiguous = undefinedCards.filter(c => c.ambiguous.length > 0);
-	if (ambiguous.length) {
+	// CI-165: a name another card sets only inside its code is never made an Input
+	const inCode = setInCodeSentences(undefinedCards);
+	if (ambiguous.length || inCode.length) {
 		return {
 			inputsAdded: [], createdInputsCard: false,
-			refused: `${ambiguous.map(c => ambiguousVariablesSentence(c.fieldLabel, c.ambiguous)).join(' ')}${missing.length ? ` Also used but not defined: ${missing.map(n => `{${n}}`).join(', ')}.` : ''}`
+			refused: `${[...ambiguous.map(c => ambiguousVariablesSentence(c.fieldLabel, c.ambiguous)), ...inCode].join(' ')}${missing.length ? ` Also used but not defined: ${missing.map(n => `{${n}}`).join(', ')}.` : ''}`
 		};
 	}
 	if (!missing.length) {
@@ -403,6 +405,8 @@ export interface IReportTemplate {
 	readonly name?: string;
 	readonly storageScope?: string;
 	readonly fields?: readonly ICustomField[];
+	/** CI-165: the file the template was read from: a workspace's own copy wins over the global one (templateSourceOf). */
+	readonly copy?: 'workspace' | 'global';
 }
 
 export interface IWorkflowTicketTemplate {
@@ -415,7 +419,7 @@ export interface IWorkflowTicketTemplate {
 	/** The template id (missing when no template has this id or name). */
 	readonly template?: string;
 	readonly template_name?: string;
-	/** Where the template that new tickets use is saved: global, or the workspace's own copy. */
+	/** Where the template that new tickets use is saved: global, or the workspace's own copy (fix that copy: storage_scope "workspace"). */
 	readonly storage?: string;
 	/** The {variables} the template's runnable cards use that no Input or card of the template defines. */
 	readonly missing_inputs: string[];
@@ -423,6 +427,8 @@ export interface IWorkflowTicketTemplate {
 	readonly missing_inputs_used_by?: Record<string, string[]>;
 	/** References to a part of a value nothing defines ({x.y}): these are not added automatically. */
 	readonly needs_a_card?: string[];
+	/** CI-165: names another card sets only inside its code: never Inputs; that card must publish them (plain sentences). */
+	readonly set_only_inside_code?: string[];
 	/** Plain words: complete / needs Inputs / template not found. */
 	readonly status: 'complete' | 'missing_inputs' | 'template_not_found';
 }
@@ -446,18 +452,20 @@ export function describeWorkflowTicketTemplates(data: unknown, templates: readon
 			continue;
 		}
 		const cards = findUndefinedCardVariables(Array.isArray(mod.fields) ? mod.fields : []);
-		const missing = undefinedVariableNames(cards);
+		const missing = inputCandidateNames(cards);
 		const ambiguous = cards.flatMap(c => c.ambiguous.map(a => `{${a}}`));
+		const inCode = setInCodeSentences(cards);
 		const usedBy = usedByMap(cards);
 		out.push({
 			...base,
 			template: mod.id,
 			template_name: mod.name || mod.id,
-			storage: mod.storageScope === 'workspace' ? 'workspace' : 'global',
+			storage: (mod.copy ?? mod.storageScope) === 'workspace' ? 'workspace' : 'global',
 			missing_inputs: missing,
 			...(missing.length ? { missing_inputs_used_by: Object.fromEntries(missing.map(n => [n, usedBy.get(n) ?? []])) } : {}),
 			...(ambiguous.length ? { needs_a_card: ambiguous } : {}),
-			status: missing.length || ambiguous.length ? 'missing_inputs' : 'complete'
+			...(inCode.length ? { set_only_inside_code: inCode } : {}),
+			status: missing.length || ambiguous.length || inCode.length ? 'missing_inputs' : 'complete'
 		});
 	}
 	return out;
@@ -469,16 +477,26 @@ export function describeWorkflowTicketTemplates(data: unknown, templates: readon
  * that is used but not defined to the template's Inputs card (CI-159).
  */
 export function ticketTemplatesHint(report: readonly IWorkflowTicketTemplate[], workspaceId: string | undefined): string | undefined {
-	const ids = [...new Set(report.filter(r => r.status === 'missing_inputs' && r.template && !r.needs_a_card?.length).map(r => r.template!))];
+	const fixable = report.filter(r => r.status === 'missing_inputs' && r.template && !r.needs_a_card?.length && !r.set_only_inside_code?.length);
+	const inCode = [...new Set(report.filter(r => r.set_only_inside_code?.length && r.template).map(r => r.template!))];
+	const ids = [...new Set(fixable.map(r => r.template!))];
+	const inWorkspace = new Set(fixable.filter(r => r.storage === 'workspace').map(r => r.template!));
 	const ambiguous = [...new Set(report.filter(r => r.needs_a_card?.length && r.template).map(r => r.template!))];
 	const notFound = [...new Set(report.filter(r => r.status === 'template_not_found').map(r => r.ticket_type))];
 	const parts: string[] = [];
 	if (ids.length) {
 		const ws = workspaceId ? `"workspace_id": ${JSON.stringify(workspaceId)}, ` : '';
-		parts.push(`To add the missing Inputs, call anyagent_generate_custom_module once per template with only the workspace and the template id, e.g. {${ws}"module_id": ${JSON.stringify(ids[0])}} (no fields: every card is kept and each missing {variable} is added to the template's Inputs card; the result lists them in changes.inputs_added). Templates to fix: ${ids.join(', ')}. Change only these templates.`);
+		const call = (tid: string) => `{${ws}"module_id": ${JSON.stringify(tid)}${inWorkspace.has(tid) ? ', "storage_scope": "workspace"' : ''}}`;
+		parts.push(`To add the missing Inputs, call anyagent_generate_custom_module once per template with only the workspace and the template id, e.g. ${call(ids[0])} (no fields: every card is kept and each missing {variable} is added to the template's Inputs card; the result lists them in changes.inputs_added). Templates to fix: ${ids.join(', ')}. Change only these templates.`);
+		if (inWorkspace.size) {
+			parts.push(`${[...inWorkspace].join(', ')} ${inWorkspace.size === 1 ? 'is' : 'are'} this workspace's own copy (storage: workspace), which Create Tickets uses: add "storage_scope": "workspace" so that copy is changed, e.g. ${call([...inWorkspace][0])}.`);
+		}
 	}
 	if (ambiguous.length) {
 		parts.push(`Template${ambiguous.length === 1 ? '' : 's'} ${ambiguous.join(', ')} read${ambiguous.length === 1 ? 's' : ''} a part of a value nothing defines (needs_a_card): add the card that produces it, or use a plain {name}, with anyagent_generate_custom_module (read the template with anyagent_list_custom_modules module_id first).`);
+	}
+	if (inCode.length) {
+		parts.push(`Template${inCode.length === 1 ? '' : 's'} ${inCode.join(', ')} use${inCode.length === 1 ? 's' : ''} a name another card sets only inside its code (set_only_inside_code): it is not an Input; publish it from that card (its Variable Name) or change the reference, with anyagent_generate_custom_module (read the template with anyagent_list_custom_modules module_id first).`);
 	}
 	if (notFound.length) {
 		parts.push(`No template has the Ticket Type ${notFound.map(t => `"${t}"`).join(', ')}: correct the Create Tickets card or create that template.`);
