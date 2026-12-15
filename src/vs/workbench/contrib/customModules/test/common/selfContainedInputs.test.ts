@@ -104,4 +104,20 @@ suite('CI-159 self-contained ticket Inputs', () => {
 		assert.deepStrictEqual(inputsFromRunContext(names, given, context), { project_name: 'Demo Shop', technology_stack: 'TS' });
 		assert.deepStrictEqual(inputsFromRunContext([], given, context), {});
 	});
+
+	test('Create Tickets: an Input with a template default is NOT replaced by a same-named run variable; an empty one IS filled', () => {
+		const params = [
+			{ id: 'p1', name: 'search_city', defaultValue: 'Boston' },
+			{ id: 'p2', name: 'max_results', defaultValue: '0' },
+			{ id: 'p3', name: 'keyword', defaultValue: '' },
+			{ id: 'p4', name: 'resume_path' },
+			{ id: 'p5', name: 'blank', defaultValue: '   ' }
+		];
+		const tpl: ICustomField[] = [title, { id: 'inputs', label: 'Inputs', type: 'parameters', parameters: params }];
+		const names = inputNamesOf(tpl, { withoutDefault: true });
+		assert.deepStrictEqual(names, ['keyword', 'resume_path', 'blank']);
+		assert.deepStrictEqual(inputNamesOf(tpl), ['search_city', 'max_results', 'keyword', 'resume_path', 'blank']);
+		const context = { search_city: 'Paris', max_results: 50, keyword: 'engineer', resume_path: '/r.pdf' };
+		assert.deepStrictEqual(inputsFromRunContext(names, {}, context), { keyword: 'engineer', resume_path: '/r.pdf' });
+	});
 });

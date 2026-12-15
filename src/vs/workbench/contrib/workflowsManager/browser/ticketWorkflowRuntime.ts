@@ -5893,15 +5893,20 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 	/**
 	 * CI-159: a Create Tickets card fills the new ticket's Inputs from this run's own variables of the same names: only
-	 * the Inputs the new ticket's template declares, only those the card's params do not give (see inputsFromRunContext).
+	 * the Inputs the new ticket's template declares WITHOUT a default (a template default is an intended value, never
+	 * replaced), only those the card's params do not give (see inputsFromRunContext).
 	 * Adds them to `params` (the creation then writes them into the Inputs card like any param); returns their names.
 	 */
 	private async _fillNewTicketInputsFromRun(workspace: URI, ticketType: string, params: Record<string, unknown>, contextVariables: Record<string, unknown>): Promise<string[]> {
 		try {
 			const template = this._findMatchingCustomModule(await this.customModulesService.getCustomModules(workspace), ticketType);
-			const fromRun = inputsFromRunContext(inputNamesOf(template?.fields), params, contextVariables);
+			const fromRun = inputsFromRunContext(inputNamesOf(template?.fields, { withoutDefault: true }), params, contextVariables);
 			Object.assign(params, fromRun);
-			return Object.keys(fromRun);
+			const names = Object.keys(fromRun);
+			if (names.length) {
+				this.logService.info(`[TicketWorkflowRuntime] Create Tickets: Inputs of the new '${ticketType}' ticket filled from this run's variables: ${names.join(', ')}`);
+			}
+			return names;
 		} catch (err) {
 			this.logService.warn('[TicketWorkflowRuntime] could not read the new ticket\'s Inputs', err);
 			return [];

@@ -471,13 +471,20 @@ export function usedByMap(cards: readonly ICardUndefinedVariables[]): Map<string
 	return map;
 }
 
-/** The Input names of a template's cards (every `parameters` card). */
-export function inputNamesOf(fields: readonly ICustomField[] | undefined): string[] {
+/**
+ * The Input names of a template's cards (every `parameters` card). With `withoutDefault`, only Inputs whose
+ * `defaultValue` is empty: a template default is an intended value (CI-159: a run's variable never replaces it).
+ */
+export function inputNamesOf(fields: readonly ICustomField[] | undefined, options: { withoutDefault?: boolean } = {}): string[] {
 	const out: string[] = [];
 	for (const f of fields ?? []) {
 		if (f && (f.type || '').toLowerCase() === 'parameters') {
 			for (const p of f.parameters ?? []) {
 				const name = (p?.name || p?.id || '').trim();
+				const hasDefault = p?.defaultValue !== undefined && p?.defaultValue !== null && String(p.defaultValue).trim() !== '';
+				if (options.withoutDefault && hasDefault) {
+					continue;
+				}
 				if (name && !out.includes(name)) {
 					out.push(name);
 				}
@@ -503,7 +510,7 @@ function hasUsableValue(v: unknown): boolean {
 
 /**
  * CI-159 (Create Tickets): the run's own variables that fill the new ticket's Inputs. Only names the new ticket's
- * template declares as Inputs, only when the card's params do not already give them (in any spelling), never the
+ * template declares as Inputs WITHOUT a default (callers pass `inputNamesOf(fields, { withoutDefault: true })`), only when the card's params do not already give them (in any spelling), never the
  * values every run has for its own ticket (`{title}`, `{description}`, ...: they describe the creating ticket, not the
  * new one), and only values that are set. Matching follows the run (case and punctuation ignored).
  */

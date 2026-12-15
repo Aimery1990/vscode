@@ -3059,7 +3059,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	/**
 	 * CI-159: CREATE_TICKETS in a workflow fills the new ticket's Inputs from the run's own variables of the same names:
-	 * only Inputs the new ticket's template declares, only those the call's params do not give, never the built-in
+	 * only Inputs the new ticket's template declares without a default (a template default is an intended value), only those the call's params do not give, never the built-in
 	 * ticket values ({title}, {description}, ...). See inputsFromRunContext. Mutates `opts`; never throws.
 	 */
 	private async _fillNewTicketInputsFromRun(run: IWorkflowExecutionRun, opts: IRpcTicketCreateOptions, nodeId: string): Promise<void> {
@@ -3067,7 +3067,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			const workspace = opts.workspaceUri ? (typeof opts.workspaceUri === 'string' ? URI.parse(opts.workspaceUri) : opts.workspaceUri) : undefined;
 			const template = findTicketTypeTemplate(await this.customModulesService.getCustomModules(workspace), String(opts.ticketType ?? ''));
 			const given = { ...(isWorkflowRecord(opts.parameters) ? opts.parameters : {}), ...(isWorkflowRecord(opts.fieldValues) ? opts.fieldValues : {}) };
-			const fromRun = inputsFromRunContext(inputNamesOf(template?.fields), given, run.contextVariables ?? {});
+			const fromRun = inputsFromRunContext(inputNamesOf(template?.fields, { withoutDefault: true }), given, run.contextVariables ?? {});
 			const names = Object.keys(fromRun);
 			if (!names.length) {
 				return;

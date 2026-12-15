@@ -34,7 +34,7 @@ suite('CI-159 Create Tickets fills the new ticket\'s Inputs from the run', () =>
 		const spec = {
 			id: 'vmodel-spec', name: 'V-Model Spec Document', fields: [
 				{ id: 'title', label: 'Title', type: 'text' },
-				{ id: 'inputs', label: 'Inputs', type: 'parameters', parameters: [{ id: 'p1', name: 'project_name' }, { id: 'p2', name: 'technology_stack' }, { id: 'p3', name: 'spec_type' }, { id: 'p4', name: 'title' }] },
+				{ id: 'inputs', label: 'Inputs', type: 'parameters', parameters: [{ id: 'p1', name: 'project_name' }, { id: 'p2', name: 'technology_stack' }, { id: 'p3', name: 'spec_type' }, { id: 'p4', name: 'title' }, { id: 'p5', name: 'search_city', defaultValue: 'Boston' }] },
 				{ id: 'description', label: 'Specification Content', type: 'textarea' }
 			]
 		};
@@ -51,14 +51,20 @@ suite('CI-159 Create Tickets fills the new ticket\'s Inputs from the run', () =>
 
 	const card = (params: Record<string, string>): ICustomField => ({ id: 'mk', label: 'Create SRS Ticket', type: 'create_tickets', wfTicketType: 'vmodel-spec', wfTicketTitle: 'SRS for {project_name}', wfTicketPath: '.', wfTicketParams: params });
 
-	test('declared Inputs the params do not give come from the run\'s variables; params win; built-ins and unknown names are not passed', async () => {
-		const context: Record<string, unknown> = { project_name: 'Demo Shop', technology_stack: 'TypeScript', spec_type: 'from the run', title: 'The workflow ticket', unrelated: 'x', srs_text: 'Body' };
+	test('declared Inputs without a default that the params do not give come from the run\'s variables; params win; a template default is kept; built-ins and unknown names are not passed', async () => {
+		const context: Record<string, unknown> = { project_name: 'Demo Shop', technology_stack: 'TypeScript', spec_type: 'from the run', title: 'The workflow ticket', unrelated: 'x', srs_text: 'Body', search_city: 'Paris' };
 		const res = await runtime.executeNodeComponent(WS, WS, card({ spec_type: 'Requirements Analysis', description: '{srs_text}' }), context);
 		assert.strictEqual(res.status, 'success', res.error);
 		assert.strictEqual(created.length, 1);
 		assert.strictEqual(created[0].title, 'SRS for Demo Shop');
 		assert.deepStrictEqual(created[0].parameters, { spec_type: 'Requirements Analysis', description: 'Body', project_name: 'Demo Shop', technology_stack: 'TypeScript' });
 		assert.deepStrictEqual((res.details as { inputsFromRun?: string[] }).inputsFromRun, ['project_name', 'technology_stack']);
+	});
+
+	test('an explicit param still fills an Input that has a template default', async () => {
+		const res = await runtime.executeNodeComponent(WS, WS, card({ search_city: 'Berlin' }), { search_city: 'Paris' });
+		assert.strictEqual(res.status, 'success', res.error);
+		assert.deepStrictEqual(created[0].parameters, { search_city: 'Berlin' });
 	});
 
 	test('nothing in the run with that name (or an empty value): the Input is left to its default', async () => {
