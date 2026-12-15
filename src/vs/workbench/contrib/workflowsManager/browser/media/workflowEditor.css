@@ -9569,9 +9569,3 @@ Node Component Palette & Configuration Modal
 .workflow-editor-inspector .var-icon-badge {
 	color: var(--wf-insp-link);
 }
-
-.workflow-editor-inspector .workflow-format-btn.full-width.wf-insp-link-btn {
-	background: rgba(56, 189, 248, 0.12);
-	border-color: color-mix(in srgb, var(--wf-insp-link) 75%, transparent);
-	color: var(--wf-insp-link);
-}

@@ -8621,16 +8621,6 @@ export class WorkflowEditor extends EditorPane {
 					viewTableBtn.onclick = () => {
 						this._openDrawerTab('vars', selectedNode.id);
 					};
-
-					const openPipelineBtn = append(actRow, $('.workflow-format-btn.full-width'));
-					openPipelineBtn.style.marginTop = '6px';
-					openPipelineBtn.classList.add('wf-insp-link-btn'); // UI-134: theme colours in workflowEditor.css
-					append(openPipelineBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.listOrdered)));
-					append(openPipelineBtn, $('span', {}, localize('openPipelineBtn', ' Execution Pipeline')));
-					openPipelineBtn.title = localize('openPipelineTitle', 'Configure step-by-step execution order and variable mapping for this node');
-					openPipelineBtn.onclick = () => {
-						this._openNodePipelinePanel(selectedNode.id);
-					};
 				}
 			}
 		}
