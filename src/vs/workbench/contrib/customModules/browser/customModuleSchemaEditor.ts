@@ -2981,7 +2981,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const copyVarBtn = append(outVarInputWrap, $('button', {
 							type: 'button',
 							style: 'padding: 3px 7px; font-size: 10px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05); color: #cbd5e1; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;',
-							title: 'Copy variable name to clipboard for use in Python steps or Prompts'
+							title: 'Copy the Variable Name to use in Python steps or prompts'
 						}));
 						append(copyVarBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 10px;' }));
 						append(copyVarBtn, $('span', {}, 'Copy'));
@@ -3070,7 +3070,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							outputVarInput.style.cssText = 'flex: 1 1 160px;';
 							outputVarAutoBadge.classList.add('acc-btn', 'acc-btn-small', 'acc-auto-btn');
 							copyVarBtn.classList.add('acc-icon-btn', `${accSettingsPrefix}-copy-var`);
-							copyVarBtn.setAttribute('aria-label', 'Copy variable name');
+							copyVarBtn.setAttribute('aria-label', 'Copy Variable Name');
 							const copyText = copyVarBtn.lastElementChild;
 							if (copyText) {
 								copyText.classList.add(ACC_HIDDEN_CLASS);
