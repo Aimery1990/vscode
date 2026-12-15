@@ -7044,7 +7044,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 										'pythonResult', 'pythonOutput', 'lastResolvedUrl', 'lastExecutedUrl',
 										'httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders',
 										'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs',
-										'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput'
+										'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'lastAiAgentRun'
 									];
 									for (const rk of runtimeOnlyKeys) {
 										if (Reflect.get(srcComp, rk) !== undefined) {

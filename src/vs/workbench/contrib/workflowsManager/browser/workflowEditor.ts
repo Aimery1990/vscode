@@ -270,6 +270,8 @@ interface IWfComponent extends ICustomField {
 	lastExecutionDurationMs?: unknown;
 	lastExecutedAt?: unknown;
 	lastExecutionExitCode?: unknown;
+	/** CI-168: an AI Agent node's last run record. */
+	lastAiAgentRun?: unknown;
 	lastSentPrompt?: unknown;
 	pythonStructuredData?: unknown;
 	structuredData?: unknown;
@@ -1693,8 +1695,9 @@ export class WorkflowEditor extends EditorPane {
 						(s.component?.id && s.component.id === srcComp.id)
 					);
 					if (dstStep) {
-						if (srcComp.type === 'voice_note' || dstStep.component?.type === 'voice_note') {
-							// Voice Note is commentary-only and never executed; preserve recorded audioDataUrl intact
+						if ((srcComp.type === 'voice_note' || dstStep.component?.type === 'voice_note') && !dstStep.component) {
+							// Voice Note: preserve recorded audioDataUrl intact (CI-168: its run telemetry below is still merged, so
+							// its component settings show the last run; the telemetry keys never include the audio)
 							continue;
 						}
 						if (dstStep.component) {
@@ -1705,7 +1708,7 @@ export class WorkflowEditor extends EditorPane {
 								'pythonResult', 'pythonOutput', 'lastResolvedUrl', 'lastExecutedUrl',
 								'httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders',
 								'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs',
-								'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'debugPromptOutput'
+								'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'debugPromptOutput', 'lastAiAgentRun'
 							];
 							for (const rk of runtimeOnlyKeys) {
 								const runtimeValue: unknown = Reflect.get(srcComp, rk);
@@ -4640,6 +4643,7 @@ export class WorkflowEditor extends EditorPane {
 			delete comp.lastExecutionDurationMs;
 			delete comp.lastExecutedAt;
 			delete comp.lastExecutionExitCode;
+			delete comp.lastAiAgentRun;
 			delete comp.lastExecutionInputs;
 			delete comp.lastSentPrompt;
 			delete comp.pythonOutput;
@@ -18387,6 +18391,7 @@ export class WorkflowEditor extends EditorPane {
 			delete compAny.lastExecutionDurationMs;
 			delete compAny.lastExecutedAt;
 			delete compAny.lastExecutionExitCode;
+			delete compAny.lastAiAgentRun;
 		}
 		const varNames = this._extractStepVariableNames(clonedStep);
 		const sourceVars: Array<{ name: string; initialValue: string; expression?: string }> = [];
@@ -18625,6 +18630,7 @@ export class WorkflowEditor extends EditorPane {
 			delete compAny.lastExecutionDurationMs;
 			delete compAny.lastExecutedAt;
 			delete compAny.lastExecutionExitCode;
+			delete compAny.lastAiAgentRun;
 		}
 
 		const varNames = this._extractStepVariableNames(clonedStep);

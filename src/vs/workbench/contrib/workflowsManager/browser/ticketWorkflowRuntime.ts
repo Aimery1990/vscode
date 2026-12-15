@@ -57,6 +57,7 @@ import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, create
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
+import { compactAiAgentRecordForNode } from '../../aiAgent/common/aiAgentOutput.js';
 import { isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
@@ -334,6 +335,8 @@ export interface IRuntimeCustomField extends ICustomField {
 	lastExecutionOutput?: unknown;
 	lastExecutionDurationMs?: number;
 	lastExecutionExitCode?: number;
+	/** CI-168: an AI Agent node's last run record (shown in the node's component settings). */
+	lastAiAgentRun?: IAiAgentRunRecord;
 	lastExecutedUrl?: string;
 	lastExecutedAt?: string;
 	lastQueryRows?: unknown;
@@ -4425,6 +4428,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 				case 'ai_agent': {
 					// CI-140: the same AI Agent run as in a ticket run (no ticket: changes need the "Whole workspace" scope)
+					// CI-168: nothing of an earlier run stays when this one fails before it starts
+					delete field.lastAiAgentRun;
+					delete field.lastExecutionLog;
 					let nodeWorkspace: URI | undefined;
 					try {
 						nodeWorkspace = await this.workspacesExplorerService.findWorkspaceRootUri(wsUri);
@@ -4440,6 +4446,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const traceLines = agentRun.record.trace.map(t => `Step ${t.step} · ${t.kind === 'tool' ? `Used tool: ${t.tool}` : t.kind === 'blocked' ? `Not allowed: ${t.tool}` : t.kind === 'notice' ? `Note: ${t.text}` : t.kind === 'thinking' ? `Thinking: ${(t.text || '').slice(0, 160)}` : (t.text || '').slice(0, 160)}`);
 					const changeLines = (agentRun.record.changes ?? []).map(ch => `Changed · ${ch.kind} ${ch.id}${ch.title ? ` "${ch.title}"` : ''}${ch.what ? `: ${ch.what}` : ''}`);
 					field.lastExecutionLog = [`>>> AI Agent "${fieldLabel}": ${summarizeAiAgentRun(agentRun.record)}`, ...traceLines, ...changeLines, ...agentRun.record.notices.map(n => `Note: ${n}`), '', typeof agentRun.output === 'string' ? agentRun.output : JSON.stringify(agentRun.output, null, 2)].join('\n');
+					// CI-168: the run record, shown in the node's component settings (Output area)
+					field.lastAiAgentRun = compactAiAgentRecordForNode(agentRun.record);
 					stepDetails = aiAgentStepDetails(agentRun.record);
 					if (agentRun.error) {
 						stepDetails.error = agentRun.error;
@@ -5309,13 +5317,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				field.lastExecutionStatus = 'success';
 				field.lastExecutionDurationMs = durationMs;
 				field.lastExecutedAt = executedAt;
-				field.lastExecutionLog = `[Failed (ignored)]: ${errMsg}`;
+				const ignoredAgentLog = fieldType === 'ai_agent' && typeof field.lastExecutionLog === 'string' && field.lastExecutionLog.startsWith('>>> AI Agent ') ? field.lastExecutionLog : '';
+				field.lastExecutionLog = `[Failed (ignored)]: ${errMsg}${ignoredAgentLog ? `\n${ignoredAgentLog}` : ''}`;
 				return { fieldId: field.id, fieldLabel, fieldType, output: ignoredOutput, status: 'success', failureIgnored: true, error: errMsg, durationMs, details: stepDetails };
 			}
 			field.lastExecutionStatus = 'failed';
 			field.lastExecutionDurationMs = durationMs;
 			field.lastExecutedAt = executedAt;
-			field.lastExecutionLog = `[Execution Error]: ${errMsg}`;
+			// CI-168: an AI Agent keeps its step log below the error
+			const agentLog = fieldType === 'ai_agent' && typeof field.lastExecutionLog === 'string' && field.lastExecutionLog.startsWith('>>> AI Agent ') ? field.lastExecutionLog : '';
+			field.lastExecutionLog = `[Execution Error]: ${errMsg}${agentLog ? `\n${agentLog}` : ''}`;
 			if (fieldType === 'python') {
 				field.pythonOutput = `[Execution Error]: ${errMsg}`;
 			}

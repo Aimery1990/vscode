@@ -308,7 +308,9 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		model: str(obj.model),
 		provider: str(obj.provider),
 		error: str(obj.error),
-		changes: Array.isArray(obj.changes) ? (obj.changes as unknown[]).filter((c): c is IAiAgentChange => isRecord(c) && typeof c.kind === 'string' && typeof c.id === 'string') : []
+		changes: Array.isArray(obj.changes) ? (obj.changes as unknown[]).filter((c): c is IAiAgentChange => isRecord(c) && typeof c.kind === 'string' && typeof c.id === 'string') : [],
+		// CI-168: the card's Output area says "Goal not reached"
+		...(obj.goalNotReached === true ? { goalNotReached: true } : {})
 	};
 }
 

@@ -14,6 +14,8 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
+import { aiAgentRunStatus, formatAiAgentLog, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
+import { renderRunLog } from './componentOutputView.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
@@ -463,6 +465,14 @@ export interface IAiAgentRunViewState {
 	readonly record?: IAiAgentRunRecord;
 	/** CI-141: what the running run changed so far (a finished run: `record.changes`). */
 	readonly changes?: readonly IAiAgentChange[];
+	/** CI-168: the step log text of a workflow node run (Copy log; shown when the record has no steps). */
+	readonly logText?: string;
+	/** CI-168: the tools used, when the record has no steps (runs from before CI-168). */
+	readonly toolsUsed?: readonly string[];
+	/** CI-168: the sentence of a card that never ran (by place: ticket, workflow node, template designer). */
+	readonly emptyHint?: string;
+	/** CI-168: the card title (first line of Copy log). */
+	readonly title?: string;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -570,7 +580,9 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	if (state.running) {
 		statusPill = accPill('Running', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
 	} else if (rec) {
-		statusPill = accPill(done ? 'Done' : (rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason)), done ? 'success' : 'warning', done ? Codicon.check : Codicon.warning, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason });
+		// CI-168: Succeeded / Failed / Goal not reached / Stopped at limit / Stopped
+		const st = aiAgentRunStatus(rec);
+		statusPill = accPill(st.label, done ? 'success' : 'warning', done ? Codicon.check : (st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
 	} else {
 		statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
 	}
@@ -591,6 +603,11 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			append(statusRow, $(`span${ThemeIcon.asCSSSelector(Codicon.loading)}.codicon-modifier-spin`, { 'aria-hidden': 'true' }));
 		}
 		append(statusRow, $('span.ai-agent-status-text', undefined, statusText));
+		// CI-168: the tools the run used
+		const tools = state.running ? toolsUsedOfTrace(state.trace) : (rec!.trace.length ? toolsUsedOfTrace(rec!.trace) : (state.toolsUsed ?? []));
+		if (tools.length) {
+			append(section, $('div.ai-agent-tools-used', { style: `${HINT_STYLE} word-break: break-word;` }, `Tools used: ${tools.join(', ')}`));
+		}
 	}
 	if (rec && !done) {
 		renderRunError(section, rec);
@@ -603,7 +620,7 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	} else if (rec) {
 		append(box, accOutputPlaceholder(done ? 'The agent gave an empty answer.' : 'No answer: the run did not finish. See the error above.'));
 	} else {
-		const empty = append(box, accOutputPlaceholder(AI_AGENT_NO_ANSWER_TEXT));
+		const empty = append(box, accOutputPlaceholder(state.emptyHint ?? AI_AGENT_NO_ANSWER_TEXT));
 		empty.classList.add('ai-agent-run-empty');
 		return;
 	}
@@ -621,7 +638,12 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	if (trace.length > 0) {
 		const steps = append(root, $('details.ai-agent-steps', { ...(state.running ? { open: '' } : {}) })) as HTMLDetailsElement;
 		const callCount = trace.filter(t => t.kind === 'tool' || t.kind === 'blocked').length;
-		append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600;' }, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`));
+		const stepsSummary = append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }, $('span', undefined, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`)));
+		if (rec) {
+			// CI-168: Copy log copies the whole step log (every step with its arguments and result)
+			const copyLog = append(stepsSummary, accButton('Copy log', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-copy-log' })) as HTMLButtonElement;
+			copyLog.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(state.logText && !rec.trace.length ? state.logText : formatAiAgentLog(rec, state.title)); };
+		}
 		const list = append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
 		for (const t of trace) {
 			const head = stepTitle(t);
@@ -643,5 +665,8 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 				copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(t.text || ''); };
 			}
 		}
+	} else if (rec && state.logText) {
+		// CI-168: a workflow node run from before CI-168 kept only its step log text
+		renderRunLog(root, state.logText, onCopy, 'ai-agent');
 	}
 }

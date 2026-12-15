@@ -21,7 +21,7 @@ export const CANVAS_RUNTIME_ONLY_KEYS: ReadonlySet<string> = new Set([
 	'lastExecutionStatus', 'lastExecutionDurationMs', 'lastExecutedAt', 'lastExecutionOutput', 'lastExecutionLog', 'lastExecutionInputs',
 	'pythonResult', 'pythonOutput', 'lastResolvedUrl', 'lastExecutedUrl',
 	'httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders', 'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs',
-	'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'debugPromptOutput'
+	'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'debugPromptOutput', 'lastAiAgentRun'
 ]);
 
 /** Voice Note audio keys: inline in a workflow canvas, a file reference in a Sub-Workflow ticket (CI-89). Not compared. */

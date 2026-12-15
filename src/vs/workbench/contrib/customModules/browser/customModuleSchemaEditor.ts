@@ -82,7 +82,10 @@ import { SHELL_CONFIG_KEYS, pickShellConfig, shellMainOutput } from '../common/s
 import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
-import { IAiAgentModelChoice, renderAiAgentConfigForm } from './aiAgentComponentView.js';
+import { IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
+import { aiAgentRunOfNode, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
+import { buildComponentOutputModel } from '../common/componentOutputModel.js';
+import { renderComponentOutputView } from './componentOutputView.js';
 import { renderUndefinedVariablesWarning } from './undefinedVariablesWarning.js';
 import { addVariablesToInputs, findUndefinedCardVariables, ICardUndefinedVariables, inputCandidateNames, usedByMap } from '../common/selfContainedInputs.js';
 import { AI_AGENT_CONFIG_KEYS, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
@@ -107,6 +110,12 @@ import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
  * Transient, in-memory execution state that the editor / workflow runtime attaches to a field.
  * It is not part of the persisted schema (it is stripped before saving).
  */
+/**
+ * CI-168: node component types whose settings have no output view of their own; they show the shared Output area
+ * (status, when, how long, the value, the error, the run log, Copy / Copy log).
+ */
+const NODE_SHARED_OUTPUT_TYPES: ReadonlySet<string> = new Set(['check', 'ssh', 'tts', 'media_player', 'voice_note', 'button_group']);
+
 interface ICustomFieldRuntimeState {
 	lastSentPrompt?: string;
 	lastExecutionLog?: string;
@@ -115,6 +124,8 @@ interface ICustomFieldRuntimeState {
 	lastExecutionStatus?: string;
 	lastExecutionDurationMs?: number;
 	lastExecutionExitCode?: number;
+	/** CI-168: an AI Agent node's last run record. */
+	lastAiAgentRun?: unknown;
 	lastExecutedAt?: string;
 	lastQueryRows?: Record<string, unknown>[];
 	previousLabels?: string[];
@@ -670,6 +681,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					delete (f as IRuntimeCustomField).lastExecutionDurationMs;
 					delete (f as IRuntimeCustomField).lastExecutedAt;
 					delete (f as IRuntimeCustomField).lastExecutionExitCode;
+					delete (f as IRuntimeCustomField).lastAiAgentRun;
 					delete f.pythonOutput;
 					delete f.pythonResult;
 					delete (f as IRuntimeCustomField).pythonStructuredData;
@@ -1902,6 +1914,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			delete (clonedField as IRuntimeCustomField).lastExecutionDurationMs;
 			delete (clonedField as IRuntimeCustomField).lastExecutedAt;
 			delete (clonedField as IRuntimeCustomField).lastExecutionExitCode;
+			delete (clonedField as IRuntimeCustomField).lastAiAgentRun;
 			if (clonedField.type === 'table' && (clonedField.tableDbEngine || 'sqlite') === 'sqlite' && clonedField.tableDbPath && clonedField.tableDbPath.trim()) {
 				clonedField.tableRows = [];
 			}
@@ -1969,6 +1982,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			delete (newField as IRuntimeCustomField).lastExecutionDurationMs;
 			delete (newField as IRuntimeCustomField).lastExecutedAt;
 			delete (newField as IRuntimeCustomField).lastExecutionExitCode;
+			delete (newField as IRuntimeCustomField).lastAiAgentRun;
 			if (newField.type === 'table' && (newField.tableDbEngine || 'sqlite') === 'sqlite' && newField.tableDbPath && newField.tableDbPath.trim()) {
 				newField.tableRows = [];
 			}
@@ -2755,6 +2769,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							delete (clonedField as IRuntimeCustomField).lastExecutionDurationMs;
 							delete (clonedField as IRuntimeCustomField).lastExecutedAt;
 							delete (clonedField as IRuntimeCustomField).lastExecutionExitCode;
+							delete (clonedField as IRuntimeCustomField).lastAiAgentRun;
 							delete clonedField.pythonOutput;
 							delete clonedField.pythonResult;
 
@@ -4383,6 +4398,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}, { cardChoices, modelChoices, defaultModelLabel, inWorkflowNode: this.input instanceof CustomModuleSchemaEditorInput && !!this.input.isFlowchartNodeMode, cardTitle: field.label || field.id });
 					};
 					renderAgentForm([], undefined);
+					// CI-168: the Output area (the same view as the ticket card): the node's last run, or how to get one
+					const agentOutPanel = append(fieldCard, accPanel('ai-agent-node-output acc-settings-test'));
+					agentOutPanel.setAttribute('data-output-place', isFlowchartNodeMode ? 'node' : 'template');
+					const nodeAgentRun = isFlowchartNodeMode ? aiAgentRunOfNode(field as IRuntimeCustomField) : undefined;
+					renderAiAgentRunView(agentOutPanel, {
+						running: false, maxSteps: Number(field.agentMaxSteps) || 20, trace: [], notices: [],
+						record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed,
+						emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'], title: field.label || field.id
+					}, text => {
+						this._clipboardService.writeText(text);
+						this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
+					});
 					void (async () => {
 						try {
 							const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));
@@ -16264,6 +16291,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						this._syncDraft();
 						await this._persistCurrentModule();
 					};
+				}
+
+				// CI-168: a workflow node component without an output view of its own gets the shared Output area (its last run)
+				if (isFlowchartNodeMode && NODE_SHARED_OUTPUT_TYPES.has(field.type)) {
+					const outPanel = append(fieldCard, accPanel('component-node-output acc-settings-test'));
+					outPanel.setAttribute('data-output-type', field.type);
+					renderComponentOutputView(outPanel, buildComponentOutputModel(field as IRuntimeCustomField, 'node'), {
+						onCopy: text => {
+							this._clipboardService.writeText(text);
+							this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
+						}
+					});
 				}
 
 				// UI-80 (group C): the configuration boxes of an input / data-entry / display component become sections

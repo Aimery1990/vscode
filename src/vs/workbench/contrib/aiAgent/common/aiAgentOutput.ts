@@ -1,0 +1,182 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { AgentStopReason } from './agentLoop.js';
+import { IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
+import { AI_AGENT_CHANGE_GROUPS } from './aiAgentChanges.js';
+
+/*
+ * CI-168: what the AI Agent card's Output area shows, the same on the ticket page, in a workflow node's component
+ * settings and in the template designer:
+ * - the status in plain words (Succeeded / Failed / Goal not reached / Stopped at limit / Stopped);
+ * - the tools the run used;
+ * - the full step log (Copy log copies all of it);
+ * - the run record of a workflow node (kept on the node component as `lastAiAgentRun`, trace entries shortened), or one
+ *   rebuilt from the node's lastExecution* values of runs from before CI-168.
+ */
+
+/** The node component key that keeps the last AI Agent run record of a workflow node (run state, never a setting). */
+export const AI_AGENT_NODE_RUN_KEY = 'lastAiAgentRun';
+
+/** Where an Output area is shown; decides the sentence of a card that never ran. */
+export type OutputPlace = 'ticket' | 'node' | 'template';
+
+/** One sentence on how to get a result, by place. */
+export const OUTPUT_EMPTY_HINTS: Readonly<Record<OutputPlace, string>> = {
+	ticket: 'Not run yet. Run this card (Run) or the whole ticket to see its result here.',
+	node: 'Not run yet. Run this node or the whole workflow to see its result here.',
+	template: 'No run in the template designer. Run the card on a ticket, or the node in a workflow, to see its result there.'
+};
+
+export type AiAgentRunState = 'succeeded' | 'failed' | 'goal_not_reached' | 'limit' | 'stopped';
+
+/** The run's status in plain words. */
+export function aiAgentRunStatus(rec: Pick<IAiAgentRunRecord, 'stopReason' | 'goalNotReached' | 'error'>): { readonly state: AiAgentRunState; readonly label: string } {
+	const reason: AgentStopReason = rec.stopReason;
+	if (reason === 'done' && !rec.goalNotReached) {
+		return { state: 'succeeded', label: 'Succeeded' };
+	}
+	if (rec.goalNotReached || (reason === 'error' && /(did not|could not) reach (its|the) goal|goal (was )?not reached/i.test(rec.error || ''))) {
+		return { state: 'goal_not_reached', label: 'Goal not reached' };
+	}
+	if (reason === 'max_steps' || reason === 'timeout' || reason === 'token_budget') {
+		return { state: 'limit', label: 'Stopped at limit' };
+	}
+	if (reason === 'cancelled') {
+		return { state: 'stopped', label: 'Stopped' };
+	}
+	return { state: 'failed', label: 'Failed' };
+}
+
+/** The tools the run called, in first-use order, e.g. ["anyagent_list_workspaces", "anyagent_get_ticket_data ×2"]. */
+export function toolsUsedOfTrace(trace: readonly IAiAgentTraceEntry[]): string[] {
+	const counts = new Map<string, number>();
+	for (const t of trace) {
+		if ((t.kind === 'tool' || t.kind === 'blocked') && t.tool) {
+			counts.set(t.tool, (counts.get(t.tool) ?? 0) + 1);
+		}
+	}
+	return [...counts].map(([tool, n]) => n > 1 ? `${tool} ×${n}` : tool);
+}
+
+function traceLine(t: IAiAgentTraceEntry): string {
+	switch (t.kind) {
+		case 'tool': return `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}`;
+		case 'blocked': return `Step ${t.step} · Not allowed: ${t.tool}`;
+		case 'thinking': return `Step ${t.step} · Thinking:`;
+		case 'notice': return 'Note:';
+		case 'text': return `Step ${t.step} · Said:`;
+	}
+}
+
+/**
+ * The full step log of a run as text (Copy log): a summary line, every step with its arguments and result, what it
+ * changed, the notes and the error. Nothing is shortened here beyond what the record keeps.
+ */
+export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string): string {
+	const status = aiAgentRunStatus(rec);
+	const lines: string[] = [];
+	lines.push(`AI Agent${title ? ` "${title}"` : ''}: ${status.label} · ${rec.steps} step${rec.steps === 1 ? '' : 's'} · ${rec.toolCalls} tool call${rec.toolCalls === 1 ? '' : 's'} · ${Math.round(rec.durationMs / 1000)} s${rec.model ? ` · ${rec.model}` : ''}${rec.lastExecuted ? ` · Ran: ${rec.lastExecuted}` : ''}`);
+	for (const t of rec.trace) {
+		lines.push(traceLine(t));
+		if (t.args) {
+			lines.push(`  Arguments: ${t.args}`);
+		}
+		if (t.text) {
+			lines.push(...t.text.split('\n').map(l => `  ${l}`));
+		}
+	}
+	const changes = rec.changes ?? [];
+	if (changes.length) {
+		lines.push('What it changed:');
+		for (const g of AI_AGENT_CHANGE_GROUPS) {
+			for (const ch of changes.filter(c => c.kind === g.kind)) {
+				lines.push(`  ${g.label}: ${ch.id}${ch.title ? ` "${ch.title}"` : ''}${ch.what ? ` (${ch.what})` : ''}`);
+			}
+		}
+	}
+	for (const n of rec.notices) {
+		lines.push(`Note: ${n}`);
+	}
+	if (rec.error) {
+		lines.push(`Error: ${rec.error}`);
+	}
+	return lines.join('\n');
+}
+
+const NODE_TRACE_TEXT_LIMIT = 1000;
+const NODE_TRACE_MAX = 200;
+
+/** The record a workflow node keeps (`lastAiAgentRun`): the same record, trace texts shortened so the canvas file stays small. */
+export function compactAiAgentRecordForNode(rec: IAiAgentRunRecord): IAiAgentRunRecord {
+	const cut = (s: string | undefined) => s !== undefined && s.length > NODE_TRACE_TEXT_LIMIT ? `${s.slice(0, NODE_TRACE_TEXT_LIMIT)}… [cut]` : s;
+	const trace = rec.trace.slice(-NODE_TRACE_MAX).map(t => ({ ...t, ...(t.args !== undefined ? { args: cut(t.args) } : {}), ...(t.text !== undefined ? { text: cut(t.text) } : {}) }));
+	return { ...rec, trace };
+}
+
+/** Run-state values of a workflow node component (the ones the runtime writes). */
+export interface INodeRunValues {
+	readonly lastExecutionStatus?: string;
+	readonly lastExecutionOutput?: unknown;
+	readonly lastExecutionLog?: unknown;
+	readonly lastExecutionDurationMs?: unknown;
+	readonly lastExecutedAt?: unknown;
+	readonly lastAiAgentRun?: unknown;
+}
+
+/** "[Execution Error]: msg" / "[Failed (ignored)]: msg" of a node log: the error message, else undefined. */
+export function nodeLogError(log: unknown): string | undefined {
+	const s = typeof log === 'string' ? log : '';
+	const m = s.match(/^\[(?:Execution Error|Failed \(ignored\)|Run Error)\]:\s*([\s\S]*)$/);
+	if (!m) {
+		return undefined;
+	}
+	// CI-168: an AI Agent failure keeps its step log after the error (">>> AI Agent ..." line)
+	const cutAt = m[1].search(/\n>>> AI Agent /);
+	return (cutAt >= 0 ? m[1].slice(0, cutAt) : m[1]).trim();
+}
+
+/**
+ * The AI Agent run of a workflow node component: its stored record (`lastAiAgentRun`), else one rebuilt from the
+ * lastExecution* values (runs from before CI-168: status, answer, duration, time, the summary line of the log).
+ * `log` is the node's step log text (lastExecutionLog) when there is one. Undefined when the node never ran.
+ */
+export function aiAgentRunOfNode(comp: INodeRunValues): { readonly record: IAiAgentRunRecord; readonly log?: string; readonly toolsUsed: string[] } | undefined {
+	const log = typeof comp.lastExecutionLog === 'string' && comp.lastExecutionLog.trim() ? comp.lastExecutionLog : undefined;
+	const stored = pickAiAgentRunRecord(comp.lastAiAgentRun);
+	const status = comp.lastExecutionStatus;
+	if (stored) {
+		// an "Ignore error" run, a failure after the record or a Stop: the node status wins when it says failed
+		const err = nodeLogError(log);
+		if (status === 'failed' && stored.stopReason === 'done' && err) {
+			return { record: { ...stored, stopReason: 'error', error: err }, log, toolsUsed: toolsUsedOfTrace(stored.trace) };
+		}
+		return { record: stored, log, toolsUsed: toolsUsedOfTrace(stored.trace) };
+	}
+	if (status !== 'success' && status !== 'failed') {
+		return undefined;
+	}
+	const head = (log ?? '').match(/>>> AI Agent "[^"]*": (\d+) steps?, (\d+) tool calls?(?: \(([^)]*)\))?/);
+	const durationMs = Number(comp.lastExecutionDurationMs);
+	const error = status === 'failed' ? (nodeLogError(log) ?? 'The node failed; no error message was kept.') : undefined;
+	// the summary line names the tools as "a, b x2"
+	const toolsUsed = (head?.[3] ?? '').split(',').map(s => s.trim()).filter(Boolean).map(t => t.replace(/ x(\d+)$/, ' ×$1'));
+	return {
+		record: {
+			output: status === 'success' ? comp.lastExecutionOutput : '',
+			trace: [],
+			usage: { input: 0, output: 0, total: Number((log ?? '').match(/, (\d+) tokens/)?.[1] ?? 0) },
+			stopReason: status === 'success' ? 'done' : 'error',
+			notices: [],
+			lastExecuted: typeof comp.lastExecutedAt === 'string' ? comp.lastExecutedAt : '',
+			steps: Number(head?.[1] ?? 0),
+			toolCalls: Number(head?.[2] ?? 0),
+			durationMs: Number.isFinite(durationMs) ? durationMs : 0,
+			error,
+			changes: []
+		},
+		log,
+		toolsUsed
+	};
+}

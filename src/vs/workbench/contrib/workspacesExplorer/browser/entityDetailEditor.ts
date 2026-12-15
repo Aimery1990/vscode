@@ -86,6 +86,9 @@ import { TicketMentionController } from './ticketMentionChips.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
 import { AI_AGENT_SETTINGS_TITLE, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
+import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
+import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
 import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
@@ -2956,6 +2959,7 @@ export class EntityDetailEditor extends EditorPane {
 		}
 		const rows = Array.from(body.children).filter((el): el is HTMLElement => isHTMLElement(el) && el.classList.contains('component-config-row'));
 		const pre = Array.from(body.children).find((el): el is HTMLElement => isHTMLElement(el) && el.tagName === 'PRE');
+		const outputMount = Array.from(body.children).find((el): el is HTMLElement => isHTMLElement(el) && el.classList.contains('component-config-output-mount'));
 		for (const row of rows) {
 			row.classList.add('acc-adopt-config-row');
 			row.style.cssText = '';
@@ -2979,6 +2983,10 @@ export class EntityDetailEditor extends EditorPane {
 			pre.classList.add('acc-output');
 			pre.style.cssText = 'margin: 0;';
 			sections.push(accDivider(), accSection('component-config-output', ...accSectionHeader('Last output'), pre));
+		}
+		if (outputMount) {
+			// CI-168: the shared Output area
+			sections.push(accDivider(), outputMount);
 		}
 		body.replaceWith(...sections);
 	}
@@ -19857,7 +19865,7 @@ ${rawErr}
 				renderAiAgentRunView(runMount, running && live ? {
 					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, startedAt: live.startedAt,
 					trace: live.trace, notices: live.notices, streamingText: live.text, changes: live.changes
-				} : { running: false, maxSteps, trace: [], notices: [], record }, copy, change => { void this._openAiAgentChange(change); });
+				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel }, copy, change => { void this._openAiAgentChange(change); });
 			};
 			showRun();
 			if (key) {
@@ -26592,10 +26600,20 @@ ${rawErr}
 							$('span', { style: 'flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-family: var(--vscode-editor-font-family, monospace);' }, textOf(shown.length > 300 ? shown.slice(0, 300) + '...' : shown))
 						));
 					}
-					let lastOutput = '';
-					if (v !== undefined && v !== null && v !== '') {
-						lastOutput = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
-					}
+					// CI-168: the shared Output area (status, value, error, Copy) instead of a cut "Last output" text
+					const outputMount = $('div.component-config-output-mount');
+					renderComponentOutputView(outputMount, buildComponentOutputModel({
+						lastExecutionStatus: lastStepRes ? (lastStepRes.failureIgnored ? 'success' : lastStepRes.status) : undefined,
+						lastExecutionDurationMs: lastStepRes?.durationMs,
+						lastExecutionLog: lastStepRes?.failureIgnored && lastStepRes.error ? `[Failed (ignored)]: ${lastStepRes.error}` : undefined,
+						error: lastStepRes?.error,
+						ticketValue: v
+					}, 'ticket'), {
+						onCopy: text => {
+							this._clipboardService.writeText(text);
+							this._notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
+						}
+					});
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card component-config-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': fType },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
@@ -26607,10 +26625,7 @@ ${rawErr}
 						$('div.component-config-body', { style: 'display: flex; flex-direction: column; gap: 6px; padding: 4px 0;' },
 							$('div', { style: 'font-size: 11px; opacity: 0.7;' }, spec.purpose || ''),
 							...(settingRows.length ? settingRows : [$('div', { style: 'font-size: 11px; opacity: 0.55; font-style: italic;' }, 'No settings yet: configure the component (gear icon of a Freestyle ticket, or the template designer).')]),
-							...(lastOutput ? [
-								$('div', { style: 'font-size: 10.5px; font-weight: 700; opacity: 0.7; text-transform: uppercase; margin-top: 4px;' }, 'Last output'),
-								$('pre', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto;' }, textOf(lastOutput.length > 4000 ? lastOutput.slice(0, 4000) + '...' : lastOutput))
-							] : [])
+							outputMount
 						)
 					))));
 				} else {

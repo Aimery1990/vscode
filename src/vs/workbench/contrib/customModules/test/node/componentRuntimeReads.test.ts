@@ -15,7 +15,7 @@ import { getComponentProps, getComponentSpec } from '../../common/componentRegis
 const RUN_STATE_KEYS = new Set([
 	'id', 'label', 'type',
 	'lastExecutedAt', 'lastExecutedUrl', 'lastExecutionLog', 'lastExecutionStatus', 'lastExecutionOutput',
-	'lastExecutionDurationMs', 'lastExecutionExitCode', 'lastSentPrompt', 'lastQueryRows', 'ttsLastAudioPath', 'ttsLastCacheKey'
+	'lastExecutionDurationMs', 'lastExecutionExitCode', 'lastSentPrompt', 'lastQueryRows', 'ttsLastAudioPath', 'ttsLastCacheKey', 'lastAiAgentRun'
 ]);
 
 /**
