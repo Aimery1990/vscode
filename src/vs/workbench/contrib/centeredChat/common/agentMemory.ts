@@ -48,6 +48,8 @@ export const MEMORY_LIST_TOOL_ID = 'anyagent_memory_list';
 export const MEMORY_READ_TOOL_ID = 'anyagent_memory_read';
 export const MEMORY_WRITE_TOOL_ID = 'anyagent_memory_write';
 export const MEMORY_TOOL_IDS: readonly string[] = [MEMORY_LIST_TOOL_ID, MEMORY_READ_TOOL_ID, MEMORY_WRITE_TOOL_ID];
+/** CI-162 (ANYAG-0708): searches the saved Agent Central chats (read only). */
+export const CHAT_HISTORY_SEARCH_TOOL_ID = 'anyagent_search_chat_history';
 
 export interface IMemoryRecord {
 	readonly scope: MemoryScope;
@@ -311,6 +313,68 @@ export function closeMemoryNames(wanted: string, names: readonly string[]): stri
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// CI-162: a memory change made by the AI in a chat, kept with the answer so the user can Undo it (also after a restart)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** One memory write of an Agent Central answer: what the chat's "Memory updated" line shows and what Undo needs. */
+export interface IMemoryChange {
+	readonly scope: MemoryScope;
+	/** The scope folder (absolute path) the memory is in. */
+	readonly folder: string;
+	readonly name: string;
+	readonly done: 'added' | 'updated' | 'deleted';
+	/** The memory file before the change (undefined when it was added). */
+	readonly before?: string;
+	/** The memory file after the change (undefined when it was deleted). */
+	readonly after?: string;
+	/** When it was written (ms). */
+	readonly at: number;
+	/** The workspace of a Workspace memory (for the Memory panel). */
+	readonly workspaceId?: string;
+	/** Set once the user clicked Undo. */
+	undone?: boolean;
+}
+
+/** Text endings do not count when a file is compared with the saved copy. */
+function sameFileText(a: string | undefined, b: string | undefined): boolean {
+	return (a ?? '').replace(/\r\n/g, '\n').trimEnd() === (b ?? '').replace(/\r\n/g, '\n').trimEnd();
+}
+
+/**
+ * CI-162: what Undo does for a change, given the memory file as it is now (`current`, undefined when it does not exist):
+ * added -> delete the file; updated -> write the old file back; deleted -> write the old file back. Refused when the file
+ * is no longer what the change left (someone changed it since: Undo would lose that), or when the old text is missing.
+ */
+export function planMemoryUndo(change: Pick<IMemoryChange, 'name' | 'done' | 'before' | 'after'>, current: string | undefined): { ok: true; action: 'delete' } | { ok: true; action: 'write'; text: string } | { ok: false; error: string } {
+	const changedSince = `The memory "${change.name}" was changed again after this, so Undo would lose the newer change. Open it in the Memory panel to change it by hand.`;
+	if (change.done === 'added') {
+		if (current === undefined) {
+			return { ok: false, error: `The memory "${change.name}" is already gone. Nothing to undo.` };
+		}
+		return sameFileText(current, change.after) ? { ok: true, action: 'delete' } : { ok: false, error: changedSince };
+	}
+	if (typeof change.before !== 'string' || !change.before.trim()) {
+		return { ok: false, error: `The old text of the memory "${change.name}" was not kept, so this change cannot be undone.` };
+	}
+	if (change.done === 'updated') {
+		if (current === undefined) {
+			return { ok: false, error: `The memory "${change.name}" was deleted after this change. Nothing to undo.` };
+		}
+		return sameFileText(current, change.after) ? { ok: true, action: 'write', text: change.before } : { ok: false, error: changedSince };
+	}
+	if (change.done === 'deleted') {
+		return current === undefined ? { ok: true, action: 'write', text: change.before } : { ok: false, error: `A memory named "${change.name}" exists again, so the deleted one is not put back over it.` };
+	}
+	return { ok: false, error: `Unknown change "${String(change.done)}".` };
+}
+
+/** The words of the chat's line for a change: "added to User memory", "updated in Workspace memory", ... */
+export function describeMemoryChange(change: Pick<IMemoryChange, 'scope' | 'done'>): string {
+	const where = change.scope === 'user' ? 'User memory' : 'Workspace memory';
+	return change.done === 'added' ? `added to ${where}` : change.done === 'updated' ? `updated in ${where}` : `deleted from ${where}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The store: one scope folder
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -337,7 +401,11 @@ export interface IMemoryWriteRequest {
 }
 
 export type MemoryWriteResult =
-	| { readonly ok: true; readonly done: 'added' | 'updated' | 'deleted'; readonly memory: IMemoryRecord; readonly indexFile: string; readonly note?: string }
+	| {
+		readonly ok: true; readonly done: 'added' | 'updated' | 'deleted'; readonly memory: IMemoryRecord; readonly indexFile: string; readonly note?: string;
+		/** CI-162: the memory file as it was before (undefined: there was none) and as it is now (undefined: deleted). */
+		readonly before?: string; readonly after?: string;
+	}
 	| { readonly ok: false; readonly error: string; readonly closeNames?: readonly string[] };
 
 /** The memories of one scope folder. */
@@ -431,9 +499,10 @@ export class MemoryFolderStore {
 				const close = closeMemoryNames(name, (await this.list()).map(m => m.name));
 				return { ok: false, error: `No ${this.scope} memory named "${name}". Nothing was deleted.${close.length ? ` Close names: ${close.join(', ')}.` : ''}`, closeNames: close };
 			}
+			const before = await this.files.readText(this.fileOf(name));
 			await this.files.delete(this.fileOf(name));
 			await this.rebuildIndex();
-			return { ok: true, done: 'deleted', memory: existing, indexFile: this.indexFile.fsPath };
+			return { ok: true, done: 'deleted', memory: existing, indexFile: this.indexFile.fsPath, before };
 		}
 		if (req.action !== 'add' && req.action !== 'update') {
 			return { ok: false, error: `Unknown action "${String(req.action)}". Use add, update or delete.` };
@@ -469,10 +538,35 @@ export class MemoryFolderStore {
 			body: body || description,
 			file: this.fileOf(name).fsPath
 		};
-		await this.files.writeText(this.fileOf(name), serializeMemoryFile(memory));
+		const before = existing ? await this.files.readText(this.fileOf(name)) : undefined;
+		const after = serializeMemoryFile(memory);
+		await this.files.writeText(this.fileOf(name), after);
 		await this.rebuildIndex();
 		const note = req.action === 'add' && existing ? `A ${this.scope} memory named "${name}" already existed, so it was updated instead of adding a duplicate.` : undefined;
-		return { ok: true, done: existing ? 'updated' : 'added', memory, indexFile: this.indexFile.fsPath, note };
+		return { ok: true, done: existing ? 'updated' : 'added', memory, indexFile: this.indexFile.fsPath, note, before, after };
+	}
+
+	/**
+	 * CI-162: undoes one change made by {@link write} (see {@link planMemoryUndo}): an added memory is removed, an updated
+	 * one gets its old file back, a deleted one is written again; the index is rebuilt. Refused (nothing changed) when the
+	 * memory was changed again since.
+	 */
+	async undo(change: Pick<IMemoryChange, 'name' | 'done' | 'before' | 'after'>): Promise<{ ok: true; result: 'removed' | 'restored' } | { ok: false; error: string }> {
+		const name = normalizeMemoryName(change.name);
+		if (!name) {
+			return { ok: false, error: 'This change has no memory name, so it cannot be undone.' };
+		}
+		const plan = planMemoryUndo(change, await this.files.readText(this.fileOf(name)));
+		if (!plan.ok) {
+			return plan;
+		}
+		if (plan.action === 'delete') {
+			await this.files.delete(this.fileOf(name));
+		} else {
+			await this.files.writeText(this.fileOf(name), plan.text);
+		}
+		await this.rebuildIndex();
+		return { ok: true, result: plan.action === 'delete' ? 'removed' : 'restored' };
 	}
 }
 
@@ -512,6 +606,8 @@ Memories are short notes kept between conversations. User memory: the user's own
 3. When the user says "forget ..." or "don't remember ...", delete the matching memory with ${MEMORY_WRITE_TOOL_ID} (action "delete") and tell the user which memory was deleted.
 4. Before adding, check the indexes: when a memory about the same thing exists, update it (action "update" with its name) instead of adding a second one.
 5. Never save passwords, API keys or tokens (they are refused).
+6. When you notice a lasting preference of the user or a correction of how you work (how they want answers, names, formats, tools or steps in general; not the details of this one task), save it yourself with ${MEMORY_WRITE_TOOL_ID} without asking (type preference or correction; update the matching memory when one exists), and say in one short sentence what you saved. The user sees a "Memory updated" line with an Undo button under your answer.
+7. When the user refers to an earlier chat ("last time", "as we discussed", "the chat about ..."), search the saved chats with ${CHAT_HISTORY_SEARCH_TOOL_ID} (keywords) before you answer, and say which chat you found.
 
 ${parts.join('\n\n')}`;
 }
@@ -552,6 +648,11 @@ export interface IAgentMemoryService {
 	/** Agent Central tells which chat a tool call comes from (so a written memory gets that chat as source). */
 	setChatSourceForCall(callId: string, source: IMemoryChatSource | undefined): void;
 	chatSourceForCall(callId: string): IMemoryChatSource | undefined;
+	/** CI-162: the memory write tool keeps the change of a call here; Agent Central takes it (once) for the answer. */
+	noteChangeForCall(callId: string, change: IMemoryChange): void;
+	takeChangeForCall(callId: string): IMemoryChange | undefined;
+	/** CI-162: undoes a change of a chat answer (see {@link MemoryFolderStore.undo}). */
+	undo(change: IMemoryChange): Promise<{ ok: true; result: 'removed' | 'restored' } | { ok: false; error: string }>;
 }
 
 export const IAgentMemoryService = createDecorator<IAgentMemoryService>('agentMemoryService');

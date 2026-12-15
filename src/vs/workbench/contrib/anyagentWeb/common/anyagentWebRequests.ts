@@ -8,6 +8,8 @@
  * ticket or call another tool. ANYAG-0590 (UI-113): the one exception is `runTicket`, which runs one ticket exactly like
  * its Run button (recorded as run by User, named "AnyAgent Web"); `getBoard` and `getRunState` only read.
  * ANYAG-0610 (UI-116): `getWorkflow` reads a workflow ticket's canvas (read only).
+ * CI-162: `memory.list` reads the long-term memories (User + current workspace) and `memory.delete` deletes one of
+ * them (the user's own notes, like the desktop Memory panel's Delete; never a ticket or template).
  */
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
@@ -15,7 +17,7 @@ import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplor
 import { describeRunFolder } from '../../workflowsManager/common/workflowRunFolder.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'memory.list', 'memory.delete'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -29,6 +31,8 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
 	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string }
 	| { readonly kind: 'chatPoll'; readonly sessionId: string; readonly after?: string }
+	| { readonly kind: 'memoryList' }
+	| { readonly kind: 'memoryDelete'; readonly scope: 'user' | 'workspace'; readonly name: string }
 	/** UI-113: the board (child tickets by status) of a ticket, the run of a ticket, and its run state / history */
 	| { readonly kind: 'board' | 'run' | 'runState' | 'workflow'; readonly workspaceId: string; readonly ticketId: string }
 	| { readonly kind: 'error'; readonly error: string };
@@ -108,6 +112,19 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: 'session_id is missing.' };
 			}
 			return { kind: 'chatPoll', sessionId, after: str(p.after) };
+		}
+		case 'memory.list':
+			return { kind: 'memoryList' };
+		case 'memory.delete': {
+			const scope = str(p.scope);
+			const name = str(p.name);
+			if (scope !== 'user' && scope !== 'workspace') {
+				return { kind: 'error', error: 'scope must be "user" or "workspace".' };
+			}
+			if (!name) {
+				return { kind: 'error', error: 'name is missing.' };
+			}
+			return { kind: 'memoryDelete', scope, name };
 		}
 		case 'getBoard':
 		case 'runTicket':

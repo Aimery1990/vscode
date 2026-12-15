@@ -1956,3 +1956,58 @@ Streaming & Markdown Output Styles
 	background: rgba(0, 0, 0, 0.08);
 	color: var(--vscode-foreground);
 }
+
+/* CI-162: under an answer: "Memory updated: <name>" (View / Undo) and the chats the chat history search found */
+.centered-chat-answer-extras {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 6px;
+	font-size: 11px;
+}
+
+.centered-chat-memory-line,
+.centered-chat-found-chats {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
+	min-width: 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.centered-chat-memory-line .codicon,
+.centered-chat-found-chats .codicon {
+	font-size: 12px;
+}
+
+.centered-chat-memory-line-text {
+	color: var(--vscode-foreground);
+	overflow-wrap: anywhere;
+}
+
+.centered-chat-memory-line.undone .centered-chat-memory-line-text {
+	color: var(--vscode-descriptionForeground);
+}
+
+.centered-chat-memory-line-detail {
+	overflow-wrap: anywhere;
+}
+
+.centered-chat-memory-line-error {
+	flex-basis: 100%;
+	color: var(--vscode-errorForeground);
+	white-space: pre-wrap;
+}
+
+.centered-chat-found-chat {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.centered-chat-summary-view-btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+	text-decoration: none;
+}

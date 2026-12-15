@@ -15,7 +15,7 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { expandHomePath, getAnyAgentGlobalFolders, isAcceptableGlobalPath } from '../../customModules/common/anyagentGlobalPaths.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import {
-	buildMemoryPromptBlock, formatChatSource, IAgentMemoryService, IMemoryChatSource, IMemoryFileAccess, IMemoryPromptScope, IMemoryWorkspaceTarget,
+	buildMemoryPromptBlock, formatChatSource, IAgentMemoryService, IMemoryChange, IMemoryChatSource, IMemoryFileAccess, IMemoryPromptScope, IMemoryWorkspaceTarget,
 	IMemoryWriteRequest, MEMORY_ENABLED_STORAGE_KEY, MEMORY_USER_ROOT_ENV, MEMORY_USER_ROOT_STORAGE_KEY, MemoryFolderStore, MemoryScope,
 	MemoryWorkspaceResolution, MemoryWriteResult, USER_MEMORY_SUBFOLDER, WORKSPACE_MEMORY_SUBPATH
 } from '../common/agentMemory.js';
@@ -32,6 +32,7 @@ export class AgentMemoryService extends Disposable implements IAgentMemoryServic
 	readonly onDidChange = this._onDidChange.event;
 
 	private readonly chatSources = new Map<string, IMemoryChatSource>();
+	private readonly callChanges = new Map<string, IMemoryChange>();
 	private readonly files: IMemoryFileAccess;
 
 	constructor(
@@ -186,6 +187,33 @@ export class AgentMemoryService extends Disposable implements IAgentMemoryServic
 
 	chatSourceForCall(callId: string): IMemoryChatSource | undefined {
 		return this.chatSources.get(callId);
+	}
+
+	noteChangeForCall(callId: string, change: IMemoryChange): void {
+		this.callChanges.set(callId, change);
+		// a call nobody takes (e.g. a dev command) is not kept for long
+		setTimeout(() => this.callChanges.delete(callId), 10 * 60_000);
+	}
+
+	takeChangeForCall(callId: string): IMemoryChange | undefined {
+		const change = this.callChanges.get(callId);
+		this.callChanges.delete(callId);
+		return change;
+	}
+
+	async undo(change: IMemoryChange): Promise<{ ok: true; result: 'removed' | 'restored' } | { ok: false; error: string }> {
+		if (!change || (change.scope !== 'user' && change.scope !== 'workspace') || typeof change.folder !== 'string' || !change.folder) {
+			return { ok: false, error: 'This change does not say where the memory is, so it cannot be undone.' };
+		}
+		try {
+			const r = await new MemoryFolderStore(change.scope, URI.file(change.folder), this.files).undo(change);
+			if (r.ok) {
+				this._onDidChange.fire();
+			}
+			return r;
+		} catch (err) {
+			return { ok: false, error: `Could not undo the change. Original error: ${(err as Error)?.message || err}` };
+		}
 	}
 }
 

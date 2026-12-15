@@ -46,6 +46,32 @@ export interface IChatSummaryFailure {
 	readonly beforeIndex: number;
 	/** The original error. */
 	readonly error: string;
+	/** CI-162: when it failed (ms); missing in failures saved before CI-162 (a retry is then allowed). */
+	readonly at?: number;
+}
+
+/** CI-162: after a failed compression, it is tried again only this long after the failure ... */
+export const AGENT_CENTRAL_SUMMARY_RETRY_MS = 10 * 60_000;
+/** ... or once the user has sent this many messages since the failed one (the one being sent counts). */
+export const AGENT_CENTRAL_SUMMARY_RETRY_SENDS = 5;
+
+/**
+ * CI-162: whether a compression may be tried now. Without a failure: yes. After a failure: only when at least
+ * {@link AGENT_CENTRAL_SUMMARY_RETRY_MS} have passed or the user sent {@link AGENT_CENTRAL_SUMMARY_RETRY_SENDS} messages
+ * since (so a model that keeps failing is not called again on every send). `messages` are the chat's messages before
+ * the one being sent.
+ */
+export function compressionRetryAllowed(failure: IChatSummaryFailure | undefined, messages: readonly { readonly role: string }[], now: number): boolean {
+	if (!failure || typeof failure.error !== 'string') {
+		return true;
+	}
+	const at = Number(failure.at);
+	if (!isFinite(at) || at <= 0 || now - at >= AGENT_CENTRAL_SUMMARY_RETRY_MS) {
+		return true;
+	}
+	const from = Math.max(0, Math.floor(Number(failure.beforeIndex)) || 0);
+	const sends = messages.slice(from).filter(m => m.role === 'user').length + 1;
+	return sends >= AGENT_CENTRAL_SUMMARY_RETRY_SENDS;
 }
 
 /** The sentence the chat shows when a compression failed (the original error is shown below it). */
@@ -176,16 +202,22 @@ export interface IPreparedChatHistory {
 	readonly summary?: IChatSummary;
 	/** The compression failed (the original error); the history has the old summary and the newest turns. */
 	readonly error?: string;
+	/** CI-162: a compression was due but not tried (the last one failed a short while ago); the failure note stays. */
+	readonly skipped?: boolean;
 }
 
 /**
  * The earlier turns for the model, compressing first when needed (see planCompression). `messages` are the chat's
  * messages before the one being sent. A cancelled compression is neither saved nor reported as a failure.
  */
-export async function prepareAgentCentralHistory(messages: readonly IChatMessageLike[], summary: IChatSummary | undefined, summarize: ChatSummarizer, token: CancellationToken, limits: { triggerChars?: number; foldMaxChars?: number } = {}): Promise<IPreparedChatHistory> {
+export async function prepareAgentCentralHistory(messages: readonly IChatMessageLike[], summary: IChatSummary | undefined, summarize: ChatSummarizer, token: CancellationToken, limits: { triggerChars?: number; foldMaxChars?: number } = {}, backoff?: { readonly failure?: IChatSummaryFailure; readonly now: number }): Promise<IPreparedChatHistory> {
 	const plan = planCompression(messages, summary, limits);
 	if (!plan) {
 		return { history: buildHistoryWithSummary(messages, summary) };
+	}
+	if (backoff && !compressionRetryAllowed(backoff.failure, messages, backoff.now)) {
+		// CI-162: as after a failure: the old summary (if any) and the newest turns within the old limits; no model call
+		return { history: buildHistoryWithSummary(messages, summary, {}), skipped: true };
 	}
 	const old = plan.from > 0 ? summary?.text : undefined;
 	try {

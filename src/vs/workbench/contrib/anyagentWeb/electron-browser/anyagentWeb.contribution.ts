@@ -26,7 +26,7 @@ import { ISecretStorageService } from '../../../../platform/secrets/common/secre
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
-import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, workspacesResultForWeb } from '../common/anyagentWebRequests.js';
 import { WORKSPACE_PINS_STORAGE_KEY } from '../../workspacesExplorer/common/workspacePins.js';
@@ -374,7 +374,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		} else if (!paired) {
 			message = localize('anyagentWeb.statusMsg.none', "AnyAgent Web: this computer is not connected. Click Connect to Web at the bottom right.");
 		} else if (status.state === 'connected') {
-			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button) and chat with Agent Central. It cannot edit or delete anything.", host, name);
+			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), chat with Agent Central and see or delete its memories. It cannot edit or delete tickets or templates.", host, name);
 		} else if (status.state === 'unpaired') {
 			message = localize('anyagentWeb.statusMsg.unpaired', "AnyAgent Web: {0} does not know this computer any more (it was removed on the website). Click Connect to Web to connect it again.", host);
 		} else if (status.state === 'connecting') {
@@ -452,6 +452,10 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId }) };
 			case 'chatPoll':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, { session_id: plan.sessionId, after: plan.after }) };
+			case 'memoryList':
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID) };
+			case 'memoryDelete':
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, { scope: plan.scope, name: plan.name }) };
 			case 'board':
 				return { ok: true, result: await this.actions().board(plan.workspaceId, plan.ticketId) };
 			case 'run':

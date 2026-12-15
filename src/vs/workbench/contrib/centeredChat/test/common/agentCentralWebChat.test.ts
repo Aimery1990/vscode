@@ -10,8 +10,8 @@ import { AGENT_CENTRAL_TOOL_IDS } from '../../common/agentCentralTools.js';
 suite('Agent Central conversations from AnyAgent Web (ANYAG-0573)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('only the four read tools and the three memory tools (CI-161), all of them Agent Central tools', () => {
-		assert.deepStrictEqual([...AGENT_CENTRAL_WEB_TOOL_IDS].sort(), ['anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_list_workspaces', 'anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_query_workspace_tree']);
+	test('only the read tools (CI-162: with the chat history search) and the three memory tools (CI-161), all of them Agent Central tools', () => {
+		assert.deepStrictEqual([...AGENT_CENTRAL_WEB_TOOL_IDS].sort(), ['anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_list_workspaces', 'anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_query_workspace_tree', 'anyagent_search_chat_history']);
 		for (const id of AGENT_CENTRAL_WEB_TOOL_IDS) {
 			assert.ok(AGENT_CENTRAL_TOOL_IDS.includes(id), id);
 		}

@@ -22,12 +22,12 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
-import { chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
+import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentLoopProvider } from '../../aiAgent/common/agentLoop.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webToolRefusal } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webChatSummary, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
@@ -48,7 +48,7 @@ import { AGENT_FOCUS_VIEW_LABELS, AgentFocusView, buildFocusContextBlock, buildF
 import { AgentFocusTracker } from './agentFocusTracker.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
-import { IAgentMemoryService, IMemoryChatSource, MEMORY_TOOL_IDS } from '../common/agentMemory.js';
+import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService, IMemoryChange, IMemoryChatSource, MEMORY_TOOL_IDS, MEMORY_WRITE_TOOL_ID } from '../common/agentMemory.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
 
 interface IAttachment {
@@ -200,7 +200,7 @@ function chatLoopProvider(providerId: string, modelId: string, apiKey: string, c
 }
 
 const STORAGE_KEY_MODEL_ID = 'anyagent.centeredChat.activeModelId';
-const STORAGE_KEY_SESSIONS = 'anyagent.centeredChat.sessions.v1';
+const STORAGE_KEY_SESSIONS = AGENT_CENTRAL_SESSIONS_STORAGE_KEY;
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
 /** How long a small confirmation stays above the chat input (UI-120). */
 const CENTERED_CHAT_NOTICE_MS = 2500;
@@ -241,6 +241,23 @@ export interface IChatMessageRecord {
 	timestamp: string;
 	modelBadge?: string;
 	locatorTag?: string;
+	/** CI-162: the memory writes of this answer ("Memory updated: <name>" with View / Undo; the old text is kept for Undo) */
+	memoryChanges?: IMemoryChange[];
+	/** CI-162: the earlier chats anyagent_search_chat_history found in this answer (each can be opened) */
+	foundChats?: IFoundChat[];
+}
+
+/** CI-162: an earlier chat found by the chat history search, shown under the answer. */
+export interface IFoundChat {
+	readonly id: string;
+	readonly title: string;
+	readonly date: string;
+}
+
+/** CI-162: what one answer collects besides its text (saved with the answer). */
+interface IAnswerExtras {
+	readonly memoryChanges: IMemoryChange[];
+	readonly foundChats: IFoundChat[];
 }
 
 export interface IChatSessionRecord {
@@ -373,6 +390,8 @@ export class CenteredChatWidget extends Disposable {
 	 * closed) loses its scroll position; when it shows again it goes back here, or to the latest message.
 	 */
 	private messagesScroll: { top: number; atBottom: boolean } | undefined;
+	/** CI-162: the Memory panel of this Agent Central (the chat's "Memory updated" lines open it with View) */
+	private memoryPanel: AgentMemoryPanel | undefined;
 
 	// Scoped Disposables to prevent any memory leaks
 	private readonly viewDisposables = this._register(new DisposableStore());
@@ -2499,7 +2518,7 @@ export class CenteredChatWidget extends Disposable {
 		this.historyDropdown.style.display = 'none';
 
 		// CI-161: the Memory panel (over the messages, below the header)
-		const memoryPanel = this.viewDisposables.add(this.instantiationService.createInstance(AgentMemoryPanel, this.element, {
+		const memoryPanel = this.memoryPanel = this.viewDisposables.add(this.instantiationService.createInstance(AgentMemoryPanel, this.element, {
 			openChat: (sessionId: string) => {
 				if (!this.sessions.some(x => x.id === sessionId)) {
 					return false;
@@ -2508,7 +2527,8 @@ export class CenteredChatWidget extends Disposable {
 				return true;
 			},
 			workspaceId: () => this.ticketFocus?.workspaceId,
-			top: () => header.offsetHeight
+			top: () => header.offsetHeight,
+			askModel: (systemPrompt: string, userMessage: string, token: CancellationToken) => this.askChatModel(systemPrompt, userMessage, token)
 		}));
 		this.viewDisposables.add(memoryPanel.onDidChangeOpen(open => {
 			memoryBtn.classList.toggle('open', open);
@@ -3017,6 +3037,7 @@ export class CenteredChatWidget extends Disposable {
 		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
 		const cts = new CancellationTokenSource();
 		const timeout = setTimeout(() => cts.cancel(), 5 * 60_000);
+		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [] };
 		(async () => {
 			try {
 				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
@@ -3031,7 +3052,8 @@ export class CenteredChatWidget extends Disposable {
 					cancellationTokenSource: cts,
 					onToken: delta => { reply.text += delta; },
 					web: true,
-					history
+					history,
+					extras: webExtras
 				});
 				if (cts.token.isCancellationRequested) {
 					reply.text += '\n\n*(The answer took too long and was stopped.)*';
@@ -3041,7 +3063,11 @@ export class CenteredChatWidget extends Disposable {
 			} finally {
 				clearTimeout(timeout);
 				cts.dispose();
-				this.appendMessageToSession(webSessionId, { id: reply.messageId, role: 'assistant', content: reply.text, timestamp: time(), modelBadge: badge });
+				this.appendMessageToSession(webSessionId, {
+					id: reply.messageId, role: 'assistant', content: reply.text, timestamp: time(), modelBadge: badge,
+					...(webExtras.memoryChanges.length ? { memoryChanges: webExtras.memoryChanges } : {}),
+					...(webExtras.foundChats.length ? { foundChats: webExtras.foundChats } : {})
+				});
 				reply.done = true;
 				this.refreshIfShowing(webSessionId);
 			}
@@ -3068,7 +3094,9 @@ export class CenteredChatWidget extends Disposable {
 		if (failure && failed && failed.role === 'assistant') {
 			messages[failure.beforeIndex] = { ...failed, text: `*${AGENT_CENTRAL_SUMMARY_FAILED_TEXT}*\n\nOriginal error: ${failure.error}\n\n${failed.text}` };
 		}
-		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after) };
+		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
+		const summary = webChatSummary(session.messages, session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT);
+		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}) };
 	}
 
 	/** Shows the new web messages when Agent Central is open on that conversation. */
@@ -3157,6 +3185,7 @@ export class CenteredChatWidget extends Disposable {
 					e.stopPropagation();
 					this.copyToClipboard(msg.content, copyLabel);
 				};
+				this.renderAnswerExtras(aiMsg, session.id, msg);
 			}
 		}
 
@@ -4552,6 +4581,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		};
 
+		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [] };
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
@@ -4574,7 +4604,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				chatSessionId: sessionId,
 				cancellationTokenSource: cts,
 				onToken,
-				history
+				history,
+				extras
 			});
 			// UI-123: Stop ends the answer at once, also while the model has not sent anything yet or a tool is running
 			// (the agent loop returns 'cancelled' without throwing; a tool may take a while to notice the stop)
@@ -4645,12 +4676,17 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			};
 
 			// Append AI message to the conversation it answers (UI-123: also when another one is shown now)
-			this.appendMessageToSession(sessionId, {
+			const answerRecord: IChatMessageRecord = {
 				role: 'assistant',
 				content: fullResponseText,
 				timestamp: aiTimeFormatted,
-				modelBadge: `${this.activeModelId} (${cred.providerId.toUpperCase()})`
-			});
+				modelBadge: `${this.activeModelId} (${cred.providerId.toUpperCase()})`,
+				...(extras.memoryChanges.length ? { memoryChanges: extras.memoryChanges } : {}),
+				...(extras.foundChats.length ? { foundChats: extras.foundChats } : {})
+			};
+			this.appendMessageToSession(sessionId, answerRecord);
+			// CI-162: "Memory updated: <name>" (View / Undo) and the found chats, under this answer
+			this.renderAnswerExtras(aiMsg, sessionId, answerRecord);
 
 			if (this.messagesContainer) {
 				this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
@@ -4664,7 +4700,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras): Promise<string> {
 		const formattedArgs = cutForChat(JSON.stringify(args, null, 2));
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 		if (web && !isAgentCentralWebTool(toolId)) {
@@ -4677,8 +4713,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (mismatch) {
 			onToken(`>\n> **Different ticket:** ${mismatch}\n`);
 		}
-		const memorySource = MEMORY_TOOL_IDS.includes(toolId) ? this.memoryChatSource(chatSessionId) : undefined;
-		const memory = memorySource ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
+		const usesMemory = MEMORY_TOOL_IDS.includes(toolId) || toolId === CHAT_HISTORY_SEARCH_TOOL_ID;
+		const memorySource = usesMemory ? this.memoryChatSource(chatSessionId) : undefined;
+		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
 			const result = await this.languageModelToolsService.invokeTool(
@@ -4689,6 +4726,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
+			// CI-162: a memory write shows "Memory updated" (with Undo) under the answer; found chats can be opened from it
+			const change = toolId === MEMORY_WRITE_TOOL_ID ? memory?.takeChangeForCall(callId) : undefined;
+			if (change && !error) {
+				extras?.memoryChanges.push(change);
+			}
+			if (toolId === CHAT_HISTORY_SEARCH_TOOL_ID && !error && extras) {
+				this.collectFoundChats(resultContent, extras.foundChats);
+			}
 			if (mismatch) {
 				try {
 					const parsed = JSON.parse(resultContent);
@@ -4717,6 +4762,120 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		} finally {
 			memory?.setChatSourceForCall(callId, undefined);
 		}
+	}
+
+	/** CI-162: the chats in a anyagent_search_chat_history result (each once; at most 10 per answer). */
+	private collectFoundChats(resultContent: string, into: IFoundChat[]): void {
+		try {
+			const parsed = JSON.parse(resultContent);
+			for (const r of Array.isArray(parsed?.results) ? parsed.results : []) {
+				if (r && typeof r.chat_id === 'string' && !into.some(x => x.id === r.chat_id) && into.length < 10) {
+					into.push({ id: r.chat_id, title: String(r.chat_title ?? ''), date: String(r.date ?? '') });
+				}
+			}
+		} catch { /* not JSON: nothing to show */ }
+	}
+
+	/**
+	 * CI-162: under an answer: one line per memory write, "Memory updated: <name>" (added to / updated in / deleted from
+	 * User or Workspace memory) with the text buttons View (opens it in the Memory panel) and Undo (puts the memory back as
+	 * it was; the line then says it was undone); and the earlier chats the chat history search found, each a text button
+	 * that opens it. `record` is the saved answer (Undo marks its change as undone there, so it stays undone).
+	 */
+	private renderAnswerExtras(aiMsg: HTMLElement, sessionId: string, record: IChatMessageRecord): void {
+		for (const old of Array.from(aiMsg.children).filter(el => el.classList.contains('centered-chat-answer-extras'))) {
+			old.remove();
+		}
+		const changes = Array.isArray(record.memoryChanges) ? record.memoryChanges : [];
+		const found = Array.isArray(record.foundChats) ? record.foundChats : [];
+		if (!changes.length && !found.length) {
+			return;
+		}
+		const box = append(aiMsg, $('.centered-chat-answer-extras'));
+		for (const change of changes) {
+			if (!change || typeof change.name !== 'string') {
+				continue;
+			}
+			const line = append(box, $('.centered-chat-memory-line', { 'data-memory-name': change.name }));
+			const draw = (error?: string) => {
+				line.textContent = '';
+				line.classList.toggle('undone', !!change.undone);
+				append(line, $('span' + ThemeIcon.asCSSSelector(change.undone ? Codicon.discard : Codicon.book)));
+				const text = append(line, $('span.centered-chat-memory-line-text'));
+				text.textContent = change.undone ? `Memory change undone: ${change.name}` : `Memory updated: ${change.name}`;
+				const detail = append(line, $('span.centered-chat-memory-line-detail'));
+				detail.textContent = change.undone ? '' : `(${describeMemoryChange(change)})`;
+				const view = append(line, $<HTMLButtonElement>('button.centered-chat-summary-view-btn.centered-chat-memory-view', { type: 'button', title: 'Open this memory in the Memory panel', 'aria-label': `View memory ${change.name}` }));
+				view.textContent = 'View';
+				view.onclick = e => {
+					e.stopPropagation();
+					this.memoryPanel?.reveal(change.scope, change.name, change.workspaceId);
+				};
+				if (!change.undone) {
+					const undo = append(line, $<HTMLButtonElement>('button.centered-chat-summary-view-btn.centered-chat-memory-undo', { type: 'button', title: change.done === 'added' ? 'Remove this new memory' : change.done === 'updated' ? 'Put back the text the memory had before' : 'Put the deleted memory back', 'aria-label': `Undo memory change ${change.name}` }));
+					undo.textContent = 'Undo';
+					undo.onclick = async e => {
+						e.stopPropagation();
+						undo.disabled = true;
+						const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+						const r = await memory.undo(change);
+						if (!r.ok) {
+							draw(r.error);
+							return;
+						}
+						change.undone = true;
+						this.saveSessions(this.sessions, sessionId);
+						draw();
+					};
+				}
+				if (error) {
+					const err = append(line, $('.centered-chat-memory-line-error', { role: 'alert' }));
+					err.textContent = error;
+				}
+			};
+			draw();
+		}
+		if (found.length) {
+			const row = append(box, $('.centered-chat-found-chats'));
+			append(row, $('span' + ThemeIcon.asCSSSelector(Codicon.history)));
+			append(row, $('span.centered-chat-found-chats-label')).textContent = 'Chats found:';
+			for (const chat of found) {
+				const b = append(row, $<HTMLButtonElement>('button.centered-chat-summary-view-btn.centered-chat-found-chat', { type: 'button', title: 'Open this chat', 'data-chat-id': chat.id }));
+				b.textContent = `${chat.title || 'Untitled chat'}${chat.date ? ` (${chat.date})` : ''}`;
+				b.onclick = e => {
+					e.stopPropagation();
+					if (this.sessions.some(x => x.id === chat.id)) {
+						this.switchSession(chat.id);
+					} else {
+						b.disabled = true;
+						b.title = 'That chat is no longer in the chat history.';
+					}
+				};
+			}
+		}
+	}
+
+	/**
+	 * CI-162: one plain call of the chat's model (no tools), e.g. the Memory panel's clean-up suggestion. The model picked
+	 * in Agent Central, else the Default Model. Throws the provider's error.
+	 */
+	private async askChatModel(systemPrompt: string, userMessage: string, token: CancellationToken): Promise<string> {
+		const model = await this.resolveWebModel();
+		if (!model) {
+			throw new Error('No AI model is set up in Agent Central.');
+		}
+		const result = await runAgentLoop(this.requestService, {
+			provider: chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl),
+			systemPrompt,
+			userMessage,
+			tools: [],
+			effort: 'default',
+			maxSteps: 1
+		}, { invokeTool: async () => ({ text: 'No tools here.', isError: true }) }, token);
+		if (result.stopReason !== 'done') {
+			throw new Error(result.error || describeStopReason(result.stopReason, result.error));
+		}
+		return result.finalText;
 	}
 
 	/** CI-161: the chat a memory tool call comes from (title and date of that chat), for the memory's source. */
@@ -4755,6 +4914,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		web?: boolean;
 		/** CI-146: the earlier turns of this conversation (see buildAgentCentralHistory) */
 		history?: readonly IAgentHistoryMessage[];
+		/** CI-162: filled with the memory writes and found chats of this answer */
+		extras?: IAnswerExtras;
 	}): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
@@ -4773,7 +4934,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			effort: 'default',
 			maxSteps: AGENT_CENTRAL_MAX_STEPS
 		}, {
-			invokeTool: async (call, token) => ({ text: await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId) }),
+			invokeTool: async (call, token) => ({ text: await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras) }),
 			onEvent: e => {
 				if (e.kind === 'text_delta') {
 					onToken(e.text);
@@ -4817,14 +4978,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				throw new Error(result.error || describeStopReason(result.stopReason, result.error));
 			}
 			return result.finalText;
-		}, token);
+		}, token, {}, { failure: session.summaryFailure, now: Date.now() });
 		if (prepared.summary) {
 			session.summary = prepared.summary;
 			session.summaryFailure = undefined;
 			this.saveSessions(this.sessions, session.id);
 		} else if (prepared.error) {
 			// shown before the answer to the message being sent (the next message of the chat)
-			session.summaryFailure = { beforeIndex: session.messages.length, error: prepared.error };
+			session.summaryFailure = { beforeIndex: session.messages.length, error: prepared.error, at: Date.now() };
 			this.saveSessions(this.sessions, session.id);
 		}
 		return prepared.history;

@@ -8,7 +8,7 @@ import { Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IToolImpl, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
-import { formatChatSource, IAgentMemoryService, IMemoryChatSource, IMemoryFileAccess, MemoryFolderStore, MemoryScope } from '../../common/agentMemory.js';
+import { formatChatSource, IAgentMemoryService, IMemoryChange, IMemoryChatSource, IMemoryFileAccess, MemoryFolderStore, MemoryScope } from '../../common/agentMemory.js';
 import { MemoryListTool, MemoryReadTool, MemoryWriteTool } from '../../browser/agentMemoryTools.js';
 
 /*
@@ -28,6 +28,7 @@ suite('CI-161 memory tools', () => {
 		};
 		let enabled = true;
 		const sources = new Map<string, IMemoryChatSource>();
+		const changes = new Map<string, IMemoryChange>();
 		const stores: Record<MemoryScope, MemoryFolderStore> = { user: new MemoryFolderStore('user', URI.file('/u/memory'), files), workspace: new MemoryFolderStore('workspace', URI.file('/ws/.agents/memory'), files) };
 		const svc: IAgentMemoryService & { setOn(v: boolean): void; map: Map<string, string> } = {
 			_serviceBrand: undefined,
@@ -42,7 +43,10 @@ suite('CI-161 memory tools', () => {
 			write: (scope, req, _ws, chat) => stores[scope].write(chat ? { ...req, source: formatChatSource(chat) } : req),
 			buildPromptBlock: async () => '',
 			setChatSourceForCall: (id, s) => { if (s) { sources.set(id, s); } else { sources.delete(id); } },
-			chatSourceForCall: id => sources.get(id)
+			chatSourceForCall: id => sources.get(id),
+			noteChangeForCall: (id, c) => { changes.set(id, c); },
+			takeChangeForCall: id => { const c = changes.get(id); changes.delete(id); return c; },
+			undo: c => new MemoryFolderStore(c.scope, URI.file(c.folder), files).undo(c)
 		};
 		return svc;
 	}
@@ -109,5 +113,42 @@ suite('CI-161 memory tools', () => {
 		const w = await call(write, { action: 'add', scope: 'user', name: 'x', body: 'y' });
 		assert.match(w.error!, /^Not saved\. Memory is off/);
 		assert.strictEqual(svc.map.size, 0);
+	});
+
+	test('CI-162: every write keeps its change for the chat (old and new file); Undo puts the memory back (add, update, delete)', async () => {
+		const svc = fakeService();
+		const write = new MemoryWriteTool(svc);
+		const idx = () => svc.map.get('/u/memory/MEMORY.md') || '';
+		await call(write, { action: 'add', scope: 'user', name: 'reply-short', description: 'Short replies', type: 'preference', body: 'Reply in short sentences.' }, 'a1');
+		const added = svc.takeChangeForCall('a1')!;
+		assert.deepStrictEqual([added.scope, added.folder, added.name, added.done, added.before], ['user', '/u/memory', 'reply-short', 'added', undefined]);
+		assert.strictEqual(added.after, svc.map.get('/u/memory/reply-short.md'));
+		assert.strictEqual(svc.takeChangeForCall('a1'), undefined, 'taken once');
+
+		await call(write, { action: 'update', scope: 'user', name: 'reply-short', body: 'Reply in one sentence.' }, 'u1');
+		const updated = svc.takeChangeForCall('u1')!;
+		assert.strictEqual(updated.done, 'updated');
+		assert.strictEqual(updated.before, added.after);
+		assert.ok((await svc.undo(updated)).ok);
+		assert.match(svc.map.get('/u/memory/reply-short.md')!, /Reply in short sentences\./);
+		assert.match(idx(), /- \[reply-short\]\(reply-short\.md\) — Short replies/);
+
+		await call(write, { action: 'delete', scope: 'user', name: 'reply-short' }, 'd1');
+		const deleted = svc.takeChangeForCall('d1')!;
+		assert.strictEqual(deleted.done, 'deleted');
+		assert.strictEqual(svc.map.has('/u/memory/reply-short.md'), false);
+		assert.doesNotMatch(idx(), /reply-short/);
+		assert.deepStrictEqual(await svc.undo(deleted), { ok: true, result: 'restored' });
+		assert.match(svc.map.get('/u/memory/reply-short.md')!, /Reply in short sentences\./);
+		assert.match(idx(), /reply-short/, 'MEMORY.md resynced');
+
+		// the add is undone: the file was put back exactly as the add left it, so removing it is allowed
+		assert.deepStrictEqual(await svc.undo(added), { ok: true, result: 'removed' });
+		assert.strictEqual(svc.map.has('/u/memory/reply-short.md'), false);
+		assert.doesNotMatch(idx(), /reply-short/);
+
+		// a failed write keeps no change
+		await call(write, { action: 'add', scope: 'user', name: 'k', body: 'password: Hunter2024!' }, 'f1');
+		assert.strictEqual(svc.takeChangeForCall('f1'), undefined);
 	});
 });

@@ -21,6 +21,8 @@ import './agentCentralSideView.js';
 import './builtInChatSwitch.js';
 import './agentMemoryService.js';
 import './agentMemoryTools.js';
+import './agentMemoryWebCommands.js';
+import './agentChatHistorySearchTool.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';

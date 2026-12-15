@@ -6,6 +6,8 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IJSONSchema } from '../../../../base/common/jsonSchema.js';
+import { dirname } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { CountTokensCallback, ILanguageModelToolsService, IToolData, IToolImpl, IToolInvocation, IToolResult, ToolDataSource, ToolProgress } from '../../chat/common/tools/languageModelToolsService.js';
@@ -226,6 +228,11 @@ export class MemoryWriteTool implements IToolImpl {
 				return fail(result.error, result.closeNames ? { close_names: result.closeNames } : {});
 			}
 			const m = result.memory;
+			// CI-162: Agent Central shows "Memory updated: <name>" with Undo under the answer (the old file is kept for Undo)
+			this.memory.noteChangeForCall(invocation.callId, {
+				scope: m.scope, folder: dirname(URI.file(m.file)).fsPath, name: m.name, done: result.done, before: result.before, after: result.after, at: Date.now(),
+				workspaceId: m.scope === 'workspace' && p.workspace_id ? String(p.workspace_id) : undefined
+			});
 			const where = `${m.scope === 'user' ? 'User' : 'Workspace'} memory (${m.file})`;
 			const message = result.done === 'deleted' ? `Deleted memory "${m.name}" from ${where}.` : `${result.done === 'added' ? 'Saved' : 'Updated'} memory "${m.name}" in ${where}.`;
 			return ok({

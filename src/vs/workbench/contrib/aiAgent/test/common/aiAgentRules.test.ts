@@ -29,7 +29,7 @@ suite('CI-140 AI Agent rules', () => {
 			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : id === 'anyagent_generate_custom_module' ? 2 : 1;
 			assert.strictEqual(perms.length, expected, `${id} is in ${perms.length} permissions`);
 		}
-		assert.deepStrictEqual([...AGENT_CENTRAL_ONLY_TOOL_IDS], ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write']);
+		assert.deepStrictEqual([...AGENT_CENTRAL_ONLY_TOOL_IDS], ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_search_chat_history']);
 		const all = AI_AGENT_PERMISSIONS.flatMap(p => p.tools);
 		assert.deepStrictEqual(all.filter(id => !AGENT_CENTRAL_TOOL_IDS.includes(id)), []);
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.add']);

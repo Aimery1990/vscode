@@ -43,6 +43,16 @@ suite('AnyAgent Web: only read requests and chat are answered (ANYAG-0573)', () 
 		assert.deepStrictEqual(planAnyAgentWebRequest('chat.poll', { session_id: 's1', after: 'm1' }), { kind: 'chatPoll', sessionId: 's1', after: 'm1' });
 	});
 
+	test('CI-162: the Memory list (read) and deleting one memory (scope + name only)', () => {
+		assert.deepStrictEqual(planAnyAgentWebRequest('memory.list', { scope: 'user', anything: 1 }), { kind: 'memoryList' });
+		assert.deepStrictEqual(planAnyAgentWebRequest('memory.delete', { scope: 'workspace', name: ' report-day ', body: 'x', action: 'add' }), { kind: 'memoryDelete', scope: 'workspace', name: 'report-day' });
+		assert.strictEqual(planAnyAgentWebRequest('memory.delete', { scope: 'global', name: 'x' }).kind, 'error');
+		assert.strictEqual(planAnyAgentWebRequest('memory.delete', { scope: 'user' }).kind, 'error');
+		for (const m of ['memory.write', 'memory.update', 'memory.add', 'memory.edit']) {
+			assert.deepStrictEqual(planAnyAgentWebRequest(m, { scope: 'user', name: 'x' }), { kind: 'error', error: NOT_ALLOWED_FROM_WEB }, m);
+		}
+	});
+
 	test('tool text becomes data', () => {
 		assert.deepStrictEqual(toolTextToResult('{"a":1}'), { a: 1 });
 		assert.deepStrictEqual(toolTextToResult('plain'), { text: 'plain' });

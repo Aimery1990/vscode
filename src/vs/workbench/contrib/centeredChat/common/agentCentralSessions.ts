@@ -11,6 +11,9 @@
  *   empty ones saved by older versions. So the count in "Chat History (n)" is the number of rows below it.
  */
 
+/** Where the conversations are saved (profile storage); CI-162: the chat history search reads the same key. */
+export const AGENT_CENTRAL_SESSIONS_STORAGE_KEY = 'anyagent.centeredChat.sessions.v1';
+
 /** The part of a saved conversation these helpers look at. */
 export interface IAgentCentralSessionLike {
 	readonly messages?: readonly unknown[];

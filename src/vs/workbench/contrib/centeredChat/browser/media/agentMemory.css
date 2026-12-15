@@ -316,3 +316,111 @@
 	border-color: rgba(0, 0, 0, 0.28);
 	color: var(--vscode-foreground);
 }
+
+/* CI-162: "Check memories" and its results; the notice of a memory View could not find */
+.agent-memory-tools {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	flex: none;
+}
+
+.agent-memory-notice {
+	padding: 5px 8px;
+	border-radius: 4px;
+	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+	color: var(--vscode-foreground);
+	font-size: 11px;
+	flex: none;
+}
+
+.agent-memory-check {
+	flex: 0 1 auto;
+	max-height: 60%;
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 6px 8px;
+	border-radius: 6px;
+	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+}
+
+.agent-memory-check-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.agent-memory-check-title {
+	font-weight: 600;
+	flex: 1 1 auto;
+}
+
+.agent-memory-check-status {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
+.agent-memory-check-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.agent-memory-check-item {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
+	min-width: 0;
+}
+
+.agent-memory-check-problem .codicon {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.agent-memory-check-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	flex: 1 1 200px;
+}
+
+.agent-memory-check-suggestion {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding-top: 4px;
+	border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+}
+
+.agent-memory-check-subtitle {
+	font-weight: 600;
+}
+
+.agent-memory-check-reason,
+.agent-memory-check-result {
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	overflow-wrap: anywhere;
+}
+
+.agent-memory-suggestion-item {
+	flex-direction: column;
+	align-items: stretch;
+	padding: 4px 6px;
+	border-radius: 4px;
+	background: var(--vscode-list-hoverBackground);
+}
+
+.agent-memory-suggestion-body {
+	max-height: 120px;
+}
+
+.agent-memory-item.revealed {
+	border-color: var(--vscode-focusBorder);
+}

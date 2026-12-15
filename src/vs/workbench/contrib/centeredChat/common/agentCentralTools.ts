@@ -54,14 +54,16 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 	// CI-161: long-term memory (Agent Central only: no AI Agent card permission has them)
 	{ id: 'anyagent_memory_list', use: 'List the long-term memories (scope user, workspace or all) with name, description, type, updated and source.' },
 	{ id: 'anyagent_memory_read', use: 'Read one long-term memory in full (scope + name); not found lists close names.' },
-	{ id: 'anyagent_memory_write', use: 'Add, update or delete one long-term memory (action, scope, name, description, type, body); "remember ..." adds, "forget ..." deletes; same name updates; passwords, keys and tokens are refused.' },
+	{ id: 'anyagent_memory_write', use: 'Add, update or delete one long-term memory (action, scope, name, description, type, body); "remember ..." adds, "forget ..." deletes; same name updates; passwords, keys and tokens are refused. Also save lasting preferences and corrections you notice yourself (the user can Undo).' },
+	// CI-162 (ANYAG-0708): the earlier chats (read only)
+	{ id: 'anyagent_search_chat_history', use: 'Search the user\'s earlier Agent Central chats by keywords (when the user refers to an earlier chat); returns chat title, chat id, date and short snippets around the matches.' },
 ];
 
 /**
  * CI-161: tools only Agent Central has. Workflow AI Agent / AI Prompt cards never use long-term memory, so no AI Agent
- * card permission includes these.
+ * card permission includes these. CI-162: nor the search over the user's earlier chats.
  */
-export const AGENT_CENTRAL_ONLY_TOOL_IDS: readonly string[] = ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write'];
+export const AGENT_CENTRAL_ONLY_TOOL_IDS: readonly string[] = ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_search_chat_history'];
 
 /**
  * CI-140: model calls of one Agent Central answer (the shared agent loop's step limit). CI-144: 8 (was 5): building a

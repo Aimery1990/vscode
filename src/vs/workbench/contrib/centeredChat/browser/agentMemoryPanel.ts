@@ -9,7 +9,14 @@ import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { ICustomModulesService } from '../../customModules/common/customModules.js';
+import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IAgentMemoryService, IMemoryRecord, MEMORY_TYPES, MemoryFolderStore, MemoryScope, parseChatSource } from '../common/agentMemory.js';
+import {
+	buildCleanupRequest, describeCleanupSuggestion, findNearDuplicateNames, findStaleMentions, IMemoryMentionProblem, MEMORY_CLEANUP_SYSTEM_PROMPT, MemoryCleanupSuggestion,
+	needsCleanupSuggestion, parseCleanupSuggestions
+} from '../common/agentMemoryCheck.js';
 
 /** What the Memory panel needs from the Agent Central it lives in. */
 export interface IAgentMemoryPanelHost {
@@ -19,6 +26,8 @@ export interface IAgentMemoryPanelHost {
 	workspaceId(): string | undefined;
 	/** The top of the panel inside the Agent Central element (below its header). */
 	top(): number;
+	/** CI-162: one plain call of the chat's model (Check memories' clean-up suggestion); throws the original error. */
+	askModel(systemPrompt: string, userMessage: string, token: CancellationToken): Promise<string>;
 }
 
 /**
@@ -42,12 +51,22 @@ export class AgentMemoryPanel extends Disposable {
 	private readonly expanded = new Set<string>();
 	private editing: string | undefined;
 	private renderToken = 0;
+	/** CI-162: the memory View (from a chat's "Memory updated" line) asked for; scrolled to after the next refresh. */
+	private revealKey: string | undefined;
+	private readonly notice: HTMLElement;
+	private readonly checkArea: HTMLElement;
+	private readonly checkDisposables = this._register(new DisposableStore());
+	private checkCts: CancellationTokenSource | undefined;
+	/** `${scope}/${name}` -> the item element of the last render (View scrolls to it). */
+	private readonly itemElements = new Map<string, HTMLElement>();
 
 	constructor(
 		parent: HTMLElement,
 		private readonly host: IAgentMemoryPanelHost,
 		@IAgentMemoryService private readonly memory: IAgentMemoryService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
+		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
+		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
 	) {
 		super();
 		this.element = append(parent, $('.agent-memory-panel', { role: 'dialog', 'aria-label': 'Memory' }));
@@ -72,6 +91,18 @@ export class AgentMemoryPanel extends Disposable {
 		help.textContent = 'Notes the AI keeps between chats. Say "remember ..." or "forget ..." in a chat, or manage them here.';
 		this.offNote = append(this.element, $('.agent-memory-off-note'));
 		this.offNote.textContent = 'Memory is off: the AI does not read or save memories. Your notes below are kept.';
+
+		// CI-162: "Check memories" (flags mentions of tickets / templates that are gone; asks the AI for a clean-up suggestion
+		// the user applies item by item) and the notice of a memory View could not find
+		const tools = append(this.element, $('.agent-memory-tools'));
+		const check = append(tools, $<HTMLButtonElement>('button.centered-chat-header-btn.agent-memory-check-btn', { type: 'button', title: 'Look for memories that mention tickets or templates that no longer exist, and for memories that could be merged. Nothing changes until you click Apply.', 'aria-label': 'Check memories' }));
+		append(check, $('span' + ThemeIcon.asCSSSelector(Codicon.checklist)));
+		append(check, $('span.centered-chat-header-btn-label', {}, 'Check memories'));
+		this._register(addDisposableListener(check, 'click', e => { e.stopPropagation(); this.checkMemories(); }));
+		this.notice = append(this.element, $('.agent-memory-notice', { role: 'status' }));
+		this.notice.style.display = 'none';
+		this.checkArea = append(this.element, $('.agent-memory-check'));
+		this.checkArea.style.display = 'none';
 
 		this.body = append(this.element, $('.agent-memory-body'));
 		this._register(this.memory.onDidChange(() => {
@@ -102,7 +133,23 @@ export class AgentMemoryPanel extends Disposable {
 		this.element.style.display = 'none';
 		this.openState = false;
 		this.editing = undefined;
+		this.checkCts?.cancel();
 		this._onDidChangeOpen.fire(false);
+	}
+
+	/**
+	 * CI-162: opens the panel on one memory (the chat's "Memory updated" line, View): it is shown open and scrolled into
+	 * view; when it does not exist (deleted), a plain notice says so.
+	 */
+	reveal(scope: MemoryScope, name: string, _workspaceId?: string): void {
+		const key = `${scope}/${name}`;
+		this.expanded.add(key);
+		this.revealKey = key;
+		if (this.openState) {
+			this.refresh();
+		} else {
+			this.open();
+		}
 	}
 
 	toggle(): void {
@@ -141,6 +188,7 @@ export class AgentMemoryPanel extends Disposable {
 			return;
 		}
 		this.renderDisposables.clear();
+		this.itemElements.clear();
 		clearNode(this.body);
 		for (const g of groups) {
 			const group = append(this.body, $('.agent-memory-group', { 'data-scope': g.scope }));
@@ -162,12 +210,201 @@ export class AgentMemoryPanel extends Disposable {
 				this.renderItem(group, g.store!, m);
 			}
 		}
+		const reveal = this.revealKey;
+		this.revealKey = undefined;
+		this.notice.style.display = 'none';
+		if (reveal) {
+			const [scope, name] = [reveal.slice(0, reveal.indexOf('/')), reveal.slice(reveal.indexOf('/') + 1)];
+			const el = this.itemElements.get(`${scope}/${name}`);
+			if (el) {
+				el.classList.add('revealed');
+				el.scrollIntoView({ block: 'nearest' });
+			} else {
+				this.expanded.delete(reveal);
+				this.notice.textContent = `There is no ${scope === 'user' ? 'User' : 'Workspace'} memory named "${name}" now (it was deleted or renamed).`;
+				this.notice.style.display = 'block';
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------------------------------------------------------
+	// CI-162: Check memories
+	// ---------------------------------------------------------------------------------------------------------------
+
+	/** The ticket IDs and template names that exist now (for the stale-mention check). */
+	private async knownNames(): Promise<{ tickets: Set<string>; templates: Set<string>; complete: boolean }> {
+		const tickets = new Set<string>();
+		let complete = true;
+		try {
+			const index = await this.workspacesExplorerService.getTicketSearchIndex();
+			for (const e of index.entries) {
+				if (e.ticketId) {
+					tickets.add(e.ticketId.toUpperCase());
+				}
+			}
+			complete = !index.truncated;
+		} catch {
+			complete = false;
+		}
+		try {
+			for (const w of await this.workspacesExplorerService.getWorkspaces()) {
+				const code = w.code || await this.workspacesExplorerService.resolveWorkspaceCode(w.uri).catch(() => '');
+				if (code) {
+					tickets.add(`${code.toUpperCase().replace(/-0000$/, '')}-0000`);
+				}
+			}
+		} catch { /* the index has the tickets */ }
+		const templates = new Set<string>();
+		try {
+			for (const m of [...await this.customModulesService.getCustomModules(), ...this.customModulesService.getSystemModules()]) {
+				templates.add(String(m.name || '').toLowerCase());
+				templates.add(String(m.id || '').toLowerCase());
+			}
+		} catch { /* none */ }
+		return { tickets, templates, complete };
+	}
+
+	private async checkMemories(): Promise<void> {
+		this.checkCts?.cancel();
+		const cts = this.checkCts = new CancellationTokenSource();
+		this.checkDisposables.clear();
+		clearNode(this.checkArea);
+		this.checkArea.style.display = 'flex';
+		const head = append(this.checkArea, $('.agent-memory-check-head'));
+		append(head, $('span.agent-memory-check-title', {}, 'Check memories'));
+		const hide = append(head, $<HTMLButtonElement>('button.centered-chat-summary-view-btn.agent-memory-check-hide', { type: 'button', title: 'Hide the results of the check' }, 'Hide'));
+		this.checkDisposables.add(addDisposableListener(hide, 'click', e => { e.stopPropagation(); cts.cancel(); this.checkArea.style.display = 'none'; }));
+		const status = append(this.checkArea, $('.agent-memory-check-status'));
+		append(status, $('span.codicon.codicon-loading.codicon-modifier-spin'));
+		append(status, $('span', {}, 'Checking the memories...'));
+		const list = append(this.checkArea, $('.agent-memory-check-list'));
+
+		const scopes: { scope: MemoryScope; label: string; memories: IMemoryRecord[]; workspaceId?: string }[] = [];
+		for (const scope of ['user', 'workspace'] as const) {
+			const workspaceId = scope === 'workspace' ? this.host.workspaceId() : undefined;
+			const s = await this.memory.store(scope, workspaceId);
+			if (s.ok) {
+				scopes.push({ scope, label: scope === 'user' ? 'User memory' : `Workspace memory of "${s.workspace?.name ?? ''}"`, memories: await s.store.list().catch(() => []), workspaceId });
+			}
+		}
+		const known = await this.knownNames();
+		if (cts.token.isCancellationRequested) {
+			return;
+		}
+		// 1. mentions of tickets / templates that no longer exist
+		const problems: IMemoryMentionProblem[] = findStaleMentions(scopes.flatMap(x => x.memories), {
+			ticketExists: id => known.tickets.has(id.toUpperCase()),
+			templateExists: name => known.templates.has(name.toLowerCase()),
+			ticketsComplete: known.complete
+		});
+		for (const p of problems) {
+			const row = append(list, $('.agent-memory-check-item.agent-memory-check-problem', { 'data-name': p.name, 'data-mention': p.mention }));
+			append(row, $('span' + ThemeIcon.asCSSSelector(Codicon.warning)));
+			const text = append(row, $('span.agent-memory-check-text'));
+			text.textContent = `${p.scope === 'user' ? 'User' : 'Workspace'} / ${p.name}: ${p.text}`;
+			const view = append(row, $<HTMLButtonElement>('button.centered-chat-summary-view-btn.agent-memory-check-view', { type: 'button', title: 'Open this memory below to edit or delete it' }, 'View'));
+			this.checkDisposables.add(addDisposableListener(view, 'click', e => { e.stopPropagation(); this.reveal(p.scope, p.name); }));
+		}
+		// 2. a clean-up suggestion of the AI when an index is long or names are nearly the same
+		let asked = 0;
+		for (const sc of scopes) {
+			const groups = findNearDuplicateNames(sc.memories.map(m => m.name));
+			const need = needsCleanupSuggestion(sc.memories.length, groups);
+			if (!need.needed) {
+				continue;
+			}
+			asked++;
+			const section = append(list, $('.agent-memory-check-suggestion', { 'data-scope': sc.scope }));
+			append(section, $('.agent-memory-check-subtitle', {}, `Clean-up suggestion for ${sc.label}`));
+			append(section, $('.agent-memory-check-reason', {}, need.reason));
+			const wait = append(section, $('.agent-memory-check-status'));
+			append(wait, $('span.codicon.codicon-loading.codicon-modifier-spin'));
+			append(wait, $('span', {}, 'Asking the AI model for a suggestion...'));
+			let suggestions: MemoryCleanupSuggestion[];
+			try {
+				const reply = await this.host.askModel(MEMORY_CLEANUP_SYSTEM_PROMPT, buildCleanupRequest(sc.label, sc.memories, need.reason), cts.token);
+				if (cts.token.isCancellationRequested) {
+					return;
+				}
+				suggestions = parseCleanupSuggestions(reply, sc.memories.map(m => m.name));
+			} catch (err) {
+				if (cts.token.isCancellationRequested) {
+					return;
+				}
+				wait.remove();
+				append(section, $('.agent-memory-error', { role: 'alert' }, `Could not get a clean-up suggestion from the AI model.\nOriginal error: ${(err as Error)?.message || err}`));
+				continue;
+			}
+			wait.remove();
+			if (!suggestions.length) {
+				append(section, $('.agent-memory-empty', {}, 'The AI model suggests no change.'));
+				continue;
+			}
+			append(section, $('.agent-memory-help', {}, 'Nothing changes until you click Apply on an item.'));
+			for (const sug of suggestions) {
+				this.renderSuggestion(section, sc.scope, sc.workspaceId, sc.memories, sug);
+			}
+		}
+		status.textContent = '';
+		const done = problems.length || asked
+			? `${problems.length} ${problems.length === 1 ? 'memory mention needs' : 'memory mentions need'} a look${asked ? `; ${asked} clean-up ${asked === 1 ? 'suggestion' : 'suggestions'} below` : ''}.`
+			: 'No problems found: every ticket and template the memories mention exists, and no names are nearly the same.';
+		append(status, $('span' + ThemeIcon.asCSSSelector(problems.length || asked ? Codicon.info : Codicon.check)));
+		append(status, $('span.agent-memory-check-summary', {}, done));
+	}
+
+	private renderSuggestion(parent: HTMLElement, scope: MemoryScope, workspaceId: string | undefined, memories: readonly IMemoryRecord[], sug: MemoryCleanupSuggestion): void {
+		const row = append(parent, $('.agent-memory-check-item.agent-memory-suggestion-item', { 'data-action': sug.action }));
+		const text = append(row, $('.agent-memory-check-text'));
+		text.textContent = `${sug.id}. ${describeCleanupSuggestion(sug)}`;
+		if (sug.action === 'merge') {
+			append(row, $('pre.agent-memory-item-body.agent-memory-suggestion-body', {}, sug.body));
+		}
+		const actions = append(row, $('.agent-memory-item-actions'));
+		const mk = (icon: ThemeIcon, label: string, cls: string) => {
+			const b = append(actions, $<HTMLButtonElement>(`button.centered-chat-header-btn.${cls}`, { type: 'button', 'aria-label': `${label} suggestion ${sug.id}` }));
+			append(b, $('span' + ThemeIcon.asCSSSelector(icon)));
+			append(b, $('span.centered-chat-header-btn-label', {}, label));
+			return b;
+		};
+		const apply = mk(Codicon.check, 'Apply', 'agent-memory-suggestion-apply');
+		const skip = mk(Codicon.close, 'Skip', 'agent-memory-suggestion-skip');
+		const result = (words: string, error = false) => {
+			actions.remove();
+			row.classList.add(error ? 'failed' : 'answered');
+			append(row, $(error ? '.agent-memory-error' : '.agent-memory-check-result', { role: error ? 'alert' : 'status' }, words));
+		};
+		this.checkDisposables.add(addDisposableListener(skip, 'click', e => { e.stopPropagation(); result('Skipped: nothing changed.'); }));
+		this.checkDisposables.add(addDisposableListener(apply, 'click', async e => {
+			e.stopPropagation();
+			apply.disabled = skip.disabled = true;
+			if (sug.action === 'delete') {
+				const r = await this.memory.write(scope, { action: 'delete', name: sug.name }, workspaceId);
+				result(r.ok ? `Applied: deleted ${sug.name}.` : r.error, !r.ok);
+				return;
+			}
+			const exists = memories.some(m => m.name === sug.into);
+			const w = await this.memory.write(scope, { action: exists ? 'update' : 'add', name: sug.into, description: sug.description, type: sug.type, body: sug.body, source: `Merged by "Check memories" from ${sug.names.join(', ')}` }, workspaceId);
+			if (!w.ok) {
+				result(w.error, true);
+				return;
+			}
+			const failed: string[] = [];
+			for (const n of sug.names.filter(x => x !== sug.into)) {
+				const d = await this.memory.write(scope, { action: 'delete', name: n }, workspaceId);
+				if (!d.ok) {
+					failed.push(`${n}: ${d.error}`);
+				}
+			}
+			result(failed.length ? `Saved "${sug.into}", but could not delete: ${failed.join('; ')}` : `Applied: ${sug.names.join(', ')} merged into "${sug.into}".`, failed.length > 0);
+		}));
 	}
 
 	private renderItem(parent: HTMLElement, store: MemoryFolderStore, m: IMemoryRecord): void {
 		const key = `${m.scope}/${m.name}`;
 		const open = this.expanded.has(key);
 		const item = append(parent, $('.agent-memory-item', { 'data-name': m.name }));
+		this.itemElements.set(key, item);
 		item.classList.toggle('open', open);
 		const head = append(item, $<HTMLButtonElement>('button.agent-memory-item-head', { type: 'button', 'aria-expanded': String(open), title: open ? 'Hide the full text' : 'Show the full text' }));
 		append(head, $('span.agent-memory-item-chevron' + ThemeIcon.asCSSSelector(open ? Codicon.chevronDown : Codicon.chevronRight)));
