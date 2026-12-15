@@ -6562,6 +6562,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		});
 		const host = getAiAgentRunToolHost();
 		const invokeWithCallChain = host ? createAiAgentRunToolInvoker({ runtime: this, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, agentChain) : undefined;
+		// CI-167: the workspace code also for a workflow node (no ticket): the agent stays in its own workspace
+		let wsCode = where.ticket ? where.ticket.id.replace(/-\d+$/, '') : undefined;
+		if (!wsCode && wsUri) {
+			try {
+				const ws = (await this.workspacesExplorerService.getWorkspaces()).find(w => w.uri.toString() === wsUri.toString() || w.uri.fsPath === wsUri.fsPath);
+				wsCode = ws?.code ? ws.code.replace(/-0000$/i, '') : undefined;
+			} catch {
+				wsCode = undefined;
+			}
+		}
 		let record: IAiAgentRunRecord;
 		try {
 			record = await runAiAgentCard({
@@ -6601,7 +6611,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				cardLabel: fieldLabel,
 				cardKey: where.cardKey,
 				ticket: where.ticket ? { id: where.ticket.id, title: where.ticket.title, path: ticketPath ? `/${ticketPath}` : undefined, folder: where.ticket.folder.fsPath } : undefined,
-				workspace: { folder: wsFolder, code: where.ticket ? where.ticket.id.replace(/-\d+$/, '') : undefined },
+				workspace: { folder: wsFolder, code: wsCode },
 				goal,
 				instructions,
 				contextCards,

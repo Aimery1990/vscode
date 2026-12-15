@@ -138,7 +138,11 @@ export function buildAgentCentralHistory(messages: readonly { readonly role: 'us
  * CI-146: the line Agent Central adds to its answer when it stopped at its step limit (AGENT_CENTRAL_MAX_STEPS model
  * calls) before the model gave a final answer. "continue" goes on: the next message carries this conversation.
  */
-export function agentCentralStepLimitMessage(steps: number): string {
+export function agentCentralStepLimitMessage(steps: number, building = false): string {
+	if (building) {
+		// CI-167: stopped half-way through building: what is built is saved; "continue" finishes it
+		return `**I stopped after ${steps} steps** (the most I take for one message) before the workflow was finished. What I built so far is saved. Say "continue" and I will finish it from here.`;
+	}
 	return `**I stopped after ${steps} steps** (the most I take for one message) before I finished. Say "continue" and I will go on from here.`;
 }
 

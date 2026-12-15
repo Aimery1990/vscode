@@ -11,7 +11,8 @@ import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExpl
 import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AI_AGENT_TRACE_RESULT_LIMIT, AiAgentScope, cutText, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, findUntouchedMissingIds, mergeAiAgentChanges, ticketIdsInText } from '../common/aiAgentChanges.js';
-import { aiAgentStartProblem, checkAiAgentToolCall } from '../common/aiAgentGuard.js';
+import { aiAgentStartProblem, checkAiAgentToolCall, withOwnWorkspace } from '../common/aiAgentGuard.js';
+import { goalChangeNotDone } from '../common/aiAgentNeeds.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, isTemplateChangeTool, permissionsChangeThings } from '../common/aiAgentToolGroups.js';
 import { runAgentLoop } from './agentLoopEngine.js';
@@ -57,6 +58,24 @@ export interface IAiAgentCardDeps {
 /** CI-141: the tool a JSON-format AI Agent gives its final answer with. */
 export const SUBMIT_FINAL_ANSWER_TOOL = 'submit_final_answer';
 
+/**
+ * CI-167: the tool every AI Agent ends a run with when it could not reach its goal (a tool it needs is missing or
+ * refused, the data is not there ...). The card then FAILS with the reason; the agent's own answer is kept.
+ */
+export const GOAL_NOT_REACHED_TOOL = 'report_goal_not_reached';
+
+/** CI-167: the plain sentence of a run whose agent said it could not reach the goal. */
+export function goalNotReachedSentence(reason: string): string {
+	const r = reason.trim().replace(/\s+/g, ' ');
+	return `The AI Agent could not reach its goal${r ? `: ${r.length > 300 ? `${r.slice(0, 297)}...` : r}` : '.'}${/[.!?]$/.test(r) ? '' : r ? '.' : ''}`;
+}
+
+/** CI-167: a failed-goal error: the plain sentence first, then the agent's own answer as the original text. */
+export function goalFailureError(sentence: string, answer: string): string {
+	const raw = answer.trim();
+	return raw ? `${sentence}\n\nOriginal error: ${raw}` : sentence;
+}
+
 export interface IAiAgentCardRunInput {
 	readonly config: IResolvedAiAgentConfig;
 	readonly cardLabel: string;
@@ -92,10 +111,16 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	const uses = new Map(AGENT_CENTRAL_TOOLS.map(t => [t.id, t.use]));
 	const lines: string[] = [];
 	lines.push('You are an AI Agent card in AnyAgent. You work on your own, step by step: call tools to look things up or make changes, read their results, then decide the next step. When the goal is reached, reply WITHOUT calling a tool: that reply is your final answer and becomes the card\'s result.');
+	const wsCode = input.workspace?.code?.replace(/-0000$/i, '');
+	const wsWords = wsCode ? `workspace ${wsCode} (workspace_id ${wsCode}${input.workspace?.folder ? `, folder ${input.workspace.folder}` : ''})` : (input.workspace?.folder ? `the workspace in ${input.workspace.folder}` : '');
 	if (input.ticket) {
-		lines.push(`Your ticket: ${input.ticket.id}${input.ticket.title ? ` "${input.ticket.title}"` : ''}${input.ticket.path ? ` (Ticket Path ${input.ticket.path})` : ''}${input.workspace?.code ? `, workspace ${input.workspace.code} (workspace_id ${input.workspace.code}-0000)` : ''}. Your card is "${input.cardLabel}".`);
+		lines.push(`Your ticket: ${input.ticket.id}${input.ticket.title ? ` "${input.ticket.title}"` : ''}${input.ticket.path ? ` (Ticket Path ${input.ticket.path})` : ''}${wsWords ? `, ${wsWords}` : ''}. Your card is "${input.cardLabel}".`);
 	} else {
-		lines.push(`You run in a workflow node (no ticket). Your card is "${input.cardLabel}".`);
+		lines.push(`You run in a workflow node (no ticket)${wsWords ? ` of ${wsWords}` : ''}. Your card is "${input.cardLabel}".`);
+	}
+	if (wsWords && !c.agentTools.includes('workspaces.read')) {
+		// CI-167: it stays in its own workspace (aiAgentGuard.ts otherWorkspaceProblem)
+		lines.push('You work only in this workspace: leave workspace_id out (this workspace is used); other workspaces are refused. Do not look for your ticket or templates elsewhere.');
 	}
 	lines.push(`Limits: at most ${c.agentMaxSteps} steps (one step = one reply of yours), ${c.agentTimeLimitSec} seconds and ${c.agentMaxTokens} tokens in total. Finish well before them.`);
 	lines.push(toolIds.length > 0 ? `Tools you may use (no others):\n${toolIds.map(id => `- ${id}: ${uses.get(id) ?? ''}`).join('\n')}` : 'You have no tools: answer from the goal and the card values you were given.');
@@ -125,6 +150,7 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	}
 	lines.push(`You cannot run this ticket, change your own card ("${input.cardLabel}") or read credential values.`);
 	lines.push('Do the real work with your tools. If the goal asks you to create, change, delete or run something, call the tool that does it; never describe the work in your answer instead of doing it. Never say you created, changed, deleted or ran something unless a tool call for it succeeded in this run (a call that returned an error or "Not run" did nothing). Name tickets, templates and workflows by the real IDs the tool results gave you; never invent an ID. The card itself lists what your tool calls changed, so your answer is a short summary of the result for the people and the later cards that read it.');
+	lines.push(`If you cannot reach the goal (a tool you need is not in your list or was refused, something the goal needs does not exist ...), do not answer as if you were done: call ${GOAL_NOT_REACHED_TOOL} once with the reason in one plain sentence. The card then shows that it failed, so the workflow can take its failure path. A goal that asks you to create, change, delete or run something is not reached until such a tool call succeeded.`);
 	if (c.agentAnswerFormat === 'json') {
 		lines.push(`Final answer format: JSON. When you are done, call the tool ${SUBMIT_FINAL_ANSWER_TOOL} once with {"answer": <your JSON answer>}${c.agentAnswerSchema.trim() ? `; the answer must match this JSON Schema:\n${c.agentAnswerSchema.trim()}\n` : '. '}If the answer is not accepted, the result says why: fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`);
 	} else {
@@ -202,6 +228,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			record = emptyRecord('error', `${schema.error} Fix "JSON Schema" in the AI Agent settings.`, startedAt, model.provider.model, model.provider.providerId);
 			return record;
 		}
+		// CI-167: the structured "not reached" ending (every format)
+		tools.push({
+			name: GOAL_NOT_REACHED_TOOL,
+			description: 'Call this ONLY when you cannot reach the goal: give the reason in one plain sentence (e.g. "I have no tool to create tickets."). The run ends and the card fails with this reason. Do not call it when the goal is reached.',
+			inputSchema: { type: 'object', properties: { reason: { type: 'string', description: 'Why the goal cannot be reached, in one plain sentence.' } }, required: ['reason'] }
+		});
 		if (json) {
 			tools.push({
 				name: SUBMIT_FINAL_ANSWER_TOOL,
@@ -209,7 +241,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				inputSchema: { type: 'object', properties: { answer: schema.schema && Object.keys(schema.schema).length > 0 ? schema.schema : { description: 'Your answer as a JSON value (object, list, text, number ...).' } }, required: ['answer'] }
 			});
 		}
-		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL));
+		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL));
+		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
+		/** CI-167: the tools whose calls ran and succeeded in this run (the goal check) and the "not reached" reason. */
+		const succeededTools: string[] = [];
+		let notReached: string | undefined;
 		const userMessage = buildAiAgentUserMessage(input.goal, input.contextCards);
 		const startedWorkflowRunIds = new Set<string>();
 		/** The parameters each call was really run with (the trace shows these). */
@@ -255,11 +291,16 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					? { text: `Not accepted: the answer does not match the JSON Schema: ${problem}. Fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`, isError: true }
 					: { text: 'Answer accepted.', final: true };
 			}
+			if (call.name === GOAL_NOT_REACHED_TOOL) {
+				notReached = typeof call.args.reason === 'string' && call.args.reason.trim() ? call.args.reason.trim() : 'no reason was given';
+				return { text: 'Noted: the card will show that the goal was not reached.', final: true };
+			}
 			const refused = await checkAiAgentToolCall(guardCtx, call.name, call.args);
 			if (refused) {
 				return { text: refused, blocked: refused, isError: true };
 			}
-			let parameters = call.args;
+			// CI-167: its own workspace when the model left it out (without "Use other workspaces")
+			let parameters = withOwnWorkspace(guardCtx, call.name, call.args, schemaProps.get(call.name) ?? []);
 			if (call.name === 'anyagent_resume_workflow_step') {
 				// CI-145: a button press is written to the Work Log as this agent's
 				parameters = { ...parameters, [AI_CALLER_PARAM]: `AI Agent "${input.cardLabel || 'AI Agent'}"` };
@@ -277,6 +318,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const { text, isError } = toolResultText(result);
 				for (const id of ticketIdsInText(`${JSON.stringify(parameters)}\n${text}`)) {
 					touchedIds.add(id.toUpperCase());
+				}
+				if (!isError && !/^\s*\{\s*"success"\s*:\s*false\b/.test(text)) {
+					succeededTools.push(call.name);
 				}
 				if (!isError) {
 					// CI-141: "What the agent changed" comes only from calls that ran and succeeded
@@ -375,16 +419,27 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		}, cts.token);
 
 		let output: unknown = result.finalText;
+		let goalNotReached = false;
 		let stopReason = result.stopReason;
 		let error = result.error ? redactSecret(result.error, model.provider.apiKey) : undefined;
 		if (json) {
 			if (jsonAnswer) {
 				output = jsonAnswer.value;
-			} else if (stopReason === 'done') {
+			} else if (stopReason === 'done' && notReached === undefined) {
 				stopReason = 'error';
 				error = `The answer is not valid: ${schemaProblem ?? 'no answer was given'}.`;
 			} else if (stopReason === 'max_steps' && schemaProblem) {
 				error = `Stopped at step limit: the answer is still not valid (${schemaProblem}).`;
+			}
+		}
+		if (stopReason === 'done') {
+			// CI-167: a run that did not reach its goal FAILS (the workflow takes its failure path); the answer is kept
+			const answerText = typeof output === 'string' ? output : (output === undefined ? '' : JSON.stringify(output));
+			const sentence = notReached !== undefined ? goalNotReachedSentence(notReached) : goalChangeNotDone(input.goal, input.instructions, succeededTools);
+			if (sentence) {
+				stopReason = 'error';
+				error = goalFailureError(sentence, answerText || (notReached ?? ''));
+				goalNotReached = true;
 			}
 		}
 		if (stopReason !== 'done' && !error) {
@@ -416,7 +471,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			model: model.provider.model,
 			provider: model.provider.providerId,
 			changes: [...live.changes],
-			...(error ? { error } : {})
+			...(error ? { error } : {}),
+			...(goalNotReached ? { goalNotReached: true } : {})
 		};
 		return record;
 	} finally {
@@ -464,6 +520,8 @@ export function aiAgentStepDetails(record: IAiAgentRunRecord): Record<string, un
 		model: record.model,
 		provider: record.provider,
 		notices: record.notices,
-		changes: record.changes ?? []
+		changes: record.changes ?? [],
+		// CI-167: a reported "goal not reached" (ignore-able with "Ignore error"; never retried automatically)
+		...(record.goalNotReached ? { goalNotReached: true } : {})
 	};
 }

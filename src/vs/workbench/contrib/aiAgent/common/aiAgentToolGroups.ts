@@ -22,7 +22,7 @@ export type AiAgentAction = 'read' | 'create' | 'change' | 'delete' | 'run' | 'a
 export type AiAgentPermissionId =
 	| 'tickets.read' | 'tickets.create' | 'tickets.change' | 'tickets.delete' | 'tickets.run'
 	| 'templates.read' | 'templates.create' | 'templates.change' | 'templates.delete'
-	| 'workspaces.add';
+	| 'workspaces.read' | 'workspaces.add';
 
 export interface IAiAgentPermission {
 	readonly id: AiAgentPermissionId;
@@ -44,8 +44,8 @@ export const TEMPLATE_WRITE_TOOL = 'anyagent_generate_custom_module';
 export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = [
 	{
 		id: 'tickets.read', subject: 'tickets', action: 'read', label: 'Read tickets', changes: false, scoped: false,
-		help: 'The agent can look at tickets, their history, the workspace tree, workflow canvases and workflow runs. It changes nothing.',
-		tools: ['anyagent_list_workspaces', 'anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_query_workspace_tree', 'anyagent_check_ticket_relations', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'anyagent_get_workflow_state', 'anyagent_get_workflow', 'anyagent_get_workflow_context']
+		help: 'The agent can look at tickets, their history, the workspace tree, workflow canvases and workflow runs of its own workspace. It changes nothing.',
+		tools: ['anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_query_workspace_tree', 'anyagent_check_ticket_relations', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'anyagent_get_workflow_state', 'anyagent_get_workflow', 'anyagent_get_workflow_context']
 	},
 	{
 		id: 'tickets.create', subject: 'tickets', action: 'create', label: 'Create tickets', changes: true, scoped: true,
@@ -86,6 +86,12 @@ export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = [
 		id: 'templates.delete', subject: 'templates', action: 'delete', label: 'Delete templates', changes: true, scoped: false,
 		help: 'The agent can delete templates of its own workspace.',
 		tools: ['anyagent_delete_custom_module']
+	},
+	{
+		// CI-167: without it the agent stays in its own workspace (aiAgentGuard.ts otherWorkspaceProblem)
+		id: 'workspaces.read', subject: 'workspaces', action: 'read', label: 'Use other workspaces', changes: false, scoped: false,
+		help: 'The agent can list all workspaces and read tickets and templates of other workspaces. Off: it only sees its own workspace. Changes always stay in its own workspace.',
+		tools: ['anyagent_list_workspaces']
 	},
 	{
 		id: 'workspaces.add', subject: 'workspaces', action: 'add', label: 'Add workspaces', changes: true, scoped: false,
@@ -160,6 +166,9 @@ export function summarizePermissions(permissions: readonly AiAgentPermissionId[]
 		if (actions.length > 0) {
 			parts.push(`${row.label}: ${actions.join(', ')}`);
 		}
+	}
+	if (permissions.includes('workspaces.read')) {
+		parts.push('Use other workspaces');
 	}
 	if (permissions.includes('workspaces.add')) {
 		parts.push('Add workspaces');

@@ -13,6 +13,7 @@ import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange } from '../..
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
@@ -51,6 +52,10 @@ export interface IAiAgentConfigFormOptions {
 	readonly modelChoices?: readonly IAiAgentModelChoice[];
 	/** Shown for "Model default" in the model picker, e.g. "Default model (gpt-5.5)". */
 	readonly defaultModelLabel?: string;
+	/** CI-167: the card is in a workflow node (no ticket of its own: ticket changes need the "Whole workspace" scope). */
+	readonly inWorkflowNode?: boolean;
+	/** CI-167: the card's title (named in the permission warning). */
+	readonly cardTitle?: string;
 }
 
 function field(parent: HTMLElement, label: string, hint?: string): HTMLElement {
@@ -94,7 +99,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const fb = options.fallback ?? {};
 	const ro = !!options.readOnly;
 	const root = append(parent, $('div.ai-agent-config-form', { style: 'display: flex; flex-direction: column; gap: 10px;' }));
-	const emit = (key: AiAgentConfigKey) => onChange({ ...config }, key);
+	// CI-167: the permission warning (goal / rules need a permission that is not ticked); placed under the tools below
+	let refreshPermissionWarning = () => { };
+	const emit = (key: AiAgentConfigKey) => { onChange({ ...config }, key); refreshPermissionWarning(); };
 
 	// 1. Goal
 	const goalBox = field(root, 'Goal');
@@ -271,6 +278,14 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			boxes.set(perm.id, cb);
 		}
 	}
+	// CI-167: off (default): the agent stays in its own workspace
+	const wsRead = permissionById('workspaces.read')!;
+	const wsReadOption = checkOption(panel, 'ai-agent-workspaces-read-option', wsRead.label, 'The agent can list all workspaces and read tickets and templates of other workspaces. Off: it only sees its own workspace.', { 'data-permission-row': wsRead.id });
+	wsReadOption.checkbox.classList.add('ai-agent-permission');
+	wsReadOption.checkbox.setAttribute('data-permission', wsRead.id);
+	wsReadOption.checkbox.disabled = ro;
+	wsReadOption.checkbox.onchange = () => tick(wsRead.id, wsReadOption.checkbox.checked);
+	boxes.set(wsRead.id, wsReadOption.checkbox);
 	const ws = permissionById('workspaces.add')!;
 	const wsOption = checkOption(panel, 'ai-agent-workspaces-option', ws.label, 'The agent can create a new workspace, or add an existing workspace folder.', { 'data-permission-row': ws.id });
 	wsOption.checkbox.classList.add('ai-agent-permission');
@@ -294,6 +309,26 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	scopeSelect.value = config.agentScope ?? fb.agentScope ?? AI_AGENT_DEFAULTS.agentScope;
 	scopeSelect.disabled = ro;
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
+
+	// CI-167: the same warning anyagent_edit_workflow gives (agent_missing_permission), on the card
+	const permWarning = append(root, $('div.ai-agent-permission-warning', { role: 'status', 'data-role': 'ai-agent-permission-warning', style: 'display: none; gap: 6px; align-items: flex-start; font-size: 11.5px; line-height: 1.45; padding: 6px 8px; border-radius: 4px; border: 1px solid var(--vscode-editorWarning-foreground, #d7ba7d); color: var(--vscode-foreground);' }));
+	refreshPermissionWarning = () => {
+		const problem = aiAgentPermissionProblem({
+			agentGoal: config.agentGoal ?? fb.agentGoal,
+			agentInstructions: config.agentInstructions ?? fb.agentInstructions,
+			agentTools: config.agentTools ?? fb.agentTools,
+			agentScope: config.agentScope ?? fb.agentScope
+		}, !!options.inWorkflowNode, options.cardTitle || 'AI Agent');
+		clearNode(permWarning);
+		permWarning.style.display = problem ? 'flex' : 'none';
+		if (problem) {
+			append(permWarning, $(`span${ThemeIcon.asCSSSelector(Codicon.warning)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #d7ba7d); flex: none; margin-top: 1px;' }));
+			const body = append(permWarning, $('span.ai-agent-permission-warning-text'));
+			body.textContent = problem.message;
+			permWarning.setAttribute('data-missing', problem.missing.join(','));
+		}
+	};
+	refreshPermissionWarning();
 
 	// 7. Limits
 	const limitsBox = field(root, 'Limits', 'When a limit is reached, the run stops and the card fails. The partial answer is kept.');

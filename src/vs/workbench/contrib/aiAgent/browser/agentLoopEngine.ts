@@ -98,7 +98,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				stopReason = stoppedReason();
 				break;
 			}
-			if (steps >= request.maxSteps) {
+			if (steps >= (callbacks.stepLimit?.() ?? request.maxSteps)) {
 				stopReason = 'max_steps';
 				break;
 			}

@@ -12,7 +12,7 @@
  *   everything and nothing is written). New nodes may carry the AI's own ids so one call can add nodes and link them.
  *   New nodes without a position are placed top to bottom under the node that links to them, never on another node.
  * - `checkWorkflowGraph`: the warnings after an edit (no Start, unreachable nodes, dead ends, loops without an exit,
- *   links to missing nodes, titles that make a run wait for a person, cards missing a required setting).
+ *   links to missing nodes, titles that make a run wait for a person, CI-167: AI Agent cards missing a permission, cards missing a required setting).
  *
  * Everything the AI writes is a field the canvas shows and lets people edit: the node title, its `description` (shown
  * under the title, editable with "Edit Description..."), its cards (the node's pipeline), its variables and the link
@@ -25,6 +25,7 @@ import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowT
 import { canonicalTicketType, findTicketTypeTemplate, isVariableTicketType, ITicketTypeTemplate } from '../../customModules/common/ticketTypeChoice.js';
 import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
@@ -84,6 +85,11 @@ export const PERSON_STEP_PATTERNS: readonly RegExp[] = [
 /** Link conditions that always pass / pass only when the node before failed or was rejected (`_evaluateCondition`). */
 export const ALWAYS_CONDITIONS: readonly string[] = ['true', 'yes', 'success', 'pass', 'continue', 'ok', 'always'];
 export const FAILED_CONDITIONS: readonly string[] = ['false', 'no', 'fail', 'reject'];
+
+/** CI-167: a link that a failed node follows (its error branch) instead of failing the run: the condition "fail" (any case). */
+export function isFailLinkLabel(label: unknown): boolean {
+	return typeof label === 'string' && label.trim().toLowerCase() === 'fail';
+}
 
 /** The node titles the run engine treats as the end of a run. */
 const END_TITLES = new Set(['end', 'stop', 'exit', 'finish', 'quit']);
@@ -211,10 +217,14 @@ export interface IAiWorkflowLink {
 }
 
 export interface IAiWorkflowWarning {
-	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step' | 'multiple_outputs' | 'unclear_input' | 'sub_workflow_cycle';
+	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step' | 'multiple_outputs' | 'unclear_input' | 'sub_workflow_cycle' | 'agent_missing_permission';
 	readonly message: string;
 	readonly node?: string;
 	readonly link?: string;
+	/** CI-167: the card id (agent_missing_permission). */
+	readonly card?: string;
+	/** CI-167: the settings that fix it (agent_missing_permission: {agentTools, agentScope?}), for update_card. */
+	readonly fix?: Readonly<Record<string, unknown>>;
 }
 
 /** A node of the canvas file as the canvas loads it (same defaults as `_loadFlowchartData`). */
@@ -490,6 +500,13 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 			const missing = validateComponentConfig(type, settings, { writableRoles: ['config'], checkRequired: true }).filter(e => e.code === 'required');
 			for (const m of missing) {
 				warnings.push({ problem: 'missing_setting', node: id, message: `Card '${String(comp.label || '')}' in node ${title(id)} has no ${m.prop} yet; it fails when it runs. Fill it in (update_card) or leave the node as a plan for now.` });
+			}
+			if (type === 'ai_agent') {
+				// CI-167: a goal that needs permissions the card does not have fails when it runs: say so with the fix
+				const problem = aiAgentPermissionProblem(comp, true, String(comp.label || 'AI Agent'), id);
+				if (problem) {
+					warnings.push({ problem: 'agent_missing_permission', node: id, card: String(comp.id || comp.label || ''), message: `Node ${title(id)}: ${problem.message}`, fix: problem.fixSettings });
+				}
 			}
 			const card = cardOfStep(step);
 			if (card?.variable) {
@@ -2306,8 +2323,10 @@ export const WORKFLOW_BUILD_GUIDANCE = [
 	'BUILDING A WORKFLOW FROM A DESCRIPTION (anyagent_get_workflow_context, anyagent_get_workflow, anyagent_edit_workflow):',
 	'1. Gather first: call anyagent_get_workflow_context (files, nearby tickets, sub-workflows, card types, credential names) and anyagent_get_workflow (what is on the canvas now). If the canvas is locked, do not try to change it: tell the user to unlock it first.',
 	'2. Plan: the steps, the decisions (with the condition on each link), loops (with a counter variable and an exit condition), the inputs (an Inputs card in the first step) and the result (ONE Output card, in ONE last step where the branches meet; an error branch reports without an Output card, otherwise a run does not start).',
-	'3. Build with as few anyagent_edit_workflow calls as you can (one call can add nodes with your own ids and link them). Keep the Start node; link Start to the first step and the last steps to an End node. Give every step a short title and a description of what it does.',
-	'4. If the user asks only for the flow, the frame, the outline or the logic: build the SKELETON only (nodes with title and description, links with conditions), no cards.',
+	'3. Build with as few anyagent_edit_workflow calls as you can: one call can add all nodes (with your own ids and their cards) and link them, so a big flow takes a few large calls, not one call per node. Read each template you need once (anyagent_list_custom_modules) and do not read the same thing again. Keep the Start node; link Start to the first step and the last steps to an End node. Give every step a short title and a description of what it does.',
+	'4. Build RUNNABLE steps: each step gets the cards that do its work. Only when the user explicitly asks for only the flow, the frame, the outline or the logic: build the SKELETON (nodes with title and description, links with conditions), no cards.',
+	'4a. A document (or any ticket) made from a template: use a Create Tickets card (type create_tickets: wfTicketType = the template id, wfTicketTitle, wfTicketParams = the template\'s Inputs, e.g. {"content": "{req_doc}"}); when the content must be written first, put an AI Prompt card (type prompt) before it in the same step and pass its variable. Prefer this to an AI Agent: it needs no permissions and always does the same thing.',
+	'4b. Use an AI Agent card (type ai_agent) only for work that needs several looks and decisions. Its tools come only from its permissions: agentTools (default ["tickets.read", "templates.read"], read only) and agentScope. Give it what its goal needs, e.g. creating tickets: {"agentTools": ["tickets.read", "templates.read", "tickets.create"], "agentScope": "workspace"} (in a workflow node agentScope must be "workspace" for any ticket change). Card names such as CREATE_TICKETS, create_tickets or RUN_TICKETS are not tools it has unless the permission is ticked. The result warns (agent_missing_permission) when a card\'s goal needs a permission it lacks: fix it in the same turn.',
 	'5. Cover what the user did not say, where it fits: a failure / error branch (a link with condition "fail" to a step that handles or reports the error), empty or missing input (a check right after the input), retries with a limit (counter variable + "attempt < 3" back / "attempt >= 3" out), an exit condition for every loop, a person approving risky or irreversible steps (an Action Buttons card), timeouts on long steps (e.g. shellTimeoutSec, httpTimeoutMs), telling the user the result at the end, and steps that are safe to run again (rerunning the workflow does not duplicate tickets, files or messages).',
 	'6. A run waits for a person ONLY at an Action Buttons card (type button_group); a node title or description never makes it wait. Where a person must approve or confirm, put an Action Buttons card in that step (e.g. buttons Approve / Reject, a waitingPrompt saying what to check) and branch on its variable (@review == \'Approve\'). Whether the AI may press those buttons for the user is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
 	`7. After building, read the warnings of the result and fix the mistakes (a warning that says "A run will NOT start" must be fixed). Then answer with a short summary of the flow, followed by a line with exactly this heading, word for word: ${WHAT_I_ADDED_HEADING}`,

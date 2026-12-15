@@ -123,6 +123,11 @@ export interface IAiAgentRunRecord {
 	readonly error?: string;
 	/** CI-141: what the run really changed (from successful tool results only, see aiAgentChanges.ts). */
 	readonly changes?: readonly IAiAgentChange[];
+	/**
+	 * CI-167: the run ended but did not reach its goal (the agent said so, or a needed change did not happen): the card
+	 * failed with a reported error result, which "Ignore error" may ignore (unlike a provider error or a limit).
+	 */
+	readonly goalNotReached?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

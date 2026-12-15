@@ -168,6 +168,11 @@ export interface IAgentLoopCallbacks {
 	 * step limit).
 	 */
 	onAnswer?(text: string): string | undefined;
+	/**
+	 * CI-167: the step limit now (checked before every step); undefined: `maxSteps`. Agent Central raises it while it
+	 * builds a workflow.
+	 */
+	stepLimit?(): number | undefined;
 }
 
 /**

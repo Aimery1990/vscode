@@ -67,7 +67,7 @@ suite('CI-140 AI Agent card run', () => {
 		const r0 = transport.requests[0];
 		assert.strictEqual(r0.url, 'http://127.0.0.1:9/v1/chat/completions');
 		assert.strictEqual(r0.headers['Authorization'], 'Bearer key-of-c-fake');
-		assert.deepStrictEqual((r0.body.tools as { function: { name: string } }[]).map(t => t.function.name), ['anyagent_get_ticket_data', 'anyagent_list_credentials']);
+		assert.deepStrictEqual((r0.body.tools as { function: { name: string } }[]).map(t => t.function.name), ['anyagent_get_ticket_data', 'anyagent_list_credentials', 'report_goal_not_reached']);
 		const sys = (r0.body.messages as { content: string }[])[0].content;
 		assert.match(sys, /You may only read/);
 		assert.match(sys, /Your ticket: ANYAG-0001 "Parent" \(Ticket Path \/ANYAG-0001\)/);

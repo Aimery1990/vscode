@@ -4376,7 +4376,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								Reflect.set(field, key, val === '' ? undefined : val);
 							}
 							this._syncDraft();
-						}, { cardChoices, modelChoices, defaultModelLabel });
+						}, { cardChoices, modelChoices, defaultModelLabel, inWorkflowNode: this.input instanceof CustomModuleSchemaEditorInput && !!this.input.isFlowchartNodeMode, cardTitle: field.label || field.id });
 					};
 					renderAgentForm([], undefined);
 					void (async () => {

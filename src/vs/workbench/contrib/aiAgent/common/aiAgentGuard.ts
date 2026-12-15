@@ -54,6 +54,11 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 	if (!allowedToolIds(ctx.permissions).has(toolId)) {
 		return notAllowedToolText(toolId);
 	}
+	// CI-167: reading stays in its own workspace too (change tools keep their own workspace check below)
+	const other = permissionsOfTool(toolId).some(p => p.changes) ? undefined : otherWorkspaceProblem(ctx, toolId, args);
+	if (other) {
+		return other;
+	}
 	const template = await templateWriteProblem(ctx, toolId, args);
 	if (template) {
 		return template;
@@ -67,6 +72,94 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 		return perm.subject === 'templates' ? workspaceArgProblem(ctx, args, 'templates') : undefined;
 	}
 	return scopeProblem(ctx, toolId, args);
+}
+
+/** CI-167: the tools that do not act inside one workspace (creating / adding a workspace is its own permission). */
+const NOT_IN_A_WORKSPACE_TOOLS = new Set(['anyagent_create_workspace', 'anyagent_add_existing_workspace', 'anyagent_list_workspaces']);
+/** Arguments that name tickets by ID or Ticket Path. */
+const TICKET_REF_ARGS = ['ticket_id', 'ticket_ids', 'source_ticket_ids', 'target_ticket_ids', 'parent_ticket', 'target_parent_id', 'subWorkflowId'];
+/** Arguments that are folder paths or file URIs. */
+const FOLDER_ARGS = ['workflow_uri', 'target_path', 'path', 'folder', 'entity_uri'];
+
+function ownCode(ctx: IAiAgentGuardContext): string {
+	return (ctx.workspaceCode || '').replace(/-0000$/i, '').toLowerCase();
+}
+
+/** The workspace code of a ticket ID ("DEMOW-0049" -> "demow"), or undefined when it is no ticket ID. */
+function codeOfTicketId(segment: string): string | undefined {
+	const m = /^([A-Za-z][A-Za-z0-9]*)-\d{3,}$/.exec(segment.trim());
+	return m ? m[1].toLowerCase() : undefined;
+}
+
+function plainPath(raw: string): string | undefined {
+	let p = raw.trim().replace(/^file:\/\//, '');
+	try { p = decodeURIComponent(p); } catch { /* keep */ }
+	p = p.replace(/[/\\]+$/, '');
+	return p.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(p) ? p : undefined;
+}
+
+/**
+ * CI-167: without "Use other workspaces" an AI Agent stays in its own workspace (reading included). Undefined: fine (or
+ * its workspace is not known, then nothing is limited here).
+ */
+export function otherWorkspaceProblem(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): string | undefined {
+	if (ctx.permissions.includes('workspaces.read') || NOT_IN_A_WORKSPACE_TOOLS.has(toolId) || (!ctx.workspaceCode && !ctx.workspaceFolder)) {
+		return undefined;
+	}
+	const refuse = (what: string) => `Not run: this AI Agent works only in its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode.replace(/-0000$/i, '')})` : ''}, and ${what} is in another workspace. Leave workspace_id out (your own workspace is used) or tick "Use other workspaces" on the card.`;
+	const ws = workspaceArgProblem(ctx, args, 'tickets');
+	if (ws) {
+		return refuse(`'${texts(args.workspace_id)[0] ?? texts(args.workspace_uri)[0]}'`);
+	}
+	const code = ownCode(ctx);
+	if (code) {
+		for (const key of TICKET_REF_ARGS) {
+			for (const ref of texts(args[key])) {
+				if (ref.startsWith('/') && plainPath(ref)) {
+					continue; // a folder path: checked below
+				}
+				const other = ref.split(/[/\\]/).filter(Boolean).map(codeOfTicketId).find(c => c && c !== code);
+				if (other) {
+					return refuse(`the ticket '${ref}'`);
+				}
+			}
+		}
+	}
+	const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
+	if (root) {
+		for (const key of [...FOLDER_ARGS, ...TICKET_REF_ARGS]) {
+			for (const raw of texts(args[key])) {
+				const p = plainPath(raw);
+				if (p && !isInside(p, root)) {
+					return refuse(`the folder '${raw}'`);
+				}
+			}
+		}
+	}
+	return undefined;
+}
+
+/**
+ * CI-167: the arguments with the agent's own workspace filled in (without "Use other workspaces"): a tool that takes a
+ * workspace_id gets its own workspace code when the model left it out (else the tool would use the window's current
+ * workspace); GET_TICKETS (which searches every open workspace) gets its own folder as workspace_uri and path.
+ */
+export function withOwnWorkspace(ctx: Pick<IAiAgentGuardContext, 'permissions' | 'workspaceCode' | 'workspaceFolder'>, toolId: string, args: Record<string, unknown>, schemaProps: readonly string[]): Record<string, unknown> {
+	if (ctx.permissions.includes('workspaces.read') || NOT_IN_A_WORKSPACE_TOOLS.has(toolId)) {
+		return args;
+	}
+	const out = { ...args };
+	const code = (ctx.workspaceCode || '').replace(/-0000$/i, '');
+	if (code && schemaProps.includes('workspace_id') && (out.workspace_id === undefined || out.workspace_id === '' || out.workspace_id === null)) {
+		out.workspace_id = code;
+	}
+	if (ctx.workspaceFolder && schemaProps.includes('workspace_uri') && (out.workspace_uri === undefined || out.workspace_uri === '')) {
+		out.workspace_uri = ctx.workspaceFolder;
+	}
+	if (toolId === 'GET_TICKETS' && ctx.workspaceFolder && (out.path === undefined || out.path === '')) {
+		out.path = ctx.workspaceFolder;
+	}
+	return out;
 }
 
 /** CI-143: anyagent_generate_custom_module creates a new template (templates.create) or changes one (templates.change). */

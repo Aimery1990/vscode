@@ -13,6 +13,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ioContractBlocksRun, isRunEndNode, resolveWorkflowIoContract } from '../common/workflowIoContract.js';
+import { isFailLinkLabel } from '../common/workflowAiCanvas.js';
 import { ICustomField, ICustomModule, IEntityPersistenceService, generateSmartPythonVarName, normalizeLegacyFieldTypes, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, sshTicketValueOutputText } from '../../entityPersistence/common/entityPersistence.js';
 import { IWorkflowExecutionService, IWorkflowResumeOptions, IWorkflowResumeOutcome, IWorkflowStopOutcome, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
 import { ISubWorkflowCallChain, SubWorkflowCallGraphRoot, checkSubWorkflowCall, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, findSubWorkflowCallCycle, findTemplateByTicketType, formatSubWorkflowCycleError, subWorkflowCallFrame, withSubWorkflowCallParentRun } from '../common/subWorkflowCallGraph.js';
@@ -4162,6 +4163,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						}
 
 						this._emitLog(run, 'info', `Executing node: '${node.label}' (${node.type})`, { nodeId: node.id });
+						// CI-167: a failed node with a "fail" link goes on there (its error branch) instead of failing the run
+						let failedToFailLink = false;
 						try {
 							await this._executeNode(run, node, nodeState, pathStep);
 							if (this._cancelledRuns.has(run.runId) || run.status === 'stopped') {
@@ -4198,10 +4201,15 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							pathStep.completedAt = nodeState.completedAt;
 							pathStep.durationMs = nodeState.durationMs;
 							this._emitLog(run, 'error', `Node '${node.label}' failed: ${nodeState.error}`, { nodeId: node.id });
-							run.status = 'failed';
-							run.error = nodeState.error;
-							this._cancelledRuns.add(run.runId);
-							throw err;
+							if (data.links.some(l => l.from === node.id && isFailLinkLabel(l.label))) {
+								this._emitLog(run, 'warn', `Node '${node.label}' failed, so the run goes on along its "fail" link.`, { nodeId: node.id });
+								failedToFailLink = true;
+							} else {
+								run.status = 'failed';
+								run.error = nodeState.error;
+								this._cancelledRuns.add(run.runId);
+								throw err;
+							}
 						} finally {
 							this._notifyRunChanged(run);
 						}
@@ -4223,7 +4231,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 						// Resolve next nodes from this node
 						const myGeneration = nodeGenerations.get(node.id) || 1;
-						const nextNodes = await this._resolveNextNodes(run, node, data, pathStep);
+						const nextNodes = await this._resolveNextNodes(run, node, failedToFailLink ? { ...data, links: data.links.filter(l => l.from !== node.id || isFailLinkLabel(l.label)) } : data, pathStep);
 						const outgoingLinks = data.links.filter(l => l.from === node.id);
 						const nextNodeIdSet = new Set(nextNodes.map(n => n.id));
 
@@ -4990,6 +4998,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				// CI-81: a Check judges a value: the same value gives the same verdict, so it is never retried either
 				const maxStepAttempts = isTicketSideEffectStep || stepComp?.type === 'check' ? 1 : 3;
 				let stepAttempt = 0;
+				// CI-167: an AI Agent that did not reach its goal is not run again (the same goal gives the same result)
+				let goalNotReached = false;
 
 				while (stepAttempt < maxStepAttempts) {
 					if (this._cancelledRuns.has(run.runId) || run.status === 'stopped') {
@@ -5140,7 +5150,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							this._emitLog(
 								run,
 								compRes.status === 'failed' ? 'error' : 'info',
-								`[Step #${i + 1}] [${componentTypeTag(stepComp.type)}] '${stepComp.label}' -> ${compRes.status} (${compRes.durationMs}ms)`,
+								// CI-167: an ignored failure says so (with its error), not just "success"
+								`[Step #${i + 1}] [${componentTypeTag(stepComp.type)}] '${stepComp.label}' -> ${compRes.failureIgnored ? `failed (ignored): ${String(compRes.error ?? '').split('\n')[0]}` : compRes.status} (${compRes.durationMs}ms)`,
 								{ nodeId: node.id }
 							);
 							if (!run.fullSpeed) {
@@ -5148,6 +5159,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							}
 							this._notifyRunChanged(run);
 							if (compRes.status === 'failed') {
+								goalNotReached = (compRes.details as { goalNotReached?: unknown } | undefined)?.goalNotReached === true;
 								throw new Error(compRes.error || `Component '${stepComp.label || stepComp.type}' execution failed`);
 							}
 							if (compRes.failureIgnored) {
@@ -5361,7 +5373,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							}
 							await this._persistAndNotifyNodeComponents(run, node);
 						}
-						if (stepAttempt < maxStepAttempts && !this._cancelledRuns.has(run.runId)) {
+						if (stepAttempt < maxStepAttempts && !goalNotReached && !this._cancelledRuns.has(run.runId)) {
 							this._emitLog(run, 'warn', `[Step #${i + 1} Retry ${stepAttempt}/${maxStepAttempts}] Attempt ${stepAttempt} failed (${stepErr?.message || stepErr}). Retrying...`, { nodeId: node.id });
 							await new Promise(r => setTimeout(r, run.fullSpeed ? 20 : 250));
 							continue;

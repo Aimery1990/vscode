@@ -21,6 +21,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
@@ -5184,6 +5185,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			description: tool.modelDescription || tool.userDescription || tool.displayName,
 			inputSchema: tool.inputSchema || { type: 'object', properties: {} }
 		}));
+		// CI-167: a repeated read is not run again; building raises the step limit
+		const repeats = new AgentCentralRepeatedReads();
+		let step = 0;
 		const result = await runAgentLoop(this.requestService, {
 			provider: chatLoopProvider(providerId, modelId, apiKey, customUrl),
 			systemPrompt,
@@ -5194,8 +5198,20 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			effort: 'default',
 			maxSteps: AGENT_CENTRAL_MAX_STEPS
 		}, {
-			invokeTool: async (call, token) => ({ text: await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras) }),
+			invokeTool: async (call, token) => {
+				const repeated = repeats.check(call.name, call.args, step);
+				if (repeated) {
+					return { text: repeated, blocked: repeated };
+				}
+				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras);
+				repeats.done(call.name);
+				return { text };
+			},
+			stepLimit: () => repeats.stepLimit(AGENT_CENTRAL_MAX_STEPS),
 			onEvent: e => {
+				if (e.kind === 'step_start') {
+					step = e.step;
+				}
 				if (e.kind === 'text_delta') {
 					onToken(e.text);
 				} else if (e.kind === 'notice' && e.text === IMAGES_NOT_SUPPORTED_NOTICE) {
@@ -5210,7 +5226,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
-			onToken(`\n\n${agentCentralStepLimitMessage(result.steps)}`);
+			onToken(`\n\n${agentCentralStepLimitMessage(result.steps, repeats.isBuilding)}`);
 		}
 		if (result.emptyAnswer) {
 			// CI-165: the model replied with nothing twice after using tools (it was told once to go on)

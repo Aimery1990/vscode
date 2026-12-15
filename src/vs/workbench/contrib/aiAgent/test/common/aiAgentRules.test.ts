@@ -32,9 +32,9 @@ suite('CI-140 AI Agent rules', () => {
 		assert.deepStrictEqual([...AGENT_CENTRAL_ONLY_TOOL_IDS], ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_search_chat_history']);
 		const all = AI_AGENT_PERMISSIONS.flatMap(p => p.tools);
 		assert.deepStrictEqual(all.filter(id => !AGENT_CENTRAL_TOOL_IDS.includes(id)), []);
-		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.add']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.read', 'workspaces.add']);
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => p.scoped).map(p => p.id), ['tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run']);
-		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => !p.changes).map(p => p.id), ['tickets.read', 'templates.read']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => !p.changes).map(p => p.id), ['tickets.read', 'templates.read', 'workspaces.read']);
 		assert.deepStrictEqual([...DEFAULT_AI_AGENT_PERMISSIONS], ['tickets.read', 'templates.read']);
 		// no tool runs a template: the grid cell Templates / Run stays empty
 		assert.strictEqual(permissionAt('templates', 'run'), undefined);
@@ -164,7 +164,7 @@ suite('CI-140 AI Agent rules', () => {
 		assert.strictEqual((checkRunnableCardValue('ai_agent', { agentTools: ['tickets.delete', 'templates.change', 'tickets.run', 'workspaces.add'] }, 'X') as { agentTools: string[] }).agentTools.length, 4);
 		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['web'] }, 'X'), /unknown permission ID "web"/);
 		// CI-143: the IDs before CI-143 are errors that list the new IDs (updateTicket and generateCustomModule)
-		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['read', 'edit_tickets'] }, 'X'), /unknown permission IDs "read", "edit_tickets"\. Use these IDs: tickets\.read, tickets\.create, tickets\.change, tickets\.delete, tickets\.run, templates\.read, templates\.create, templates\.change, templates\.delete, workspaces\.add/);
+		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['read', 'edit_tickets'] }, 'X'), /unknown permission IDs "read", "edit_tickets"\. Use these IDs: tickets\.read, tickets\.create, tickets\.change, tickets\.delete, tickets\.run, templates\.read, templates\.create, templates\.change, templates\.delete, workspaces\.read, workspaces\.add/);
 		const tplErrors = validateComponentConfig('ai_agent', { agentTools: ['read', 'run'], agentMaxSteps: 101 }, { writableRoles: ['config'], checkRequired: false, aiWrite: true, label: 'AI Agent' });
 		assert.deepStrictEqual(tplErrors.map(e => e.prop), ['agentMaxSteps', 'agentTools']);
 		assert.match(tplErrors[1].message, /^'AI Agent\.agentTools' has unknown permission IDs "read", "run"\. Use these IDs: tickets\.read/);

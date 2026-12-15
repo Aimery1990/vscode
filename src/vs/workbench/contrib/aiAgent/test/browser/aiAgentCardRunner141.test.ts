@@ -98,7 +98,7 @@ suite('CI-141 AI Agent card: new tool groups, changes, answer check, JSON Schema
 		assert.match(String((all.transport.requests[0].body.messages as { content: string }[])[0].content), /never describe the work in your answer instead of doing it/);
 
 		const none = await runCard({ agentTools: ['tickets.read'] }, script);
-		assert.deepStrictEqual(toolsOf(none.transport), ['anyagent_get_ticket_data']);
+		assert.deepStrictEqual(toolsOf(none.transport), ['anyagent_get_ticket_data', 'report_goal_not_reached']);
 		assert.deepStrictEqual(none.invoked, []);
 		assert.strictEqual(none.record.trace.filter(t => t.kind === 'blocked').length, 5);
 		assert.deepStrictEqual(none.record.changes, []);
