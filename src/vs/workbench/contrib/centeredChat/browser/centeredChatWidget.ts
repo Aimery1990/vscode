@@ -27,6 +27,7 @@ import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAn
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
 import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
+import { cutHeadForChat, cutMiddleForChat, expandFullTexts, fullTextOf, IChatFullText, shownText } from '../common/agentCentralFullText.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
@@ -252,19 +253,13 @@ const STORAGE_KEY_CREDENTIAL_ID = 'anyagent.centeredChat.activeCredentialId';
  */
 const CHAT_TOOL_TEXT_MAX = 2500;
 
-function cutForChat(text: string): string {
-	return text.length > CHAT_TOOL_TEXT_MAX ? `${text.slice(0, CHAT_TOOL_TEXT_MAX)}\n... (${text.length - CHAT_TOOL_TEXT_MAX} more characters not shown here)` : text;
-}
-
 /**
  * CI-175: the chat block of a tool call that was not run because its arguments were not valid JSON: the plain reason,
- * the parser's own error and what the AI sent (its beginning and its end when it is long).
+ * the parser's own error and what the AI sent (its beginning and its end when it is long; `fullTexts` gets the whole).
  */
-function toolArgsProblemForChat(toolId: string, problem: IToolArgsProblem): string {
-	const half = Math.floor(CHAT_TOOL_TEXT_MAX / 2);
-	const raw = problem.raw.length > CHAT_TOOL_TEXT_MAX
-		? `${problem.raw.slice(0, half)}\n... (${problem.raw.length - 2 * half} characters not shown here) ...\n${problem.raw.slice(-half)}`
-		: problem.raw;
+function toolArgsProblemForChat(toolId: string, problem: IToolArgsProblem, fullTexts?: IChatFullText[]): string {
+	// shortened for display; the full text is kept with the answer (Copy copies all of it)
+	const raw = shownText(problem.raw, t => cutMiddleForChat(t, CHAT_TOOL_TEXT_MAX), fullTexts);
 	const quoted = raw.split('\n').join('\n> ');
 	return `\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Not run:** ${toolArgsProblemSummary(problem)}.\n>\n> Original error: ${problem.parserError}\n>\n> **What the AI sent (${problem.length.toLocaleString('en-US')} characters):**\n> \`\`\`\`text\n> ${quoted}\n> \`\`\`\`\n\n`;
 }
@@ -329,6 +324,8 @@ export interface IChatMessageRecord {
 	foundChats?: IFoundChat[];
 	/** UI-154: the steps of this answer (summary line + step rows, shown collapsed above the saved answer) */
 	progress?: IAgentProgressRecord;
+	/** CI-175: the texts shown shortened in this answer's tool blocks, with their complete originals (Copy copies them in full) */
+	fullTexts?: IChatFullText[];
 }
 
 /** CI-162: an earlier chat found by the chat history search, shown under the answer. */
@@ -342,6 +339,8 @@ export interface IFoundChat {
 interface IAnswerExtras {
 	readonly memoryChanges: IMemoryChange[];
 	readonly foundChats: IFoundChat[];
+	/** CI-175: the texts shown shortened in the tool blocks, with their complete originals */
+	readonly fullTexts: IChatFullText[];
 	/** CI-172: the fake-claim guard of this answer (its finishAnswer gives the answer as shown and saved) */
 	readonly claimGuard?: AgentCentralClaimGuard;
 }
@@ -3130,7 +3129,7 @@ export class CenteredChatWidget extends Disposable {
 		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
 		const cts = new CancellationTokenSource();
 		const timeout = setTimeout(() => cts.cancel(), 5 * 60_000);
-		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], claimGuard: new AgentCentralClaimGuard() };
+		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard() };
 		(async () => {
 			try {
 				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
@@ -3166,6 +3165,7 @@ export class CenteredChatWidget extends Disposable {
 					id: reply.messageId, role: 'assistant', content: reply.text, timestamp: time(), modelBadge: badge,
 					...(webExtras.memoryChanges.length ? { memoryChanges: webExtras.memoryChanges } : {}),
 					...(webExtras.foundChats.length ? { foundChats: webExtras.foundChats } : {}),
+					...(webExtras.fullTexts.length ? { fullTexts: webExtras.fullTexts } : {}),
 					...(reply.progress.steps > 0 ? { progress: reply.progress.toRecord() } : {})
 				});
 				reply.done = true;
@@ -3306,7 +3306,7 @@ export class CenteredChatWidget extends Disposable {
 				const rendered = renderMarkdown(mdString, { fillInIncompleteTokens: true });
 				this.messageDisposables.add(rendered);
 				aiContent.appendChild(rendered.element);
-				this.injectCopyButtons(aiContent);
+				this.injectCopyButtons(aiContent, msg.fullTexts);
 
 				const aiFooter = append(aiMsg, $('.centered-chat-msg-footer'));
 				aiFooter.style.display = 'flex';
@@ -3325,7 +3325,8 @@ export class CenteredChatWidget extends Disposable {
 				copyLabel.textContent = 'Copy';
 				copyBtn.onclick = (e) => {
 					e.stopPropagation();
-					this.copyToClipboard(msg.content, copyLabel);
+					// CI-175: the shortened tool texts are copied in full
+					this.copyToClipboard(expandFullTexts(msg.content, msg.fullTexts), copyLabel);
 				};
 				this.renderAnswerExtras(aiMsg, session.id, msg);
 			}
@@ -4870,7 +4871,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		};
 
-		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], claimGuard: new AgentCentralClaimGuard() };
+		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard() };
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
@@ -4961,7 +4962,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			try {
 				typingCursor.remove();
 			} catch { }
-			this.injectCopyButtons(aiContent);
+			this.injectCopyButtons(aiContent, extras.fullTexts);
 
 			// AI Message Footer with Time and Bottom Copy Button
 			const aiFooter = append(aiMsg, $('.centered-chat-msg-footer'));
@@ -4982,7 +4983,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			aiCopyLabel.textContent = 'Copy';
 			aiCopyBtn.onclick = (e) => {
 				e.stopPropagation();
-				this.copyToClipboard(fullResponseText, aiCopyLabel);
+				this.copyToClipboard(expandFullTexts(fullResponseText, extras.fullTexts), aiCopyLabel);
 			};
 
 			// Append AI message to the conversation it answers (UI-123: also when another one is shown now)
@@ -4993,6 +4994,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				modelBadge: `${this.activeModelId} (${cred.providerId.toUpperCase()})`,
 				...(extras.memoryChanges.length ? { memoryChanges: extras.memoryChanges } : {}),
 				...(extras.foundChats.length ? { foundChats: extras.foundChats } : {}),
+				...(extras.fullTexts.length ? { fullTexts: extras.fullTexts } : {}),
 				...(progress.steps > 0 ? { progress: progress.toRecord() } : {})
 			};
 			this.appendMessageToSession(sessionId, answerRecord);
@@ -5012,7 +5014,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * flagged both to the user and to the model.
 	 */
 	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[]) => void, outcome?: { failed?: boolean }): Promise<string> {
-		const formattedArgs = cutForChat(JSON.stringify(args, null, 2));
+		// CI-175: shortened for display; the full parameters are kept with the answer (Copy copies all of them)
+		const formattedArgs = shownText(JSON.stringify(args, null, 2), t => cutHeadForChat(t, CHAT_TOOL_TEXT_MAX), extras?.fullTexts);
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 		if (web && !isAgentCentralWebTool(toolId)) {
 			// ANYAG-0573: AnyAgent Web can only read; Agent Central runs tools without asking, so a change is never run from the web
@@ -5079,7 +5082,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// (the shared loop applies the same guard; it changes nothing on this already prepared text). The chat shows
 			// the prepared text and says what the AI actually received.
 			const prepared = prepareToolResultForModel(resultContent);
-			onToken(`>\n> **Result:**\n> \`\`\`json\n> ${formatToolResultForChat(prepared, CHAT_TOOL_TEXT_MAX).split('\n').join('\n> ')}\n> \`\`\`\n${status}${note}\n\n`);
+			// CI-175: the result is shown shortened; Copy copies all of what the AI received
+			const resultShown = formatToolResultForChat(prepared, CHAT_TOOL_TEXT_MAX);
+			const resultFull = formatToolResultForChat(prepared, Number.MAX_SAFE_INTEGER);
+			if (resultShown !== resultFull) {
+				extras?.fullTexts.push({ shown: resultShown, full: resultFull });
+			}
+			onToken(`>\n> **Result:**\n> \`\`\`json\n> ${resultShown.split('\n').join('\n> ')}\n> \`\`\`\n${status}${note}\n\n`);
 			return prepared.text;
 		} catch (err) {
 			if (outcome) {
@@ -5346,7 +5355,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				} else if (e.kind === 'tool_result' && e.call.argsProblem) {
 					// CI-175: the call was not run (its arguments were not valid JSON): the reason, the parser's error and what was sent
 					claimGuard.recordCall(e.call.name, e.outcome.text, true);
-					onToken(toolArgsProblemForChat(e.call.name, e.call.argsProblem));
+					onToken(toolArgsProblemForChat(e.call.name, e.call.argsProblem, options.extras?.fullTexts));
 				} else if (e.kind === 'notice' && e.text === IMAGES_NOT_SUPPORTED_NOTICE) {
 					// UI-145: one plain sentence in the answer; the images stay in the input
 					onToken(`*${IMAGES_NOT_SUPPORTED_NOTICE}*\n\n`);
@@ -5457,7 +5466,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		this.updateSendButtonState();
 	}
 
-	private injectCopyButtons(container: HTMLElement): void {
+	/** CI-175: `fullTexts`: a block that shows a shortened text copies its complete original. */
+	private injectCopyButtons(container: HTMLElement, fullTexts?: readonly IChatFullText[]): void {
 		// The code blocks are produced by the markdown renderer, so there is no element
 		// reference to hold on to: walk the rendered subtree instead.
 		const codeBlocks = findDescendants(container, el => el.tagName === 'PRE') as HTMLElement[];
@@ -5472,7 +5482,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			copyBtn.onclick = (e) => {
 				e.stopPropagation();
 				const code = (findDescendants(pre, el => el.tagName === 'CODE')[0] as HTMLElement | undefined)?.innerText || pre.innerText;
-				navigator.clipboard.writeText(code).then(() => {
+				this.clipboardService.writeText(fullTextOf(code, fullTexts) ?? code).then(() => {
 					copyBtn.textContent = 'Copied!';
 					setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
 				});
