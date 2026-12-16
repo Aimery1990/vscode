@@ -27,6 +27,7 @@ import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../ent
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { aiAgentPermissionProblem, grantAiAgentPermissions, IAiAgentGrantItem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AI_AGENT_LIMIT_KEYS, floorAiSetAgentLimits, IAiLimitAdjustment, NO_LIMITS_REASON } from '../../aiAgent/common/aiAgentConfig.js';
 import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
@@ -587,6 +588,14 @@ export interface IWorkflowEditResult {
 	readonly conditionsFixed?: { readonly link: string; readonly was: string; readonly now: string }[];
 	/** CI-170: limits / timeouts the AI set on cards in this call, with its reason (recorded on the card). */
 	readonly limitsSet?: { readonly node: string; readonly card: string; readonly values: Record<string, number>; readonly because: string }[];
+	/** CI-176: AI Agent limits the AI asked for below the defaults without the user asking: the defaults were kept. */
+	readonly limitsAdjusted?: IWorkflowLimitAdjustment[];
+}
+
+/** CI-176: one AI Agent limit raised to its default (see floorAiSetAgentLimits). */
+export interface IWorkflowLimitAdjustment extends IAiLimitAdjustment {
+	readonly node: string;
+	readonly card: string;
 }
 
 /** CI-169: one permission ticked (or not) on an AI Agent card by anyagent_edit_workflow. */
@@ -615,16 +624,18 @@ export interface IWorkflowEditOptions {
 /** The templates of the running applyWorkflowEdits call (it is synchronous); see IWorkflowEditOptions.ticketTypes. */
 let currentTicketTypes: readonly ITicketTypeTemplate[] | undefined;
 /** CI-169: the permission grants of the running applyWorkflowEdits call. */
-let currentGrants: { granted: IWorkflowPermissionGrant[]; notGranted: IWorkflowPermissionGrant[]; limitsSet: { node: string; card: string; values: Record<string, number>; because: string }[] } | undefined;
+let currentGrants: { granted: IWorkflowPermissionGrant[]; notGranted: IWorkflowPermissionGrant[]; limitsSet: { node: string; card: string; values: Record<string, number>; because: string }[]; limitsAdjusted: IWorkflowLimitAdjustment[] } | undefined;
 
 /** CI-170: the settings that limit how long / how much a card may run; the AI sets them per task (limits_reason). */
 export const CARD_LIMIT_SETTINGS = ['agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'shellTimeoutSec', 'httpTimeoutMs', 'pythonTimeoutSec'];
 
 /**
  * CI-170: the AI gave limits in `settings` (and its reason in op.limits_reason): record them on the card (limitsSetBy,
- * shown on the AI Agent card while the values stay) and list them in the result.
+ * shown on the AI Agent card while the values stay) and list them in the result. CI-176: on an AI Agent card a limit
+ * below the default is raised to the default unless op.user_said quotes the user asking for it (floorAiSetAgentLimits);
+ * `before` holds the card's values before this operation (a value sent again unchanged is not lowered by the AI).
  */
-function recordCardLimits(node: Json, comp: Json, op: Json): void {
+function recordCardLimits(node: Json, comp: Json, op: Json, before: Record<string, unknown> = {}): void {
 	const given = isRecord(op.settings) ? Object.keys(op.settings).filter(k => CARD_LIMIT_SETTINGS.includes(k)) : [];
 	const reason = op.limits_reason === undefined || op.limits_reason === null ? '' : String(op.limits_reason).replace(/\s+/g, ' ').trim();
 	if (given.length === 0) {
@@ -633,6 +644,8 @@ function recordCardLimits(node: Json, comp: Json, op: Json): void {
 		}
 		return;
 	}
+	const userSaid = op.user_said === undefined || op.user_said === null ? '' : String(op.user_said).replace(/\s+/g, ' ').trim();
+	const floor = String(comp.type) === 'ai_agent' ? floorAiSetAgentLimits(comp, given, { userSaid, before }) : { adjusted: [], userAsked: [] };
 	const values: Record<string, number> = {};
 	for (const k of given) {
 		if (typeof comp[k] === 'number' && Number.isFinite(comp[k])) {
@@ -642,10 +655,26 @@ function recordCardLimits(node: Json, comp: Json, op: Json): void {
 	if (Object.keys(values).length === 0) {
 		return;
 	}
-	const old = isRecord(comp.limitsSetBy) && isRecord(comp.limitsSetBy.values) ? comp.limitsSetBy.values as Record<string, number> : {};
-	const because = reason || 'the AI that built this workflow set them (it gave no reason)';
-	comp.limitsSetBy = { by: 'AI (workflow builder)', because, at: new Date().toISOString(), values: { ...old, ...values } };
-	currentGrants?.limitsSet.push({ node: String(node.id), card: String(comp.label || comp.id), values, because });
+	const where = { node: String(node.id), card: String(comp.label || comp.id) };
+	for (const a of floor.adjusted) {
+		currentGrants?.limitsAdjusted.push({ ...where, ...a });
+	}
+	const oldRec = isRecord(comp.limitsSetBy) ? comp.limitsSetBy : {};
+	const old = isRecord(oldRec.values) ? oldRec.values as Record<string, number> : {};
+	const oldAdjusted = Array.isArray(oldRec.adjusted) ? (oldRec.adjusted as Json[]).filter(a => isRecord(a) && !given.includes(String(a.field))) : [];
+	const adjusted = [...oldAdjusted, ...floor.adjusted.map(a => ({ field: a.field, asked: a.asked, now: a.now }))];
+	const because = reason || (floor.userAsked.length ? `the user said "${userSaid}"` : NO_LIMITS_REASON);
+	comp.limitsSetBy = { by: 'AI (workflow builder)', because, at: new Date().toISOString(), values: { ...old, ...values }, ...(adjusted.length ? { adjusted } : {}) };
+	currentGrants?.limitsSet.push({ ...where, values, because });
+}
+
+/** CI-176: the AI Agent limits a card has now (before an update_card changes them). */
+function agentLimitsOf(comp: Json): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const k of AI_AGENT_LIMIT_KEYS) {
+		out[k] = comp[k];
+	}
+	return out;
 }
 
 /** The AI Agent settings whose change makes anyagent_edit_workflow look at the card's permissions again (CI-169). */
@@ -2120,10 +2149,10 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 	const previousTicketTypes = currentTicketTypes;
 	const previousGrants = currentGrants;
 	currentTicketTypes = options.ticketTypes;
-	const grants: NonNullable<typeof currentGrants> = currentGrants = { granted: [], notGranted: [], limitsSet: [] };
+	const grants: NonNullable<typeof currentGrants> = currentGrants = { granted: [], notGranted: [], limitsSet: [], limitsAdjusted: [] };
 	try {
 		const result = applyWorkflowEditsWith(raw, operations, options);
-		return result.ok ? { ...result, ...(grants.granted.length ? { granted: grants.granted } : {}), ...(grants.notGranted.length ? { notGranted: grants.notGranted } : {}), ...(grants.limitsSet.length ? { limitsSet: grants.limitsSet } : {}) } : result;
+		return result.ok ? { ...result, ...(grants.granted.length ? { granted: grants.granted } : {}), ...(grants.notGranted.length ? { notGranted: grants.notGranted } : {}), ...(grants.limitsSet.length ? { limitsSet: grants.limitsSet } : {}), ...(grants.limitsAdjusted.length ? { limitsAdjusted: grants.limitsAdjusted } : {}) } : result;
 	} finally {
 		currentTicketTypes = previousTicketTypes;
 		currentGrants = previousGrants;
@@ -2387,6 +2416,7 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 					Object.assign(op, cardOpAliases(op));
 					const type = String(comp.type);
 					const changed: string[] = [];
+					const limitsBefore = agentLimitsOf(comp);
 					const toolsBefore = comp.agentTools === undefined || comp.agentTools === null ? [...DEFAULT_AI_AGENT_PERMISSIONS] : normalizePermissions(comp.agentTools);
 					if (op.title !== undefined) {
 						const t = String(op.title).trim();
@@ -2425,7 +2455,7 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 					if (op.user_said !== undefined || (isRecord(op.settings) && Object.keys(op.settings).some(k => AGENT_PERMISSION_INPUTS.includes(k)))) {
 						grantCardPermissions(node, comp, op, toolsBefore);
 					}
-					recordCardLimits(node, comp, op);
+					recordCardLimits(node, comp, op, limitsBefore);
 					syncStep(step);
 					done.push(`changed card '${String(comp.label)}' in node ${String(node.id)}: ${changed.join(', ')}`);
 					break;
@@ -2523,7 +2553,7 @@ export const WORKFLOW_BUILD_GUIDE = [
 	'WHAT GOES INTO A STEP: for each step judge whether it is better done as a TICKET (a Create Tickets card that creates a ticket from a template, or a Run Tickets card that runs one) or as cards directly in the node (AI Prompt to write text, Python, HTTP Request, Shell, Get Tickets ...). When neither is clearly better, prefer tickets: a ticket leaves a trace and holds its result after the run.',
 	'DOCUMENTS FROM A TEMPLATE: an AI Prompt card writes the text ({"type": "prompt", "title": "Write Spec", "variable": "spec_text", "settings": {"defaultContent": "Write the requirement spec of {project}"}}), then a Create Tickets card in the same step creates the ticket: {"type": "create_tickets", "title": "Create Spec Ticket", "settings": {"wfTicketType": "<template id>", "wfTicketTitle": "...", "wfTicketParams": {"<template input>": "{spec_text}"}}}. When no existing template fits, create one first with anyagent_generate_custom_module (with an Inputs card for the values a ticket needs and an Output card for its result), then use its id. A ticket made this way must run on its own: after each save, the {variables} its template\'s runnable cards use but do not define are added to that template\'s Inputs (templates_updated / tell_the_user say so); give their values in wfTicketParams or as workflow variables of the same name.',
 	'AI AGENT CARDS (type ai_agent): only for steps that need open-ended multi-step judgement, or when the user asks for one. It gets only the tools of its permissions: settings agentTools (a new card has ["tickets.read", "tickets.create", "tickets.run", "templates.read"]) and agentScope (in a workflow node, without agentScope it works on the whole workspace). Decide what each card must read, create, change, delete or run and set agentTools in the same add_card / add_node / update_card. When the user\'s message asks for or allows an action ("create templates or tickets as needed", "delete ..."), tick that permission and give "user_said" with their words quoted. Low-risk needs (tickets.change, templates.create, templates.change) are ticked for you with the reason (permissions_granted). Deleting tickets or templates without the user\'s words: not ticked (permissions_not_granted): ask the user. Other workspaces or adding workspaces without the user\'s words: STOP and ask the user before you go on (stop_and_ask_the_user).',
-	'LIMITS: set limits that fit each task: agentMaxSteps (default 40), agentTimeLimitSec (default 1200), agentMaxTokens (default 800000) on AI Agent cards; shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs on other cards; give "limits_reason" on that card (e.g. "the goal creates 8 tickets"). The aim is a usable result, not a run that ends with nothing produced.',
+	'LIMITS: set limits that fit each task: agentMaxSteps (default 40), agentTimeLimitSec (default 1200), agentMaxTokens (default 800000) on AI Agent cards; shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs on other cards; give "limits_reason" on that card. Estimate the card\'s work (files, tool calls, test runs) and set steps / time / tokens with room to spare; say the estimate in limits_reason (e.g. "8 tickets x 4 tool calls = 32 steps, so 60; the test run takes about 15 min, so 1800 s"). The defaults are the least an AI Agent card gets (lower only with user_said quoting the user). The aim is a usable result, not a run that ends with nothing produced.',
 	'CARD SETTINGS TO GET RIGHT: Inputs (parameters) {"parameters": [{"name": "project", "default_value": "My Site"}]}; Output (output) {"outputSpecs": [{"name": "summary", "value": "{summary_text}"}]}; Display (display) wfDisplayValue is a Python expression: show text with an f-string, e.g. f"Created {spec_ticket}", never plain words. A later node reads a card\'s result as {variable}. AI Prompt and AI Agent cards: leave targetProvider / targetModel out (the card then uses the user\'s own model); on an AI Agent card they are kept only when user_said quotes the user naming that model (a person can pick another model on the card).',
 	'COVER WHAT THE USER DID NOT SAY, where it fits: a failure branch (a link with condition "fail" to a step that reports the error), a check for empty input, retries with a limit (counter + "attempt < 3" back / "attempt >= 3" out), an exit for every loop, a person approving risky or irreversible steps (an Action Buttons card: {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "..."} and links @review == \'Approve\'), timeouts on long steps, telling the user the result at the end, and steps that are safe to run again. Whether the AI may press Action Buttons is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
 	`IN THE ANSWER, under "${WHAT_I_ADDED_HEADING}": every permission ticked on an AI Agent card (permissions_granted: card, permission, why) and every limit you set (limits_set, with why); permissions_not_granted go in a separate sentence that asks the user.`

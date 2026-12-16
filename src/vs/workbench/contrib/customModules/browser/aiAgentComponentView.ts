@@ -7,7 +7,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_LIMITS, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_LIMITS, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -434,10 +434,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	// CI-170: the limits the AI that built the workflow set, with why (while the values are still the ones it set)
 	const limitsLine = append(limitsBox, $('div.ai-agent-limits-set-by', { 'data-role': 'ai-agent-limits-set-by', style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
 	refreshLimitsLine = () => {
+		// CI-176: also says when the AI asked for less than the defaults without the user asking, and the defaults were kept
 		const rec = config.limitsSetBy ?? fb.limitsSetBy;
-		const words: Record<string, (v: number) => string> = { agentMaxSteps: v => `${v} steps`, agentTimeLimitSec: v => `${v} s`, agentMaxTokens: v => `${v} tokens` };
-		const still = rec ? Object.entries(rec.values).filter(([k, v]) => words[k] && (config[k as 'agentMaxSteps'] ?? fb[k as 'agentMaxSteps']) === v) : [];
-		limitsLine.textContent = rec && still.length ? `Limits set by the AI that built this workflow: ${still.map(([k, v]) => words[k](v)).join(', ')} - ${rec.because}` : '';
+		limitsLine.textContent = describeLimitsRecord(rec, k => (AI_AGENT_LIMIT_KEYS as readonly string[]).includes(k) ? (config[k as 'agentMaxSteps'] ?? fb[k as 'agentMaxSteps']) : undefined);
 		limitsLine.style.display = limitsLine.textContent ? 'block' : 'none';
 	};
 	refreshLimitsLine();

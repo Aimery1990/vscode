@@ -23,6 +23,7 @@ import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../
 import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
 import { ITEM_LINES_RULE, normalizeItemLinesValue } from '../../../workspacesExplorer/common/textItems.js';
 import { compactBlobsForAi, ICompactReport } from '../../../aiAgent/common/toolResultFit.js';
+import { AI_AGENT_LIMIT_KEYS, floorAiSetAgentLimits, IAiLimitAdjustment, NO_LIMITS_REASON } from '../../../aiAgent/common/aiAgentConfig.js';
 import { ITemplateSource, setTemplateSource, templateSourceOf } from '../../common/templateVersions.js';
 import { addDefaultTemplateCards, IDefaultCardsResult, missingDefaultCards, missingDefaultCardsSentence } from '../../common/templateDefaultCards.js';
 import { ensureComponentsInstalled, installedComponentsSentence, marketInstalledState } from '../../../market/common/marketInstalled.js';
@@ -482,6 +483,30 @@ export interface IGenerateCustomModuleFieldParameter {
 	[configKey: string]: unknown;
 }
 
+/**
+ * CI-176 (ANYAG-0781): the AI Agent limits an AI sets on a template card: below the defaults only when the card's
+ * user_said quotes the user (floorAiSetAgentLimits); recorded on the card (limitsSetBy) with limits_reason.
+ */
+function floorTemplateAgentLimits(field: ICustomField, merged: Record<string, unknown>, given: Record<string, unknown>, existing: ICustomField | undefined, adjustedOut: (IAiLimitAdjustment & { card: string })[]): void {
+	const target = field as unknown as Record<string, unknown>;
+	const before = (existing ?? {}) as unknown as Record<string, unknown>;
+	const keys = AI_AGENT_LIMIT_KEYS.filter(k => merged[k] !== undefined && typeof target[k] === 'number' && target[k] !== before[k]);
+	if (keys.length === 0) {
+		return;
+	}
+	const text = (v: unknown) => v === undefined || v === null ? '' : String(v).replace(/\s+/g, ' ').trim();
+	const userSaid = text(given.user_said);
+	const reason = text(given.limits_reason);
+	const floor = floorAiSetAgentLimits(target, keys, { userSaid, before, howToKeep: 'give "user_said" on this card quoting the user' });
+	const values: Record<string, number> = {};
+	for (const k of keys) {
+		values[k] = target[k] as number;
+	}
+	const adjusted = floor.adjusted.map(a => ({ field: a.field, asked: a.asked, now: a.now }));
+	target.limitsSetBy = { by: 'AI', because: reason || (floor.userAsked.length ? `the user said "${userSaid}"` : NO_LIMITS_REASON), at: new Date().toISOString(), values, ...(adjusted.length ? { adjusted } : {}) };
+	adjustedOut.push(...floor.adjusted.map(a => ({ card: String(field.label || field.id), ...a })));
+}
+
 /** ANYAG-0371: the field keys generateCustomModule reads for a type, besides the type's `config` settings. */
 function handledFieldKeys(type: string): string[] {
 	const keys = ['id', 'label', 'type', 'config'];
@@ -493,6 +518,8 @@ function handledFieldKeys(type: string): string[] {
 		case 'table': keys.push('tableColumns', 'tableDbPath', 'tableDbTableName', 'tableRows'); break;
 		case 'parameters': keys.push('parameters'); break;
 		case 'output': keys.push('outputSpecs'); break;
+		// CI-176: the user's words for limits below the defaults, and why the limits were set
+		case 'ai_agent': keys.push('user_said', 'limits_reason'); break;
 	}
 	return keys;
 }
@@ -899,6 +926,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			const nameNotes: string[] = [];
 			// ANYAG-0371: every input that was not applied, reported in the result
 			const ignored: string[] = [];
+			// CI-176: AI Agent limits asked below the defaults without the user's words (raised to the defaults)
+			const limitsAdjusted: (IAiLimitAdjustment & { card: string })[] = [];
 			// CI-121: AI prose (type_definition, type_prompt, card texts) normalized to one list item per line
 			const textNormalized: string[] = [];
 			const fieldsKept = rawFields.length === 0 && !!existingMod && Array.isArray(existingMod.fields) && existingMod.fields.length > 0;
@@ -1071,6 +1100,10 @@ export class GenerateCustomModuleTool implements IToolImpl {
 							cleanField.wfTicketType = canonicalTicketType(withBuiltInTicketTypes(existingModules), cleanField.wfTicketType);
 						}
 						normalizeCardProseSettings(cleanField, merged, `fields[${idx}]`, textNormalized);
+						// CI-176: AI Agent limits below the defaults are raised to them unless user_said quotes the user
+						if (fieldType === 'ai_agent') {
+							floorTemplateAgentLimits(cleanField, merged, f, existingFieldMatch, limitsAdjusted);
+						}
 					}
 
 					// CI-123b: a new Data Table card is saved with "Write changes to the database automatically" unchecked (visible state)
@@ -1324,6 +1357,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				designer_opened: designerOpened,
 				total_custom_modules: updatedModules.length,
 				...(textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
+				...(limitsAdjusted.length > 0 ? { limits_adjusted: limitsAdjusted } : {}),
 				...(nameNotes.length > 0 ? { notes: nameNotes } : {}),
 				// CI-166: the Inputs / Output cards a new template got or was left without (with the reason), or the ones an existing template lacks
 				...(defaultCards ? {

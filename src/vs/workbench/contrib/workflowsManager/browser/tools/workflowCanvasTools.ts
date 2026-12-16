@@ -306,7 +306,7 @@ const EDIT_DESCRIPTION = [
 	'Link conditions: no condition on all outgoing links of a node = they all run at the same time; "fail" / "no" / "reject" / "false" = only when the node before failed or was rejected (the error branch; a node that fails and has a "fail" link goes on along it instead of failing the run, its other links do not run); "yes" / "ok" / "always" / "success" / "true" / "pass" / "continue" always pass; other text is a Python expression over the variables, e.g. "attempt < 3". A loop is a link back to an earlier node: give it an exit (a conditioned link out, e.g. "attempt >= 3") and a conditioned link back (e.g. "attempt < 3").',
 	'A run waits for a person ONLY at an Action Buttons card (type button_group, e.g. settings {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "Approve the release?"}, then links @review == \'Approve\' / @review == \'Reject\'); a node title or description never makes it wait. "Let the AI press these buttons" (allowAiPress) is the user\'s choice and cannot be set by the AI.',
 	'After the save, the templates its Create Tickets cards (or Python CREATE_TICKETS calls) use are checked: {variables} their runnable cards use but do not define are added to their Inputs (the old version is kept in Version History; without the "Change templates" permission an AI Agent card changes none). {variables} the workflow uses but nothing sets are listed in undefined_variables (not an error).',
-	'Returns: done, created (new node / link / card ids and variables), moved_down_to_avoid_overlap, the nodes and links after the change, and warnings (no Start, unreachable nodes, dead ends, loops without an exit, steps that need a person but have no Action Buttons card, missing required settings, duplicate variables, agent_missing_permission with the fix, and problems that stop every run: multiple_outputs, unclear_input, sub_workflow_cycle). Fix the warnings that are mistakes with another call; a warning that says "A run will NOT start" is always a mistake. Also, when they apply: templates_updated / templates_not_updated / tell_the_user (tell the user what was added to which template), permissions_granted / permissions_not_granted / stop_and_ask_the_user / limits_set / permissions_tell_the_user (say them in the answer; ask the user about the ones not granted), undefined_variables.',
+	'Returns: done, created (new node / link / card ids and variables), moved_down_to_avoid_overlap, the nodes and links after the change, and warnings (no Start, unreachable nodes, dead ends, loops without an exit, steps that need a person but have no Action Buttons card, missing required settings, duplicate variables, agent_missing_permission with the fix, and problems that stop every run: multiple_outputs, unclear_input, sub_workflow_cycle). Fix the warnings that are mistakes with another call; a warning that says "A run will NOT start" is always a mistake. Also, when they apply: templates_updated / templates_not_updated / tell_the_user (tell the user what was added to which template), permissions_granted / permissions_not_granted / stop_and_ask_the_user / limits_set / limits_adjusted / permissions_tell_the_user (say them in the answer; ask the user about the ones not granted), undefined_variables.',
 	'Any component type may be used in a card, also one the user deleted in the Market (not installed): a card added with it installs it automatically and the result says installed: ["browser"]; tell the user it was installed.'
 ].join('\n');
 
@@ -314,10 +314,13 @@ const EDIT_DESCRIPTION = [
  * CI-169: the plain sentences the AI passes on to the user about the permissions anyagent_edit_workflow ticked on AI
  * Agent cards (under "What I added that you didn't mention") and the high-risk ones a person must tick.
  */
-export function permissionsTellTheUser(granted: readonly IWorkflowPermissionGrant[], notGranted: readonly IWorkflowPermissionGrant[], limitsSet: readonly { readonly card: string; readonly values: Record<string, number>; readonly because: string }[] = []): string {
+export function permissionsTellTheUser(granted: readonly IWorkflowPermissionGrant[], notGranted: readonly IWorkflowPermissionGrant[], limitsSet: readonly { readonly card: string; readonly values: Record<string, number>; readonly because: string }[] = [], limitsAdjusted: readonly { readonly card: string; readonly field: string; readonly asked: number; readonly now: number }[] = []): string {
 	const parts: string[] = [];
 	if (limitsSet.length > 0) {
 		parts.push(`Say which limits you set and why: ${limitsSet.map(l => `card '${l.card}': ${Object.entries(l.values).map(([k, v]) => `${k} ${v}`).join(', ')} (${l.because})`).join('; ')}.`);
+	}
+	if (limitsAdjusted.length > 0) {
+		parts.push(`Kept the defaults instead of the lower limits you asked for: ${limitsAdjusted.map(a => `card '${a.card}' ${a.field} ${a.now} (not ${a.asked})`).join('; ')}.`);
 	}
 	if (granted.length > 0) {
 		parts.push(`List these under "${WHAT_I_ADDED_HEADING}": ${granted.map(g => `on card '${g.card}' I ticked "${g.label}" because ${g.because}${g.agentScope === 'workspace' ? ' (and set "Tickets the agent may change" to "Whole workspace", since a workflow step has no ticket of its own)' : ''}`).join('; ')}.`);
@@ -373,7 +376,7 @@ export class EditWorkflowTool implements IToolImpl {
 								ignore_error: { type: 'boolean' },
 								disabled: { type: 'boolean' },
 								index: { type: 'number', description: 'add_card: the place in the node (0 = first); default last.' },
-								limits_reason: { type: 'string', description: 'add_card / update_card / a card in add_node: why you set the limits in settings (agentMaxSteps, agentTimeLimitSec, agentMaxTokens, shellTimeoutSec, httpTimeoutMs, pythonTimeoutSec), e.g. "the goal creates 8 tickets". Recorded on the card and shown to people.' },
+								limits_reason: { type: 'string', description: 'add_card / update_card / a card in add_node: why you set the limits in settings (agentMaxSteps, agentTimeLimitSec, agentMaxTokens, shellTimeoutSec, httpTimeoutMs, pythonTimeoutSec): your estimate of the work, e.g. "8 tickets x 4 tool calls = about 32 steps". Recorded on the card and shown to people. AI Agent limits below the defaults need user_said quoting the user.' },
 								user_said: { type: 'string', description: 'add_card / update_card / a card in add_node (AI Agent cards only): the user\'s own words in this chat that allow the high-risk permissions you tick (delete, run, other workspaces, add workspaces), quoted. Recorded on the card as the reason. Without it, high-risk permissions you tick are not kept.' },
 								width: { type: 'number', description: 'update_node: the node\'s width in canvas pixels (40 to 1600).' },
 								height: { type: 'number', description: 'update_node: the node\'s height in canvas pixels (40 to 1600).' },
@@ -494,7 +497,9 @@ export class EditWorkflowTool implements IToolImpl {
 				...(result.granted?.length ? { permissions_granted: result.granted } : {}),
 				...(result.notGranted?.length ? { permissions_not_granted: result.notGranted } : {}),
 				...(result.limitsSet?.length ? { limits_set: result.limitsSet } : {}),
-				...(result.granted?.length || result.notGranted?.length || result.limitsSet?.length ? { permissions_tell_the_user: permissionsTellTheUser(result.granted ?? [], result.notGranted ?? [], result.limitsSet ?? []) } : {}),
+				// CI-176: AI Agent limits asked below the defaults without the user's words: the defaults were kept
+				...(result.limitsAdjusted?.length ? { limits_adjusted: result.limitsAdjusted } : {}),
+				...(result.granted?.length || result.notGranted?.length || result.limitsSet?.length ? { permissions_tell_the_user: permissionsTellTheUser(result.granted ?? [], result.notGranted ?? [], result.limitsSet ?? [], result.limitsAdjusted ?? []) } : {}),
 				...(result.notGranted?.some(g => g.askUserNow) ? { stop_and_ask_the_user: `Stop building and ask the user in the chat: ${result.notGranted.filter(g => g.askUserNow).map(g => `may card '${g.card}' ${g.permission === 'workspaces.read' ? 'use other workspaces' : 'add workspaces'}${g.because ? ` (${g.because})` : ''}?`).join(' ')} When they confirm, go on right away: update_card with the permission and "user_said" (their words), then finish the workflow.` } : {}),
 				...(templates.updated.length ? { templates_updated: templates.updated } : {}),
 				...(templates.notUpdated.length ? { templates_not_updated: templates.notUpdated } : {}),

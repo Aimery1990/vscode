@@ -39,6 +39,8 @@ interface ICardValueSpec {
 	readonly runKeys: readonly string[];
 	/** Older names still read by the page / runtime; accepted as they are (write the current name instead). */
 	readonly olderKeys?: readonly string[];
+	/** CI-176: records the app writes into the value (e.g. limitsSetBy); accepted as they are, not described. */
+	readonly recordKeys?: readonly string[];
 	/** What a plain text value means; undefined: a plain text is not read (an error). */
 	readonly plainText?: string;
 	/** What a JSON list value means; undefined: a list is not read (an error). */
@@ -184,7 +186,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], note: 'thinking strength; default = the model\'s own' },
 			agentTools: { kind: 'textList', note: `permission IDs: ${AI_AGENT_PERMISSION_IDS.join(', ')}` },
 			agentScope: { kind: 'enum', values: ['ticket', 'children', 'workspace'], note: 'where changes are allowed' },
-			agentMaxSteps: { kind: 'number', note: '1-50' },
+			agentMaxSteps: { kind: 'number', note: '1-100' },
 			agentTimeLimitSec: { kind: 'number', note: '10-1800' },
 			agentMaxTokens: { kind: 'number', note: '10000-2000000' },
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
@@ -192,6 +194,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			useWorkspaceMemory: { kind: 'boolean', note: '"Use workspace memory": true gives the agent the workspace\'s memory list (read only); default false' }
 		},
 		runKeys: [...AI_AGENT_RUN_KEYS],
+		recordKeys: ['limitsSetBy'],
 		checkAll: value => aiAgentConfigProblems(value)
 	},
 	python: {
@@ -431,7 +434,7 @@ export function checkRunnableCardValue(type: string, value: unknown, name: strin
 	if (!isRecord(obj)) {
 		throw new Error(`${name} takes a JSON object${spec.plainText ? ` or a plain text (${spec.plainText})` : ''}, got ${JSON.stringify(value)}. Keys: ${describeRunnableCardKeys(type)}.`);
 	}
-	const known = new Set<string>([...Object.keys(spec.keys), ...spec.runKeys, ...(spec.olderKeys ?? [])]);
+	const known = new Set<string>([...Object.keys(spec.keys), ...spec.runKeys, ...(spec.olderKeys ?? []), ...(spec.recordKeys ?? [])]);
 	const unknown = Object.keys(obj).filter(k => !known.has(k));
 	const problems: string[] = [];
 	if (unknown.length > 0) {

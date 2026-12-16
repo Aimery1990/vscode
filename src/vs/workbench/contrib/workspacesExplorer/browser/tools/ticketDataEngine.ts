@@ -37,6 +37,7 @@ import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode
 import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
+import { floorAiAgentCardValue, IAiLimitAdjustment } from '../../../aiAgent/common/aiAgentConfig.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { assertNoParentPath, assertNoUpdateStatusFromDependencies, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
@@ -102,6 +103,13 @@ interface ICheckedCustomUpdates {
 	readonly linkAdd: string[];
 	/** ... and names that lose it (unless another Attachment card still lists them). */
 	readonly linkRemove: string[];
+	/** CI-176: AI Agent limits asked below the defaults without the user's words: raised to the defaults. */
+	readonly limitsAdjusted: ITicketLimitAdjustment[];
+}
+
+/** CI-176: one AI Agent card limit an AI tool asked below the default (the default was kept). */
+export interface ITicketLimitAdjustment extends IAiLimitAdjustment {
+	readonly card: string;
 }
 
 /** CI-136: the largest file an AI tool copies into a ticket's attachments/ folder (100 MB). */
@@ -1663,7 +1671,8 @@ export class TicketDataEngine {
 		const isSubWorkflow = isSubWorkflowTicketType(options.ticket_type);
 		// CI-136: the files of `attachments` must be local regular files (checked before anything is created)
 		const incomingFiles = await this._checkCreateAttachments(options);
-		const { metadata: customMetadata, newKeys: newCustomFields, missingAttachments, attachmentCard } = await this._prepareCreateCustomValues(options, parentFolderUri, wsUri, isSubWorkflow, mode.normalizeAiText ? textNormalized : undefined, incomingFiles);
+		const limitsAdjusted: ITicketLimitAdjustment[] = [];
+		const { metadata: customMetadata, newKeys: newCustomFields, missingAttachments, attachmentCard } = await this._prepareCreateCustomValues(options, parentFolderUri, wsUri, isSubWorkflow, mode.normalizeAiText ? textNormalized : undefined, incomingFiles, limitsAdjusted);
 
 		// 2. Generate sequential name & code
 		const { name, code } = await this.workspacesExplorerService.generateNextSequentialName(parentFolderUri, options.ticket_type);
@@ -1749,6 +1758,8 @@ export class TicketDataEngine {
 				...(attachmentCard === null ? { attachments_note: 'The template has no Attachment card: the files were copied into the ticket\'s attachments/ folder only.' } : {})
 			} : {}),
 			...(notCopied.length > 0 ? { attachment_warning: `Ticket created, but these files were not copied into its attachments/ folder: ${notCopied.join(', ')}.` } : {}),
+			// CI-176: AI Agent limits below the defaults that were raised to them
+			...(limitsAdjusted.length > 0 ? { limits_adjusted: limitsAdjusted } : {}),
 			...(missingAttachments.length > 0 ? {
 				missing_attachments: missingAttachments,
 				warning: `Attachment card item(s) of custom_values not put on the card: no such file in the new ticket's attachments/ folder (${missingAttachments.join(', ')}). Pass the files in 'attachments' to copy them in.`
@@ -1766,7 +1777,7 @@ export class TicketDataEngine {
 	 * template stores the keys as given. For 'sub_workflow' only `definition` is read (prefer sub_workflow_definition).
 	 * CI-121: with `textNormalized`, text / textarea card values get one list item per line (the keys are pushed to it).
 	 */
-	private async _prepareCreateCustomValues(options: ICreateTicketToolOptions, parentFolderUri: URI, wsUri: URI, isSubWorkflow: boolean, textNormalized?: string[], incomingFiles: readonly ILocalSourceFile[] = []): Promise<{ metadata?: Record<string, string>; newKeys: string[]; missingAttachments: string[]; attachmentCard: string | null }> {
+	private async _prepareCreateCustomValues(options: ICreateTicketToolOptions, parentFolderUri: URI, wsUri: URI, isSubWorkflow: boolean, textNormalized?: string[], incomingFiles: readonly ILocalSourceFile[] = [], limitsAdjusted: ITicketLimitAdjustment[] = []): Promise<{ metadata?: Record<string, string>; newKeys: string[]; missingAttachments: string[]; attachmentCard: string | null }> {
 		const raw = options.custom_values;
 		const newKeys: string[] = [];
 		const missingAttachments: string[] = [];
@@ -1847,7 +1858,7 @@ export class TicketDataEngine {
 						out[storeKey] = kept;
 						continue;
 					}
-					const checked = checkCustomFieldValue(fieldDef, value);
+					const checked = checkCustomFieldValue(fieldDef, value, { adjusted: limitsAdjusted });
 					out[storeKey] = textNormalized && isProseCardType(fieldDef.type) ? normalizeItemLinesValue(checked, `custom_values.${key}`, textNormalized) : checked;
 				} catch (err) {
 					problems.push(`'${key}': ${errorMessageOf(err)}`);
@@ -2370,6 +2381,8 @@ export class TicketDataEngine {
 			...(textNormalized && textNormalized.length > 0 ? { text_normalized: textNormalized } : {}),
 			...(statusWarning ? { status_warning: statusWarning } : {}),
 			...(newLabels !== undefined ? { labels: newLabels, ...this._undefinedLabelsWarning(newLabels, await this.workspacesExplorerService.getWorkspaceLabels(paths.folderUri)) } : {}),
+			// CI-176: AI Agent limits below the defaults that were raised to them
+			...(checkedCustom.limitsAdjusted.length > 0 ? { limits_adjusted: checkedCustom.limitsAdjusted } : {}),
 			...(missingAttachments.length > 0 ? {
 				missing_attachments: missingAttachments,
 				warning: `Attachment file(s) not found in the ticket's attachments/ folder and NOT linked: ${missingAttachments.join(', ')}. Ask the user to add the file(s) to the ticket (e.g. by uploading them in the ticket view); do not guess other locations.`
@@ -2386,7 +2399,7 @@ export class TicketDataEngine {
 	 * textarea card value gets one list item per line (its path is pushed to it).
 	 */
 	private async _checkCustomUpdates(paths: ITicketResolvedPaths, wsUri: URI | undefined, ticketContent: string, updates: Record<string, unknown>, textNormalized?: string[]): Promise<ICheckedCustomUpdates> {
-		const out: ICheckedCustomUpdates = { newKeys: [], resolved: new Map(), missingAttachments: [], linkAdd: [], linkRemove: [] };
+		const out: ICheckedCustomUpdates = { newKeys: [], resolved: new Map(), missingAttachments: [], linkAdd: [], linkRemove: [], limitsAdjusted: [] };
 		const customPaths = Object.keys(updates).filter(p => /^\/?Custom\//i.test(p.trim()));
 		if (customPaths.length === 0) {
 			return out;
@@ -2440,7 +2453,7 @@ export class TicketDataEngine {
 				}
 			} else if (segs.length === 1 && fieldDef) {
 				try {
-					const checked = checkCustomFieldValue(fieldDef, updates[rawPath]);
+					const checked = checkCustomFieldValue(fieldDef, updates[rawPath], { stored: stored[storageKey], adjusted: out.limitsAdjusted });
 					updates[rawPath] = textNormalized && isProseCardType(fieldDef.type) ? normalizeItemLinesValue(checked, rawPath, textNormalized) : checked;
 				} catch (err) {
 					problems.push(`'${rawPath}': ${errorMessageOf(err)}`);
@@ -3871,11 +3884,17 @@ export function isProseCardType(type: unknown): boolean {
  * (prompt, python, shell, http_request, browser, check, git, ssh, tts, media_player, voice_note) is checked by
  * checkRunnableCardValue. Other card types are returned unchanged. Empty values (clearing) and `{variable}` placeholders are accepted as they are.
  */
-export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' | 'type' | 'options' | 'min' | 'max' | 'precision' | 'parameters'>, value: unknown): unknown {
+export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' | 'type' | 'options' | 'min' | 'max' | 'precision' | 'parameters'>, value: unknown, limits?: { readonly stored?: unknown; readonly adjusted: ITicketLimitAdjustment[] }): unknown {
 	if (value === null || value === undefined) {
 		return value;
 	}
 	const name = `Card '${field.label || field.id}' (${field.type})`;
+	// CI-176: AI Agent limits an AI writes below the defaults are raised to them unless the user asked (user_said)
+	if (field.type === 'ai_agent') {
+		const floored = floorAiAgentCardValue(value, limits?.stored);
+		limits?.adjusted.push(...floored.adjusted.map(a => ({ card: String(field.label || field.id), ...a })));
+		return checkRunnableCardValue(String(field.type), floored.value, name);
+	}
 	// ANYAG-0384: a runnable card's JSON (unknown keys / wrong types used to be stored and ignored)
 	if (isRunnableCardValueType(field.type)) {
 		return checkRunnableCardValue(String(field.type), value, name);

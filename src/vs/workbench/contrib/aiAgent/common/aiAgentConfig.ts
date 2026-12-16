@@ -89,6 +89,8 @@ export interface ILimitsRecord {
 	readonly at: string;
 	/** The setting names and the values the AI set, e.g. {"agentMaxSteps": 60}. */
 	readonly values: Readonly<Record<string, number>>;
+	/** CI-176: the AI asked for less than the default without the user asking; the default was kept (values hold it). */
+	readonly adjusted?: readonly { readonly field: string; readonly asked: number; readonly now: number }[];
 }
 
 export function normalizeLimitsRecord(value: unknown): ILimitsRecord | undefined {
@@ -101,7 +103,158 @@ export function normalizeLimitsRecord(value: unknown): ILimitsRecord | undefined
 			values[k] = v;
 		}
 	}
-	return Object.keys(values).length === 0 ? undefined : { by: typeof value.by === 'string' && value.by ? value.by : 'AI', because: typeof value.because === 'string' ? value.because : '', at: typeof value.at === 'string' ? value.at : '', values };
+	const adjusted = Array.isArray(value.adjusted)
+		? value.adjusted.filter((a): a is { field: string; asked: number; now: number } => isRecord(a) && typeof a.field === 'string' && typeof a.asked === 'number' && typeof a.now === 'number')
+			.map(a => ({ field: a.field, asked: a.asked, now: a.now }))
+		: [];
+	return Object.keys(values).length === 0 ? undefined : {
+		by: typeof value.by === 'string' && value.by ? value.by : 'AI', because: typeof value.because === 'string' ? value.because : '', at: typeof value.at === 'string' ? value.at : '', values,
+		...(adjusted.length ? { adjusted } : {})
+	};
+}
+
+/** CI-176 (ANYAG-0781): the AI Agent limits; an AI may not set them below AI_AGENT_DEFAULTS unless the user asked. */
+export const AI_AGENT_LIMIT_KEYS = ['agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens'] as const;
+export type AiAgentLimitKey = typeof AI_AGENT_LIMIT_KEYS[number];
+
+/** CI-176: the reason recorded when the AI set limits without saying why. */
+export const NO_LIMITS_REASON = 'no reason given';
+
+/** CI-176: one limit an AI asked for below the default; the default was kept. */
+export interface IAiLimitAdjustment {
+	readonly field: string;
+	readonly asked: number;
+	readonly now: number;
+	readonly why: string;
+}
+
+function limitNumber(value: unknown): number | undefined {
+	const n = typeof value === 'number' ? value : typeof value === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(value) ? Number(value) : NaN;
+	return Number.isFinite(n) ? n : undefined;
+}
+
+/**
+ * CI-176: whether the user's words (user_said) ask for this lower limit: they hold the number, for the time also as
+ * minutes ("4 minutes", "4 min", or the Chinese for minutes), for tokens also as thousands ("300k", "300 thousand", or Chinese units).
+ */
+export function userAskedForLimit(userSaid: string | undefined, key: string, value: number): boolean {
+	const text = (userSaid ?? '').toLowerCase().replace(/(\d),(?=\d{3}\b)/g, '$1');
+	if (!text.trim()) {
+		return false;
+	}
+	const num = (n: number, unit = '') => new RegExp(`(^|[^\\d.])${String(n).replace('.', '\\.')}${unit ? `\\s*(${unit})` : '(?![\\d.])'}`).test(text);
+	if (num(value)) {
+		return true;
+	}
+	if (key === 'agentTimeLimitSec' && value % 60 === 0 && num(value / 60, 'min|minute|\\u5206\\u949f|\\u5206')) {
+		return true;
+	}
+	if (key === 'agentMaxTokens' && value % 1000 === 0 && num(value / 1000, 'k|thousand|\\u5343')) {
+		return true;
+	}
+	return key === 'agentMaxTokens' && value % 10000 === 0 && num(value / 10000, '\\u4e07');
+}
+
+/**
+ * CI-176 (ANYAG-0781): the floor for AI Agent limits an AI writes. Each of `keys` that is an AI Agent limit, holds a
+ * number below its default (AI_AGENT_DEFAULTS), and is not the value it had before (`before`; re-sending a person's
+ * own value is not lowering it), is raised to the default unless `userSaid` quotes the user asking for it. Changes
+ * `target` in place; returns what was raised and which lower values the user asked for.
+ */
+export function floorAiSetAgentLimits(target: Record<string, unknown>, keys: readonly string[], options: { userSaid?: string; before?: Record<string, unknown>; howToKeep?: string } = {}): { adjusted: IAiLimitAdjustment[]; userAsked: string[] } {
+	const adjusted: IAiLimitAdjustment[] = [];
+	const userAsked: string[] = [];
+	for (const key of keys) {
+		if (!(AI_AGENT_LIMIT_KEYS as readonly string[]).includes(key)) {
+			continue;
+		}
+		const asked = limitNumber(target[key]);
+		const floor = AI_AGENT_DEFAULTS[key as AiAgentLimitKey];
+		if (asked === undefined || asked >= floor || (options.before && limitNumber(options.before[key]) === asked)) {
+			continue;
+		}
+		if (userAskedForLimit(options.userSaid, key, asked)) {
+			userAsked.push(key);
+			continue;
+		}
+		target[key] = floor;
+		adjusted.push({ field: key, asked, now: floor, why: `below the default ${floor} and the user did not ask for less (to keep ${asked}, ${options.howToKeep ?? 'give user_said quoting the user'})` });
+	}
+	return { adjusted, userAsked };
+}
+
+/**
+ * CI-176: an AI Agent card value an AI tool writes on a ticket (anyagent_create_ticket custom_values /
+ * anyagent_update_ticket /Custom/<card>: a JSON object or its text). Takes out `user_said` / `limits_reason` (not
+ * stored), applies floorAiSetAgentLimits against the ticket's `stored` value, and records the limits on the value
+ * (limitsSetBy, shown on the card). Returns the value in the form it came (object or JSON text) and what was raised.
+ */
+export function floorAiAgentCardValue(value: unknown, stored: unknown): { value: unknown; adjusted: IAiLimitAdjustment[] } {
+	const parse = (v: unknown): Record<string, unknown> | undefined => {
+		if (isRecord(v)) {
+			return { ...v };
+		}
+		if (typeof v === 'string' && v.trim().startsWith('{')) {
+			try {
+				const o = JSON.parse(v);
+				return isRecord(o) ? o : undefined;
+			} catch {
+				return undefined;
+			}
+		}
+		return undefined;
+	};
+	const obj = parse(value);
+	if (!obj) {
+		return { value, adjusted: [] };
+	}
+	const text = (k: string) => obj[k] === undefined || obj[k] === null ? '' : String(obj[k]).replace(/\s+/g, ' ').trim();
+	const userSaid = text('user_said');
+	const reason = text('limits_reason');
+	const hadExtra = Object.prototype.hasOwnProperty.call(obj, 'user_said') || Object.prototype.hasOwnProperty.call(obj, 'limits_reason');
+	delete obj.user_said;
+	delete obj.limits_reason;
+	const before = parse(stored) ?? {};
+	const given = AI_AGENT_LIMIT_KEYS.filter(k => limitNumber(obj[k]) !== undefined && limitNumber(obj[k]) !== limitNumber(before[k]));
+	const floor = floorAiSetAgentLimits(obj, given, { userSaid, before, howToKeep: 'add "user_said" with the user\'s words to the card value' });
+	if (given.length > 0) {
+		const values: Record<string, number> = {};
+		for (const k of given) {
+			values[k] = limitNumber(obj[k])!;
+		}
+		const adjusted = floor.adjusted.map(a => ({ field: a.field, asked: a.asked, now: a.now }));
+		obj.limitsSetBy = { by: 'AI', because: reason || (floor.userAsked.length ? `the user said "${userSaid}"` : NO_LIMITS_REASON), at: new Date().toISOString(), values, ...(adjusted.length ? { adjusted } : {}) };
+	}
+	if (given.length === 0 && !hadExtra) {
+		return { value, adjusted: [] };
+	}
+	return { value: typeof value === 'string' ? JSON.stringify(obj) : obj, adjusted: floor.adjusted };
+}
+
+/** CI-176: "30 steps", "240 s", "100000 tokens": a limit value in words for people. */
+export function describeAgentLimit(key: string, value: number): string {
+	return key === 'agentMaxSteps' ? `${value} steps` : key === 'agentTimeLimitSec' ? `${value} s` : key === 'agentMaxTokens' ? `${value} tokens` : `${key} ${value}`;
+}
+
+/**
+ * CI-176: the card's "Limits set by ..." line: what the AI set (with why) and what it asked for below the defaults
+ * that was not used. Only values still on the card count (`current`). Empty when nothing applies.
+ */
+export function describeLimitsRecord(rec: ILimitsRecord | undefined, current: (key: string) => number | undefined): string {
+	if (!rec) {
+		return '';
+	}
+	const who = /workflow builder/i.test(rec.by) ? 'the AI that built this workflow' : 'an AI';
+	const adjusted = (rec.adjusted ?? []).filter(a => current(a.field) === a.now);
+	const set = Object.entries(rec.values).filter(([k, v]) => current(k) === v && !adjusted.some(a => a.field === k));
+	const parts: string[] = [];
+	if (set.length) {
+		parts.push(`Limits set by ${who}: ${set.map(([k, v]) => describeAgentLimit(k, v)).join(', ')} - ${rec.because || NO_LIMITS_REASON}.`);
+	}
+	if (adjusted.length) {
+		parts.push(`${set.length ? 'It' : `${who.charAt(0).toUpperCase()}${who.slice(1)}`} asked for less (${adjusted.map(a => describeAgentLimit(a.field, a.asked)).join(', ')}) without the user asking for it, so the defaults were kept: ${adjusted.map(a => describeAgentLimit(a.field, a.now)).join(', ')}.`);
+	}
+	return parts.join(' ');
 }
 
 /**
