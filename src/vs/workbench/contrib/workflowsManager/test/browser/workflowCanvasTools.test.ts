@@ -363,6 +363,9 @@ suite('CI-144 AI builds workflow canvases', () => {
 		assert.deepStrictEqual(r.data.credentials, [{ title: 'OpenAI', items: [{ name: 'API Key', reference: '{{credential:OpenAI/API Key}}' }] }]);
 		assert.ok((r.data.rules as string[]).some(x => /waits for a person ONLY at an Action Buttons card/.test(x)));
 		assert.ok((r.data.rules as string[]).some(x => /Let the AI press these buttons/.test(x)));
+		// CI-173: the full building rules come with the context
+		assert.match(String(r.data.build_guide), /DOCUMENTS FROM A TEMPLATE/);
+		assert.match(String(r.data.build_guide), /user_said/);
 		assert.ok(!(r.data.rules as string[]).some(x => /"human", "approval", "review", "manual"/.test(x)), 'the old title rule is gone');
 		assert.ok(isSecretLikeFileName('.env.local') && isSecretLikeFileName('id_rsa') && isSecretLikeFileName('my_token.txt') && !isSecretLikeFileName('report.md'));
 	});

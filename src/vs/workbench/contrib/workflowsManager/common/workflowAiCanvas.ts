@@ -785,11 +785,35 @@ export function builtinCardExpression(comp: Json, variable: string | undefined):
 			return `${v} = GET_TICKETS(${args.join(', ')})`;
 		}
 		case 'display': {
-			const raw = String(comp.wfDisplayValue || '').trim();
-			return `DISPLAY(${raw.replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g, '$1')})`;
+			return `DISPLAY(${displayExpression(String(comp.wfDisplayValue || ''))})`;
 		}
 		default: return '';
 	}
+}
+
+const PY_WORDS = new Set(['and', 'or', 'not', 'in', 'is', 'if', 'else', 'for', 'lambda', 'None', 'True', 'False']);
+
+/**
+ * CI-173: the Python expression of a Display card. wfDisplayValue is a Python expression ({x} stands for x), but a
+ * builder often writes plain text with {variables} ("Created {spec_ticket} for {project}"), which is not Python and
+ * failed the step with a SyntaxError. Text like that (two plain words side by side) is shown as an f-string instead.
+ */
+export function displayExpression(value: string): string {
+	const raw = value.trim();
+	if (/^[rbfu]?["']/i.test(raw)) {
+		return raw.replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g, (m, n) => /^f/i.test(raw) ? m : n);
+	}
+	const bare = raw.replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g, '$1');
+	const words = /([A-Za-z_][A-Za-z0-9_]*|[0-9)\]])\s+([A-Za-z_][A-Za-z0-9_]*)/g;
+	let m: RegExpExecArray | null;
+	let text = /[\u0080-\uffff]/.test(bare) || /[:;!?]\s|\s-\s/.test(bare);
+	while (!text && (m = words.exec(bare))) {
+		if (!PY_WORDS.has(m[1]) && !PY_WORDS.has(m[2])) {
+			text = true;
+		}
+		words.lastIndex = m.index + m[1].length;
+	}
+	return text ? `f${JSON.stringify(raw)}` : bare;
 }
 
 /** The step fields the canvas derives from its card (`_syncComponentStepMetadata`). */
@@ -2400,26 +2424,38 @@ export function emptyWorkflowCanvas(): Json & { nodes: Json[]; links: Json[] } {
 	return { nodes: [{ id: 'start', type: 'circle', x: 200, y: 40, width: 64, height: 64, label: 'Start' }], links: [], routingMode: 'orthogonal', [RUN_FOLDERS_SETTING_KEY]: true };
 }
 
-/**
- * How the AI builds a workflow from a description (Agent Central's system prompt and the AI Agent card's, when they have
- * anyagent_edit_workflow): gather context, plan, build (skeleton when asked), cover what the user did not say, and list
- * what it added so the user can accept or remove each item.
- */
 /** CI-146: the heading the answer must use word for word (the user keeps or removes each item under it). */
 export const WHAT_I_ADDED_HEADING = 'What I added that you didn\'t mention';
 
+/**
+ * How the AI builds a workflow from a description: the SHORT rules that are always in Agent Central's system prompt
+ * and the AI Agent card's (when they have anyagent_edit_workflow). CI-173: the details (tickets first, permissions,
+ * limits, what to cover) are in {@link WORKFLOW_BUILD_GUIDE}, which anyagent_get_workflow_context returns as
+ * build_guide when the AI starts building; the always-sent text stays short so a small model keeps to it.
+ */
 export const WORKFLOW_BUILD_GUIDANCE = [
 	'BUILDING A WORKFLOW FROM A DESCRIPTION (anyagent_get_workflow_context, anyagent_get_workflow, anyagent_edit_workflow):',
-	'1. Gather first: call anyagent_get_workflow_context (files, nearby tickets, sub-workflows, card types, credential names) and anyagent_get_workflow (what is on the canvas now). If the canvas is locked, do not try to change it: tell the user to unlock it first.',
-	'2. Plan: the steps, the decisions (with the condition on each link), loops (with a counter variable and an exit condition), the inputs (an Inputs card in the first step) and the result (ONE Output card, in ONE last step where the branches meet; an error branch reports without an Output card, otherwise a run does not start).',
-	'3. Build with as few anyagent_edit_workflow calls as you can: one call can add all nodes (with your own ids and their cards) and link them, so a big flow takes a few large calls, not one call per node. Read each template you need once (anyagent_list_custom_modules) and do not read the same thing again. Keep the Start node; link Start to the first step and the last steps to an End node. Give every step a short title and a description of what it does.',
-	'4. Build RUNNABLE steps: each step gets the cards that do its work. Only when the user explicitly asks for only the flow, the frame, the outline or the logic: build the SKELETON (nodes with title and description, links with conditions), no cards.',
-	'4a. For every step judge: is it better done as a TICKET (a Create Tickets card that creates a ticket from a template: wfTicketType = the template id, wfTicketTitle, wfTicketParams = the template\'s Inputs, e.g. {"content": "{req_doc}"}; or a Run Tickets card that runs a ticket) or as cards directly in the node (AI Prompt to write text, Python, HTTP Request, Shell, Get Tickets ...)? When neither is clearly better, prefer tickets: a ticket leaves a trace and holds its result after the run. When the content must be written first, put an AI Prompt card (type prompt) before the Create Tickets card in the same step and pass its variable. When no existing template fits, first create one (anyagent_generate_custom_module, with Inputs and Output cards), then create the tickets from it.',
-	'4b. By default, put concrete cards in each node. Use an AI Agent card (type ai_agent) when the step really needs open-ended multi-step judgement, or when the user asks for it; in special cases a node may be mostly AI Agent. Its tools come only from its permissions: agentTools (a new card has ["tickets.read", "tickets.create", "tickets.run", "templates.read"]) and agentScope (in a workflow node a card without agentScope works on the whole workspace). Card names such as CREATE_TICKETS, create_tickets or RUN_TICKETS are not tools it has unless the permission is ticked.',
-	'4c. Permissions are part of the plan: for each AI Agent card decide what it must read, create, change, delete or run, and set agentTools + agentScope in the same add_card / add_node / update_card, e.g. creating a ticket and then changing its status: {"agentTools": ["tickets.read", "tickets.create", "tickets.change", "tickets.run", "templates.read"]}. When the user\'s message asks for or allows an action ("please add / delete / change ...", "create templates or tickets as needed"), that is their approval: tick the matching permission on the cards that need it and give "user_said" with their words quoted (recorded on the card). Low-risk needs they did not mention (change tickets, create / change templates) are ticked for you when the goal needs them, with the reason recorded (permissions_granted). Deleting tickets or templates without the user\'s words: leave it out, explain why the card needs it and ask the user (permissions_not_granted). Using other workspaces or adding workspaces without the user\'s words: STOP and ask the user in the chat before you go on (stop_and_ask_the_user); when they confirm, go on right away.',
-	'4d. Limits: set limits that fit each task (AI Agent: agentMaxSteps, default 40; agentTimeLimitSec, default 1200; agentMaxTokens, default 800000. Other cards: shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs) and give "limits_reason" on that card (e.g. "the goal creates 8 tickets"); say them in your answer. The aim is a usable result for the user, not a run that ends with nothing produced.',
-	'5. Cover what the user did not say, where it fits: a failure / error branch (a link with condition "fail" to a step that handles or reports the error), empty or missing input (a check right after the input), retries with a limit (counter variable + "attempt < 3" back / "attempt >= 3" out), an exit condition for every loop, a person approving risky or irreversible steps (an Action Buttons card), timeouts on long steps (e.g. shellTimeoutSec, httpTimeoutMs), telling the user the result at the end, and steps that are safe to run again (rerunning the workflow does not duplicate tickets, files or messages).',
-	'6. A run waits for a person ONLY at an Action Buttons card (type button_group); a node title or description never makes it wait. Where a person must approve or confirm, put an Action Buttons card in that step (e.g. buttons Approve / Reject, a waitingPrompt saying what to check) and branch on its variable (@review == \'Approve\'). Whether the AI may press those buttons for the user is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
-	`7. After building, read the warnings of the result and fix the mistakes (a warning that says "A run will NOT start" must be fixed). Then answer with a short summary of the flow, followed by a line with exactly this heading, word for word: ${WHAT_I_ADDED_HEADING}`,
-	'   (do not reword it: not "Things I added", not "What I added that you did not mention"). Under it, a numbered list (each item on its own line: what and why), so the user can keep or remove each one. Include every permission ticked on an AI Agent card (permissions_granted: the card, the permission and why, e.g. "Change tickets on card Close task: the goal says change its status") and the limits you set (limits_set, with why); permissions_not_granted go in a separate sentence that asks the user.'
+	'1. Where: on the workflow canvas the user is looking at. When no workflow is open (e.g. the focus is the workspace root or a ticket that is not a workflow), or the open one already holds a different flow, first create a workflow ticket (anyagent_create_ticket, ticket_type "workflow"), then build in it.',
+	'2. Gather once: anyagent_get_workflow_context (its build_guide has the full building rules: follow them), anyagent_get_workflow, and anyagent_list_custom_modules for the templates. Do not read the same thing again. A locked canvas: tell the user to unlock it.',
+	'3. Plan the steps, the decisions (a condition on each link), loops (a counter and an exit), the inputs (an Inputs card in the first step) and the result (ONE Output card, in ONE last step where the branches meet).',
+	'4. Build RUNNABLE steps (each with the cards that do its work) in a few large anyagent_edit_workflow calls: one call can add all nodes with their cards and links. Only when the user asks for just the outline, frame or logic: a SKELETON (nodes and links, no cards).',
+	'5. Prefer tickets and concrete cards: the document or result of a step is a ticket made by a Create Tickets card from a template (an AI Prompt card before it writes the content); when no template fits, create one first (anyagent_generate_custom_module). An AI Agent card only for open-ended multi-step work.',
+	'6. A run waits for a person ONLY at an Action Buttons card (type button_group); a title or description never makes it wait.',
+	`7. Fix the warnings of the result ("A run will NOT start" must be fixed). Then answer with a short summary, followed by a line with exactly this heading, word for word: ${WHAT_I_ADDED_HEADING}`,
+	'   (do not reword it: not "Things I added"). Under it, a numbered list, one item per line (what and why), including each permission ticked on an AI Agent card and each limit you set.'
+].join('\n');
+
+/**
+ * CI-173: the full rules for building a workflow, given when they are needed: anyagent_get_workflow_context returns it
+ * as `build_guide` (it is called first when the AI starts to build). Holds what CI-146 .. CI-171 added to the always-sent
+ * prompt and tool texts, in one place.
+ */
+export const WORKFLOW_BUILD_GUIDE = [
+	'WHAT GOES INTO A STEP: for each step judge whether it is better done as a TICKET (a Create Tickets card that creates a ticket from a template, or a Run Tickets card that runs one) or as cards directly in the node (AI Prompt to write text, Python, HTTP Request, Shell, Get Tickets ...). When neither is clearly better, prefer tickets: a ticket leaves a trace and holds its result after the run.',
+	'DOCUMENTS FROM A TEMPLATE: an AI Prompt card writes the text ({"type": "prompt", "title": "Write Spec", "variable": "spec_text", "settings": {"defaultContent": "Write the requirement spec of {project}"}}), then a Create Tickets card in the same step creates the ticket: {"type": "create_tickets", "title": "Create Spec Ticket", "settings": {"wfTicketType": "<template id>", "wfTicketTitle": "...", "wfTicketParams": {"<template input>": "{spec_text}"}}}. When no existing template fits, create one first with anyagent_generate_custom_module (with an Inputs card for the values a ticket needs and an Output card for its result), then use its id. A ticket made this way must run on its own: after each save, the {variables} its template\'s runnable cards use but do not define are added to that template\'s Inputs (templates_updated / tell_the_user say so); give their values in wfTicketParams or as workflow variables of the same name.',
+	'AI AGENT CARDS (type ai_agent): only for steps that need open-ended multi-step judgement, or when the user asks for one. It gets only the tools of its permissions: settings agentTools (a new card has ["tickets.read", "tickets.create", "tickets.run", "templates.read"]) and agentScope (in a workflow node, without agentScope it works on the whole workspace). Decide what each card must read, create, change, delete or run and set agentTools in the same add_card / add_node / update_card. When the user\'s message asks for or allows an action ("create templates or tickets as needed", "delete ..."), tick that permission and give "user_said" with their words quoted. Low-risk needs (tickets.change, templates.create, templates.change) are ticked for you with the reason (permissions_granted). Deleting tickets or templates without the user\'s words: not ticked (permissions_not_granted): ask the user. Other workspaces or adding workspaces without the user\'s words: STOP and ask the user before you go on (stop_and_ask_the_user).',
+	'LIMITS: set limits that fit each task: agentMaxSteps (default 40), agentTimeLimitSec (default 1200), agentMaxTokens (default 800000) on AI Agent cards; shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs on other cards; give "limits_reason" on that card (e.g. "the goal creates 8 tickets"). The aim is a usable result, not a run that ends with nothing produced.',
+	'CARD SETTINGS TO GET RIGHT: Inputs (parameters) {"parameters": [{"name": "project", "default_value": "My Site"}]}; Output (output) {"outputSpecs": [{"name": "summary", "value": "{summary_text}"}]}; Display (display) wfDisplayValue is a Python expression: show text with an f-string, e.g. f"Created {spec_ticket}", never plain words. A later node reads a card\'s result as {variable}. AI Prompt and AI Agent cards: leave targetProvider / targetModel out (the card then uses the user\'s own model); set them only when the user names a model.',
+	'COVER WHAT THE USER DID NOT SAY, where it fits: a failure branch (a link with condition "fail" to a step that reports the error), a check for empty input, retries with a limit (counter + "attempt < 3" back / "attempt >= 3" out), an exit for every loop, a person approving risky or irreversible steps (an Action Buttons card: {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "..."} and links @review == \'Approve\'), timeouts on long steps, telling the user the result at the end, and steps that are safe to run again. Whether the AI may press Action Buttons is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
+	`IN THE ANSWER, under "${WHAT_I_ADDED_HEADING}": every permission ticked on an AI Agent card (permissions_granted: card, permission, why) and every limit you set (limits_set, with why); permissions_not_granted go in a separate sentence that asks the user.`
 ].join('\n');

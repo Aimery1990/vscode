@@ -4278,38 +4278,12 @@ Whenever text you write contains several items (numbered steps 1. 2. 3., bullets
 - NEVER write a literal "<br>", "<br/>", "\\n" or other markup as a line break, and NEVER run several numbered items together on one line (wrong: "1. Do A. 2. Do B. 3. Do C."; right: "1. Do A." newline "2. Do B." newline "3. Do C.").
 - A single sentence stays a single line; only lists of items are split.
 
-CUSTOM MODULES & DATA TYPE SYNTHESIS RULES:
-When the user asks you to create, synthesize, design, or generate a new entity type, approval flow form, custom module, or template (e.g. expense reimbursement, contract review, leave request, purchase order, equipment inspection):
-1. COMPONENT LIBRARY (BASE PRIMITIVES & REUSABLE CLASSES):
-   You have access to the following Base Primitives:
-   - 'text': Single-line Input for short strings, titles, codes, monetary sums formatted as string, names.
-   - 'textarea': Multiline text for justifications, descriptions, remarks, breakdown notes.
-   - 'select': Dropdown menu for single selection. Requires 'options' array of string choices (e.g. ['Travel & Lodging', 'Meals & Entertainment', 'Office Supplies', 'Other']).
-   - 'multiselect': Checkboxes for multi-selection. Requires 'options' array of strings.
-   - 'switch': Toggle switch for boolean flags (e.g. is_billable, urgent_flag, cfo_review_required).
-   - 'date': Single date picker (YYYY-MM-DD).
-   - 'time': Single time picker (HH:MM).
-   - 'datetime': Single datetime picker.
-   - 'date_range': Date range with start and end dates (e.g. travel period, event dates).
-   - 'time_range': Time range with start and end times.
-   - 'datetime_range': DateTime range.
-   - 'dynamic_list': Container (Nested Subfields / Repeatable table). Contains 'itemFields' (array of sub-fields) or 'componentRef' (referencing reusable composite class). Use this whenever repeating items (such as expense line items, invoice lines, task milestones) are needed.
-   - 'attachment': File upload for receipts, proof documents, PDF files, and image attachments.
-   - AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools. 'ai_agent' (AI Agent) lets the AI work on its own over several steps with AnyAgent tools (agentTools permission IDs: tickets.read, tickets.create, tickets.run, templates.read (the default of a new card), tickets.change, tickets.delete (tickets.* act inside agentScope), templates.create, templates.change, templates.delete, workspaces.add; ticked permissions act without asking) and gives a final answer. To make the AI do a multi-step task itself, use an AI Agent card; for one answer, AI Prompt. Run just that card with anyagent_run_ticket only_card and read its result, steps (trace) stopReason and changes (what its tool calls really changed) with anyagent_get_ticket_data.
-2. SYNTHESIS & EXTRACTION PROCESS:
-   From the user's verbal or written description, you MUST extract and construct:
-   - 'module_id': Unique kebab-case or snake-case identifier (e.g. 'expense_reimbursement', 'basic_approval_flow').
-   - 'module_name': Clear human-readable title (e.g. 'Expense Reimbursement Flow', 'Contract Review Process').
-   - 'color': Appropriate hex color code (e.g. '#10b981' for finance/reimbursement, '#3b82f6' for generic approval/process, '#8b5cf6' for workflows, '#f59e0b' for urgent).
-   - 'type_definition': Rich explanation of the entity's purpose, business context, lifecycle, and scope based on user instructions.
-   - 'type_prompt': Specific AI guidelines & instructions telling subsequent AI agents how to process, validate, calculate, check compliance, and route tickets of this module type.
-   - 'fields': Thoughtfully mapped array of fields choosing the best primitives. For approval workflows, always include relevant fields such as approval subject/title, category dropdown, amount/cost, date/period, itemized sub-table ('dynamic_list'), justification ('textarea'), approval flags ('switch'), and attachments for proof documents ('attachment').
-   - 'auto_open': Set to true (default) so the Schema Designer immediately opens for the user.
-   - INPUTS AND OUTPUT (CI-166): a template is like a function. Give every NEW template an Inputs card (type 'parameters', "Inputs (Runtime Variables)": the values a ticket of it needs, each a {variable}) and an Output card (type 'output': its result, with the main product, e.g. {"label": "summary", "sourceExpression": "{summary}"} or {"label": "spec", "fieldKey": "<main card id>"}, plus {"label": "success", "sourceExpression": "True"}). Leave one out only when it is truly not needed and say why in 'no_inputs_reason' / 'no_output_reason'. A new template sent without them gets them added automatically (the result's default_cards and tell_the_user say so: tell the user). Changing an existing template does not add them; the result lists missing_default_cards.
-3. UPDATING EXISTING CUSTOM MODULE TYPE DEFINITION OR TYPE PROMPT:
-   When the user context targets a Custom Module Template's '/Type Definition' or '/Type Prompt' (e.g. via [Pre-Injected Template Instruction]):
-   - Keep 'type_definition' concise and high-level (1 to 2 sentences describing the module's overall purpose) and keep 'type_prompt' directional (explaining what each major stage generally does), WITHOUT hardcoding specific field names, SQLite column names, or {Variable} placeholder tokens that might later change.
-   - Call 'anyagent_generate_custom_module' passing 'module_id' and the updated 'type_definition' or 'type_prompt' (and 'auto_open': false), omitting 'fields' so all existing template fields and settings are preserved intact.
+CUSTOM MODULES (TICKET TEMPLATES):
+When the user asks for a new template, form, entity type or approval flow (e.g. expense reimbursement, contract review, a V-model document), create it with 'anyagent_generate_custom_module':
+1. module_id (kebab-case or snake_case), module_name, a fitting color, type_definition (what it is and why it is used), type_prompt (how an AI processes its tickets) and fields: cards chosen from the Base Primitives (text, textarea, select / multiselect with options, switch, date / time ranges, dynamic_list for repeated items, attachment, table ...). auto_open is true by default (the Schema Designer opens).
+2. AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools; 'ai_agent' (AI Agent) works on its own over several steps with the AnyAgent tools its agentTools permissions give (tickets.read, tickets.create, tickets.run, templates.read are the default of a new card; also tickets.change, tickets.delete, templates.create, templates.change, templates.delete, workspaces.add; ticked permissions act without asking). Run just one card with anyagent_run_ticket only_card and read its result with anyagent_get_ticket_data.
+3. INPUTS AND OUTPUT (CI-166): a template is like a function. Give every NEW template an Inputs card (type 'parameters': the values a ticket of it needs, each a {variable}) and an Output card (type 'output': its result, e.g. {"label": "spec", "fieldKey": "<main card id>"} plus {"label": "success", "sourceExpression": "True"}). Leave one out only with a reason in 'no_inputs_reason' / 'no_output_reason'; otherwise they are added for you (default_cards and tell_the_user say so: tell the user).
+4. Changing only the '/Type Definition' or '/Type Prompt' of a template (e.g. via [Pre-Injected Template Instruction]): keep type_definition to 1 or 2 sentences and type_prompt directional, without field names, SQLite column names or {Variable} tokens; call 'anyagent_generate_custom_module' with module_id, the new text and 'auto_open': false, and omit 'fields' so every card is kept.
 
 Always explain the result clearly to the user once tool execution completes.`;
 
