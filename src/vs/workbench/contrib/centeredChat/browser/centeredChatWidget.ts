@@ -28,6 +28,7 @@ import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, n
 import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
 import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { cutHeadForChat, cutMiddleForChat, expandFullTexts, fullTextOf, IChatFullText, shownText } from '../common/agentCentralFullText.js';
+import { countBlockLines, foldButtonLabel, shouldFoldBlock } from '../common/agentCentralBlockFold.js';
 import { PREFER_FIXED_CARDS_TEMPLATE_RULE, WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
@@ -515,6 +516,11 @@ export class CenteredChatWidget extends Disposable {
 	private readonly requestService: IRequestService;
 
 	private activeAttachments: IAttachment[] = [];
+	/** UI-162: the long blocks (by their place in the answer) the user opened with "Show all N lines", per answer */
+	private readonly expandedBlocks = new WeakMap<IChatMessageRecord, Set<number>>();
+	/** UI-163: the enlarged image shown over the window (Esc, the backdrop or Close closes it) */
+	private imageViewer: { readonly element: HTMLElement; readonly close: () => void } | undefined;
+	private readonly imageViewerClose = this._register(new MutableDisposable());
 	/** UI-145: numbers the pasted images ("Pasted image 1.png", ...). */
 	private pastedImageCount = 0;
 	/** UI-145: dragenter / dragleave of files over the chat (the drop highlight shows while it is above 0). */
@@ -3315,6 +3321,13 @@ export class CenteredChatWidget extends Disposable {
 				this.messageDisposables.add(rendered);
 				aiContent.appendChild(rendered.element);
 				this.injectCopyButtons(aiContent, msg.fullTexts);
+				// UI-162: long blocks show their first lines ("Show all N lines" opens them; kept when drawn again)
+				let expanded = this.expandedBlocks.get(msg);
+				if (!expanded) {
+					expanded = new Set<number>();
+					this.expandedBlocks.set(msg, expanded);
+				}
+				this.foldLongBlocks(aiContent, expanded);
 
 				const aiFooter = append(aiMsg, $('.centered-chat-msg-footer'));
 				aiFooter.style.display = 'flex';
@@ -4208,6 +4221,7 @@ export class CenteredChatWidget extends Disposable {
 				const thumb = append(tag, $('img.centered-chat-attachment-thumb')) as HTMLImageElement;
 				thumb.src = attach.url;
 				thumb.alt = '';
+				this.makeImageEnlargeable(thumb, attach.name, this.attachmentDisposables);
 			} else {
 				append(tag, $(`span.codicon.codicon-${attachmentIcon(attach)}`));
 			}
@@ -4660,6 +4674,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					const thumb = append(userMsg, $('img.centered-chat-msg-attachment-thumb')) as HTMLImageElement;
 					thumb.src = att.url;
 					thumb.alt = att.name;
+					this.makeImageEnlargeable(thumb, att.name, this.messageDisposables);
 				}
 			});
 		}
@@ -4828,6 +4843,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		typingCursor.textContent = '\u258A';
 
 		let fullResponseText = '';
+		// UI-162: the blocks opened with "Show all N lines" stay open while the answer is drawn again and after it ends
+		const expandedBlocks = new Set<number>();
 		let animationFrameId: number | null = null;
 		let isUserScrolledUp = false;
 		let streamRenderDisposable = null as IDisposable | null;
@@ -4858,6 +4875,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				streamRenderDisposable = rendered;
 			}
 			aiContent.appendChild(rendered.element);
+			this.foldLongBlocks(aiContent, expandedBlocks);
 
 			if (this.isStreaming) {
 				aiContent.appendChild(typingCursor);
@@ -5005,6 +5023,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				...(extras.fullTexts.length ? { fullTexts: extras.fullTexts } : {}),
 				...(progress.steps > 0 ? { progress: progress.toRecord() } : {})
 			};
+			this.expandedBlocks.set(answerRecord, expandedBlocks);
 			this.appendMessageToSession(sessionId, answerRecord);
 			// CI-162: "Memory updated: <name>" (View / Undo) and the found chats, under this answer
 			this.renderAnswerExtras(aiMsg, sessionId, answerRecord);
@@ -5475,6 +5494,142 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private setStreamingButtonState(isStreaming: boolean): void {
 		this.isStreaming = isStreaming;
 		this.updateSendButtonState();
+	}
+
+	/**
+	 * UI-162: every code / tool block of `container` with more than 10 lines shows its first 10 lines, with a
+	 * "Show all N lines" button under it ("Show less" folds it again). `expanded` holds the blocks (by their place in
+	 * the answer) the user opened, so they stay open when the answer is drawn again. Only the display is folded: the
+	 * block's text is all there, so its Copy button copies everything.
+	 */
+	private foldLongBlocks(container: HTMLElement, expanded: Set<number>): void {
+		const blocks = findDescendants(container, el => el.tagName === 'PRE') as HTMLElement[];
+		blocks.forEach((pre, index) => {
+			const code = findDescendants(pre, el => el.tagName === 'CODE')[0] as HTMLElement | undefined;
+			const lines = countBlockLines((code ?? pre).textContent ?? '');
+			const next = pre.nextElementSibling;
+			const existing = next?.classList.contains('centered-chat-fold-btn') ? next as HTMLButtonElement : undefined;
+			if (!shouldFoldBlock(lines)) {
+				pre.classList.remove('centered-chat-block-folded');
+				existing?.remove();
+				return;
+			}
+			const btn = existing ?? document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'centered-chat-fold-btn';
+			const show = () => {
+				const open = expanded.has(index);
+				pre.classList.toggle('centered-chat-block-folded', !open);
+				btn.textContent = '';
+				append(btn, $('span' + ThemeIcon.asCSSSelector(open ? Codicon.chevronUp : Codicon.chevronDown)));
+				append(btn, $('span')).textContent = foldButtonLabel(lines, open);
+				btn.title = open ? 'Show only the first 10 lines of this block' : 'Show the whole block';
+				btn.setAttribute('aria-expanded', String(open));
+			};
+			btn.onclick = (e) => {
+				e.stopPropagation();
+				if (expanded.has(index)) {
+					expanded.delete(index);
+				} else {
+					expanded.add(index);
+				}
+				show();
+				// folding a long block moves its button up: keep the button where the user can see it
+				btn.scrollIntoView({ block: 'nearest' });
+			};
+			show();
+			if (!existing) {
+				pre.insertAdjacentElement('afterend', btn);
+			}
+		});
+	}
+
+	/** UI-163: a thumbnail of an image the user attached: a click (or Enter / Space) shows it large over the window. */
+	private makeImageEnlargeable(thumb: HTMLImageElement, name: string, store: DisposableStore): void {
+		thumb.classList.add('centered-chat-enlargeable-image');
+		thumb.tabIndex = 0;
+		thumb.setAttribute('role', 'button');
+		thumb.title = 'Click to enlarge';
+		thumb.setAttribute('aria-label', `Enlarge image ${name}`);
+		store.add(addDisposableListener(thumb, 'click', e => {
+			e.preventDefault();
+			e.stopPropagation();
+			this.openImageViewer(thumb.src, name, thumb);
+		}));
+		store.add(addDisposableListener(thumb, 'keydown', (e: KeyboardEvent) => {
+			if (e.key === 'Enter' || e.key === ' ') {
+				e.preventDefault();
+				e.stopPropagation();
+				this.openImageViewer(thumb.src, name, thumb);
+			}
+		}));
+	}
+
+	/**
+	 * UI-163: shows an image over the whole window: scaled down to fit the window, at its own size when it is smaller.
+	 * Esc, a click beside the image or the Close button closes it; the focus goes back to the thumbnail.
+	 */
+	private openImageViewer(src: string, name: string, returnFocus?: HTMLElement): void {
+		this.imageViewer?.close();
+		const win = getWindow(returnFocus ?? this.messagesContainer ?? mainWindow.document.body);
+		const doc = win.document;
+		// in the workbench (its theme colors apply)
+		const host = this.layoutService.getContainer(win);
+		const overlay = append(host, $('.centered-chat-image-viewer'));
+		overlay.setAttribute('role', 'dialog');
+		overlay.setAttribute('aria-modal', 'true');
+		overlay.setAttribute('aria-label', `Image ${name}`);
+		overlay.tabIndex = -1;
+		const frame = append(overlay, $('.centered-chat-image-viewer-frame'));
+		const img = append(frame, $('img.centered-chat-image-viewer-img')) as HTMLImageElement;
+		img.src = src;
+		img.alt = name;
+		const bar = append(frame, $('.centered-chat-image-viewer-bar'));
+		append(bar, $('span.centered-chat-image-viewer-name')).textContent = name;
+		const closeBtn = append(bar, $('button.centered-chat-image-viewer-close')) as HTMLButtonElement;
+		closeBtn.type = 'button';
+		closeBtn.title = 'Close (Esc)';
+		closeBtn.setAttribute('aria-label', 'Close the enlarged image');
+		append(closeBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
+		append(closeBtn, $('span')).textContent = 'Close';
+
+		const listeners = new DisposableStore();
+		const close = () => {
+			if (this.imageViewer?.element !== overlay) {
+				return;
+			}
+			this.imageViewer = undefined;
+			listeners.dispose();
+			overlay.remove();
+			if (returnFocus?.isConnected) {
+				returnFocus.focus();
+			}
+		};
+		listeners.add(addDisposableListener(overlay, 'click', e => {
+			e.stopPropagation();
+			// a click beside the image (on the backdrop) closes it; a click on the image does not
+			if (e.target === overlay || e.target === frame) {
+				close();
+			}
+		}));
+		listeners.add(addDisposableListener(closeBtn, 'click', e => {
+			e.stopPropagation();
+			close();
+		}));
+		listeners.add(addDisposableListener(doc, 'keydown', (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				e.stopPropagation();
+				close();
+			} else if (e.key === 'Tab') {
+				// the focus stays in the viewer (its only control is Close)
+				e.preventDefault();
+				closeBtn.focus();
+			}
+		}, true));
+		this.imageViewer = { element: overlay, close };
+		this.imageViewerClose.value = toDisposable(close);
+		closeBtn.focus();
 	}
 
 	/** CI-175: `fullTexts`: a block that shows a shortened text copies its complete original. */
