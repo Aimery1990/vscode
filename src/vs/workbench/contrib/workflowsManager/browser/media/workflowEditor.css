@@ -618,6 +618,12 @@
 	transform: translateX(-50%) scale(1.05);
 }
 
+/* UI-157: a badge that would sit under the canvas's floating top row goes below the node (set by _placeNodeBadges) */
+.node-error-badge.badge-below,
+.node-human-approval-card.badge-below {
+	top: calc(100% + 8px);
+}
+
 .workflow-toolbar-item.exec-btn {
 	background: rgba(13, 148, 136, 0.15);
 	border: 1px solid rgba(13, 148, 136, 0.35);

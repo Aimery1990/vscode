@@ -18,6 +18,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
 import { ioContractBlocksRun } from '../common/workflowIoContract.js';
 import { checkLinkCondition, ILinkConditionProblem, linkConditionErrorSentence } from '../common/workflowLinkCondition.js';
+import { nodeBadgeGoesBelow } from '../common/workflowNodeBadgePlacement.js';
 import { workflowVariableKeys } from '../common/workflowTemplateInputs.js';
 import { applyNodeText, nodeHoverText, nodePanelName, readNodeText } from '../common/workflowNodeText.js';
 import { serializeFlowchart, withoutTransientFields } from '../common/workflowTransientFields.js';
@@ -738,6 +739,8 @@ export class WorkflowEditor extends EditorPane {
 	/** The inline link label editor (`.workflow-link-label-editor-wrapper`) last opened in `_linkDeletesContainer`. */
 	private _linkLabelEditorWrapper: HTMLElement | undefined;
 	private _nodesContainer: HTMLElement | undefined;
+	/** UI-157: the run badges drawn above nodes (failed / condition error / waiting card), placed by _placeNodeBadges */
+	private _nodeRunBadgeEls: HTMLElement[] = [];
 	/** Nodes rendered into `_nodesContainer` by the last `_renderNodes()`, in document order. */
 	private _nodeDoms: IWfNodeDom[] = [];
 	private _linkDeletesContainer: HTMLElement | undefined;
@@ -1812,7 +1815,18 @@ export class WorkflowEditor extends EditorPane {
 			WorkflowEditor._viewportStateByUri.set(wfUriKey, state);
 			this._storageService.store(`workflowEditor.viewport.${wfUriKey}`, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
 		};
-		this._contentDisposables.add(addDisposableListener(canvasWrapper, 'scroll', () => persistViewportState()));
+		let badgePlacementQueued = false;
+		this._contentDisposables.add(addDisposableListener(canvasWrapper, 'scroll', () => {
+			persistViewportState();
+			// UI-157: a badge scrolled under the floating top row moves below its node
+			if (!badgePlacementQueued) {
+				badgePlacementQueued = true;
+				this._targetWindow.requestAnimationFrame(() => {
+					badgePlacementQueued = false;
+					this._placeNodeBadges();
+				});
+			}
+		}));
 		this._contentDisposables.add(addDisposableListener(canvasViewport, 'mousemove', (e: MouseEvent) => {
 			const pos = this._clientToCanvasCoords(e.clientX, e.clientY);
 			if (pos) {
@@ -8808,6 +8822,40 @@ export class WorkflowEditor extends EditorPane {
 		const onSecondRow = !onFirstRow && (!propsShown || propsOnFirstRow || fitsBetween(0, propsRect.left - vpRect.left));
 		bar.classList.toggle('second-row', !onFirstRow && onSecondRow);
 		bar.classList.toggle('third-row', !onFirstRow && !onSecondRow);
+		this._placeNodeBadges();
+	}
+
+	/**
+	 * UI-157: a node's run badge (failed / condition error / waiting card) floats above the node, but a node near the top of
+	 * the canvas cannot be scrolled out from under the floating top row (scrollTop stops at 0). When the badge would reach
+	 * into that row it goes below the node instead (class `badge-below`), so it can always be read and clicked. Runs after
+	 * rendering, scrolling, zooming and whenever the top row is laid out again. Node positions are not touched.
+	 */
+	private _placeNodeBadges(): void {
+		const viewport = this._canvasViewport;
+		const container = this._nodesContainer;
+		if (!viewport || !container || !viewport.isConnected) {
+			return;
+		}
+		const badges = this._nodeRunBadgeEls.filter(b => container.contains(b));
+		if (!badges.length) {
+			return;
+		}
+		let topRowBottom: number | undefined;
+		const topRowItems = [this._floatingZoomBarEl, this._subWorkflowWidgetEl?.firstElementChild, this._isPureDiagram ? undefined : this._canvasSync.lockBadge, this._canvasViewSwitchEl, this._inspectorTogglePill];
+		for (const el of topRowItems) {
+			const r = el?.getBoundingClientRect();
+			if (r && r.width > 0 && r.height > 0) {
+				topRowBottom = Math.max(topRowBottom ?? -Infinity, r.bottom);
+			}
+		}
+		for (const badge of badges) {
+			const nodeEl = badge.parentElement;
+			if (!nodeEl) {
+				continue;
+			}
+			badge.classList.toggle('badge-below', nodeBadgeGoesBelow(nodeEl.getBoundingClientRect().top, this._zoomLevel, topRowBottom));
+		}
 	}
 
 	/** Sets the zoom; with `anchor`, keeps that point (viewport px, optionally pinned to a canvas point) fixed on screen. */
@@ -8829,6 +8877,7 @@ export class WorkflowEditor extends EditorPane {
 			wrapper.scrollLeft = Math.max(0, anchorCanvasX * this._zoomLevel - anchor.viewportX);
 			wrapper.scrollTop = Math.max(0, anchorCanvasY * this._zoomLevel - anchor.viewportY);
 		}
+		this._placeNodeBadges();
 		const zoomText = `${Math.round(this._zoomLevel * 100)}%`;
 		if (this._floatingZoomBadgeEl) {
 			this._floatingZoomBadgeEl.textContent = zoomText;
@@ -11899,6 +11948,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 		clearNode(this._nodesContainer);
 		this._nodeDoms = [];
+		this._nodeRunBadgeEls = [];
 
 		if (!this._data || !Array.isArray(this._data.nodes)) {
 			return;
@@ -11976,6 +12026,7 @@ export class WorkflowEditor extends EditorPane {
 
 					// Failed Error Interactive Badge
 					const errBadge = append(nodeEl, $('.node-error-badge'));
+					this._nodeRunBadgeEls.push(errBadge);
 					const stepText = nodeRunState.failedStepIndex !== undefined
 						? ` (Step #${nodeRunState.failedStepIndex + 1})`
 						: (nodeRunState.failedStage ? ` (${nodeRunState.failedStage})` : '');
@@ -11994,6 +12045,7 @@ export class WorkflowEditor extends EditorPane {
 					if (humanPrompt?.decisionId && humanPrompt.options?.length) {
 						// Button Group gate (CI-25): offer the gate's own buttons
 						const decisionCard = append(nodeEl, $('.node-human-approval-card.node-human-decision-card', { style: 'display: flex; flex-direction: column; gap: 4px; cursor: default;' }));
+						this._nodeRunBadgeEls.push(decisionCard);
 						decisionCard.title = humanPrompt.prompt;
 						decisionCard.onmousedown = (e) => e.stopPropagation();
 						append(decisionCard, $('span', undefined, `${humanPrompt.waitingText || 'Waiting for your decision'}`));
@@ -12024,6 +12076,7 @@ export class WorkflowEditor extends EditorPane {
 					} else {
 						// Human Approval Interactive Card
 						const humanCard = append(nodeEl, $('.node-human-approval-card'));
+						this._nodeRunBadgeEls.push(humanCard);
 						humanCard.textContent = 'Waiting Approval [Approve]';
 						humanCard.title = 'Click to approve and continue workflow execution';
 						humanCard.onmousedown = (e) => e.stopPropagation();
@@ -12715,6 +12768,7 @@ export class WorkflowEditor extends EditorPane {
 		this._applyOutlineLocateHighlight(false);
 		this._fitNodeLabels();
 		this._syncNodeTextPanels();
+		this._placeNodeBadges();
 	}
 
 	/**
