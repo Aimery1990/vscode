@@ -35,6 +35,7 @@ import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IW
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
+import { AgentCentralStallGuard } from '../common/agentCentralStallGuard.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
 import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -5279,6 +5280,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-167: a repeated read is not run again; building raises the step limit
 		const repeats = new AgentCentralRepeatedReads();
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
+		// CI-173: a reply that only says what it will do next is sent back once
+		const stallGuard = new AgentCentralStallGuard();
 		const userNotes: string[] = [];
 		let step = 0;
 		const result = await runAgentLoop(this.requestService, {
@@ -5309,8 +5312,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				const nudge = claimGuard.onAnswer(text);
 				if (nudge) {
 					onToken(`\n\n${FAKE_CLAIM_NUDGE_SHOWN}\n\n`);
+					return nudge;
 				}
-				return nudge;
+				return stallGuard.onAnswer(text);
 			},
 			stepLimit: () => repeats.stepLimit(AGENT_CENTRAL_MAX_STEPS),
 			onEvent: e => {
