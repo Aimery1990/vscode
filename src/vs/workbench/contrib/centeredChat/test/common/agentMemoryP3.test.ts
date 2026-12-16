@@ -198,10 +198,10 @@ suite('CI-162 memory P3', () => {
 	// ------------------------------------------------------------------ web
 	test('web: the summary divider info goes after the last covered message; folders hide the home folder', () => {
 		const messages = [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }];
-		assert.deepStrictEqual(webChatSummary(messages, { text: 'S', coveredCount: 2, updatedAt: 5 }, 'Earlier messages are summarized for the AI'), { divider_text: 'Earlier messages are summarized for the AI', text: 'S', covered_count: 2, after_message_id: 'm2', updated_at: 5 });
-		assert.strictEqual(webChatSummary(messages, undefined, 'x'), undefined);
-		assert.strictEqual(webChatSummary(messages, { text: ' ', coveredCount: 2, updatedAt: 1 }, 'x'), undefined);
-		assert.strictEqual(webChatSummary([{}, {}], { text: 'S', coveredCount: 2, updatedAt: 1 }, 'x'), undefined);
+		assert.deepStrictEqual(webChatSummary(messages, { text: 'S', coveredCount: 2, updatedAt: 5 }, 'Earlier messages are summarized for the AI', undefined), { divider_text: 'Earlier messages are summarized for the AI', text: 'S', covered_count: 2, after_message_id: 'm2', updated_at: 5 });
+		assert.strictEqual(webChatSummary(messages, undefined, 'x', undefined), undefined);
+		assert.strictEqual(webChatSummary(messages, { text: ' ', coveredCount: 2, updatedAt: 1 }, 'x', undefined), undefined);
+		assert.strictEqual(webChatSummary([{}, {}], { text: 'S', coveredCount: 2, updatedAt: 1 }, 'x', undefined), undefined);
 		assert.strictEqual(webFolderPath('/Users/demo/.anyagent/memory', '/Users/demo'), '~/.anyagent/memory');
 		assert.strictEqual(webFolderPath('/Users/demo2/x', '/Users/demo'), '/Users/demo2/x');
 		assert.strictEqual(webFolderPath('/data/ws/.agents/memory', '/Users/demo/'), '/data/ws/.agents/memory');

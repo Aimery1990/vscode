@@ -134,9 +134,11 @@ export interface IWebChatSummary {
 
 /**
  * CI-162: the summary info of a web chat for the website: undefined when the chat has no usable summary or the last
- * covered message has no id (the website could not place the divider).
+ * covered message has no id (the website could not place the divider). UI-161: the summary text is made safe for the
+ * website like every other text (pictures as placeholders, home folder `home` as `~`, key / token shapes masked) and
+ * kept whole (View summary shows all of it, Copy copies all of it). The AI's own summary is not changed.
  */
-export function webChatSummary(messages: readonly { readonly id?: string }[], summary: { readonly text: string; readonly coveredCount: number; readonly updatedAt: number } | undefined, dividerText: string): IWebChatSummary | undefined {
+export function webChatSummary(messages: readonly { readonly id?: string }[], summary: { readonly text: string; readonly coveredCount: number; readonly updatedAt: number } | undefined, dividerText: string, home: string | undefined): IWebChatSummary | undefined {
 	if (!summary || typeof summary.text !== 'string' || !summary.text.trim()) {
 		return undefined;
 	}
@@ -145,7 +147,7 @@ export function webChatSummary(messages: readonly { readonly id?: string }[], su
 	if (!last) {
 		return undefined;
 	}
-	return { divider_text: dividerText, text: summary.text, covered_count: covered, after_message_id: last, updated_at: Number(summary.updatedAt) || 0 };
+	return { divider_text: dividerText, text: webSafeText(webImagePlaceholders(summary.text), home), covered_count: covered, after_message_id: last, updated_at: Number(summary.updatedAt) || 0 };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

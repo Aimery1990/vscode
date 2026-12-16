@@ -3180,7 +3180,7 @@ export class CenteredChatWidget extends Disposable {
 	public pollWebMessages(sessionId: string, after?: string, home?: string): IWebChatPollResult {
 		const { session, messages, busy } = this.webChatMessages(sessionId, home);
 		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
-		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT);
+		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
 		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}) };
 	}
 
@@ -3197,7 +3197,7 @@ export class CenteredChatWidget extends Disposable {
 	public openWebChat(sessionId: string, before?: string, limit?: number, home?: string): IWebChatOpenResult {
 		const { session, messages, busy } = this.webChatMessages(sessionId, home);
 		const window = webChatWindow(messages, before, limit);
-		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT);
+		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
 		return {
 			session_id: session.id, title: webSafeText(chatDisplayName(session), home), started_on: session.source === 'web' ? 'web' : 'computer',
 			busy, messages: window.messages, earlier_count: window.earlier_count, ...(summary ? { summary } : {})
