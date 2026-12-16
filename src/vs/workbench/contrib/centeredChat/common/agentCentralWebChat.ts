@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { expandFullTexts, IChatFullText } from './agentCentralFullText.js';
 import type { IWebChatProgress } from './agentCentralProgress.js';
 import { chatDisplayName, IAgentCentralSessionUse, lastUsedAt, sessionsByRecentUse } from './agentCentralSessions.js';
 
@@ -63,6 +64,12 @@ export interface IWebChatMessage {
 	readonly id: string;
 	readonly role: 'user' | 'assistant';
 	readonly text: string;
+	/**
+	 * UI-160 (ANYAG-0789): the complete message, what the website's Copy copies (an answer as the computer's Copy copies
+	 * it: every tool block with its whole parameters and result). Only when `text` shows less (tool blocks as one line,
+	 * a long message cut) and only for a finished message.
+	 */
+	readonly copy_text?: string;
 	/** false while the computer is still writing this reply */
 	readonly done: boolean;
 	/** CI-162: the memory writes of this answer (the "Memory updated: <name>" lines; Undo goes through memory.undo) */
@@ -252,6 +259,13 @@ export const WEB_CHAT_TEXT_MAX = 8000;
 export const WEB_CHAT_OPEN_LIMIT = 30;
 /** The most characters of message text one chat.open sends (older messages are left for "Show earlier messages"). */
 export const WEB_CHAT_OPEN_MAX_CHARS = 120_000;
+/**
+ * UI-160: the most characters one chat.open sends in all (message text plus the complete texts Copy copies: the
+ * messages' copy_text and the step rows' full_text); the relay takes at most 5 MB per answer.
+ */
+export const WEB_CHAT_OPEN_MAX_TOTAL_CHARS = 2_000_000;
+/** UI-160: a complete text (Copy) sent to the website is cut only past this (then it says how much was left out). */
+export const WEB_CHAT_FULL_TEXT_MAX = 400_000;
 
 const WEB_TOOL_BLOCK_START = /^> \*\*AI Invoking Tool:\*\* `([^`]+)`/;
 
@@ -316,14 +330,14 @@ export function webSafeText(text: string, home: string | undefined): string {
 	return maskSecretsInTextForWeb(webHideHomeFolder(String(text ?? ''), home));
 }
 
-/** A long message cut in the middle, with a note (the whole message stays on the computer). */
+/** A long message cut in the middle, with a note (UI-160: the message's copy_text has all of it). */
 export function webCutLongText(text: string, max = WEB_CHAT_TEXT_MAX): string {
 	if (text.length <= max) {
 		return text;
 	}
 	const head = Math.floor(max * 0.6);
 	const tail = max - head;
-	return `${text.slice(0, head)}\n\n[... ${text.length - max} characters not shown here; the whole message is in Agent Central on the computer ...]\n\n${text.slice(text.length - tail)}`;
+	return `${text.slice(0, head)}\n\n[... ${text.length - max} characters not shown here; Copy copies all of it ...]\n\n${text.slice(text.length - tail)}`;
 }
 
 /** A message text for the website: tool blocks shortened (answers), pictures as placeholders, home as `~`, secrets masked, long text cut. */
@@ -356,7 +370,7 @@ export interface IWebChatOpenResult {
  * The part of a chat's messages chat.open sends: the newest `limit` messages before the message `before` (all when it is
  * empty or unknown), fewer when their text passes `maxChars` (at least one is always sent).
  */
-export function webChatWindow(messages: readonly IWebChatMessage[], before: string | undefined, limit = WEB_CHAT_OPEN_LIMIT, maxChars = WEB_CHAT_OPEN_MAX_CHARS): { messages: IWebChatMessage[]; earlier_count: number } {
+export function webChatWindow(messages: readonly IWebChatMessage[], before: string | undefined, limit = WEB_CHAT_OPEN_LIMIT, maxChars = WEB_CHAT_OPEN_MAX_CHARS, maxTotalChars = WEB_CHAT_OPEN_MAX_TOTAL_CHARS): { messages: IWebChatMessage[]; earlier_count: number } {
 	let end = messages.length;
 	if (before) {
 		const i = messages.findIndex(m => m.id === before);
@@ -366,13 +380,110 @@ export function webChatWindow(messages: readonly IWebChatMessage[], before: stri
 	}
 	let start = end;
 	let chars = 0;
+	let total = 0;
 	while (start > 0 && end - start < limit) {
-		const size = messages[start - 1].text.length;
-		if (start < end && chars + size > maxChars) {
+		const m = messages[start - 1];
+		const size = m.text.length;
+		const all = webChatMessageChars(m);
+		if (start < end && (chars + size > maxChars || total + all > maxTotalChars)) {
 			break;
 		}
 		chars += size;
+		total += all;
 		start--;
 	}
 	return { messages: messages.slice(start, end), earlier_count: start };
+}
+
+/** UI-160: the characters a message sends: its text, its copy_text and its step rows' full_text. */
+export function webChatMessageChars(m: IWebChatMessage): number {
+	let n = m.text.length + (m.copy_text?.length ?? 0);
+	for (const r of m.progress?.rows ?? []) {
+		n += r.full_text?.length ?? 0;
+	}
+	return n;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// UI-160 (ANYAG-0789): the website's Copy copies the complete original, like the computer's Copy
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** A complete text for the website, cut only past {@link WEB_CHAT_FULL_TEXT_MAX} (then it says how much was left out). */
+export function webFullText(text: string, max = WEB_CHAT_FULL_TEXT_MAX): string {
+	return text.length > max ? `${text.slice(0, max)}\n\n[Cut here: ${text.length - max} more characters are on the computer.]` : text;
+}
+
+/** One line of a quoted block without its quote mark ("> x" is "x", ">" is ""). */
+function unquoteLine(line: string): string {
+	return line.startsWith('> ') ? line.slice(2) : line.startsWith('>') ? line.slice(1) : line;
+}
+
+/**
+ * The tool blocks of an answer (the quoted "AI Invoking Tool" blocks, see _runChatToolCall and toolArgsProblemForChat),
+ * in order, each as one text without the quote marks: the tool, the parameters, the result or error. Pass the answer
+ * with its shortened texts put back ({@link expandFullTexts}) to get them whole.
+ */
+export function webToolBlockTexts(content: string): { tool: string; text: string }[] {
+	const lines = String(content ?? '').split('\n');
+	const out: { tool: string; text: string }[] = [];
+	let i = 0;
+	while (i < lines.length) {
+		const m = WEB_TOOL_BLOCK_START.exec(lines[i]);
+		if (!m) {
+			i++;
+			continue;
+		}
+		const block = [unquoteLine(lines[i])];
+		i++;
+		while (i < lines.length && lines[i].startsWith('>') && !WEB_TOOL_BLOCK_START.test(lines[i])) {
+			block.push(unquoteLine(lines[i]));
+			i++;
+		}
+		while (block.length > 1 && !block[block.length - 1].trim()) {
+			block.pop();
+		}
+		out.push({ tool: m[1], text: block.join('\n') });
+	}
+	return out;
+}
+
+/**
+ * The step rows of an answer with their complete texts for the website: each tool row that ran (or was refused, or
+ * whose request was not valid JSON) gets its tool block from the answer, matched in order by tool id, as `full_text`
+ * (what the row's Copy copies). A row that was not run again (blocked) has no block; model rows keep their words.
+ * `safe` makes a text safe for the website (home as ~, secrets masked, pictures as placeholders).
+ */
+export function webProgressWithFullTexts(progress: IWebChatProgress, content: string, fullTexts: readonly IChatFullText[] | undefined, safe: (text: string) => string): IWebChatProgress {
+	if (!progress.rows.some(r => r.kind === 'tool')) {
+		return progress;
+	}
+	const blocks = webToolBlockTexts(expandFullTexts(content, fullTexts));
+	let next = 0;
+	const rows = progress.rows.map(r => {
+		if (r.kind !== 'tool' || r.state === 'blocked' || !r.tool) {
+			return r;
+		}
+		let j = next;
+		while (j < blocks.length && blocks[j].tool !== r.tool) {
+			j++;
+		}
+		if (j >= blocks.length) {
+			return r;
+		}
+		next = j + 1;
+		const full = webFullText(safe(blocks[j].text));
+		return full && full !== r.label ? { ...r, full_text: full } : r;
+	});
+	return { ...progress, rows };
+}
+
+/**
+ * The complete message for the website's Copy: a user message as written, an answer as the computer's Copy copies it
+ * (every shortened tool text put back in full); pictures as placeholders, home as ~, secrets masked. Undefined when it
+ * is the same as the text the website shows.
+ */
+export function webChatCopyText(role: 'user' | 'assistant', content: string, fullTexts: readonly IChatFullText[] | undefined, shown: string, home: string | undefined): string | undefined {
+	const raw = role === 'assistant' ? expandFullTexts(String(content ?? ''), fullTexts) : String(content ?? '');
+	const full = webFullText(webSafeText(webImagePlaceholders(raw), home));
+	return full === shown ? undefined : full;
 }

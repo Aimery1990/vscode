@@ -416,9 +416,17 @@ export interface IAnyAgentWebRunRecord {
 	readonly run_by: string;
 	readonly checks?: string;
 	readonly failed_step?: string;
+	/** The error as the run list shows it (at most {@link WEB_RUN_ERROR_SHOWN} characters). */
 	readonly error?: string;
+	/** UI-160 (ANYAG-0789): the whole error (Copy copies it), only when `error` is shortened. */
+	readonly error_full?: string;
 	readonly waiting_at?: string;
 }
+
+/** The run list on the website shows at most this much of a run's error; Copy copies the whole error (error_full). */
+export const WEB_RUN_ERROR_SHOWN = 2000;
+/** UI-160: a run's whole error for Copy is cut only past this (then it says how much was left out). */
+export const WEB_RUN_ERROR_FULL_MAX = 200_000;
 
 /** At most this many runs (newest first) of a ticket go to the website. */
 export const WEB_RUN_HISTORY_MAX = 20;
@@ -452,7 +460,11 @@ export function runHistoryForWeb(records: readonly ITicketRunRecord[], ticketKey
 			}
 			if (r.error) {
 				const e = mask(r.error);
-				out.error = e.length > 2000 ? `${e.slice(0, 2000)}…` : e;
+				out.error = e.length > WEB_RUN_ERROR_SHOWN ? `${e.slice(0, WEB_RUN_ERROR_SHOWN)}…` : e;
+				if (e.length > WEB_RUN_ERROR_SHOWN) {
+					// UI-160: the run list shows the beginning; its Copy copies the whole error
+					out.error_full = e.length > WEB_RUN_ERROR_FULL_MAX ? `${e.slice(0, WEB_RUN_ERROR_FULL_MAX)}\n\n[Cut here: ${e.length - WEB_RUN_ERROR_FULL_MAX} more characters are on the computer.]` : e;
+				}
 			}
 			if (r.waitingAt) {
 				out.waiting_at = mask(r.waitingAt);

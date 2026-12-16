@@ -33,7 +33,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webMemoryChangeLines, webMessageId, webSafeText, webToolRefusal } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
@@ -457,7 +457,7 @@ export class CenteredChatWidget extends Disposable {
 	private pendingFocusPrompt = '';
 	private currentSessionId: string = '';
 	/** ANYAG-0573: the reply being written for each AnyAgent Web conversation (by session id) */
-	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean; progress: AgentCentralProgress }>();
+	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean; progress: AgentCentralProgress; fullTexts: IChatFullText[] }>();
 	private historyDropdown: HTMLElement | undefined;
 	/** UI-127: the header's History button (shows "open" while the dropdown is open) */
 	private historyBtn: HTMLElement | undefined;
@@ -3121,7 +3121,9 @@ export class CenteredChatWidget extends Disposable {
 		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content: clean, timestamp: time(), locatorTag: 'AnyAgent Web' };
 		this.appendMessageToSession(session.id, userMessage);
 		// UI-154: the reply's steps (chat.poll gives them to the website while it is written)
-		const reply = { messageId: generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS) };
+		// UI-160: the reply's shortened tool texts (its step rows' Copy on the website copies them whole while it is written)
+		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard() };
+		const reply = { messageId: generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS), fullTexts: webExtras.fullTexts };
 		this.webReplies.set(session.id, reply);
 		this.refreshIfShowing(session.id);
 
@@ -3129,7 +3131,6 @@ export class CenteredChatWidget extends Disposable {
 		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
 		const cts = new CancellationTokenSource();
 		const timeout = setTimeout(() => cts.cancel(), 5 * 60_000);
-		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard() };
 		(async () => {
 			try {
 				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
@@ -3210,13 +3211,19 @@ export class CenteredChatWidget extends Disposable {
 		if (!session) {
 			throw new Error('This conversation is not on the computer any more. Start a new one.');
 		}
+		// UI-160: complete texts for the website's Copy (home as ~, secrets masked, pictures as placeholders)
+		const safe = (t: string) => webSafeText(webImagePlaceholders(t), home);
 		const messages: IWebChatMessage[] = session.messages.map((m, i) => {
 			// CI-162: the "Memory updated" lines of an answer (Undo through memory.undo)
 			const lines = m.role === 'assistant' ? webMemoryChangeLines(m.memoryChanges, describeMemoryChange) : undefined;
-			// UI-154: the summary line (and step rows) of a finished answer
-			const progress = m.role === 'assistant' && m.progress ? AgentCentralProgress.fromRecord(m.progress)?.toWeb() : undefined;
+			// UI-154: the summary line (and step rows) of a finished answer; UI-160: each tool row with its whole text
+			const saved = m.role === 'assistant' && m.progress ? AgentCentralProgress.fromRecord(m.progress)?.toWeb() : undefined;
+			const progress = saved ? webProgressWithFullTexts(saved, m.content, m.fullTexts, safe) : undefined;
+			const text = webChatText(m.role, m.content, home);
+			// UI-160: Copy copies the whole message (an answer with its tool blocks in full, like the computer's Copy)
+			const copy = webChatCopyText(m.role, m.content, m.role === 'assistant' ? m.fullTexts : undefined, text, home);
 			return {
-				id: webMessageId(m, i), role: m.role, text: webChatText(m.role, m.content, home), done: true,
+				id: webMessageId(m, i), role: m.role, text, ...(copy !== undefined ? { copy_text: copy } : {}), done: true,
 				...(m.timestamp ? { time: m.timestamp } : {}), ...(m.locatorTag ? { tag: webSafeText(m.locatorTag, home) } : {}),
 				...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {})
 			};
@@ -3224,14 +3231,15 @@ export class CenteredChatWidget extends Disposable {
 		const reply = this.webReplies.get(sessionId);
 		const busy = (!!reply && !reply.done) || desktopAnsweringSessions.has(sessionId);
 		if (reply && !reply.done) {
-			// UI-154: what the computer is doing right now (status line, step rows)
-			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: reply.progress.toWeb() });
+			// UI-154: what the computer is doing right now (status line, step rows); UI-160: the rows' whole texts so far
+			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: webProgressWithFullTexts(reply.progress.toWeb(), reply.text, reply.fullTexts, safe) });
 		}
 		// CI-160: a failed compression is shown on the web above the answer it concerns (the saved answer is not changed)
 		const failure = session.summaryFailure;
 		const failed = failure ? messages[failure.beforeIndex] : undefined;
 		if (failure && failed && failed.role === 'assistant') {
-			messages[failure.beforeIndex] = { ...failed, text: `*${AGENT_CENTRAL_SUMMARY_FAILED_TEXT}*\n\nOriginal error: ${webSafeText(failure.error, home)}\n\n${failed.text}` };
+			const note = `*${AGENT_CENTRAL_SUMMARY_FAILED_TEXT}*\n\nOriginal error: ${webSafeText(failure.error, home)}\n\n`;
+			messages[failure.beforeIndex] = { ...failed, text: `${note}${failed.text}`, ...(failed.copy_text !== undefined ? { copy_text: `${note}${failed.copy_text}` } : {}) };
 		}
 		return { session, messages, busy };
 	}

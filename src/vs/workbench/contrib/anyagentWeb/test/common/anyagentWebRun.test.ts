@@ -58,6 +58,12 @@ suite('AnyAgent Web: board, run and run state (ANYAG-0590 / UI-113)', () => {
 		assert.deepStrictEqual(out[1], { run_number: 3, outcome: 'succeeded', outcome_text: 'Run succeeded', started_at: records[2].startedAt, ended_at: '2026-12-01T00:04:00.000Z', run_by: 'User (AnyAgent Web)', checks: 'Checks passed (1/1)' });
 		assert.strictEqual(out[2].outcome_text, 'Run failed at "Call API"');
 		assert.strictEqual(out[2].error, 'Bearer •••• failed');
+		assert.strictEqual(out[2].error_full, undefined, 'a short error is sent once');
+		// UI-160: a long error: the list shows its beginning, Copy gets all of it (error_full), masked
+		const long = `Bearer abcdefghijklmnop ${'x'.repeat(5000)} END-UI160`;
+		const [cut] = runHistoryForWeb([rec(9, { outcome: 'failed', error: long })], 'file:///ws/W-0001', t => t.replace(/Bearer \S+/, 'Bearer ••••'));
+		assert.ok(cut.error!.length === 2001 && cut.error!.endsWith('…'));
+		assert.ok(cut.error_full!.startsWith('Bearer •••• ') && cut.error_full!.endsWith('END-UI160') && cut.error_full!.length > 5000);
 		assert.strictEqual(out[2].run_by, 'AI Agent (Claude)');
 		assert.ok(!JSON.stringify(out).includes('file:///'), 'no local paths');
 		const many = Array.from({ length: 40 }, (_, i) => rec(i + 1));

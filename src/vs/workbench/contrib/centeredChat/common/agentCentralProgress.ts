@@ -123,6 +123,11 @@ export interface IWebChatProgressRow {
 	readonly state: AgentStepRowState;
 	/** "0.4 s", "" while it runs */
 	readonly duration: string;
+	/**
+	 * UI-160 (ANYAG-0789): tool rows: the complete original of the call as the answer has it (the tool, the whole
+	 * parameters, the whole result or error), what the row's Copy copies. Only when it says more than `label`.
+	 */
+	readonly full_text?: string;
 }
 
 /** The progress of an answer for AnyAgent Web (chat.poll). */
