@@ -20253,9 +20253,11 @@ ${rawErr}
 	 * and every 30 seconds (the "Next run" moves on).
 	 */
 	private _hydrateSchedulePrimitiveCards(): void {
-		if (!this._container || !this._entityUri) { return; }
-		const ticketFolder = this._entityUri.path.endsWith('.md') ? ticketFolderOfFile(this._entityUri) : this._entityUri;
-		const stateUri = URI.joinPath(ticketFolder, '.agents', SCHEDULE_STATE_FILE_NAME);
+		if (!this._container) { return; }
+		// A template preview has no ticket folder (no run state): the card still shows its settings (read-only)
+		const entityUri = this._entityUri;
+		const ticketFolder = entityUri ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
+		const stateUri = ticketFolder ? URI.joinPath(ticketFolder, '.agents', SCHEDULE_STATE_FILE_NAME) : undefined;
 		const cards = Array.from((this._pageParts.schedulePrimitiveCards ?? [])) as HTMLElement[];
 		for (const card of cards) {
 			const fieldKey = card.getAttribute('data-field-key') || '';
@@ -20274,7 +20276,7 @@ ${rawErr}
 			const showStatus = async () => {
 				let text: string | undefined;
 				try {
-					text = (await this._fileService.readFile(stateUri)).value.toString();
+					text = stateUri ? (await this._fileService.readFile(stateUri)).value.toString() : undefined;
 				} catch {
 					text = undefined;
 				}
@@ -20292,6 +20294,9 @@ ${rawErr}
 			append(mount, accDivider());
 			append(mount, accSection('acc-output-section schedule-output-section', ...accSectionHeader('Output'), outputBody));
 			void showStatus();
+			if (!stateUri) {
+				continue;
+			}
 			const listener = this._fileService.onDidFilesChange(e => {
 				if (e.contains(stateUri)) {
 					void showStatus();
