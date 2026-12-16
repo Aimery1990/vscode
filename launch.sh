@@ -58,7 +58,26 @@ mkdir -p "$PID_DIR"
 # ------------------------------------------------------------------------------
 
 # Get PIDs of only the true Main Process (exclude Helper and crashpad processes)
+# Test copies of the app (harness runs with a temp profile or a remote-debugging port, unit-test windows, worktree
+# builds) are not the user's AnyAgent: stop / restart must never kill them (they belong to running checks).
+function drop_test_instances() {
+    local kept=""
+    local pid cmd
+    for pid in $1; do
+        cmd=$(ps -p "$pid" -o command= 2>/dev/null || true)
+        case "$cmd" in
+            *--remote-debugging-port*|*test/unit/electron*|*/any_agent_wt/*|*--user-data-dir=/private/tmp/*|*--user-data-dir=/tmp/*|*--user-data-dir=/var/folders/*) ;;
+            *) kept="$kept $pid" ;;
+        esac
+    done
+    echo $kept
+}
+
 function get_main_pids() {
+    drop_test_instances "$(_raw_main_pids)"
+}
+
+function _raw_main_pids() {
     local pids=""
     if [[ "$OSTYPE" == "darwin"* ]]; then
         # 1. Exact executable process name match (matches 'Any Agent', NOT 'Any Agent Helper*')
@@ -97,7 +116,7 @@ function is_main_running() {
 function get_helper_pids() {
     local all_pids=""
     if [[ "$OSTYPE" == "darwin"* ]]; then
-        all_pids=$(pgrep -f "Any Agent" 2>/dev/null || true)
+        all_pids=$(drop_test_instances "$(pgrep -f "Any Agent" 2>/dev/null || true)")
     else
         all_pids=$(pgrep -f "($APP_NAME|code-oss|out/main.js)" 2>/dev/null || true)
     fi
@@ -126,7 +145,7 @@ function cleanup_orphans() {
     main_pids=$(get_main_pids)
     if [ -z "$main_pids" ]; then
         local orphan_pids
-        orphan_pids=$(get_helper_pids)
+        orphan_pids=$(drop_test_instances "$(get_helper_pids)")
         if [ -n "$orphan_pids" ]; then
             echo "🧹 Detected orphaned background/helper processes without active main process. Cleaning up..."
             kill -9 $orphan_pids 2>/dev/null || true
@@ -370,7 +389,7 @@ function stop_app() {
 
     local remaining=""
     if [[ "$OSTYPE" == "darwin"* ]]; then
-        remaining=$(pgrep -f "Any Agent" 2>/dev/null || true)
+        remaining=$(drop_test_instances "$(pgrep -f "Any Agent" 2>/dev/null || true)")
     else
         remaining=$(pgrep -f "($APP_NAME|code-oss|out/main.js)" 2>/dev/null || true)
     fi
