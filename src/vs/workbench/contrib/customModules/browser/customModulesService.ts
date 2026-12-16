@@ -316,7 +316,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 			console.error('Error listing global entity types:', e);
 		}
 
-		if (targetUri) {
+		// UI-158: skip a target without a file system provider (the template preview's virtual URI has no folders)
+		if (targetUri && this.fileService.hasProvider(targetUri)) {
 			const localDir = URI.joinPath(targetUri, '.agents', 'entity_type');
 			const localDirPlural = URI.joinPath(targetUri, '.agents', 'entity_types');
 			const parentLocalDir = URI.joinPath(dirname(targetUri), '.agents', 'entity_type');
@@ -810,7 +811,9 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 			console.error('Error listing global entity components:', e);
 		}
 
-		if (targetUri) {
+		// UI-158: a template preview page passes its virtual `vscode-custom-module-preview:` URI, which has no folders (and
+		// no file system provider): skip the local lookup instead of logging an ENOPRO error on every preview
+		if (targetUri && this.fileService.hasProvider(targetUri)) {
 			const localDir = URI.joinPath(targetUri, '.agents', 'entity_component');
 			const localDirPlural = URI.joinPath(targetUri, '.agents', 'entity_components');
 			const parentLocalDir = URI.joinPath(dirname(targetUri), '.agents', 'entity_component');

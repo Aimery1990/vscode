@@ -4551,7 +4551,7 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 
-			if (target.id === 'preview-edit-schema-btn' || target.closest('#preview-edit-schema-btn') || target.closest('.preview-edit-schema-trigger')) {
+			if (target.id === 'preview-edit-schema-btn' || target.closest('#preview-edit-schema-btn')) {
 				e.preventDefault();
 				e.stopPropagation();
 				if (this._previewModule) {
@@ -26819,13 +26819,7 @@ ${rawErr}
 				// UI-47: the icon button row has its own line under the title, right-aligned with the content (never beside
 				// the title, so it can not squeeze or overlap it); at a narrow width it wraps, still right-aligned
 				$('div.entity-detail-action-row', { style: `display: ${wfNode ? 'none' : 'flex'}; flex: 1 0 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 4px;` },
-					...(this._isPreviewMode ? [
-						$<HTMLButtonElement>('button.btn-primary.preview-edit-schema-trigger', { type: 'button', style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 0.84em; border-radius: 6px; cursor: pointer; background: rgba(168, 85, 247, 0.22); border: 1px solid rgba(192, 132, 252, 0.45); color: #e9d5ff;', title: 'Switch to Edit Template Schema Mode' },
-							part('codicon', $('span.codicon.codicon-edit', { style: 'font-size: 12px;' })),
-							$('span', undefined, 'Edit Template')
-						)
-					] : []),
-					' ',
+					// UI-158: template preview has one "Edit Template Schema" button (the top banner); the duplicate pencil "Edit Template" here was removed
 					// CI-100: Lock / Unlock (UI-117: icon only) and the "Locked" badge of a workflow / Sub-Workflow ticket
 					...(!wfNode ? this._buildCanvasLockControls().flatMap(el => [el, ' ']) : []),
 					...(isFreestyleTicket ? [
