@@ -1,0 +1,435 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { AgentLoopEvent, AgentStopReason } from '../../aiAgent/common/agentLoop.js';
+
+/*
+ * UI-154 (ANYAG-0762): what an Agent Central answer is doing right now, step by step (like Claude Code).
+ * The shared agent loop's events (step_start, thinking, text_delta, tool_call, tool_result, usage) become:
+ * - a live status line: "Step 3 / 40", what happens now in plain words ("Waiting for the model…", "Thinking…",
+ *   "Writing the answer…", "Running: Reading the workflow…"), seconds since the start, tokens so far;
+ * - one row per model call and per tool call (time, what it did, success or failure, duration);
+ * - the thinking text of each step (models that send none: nothing);
+ * - when the answer is finished, one summary line ("8 steps · 12 tool calls · 46 s · 31k tokens").
+ * The rows and the summary are saved with the answer (IAgentProgressRecord, small) and shown again after a reload.
+ */
+
+/** Plain names of the Agent Central tools (what the user reads in "Running: …" and in the step rows). */
+export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = {
+	anyagent_list_workspaces: 'Listing the workspaces',
+	anyagent_create_workspace: 'Creating a workspace',
+	anyagent_add_existing_workspace: 'Adding a workspace',
+	anyagent_get_ticket_data: 'Reading a ticket',
+	anyagent_get_ticket_history: 'Reading the ticket history',
+	anyagent_query_workspace_tree: 'Searching the workspace',
+	anyagent_create_ticket: 'Creating a ticket',
+	anyagent_update_ticket: 'Changing a ticket',
+	anyagent_delete_ticket: 'Removing a ticket',
+	anyagent_move_ticket: 'Moving a ticket',
+	anyagent_manage_links: 'Changing ticket links',
+	anyagent_check_ticket_relations: 'Checking ticket links',
+	anyagent_run_ticket: 'Running a ticket',
+	anyagent_operate_ticket_table: 'Working on a data table',
+	anyagent_manage_attachments: 'Working on attachments',
+	anyagent_list_custom_modules: 'Reading the templates',
+	anyagent_generate_custom_module: 'Changing a template',
+	anyagent_toggle_custom_module_status: 'Turning a template on or off',
+	anyagent_delete_custom_module: 'Deleting a template',
+	anyagent_list_credentials: 'Listing the credential names',
+	anyagent_get_workflow_context: 'Reading what is around the workflow',
+	anyagent_get_workflow: 'Reading the workflow',
+	anyagent_edit_workflow: 'Changing the workflow',
+	anyagent_execute_workflow: 'Starting the workflow',
+	anyagent_get_workflow_state: 'Checking the workflow run',
+	anyagent_resume_workflow_step: 'Continuing the workflow run',
+	anyagent_stop_workflow: 'Stopping the workflow run',
+	anyagent_memory_list: 'Listing the memories',
+	anyagent_memory_read: 'Reading a memory',
+	anyagent_memory_write: 'Saving a memory',
+	anyagent_search_chat_history: 'Searching earlier chats',
+	CREATE_TICKETS: 'Creating a ticket',
+	GET_TICKET: 'Reading a ticket',
+	GET_TICKETS: 'Reading tickets',
+	GET_OUTPUTS: 'Reading outputs',
+	GET_PRIMITIVES_CATALOG: 'Reading the card types',
+};
+
+/** The plain name of a tool; a tool without one keeps its id. */
+export function plainToolName(toolId: string): string {
+	return Object.prototype.hasOwnProperty.call(AGENT_CENTRAL_TOOL_PLAIN_NAMES, toolId) ? AGENT_CENTRAL_TOOL_PLAIN_NAMES[toolId] : toolId;
+}
+
+export type AgentProgressActivity = 'waiting' | 'thinking' | 'writing' | 'tool' | 'done';
+export type AgentStepRowState = 'running' | 'ok' | 'failed' | 'blocked' | 'stopped';
+
+/** One row of the step list: a model call or a tool call. */
+export interface IAgentStepRow {
+	readonly kind: 'model' | 'tool';
+	readonly step: number;
+	/** When it started: ms after the answer started. */
+	readonly at: number;
+	state: AgentStepRowState;
+	/** How long it took (ms), once it is finished. */
+	ms?: number;
+	/** Tool rows: the tool id. */
+	readonly tool?: string;
+	/** Model rows: tokens of this model call. */
+	tokens?: number;
+	/** Model rows: text came back / thinking came back / the tools it picked. */
+	wrote?: boolean;
+	thought?: boolean;
+	tools?: number;
+	/** A saved row: its words as they were saved. */
+	label?: string;
+}
+
+/** What is saved with a finished answer (short keys: it is stored with every answer of every chat). */
+export interface IAgentProgressRecord {
+	/** started (epoch ms) */
+	readonly s: number;
+	/** duration (ms) */
+	readonly d: number;
+	/** model calls */
+	readonly n: number;
+	/** tool calls */
+	readonly t: number;
+	/** tokens (input + output) */
+	readonly k: number;
+	/** tokens were estimated */
+	readonly e?: 1;
+	/** stop reason when it was not 'done' */
+	readonly r?: AgentStopReason;
+	/** rows: [ms after start, 'm' model | 't' tool, words, state, ms it took, tool id] */
+	readonly rows?: readonly IAgentProgressRecordRow[];
+}
+
+export type IAgentProgressRecordRow = readonly [number, 'm' | 't', string, AgentStepRowState, number, string?];
+
+/** At most this many rows are saved with an answer (the summary keeps the real counts). */
+export const AGENT_PROGRESS_MAX_SAVED_ROWS = 120;
+
+/** One step row for AnyAgent Web (chat.poll). */
+export interface IWebChatProgressRow {
+	/** "14:02:07" (the computer's clock) */
+	readonly time: string;
+	readonly kind: 'model' | 'tool';
+	readonly label: string;
+	readonly tool?: string;
+	readonly state: AgentStepRowState;
+	/** "0.4 s", "" while it runs */
+	readonly duration: string;
+}
+
+/** The progress of an answer for AnyAgent Web (chat.poll). */
+export interface IWebChatProgress {
+	readonly done: boolean;
+	readonly step: number;
+	readonly step_limit: number;
+	/** "Waiting for the model…", "Running: Reading the workflow…" ('' when done) */
+	readonly activity: string;
+	/** "Step 3 / 40 · 12 s · 4.1k tokens" */
+	readonly meta: string;
+	/** seconds since the start, to 0.1 s (the website adds the time since the poll so the seconds go on) */
+	readonly elapsed_s: number;
+	readonly tokens: number;
+	/** "4.1k tokens" ("about …" when estimated) */
+	readonly tokens_text: string;
+	readonly rows: readonly IWebChatProgressRow[];
+	/** "8 steps · 12 tool calls · 46 s · 31k tokens" (when done) */
+	readonly summary: string;
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** "14:02:07" */
+export function clockTime(epochMs: number): string {
+	const d = new Date(epochMs);
+	return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** "0.4 s", "12 s", "2 min 5 s" */
+export function formatDuration(ms: number, precise = false): string {
+	const s = Math.max(0, ms) / 1000;
+	if (precise && s < 10) {
+		return `${s.toFixed(1)} s`;
+	}
+	const whole = Math.floor(s);
+	if (whole < 60) {
+		return `${whole} s`;
+	}
+	return `${Math.floor(whole / 60)} min ${whole % 60} s`;
+}
+
+/** "850 tokens", "4.1k tokens", "31k tokens" ("about …" when estimated) */
+export function formatTokens(tokens: number, estimated = false): string {
+	const n = Math.max(0, Math.round(tokens));
+	const text = n < 1000 ? `${n}` : n < 9950 ? `${Math.round(n / 100) / 10}k` : `${Math.round(n / 1000)}k`;
+	return `${estimated ? 'about ' : ''}${text} ${n === 1 ? 'token' : 'tokens'}`;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** "8 steps · 12 tool calls · 46 s · 31k tokens" (+ " · stopped" / " · step limit reached" / " · failed") */
+export function progressSummary(steps: number, toolCalls: number, ms: number, tokens: number, estimated?: boolean, stopReason?: AgentStopReason): string {
+	const parts = [plural(steps, 'step', 'steps'), plural(toolCalls, 'tool call', 'tool calls'), formatDuration(ms), formatTokens(tokens, estimated)];
+	const end = stopReason === 'cancelled' ? 'stopped' : stopReason === 'max_steps' ? 'step limit reached' : stopReason === 'error' ? 'failed' : stopReason === 'timeout' ? 'took too long' : stopReason === 'token_budget' ? 'token budget reached' : '';
+	if (end) {
+		parts.push(end);
+	}
+	return parts.join(' · ');
+}
+
+/** The words of a row ("Model picked 2 tools", "Reading the workflow", …). */
+export function stepRowLabel(row: IAgentStepRow, activity?: AgentProgressActivity): string {
+	if (row.label !== undefined) {
+		return row.label;
+	}
+	if (row.kind === 'tool') {
+		const name = plainToolName(row.tool || '');
+		return row.state === 'blocked' ? `${name} (not run again: same read as before)` : name;
+	}
+	if (row.state === 'running') {
+		return activity === 'thinking' ? 'Thinking' : activity === 'writing' ? 'Writing' : 'Waiting for the model';
+	}
+	if (row.state === 'stopped') {
+		return 'Model call stopped';
+	}
+	if (row.tools) {
+		return `Model picked ${plural(row.tools, 'tool', 'tools')}`;
+	}
+	return row.wrote ? 'Model answered' : 'Model replied with nothing';
+}
+
+/**
+ * The progress of one Agent Central answer. Feed it the loop's events ({@link handle}); {@link finish} when the answer
+ * ended. `now` is injectable for tests.
+ */
+export class AgentCentralProgress {
+	readonly startedAt: number;
+	step = 0;
+	stepLimit: number;
+	activity: AgentProgressActivity = 'waiting';
+	/** The tool running now ('tool' activity). */
+	currentTool: string | undefined;
+	tokens = 0;
+	estimated = false;
+	toolCalls = 0;
+	readonly rows: IAgentStepRow[] = [];
+	/** Thinking text per step (only steps whose model sent some). */
+	readonly thinking = new Map<number, string>();
+	finishedAt: number | undefined;
+	stopReason: AgentStopReason | undefined;
+	/** Saved answers: the counts as saved (the rows may be cut). */
+	private savedSteps: number | undefined;
+
+	constructor(stepLimit: number, private readonly now: () => number = Date.now, startedAt?: number) {
+		this.stepLimit = stepLimit;
+		this.startedAt = startedAt ?? now();
+	}
+
+	get done(): boolean {
+		return this.finishedAt !== undefined;
+	}
+
+	get steps(): number {
+		return this.savedSteps ?? this.step;
+	}
+
+	private modelRow(step: number): IAgentStepRow | undefined {
+		for (let i = this.rows.length - 1; i >= 0; i--) {
+			if (this.rows[i].kind === 'model' && this.rows[i].step === step) {
+				return this.rows[i];
+			}
+		}
+		return undefined;
+	}
+
+	private elapsedAt(): number {
+		return Math.max(0, this.now() - this.startedAt);
+	}
+
+	handle(e: AgentLoopEvent): void {
+		if (this.done) {
+			return;
+		}
+		switch (e.kind) {
+			case 'step_start':
+				this.step = Math.max(this.step, e.step);
+				this.activity = 'waiting';
+				this.currentTool = undefined;
+				this.rows.push({ kind: 'model', step: e.step, at: this.elapsedAt(), state: 'running' });
+				break;
+			case 'thinking': {
+				if (!e.text) {
+					break;
+				}
+				this.activity = 'thinking';
+				this.thinking.set(e.step, (this.thinking.get(e.step) ?? '') + e.text);
+				const row = this.modelRow(e.step);
+				if (row) {
+					row.thought = true;
+				}
+				break;
+			}
+			case 'text_delta': {
+				if (!e.text) {
+					break;
+				}
+				this.activity = 'writing';
+				const row = this.modelRow(e.step);
+				if (row) {
+					row.wrote = true;
+				}
+				break;
+			}
+			case 'usage': {
+				this.tokens = e.total.input + e.total.output;
+				this.estimated = this.estimated || !!e.total.estimated;
+				const row = this.modelRow(e.step);
+				if (row && row.state === 'running') {
+					row.state = 'ok';
+					row.ms = this.elapsedAt() - row.at;
+					row.tokens = e.usage.input + e.usage.output;
+				}
+				this.activity = 'waiting';
+				break;
+			}
+			case 'tool_call': {
+				this.activity = 'tool';
+				this.currentTool = e.call.name;
+				const row = this.modelRow(e.step);
+				if (row) {
+					row.tools = (row.tools ?? 0) + 1;
+				}
+				this.rows.push({ kind: 'tool', step: e.step, at: this.elapsedAt(), state: 'running', tool: e.call.name });
+				break;
+			}
+			case 'tool_result': {
+				this.toolCalls++;
+				let row: IAgentStepRow | undefined;
+				for (let i = this.rows.length - 1; i >= 0; i--) {
+					if (this.rows[i].kind === 'tool' && this.rows[i].state === 'running' && this.rows[i].tool === e.call.name) {
+						row = this.rows[i];
+						break;
+					}
+				}
+				if (row) {
+					row.state = e.outcome.blocked ? 'blocked' : e.outcome.isError ? 'failed' : 'ok';
+					row.ms = e.durationMs;
+				}
+				this.activity = 'waiting';
+				this.currentTool = undefined;
+				break;
+			}
+		}
+	}
+
+	/** The answer ended (`stopReason` 'done' or how it stopped). Rows still running are marked stopped. */
+	finish(stopReason: AgentStopReason = 'done'): void {
+		if (this.done) {
+			return;
+		}
+		this.finishedAt = this.now();
+		this.stopReason = stopReason;
+		this.activity = 'done';
+		this.currentTool = undefined;
+		for (const row of this.rows) {
+			if (row.state === 'running') {
+				row.state = 'stopped';
+				row.ms = this.finishedAt - this.startedAt - row.at;
+			}
+		}
+	}
+
+	elapsedMs(): number {
+		return Math.max(0, (this.finishedAt ?? this.now()) - this.startedAt);
+	}
+
+	/** What happens now, in plain words ('' when finished). */
+	activityText(): string {
+		switch (this.activity) {
+			case 'waiting': return 'Waiting for the model…';
+			case 'thinking': return 'Thinking…';
+			case 'writing': return 'Writing the answer…';
+			case 'tool': return `Running: ${plainToolName(this.currentTool || '')}…`;
+			default: return '';
+		}
+	}
+
+	/** "Step 3 / 40 · 12 s · 4.1k tokens" */
+	metaText(): string {
+		return [`Step ${Math.max(1, this.step)} / ${this.stepLimit}`, formatDuration(this.elapsedMs()), formatTokens(this.tokens, this.estimated)].join(' · ');
+	}
+
+	summary(): string {
+		return progressSummary(this.steps, this.toolCalls, this.elapsedMs(), this.tokens, this.estimated, this.stopReason === 'done' ? undefined : this.stopReason);
+	}
+
+	rowLabel(row: IAgentStepRow): string {
+		const last = this.rows[this.rows.length - 1];
+		return stepRowLabel(row, row === last || (row.kind === 'model' && row.step === this.step) ? this.activity : undefined);
+	}
+
+	/** The record saved with the finished answer. */
+	toRecord(): IAgentProgressRecord {
+		const rows: IAgentProgressRecordRow[] = this.rows.slice(0, AGENT_PROGRESS_MAX_SAVED_ROWS).map(r => {
+			const row: [number, 'm' | 't', string, AgentStepRowState, number, string?] = [Math.round(r.at), r.kind === 'model' ? 'm' : 't', this.rowLabel(r), r.state, Math.round(r.ms ?? 0)];
+			if (r.tool) {
+				row.push(r.tool);
+			}
+			return row;
+		});
+		return {
+			s: this.startedAt, d: Math.round(this.elapsedMs()), n: this.steps, t: this.toolCalls, k: this.tokens,
+			...(this.estimated ? { e: 1 as const } : {}),
+			...(this.stopReason && this.stopReason !== 'done' ? { r: this.stopReason } : {}),
+			rows
+		};
+	}
+
+	/** A finished progress from a saved record (undefined when the record is not usable). */
+	static fromRecord(record: unknown): AgentCentralProgress | undefined {
+		const r = record as IAgentProgressRecord | undefined;
+		if (!r || typeof r !== 'object' || typeof r.s !== 'number' || typeof r.n !== 'number') {
+			return undefined;
+		}
+		const p = new AgentCentralProgress(0, () => r.s + (Number(r.d) || 0), r.s);
+		p.savedSteps = r.n;
+		p.step = r.n;
+		p.toolCalls = Number(r.t) || 0;
+		p.tokens = Number(r.k) || 0;
+		p.estimated = r.e === 1;
+		for (const row of Array.isArray(r.rows) ? r.rows : []) {
+			if (!Array.isArray(row) || typeof row[2] !== 'string') {
+				continue;
+			}
+			p.rows.push({ kind: row[1] === 't' ? 'tool' : 'model', step: 0, at: Number(row[0]) || 0, label: row[2], state: row[3] || 'ok', ms: Number(row[4]) || 0, ...(typeof row[5] === 'string' ? { tool: row[5] } : {}) });
+		}
+		p.finish(r.r ?? 'done');
+		return p;
+	}
+
+	/** The progress for AnyAgent Web (chat.poll). */
+	toWeb(): IWebChatProgress {
+		return {
+			done: this.done,
+			step: this.steps,
+			step_limit: this.stepLimit,
+			activity: this.activityText(),
+			meta: this.metaText(),
+			elapsed_s: Math.round(this.elapsedMs() / 100) / 10,
+			tokens: this.tokens,
+			tokens_text: formatTokens(this.tokens, this.estimated),
+			rows: this.rows.map(r => ({
+				time: clockTime(this.startedAt + r.at),
+				kind: r.kind,
+				label: this.rowLabel(r),
+				...(r.tool ? { tool: r.tool } : {}),
+				state: r.state,
+				duration: r.state === 'running' ? '' : formatDuration(r.ms ?? 0, true)
+			})),
+			summary: this.done ? this.summary() : ''
+		};
+	}
+}

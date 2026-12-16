@@ -29,6 +29,8 @@ import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage,
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
+import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
+import { AgentCentralProgressView } from './agentCentralProgressView.js';
 import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webChatSummary, webMemoryChangeLines, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
@@ -307,6 +309,8 @@ export interface IChatMessageRecord {
 	memoryChanges?: IMemoryChange[];
 	/** CI-162: the earlier chats anyagent_search_chat_history found in this answer (each can be opened) */
 	foundChats?: IFoundChat[];
+	/** UI-154: the steps of this answer (summary line + step rows, shown collapsed above the saved answer) */
+	progress?: IAgentProgressRecord;
 }
 
 /** CI-162: an earlier chat found by the chat history search, shown under the answer. */
@@ -434,7 +438,7 @@ export class CenteredChatWidget extends Disposable {
 	private pendingFocusPrompt = '';
 	private currentSessionId: string = '';
 	/** ANYAG-0573: the reply being written for each AnyAgent Web conversation (by session id) */
-	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean }>();
+	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean; progress: AgentCentralProgress }>();
 	private historyDropdown: HTMLElement | undefined;
 	/** UI-127: the header's History button (shows "open" while the dropdown is open) */
 	private historyBtn: HTMLElement | undefined;
@@ -3096,7 +3100,8 @@ export class CenteredChatWidget extends Disposable {
 		const time = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content: clean, timestamp: time(), locatorTag: 'AnyAgent Web' };
 		this.appendMessageToSession(session.id, userMessage);
-		const reply = { messageId: generateUuid(), text: '', done: false };
+		// UI-154: the reply's steps (chat.poll gives them to the website while it is written)
+		const reply = { messageId: generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS) };
 		this.webReplies.set(session.id, reply);
 		this.refreshIfShowing(session.id);
 
@@ -3120,20 +3125,25 @@ export class CenteredChatWidget extends Disposable {
 					onToken: delta => { reply.text += delta; },
 					web: true,
 					history,
-					extras: webExtras
+					extras: webExtras,
+					progress: reply.progress
 				});
 				if (cts.token.isCancellationRequested) {
 					reply.text += '\n\n*(The answer took too long and was stopped.)*';
+					reply.progress.finish('timeout');
 				}
 			} catch (err) {
 				reply.text += `\n\n**Error:** ${err?.message || String(err)}`;
+				reply.progress.finish('error');
 			} finally {
 				clearTimeout(timeout);
 				cts.dispose();
+				reply.progress.finish('done');
 				this.appendMessageToSession(webSessionId, {
 					id: reply.messageId, role: 'assistant', content: reply.text, timestamp: time(), modelBadge: badge,
 					...(webExtras.memoryChanges.length ? { memoryChanges: webExtras.memoryChanges } : {}),
-					...(webExtras.foundChats.length ? { foundChats: webExtras.foundChats } : {})
+					...(webExtras.foundChats.length ? { foundChats: webExtras.foundChats } : {}),
+					...(reply.progress.steps > 0 ? { progress: reply.progress.toRecord() } : {})
 				});
 				reply.done = true;
 				this.refreshIfShowing(webSessionId);
@@ -3152,12 +3162,15 @@ export class CenteredChatWidget extends Disposable {
 		const messages: IWebChatMessage[] = session.messages.map(m => {
 			// CI-162: the "Memory updated" lines of an answer (Undo through memory.undo)
 			const lines = m.role === 'assistant' ? webMemoryChangeLines(m.memoryChanges, describeMemoryChange) : undefined;
-			return { id: m.id ?? '', role: m.role, text: m.content, done: true, ...(lines ? { memory_changes: lines } : {}) };
+			// UI-154: the summary line (and step rows) of a finished answer
+			const progress = m.role === 'assistant' && m.progress ? AgentCentralProgress.fromRecord(m.progress)?.toWeb() : undefined;
+			return { id: m.id ?? '', role: m.role, text: m.content, done: true, ...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {}) };
 		});
 		const reply = this.webReplies.get(sessionId);
 		const busy = !!reply && !reply.done;
 		if (reply && busy) {
-			messages.push({ id: reply.messageId, role: 'assistant', text: reply.text, done: false });
+			// UI-154: what the computer is doing right now (status line, step rows)
+			messages.push({ id: reply.messageId, role: 'assistant', text: reply.text, done: false, progress: reply.progress.toWeb() });
 		}
 		// CI-160: a failed compression is shown on the web above the answer it concerns (the saved answer is not changed)
 		const failure = session.summaryFailure;
@@ -3228,6 +3241,11 @@ export class CenteredChatWidget extends Disposable {
 					const aiHeader = append(aiMsg, $('.centered-chat-msg-ai-header'));
 					const modelBadge = append(aiHeader, $('.centered-chat-msg-model-badge'));
 					modelBadge.textContent = msg.modelBadge;
+				}
+				// UI-154: the summary line of the answer's steps (click: the step rows)
+				const savedProgress = msg.progress ? AgentCentralProgress.fromRecord(msg.progress) : undefined;
+				if (savedProgress) {
+					aiMsg.appendChild(new AgentCentralProgressView(savedProgress).element);
 				}
 				const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
 				const mdString = new MarkdownString(msg.content || '...');
@@ -4743,6 +4761,29 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const modelBadge = append(aiHeader, $('.centered-chat-msg-model-badge'));
 		modelBadge.textContent = `${this.activeModelId} (${cred.providerId.toUpperCase()})`;
 
+		// UI-154: what the answer is doing right now (status line + step rows), above the answer text
+		const progress = new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS);
+		const progressView = new AgentCentralProgressView(progress);
+		aiMsg.appendChild(progressView.element);
+		let progressFrame: number | null = null;
+		const updateProgress = () => {
+			if (progressFrame === null) {
+				progressFrame = mainWindow.requestAnimationFrame(() => {
+					progressFrame = null;
+					progressView.update();
+				});
+			}
+		};
+		const progressTimer = mainWindow.setInterval(() => progressView.update(), 1000);
+		streamSessionDisposables.add(toDisposable(() => {
+			mainWindow.clearInterval(progressTimer);
+			if (progressFrame !== null) {
+				mainWindow.cancelAnimationFrame(progressFrame);
+				progressFrame = null;
+			}
+		}));
+		let endReason: AgentStopReason = 'done';
+
 		const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
 		const typingCursor = append(aiContent, $('span.centered-chat-typing-cursor'));
 		typingCursor.textContent = '\u258A';
@@ -4825,6 +4866,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				history,
 				extras,
 				images,
+				progress,
+				onProgress: updateProgress,
 				onImagesRefused: () => {
 					// UI-145: keep the images: back into the input (unless the user already added them again)
 					const back = (imageAttachments ?? []).filter(a => !this.activeAttachments.includes(a));
@@ -4845,13 +4888,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			});
 			request.catch(() => { /* reported below when it is the answer's end; ignored after Stop */ });
 			const stopReason = await Promise.race([request, stopped]);
+			endReason = cts.token.isCancellationRequested ? 'cancelled' : stopReason;
 			if (stopReason === 'cancelled' || cts.token.isCancellationRequested) {
 				fullResponseText = withStoppedNote(fullResponseText);
 			}
 		} catch (err) {
 			if (cts.token.isCancellationRequested) {
+				endReason = 'cancelled';
 				fullResponseText = withStoppedNote(fullResponseText);
 			} else {
+				endReason = 'error';
 				console.error('Streaming request error:', err);
 				fullResponseText += `\n\n**Error:** ${err?.message || err}`;
 			}
@@ -4866,6 +4912,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				streamRenderDisposable = null;
 			}
 			streamSessionDisposables.dispose();
+			// UI-154: the step rows collapse into the summary line
+			progress.finish(endReason);
+			progressView.update();
 			// UI-123: null-safe: only this answer's own token source is disposed and cleared
 			cts.dispose();
 			if (this.activeCts === cts) {
@@ -4909,7 +4958,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				timestamp: aiTimeFormatted,
 				modelBadge: `${this.activeModelId} (${cred.providerId.toUpperCase()})`,
 				...(extras.memoryChanges.length ? { memoryChanges: extras.memoryChanges } : {}),
-				...(extras.foundChats.length ? { foundChats: extras.foundChats } : {})
+				...(extras.foundChats.length ? { foundChats: extras.foundChats } : {}),
+				...(progress.steps > 0 ? { progress: progress.toRecord() } : {})
 			};
 			this.appendMessageToSession(sessionId, answerRecord);
 			// CI-162: "Memory updated: <name>" (View / Undo) and the found chats, under this answer
@@ -4927,12 +4977,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[]) => void): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[]) => void, outcome?: { failed?: boolean }): Promise<string> {
 		const formattedArgs = cutForChat(JSON.stringify(args, null, 2));
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 		if (web && !isAgentCentralWebTool(toolId)) {
 			// ANYAG-0573: AnyAgent Web can only read; Agent Central runs tools without asking, so a change is never run from the web
 			const refusal = webToolRefusal(toolId);
+			if (outcome) {
+				outcome.failed = true;
+			}
 			onToken(`>\n> **Not run:** this conversation comes from AnyAgent Web, which can only read. Make this change in AnyAgent on the computer.\n\n`);
 			return refusal;
 		}
@@ -4979,6 +5032,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					resultContent = `${resultContent}\n[context_note] ${mismatch}`;
 				}
 			}
+			if (outcome) {
+				// UI-154: the step row says failed (also a tool that answered {"success": false, ...})
+				outcome.failed = !!error || /^\s*\{\s*"success"\s*:\s*false\b/.test(resultContent);
+			}
 			const status = error
 				? `> **Tool Failed:** ${error}`
 				: `> **Tool Completed Successfully**${toolMsg ? `: ${toolMsg}` : ''}`;
@@ -4991,6 +5048,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			onToken(`>\n> **Result:**\n> \`\`\`json\n> ${formatToolResultForChat(prepared, CHAT_TOOL_TEXT_MAX).split('\n').join('\n> ')}\n> \`\`\`\n${status}${note}\n\n`);
 			return prepared.text;
 		} catch (err) {
+			if (outcome) {
+				outcome.failed = true;
+			}
 			onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
 			return `Tool execution error: ${err.message || String(err)}`;
 		} finally {
@@ -5184,6 +5244,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		images?: readonly IAgentImage[];
 		/** UI-145: called when the model refused the images (the message was sent without them) */
 		onImagesRefused?: () => void;
+		/** UI-154: gets every loop event (the live status line and step rows) */
+		progress?: AgentCentralProgress;
+		/** UI-154: called after the progress changed */
+		onProgress?: () => void;
 	}): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
@@ -5212,14 +5276,21 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				if (repeated) {
 					return { text: repeated, blocked: repeated };
 				}
-				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, notes => userNotes.push(...notes));
+				const outcome: { failed?: boolean } = {};
+				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, notes => userNotes.push(...notes), outcome);
 				repeats.done(call.name);
-				return { text };
+				return outcome.failed ? { text, isError: true } : { text };
 			},
 			stepLimit: () => repeats.stepLimit(AGENT_CENTRAL_MAX_STEPS),
 			onEvent: e => {
 				if (e.kind === 'step_start') {
 					step = e.step;
+				}
+				if (options.progress) {
+					// UI-154: the limit grows while the answer builds (CI-167)
+					options.progress.stepLimit = repeats.stepLimit(AGENT_CENTRAL_MAX_STEPS);
+					options.progress.handle(e);
+					options.onProgress?.();
 				}
 				if (e.kind === 'text_delta') {
 					onToken(e.text);

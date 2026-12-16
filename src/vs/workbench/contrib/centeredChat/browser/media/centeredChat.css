@@ -2081,3 +2081,190 @@ Streaming & Markdown Output Styles
 	border-radius: 4px;
 	border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.3));
 }
+
+/* UI-154: the steps of an answer (like Claude Code): while it runs a status line ("Running: Reading the workflow…",
+	"Step 3 / 40 · 12 s · 4.1k tokens") and one row per model / tool call; when it is finished one summary line that
+	shows the rows again when clicked. Compact: it fits the narrow side bar (UI-151 widths). */
+.centered-chat-progress {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 0 0 8px 0;
+	min-width: 0;
+	max-width: 100%;
+	font-size: 11px;
+	line-height: 1.4;
+	color: var(--vscode-descriptionForeground);
+}
+
+.centered-chat-progress-status {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 8px;
+	min-width: 0;
+	padding: 4px 8px;
+	border-radius: 6px;
+	background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.08));
+	border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25));
+}
+
+.centered-chat-progress-status > .codicon {
+	flex: 0 0 auto;
+	font-size: 12px;
+	color: var(--vscode-progressBar-background, #0e70c0);
+}
+
+.centered-chat-progress-activity {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-weight: 600;
+	color: var(--vscode-foreground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.centered-chat-progress-meta {
+	flex: 0 1 auto;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+.centered-chat-progress-summary {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	max-width: 100%;
+	padding: 2px 6px 2px 2px;
+	border: none;
+	border-radius: 4px;
+	background: none;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	text-align: left;
+	cursor: pointer;
+}
+
+.centered-chat-progress-summary:hover {
+	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.12));
+	color: var(--vscode-foreground);
+}
+
+.centered-chat-progress-summary .codicon {
+	flex: 0 0 auto;
+	font-size: 12px;
+}
+
+.centered-chat-progress-summary-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.centered-chat-progress-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+	max-height: 240px;
+	overflow-y: auto;
+	padding-left: 4px;
+	border-left: 2px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.3));
+}
+
+.centered-chat-progress-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	padding: 1px 2px;
+	white-space: nowrap;
+}
+
+.centered-chat-progress-row.tool {
+	padding-left: 14px;
+}
+
+.centered-chat-progress-time {
+	flex: 0 0 auto;
+	font-variant-numeric: tabular-nums;
+	opacity: 0.75;
+}
+
+.centered-chat-progress-state.codicon {
+	flex: 0 0 auto;
+	font-size: 12px;
+}
+
+.centered-chat-progress-row.ok .centered-chat-progress-state {
+	color: var(--vscode-testing-iconPassed, #73c991);
+}
+
+.centered-chat-progress-row.failed .centered-chat-progress-state {
+	color: var(--vscode-errorForeground, #f14c4c);
+}
+
+.centered-chat-progress-row.running .centered-chat-progress-state {
+	color: var(--vscode-progressBar-background, #0e70c0);
+}
+
+.centered-chat-progress-label {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--vscode-foreground);
+}
+
+.centered-chat-progress-row.running .centered-chat-progress-label {
+	font-weight: 600;
+}
+
+.centered-chat-progress-duration {
+	flex: 0 0 auto;
+	font-variant-numeric: tabular-nums;
+}
+
+.centered-chat-progress-thinking {
+	min-width: 0;
+	margin: 0 0 2px 14px;
+}
+
+.centered-chat-progress-thinking > summary {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	cursor: pointer;
+	list-style: none;
+	font-style: italic;
+}
+
+.centered-chat-progress-thinking > summary::-webkit-details-marker {
+	display: none;
+}
+
+.centered-chat-progress-thinking > summary .codicon {
+	flex: 0 0 auto;
+	font-size: 12px;
+}
+
+.centered-chat-progress-thinking-head {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.centered-chat-progress-thinking-body {
+	margin: 2px 0 4px 17px;
+	padding: 4px 8px;
+	max-height: 200px;
+	overflow-y: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	border-radius: 4px;
+	background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.08));
+	color: var(--vscode-foreground);
+}

@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IWebChatProgress } from './agentCentralProgress.js';
+
 /**
  * ANYAG-0573 (UI-108): Agent Central conversations that come from AnyAgent Web (the user's phone browser). The website
  * can only read, so such a conversation gives the model ONLY these read tools; any other tool the model asks for is not
@@ -58,6 +60,11 @@ export interface IWebChatMessage {
 	readonly done: boolean;
 	/** CI-162: the memory writes of this answer (the "Memory updated: <name>" lines; Undo goes through memory.undo) */
 	readonly memory_changes?: readonly IWebMemoryChangeLine[];
+	/**
+	 * UI-154: the steps of this answer: while it is written the status line (step, what happens now, seconds, tokens)
+	 * and the finished rows; when it is done the summary line ("8 steps · 12 tool calls · 46 s · 31k tokens").
+	 */
+	readonly progress?: IWebChatProgress;
 }
 
 /** CI-162: one "Memory updated" line of a web chat answer (no file text is sent; the computer keeps it for Undo). */
