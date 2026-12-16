@@ -18,6 +18,8 @@ export const AGENT_CENTRAL_WEB_READ_TOOL_IDS: readonly string[] = [
 	'anyagent_get_ticket_history',
 	// CI-162 (ANYAG-0708): searching the saved chats only reads them
 	'anyagent_search_chat_history',
+	// CI-178 (ANYAG-0784): the runs and run logs of a ticket (read only)
+	'anyagent_read_run_log',
 ];
 
 /**

@@ -11,7 +11,9 @@ suite('Agent Central conversations from AnyAgent Web (ANYAG-0573)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('only the read tools (CI-162: with the chat history search) and the three memory tools (CI-161), all of them Agent Central tools', () => {
-		assert.deepStrictEqual([...AGENT_CENTRAL_WEB_TOOL_IDS].sort(), ['anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_list_workspaces', 'anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_query_workspace_tree', 'anyagent_search_chat_history']);
+		assert.deepStrictEqual([...AGENT_CENTRAL_WEB_TOOL_IDS].sort(), ['anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_list_workspaces', 'anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_query_workspace_tree', 'anyagent_read_run_log', 'anyagent_search_chat_history']);
+		assert.ok(isAgentCentralWebTool('anyagent_read_run_log'), 'CI-178: the phone Chat can read run logs');
+		assert.ok(AGENT_CENTRAL_WEB_PROMPT.includes('anyagent_read_run_log'));
 		for (const id of AGENT_CENTRAL_WEB_TOOL_IDS) {
 			assert.ok(AGENT_CENTRAL_TOOL_IDS.includes(id), id);
 		}
