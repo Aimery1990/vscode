@@ -4,88 +4,71 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { componentDetailToMarkdown, getComponentDetail } from '../../common/componentDetail.js';
-import { documentedOutputs, getAllComponentSpecs } from '../../common/componentRegistry.js';
+import { componentDetailToMarkdown, getComponentDetail, getTemplateDetail } from '../../common/componentDetail.js';
+import { getAllComponentSpecs } from '../../common/componentRegistry.js';
+import { COMPONENT_USER_GUIDES, REUSABLE_CLASS_USER_GUIDE } from '../../common/componentUserGuide.js';
 
-suite('componentDetail (UI-77)', () => {
+suite('componentDetail (UI-77 / UI-164 / UI-165)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('every component type merges catalog facts and help guide, nothing lost', () => {
+	test('every component type shows its plain user text and a preview card of its own type, never the AI text', () => {
 		for (const spec of getAllComponentSpecs()) {
 			const d = getComponentDetail(spec.type);
-			assert.strictEqual(d.type, spec.type);
+			const guide = COMPONENT_USER_GUIDES[spec.type]!;
+			assert.strictEqual(d.kind, 'component');
 			assert.strictEqual(d.name, spec.displayName);
-			assert.strictEqual(d.icon, spec.icon);
-			assert.strictEqual(d.builtIn, true);
-			assert.ok(d.category && d.group && d.usableIn.length, `${spec.type}: facts`);
-			assert.deepStrictEqual(d.inputs.map(i => i.name), spec.props.filter(p => (p.role ?? 'config') !== 'state').map(p => String(p.name)), `${spec.type}: inputs`);
-			assert.strictEqual(d.outputs.length, documentedOutputs(spec.outputs).length, `${spec.type}: outputs`);
-			assert.strictEqual(d.pipeline.headline, spec.help.headline);
-			assert.deepStrictEqual(d.pipeline.steps.map(s => s.step), spec.help.steps.map(s => s.step));
-			assert.deepStrictEqual(d.configuration.map(c => c.name), spec.help.designerConfig.map(c => c.name));
-			assert.deepStrictEqual([...d.syntaxExamples], [...spec.help.syntaxExamples]);
-			assert.deepStrictEqual([...d.tips], [...spec.help.tips]);
-			assert.deepStrictEqual([...d.notes], [...spec.notes]);
-			assert.strictEqual(d.variableResolution, spec.help.variableResolution);
+			assert.strictEqual(d.tagline, spec.purpose);
+			assert.strictEqual(d.about, guide.about);
+			assert.deepStrictEqual(d.howToUse, guide.howToUse);
+			assert.deepStrictEqual(d.features, guide.features);
+			assert.ok(d.builtIn && d.publisher === 'AnyAgent', spec.type);
+			assert.strictEqual(d.preview?.fields.length, 1, `${spec.type}: one preview card`);
+			assert.strictEqual(d.preview?.fields[0].type, spec.type, `${spec.type}: preview card type`);
+			const md = componentDetailToMarkdown(d);
+			assert.ok(!md.includes(spec.description), `${spec.type}: AI description in the page`);
+			for (const note of spec.notes) {
+				assert.ok(!md.includes(note), `${spec.type}: AI note in the page`);
+			}
 		}
 	});
 
-	test('a reusable class gets the class guide and the class name', () => {
-		const d = getComponentDetail('reusable_class', 'SEO Pack', 'cls-1');
-		assert.strictEqual(d.type, 'reusable_class');
+	test('the preview card uses the guide sample values', () => {
+		const d = getComponentDetail('ai_agent');
+		assert.strictEqual(d.preview?.fields[0].agentGoal, COMPONENT_USER_GUIDES.ai_agent!.sample!.agentGoal);
+	});
+
+	test('a reusable class gets the class text and the class name', () => {
+		const d = getComponentDetail('reusable_class', 'SEO Pack', 'class-1');
+		assert.strictEqual(d.kind, 'class');
 		assert.strictEqual(d.name, 'SEO Pack');
-		assert.strictEqual(d.builtIn, false);
-		assert.ok(d.pipeline.steps.length > 0);
+		assert.strictEqual(d.about, REUSABLE_CLASS_USER_GUIDE.about);
+		assert.strictEqual(d.preview?.fields[0].componentRef, 'class-1');
 	});
 
 	test('an unknown type gets a generic detail', () => {
-		const d = getComponentDetail('no_such_type');
-		assert.strictEqual(d.builtIn, false);
-		assert.ok(d.pipeline.steps.length > 0);
-		assert.deepStrictEqual(d.inputs, []);
+		const d = getComponentDetail('no_such_type', 'Mine');
+		assert.ok(!d.builtIn);
+		assert.ok(d.about.length > 0 && d.howToUse.length > 0);
 	});
 
-	test('UI-78: the Markdown copy holds every part of the page, in page order', () => {
-		for (const spec of getAllComponentSpecs()) {
-			const d = getComponentDetail(spec.type);
-			const md = componentDetailToMarkdown(d);
-			assert.ok(md.startsWith(`# ${d.name}\n`), `${spec.type}: title`);
-			assert.ok(!md.includes('**Category**') && !md.split('\n').some(l => l.split(' | ').includes(d.category)), `${spec.type}: UI-152 no category chip`);
-			for (const part of [d.group, 'Built-in', d.summary, `**Type**: \``, '**Group**:', '**Use in**:', '**Source**:', d.pipeline.headline, d.variableResolution]) {
-				assert.ok(md.includes(part), `${spec.type}: ${part}`);
-			}
-			for (const i of d.inputs) {
-				assert.ok(md.includes(i.name) && md.includes(i.description), `${spec.type}: input ${i.name}`);
-				if (i.defaultValue) {
-					assert.ok(md.includes(`default: ${i.defaultValue}`), `${spec.type}: default of ${i.name}`);
-				}
-				if (i.allowed?.length) {
-					assert.ok(md.includes(`Allowed values: ${i.allowed.join(', ')}`), `${spec.type}: allowed of ${i.name}`);
-				}
-			}
-			for (const o of d.outputs) {
-				assert.ok(md.includes(o.name) && md.includes(o.description), `${spec.type}: output ${o.name}`);
-			}
-			for (const st of d.pipeline.steps) {
-				assert.ok(md.includes(st.step) && md.includes(st.detail), `${spec.type}: step ${st.step}`);
-			}
-			for (const row of d.configuration) {
-				assert.ok(md.includes(`**${row.name}**: ${row.desc}`), `${spec.type}: config ${row.name}`);
-			}
-			for (const ex of d.syntaxExamples) {
-				assert.ok(md.includes(ex), `${spec.type}: syntax`);
-			}
-			for (const t of [...d.tips, ...d.notes]) {
-				assert.ok(md.includes(t), `${spec.type}: tip / note`);
-			}
-			const order = ['## Overview', '## Inputs', '## Outputs', '## How it runs', '## Variable reference syntax'].map(h => md.indexOf(h));
-			assert.ok(order.every((v, k) => v > 0 && (k === 0 || v > order[k - 1])), `${spec.type}: section order ${order}`);
-			assert.ok(!md.includes('[object'), `${spec.type}: no stringified objects`);
+	test('UI-165: a template detail previews a new ticket of it and lists its cards', () => {
+		const d = getTemplateDetail({ id: 'bug', name: 'Bug Report', color: '', description: 'One bug per ticket.', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'steps', label: 'Steps', type: 'textarea' }, { id: 'sev', label: 'Severity', type: 'select', options: ['High', 'Low'] }] });
+		assert.strictEqual(d.kind, 'template');
+		assert.strictEqual(d.tagline, 'One bug per ticket.');
+		assert.strictEqual(d.preview?.fields.length, 3);
+		assert.ok(d.features[0].includes('Steps (Textarea (Multiline))') && d.features[0].includes('Severity'), d.features[0]);
+		assert.ok(!d.features[0].includes('Title ('), 'built-in Title is not listed');
+	});
+
+	test('UI-78: the Markdown copy holds the page text, in page order', () => {
+		const d = getComponentDetail('shell');
+		const md = componentDetailToMarkdown(d);
+		const order = ['# Shell', d.tagline, '## What it is', d.about, '## How to use', `1. ${d.howToUse[0]}`, '## Features', `- ${d.features[0]}`, 'Use in:'];
+		let at = -1;
+		for (const part of order) {
+			const i = md.indexOf(part, at + 1);
+			assert.ok(i > at, `order: ${part}`);
+			at = i;
 		}
-	});
-
-	test('UI-78: inline code survives backticks', () => {
-		const d = { ...getComponentDetail('text'), syntaxExamples: ['a `b` c'] };
-		assert.ok(componentDetailToMarkdown(d).includes('- ``a `b` c``'));
 	});
 });

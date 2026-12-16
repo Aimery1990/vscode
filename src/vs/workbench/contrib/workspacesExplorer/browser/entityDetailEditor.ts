@@ -1318,6 +1318,8 @@ export class EntityDetailEditor extends EditorPane {
 	private readonly _accessGate: AnyAgentEditorAccessGate;
 	private _onSwitchToFlowchart?: () => void;
 	private _isPreviewMode: boolean = false;
+	/** UI-165: a read-only Market preview (mountCardPreview). */
+	private _isCardPreview = false;
 	private _previewModule?: ITicketTemplateModule;
 	private _previewWorkLog: string = '';
 	/** UI-41: how many Work Log entries the user paged in, for the ticket shown (`key` = its URI). */
@@ -1661,6 +1663,72 @@ export class EntityDetailEditor extends EditorPane {
 		this._previewModule = mod;
 		this._lastParsedData = this._buildPreviewParsedData(mod);
 		await this._renderPreviewModeData();
+	}
+
+	/**
+	 * UI-165: a read-only preview of a template's cards, rendered by this real ticket page (Market details). The page is
+	 * `inert` (nothing can be clicked, typed or focused) and grows with its content; nothing is saved (preview mode).
+	 */
+	public async mountCardPreview(parent: HTMLElement, mod: IEntityPreviewModule, cardsOnly = false): Promise<void> {
+		this._isCardPreview = true;
+		this.createEditor(parent);
+		const root = this._rootEl;
+		const container = this._container;
+		if (!root || !container) {
+			return;
+		}
+		root.classList.add('entity-card-preview');
+		root.setAttribute('inert', '');
+		root.setAttribute('aria-hidden', 'true');
+		root.style.height = 'auto';
+		root.style.overflow = 'visible';
+		container.style.height = 'auto';
+		container.style.overflowY = 'visible';
+		await this.refreshPreviewModule(mod as ITicketTemplateModule);
+		if (cardsOnly) {
+			this._trimPreviewToCards();
+		}
+	}
+
+	/** UI-165: a component's preview shows only its card: everything around the cards (header, status, log ...) is hidden. */
+	private _trimPreviewToCards(): void {
+		const container = this._container;
+		if (!container) {
+			return;
+		}
+		const cards: HTMLElement[] = [];
+		const walk = (el: Element) => {
+			for (const child of Array.from(el.children)) {
+				if (isHTMLElement(child) && child.classList.contains('section-card') && child.hasAttribute('data-field-type')) {
+					cards.push(child);
+				} else {
+					walk(child);
+				}
+			}
+		};
+		walk(container);
+		const keep = new Set<Element>();
+		for (const card of cards) {
+			for (let el: Element | null = card; el && el !== container; el = el.parentElement) {
+				keep.add(el);
+			}
+		}
+		const parents = new Set<Element>([container]);
+		for (const el of keep) {
+			if (el.parentElement) {
+				parents.add(el.parentElement);
+			}
+		}
+		for (const parent of parents) {
+			if (cards.includes(parent as HTMLElement) || cards.some(card => card !== parent && parent.contains(card) && card.contains(parent))) {
+				continue;
+			}
+			for (const child of Array.from(parent.children)) {
+				if (!keep.has(child) && isHTMLElement(child) && child.tagName !== 'STYLE') {
+					child.style.display = 'none';
+				}
+			}
+		}
 	}
 
 	public mountEmbeddedInWorkflow(parent: HTMLElement, entityUri: URI, entityName: string, onSwitchToFlowchart?: () => void): void {
@@ -19874,7 +19942,7 @@ ${rawErr}
 			const actions = append(mount, $('div.acc-row', { style: 'display: flex; align-items: center; gap: 8px;' }));
 			const runBtn = append(actions, accButton('Run', 'primary', { icon: Codicon.play, className: 'ai-agent-run-btn', attrs: { title: 'Run this AI Agent now (only this card)', 'aria-label': 'Run AI Agent' } })) as HTMLButtonElement;
 			const stopBtn = append(actions, accButton('Stop', 'secondary', { icon: Codicon.debugStop, className: 'ai-agent-stop-btn', attrs: { title: 'Stop this AI Agent', 'aria-label': 'Stop AI Agent' } })) as HTMLButtonElement;
-			if (this._isPreviewMode) {
+			if (this._isPreviewMode && !this._isCardPreview) { // UI-165: not in a Market preview
 				append(actions, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, 'Node view: edit the settings in the node\'s component editor.'));
 			}
 			append(mount, accDivider());
@@ -20029,7 +20097,7 @@ ${rawErr}
 				title: 'Run this script now',
 				'aria-label': 'Run shell script'
 			}, 'Run')) as HTMLButtonElement;
-			if (this._isPreviewMode) {
+			if (this._isPreviewMode && !this._isCardPreview) { // UI-165: not in a Market preview
 				append(actions, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, 'Node view: edit the settings in the node\'s component editor.'));
 			}
 			append(mount, accDivider());
@@ -20250,7 +20318,7 @@ ${rawErr}
 			const stored = normalizeGitTicketValue(card.getAttribute('data-git-json') || '');
 			let ticketConfig: IGitComponentConfig = pickGitConfig(stored);
 			let lastResult: IGitRunResult | undefined = stored?.gitLastResult ?? schemaField?.gitLastResult;
-			const isNodeView = this._isPreviewMode;
+			const isNodeView = this._isPreviewMode && !this._isCardPreview; // UI-165: not in a Market preview
 
 			const persist = () => {
 				const value = buildGitTicketValue(ticketConfig, lastResult);
@@ -26835,7 +26903,7 @@ ${rawErr}
 					)
 				)
 			] : [
-				...(this._isPreviewMode ? [
+				...(this._isPreviewMode && !this._isCardPreview ? [ // UI-165: no template banner in a Market preview
 					$('div', { style: 'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 14px; margin-bottom: 18px; border-radius: 8px; background: linear-gradient(90deg, rgba(56, 189, 248, 0.14) 0%, rgba(129, 140, 248, 0.10) 100%); border: 1px solid rgba(56, 189, 248, 0.35);' },
 						$('div', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0;' },
 							part('codicon', $('span.codicon.codicon-symbol-class', { style: 'font-size: 14px; color: #38bdf8;' })),

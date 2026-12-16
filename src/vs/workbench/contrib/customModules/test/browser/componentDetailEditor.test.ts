@@ -13,30 +13,37 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 suite('componentDetailEditor (UI-77)', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('the page shows every section with real headings and every input name', () => {
-		for (const type of ['prompt', 'python', 'shell']) {
+	test('UI-165: header, Details / Features tabs, preview host, how to use, features and More info', () => {
+		for (const type of ['ai_agent', 'prompt', 'python', 'shell']) {
 			const d = getComponentDetail(type);
 			const host = mainWindow.document.createElement('div');
-			renderComponentDetail(host, d);
+			const previews: HTMLElement[] = [];
+			renderComponentDetail(host, d, undefined, undefined, undefined, el => { previews.push(el); });
 			const text = host.textContent ?? '';
 			assert.ok(!text.includes('[object'), `${type}: stringified element`);
-			const headings = [...host.querySelectorAll('h2')].map(h => h.querySelector('.anyag-cdt-h-text')?.textContent);
-			for (const h of ['Overview', 'Inputs', 'Outputs (published variables)', 'How it runs', 'Designer configuration', 'Variable reference syntax']) {
-				assert.ok(headings.includes(h), `${type}: heading ${h}`);
-			}
-			for (const input of d.inputs) {
-				assert.ok(host.querySelector(`.anyag-cdt-input[data-name="${input.name}"]`), `${type}: input ${input.name}`);
-			}
-			for (const ex of d.syntaxExamples) {
-				assert.ok(text.includes(ex), `${type}: syntax ${ex}`);
-			}
-			assert.strictEqual(host.querySelectorAll('.anyag-cdt-step').length, d.pipeline.steps.length);
-			// UI-152: no Input / Processing / ... category chip or fact; Built-in stays
-			const chips = [...host.querySelectorAll('.anyag-cdt-chip')].map(c => c.textContent);
-			assert.ok(!chips.includes(d.category), `${type}: category chip ${d.category}`);
-			assert.ok(chips.includes('Built-in'), `${type}: Built-in chip`);
-			assert.ok(![...host.querySelectorAll('.anyag-cdt-facts dt')].some(dt => dt.textContent === 'Category'), `${type}: Category fact`);
+			assert.strictEqual(host.querySelector('.anyag-cdt-title')?.textContent, d.name);
+			assert.strictEqual(host.querySelector('.anyag-cdt-tagline')?.textContent, d.tagline);
+			assert.strictEqual(host.querySelector('.anyag-cdt-publisher-name')?.textContent, 'AnyAgent');
+			const tabs = [...host.querySelectorAll('.anyag-cdt-tab')].map(t => [t.textContent, t.getAttribute('aria-selected')]);
+			assert.deepStrictEqual(tabs, [['Details', 'true'], ['Features', 'false']]);
+			assert.strictEqual(previews.length, 1, `${type}: preview rendered once`);
+			assert.ok(previews[0].classList.contains('anyag-cdt-preview-host'));
+			assert.deepStrictEqual([...host.querySelectorAll('.anyag-cdt-step')].map(li => li.textContent), d.howToUse);
+			assert.deepStrictEqual([...host.querySelectorAll('.anyag-cdt-feature')].map(li => li.textContent), d.features);
+			const features = host.querySelector<HTMLElement>('.anyag-cdt-panel-features')!;
+			assert.ok(features.hidden, 'Features hidden at first');
+			host.querySelector<HTMLButtonElement>('.anyag-cdt-tab[data-tab="features"]')!.click();
+			assert.ok(!features.hidden && host.querySelector<HTMLElement>('.anyag-cdt-panel-details')!.hidden, 'tab switch');
+			assert.ok([...host.querySelectorAll('.anyag-cdt-facts dt')].some(dt => dt.textContent === 'Use in'));
+			// UI-164: none of the technical texts (settings, outputs, how it runs) are on the page
+			assert.ok(!host.querySelector('.anyag-cdt-input, .anyag-cdt-output, [data-section="pipeline"], [data-section="syntax"]'));
 		}
+	});
+
+	test('without a preview renderer the page says so', () => {
+		const host = mainWindow.document.createElement('div');
+		renderComponentDetail(host, getComponentDetail('check'));
+		assert.strictEqual(host.querySelector('.anyag-cdt-preview-empty')?.textContent, 'No preview available.');
 	});
 
 	test('one tab per component: inputs of the same type match, other types do not', () => {

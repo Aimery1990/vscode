@@ -235,7 +235,8 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 
 class ComponentDetailEditorInputSerializer implements IEditorSerializer {
 	canSerialize(input: EditorInput): boolean {
-		return input instanceof ComponentDetailEditorInput;
+		// UI-165: a template's details tab is not restored (the template may change or be gone)
+		return input instanceof ComponentDetailEditorInput && input.detail.kind !== 'template';
 	}
 
 	serialize(input: EditorInput): string | undefined {

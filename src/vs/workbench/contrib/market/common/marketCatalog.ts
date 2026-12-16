@@ -6,6 +6,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { ComponentType, getAllComponentSpecs, IComponentSpec } from '../../customModules/common/componentRegistry.js';
 import { COMPONENT_CATEGORY_LABELS, COMPONENT_USAGE_LABELS, componentInputs, componentOutputs, IComponentDetailInput, IComponentDetailOutput } from '../../customModules/common/componentDetail.js';
 import { sortByComponentLabel } from '../../customModules/common/componentSort.js';
+import { getComponentUserGuide } from '../../customModules/common/componentUserGuide.js';
 import { DEFAULT_INSTALLED_COMPONENTS, MarketInstalledState, MarketItemKind } from './marketInstalled.js';
 
 /*
@@ -111,7 +112,7 @@ export interface IMarketComponentEntry {
 	readonly icon: ThemeIcon;
 	/** One line: what it is for. */
 	readonly description: string;
-	/** Full description from the registry. */
+	/** UI-164: what it is, in plain user words (componentUserGuide.ts; never the technical AI text). */
 	readonly details: string;
 	readonly category: string;
 	/** The help badge of the component (finer grouping, e.g. "Testing & Assertions"). */
@@ -136,7 +137,7 @@ function toEntry(spec: IComponentSpec): IMarketComponentEntry {
 		name: spec.displayName,
 		icon: spec.icon,
 		description: spec.purpose,
-		details: spec.description,
+		details: getComponentUserGuide(spec.type, spec.purpose).about,
 		category: COMPONENT_CATEGORY_LABELS[spec.category] ?? spec.category,
 		group: spec.help.badge,
 		usableIn: spec.usableIn.map(u => COMPONENT_USAGE_LABELS[u] ?? u),

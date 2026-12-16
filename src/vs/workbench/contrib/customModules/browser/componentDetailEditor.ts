@@ -22,38 +22,42 @@ import { Event } from '../../../../base/common/event.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ComponentDetailEditorInput } from './componentDetailEditorInput.js';
+import { getComponentCardPreviewFactory } from './componentCardPreview.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { componentTags } from '../../market/common/marketCatalog.js';
 import { deleteConfirmDetail, marketInstalledState } from '../../market/common/marketInstalled.js';
 import { IMarketComponentUsage, IMarketInstallService } from '../../market/common/marketInstallService.js';
 
 /**
- * UI-77: one scrollable page with everything about a component type: overview, facts, inputs, outputs (published
- * variables), runtime pipeline, configuration, reference syntax, tips and notes. Replaces the inline details of the
- * Market list and the old "Full Guide" modal.
+ * UI-77 / UI-164 / UI-165: the details page of a Market item (component, reusable class, template), laid out like an
+ * extension page of VS Code. Plain user text only; the technical texts for the AI are never shown here.
  */
 
 const STYLE = `
 .monaco-workbench .anyag-cdt:focus:not(:focus-visible) { outline: none; }
 .anyag-cdt { height: 100%; overflow: auto; box-sizing: border-box; color: var(--vscode-foreground); background: var(--vscode-editor-background); font-size: 13px; line-height: 1.5; }
-.anyag-cdt-page { max-width: 880px; margin: 0 auto; padding: 20px 24px 40px; box-sizing: border-box; display: flex; flex-direction: column; gap: 22px; }
-.anyag-cdt-header { display: flex; align-items: flex-start; gap: 12px; }
-.anyag-cdt-header-icon { font-size: 28px !important; color: var(--vscode-symbolIcon-moduleForeground, var(--vscode-foreground)); flex-shrink: 0; margin-top: 2px; }
+.anyag-cdt-page { max-width: 1100px; margin: 0 auto; padding: 20px 24px 40px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; }
+.anyag-cdt-header { display: flex; align-items: flex-start; gap: 18px; }
+.anyag-cdt-header-icon-box { flex-shrink: 0; width: 88px; height: 88px; display: flex; align-items: center; justify-content: center; border-radius: 12px; background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.12)); }
+.anyag-cdt-header-icon { font-size: 56px !important; color: var(--vscode-textLink-foreground, var(--vscode-foreground)); }
 .anyag-cdt-header-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 auto; }
 .anyag-cdt-copy { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--vscode-icon-foreground, var(--vscode-foreground)); cursor: pointer; }
 .anyag-cdt-copy:hover { background: var(--vscode-toolbar-hoverBackground); }
 .anyag-cdt-copy:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .anyag-cdt-copy.copied { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green, var(--vscode-foreground))); }
 .anyag-cdt-copy .codicon { font-size: 16px; }
-.anyag-cdt-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
-.anyag-cdt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.anyag-cdt-title { margin: 0; font-size: 24px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.anyag-cdt-publisher { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--vscode-descriptionForeground); }
+.anyag-cdt-publisher-name { color: var(--vscode-textLink-foreground); }
+.anyag-cdt-sep { opacity: 0.6; }
 .anyag-cdt-chip { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35)); color: var(--vscode-descriptionForeground); }
 .anyag-cdt-chip.builtin { border-color: transparent; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
-.anyag-cdt-purpose { color: var(--vscode-descriptionForeground); }
+.anyag-cdt-tagline { font-size: 13.5px; color: var(--vscode-foreground); overflow-wrap: anywhere; }
 .anyag-cdt-market { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .anyag-cdt-market-state { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--vscode-descriptionForeground); }
 .anyag-cdt-market-state .codicon { font-size: 14px; }
 .anyag-cdt-market-state.installed .codicon { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green, var(--vscode-foreground))); }
-.anyag-cdt-btn { display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 12px; padding: 3px 12px; border-radius: 4px; cursor: pointer; border: 1px solid var(--vscode-button-border, transparent); }
+.anyag-cdt-btn { display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 12px; padding: 3px 12px; border-radius: 2px; cursor: pointer; border: 1px solid var(--vscode-button-border, transparent); }
 .anyag-cdt-btn.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
 .anyag-cdt-btn.primary:hover { background: var(--vscode-button-hoverBackground); }
 .anyag-cdt-btn.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
@@ -63,42 +67,37 @@ const STYLE = `
 .anyag-cdt-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .anyag-cdt-tag { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 8px; background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.12)); color: var(--vscode-foreground); }
 .anyag-cdt-usage { font-size: 12px; color: var(--vscode-descriptionForeground); }
-.anyag-cdt-section { display: flex; flex-direction: column; gap: 8px; }
-.anyag-cdt-h { display: flex; align-items: center; gap: 8px; margin: 0; padding-bottom: 4px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25)); }
-.anyag-cdt-h .codicon { font-size: 14px; color: var(--vscode-textLink-foreground); }
-.anyag-cdt-count { font-weight: 400; letter-spacing: 0; padding: 0 6px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); font-size: 11px; line-height: 16px; }
-.anyag-cdt-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.anyag-cdt-muted { color: var(--vscode-descriptionForeground); }
-.anyag-cdt-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+.anyag-cdt-tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--vscode-panelSectionHeader-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.25))); }
+.anyag-cdt-tab { font: inherit; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; padding: 6px 0 5px; margin-bottom: -1px; border: none; border-bottom: 1px solid transparent; background: transparent; color: var(--vscode-panelTitle-inactiveForeground, var(--vscode-descriptionForeground)); cursor: pointer; }
+.anyag-cdt-tab:hover { color: var(--vscode-panelTitle-activeForeground, var(--vscode-foreground)); }
+.anyag-cdt-tab[aria-selected="true"] { color: var(--vscode-panelTitle-activeForeground, var(--vscode-foreground)); border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder)); }
+.anyag-cdt-tab:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.anyag-cdt-body { display: flex; align-items: flex-start; gap: 28px; }
+.anyag-cdt-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+.anyag-cdt-panel { display: flex; flex-direction: column; gap: 18px; }
+.anyag-cdt-panel[hidden] { display: none; }
+.anyag-cdt-aside { flex: 0 0 220px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.anyag-cdt-aside-title { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; padding-bottom: 4px; border-bottom: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25)); }
+.anyag-cdt-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
 .anyag-cdt-facts dt { color: var(--vscode-descriptionForeground); }
 .anyag-cdt-facts dd { margin: 0; overflow-wrap: anywhere; }
-.anyag-cdt-props { display: flex; flex-direction: column; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25)); border-radius: 4px; }
-.anyag-cdt-prop { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; }
-.anyag-cdt-prop + .anyag-cdt-prop { border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.18)); }
-.anyag-cdt-prop-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.anyag-cdt-mono { font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; overflow-wrap: anywhere; }
-.anyag-cdt-prop-name { font-weight: 600; }
-.anyag-cdt-req { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--vscode-inputValidation-warningBorder, rgba(234, 179, 8, 0.6)); color: var(--vscode-foreground); }
-.anyag-cdt-prop-desc { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
-.anyag-cdt-steps { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.anyag-cdt-step { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-left: 2px solid var(--vscode-textLink-foreground); background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.08)); }
-.anyag-cdt-step-title { font-weight: 600; }
-.anyag-cdt-sub { font-weight: 600; margin-top: 4px; }
-.anyag-cdt-config { display: grid; grid-template-columns: minmax(120px, 220px) 1fr; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25)); border-radius: 4px; }
-.anyag-cdt-config > div { padding: 6px 12px; overflow-wrap: anywhere; }
-.anyag-cdt-config > div:nth-child(n+3) { border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.18)); }
-.anyag-cdt-config-name { font-weight: 600; }
-.anyag-cdt-syntax { display: flex; flex-wrap: wrap; gap: 6px; }
-.anyag-cdt-code { font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; padding: 2px 8px; border-radius: 3px; background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15)); color: var(--vscode-textPreformat-foreground, var(--vscode-foreground)); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
-.anyag-cdt-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.anyag-cdt-list li { display: flex; align-items: flex-start; gap: 8px; overflow-wrap: anywhere; }
-.anyag-cdt-list li .codicon { flex-shrink: 0; margin-top: 3px; color: var(--vscode-descriptionForeground); }
+.anyag-cdt-section { display: flex; flex-direction: column; gap: 8px; }
+.anyag-cdt-h { margin: 0; font-size: 15px; font-weight: 600; }
+.anyag-cdt-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.anyag-cdt-muted { color: var(--vscode-descriptionForeground); }
+.anyag-cdt-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
+.anyag-cdt-features { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.anyag-cdt-preview-frame { border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.3)); border-radius: 6px; overflow: hidden; }
+.anyag-cdt-preview-bar { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 11px; color: var(--vscode-descriptionForeground); background: var(--vscode-sideBarSectionHeader-background, rgba(128, 128, 128, 0.08)); border-bottom: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.2)); }
+.anyag-cdt-preview-bar .codicon { font-size: 13px; }
+.anyag-cdt-preview-host { max-height: 560px; overflow: auto; background: var(--vscode-editor-background); }
+.anyag-cdt-preview-host .entity-card-preview { pointer-events: none; }
+.anyag-cdt-preview-empty { padding: 12px; }
 .anyag-cdt.narrow .anyag-cdt-page { padding: 14px 12px 28px; }
-.anyag-cdt.narrow .anyag-cdt-config { grid-template-columns: 1fr; }
-.anyag-cdt.narrow .anyag-cdt-config > div:nth-child(n+2) { border-top: none; }
-.anyag-cdt.narrow .anyag-cdt-config > .anyag-cdt-config-name:nth-child(n+3) { border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.18)); }
-.anyag-cdt.narrow .anyag-cdt-facts { grid-template-columns: 1fr; gap: 0; }
-.anyag-cdt.narrow .anyag-cdt-facts dd { margin-bottom: 4px; }
+.anyag-cdt.narrow .anyag-cdt-body { flex-direction: column; }
+.anyag-cdt.narrow .anyag-cdt-aside { flex-basis: auto; width: 100%; }
+.anyag-cdt.narrow .anyag-cdt-header-icon-box { width: 56px; height: 56px; }
+.anyag-cdt.narrow .anyag-cdt-header-icon { font-size: 36px !important; }
 `;
 
 let styleCreated = false;
@@ -183,30 +182,40 @@ function renderMarketBar(headerText: HTMLElement, market: IComponentDetailMarket
 	disposables?.add(market.onDidChange(() => draw()));
 }
 
+/** UI-165: the tabs of the page (VS Code extension page style). */
+export type ComponentDetailTab = 'details' | 'features';
+const TABS: readonly { readonly id: ComponentDetailTab; readonly label: string }[] = [
+	{ id: 'details', label: 'Details' },
+	{ id: 'features', label: 'Features' }
+];
+
 /**
- * Renders the detail page of a component into `parent` (exported for tests). With `copy`, the header gets a
- * "Copy all information" icon button (UI-78) that hands the page as Markdown to `copy`. With `market` (UI-153), the
- * header gets Get / Delete, the tags and where the component is used.
+ * Renders the detail page into `parent` (exported for tests). UI-164 / UI-165, like an extension page of VS Code:
+ * header (icon, name, publisher, one-sentence tagline, Get / Delete, tags), then the tabs Details (a read-only preview of
+ * the real card, what it is, how to use it) and Features (what it can do), with a "More info" column. Only plain user
+ * text. With `copy`, the header gets a "Copy all information" button (UI-78). `renderPreview` draws the card preview
+ * into the host it gets (the real ticket page renders it; without it the page says no preview is available).
  */
-export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, copy?: (markdown: string) => Promise<void>, disposables?: DisposableStore, market?: IComponentDetailMarket): void {
-	const page = append(parent, $('div.anyag-cdt-page', { 'data-type': d.type }));
+export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, copy?: (markdown: string) => Promise<void>, disposables?: DisposableStore, market?: IComponentDetailMarket, renderPreview?: (host: HTMLElement) => void): void {
+	const page = append(parent, $('div.anyag-cdt-page', { 'data-type': d.type, 'data-kind': d.kind }));
 
 	// Header
 	const header = append(page, $('div.anyag-cdt-header'));
-	append(header, $(`span.anyag-cdt-header-icon${ThemeIcon.asCSSSelector(d.icon)}`));
+	const iconBox = append(header, $('div.anyag-cdt-header-icon-box'));
+	append(iconBox, $(`span.anyag-cdt-header-icon${ThemeIcon.asCSSSelector(d.icon)}`));
 	const headerText = append(header, $('div.anyag-cdt-header-text'));
 	append(headerText, $('h1.anyag-cdt-title')).textContent = d.name;
-	const chips = append(headerText, $('div.anyag-cdt-chips'));
-	// UI-152: no Input / Processing / ... category chip; the group chip says what the component is
-	if (d.group) {
-		append(chips, $('span.anyag-cdt-chip', { title: 'Group' })).textContent = d.group;
-	}
+	const publisher = append(headerText, $('div.anyag-cdt-publisher'));
+	append(publisher, $('span.anyag-cdt-publisher-name', { title: 'Made by' })).textContent = d.publisher;
 	if (d.builtIn) {
-		append(chips, $('span.anyag-cdt-chip.builtin', { title: 'Ships with AnyAgent' })).textContent = 'Built-in';
+		append(publisher, $('span.anyag-cdt-sep')).textContent = '|';
+		append(publisher, $('span.anyag-cdt-chip.builtin', { title: 'Ships with AnyAgent' })).textContent = 'Built-in';
 	}
-	if (d.purpose && d.purpose !== d.summary) {
-		append(headerText, $('div.anyag-cdt-purpose')).textContent = d.purpose;
+	if (d.group) {
+		append(publisher, $('span.anyag-cdt-sep')).textContent = '|';
+		append(publisher, $('span.anyag-cdt-group', { title: 'Group' })).textContent = d.group;
 	}
+	append(headerText, $('div.anyag-cdt-tagline')).textContent = d.tagline;
 	if (market) {
 		renderMarketBar(headerText, market, disposables);
 	}
@@ -231,133 +240,93 @@ export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, 
 		};
 	}
 
-	const section = (id: string, icon: ThemeIcon, title: string, count?: number): HTMLElement => {
-		const sec = append(page, $(`section.anyag-cdt-section.anyag-cdt-${id}`, { 'data-section': id }));
-		const h = append(sec, $('h2.anyag-cdt-h'));
-		append(h, $(ThemeIcon.asCSSSelector(icon)));
-		append(h, $('span.anyag-cdt-h-text')).textContent = title;
-		if (count !== undefined) {
-			append(h, $('span.anyag-cdt-count')).textContent = String(count);
+	// Tabs
+	const tabBar = append(page, $('div.anyag-cdt-tabs', { role: 'tablist', 'aria-label': 'Details' }));
+	const body = append(page, $('div.anyag-cdt-body'));
+	const main = append(body, $('div.anyag-cdt-main'));
+	const panels = new Map<ComponentDetailTab, HTMLElement>();
+	const tabButtons = new Map<ComponentDetailTab, HTMLButtonElement>();
+	const select = (id: ComponentDetailTab) => {
+		for (const [tabId, btn] of tabButtons) {
+			btn.setAttribute('aria-selected', String(tabId === id));
+			btn.tabIndex = tabId === id ? 0 : -1;
 		}
+		for (const [tabId, panel] of panels) {
+			panel.hidden = tabId !== id;
+		}
+	};
+	for (const tab of TABS) {
+		const btn = append(tabBar, $<HTMLButtonElement>('button.anyag-cdt-tab', { type: 'button', role: 'tab', 'data-tab': tab.id, id: `anyag-cdt-tab-${tab.id}` }));
+		btn.textContent = tab.label;
+		btn.onclick = () => select(tab.id);
+		btn.onkeydown = e => {
+			if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+				e.preventDefault();
+				const next = TABS[(TABS.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
+				select(next.id);
+				tabButtons.get(next.id)?.focus();
+			}
+		};
+		tabButtons.set(tab.id, btn);
+		panels.set(tab.id, append(main, $(`div.anyag-cdt-panel.anyag-cdt-panel-${tab.id}`, { role: 'tabpanel', 'data-panel': tab.id, 'aria-labelledby': `anyag-cdt-tab-${tab.id}` })));
+	}
+
+	const section = (panel: HTMLElement, id: string, title: string): HTMLElement => {
+		const sec = append(panel, $(`section.anyag-cdt-section.anyag-cdt-${id}`, { 'data-section': id }));
+		append(sec, $('h2.anyag-cdt-h')).textContent = title;
 		return sec;
 	};
-	const text = (sec: HTMLElement, value: string, cls = '') => { append(sec, $(`p.anyag-cdt-text${cls}`)).textContent = value; };
 
-	// 1. Overview
-	const overview = section('overview', Codicon.info, 'Overview');
-	text(overview, d.summary);
-	if (d.description) {
-		text(overview, d.description, '.anyag-cdt-muted');
+	// Details: preview of the real card, what it is, how to use it
+	const details = panels.get('details')!;
+	const previewSec = section(details, 'preview', 'Preview');
+	const frame = append(previewSec, $('div.anyag-cdt-preview-frame'));
+	const bar = append(frame, $('div.anyag-cdt-preview-bar'));
+	append(bar, $(ThemeIcon.asCSSSelector(Codicon.eye)));
+	append(bar, $('span')).textContent = d.kind === 'template' ? 'A new ticket of this template (preview, read-only)' : 'The card as it looks on a ticket (preview, read-only)';
+	const host = append(frame, $('div.anyag-cdt-preview-host'));
+	if (d.preview && renderPreview) {
+		renderPreview(host);
+	} else {
+		append(host, $('div.anyag-cdt-preview-empty.anyag-cdt-muted')).textContent = 'No preview available.';
 	}
-	const facts = append(overview, $('dl.anyag-cdt-facts'));
+	append(section(details, 'about', 'What it is'), $('p.anyag-cdt-text')).textContent = d.about;
+	if (d.howToUse.length) {
+		const steps = append(section(details, 'how', 'How to use'), $('ol.anyag-cdt-steps'));
+		for (const step of d.howToUse) {
+			append(steps, $('li.anyag-cdt-step')).textContent = step;
+		}
+	}
+
+	// Features
+	const features = panels.get('features')!;
+	const featSec = section(features, 'features', 'Features');
+	if (d.features.length) {
+		const list = append(featSec, $('ul.anyag-cdt-features'));
+		for (const f of d.features) {
+			append(list, $('li.anyag-cdt-feature')).textContent = f;
+		}
+	} else {
+		append(featSec, $('p.anyag-cdt-text.anyag-cdt-muted')).textContent = 'No features listed.';
+	}
+
+	// More info
+	const aside = append(body, $('aside.anyag-cdt-aside', { 'aria-label': 'More info' }));
+	append(aside, $('div.anyag-cdt-aside-title')).textContent = 'More info';
+	const facts = append(aside, $('dl.anyag-cdt-facts'));
 	const fact = (key: string, value: string) => {
-		append(facts, $('dt')).textContent = key;
-		append(facts, $('dd')).textContent = value;
+		if (value) {
+			append(facts, $('dt')).textContent = key;
+			append(facts, $('dd')).textContent = value;
+		}
 	};
-	fact('Type', d.type);
-	if (d.group) {
-		fact('Group', d.group);
-	}
+	fact('Kind', d.kind === 'template' ? 'Template' : d.kind === 'class' ? 'Reusable class' : 'Component');
+	fact('Group', d.group);
 	fact('Use in', d.usableIn.join(', '));
+	fact('Made by', d.publisher);
 	fact('Source', d.source);
 
-	// 2. Inputs
-	const inputs = section('inputs', Codicon.settingsGear, 'Inputs', d.inputs.length);
-	if (!d.inputs.length) {
-		text(inputs, 'No settings besides the title.', '.anyag-cdt-muted');
-	} else {
-		const list = append(inputs, $('div.anyag-cdt-props', { role: 'list' }));
-		for (const input of d.inputs) {
-			const row = append(list, $('div.anyag-cdt-prop.anyag-cdt-input', { role: 'listitem', 'data-name': input.name }));
-			const head = append(row, $('div.anyag-cdt-prop-head'));
-			append(head, $('span.anyag-cdt-mono.anyag-cdt-prop-name')).textContent = input.name;
-			append(head, $('span.anyag-cdt-chip.anyag-cdt-mono')).textContent = input.kind;
-			if (input.required) {
-				append(head, $('span.anyag-cdt-req')).textContent = 'Required';
-			}
-			if (input.defaultValue !== undefined && input.defaultValue !== '') {
-				append(head, $('span.anyag-cdt-muted')).textContent = `Default: ${input.defaultValue}`;
-			}
-			append(row, $('div.anyag-cdt-prop-desc')).textContent = input.description;
-			if (input.allowed?.length) {
-				append(row, $('div.anyag-cdt-prop-desc')).textContent = `Allowed values: ${input.allowed.join(', ')}`;
-			}
-		}
-	}
-
-	// 3. Outputs (published variables)
-	const outputs = section('outputs', Codicon.symbolVariable, 'Outputs (published variables)', d.outputs.length);
-	if (!d.outputs.length) {
-		text(outputs, 'Publishes no variable.', '.anyag-cdt-muted');
-	} else {
-		const list = append(outputs, $('div.anyag-cdt-props', { role: 'list' }));
-		for (const output of d.outputs) {
-			const row = append(list, $('div.anyag-cdt-prop.anyag-cdt-output', { role: 'listitem' }));
-			const head = append(row, $('div.anyag-cdt-prop-head'));
-			append(head, $('span.anyag-cdt-mono.anyag-cdt-prop-name')).textContent = output.name;
-			if (output.type) {
-				append(head, $('span.anyag-cdt-chip.anyag-cdt-mono')).textContent = output.type;
-			}
-			if (output.description) {
-				append(row, $('div.anyag-cdt-prop-desc')).textContent = output.description;
-			}
-			if (output.example) {
-				append(row, $('div.anyag-cdt-prop-desc.anyag-cdt-mono')).textContent = `Example: ${output.example}`;
-			}
-		}
-	}
-
-	// 4. Runtime pipeline
-	const run = section('pipeline', Codicon.playCircle, 'How it runs');
-	append(run, $('div.anyag-cdt-sub')).textContent = d.pipeline.headline;
-	const steps = append(run, $('ol.anyag-cdt-steps'));
-	for (const st of d.pipeline.steps) {
-		const li = append(steps, $('li.anyag-cdt-step'));
-		append(li, $('div.anyag-cdt-step-title')).textContent = st.step;
-		append(li, $('div.anyag-cdt-prop-desc')).textContent = st.detail;
-	}
-	if (d.pipeline.downstreamPassing) {
-		append(run, $('div.anyag-cdt-sub')).textContent = 'Downstream workflow propagation';
-		text(run, d.pipeline.downstreamPassing);
-	}
-
-	// 5. Configuration (designer rows)
-	if (d.configuration.length) {
-		const config = section('configuration', Codicon.settings, 'Designer configuration', d.configuration.length);
-		const grid = append(config, $('div.anyag-cdt-config', { role: 'table' }));
-		for (const row of d.configuration) {
-			append(grid, $('div.anyag-cdt-config-name', { role: 'cell' })).textContent = row.name;
-			append(grid, $('div.anyag-cdt-muted', { role: 'cell' })).textContent = row.desc;
-		}
-	}
-
-	// 6. Reference syntax
-	const syntax = section('syntax', Codicon.code, 'Variable reference syntax');
-	if (d.syntaxExamples.length) {
-		const chipsEl = append(syntax, $('div.anyag-cdt-syntax'));
-		for (const ex of d.syntaxExamples) {
-			append(chipsEl, $('code.anyag-cdt-code')).textContent = ex;
-		}
-	}
-	if (d.variableResolution) {
-		text(syntax, d.variableResolution, '.anyag-cdt-muted');
-	}
-
-	// 7. Tips and notes
-	if (d.tips.length || d.notes.length) {
-		const tips = section('tips', Codicon.lightbulb, 'Tips and notes', d.tips.length + d.notes.length);
-		const list = append(tips, $('ul.anyag-cdt-list'));
-		for (const tip of d.tips) {
-			const li = append(list, $('li.anyag-cdt-tip'));
-			append(li, $(ThemeIcon.asCSSSelector(Codicon.lightbulb)));
-			append(li, $('span')).textContent = tip;
-		}
-		for (const note of d.notes) {
-			const li = append(list, $('li.anyag-cdt-note'));
-			append(li, $(ThemeIcon.asCSSSelector(Codicon.note)));
-			append(li, $('span')).textContent = note;
-		}
-	}
+	select('details');
 }
 
 export class ComponentDetailEditor extends EditorPane {
@@ -374,7 +343,8 @@ export class ComponentDetailEditor extends EditorPane {
 		@IClipboardService private readonly _clipboardService: IClipboardService,
 		@IMarketInstallService private readonly _market: IMarketInstallService,
 		@IDialogService private readonly _dialogService: IDialogService,
-		@INotificationService private readonly _notificationService: INotificationService
+		@INotificationService private readonly _notificationService: INotificationService,
+		@IInstantiationService private readonly _instantiationService: IInstantiationService
 	) {
 		super(ComponentDetailEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -392,12 +362,15 @@ export class ComponentDetailEditor extends EditorPane {
 		clearNode(this._root);
 		this._root.scrollTop = 0;
 		this._renderDisposables.clear();
-		renderComponentDetail(this._root, input.detail, text => this._clipboardService.writeText(text), this._renderDisposables, this._marketFor(input.detail));
+		const d = input.detail;
+		const factory = getComponentCardPreviewFactory();
+		const renderPreview = factory && d.preview ? (host: HTMLElement) => { this._renderDisposables.add(factory(this._instantiationService, this.group, host, d.preview!)); } : undefined;
+		renderComponentDetail(this._root, d, text => this._clipboardService.writeText(text), this._renderDisposables, this._marketFor(d), renderPreview);
 	}
 
 	/** UI-153: Get / Delete of a component (a Reusable Class is not a Market App: no Market part). */
 	private _marketFor(d: IComponentDetail): IComponentDetailMarket | undefined {
-		if (!d.builtIn) {
+		if (!d.builtIn || d.kind !== 'component') {
 			return undefined;
 		}
 		const ref = { kind: 'component' as const, id: d.type };

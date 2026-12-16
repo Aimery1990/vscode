@@ -8,6 +8,7 @@ import { CustomFieldType, ICustomField } from '../../entityPersistence/common/en
 import { QWEN_TTS_LANGUAGES } from '../../agentsManager/common/qwenTts.js';
 import { sortByComponentLabel } from './componentSort.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import { COMPONENT_USER_GUIDES } from './componentUserGuide.js';
 
 /**
  * UI-79: the AI Prompt icon (a speech bubble with "AI"). Not a font glyph: media/componentCard.css draws it as a mask in
@@ -248,7 +249,7 @@ export const COMPONENT_SPECS = {
 		category: 'input',
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
-		purpose: 'Declares the run inputs (named variables with defaults) of a ticket, node or workflow.',
+		purpose: 'The values a ticket, node or workflow needs before it runs, each with an optional default.',
 		description: 'Runtime input parameters and variables for tickets with optional choices. Interpolated via {param_name} / {{param_name}} in URLs, prompts and other settings. In a ticket template the Inputs are what CREATE_TICKETS / RUN_TICKETS params fill; in the entry node of a workflow they are the WORKFLOW INPUTS (several Inputs components are accumulated in order).',
 		runtime: 'For each input: value passed by the caller, else the saved ticket value, else a context variable with the same name, else defaultValue (which may itself reference {var}); each resolved value is registered as a variable under its name.',
 		props: [
@@ -315,7 +316,7 @@ export const COMPONENT_SPECS = {
 			{ name: 'targetCredentialId', kind: 'string', description: 'Credential to use. Default: matched automatically (aliyun: the first Alibaba Cloud credential whose region has text-to-speech, e.g. Singapore).' },
 			{ name: 'promptPreInjectedVisible', kind: 'boolean', role: 'editor', description: 'Show the pre-injected instruction on the ticket card.' },
 			{ name: 'promptUserInputVisible', kind: 'boolean', role: 'editor', description: 'Show the user prompt box on the ticket card.' },
-			{ name: 'useWorkspaceMemory', kind: 'boolean', default: false, description: '"Use workspace memory" switch (CI-163, default false = off). true: the list of this workspace\'s saved memories (<workspace>/.agents/memory/MEMORY.md, one line per memory, read only, it may be outdated) is sent before the prompt. The card never gets memory tools.' },
+			{ name: 'useWorkspaceMemory', kind: 'boolean', default: false, description: '"Use workspace memory" switch (default false = off). true: the list of this workspace\'s saved memories (<workspace>/.agents/memory/MEMORY.md, one line per memory, read only, it may be outdated) is sent before the prompt. The card never gets memory tools.' },
 			{ name: 'debugPromptOutput', kind: 'string', role: 'state', description: 'Last reply of a node run (capped).' }
 		],
 		outputs: [
@@ -367,7 +368,7 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
 		purpose: 'Gives an AI a goal; it works on its own over several steps with the tools you allow, then gives an answer.',
-		description: 'AI Agent primitive (CI-140). The model gets agentGoal (what to do and when it is done; supports {var}), the optional agentInstructions (rules; supports {var}) and the current values of the cards named in agentContextCards (secrets masked). It then works step by step: it calls the AnyAgent tools of the ticked permissions (agentTools, a list of permission IDs (CI-143): tickets.read, tickets.create, tickets.run and templates.read (CI-171: the default of a new card or a card without agentTools), tickets.change (fields, links, attachments, table rows, move), tickets.delete, tickets.run (run tickets and workflows, continue / stop the workflow runs it started), templates.create (new templates), templates.change (change, turn off / on existing templates), templates.delete, workspaces.read (CI-167: list all workspaces and read other workspaces; without it the agent stays in its own workspace: other workspaces are refused, a missing workspace_id is its own), workspaces.add (create a workspace or add an existing workspace folder); templates.* act on its own workspace only; there is no templates.run), reads the results and decides the next step, until it gives its final answer. Only the ticked permissions can be used: the model is given only those tools and every call is checked again when it runs. agentScope limits the tickets it may create, change, delete or run (ticket = this ticket only, children = this ticket and its children (default), workspace = the whole workspace; always this workspace only); templates and workspaces are not tickets, so agentScope does not limit templates.* and workspaces.add. Ticked tools act right away (no approval step). It can never change its own card, delete or run its own ticket, a ticket above it (delete) or a ticket / workflow that is running it, start itself again, or read credential values; if it runs a ticket that has its own AI Agent card, that agent may not start a third one (at most 2 AI Agents inside each other; runs it starts carry its call chain); a ticket may have any number of AI Agent cards. What its successful tool calls changed (tickets created / changed / removed, templates changed, tickets and workflows run with their result, workspaces added) is stored in the card value as changes and listed on the card; an answer that names a ticket ID the run never touched and that does not exist gets a warning notice. agentEffort sets the thinking strength (default = the model\'s own, low, medium (default), high), sent in each provider\'s own way; a model without that setting runs with its default and the card shows a notice. Limits: agentMaxSteps (default 40, 1-100; one step = one model call), agentTimeLimitSec (default 1200, 10-1800), agentMaxTokens (default 800000, 10000-2000000, input + output of the whole run). Reaching a limit fails the card (the partial answer is kept on the card). agentAnswerFormat text (default: a written summary) or json (a structured result for later cards: the model gives it with the tool submit_final_answer and it is checked against agentAnswerSchema; an answer that does not match goes back to the model to fix within the step limit, else the card fails with the schema problems). CI-167: a run that did not reach its goal FAILS (the workflow takes its failure path; Ignore error is respected): the agent ends with the tool report_goal_not_reached {reason} when it cannot do it, and a goal that asks to create / change / delete / run something fails when no tool call of that kind succeeded; the plain sentence comes first and the agent\'s own answer is kept below it. A goal or rules that need a permission the card does not have get a warning on the card and in anyagent_edit_workflow (agent_missing_permission). CI-169: anyagent_edit_workflow ticks the low-risk permissions the goal needs (tickets.read / create / change, templates.read / create / change) by itself and records each in agentToolsGrantedBy [{permission, by, because, at}] (shown on the card; a record only, never a permission); high-risk ones (tickets.delete, tickets.run, templates.delete, workspaces.read, workspaces.add) only with the user\'s words (user_said).',
+		description: 'AI Agent. The model gets agentGoal (what to do and when it is done; supports {var}), the optional agentInstructions (rules; supports {var}) and the current values of the cards named in agentContextCards (secrets masked). It then works step by step: it calls the AnyAgent tools of the ticked permissions (agentTools, a list of permission IDs: tickets.read, tickets.create, tickets.run and templates.read (the default of a new card or a card without agentTools), tickets.change (fields, links, attachments, table rows, move), tickets.delete, tickets.run (run tickets and workflows, continue / stop the workflow runs it started), templates.create (new templates), templates.change (change, turn off / on existing templates), templates.delete, workspaces.read (list all workspaces and read other workspaces; without it the agent stays in its own workspace: other workspaces are refused, a missing workspace_id is its own), workspaces.add (create a workspace or add an existing workspace folder); templates.* act on its own workspace only; there is no templates.run), reads the results and decides the next step, until it gives its final answer. Only the ticked permissions can be used: the model is given only those tools and every call is checked again when it runs. agentScope limits the tickets it may create, change, delete or run (ticket = this ticket only, children = this ticket and its children (default), workspace = the whole workspace; always this workspace only); templates and workspaces are not tickets, so agentScope does not limit templates.* and workspaces.add. Ticked tools act right away (no approval step). It can never change its own card, delete or run its own ticket, a ticket above it (delete) or a ticket / workflow that is running it, start itself again, or read credential values; if it runs a ticket that has its own AI Agent card, that agent may not start a third one (at most 2 AI Agents inside each other; runs it starts carry its call chain); a ticket may have any number of AI Agent cards. What its successful tool calls changed (tickets created / changed / removed, templates changed, tickets and workflows run with their result, workspaces added) is stored in the card value as changes and listed on the card; an answer that names a ticket ID the run never touched and that does not exist gets a warning notice. agentEffort sets the thinking strength (default = the model\'s own, low, medium (default), high), sent in each provider\'s own way; a model without that setting runs with its default and the card shows a notice. Limits: agentMaxSteps (default 40, 1-100; one step = one model call), agentTimeLimitSec (default 1200, 10-1800), agentMaxTokens (default 800000, 10000-2000000, input + output of the whole run). Reaching a limit fails the card (the partial answer is kept on the card). agentAnswerFormat text (default: a written summary) or json (a structured result for later cards: the model gives it with the tool submit_final_answer and it is checked against agentAnswerSchema; an answer that does not match goes back to the model to fix within the step limit, else the card fails with the schema problems). a run that did not reach its goal FAILS (the workflow takes its failure path; Ignore error is respected): the agent ends with the tool report_goal_not_reached {reason} when it cannot do it, and a goal that asks to create / change / delete / run something fails when no tool call of that kind succeeded; the plain sentence comes first and the agent\'s own answer is kept below it. A goal or rules that need a permission the card does not have get a warning on the card and in anyagent_edit_workflow (agent_missing_permission). anyagent_edit_workflow ticks the low-risk permissions the goal needs (tickets.read / create / change, templates.read / create / change) by itself and records each in agentToolsGrantedBy [{permission, by, because, at}] (shown on the card; a record only, never a permission); high-risk ones (tickets.delete, tickets.run, templates.delete, workspaces.read, workspaces.add) only with the user\'s words (user_said).',
 		runtime: 'Merges the ticket\'s own settings over the template, fills {variables} into the goal and rules (an unresolved {variable} or a {{credential:...}} reference is an error), resolves the model (targetCredentialId first, then targetProvider / targetModel, then the global default model) and runs the shared AnyAgent agent loop (the same as Agent Central) with only the allowed tools. Each step and tool call is shown live on the card and stored in the ticket value (trace, usage, stopReason, notices, changes). The final answer is the card\'s output: text, or the parsed value for json. Stop on the card, the ticket or the workflow stops it. A limit, an error or Stop fails the step. In a workflow node it is never retried automatically when a permission that changes things is ticked.',
 		props: [
 			{ name: 'agentGoal', kind: 'string', required: true, ticketValue: true, description: 'What the agent should do and when it is done. Supports {var}. No credential references.' },
@@ -378,13 +379,13 @@ export const COMPONENT_SPECS = {
 			{ name: 'targetCredentialId', kind: 'string', ticketValue: true, description: 'Credential to use (wins over targetProvider). Default: the default model\'s credential, else the first credential of the provider.' },
 			{ name: 'agentEffort', kind: 'string', enum: ['default', 'low', 'medium', 'high'], default: 'medium', ticketValue: true, description: 'Thinking strength: default (the model\'s own), low, medium or high. Higher thinks longer and costs more.' },
 			{ name: 'agentTools', kind: 'stringArray', default: ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read'], ticketValue: true, description: 'Permission IDs (what the agent may do): tickets.read, tickets.create, tickets.change, tickets.delete, tickets.run, templates.read, templates.create, templates.change, templates.delete, workspaces.read, workspaces.add. Default: tickets.read, templates.read. Ticked permissions act without asking; other tools are never given to it and are refused when called. Any other ID is an error.' },
-			{ name: 'agentScope', kind: 'string', enum: ['ticket', 'children', 'workspace'], default: 'children', ticketValue: true, description: 'Which tickets it may create, change, delete or run: ticket (this ticket only), children (this ticket and its children), workspace (the whole workspace). Default children on a ticket; in a workflow node (no ticket of its own) a card without agentScope works on the whole workspace (CI-171). Templates and workspaces are not limited by it. Reading is not limited.' },
+			{ name: 'agentScope', kind: 'string', enum: ['ticket', 'children', 'workspace'], default: 'children', ticketValue: true, description: 'Which tickets it may create, change, delete or run: ticket (this ticket only), children (this ticket and its children), workspace (the whole workspace). Default children on a ticket; in a workflow node (no ticket of its own) a card without agentScope works on the whole workspace. Templates and workspaces are not limited by it. Reading is not limited.' },
 			{ name: 'agentMaxSteps', kind: 'number', default: 40, ticketValue: true, description: 'Most model calls of one run (1-100).' },
 			{ name: 'agentTimeLimitSec', kind: 'number', default: 1200, ticketValue: true, description: 'Time limit of one run in seconds (10-1800).' },
 			{ name: 'agentMaxTokens', kind: 'number', default: 800000, ticketValue: true, description: 'Token limit of one run, input + output (10000-2000000).' },
 			{ name: 'agentAnswerFormat', kind: 'string', enum: ['text', 'json'], default: 'text', ticketValue: true, description: 'text (a written summary) or json (a structured result for later cards: an object / list, checked against agentAnswerSchema).' },
 			{ name: 'agentAnswerSchema', kind: 'string', ticketValue: true, description: 'json only: the JSON Schema the answer must match (checked; an answer that does not match goes back to the model to fix, else the card fails).' },
-			{ name: 'useWorkspaceMemory', kind: 'boolean', default: false, ticketValue: true, description: '"Use workspace memory" switch (CI-163, default false = off). true: the agent\'s system prompt gets the list of this workspace\'s saved memories (<workspace>/.agents/memory/MEMORY.md, one line per memory, read only, it may be outdated). The agent never gets memory tools.' }
+			{ name: 'useWorkspaceMemory', kind: 'boolean', default: false, ticketValue: true, description: '"Use workspace memory" switch (default false = off). true: the agent\'s system prompt gets the list of this workspace\'s saved memories (<workspace>/.agents/memory/MEMORY.md, one line per memory, read only, it may be outdated). The agent never gets memory tools.' }
 		],
 		outputs: [
 			{ name: '{var}', type: 'string | object', when: 'both', description: 'the final answer (text; the parsed JSON value when agentAnswerFormat is json)', example: '"Ticket ANYAG-0012 has 3 open tasks: ..."' },
@@ -476,7 +477,7 @@ export const COMPONENT_SPECS = {
 			ttsVoice: 'Kore',
 			ttsAutoPlay: false
 		},
-		notes: ['Supported: Gemini, OpenAI (and OpenAI-compatible) and Alibaba Cloud Model Studio Qwen TTS (CI-29). Alibaba Cloud TTS needs a Singapore (International) credential: the US (Virginia) region has no text-to-speech. Text longer than 600 characters is split at sentence ends and the audio joined.'],
+		notes: ['Supported: Gemini, OpenAI (and OpenAI-compatible) and Alibaba Cloud Model Studio Qwen TTS. Alibaba Cloud TTS needs a Singapore (International) credential: the US (Virginia) region has no text-to-speech. Text longer than 600 characters is split at sentence ends and the audio joined.'],
 		help: {
 			badge: 'AI Voice & Audio Synthesis',
 			summary: 'Converts multilingual text (English, Chinese, French, etc.) into an audio file (default MP3) using AI models from Agent Central (Google Gemini, OpenAI, Custom OpenAI, Alibaba Cloud Model Studio Qwen) and saves the audio file directly inside the ticket folder for persistent playback without repeating LLM calls.',
@@ -713,7 +714,7 @@ export const COMPONENT_SPECS = {
 		ai: 'exposed',
 		purpose: 'Runs one git command (status, clone, checkout, pull, fetch, add, commit, push, log, diff, branch or custom) in a repository.',
 		description: 'Runs one real git command on this computer. gitCommand selects it: status | clone | checkout | pull | fetch | add | commit | push | log | diff | branch | custom (default status). gitRepoPath is the working directory for every command except clone (absolute, ~/..., or relative to the workspace folder). Parameters per command: clone = gitRemoteUrl (required), gitCloneDir (target directory; default: repo name in the workspace folder), gitBranch (optional); checkout = gitBranch (required), gitCreateBranch (-b); pull = gitRemote, gitBranch; fetch = gitRemote; add = gitPaths (default ".") or gitAll (git add -A, paths not used); commit = gitMessage (required; runs only git commit, it never stages: put an add card before it); push = gitRemote, gitBranch, gitSetUpstream (-u); log = gitLogCount (default 10); diff = gitDiffTarget (optional target / paths / options); branch = gitBranch (empty: list all branches, set: create it); custom = gitCustomArgs (the arguments after "git", required). Every text value supports {variable} references; a variable is always ONE argument (no word splitting). Arguments are run as an argv array without a shell. git never prompts (GIT_TERMINAL_PROMPT=0): authentication uses the user\'s existing credential helpers / SSH keys; never put credentials in the config. Each command is exactly ONE git invocation, the same as the native git command: commands are never combined (no add + commit in one card). Force push and reset --hard are not offered (only custom runs what the user explicitly wrote). A non-zero exit code fails the component.',
-		runtime: 'Merges the ticket\'s own settings over the template, resolves {variables}, builds the argv of ONE git command (never a chain; the deprecated gitAddAll of older commit cards is ignored and only logged), runs git in gitRepoPath via the shared-process git service (timeout 120 s, non-interactive), captures stdout, stderr, exit code and duration, then reads the current branch (git rev-parse --abbrev-ref HEAD) and short HEAD commit. Publishes the output text as the card\'s output; stores the result (stdout / stderr cut to 3072 bytes) in the ticket value under gitLastResult. Exit code != 0, a timeout or an invalid config fails the step (the run stops like for other components). A template with neither gitCommand nor gitRepoPath (pre CI-24 reference-only component) runs nothing and publishes gitRemoteUrl.',
+		runtime: 'Merges the ticket\'s own settings over the template, resolves {variables}, builds the argv of ONE git command (never a chain; the deprecated gitAddAll of older commit cards is ignored and only logged), runs git in gitRepoPath via the shared-process git service (timeout 120 s, non-interactive), captures stdout, stderr, exit code and duration, then reads the current branch (git rev-parse --abbrev-ref HEAD) and short HEAD commit. Publishes the output text as the card\'s output; stores the result (stdout / stderr cut to 3072 bytes) in the ticket value under gitLastResult. Exit code != 0, a timeout or an invalid config fails the step (the run stops like for other components). A template with neither gitCommand nor gitRepoPath (older reference-only component) runs nothing and publishes gitRemoteUrl.',
 		props: [
 			{ name: 'gitCommand', kind: 'string', enum: ['status', 'clone', 'checkout', 'pull', 'fetch', 'add', 'commit', 'push', 'log', 'diff', 'branch', 'custom'], default: 'status', ticketValue: true, description: 'git command to run.' },
 			{ name: 'gitRepoPath', kind: 'string', ticketValue: true, description: 'Repository path / working directory (all commands except clone). Supports {var}.' },
@@ -725,7 +726,7 @@ export const COMPONENT_SPECS = {
 			{ name: 'gitPaths', kind: 'string', default: '.', ticketValue: true, description: 'add: paths, separated by spaces (quote paths that contain spaces).' },
 			{ name: 'gitMessage', kind: 'string', ticketValue: true, description: 'commit: commit message (required). Supports {var}.' },
 			{ name: 'gitAll', kind: 'boolean', default: false, ticketValue: true, description: 'add: stage all changes (git add -A); gitPaths is not used.' },
-			{ name: 'gitAddAll', kind: 'boolean', role: 'state', ticketValue: true, description: 'Deprecated (CI-63), never run: older commit cards ran git add -A first. Kept so old data loads; the card shows a one-time notice. Use an add card (gitAll) before the commit card instead.' },
+			{ name: 'gitAddAll', kind: 'boolean', role: 'state', ticketValue: true, description: 'Deprecated, never run: older commit cards ran git add -A first. Kept so old data loads; the card shows a one-time notice. Use an add card (gitAll) before the commit card instead.' },
 			{ name: 'gitLogCount', kind: 'number', default: 10, ticketValue: true, description: 'log: number of commits.' },
 			{ name: 'gitDiffTarget', kind: 'string', ticketValue: true, description: 'diff: optional target / paths / options (e.g. HEAD~1, --stat, src/).' },
 			{ name: 'gitSetUpstream', kind: 'boolean', default: false, ticketValue: true, description: 'push: set upstream (git push -u).' },
@@ -866,7 +867,7 @@ export const COMPONENT_SPECS = {
 		category: 'processing',
 		usableIn: ['ticket'],
 		ai: 'exposed',
-		purpose: 'Asserts a value of the run (usually an earlier card\'s output): passes or fails the card.',
+		purpose: 'Checks a value, usually an earlier card\'s result: the card passes or fails.',
 		description: 'Checks one value. checkValue is text with {variables} (typically exactly one earlier card\'s Variable Name, e.g. "{checkout_nope}"), resolved when the card runs. checkMode: text (default) or number. checkCriteria: text {conditions: [{op: equals | contains | like, value, ignoreCase (default true)}]} (passes when ANY condition matches; like: * = any characters, ? = one character), number {equals: N} or {min, minInclusive, max, maxInclusive} (either bound optional). Pass: the card succeeds and shows "Passed" with the value. Fail: the card fails with "Expected <value name> <condition>, got <value>", which fails the ticket run like any failing card unless ignoreError is true on the Check. The card\'s Variable Name holds a boolean: true when the Check passed, false when it did not (the reason is shown on the card, not in a variable). A Check is the only component that judges a value: a field value (e.g. a select set to "Error") never makes a run unsuccessful by itself. Pair it with ignoreError: true on the card it checks to test expected failures (e.g. a git card that must fail with "did not match").',
 		runtime: 'Merges the ticket\'s own settings over the template, resolves {variables} in checkValue with the run\'s variables, judges the value (text conditions / number criteria), stores the result under checkLastResult in the ticket value and publishes true / false. A failed check fails the step (the run stops, unless ignoreError).',
 		props: [
@@ -1101,7 +1102,7 @@ export const COMPONENT_SPECS = {
 			httpBodyType: 'json',
 			httpBodyContent: '{\n  "name": "{item_name}",\n  "status": "published",\n  "payload": {ai_result_json}\n}'
 		},
-		notes: ['Secrets are stored in the component config; the AI must only write {VAR} references (CI-34).'],
+		notes: ['Secrets are stored in the component config; the AI must only write {VAR} references.'],
 		help: {
 			badge: 'Web API & Data Integration',
 			summary: 'Universal HTTP / REST API communication component supporting GET, POST, PUT, PATCH, DELETE, HEAD, and OPTIONS. Configures dynamic URL, query parameters, request headers, Bearer/API-Key/Basic authentication, request body, and rich structured JSON output passed cleanly to downstream nodes.',
@@ -1218,7 +1219,7 @@ export const COMPONENT_SPECS = {
 		category: 'output',
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
-		purpose: 'Defines the result dictionary of a ticket, node or workflow.',
+		purpose: 'The result of a ticket, node or workflow: named values its caller gets back.',
 		description: 'Defines the RESULT of a ticket, node, or workflow as a dictionary {label: value}. Each output item (outputSpecs) takes its value from a variable / expression (sourceExpression, e.g. {summary}, True, or "Done: {count} rows") or exports another component (fieldKey). Where the result goes: (1) in a ticket, RUN_TICKETS(...).output and GET_OUTPUTS(ticket) return it; (2) in a workflow, the Output component on the final node (the one right before End) becomes the WORKFLOW OUTPUTS, returned to the caller or to the parent workflow when used as a sub-workflow (one item -> the raw value, several -> a dict). Every ticket template and every workflow should end with an Output; include a success / status flag so callers can tell whether the run succeeded.',
 		runtime: 'Evaluates each enabled output item (sourceExpression or exported component), stores the dictionary on the ticket, and returns it as the run result. A reference to an undefined variable fails the run. On the final node of a workflow it becomes WORKFLOW_OUTPUTS.',
 		props: [
@@ -1277,7 +1278,7 @@ export const COMPONENT_SPECS = {
 		category: 'processing',
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
-		purpose: 'Creates a new ticket from a template and returns its handle.',
+		purpose: 'Creates a new ticket from a template while a ticket or workflow runs.',
 		description: 'Creates a new ticket from another template when this ticket runs. Settings: wfTicketType (template id, required), wfTicketTitle (supports {var}; default "New Ticket"), wfTicketPath (folder, default "."), wfTicketParams {inputName: value or {var}} matching the template Inputs. Output: a ticket handle {success, ticketId, ticketName, ticketType, entityUri, targetFolder, fields} usable by Run Tickets / Get Outputs as {var}. In workflow nodes it compiles to Python: v = CREATE_TICKETS(ticket_type=..., title=..., path=..., params={...}). Freestyle tickets cannot be created here. wfTicketType "sub_workflow" creates a reusable sub-workflow ticket: wfTicketPath must be the parent workflow folder (or inside it) and wfTicketParams.definition may hold {name, nodes, links, inputs, outputs} (validated; omitted = empty sub-workflow).',
 		runtime: 'Creates the ticket folder and files from the template, filling the given Inputs, and stores the ticket handle in the Variable Name. In a workflow run with run folders on, the folder (wfTicketPath) is relative to that run\'s folder (run-NNN_date_time under the workflow ticket). Freestyle tickets cannot be created this way. wfTicketType "sub_workflow" creates a reusable sub-workflow ticket: wfTicketPath must be the parent workflow folder (or a folder inside it; "." when the workflow itself runs), and the optional wfTicketParams.definition {name, nodes, links, inputs, outputs} (object or JSON) is validated; without it the sub-workflow is empty (no nodes).',
 		props: [
@@ -1358,7 +1359,7 @@ export const COMPONENT_SPECS = {
 		category: 'data',
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
-		purpose: 'Reads the Output dictionary of a ticket that has already run.',
+		purpose: 'Reads the result of a ticket that has already run.',
 		description: 'Reads another ticket\'s Output dictionary. Settings: wfTicketTarget (ticket id or {var} handle, required), wfTicketField (optional item name). Returns the whole dictionary, one item, or null when the ticket template has no Output component.',
 		runtime: 'Returns the stored Output dictionary, one item of it, or null when the template has no Output component.',
 		props: [
@@ -1408,7 +1409,7 @@ export const COMPONENT_SPECS = {
 		example: { id: 'parent', label: 'Parent', type: 'get_ticket', wfTicketTarget: 'JOB-0001' },
 		notes: ['For several tickets use Get Tickets.'],
 		help: {
-			badge: 'Workflow Built-in Primitives',
+			badge: 'Workflow Built-in',
 			summary: 'Queries and fetches a single specific ticket by Ticket ID or Ticket Variable reference. Supports optional direct field extraction (e.g. status, title, outputs) into the Variable Name.',
 			designerConfig: [
 				{ name: 'Ticket ID', desc: 'Direct ticket identifier (e.g. FINDJ-0002 or variable expression {job_id}).' },
@@ -1439,7 +1440,7 @@ export const COMPONENT_SPECS = {
 		category: 'data',
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
-		purpose: 'Searches several tickets at once (AND of filters).',
+		purpose: 'Finds several tickets at once that match all your filters.',
 		description: 'Searches SEVERAL tickets at once (AND of all filters; give at least one), e.g. all "Done" tickets of a template, to loop over them. Settings: wfTicketType (template id), wfTicketStatus, wfTicketTitle (substring), wfTicketPath (folder), wfTicketField (return only this field per ticket). Output: a list of {ticketId, ticketName, ticketType, title, status, priority, entityUri, customMetadata}. To discover reusable sub-workflows use wfTicketType "sub_workflow" (each item has subWorkflow {name, inputs, outputs, sourceWorkflow}); call one from a workflow node with a Call Sub-Workflow step whose subWorkflowId is that ticket ID.',
 		runtime: 'Filters all tickets by the given settings (exact type and status, title substring, folder) and returns the list (or one field per ticket). wfTicketType "sub_workflow" lists the reusable sub-workflows; each item then also has subWorkflow {name, inputs, outputs, sourceWorkflow} (a short summary).',
 		props: [
@@ -1802,7 +1803,7 @@ export const COMPONENT_SPECS = {
 		category: 'data',
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
-		purpose: 'Repeating entries of sub-fields; publishes a JSON array.',
+		purpose: 'A list of repeating entries that all have the same fields.',
 		description: 'Nested repeatable line items or sub-table. Supports itemFields (array of sub-fields) or componentRef (reusable class ID). Stored value: a JSON array of entries, one object per entry keyed by sub-field label, with optional "_index" and "_title". In a ticket run it publishes that array as structured JSON (without "_index"; every sub-field label present, "" when empty) as the card\'s output; an empty list publishes []. Read it as {expense_items} (the card\'s variable) or, in Python, as a list of dicts: TICKET_CONTEXT["<Title>"] or expense_items. Example: [{"_title": "Trip A", "Item Name": "Taxi", "Date": "2026-11-25", "Amount ($)": "12", "Notes": ""}].',
 		runtime: 'Parses the stored entries (in a node: defaultContent) into an array of objects keyed by sub-field label and publishes it as the card\'s output; the card is marked Done, also when empty ([]).',
 		props: [
@@ -1828,7 +1829,7 @@ export const COMPONENT_SPECS = {
 		},
 		notes: ['Values inside entries stay text as saved.'],
 		help: {
-			badge: 'Composite Matrix Container',
+			badge: 'Repeating Entries',
 			summary: 'A tabular dynamic matrix allowing users to add, remove, and reorder multiple rows with defined sub-column schemas.',
 			designerConfig: [{ name: 'Subfield Column Definitions', desc: 'Define individual column types and titles (e.g. Item Name, Cost, Quantity).' }],
 			headline: 'How RUN_TICKETS Executes Dynamic List Container',
@@ -2028,7 +2029,7 @@ export const COMPONENT_SPECS = {
 		category: 'composite',
 		usableIn: ['ticket', 'node'],
 		ai: 'exposed',
-		purpose: 'Calls a reusable sub-workflow (a sub_workflow ticket) and returns its outputs.',
+		purpose: 'Runs a saved sub-workflow and passes its results on.',
 		description: 'Calls a reusable sub-workflow (a sub_workflow ticket) from a ticket template or a workflow node: passes inputs in, runs it, and hands its outputs to the next steps. Settings: subWorkflowId (required, the sub-workflow TICKET ID: find it with GET_TICKETS(ticket_type="sub_workflow")), subWorkflowInputs {inputName: value or {var}}. Outputs are not configured here: they are the sub-workflow\'s own outputs. Recursion is never allowed (a sub-workflow must not call itself, directly or through other sub-workflows / tickets) and calls nest at most 5 levels deep.',
 		runtime: 'Config: subWorkflowId* (the sub-workflow TICKET ID, e.g. FINDJ-0042: find it with GET_TICKETS(ticket_type="sub_workflow"), read its inputs / outputs with GET_TICKET(id)), subWorkflowInputs {inputName: expression or {var}}. Inputs not bound use the sub-workflow defaults. Runs the sub-workflow with those inputs (the same execution path in a ticket run and in a node); the result is the sub-workflow Output: the raw value if it has exactly one output item, otherwise a dictionary keyed by output name. A failed sub-workflow fails the step. Recursion (the same sub-workflow or workflow twice on the call chain) or nesting deeper than 5 levels stops the whole run with an error naming the chain; saving or starting a run that contains such a cycle is reported up front. Runs the latest saved definition of the ticket (edit it by opening the ticket: it has its own canvas). Creating a new sub-workflow is a separate action, not done by this component: encapsulate selected nodes on a workflow canvas (they move into the new ticket and are replaced by one Call Sub-Workflow node), or CREATE_TICKETS(ticket_type="sub_workflow", path=<parent workflow folder>, params={"definition": {...}}).',
 		props: [
@@ -2091,7 +2092,7 @@ export const NODE_PALETTE_ORDER: readonly ComponentType[] = [
 export const REUSABLE_CLASS_HELP: IComponentHelp & { readonly title: string; readonly icon: ThemeIcon } = {
 	title: 'Reusable Class (Composite Component Group)',
 	icon: Codicon.package,
-	badge: 'Modular Composite Class',
+	badge: 'Reusable Class',
 	summary: 'A reusable bundled collection of fields packaged as a cohesive component class and instantiated across multiple ticket schemas.',
 	designerConfig: [
 		{ name: 'Class Binding', desc: 'Reference to the defined composite class.' },
@@ -2301,7 +2302,8 @@ export function getNodeComponentPalette(): INodeComponentPaletteItem[] {
 		if (!entry) {
 			throw new Error(`Component '${type}' is in NODE_PALETTE_ORDER but has no nodePalette entry.`);
 		}
-		return { compType: spec.type, label: entry.label, icon: entry.icon ?? spec.icon, accent: entry.accent, desc: entry.tooltip ?? spec.purpose };
+		// UI-164: the tooltip is the plain user text of the component
+		return { compType: spec.type, label: entry.label, icon: entry.icon ?? spec.icon, accent: entry.accent, desc: COMPONENT_USER_GUIDES[spec.type]?.about ?? entry.tooltip ?? spec.purpose };
 	}), item => item.label);
 }
 

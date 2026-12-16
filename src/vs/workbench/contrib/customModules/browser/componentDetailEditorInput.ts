@@ -7,7 +7,8 @@ import { URI } from '../../../../base/common/uri.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { getComponentDetail, IComponentDetail } from '../common/componentDetail.js';
+import { getComponentDetail, getTemplateDetail, IComponentDetail } from '../common/componentDetail.js';
+import { ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 
 /**
  * UI-77: the editor tab that shows everything about one component type (opened from the Market list and from the
@@ -24,13 +25,15 @@ export class ComponentDetailEditorInput extends EditorInput {
 	constructor(
 		readonly componentType: string,
 		readonly label?: string,
-		readonly componentRef?: string
+		readonly componentRef?: string,
+		template?: ICustomModule
 	) {
 		super();
-		this.detail = getComponentDetail(componentType, label, componentRef);
+		this.detail = template ? getTemplateDetail(template) : getComponentDetail(componentType, label, componentRef);
 		this._resource = URI.from({
 			scheme: ComponentDetailEditorInput.SCHEME,
-			path: componentRef ? `/class/${encodeURIComponent(componentRef)}` : `/${encodeURIComponent(this.detail.type)}`
+			path: template ? `/template/${encodeURIComponent(template.storageScope ?? 'global')}/${encodeURIComponent(template.id)}`
+				: componentRef ? `/class/${encodeURIComponent(componentRef)}` : `/${encodeURIComponent(this.detail.type)}`
 		});
 	}
 
@@ -51,11 +54,11 @@ export class ComponentDetailEditorInput extends EditorInput {
 	}
 
 	override getDescription(): string {
-		return 'Component';
+		return this.detail.kind === 'template' ? 'Template' : 'Component';
 	}
 
 	override getTitle(): string {
-		return `${this.detail.name} (component)`;
+		return `${this.detail.name} (${this.detail.kind === 'template' ? 'template' : 'component'})`;
 	}
 
 	override getIcon(): ThemeIcon {
@@ -73,4 +76,9 @@ export class ComponentDetailEditorInput extends EditorInput {
 /** Opens (or reveals) the detail tab of a component type in the active editor group. */
 export async function openComponentDetail(editorService: IEditorService, componentType: string, label?: string, componentRef?: string): Promise<void> {
 	await editorService.openEditor(new ComponentDetailEditorInput(componentType, label, componentRef), { pinned: true });
+}
+
+/** UI-165: opens (or reveals) the details tab of a ticket template (Market > Templates). */
+export async function openTemplateDetail(editorService: IEditorService, template: ICustomModule): Promise<void> {
+	await editorService.openEditor(new ComponentDetailEditorInput(template.id, template.name, undefined, template), { pinned: true });
 }

@@ -1036,7 +1036,7 @@ export class GetPrimitivesCatalogTool implements IToolImpl {
 					},
 					type: {
 						type: 'string',
-						description: 'Optional: one component type (e.g. \'python\') or reusable class (\'class_<id>\') to return in full. CI-148: without it the catalog is a summary (the full catalog is longer than a model reads at once).'
+						description: 'Optional: one component type (e.g. \'python\') or reusable class (\'class_<id>\') to return in full. Without it the catalog is a summary (the full catalog is longer than a model reads at once).'
 					}
 				}
 			}

@@ -49,6 +49,7 @@ import { WorkspacesExplorerViewPaneContainer } from './workspacesExplorerViewlet
 import { MainWorkspaceViewPane } from './workspacesExplorerPane.js';
 import { EntityDetailEditor } from './entityDetailEditor.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
+import { setComponentCardPreviewFactory } from '../../customModules/browser/componentCardPreview.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import './tools/ticketTools.contribution.js';
 import './workspaceRequestInbox.contribution.js';
@@ -60,6 +61,13 @@ import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../
 // 1. Register Singleton Service
 registerSingleton(IWorkspacesExplorerService, WorkspacesExplorerService, InstantiationType.Delayed);
 registerSingleton(ITicketMentionService, TicketMentionService, InstantiationType.Delayed);
+
+// UI-165: Market details show a read-only preview of the real card, rendered by the ticket page
+setComponentCardPreviewFactory((instantiationService, group, parent, preview) => {
+	const page = instantiationService.createInstance(EntityDetailEditor, group);
+	void page.mountCardPreview(parent, { id: preview.id, name: preview.name, color: '', fields: [...preview.fields], statuses: preview.statuses ? [...preview.statuses] : undefined }, preview.cardsOnly);
+	return page;
+});
 
 // 2. Register Icon
 const workspacesExplorerIcon = registerIcon(

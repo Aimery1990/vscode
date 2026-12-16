@@ -3,13 +3,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { CustomFieldType, ICustomField, ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
+import { createComponentField, findPaletteItem } from './componentPalette.js';
 import { ComponentCategory, ComponentUsage, documentedOutputName, documentedOutputs, getComponentSpec, getPrimitiveGuide, IComponentSpec } from './componentRegistry.js';
+import { getComponentUserGuide, REUSABLE_CLASS_USER_GUIDE } from './componentUserGuide.js';
 
 /*
- * UI-77: everything known about one component type, in one model, for the component detail editor tab. It merges the
- * catalog facts (type, category, inputs, outputs: what the Market list used to expand inline) with the help guide
- * (runtime pipeline, configuration rows, reference syntax, tips: what the old "Full Guide" modal showed). Generated
- * from the component registry only; nothing is hand-typed here.
+ * UI-77 / UI-164 / UI-165: the model of a component's detail tab (Market details). Users see plain text only: what it
+ * is, how to use it and what it can do (componentUserGuide.ts), plus a read-only preview of the real card. The settings
+ * and outputs (componentInputs / componentOutputs) stay available as data for the Market catalog.
  */
 
 export const COMPONENT_CATEGORY_LABELS: { readonly [c in ComponentCategory]: string } = {
@@ -44,37 +47,48 @@ export interface IComponentDetailOutput {
 	readonly example?: string;
 }
 
+/** What a detail page is about (UI-165: every Market item type gets the same page). */
+export type ComponentDetailKind = 'component' | 'class' | 'template';
+
+/** A small template used for the read-only card preview: the real ticket page renders it. */
+export interface IComponentDetailPreview {
+	readonly id: string;
+	readonly name: string;
+	readonly fields: readonly ICustomField[];
+	readonly statuses?: ICustomModule['statuses'];
+	/** Show only the cards (a component), or the whole new ticket (a template). */
+	readonly cardsOnly: boolean;
+}
+
+/**
+ * UI-164 / UI-165: the user-facing detail of a Market item: what it is, how to use it, what it can do, and a preview.
+ * Only plain user text (componentUserGuide.ts); the technical AI texts of the registry are never part of it.
+ */
 export interface IComponentDetail {
-	/** Component type id (`reusable_class` for a class instance). */
+	readonly kind: ComponentDetailKind;
+	/** Component type id (`reusable_class` for a class instance, the template id for a template). */
 	readonly type: string;
 	readonly name: string;
 	readonly icon: ThemeIcon;
 	/** Category label (Input / Processing ...), empty when unknown. */
 	readonly category: string;
-	/** Finer group (the help badge), e.g. "Testing & Assertions". */
+	/** Finer group, e.g. "Testing & Assertions". */
 	readonly group: string;
 	readonly builtIn: boolean;
+	/** Who made it ("AnyAgent", or "You" for your own templates and classes). */
+	readonly publisher: string;
 	readonly source: string;
-	/** One line: what it is for. */
-	readonly purpose: string;
-	/** The help summary. */
-	readonly summary: string;
-	/** Full registry description, when it says more than the summary. */
-	readonly description?: string;
+	/** One sentence under the name. */
+	readonly tagline: string;
+	/** What it is. */
+	readonly about: string;
+	/** How to use it, in order. */
+	readonly howToUse: readonly string[];
+	/** What it can do. */
+	readonly features: readonly string[];
 	readonly usableIn: readonly string[];
-	readonly inputs: readonly IComponentDetailInput[];
-	readonly outputs: readonly IComponentDetailOutput[];
-	readonly pipeline: {
-		readonly headline: string;
-		readonly steps: readonly { readonly step: string; readonly detail: string }[];
-		readonly downstreamPassing: string;
-	};
-	readonly configuration: readonly { readonly name: string; readonly desc: string }[];
-	readonly syntaxExamples: readonly string[];
-	readonly variableResolution: string;
-	readonly tips: readonly string[];
-	/** Limits, caveats and rules of the registry. */
-	readonly notes: readonly string[];
+	/** The read-only card preview. */
+	readonly preview?: IComponentDetailPreview;
 }
 
 /** Settings of a component type (state written by a run is not an input). */
@@ -94,6 +108,15 @@ export function componentOutputs(spec: IComponentSpec): IComponentDetailOutput[]
 	return documentedOutputs(spec.outputs).map(o => ({ name: documentedOutputName(o.name), type: o.type, description: o.description, example: o.example }));
 }
 
+/** The card shown in the preview: a new card of the type, as the toolbox creates it, with the guide's sample values. */
+export function componentPreviewField(type: string, label?: string, sample?: Partial<ICustomField>): ICustomField {
+	const item = findPaletteItem(type);
+	const base: ICustomField = item
+		? createComponentField(item, [], { defaultModel: { providerId: '', modelId: '' }, defaultTicketType: '' })
+		: { id: `${type}_1`, label: `${label || getComponentSpec(type)?.templatePalette?.defaultName || getComponentSpec(type)?.displayName || 'Field'} 1`, type: type as CustomFieldType };
+	return { ...base, ...(sample ?? {}), id: base.id, label: base.label, type: base.type };
+}
+
 /**
  * The detail of a component type. `componentRef` (or the type `reusable_class`) gives the Reusable Class detail, then
  * `label` is the class name. Unknown types get a generic detail.
@@ -102,159 +125,91 @@ export function getComponentDetail(type: string, label?: string, componentRef?: 
 	const isClass = !!componentRef || (type || '').trim().toLowerCase() === 'reusable_class';
 	const spec = isClass ? undefined : getComponentSpec(type);
 	const guide = getPrimitiveGuide(type, isClass ? label : undefined, componentRef);
-	const outputs: IComponentDetailOutput[] = spec ? componentOutputs(spec) : guide.outputs.map(line => ({ name: line, type: '', description: '' }));
-	if (isClass) {
-		const dl = getComponentSpec('dynamic_list');
-		if (dl) {
-			outputs.splice(0, outputs.length, ...componentOutputs(dl));
-		}
-	}
+	const user = isClass ? REUSABLE_CLASS_USER_GUIDE : getComponentUserGuide(type, spec?.purpose);
+	const name = spec?.displayName ?? (label || guide.title);
+	const previewType = isClass ? 'dynamic_list' : (spec?.type ?? 'text');
 	return {
+		kind: isClass ? 'class' : 'component',
 		type: spec?.type ?? guide.type,
-		name: spec?.displayName ?? (label || guide.title),
+		name,
 		icon: spec?.icon ?? guide.icon,
 		category: spec ? (COMPONENT_CATEGORY_LABELS[spec.category] ?? spec.category) : (isClass ? COMPONENT_CATEGORY_LABELS.composite : ''),
 		group: guide.category,
 		builtIn: !!spec,
+		publisher: spec ? 'AnyAgent' : 'You',
 		source: spec ? 'Built-in (ships with AnyAgent)' : isClass ? 'Reusable class (defined in Custom Modules)' : 'Custom field type',
-		purpose: spec?.purpose ?? guide.summary,
-		summary: guide.summary,
-		description: spec && spec.description.trim() !== guide.summary.trim() ? spec.description : undefined,
+		tagline: spec?.purpose ?? user.about,
+		about: user.about,
+		howToUse: [...user.howToUse],
+		features: [...user.features],
 		usableIn: spec ? spec.usableIn.map(u => COMPONENT_USAGE_LABELS[u] ?? u) : [COMPONENT_USAGE_LABELS.ticket],
-		inputs: spec ? componentInputs(spec) : [],
-		outputs,
-		pipeline: { headline: guide.runTicketsFlow.headline, steps: guide.runTicketsFlow.steps, downstreamPassing: guide.runTicketsFlow.downstreamPassing },
-		configuration: guide.designerConfig,
-		syntaxExamples: guide.syntaxExamples,
-		variableResolution: guide.runTicketsFlow.variableResolution,
-		tips: guide.tips,
-		notes: spec ? [...spec.notes] : []
+		preview: isClass && !componentRef ? undefined : {
+			id: `market_preview_${previewType}`,
+			name,
+			cardsOnly: true,
+			fields: [isClass ? { id: 'class_1', label: label || name, type: 'dynamic_list', componentRef } : componentPreviewField(previewType, undefined, user.sample)]
+		}
 	};
 }
 
-/** Inline code span that survives backticks in the text. */
-function mdCode(text: string): string {
-	const ticks = (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0);
-	const fence = '`'.repeat(ticks + 1);
-	const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
-	return `${fence}${pad}${text}${pad}${fence}`;
+/** Cards of a template, in order, without the built-in Title / Description fields. */
+function templateCards(mod: ICustomModule): ICustomField[] {
+	return (mod.fields ?? []).filter(f => f && (f.id || '').toLowerCase() !== 'title' && (f.id || '').toLowerCase() !== 'description');
+}
+
+/** UI-165: the detail page of a ticket template (Market > Templates): a preview of a ticket made from it. */
+export function getTemplateDetail(mod: ICustomModule): IComponentDetail {
+	const cards = templateCards(mod);
+	const names = cards.map(f => `${f.label || f.id} (${getComponentSpec(f.type)?.displayName ?? f.type})`);
+	return {
+		kind: 'template',
+		type: mod.id,
+		name: mod.name || mod.id,
+		icon: mod.icon ? ThemeIcon.fromId(mod.icon) : Codicon.layout,
+		category: mod.category || '',
+		group: mod.category || '',
+		builtIn: false,
+		publisher: mod.storageScope === 'workspace' ? 'This workspace' : 'You',
+		source: mod.storageScope === 'workspace' ? 'Template of this workspace' : 'Global template on this computer',
+		tagline: mod.description?.trim() || `A ticket template with ${cards.length} card${cards.length === 1 ? '' : 's'}.`,
+		about: mod.description?.trim() || 'A ticket template: every ticket made from it starts with the cards shown below.',
+		howToUse: [
+			`In a workspace, click New Ticket and pick "${mod.name || mod.id}".`,
+			'Fill in the cards of the new ticket.',
+			'Click Run to run its cards from top to bottom.'
+		],
+		features: names.length ? [`${names.length} card${names.length === 1 ? '' : 's'}: ${names.join(', ')}.`] : ['No cards yet.'],
+		usableIn: [COMPONENT_USAGE_LABELS.ticket],
+		preview: { id: mod.id, name: mod.name || mod.id, fields: [...(mod.fields ?? [])], statuses: mod.statuses, cardsOnly: false }
+	};
 }
 
 /**
- * UI-78: the whole component detail page as readable Markdown (the "Copy all information" button), in the order of
- * the page: title, chips, purpose, overview, facts, inputs, outputs, how it runs, designer configuration, reference
- * syntax, tips and notes.
+ * UI-78 / UI-164: the page as readable Markdown (the "Copy all information" button): title, tagline, what it is, how to
+ * use it and what it can do. Only the user text, like the page.
  */
 export function componentDetailToMarkdown(d: IComponentDetail): string {
-	const out: string[] = [];
-	const blank = () => { if (out.length && out[out.length - 1] !== '') { out.push(''); } };
-	out.push(`# ${d.name}`);
-	blank();
-	const chips = [d.group, d.builtIn ? 'Built-in' : ''].filter(c => !!c); // UI-152: no category chip
+	const out: string[] = [`# ${d.name}`, ''];
+	const chips = [d.group, d.builtIn ? 'Built-in' : '', d.publisher ? `By ${d.publisher}` : ''].filter(c => !!c);
 	if (chips.length) {
-		out.push(chips.join(' | '));
-		blank();
+		out.push(chips.join(' | '), '');
 	}
-	if (d.purpose && d.purpose !== d.summary) {
-		out.push(d.purpose);
-		blank();
+	if (d.tagline && d.tagline !== d.about) {
+		out.push(d.tagline, '');
 	}
-
-	out.push('## Overview');
-	blank();
-	out.push(d.summary);
-	if (d.description) {
-		blank();
-		out.push(d.description);
+	out.push('## What it is', '', d.about, '');
+	if (d.howToUse.length) {
+		out.push('## How to use', '');
+		d.howToUse.forEach((step, i) => out.push(`${i + 1}. ${step}`));
+		out.push('');
 	}
-	blank();
-	out.push(`- **Type**: ${mdCode(d.type)}`);
-	if (d.group) {
-		out.push(`- **Group**: ${d.group}`);
-	}
-	out.push(`- **Use in**: ${d.usableIn.join(', ')}`);
-	out.push(`- **Source**: ${d.source}`);
-	blank();
-
-	out.push(`## Inputs (${d.inputs.length})`);
-	blank();
-	if (!d.inputs.length) {
-		out.push('No settings besides the title.');
-	}
-	for (const i of d.inputs) {
-		const extra = [i.required ? 'required' : '', i.defaultValue !== undefined && i.defaultValue !== '' ? `default: ${i.defaultValue}` : ''].filter(x => !!x);
-		out.push(`- ${mdCode(i.name)} (${i.kind}${extra.length ? `, ${extra.join(', ')}` : ''}): ${i.description}`);
-		if (i.allowed?.length) {
-			out.push(`  - Allowed values: ${i.allowed.join(', ')}`);
+	if (d.features.length) {
+		out.push('## Features', '');
+		for (const f of d.features) {
+			out.push(`- ${f}`);
 		}
+		out.push('');
 	}
-	blank();
-
-	out.push(`## Outputs (published variables) (${d.outputs.length})`);
-	blank();
-	if (!d.outputs.length) {
-		out.push('Publishes no variable.');
-	}
-	for (const o of d.outputs) {
-		const head = o.type ? `${mdCode(o.name)} (${o.type})` : mdCode(o.name);
-		out.push(`- ${head}${o.description ? `: ${o.description}` : ''}`);
-		if (o.example) {
-			out.push(`  - Example: ${mdCode(o.example)}`);
-		}
-	}
-	blank();
-
-	out.push('## How it runs');
-	blank();
-	out.push(`**${d.pipeline.headline}**`);
-	blank();
-	for (const st of d.pipeline.steps) {
-		out.push(`- **${st.step}**: ${st.detail}`);
-	}
-	if (d.pipeline.downstreamPassing) {
-		blank();
-		out.push(`**Downstream workflow propagation**: ${d.pipeline.downstreamPassing}`);
-	}
-	blank();
-
-	if (d.configuration.length) {
-		out.push(`## Designer configuration (${d.configuration.length})`);
-		blank();
-		for (const row of d.configuration) {
-			out.push(`- **${row.name}**: ${row.desc}`);
-		}
-		blank();
-	}
-
-	out.push('## Variable reference syntax');
-	blank();
-	for (const ex of d.syntaxExamples) {
-		if (ex.includes('\n')) {
-			const fence = ex.includes('```') ? '~~~~' : '```';
-			out.push(fence, ex, fence);
-		} else {
-			out.push(`- ${mdCode(ex)}`);
-		}
-	}
-	if (d.variableResolution) {
-		blank();
-		out.push(d.variableResolution);
-	}
-	blank();
-
-	if (d.tips.length || d.notes.length) {
-		out.push('## Tips and notes');
-		blank();
-		for (const t of d.tips) {
-			out.push(`- Tip: ${t}`);
-		}
-		for (const n of d.notes) {
-			out.push(`- Note: ${n}`);
-		}
-		blank();
-	}
-	while (out.length && out[out.length - 1] === '') {
-		out.pop();
-	}
+	out.push(`Use in: ${d.usableIn.join(', ')}`);
 	return out.join('\n') + '\n';
 }

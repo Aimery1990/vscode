@@ -214,7 +214,7 @@ export function buildFocusContextPrompt(tab: IAgentTabFocus | undefined, sel: IA
 	if (!tab && isEmptySelection(sel)) {
 		return '';
 	}
-	const lines = ['=== CURRENT TAB AND SELECTION (CI-147) ==='];
+	const lines = ['=== CURRENT TAB AND SELECTION ==='];
 	const ticketArg = tab ? (tab.ticketPath && tab.ticketPath !== '/' ? tab.ticketPath : tab.ticketId) : '';
 	if (tab) {
 		lines.push(`The user is looking at ticket ${tab.ticketId}${tab.title ? ` "${tab.title}"` : ''}, ${AGENT_FOCUS_VIEW_LABELS[tab.view]} view. Each message ends with a [Focus context ...] JSON block naming it (ticket_id, ticket_path, view) and the current selection.`);

@@ -19,7 +19,7 @@ import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPan
 import { IViewDescriptorService } from '../../../common/views.js';
 import { ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
-import { openComponentDetail } from '../../customModules/browser/componentDetailEditorInput.js';
+import { openComponentDetail, openTemplateDetail } from '../../customModules/browser/componentDetailEditorInput.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { getMarketComponents, IMarketComponentEntry, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_SCOPES, MARKET_SECTIONS, MARKET_TAGS, MarketScope, MarketSectionId, marketListEntries } from '../common/marketCatalog.js';
 import { marketInstalledState } from '../common/marketInstalled.js';
@@ -83,7 +83,9 @@ const STYLE = `
 .anyag-mkt-installed .codicon { font-size: 12px; color: var(--vscode-testing-iconPassed, var(--vscode-charts-green, var(--vscode-foreground))); }
 .anyag-mkt-item.revealed { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .anyag-mkt-empty { color: var(--vscode-descriptionForeground); line-height: 1.5; font-size: 10.5px; padding: 4px 2px; }
-.anyag-mkt-template { display: flex; align-items: center; gap: 6px; padding: 3px 5px; min-width: 0; }
+.anyag-mkt-template { display: flex; align-items: center; gap: 6px; padding: 3px 5px; min-width: 0; border-radius: 3px; cursor: pointer; }
+.anyag-mkt-template:hover { background: var(--vscode-list-hoverBackground); }
+.anyag-mkt-template:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .anyag-mkt-template .codicon { font-size: 13px; flex-shrink: 0; }
 `;
 
@@ -337,7 +339,16 @@ export class MarketView extends ViewPane {
 				return;
 			}
 			for (const t of templates) {
-				const row = append(list, $('div.anyag-mkt-template', { role: 'listitem', title: t.description || t.name }));
+				const row = append(list, $('div.anyag-mkt-template', { role: 'listitem', tabIndex: 0, 'data-template': t.id, title: `${t.description || t.name}\nClick to open its details.` }));
+				// UI-165: a template opens the same details page as a component (with a preview of a new ticket)
+				const open = () => { void openTemplateDetail(this._editorService, t); };
+				row.onclick = open;
+				row.onkeydown = e => {
+					if (e.key === 'Enter' || e.key === ' ') {
+						e.preventDefault();
+						open();
+					}
+				};
 				append(row, $(ThemeIcon.asCSSSelector(Codicon.layout)));
 				append(row, $('span.anyag-mkt-name')).textContent = t.name;
 				if (t.category) {
