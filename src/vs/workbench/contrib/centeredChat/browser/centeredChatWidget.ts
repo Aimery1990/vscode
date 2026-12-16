@@ -22,7 +22,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
-import { toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
+import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
@@ -5013,7 +5013,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[]) => void, outcome?: { failed?: boolean }): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: { failed?: boolean }): Promise<string> {
 		// CI-175: shortened for display; the full parameters are kept with the answer (Copy copies all of them)
 		const formattedArgs = shownText(JSON.stringify(args, null, 2), t => cutHeadForChat(t, CHAT_TOOL_TEXT_MAX), extras?.fullTexts);
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
@@ -5046,8 +5046,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// CI-169: sentences the tool meant for the user are shown under the answer even when the model leaves them out
 			if (!error && onUserNotes) {
 				const notes = userNotesFromToolResult(resultContent);
-				if (notes.length) {
-					onUserNotes(notes);
+				// CI-177: the AI cards the call added / changed / removed (merged into one sentence per answer)
+				const modelCards = modelCardsFromToolResult(resultContent);
+				if (notes.length || modelCards) {
+					onUserNotes(notes, modelCards);
 				}
 			}
 			// CI-162: a memory write shows "Memory updated" (with Undo) under the answer; found chats can be opened from it
@@ -5306,6 +5308,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-173: a reply that only says what it will do next is sent back once
 		const stallGuard = new AgentCentralStallGuard();
 		const userNotes: string[] = [];
+		const modelCards: IToolModelCards[] = [];
 		let step = 0;
 		const result = await runAgentLoop(this.requestService, {
 			provider: chatLoopProvider(providerId, modelId, apiKey, customUrl),
@@ -5324,7 +5327,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					return { text: repeated, blocked: repeated };
 				}
 				const outcome: { failed?: boolean } = {};
-				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, notes => userNotes.push(...notes), outcome);
+				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 				repeats.done(call.name);
 				// a failed call is not a successful change (counted like a call that did not run)
 				claimGuard.recordCall(call.name, text, !!outcome.failed);
@@ -5366,7 +5369,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (result.stopReason === 'error') {
 			throw new Error(result.error || 'The AI model call failed.');
 		}
-		const notesSection = toolNotesSection(userNotes);
+		const notesSection = toolNotesSection([...userNotes, modelCardsSentence(modelCards)]);
 		if (notesSection) {
 			onToken(`\n\n${notesSection}`);
 		}

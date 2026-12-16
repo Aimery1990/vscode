@@ -28,6 +28,7 @@ import { ITemplateSource, setTemplateSource, templateSourceOf } from '../../comm
 import { addDefaultTemplateCards, IDefaultCardsResult, missingDefaultCards, missingDefaultCardsSentence } from '../../common/templateDefaultCards.js';
 import { ensureComponentsInstalled, installedComponentsSentence, marketInstalledState } from '../../../market/common/marketInstalled.js';
 import { addVariablesToInputs, ambiguousVariablesSentence, findUndefinedCardVariables, inputCandidateNames, setInCodeSentences, usedByMap, variableKey } from '../../common/selfContainedInputs.js';
+import { templateModelCards } from '../../../workflowsManager/common/workflowModelCards.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
 export const GenerateCustomModuleToolId = 'anyagent_generate_custom_module';
@@ -1310,6 +1311,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 
 			// ANYAG-0371: exactly what changed: template settings, cards added / changed / removed, inputs not applied
 			const cards = diffTemplateCards(existingMod?.fields ?? [], newModule.fields ?? []);
+			const modelCards = templateModelCards(newModule.id, existingMod?.fields, newModule.fields ?? []);
 			const settingsChanged: string[] = [];
 			if (existingMod) {
 				const pairs: [string, unknown, unknown][] = [
@@ -1369,6 +1371,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 					}
 				} : {}),
 				...(missingCards.length ? { missing_default_cards: missingCards } : {}),
+				// CI-177: the AI cards this call added / changed / removed (Agent Central names them for the user)
+				...(modelCards ? { model_cards: modelCards } : {}),
 				// UI-153: components installed from the Market because the new cards use them
 				...(marketInstall.installed.length ? { installed: marketInstall.installed } : {}),
 				...(marketInstall.error ? { install_error: marketInstall.error } : {}),

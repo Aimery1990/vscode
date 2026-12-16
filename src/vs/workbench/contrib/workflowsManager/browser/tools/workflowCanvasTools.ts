@@ -17,6 +17,7 @@ import { readCanvasLock } from '../../common/workflowCanvasLock.js';
 import { IWorkflowIOContract } from '../../common/workflowExecutionModel.js';
 import { isWorkflowTicketType } from '../../common/workflowTicketRun.js';
 import { applySubWorkflowMetadataToTicketMd, buildSubWorkflowTicketMetadata, getSubWorkflowDefinitionUri, normalizeSubWorkflowDefinition, serializeSubWorkflowDefinition } from '../../common/subWorkflowTicket.js';
+import { workflowModelCards } from '../../common/workflowModelCards.js';
 import { aiWorkflowCardTypes, applyWorkflowEdits, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, IAiWorkflowWarning, IWorkflowPermissionGrant, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDE, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
 import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
@@ -480,6 +481,8 @@ export class EditWorkflowTool implements IToolImpl {
 			const marketInstall = await ensureComponentsInstalled(addedCardTypesOfWorkflowOps(params?.operations));
 			const installedNote = installedComponentsSentence(marketInstall.installed);
 			const tellTheUser = [...templates.updated.map(t => t.message), ...templates.notUpdated.map(t => t.reason), installedNote].filter(x => !!x).join(' ');
+			// CI-177: the AI cards this call added / changed / removed (Agent Central names them for the user)
+			const modelCards = workflowModelCards(target.ticketId, canvasPart, next);
 			const summary = {
 				success: true,
 				ticket_id: target.ticketId,
@@ -506,7 +509,8 @@ export class EditWorkflowTool implements IToolImpl {
 				...(undefinedVariables.length ? { undefined_variables: undefinedVariables, undefined_variables_suggestion: UNDEFINED_WORKFLOW_VARIABLES_SUGGESTION } : {}),
 				...(marketInstall.installed.length ? { installed: marketInstall.installed } : {}),
 				...(marketInstall.error ? { install_error: marketInstall.error } : {}),
-				...(tellTheUser ? { tell_the_user: tellTheUser } : {})
+				...(tellTheUser ? { tell_the_user: tellTheUser } : {}),
+				...(modelCards ? { model_cards: modelCards } : {})
 			};
 			return toolResult(summary, `Changed workflow ${target.ticketId}: ${result.done.length} operation(s), ${next.nodes.length} node(s), ${next.links.length} link(s)${warnings.length ? `, ${warnings.length} warning(s)` : ''}${templates.updated.length ? `, Inputs added to ${templates.updated.length} template(s)` : ''}`);
 		} catch (err) {
