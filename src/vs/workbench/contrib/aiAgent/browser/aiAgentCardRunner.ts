@@ -106,12 +106,17 @@ const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
 	workspace: 'any ticket of this workspace'
 };
 
+/** CI-177: the card's agent takes the shortest way (one tool call / script instead of many reasoning turns). */
+export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool call or script over many reasoning turns, and stop as soon as the goal is met.';
+
 /** The card's system prompt (not the Agent Central one). */
 export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock'>, toolIds: readonly string[]): string {
 	const c = input.config;
 	const uses = new Map(AGENT_CENTRAL_TOOLS.map(t => [t.id, t.use]));
 	const lines: string[] = [];
 	lines.push('You are an AI Agent card in AnyAgent. You work on your own, step by step: call tools to look things up or make changes, read their results, then decide the next step. When the goal is reached, reply WITHOUT calling a tool: that reply is your final answer and becomes the card\'s result.');
+	// CI-177: fewer model turns = fewer tokens, less cost and risk
+	lines.push(AI_AGENT_SHORTEST_WAY);
 	const wsCode = input.workspace?.code?.replace(/-0000$/i, '');
 	const wsWords = wsCode ? `workspace ${wsCode} (workspace_id ${wsCode}${input.workspace?.folder ? `, folder ${input.workspace.folder}` : ''})` : (input.workspace?.folder ? `the workspace in ${input.workspace.folder}` : '');
 	if (input.ticket) {
