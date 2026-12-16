@@ -68,6 +68,11 @@ export class CustomModuleSchemaEditorInput extends EditorInput {
 	 */
 	public embeddedSubtitleStore?: IMediaSubtitleStore;
 	public embeddedTicketFolder?: URI;
+	/**
+	 * UI-166: the Market "Set up" preview: the designer shows `draftModule` read-only (the host makes it inert) and
+	 * never saves anything.
+	 */
+	public readOnlyPreview?: boolean;
 
 	private readonly _onDidUpdateExternalDraft = this._register(new Emitter<string | undefined>());
 	public readonly onDidUpdateExternalDraft = this._onDidUpdateExternalDraft.event;

@@ -5,9 +5,9 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { renderComponentDetail } from '../../browser/componentDetailEditor.js';
+import { previewViewText, renderComponentDetail } from '../../browser/componentDetailEditor.js';
 import { ComponentDetailEditorInput } from '../../browser/componentDetailEditorInput.js';
-import { componentDetailToMarkdown, getComponentDetail } from '../../common/componentDetail.js';
+import { componentDetailToMarkdown, getComponentDetail, getTemplateDetail } from '../../common/componentDetail.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 
 suite('componentDetailEditor (UI-77)', () => {
@@ -17,8 +17,8 @@ suite('componentDetailEditor (UI-77)', () => {
 		for (const type of ['ai_agent', 'prompt', 'python', 'shell']) {
 			const d = getComponentDetail(type);
 			const host = mainWindow.document.createElement('div');
-			const previews: HTMLElement[] = [];
-			renderComponentDetail(host, d, undefined, undefined, undefined, el => { previews.push(el); });
+			const previews: [HTMLElement, string][] = [];
+			renderComponentDetail(host, d, undefined, undefined, undefined, (el, view) => { previews.push([el, view]); });
 			const text = host.textContent ?? '';
 			assert.ok(!text.includes('[object'), `${type}: stringified element`);
 			assert.strictEqual(host.querySelector('.anyag-cdt-title')?.textContent, d.name);
@@ -26,8 +26,9 @@ suite('componentDetailEditor (UI-77)', () => {
 			assert.strictEqual(host.querySelector('.anyag-cdt-publisher-name')?.textContent, 'AnyAgent');
 			const tabs = [...host.querySelectorAll('.anyag-cdt-tab')].map(t => [t.textContent, t.getAttribute('aria-selected')]);
 			assert.deepStrictEqual(tabs, [['Details', 'true'], ['Features', 'false']]);
-			assert.strictEqual(previews.length, 1, `${type}: preview rendered once`);
-			assert.ok(previews[0].classList.contains('anyag-cdt-preview-host'));
+			// UI-166: "Set up" is shown first; "Use" is rendered when picked, each view once
+			assert.deepStrictEqual(previews.map(p => p[1]), ['setup'], `${type}: Set up preview rendered first`);
+			assert.ok(previews[0][0].classList.contains('anyag-cdt-preview-host-setup'));
 			assert.deepStrictEqual([...host.querySelectorAll('.anyag-cdt-step')].map(li => li.textContent), d.howToUse);
 			assert.deepStrictEqual([...host.querySelectorAll('.anyag-cdt-feature')].map(li => li.textContent), d.features);
 			const features = host.querySelector<HTMLElement>('.anyag-cdt-panel-features')!;
@@ -37,6 +38,31 @@ suite('componentDetailEditor (UI-77)', () => {
 			assert.ok([...host.querySelectorAll('.anyag-cdt-facts dt')].some(dt => dt.textContent === 'Use in'));
 			// UI-164: none of the technical texts (settings, outputs, how it runs) are on the page
 			assert.ok(!host.querySelector('.anyag-cdt-input, .anyag-cdt-output, [data-section="pipeline"], [data-section="syntax"]'));
+		}
+	});
+
+	test('UI-166: Set up / Use switch with one sentence each; each view rendered once and kept', () => {
+		for (const d of [getComponentDetail('ai_agent'), getTemplateDetail({ id: 't1', name: 'T1', color: '', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'notes', label: 'Notes', type: 'textarea' }] })]) {
+			const host = mainWindow.document.createElement('div');
+			const previews: [HTMLElement, string][] = [];
+			renderComponentDetail(host, d, undefined, undefined, undefined, (el, view) => { previews.push([el, view]); });
+			const views = () => [...host.querySelectorAll('.anyag-cdt-view')].map(b => [b.textContent, b.getAttribute('aria-selected')]);
+			const sentence = () => host.querySelector('.anyag-cdt-view-sentence')?.textContent;
+			assert.deepStrictEqual(views(), [['Set up', 'true'], ['Use', 'false']]);
+			assert.strictEqual(sentence(), previewViewText(d.kind, 'setup').sentence);
+			host.querySelector<HTMLButtonElement>('.anyag-cdt-view[data-view="use"]')!.click();
+			assert.deepStrictEqual(views(), [['Set up', 'false'], ['Use', 'true']]);
+			assert.strictEqual(sentence(), previewViewText(d.kind, 'use').sentence);
+			assert.ok(previews[0][0].hidden && !previews[1][0].hidden, 'only the selected view shows');
+			host.querySelector<HTMLButtonElement>('.anyag-cdt-view[data-view="setup"]')!.click();
+			assert.deepStrictEqual(previews.map(p => p[1]), ['setup', 'use'], 'each view rendered once');
+			assert.ok(!previews[0][0].hidden && previews[1][0].hidden);
+		}
+		assert.notStrictEqual(previewViewText('component', 'setup').sentence, previewViewText('template', 'setup').sentence);
+		for (const kind of ['component', 'template'] as const) {
+			for (const view of ['setup', 'use'] as const) {
+				assert.ok(!/\b(CI|UI|ANYAG)-\d+/.test(previewViewText(kind, view).sentence));
+			}
 		}
 	});
 

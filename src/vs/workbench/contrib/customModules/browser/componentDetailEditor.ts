@@ -15,7 +15,7 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
-import { componentDetailToMarkdown, IComponentDetail } from '../common/componentDetail.js';
+import { ComponentPreviewView, componentDetailToMarkdown, IComponentDetail } from '../common/componentDetail.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Event } from '../../../../base/common/event.js';
@@ -91,6 +91,15 @@ const STYLE = `
 .anyag-cdt-preview-bar { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 11px; color: var(--vscode-descriptionForeground); background: var(--vscode-sideBarSectionHeader-background, rgba(128, 128, 128, 0.08)); border-bottom: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.2)); }
 .anyag-cdt-preview-bar .codicon { font-size: 13px; }
 .anyag-cdt-preview-host { max-height: 560px; overflow: auto; background: var(--vscode-editor-background); }
+.anyag-cdt-preview-host-setup { max-height: 640px; overflow: auto; background: var(--vscode-editor-background); }
+.anyag-cdt-preview-host[hidden], .anyag-cdt-preview-host-setup[hidden] { display: none; }
+.anyag-cdt-preview-host-setup .entity-setup-preview { pointer-events: none; }
+.anyag-cdt-views { display: inline-flex; align-self: flex-start; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35)); border-radius: 4px; overflow: hidden; }
+.anyag-cdt-view { font: inherit; font-size: 12px; padding: 3px 14px; border: none; background: transparent; color: var(--vscode-foreground); cursor: pointer; }
+.anyag-cdt-view + .anyag-cdt-view { border-left: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35)); }
+.anyag-cdt-view:hover { background: var(--vscode-toolbar-hoverBackground); }
+.anyag-cdt-view[aria-selected="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.anyag-cdt-view:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .anyag-cdt-preview-host .entity-card-preview { pointer-events: none; }
 .anyag-cdt-preview-empty { padding: 12px; }
 .anyag-cdt.narrow .anyag-cdt-page { padding: 14px 12px 28px; }
@@ -189,6 +198,75 @@ const TABS: readonly { readonly id: ComponentDetailTab; readonly label: string }
 	{ id: 'features', label: 'Features' }
 ];
 
+/** UI-166: the two views of the preview, "Set up" first. */
+export const PREVIEW_VIEWS: readonly ComponentPreviewView[] = ['setup', 'use'];
+
+/** UI-166: the label, the sentence saying who sees the view and when, and the frame caption of a preview view. */
+export function previewViewText(kind: IComponentDetail['kind'], view: ComponentPreviewView): { readonly label: string; readonly sentence: string; readonly caption: string } {
+	if (kind === 'template') {
+		return view === 'setup'
+			? { label: 'Set up', sentence: 'Template admins set up the template here: its cards and their settings.', caption: 'The template editor (preview, read-only)' }
+			: { label: 'Use', sentence: 'A new ticket made from this template looks like this.', caption: 'A new ticket of this template (preview, read-only)' };
+	}
+	return view === 'setup'
+		? { label: 'Set up', sentence: 'When you add this card to a template or a Freestyle ticket, you set it up here.', caption: 'The card\'s settings (preview, read-only)' }
+		: { label: 'Use', sentence: 'On a ticket, people see and use it like this.', caption: 'The card as it looks on a ticket (preview, read-only)' };
+}
+
+/**
+ * UI-166: the Preview section: a "Set up | Use" switch, one sentence on who sees the selected view and when, and the
+ * read-only preview of that view (rendered by the real editors when first shown, then kept).
+ */
+function renderPreviewViews(sec: HTMLElement, d: IComponentDetail, renderPreview?: (host: HTMLElement, view: ComponentPreviewView) => void): void {
+	const switcher = append(sec, $('div.anyag-cdt-views', { role: 'tablist', 'aria-label': 'Preview' }));
+	const sentence = append(sec, $('p.anyag-cdt-text.anyag-cdt-muted.anyag-cdt-view-sentence'));
+	const frame = append(sec, $('div.anyag-cdt-preview-frame'));
+	const bar = append(frame, $('div.anyag-cdt-preview-bar'));
+	append(bar, $(ThemeIcon.asCSSSelector(Codicon.eye)));
+	const caption = append(bar, $('span.anyag-cdt-preview-caption'));
+	const buttons = new Map<ComponentPreviewView, HTMLButtonElement>();
+	const hosts = new Map<ComponentPreviewView, HTMLElement>();
+	const select = (view: ComponentPreviewView) => {
+		const text = previewViewText(d.kind, view);
+		sentence.textContent = text.sentence;
+		caption.textContent = text.caption;
+		frame.dataset.view = view;
+		for (const [v, btn] of buttons) {
+			btn.setAttribute('aria-selected', String(v === view));
+			btn.tabIndex = v === view ? 0 : -1;
+		}
+		let host = hosts.get(view);
+		if (!host) {
+			host = append(frame, $(view === 'use' ? 'div.anyag-cdt-preview-host' : 'div.anyag-cdt-preview-host-setup', { 'data-view': view }));
+			hosts.set(view, host);
+			if (d.preview && renderPreview) {
+				renderPreview(host, view);
+			} else {
+				append(host, $('div.anyag-cdt-preview-empty.anyag-cdt-muted')).textContent = 'No preview available.';
+			}
+		}
+		for (const [v, el] of hosts) {
+			el.hidden = v !== view;
+		}
+	};
+	for (const view of PREVIEW_VIEWS) {
+		const text = previewViewText(d.kind, view);
+		const btn = append(switcher, $<HTMLButtonElement>('button.anyag-cdt-view', { type: 'button', role: 'tab', 'data-view': view, title: text.sentence }));
+		btn.textContent = text.label;
+		btn.onclick = () => select(view);
+		btn.onkeydown = e => {
+			if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+				e.preventDefault();
+				const next = PREVIEW_VIEWS[(PREVIEW_VIEWS.indexOf(view) + 1) % PREVIEW_VIEWS.length];
+				select(next);
+				buttons.get(next)?.focus();
+			}
+		};
+		buttons.set(view, btn);
+	}
+	select('setup');
+}
+
 /**
  * Renders the detail page into `parent` (exported for tests). UI-164 / UI-165, like an extension page of VS Code:
  * header (icon, name, publisher, one-sentence tagline, Get / Delete, tags), then the tabs Details (a read-only preview of
@@ -196,7 +274,7 @@ const TABS: readonly { readonly id: ComponentDetailTab; readonly label: string }
  * text. With `copy`, the header gets a "Copy all information" button (UI-78). `renderPreview` draws the card preview
  * into the host it gets (the real ticket page renders it; without it the page says no preview is available).
  */
-export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, copy?: (markdown: string) => Promise<void>, disposables?: DisposableStore, market?: IComponentDetailMarket, renderPreview?: (host: HTMLElement) => void): void {
+export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, copy?: (markdown: string) => Promise<void>, disposables?: DisposableStore, market?: IComponentDetailMarket, renderPreview?: (host: HTMLElement, view: ComponentPreviewView) => void): void {
 	const page = append(parent, $('div.anyag-cdt-page', { 'data-type': d.type, 'data-kind': d.kind }));
 
 	// Header
@@ -280,16 +358,7 @@ export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, 
 	// Details: preview of the real card, what it is, how to use it
 	const details = panels.get('details')!;
 	const previewSec = section(details, 'preview', 'Preview');
-	const frame = append(previewSec, $('div.anyag-cdt-preview-frame'));
-	const bar = append(frame, $('div.anyag-cdt-preview-bar'));
-	append(bar, $(ThemeIcon.asCSSSelector(Codicon.eye)));
-	append(bar, $('span')).textContent = d.kind === 'template' ? 'A new ticket of this template (preview, read-only)' : 'The card as it looks on a ticket (preview, read-only)';
-	const host = append(frame, $('div.anyag-cdt-preview-host'));
-	if (d.preview && renderPreview) {
-		renderPreview(host);
-	} else {
-		append(host, $('div.anyag-cdt-preview-empty.anyag-cdt-muted')).textContent = 'No preview available.';
-	}
+	renderPreviewViews(previewSec, d, renderPreview);
 	append(section(details, 'about', 'What it is'), $('p.anyag-cdt-text')).textContent = d.about;
 	if (d.howToUse.length) {
 		const steps = append(section(details, 'how', 'How to use'), $('ol.anyag-cdt-steps'));
@@ -364,7 +433,7 @@ export class ComponentDetailEditor extends EditorPane {
 		this._renderDisposables.clear();
 		const d = input.detail;
 		const factory = getComponentCardPreviewFactory();
-		const renderPreview = factory && d.preview ? (host: HTMLElement) => { this._renderDisposables.add(factory(this._instantiationService, this.group, host, d.preview!)); } : undefined;
+		const renderPreview = factory && d.preview ? (host: HTMLElement, view: ComponentPreviewView) => { this._renderDisposables.add(factory(this._instantiationService, this.group, host, d.preview!, view)); } : undefined;
 		renderComponentDetail(this._root, d, text => this._clipboardService.writeText(text), this._renderDisposables, this._marketFor(d), renderPreview);
 	}
 

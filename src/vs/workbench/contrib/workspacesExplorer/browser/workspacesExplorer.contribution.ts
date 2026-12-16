@@ -63,9 +63,15 @@ registerSingleton(IWorkspacesExplorerService, WorkspacesExplorerService, Instant
 registerSingleton(ITicketMentionService, TicketMentionService, InstantiationType.Delayed);
 
 // UI-165: Market details show a read-only preview of the real card, rendered by the ticket page
-setComponentCardPreviewFactory((instantiationService, group, parent, preview) => {
+// UI-166: and how it is set up (the settings of the component / the template editor), also read-only
+setComponentCardPreviewFactory((instantiationService, group, parent, preview, view) => {
 	const page = instantiationService.createInstance(EntityDetailEditor, group);
-	void page.mountCardPreview(parent, { id: preview.id, name: preview.name, color: '', fields: [...preview.fields], statuses: preview.statuses ? [...preview.statuses] : undefined }, preview.cardsOnly);
+	const fields = preview.fields.map(f => ({ ...f }));
+	if (view === 'setup') {
+		void page.mountSetupPreview(parent, { id: preview.id, name: preview.name, icon: preview.icon, color: preview.color ?? '', description: preview.description ?? '', prompt: '', fields, statuses: preview.statuses ? [...preview.statuses] : undefined }, preview.cardsOnly ? fields[0]?.id : undefined);
+	} else {
+		void page.mountCardPreview(parent, { id: preview.id, name: preview.name, color: '', fields, statuses: preview.statuses ? [...preview.statuses] : undefined }, preview.cardsOnly);
+	}
 	return page;
 });
 

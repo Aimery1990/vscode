@@ -58,7 +58,17 @@ export interface IComponentDetailPreview {
 	readonly statuses?: ICustomModule['statuses'];
 	/** Show only the cards (a component), or the whole new ticket (a template). */
 	readonly cardsOnly: boolean;
+	/** UI-166: a template's look in the template editor ("Set up" view). */
+	readonly icon?: string;
+	readonly color?: string;
+	readonly description?: string;
 }
+
+/**
+ * UI-166: the two views of the preview. "Set up": how the item looks while it is being set up (a component's settings
+ * in a template or a Freestyle ticket; a template in the template editor). "Use": how it looks on a ticket.
+ */
+export type ComponentPreviewView = 'setup' | 'use';
 
 /**
  * UI-164 / UI-165: the user-facing detail of a Market item: what it is, how to use it, what it can do, and a preview.
@@ -180,7 +190,7 @@ export function getTemplateDetail(mod: ICustomModule): IComponentDetail {
 		],
 		features: names.length ? [`${names.length} card${names.length === 1 ? '' : 's'}: ${names.join(', ')}.`] : ['No cards yet.'],
 		usableIn: [COMPONENT_USAGE_LABELS.ticket],
-		preview: { id: mod.id, name: mod.name || mod.id, fields: [...(mod.fields ?? [])], statuses: mod.statuses, cardsOnly: false }
+		preview: { id: mod.id, name: mod.name || mod.id, fields: [...(mod.fields ?? [])], statuses: mod.statuses, cardsOnly: false, icon: mod.icon, color: mod.color, description: mod.description }
 	};
 }
 

@@ -667,8 +667,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			return;
 		}
 		this._persistBlocked = false;
-		if (this.input instanceof CustomModuleSchemaEditorInput && (this.input.isFlowchartNodeMode || this.input.embeddedFieldId)) {
-			// Node components are written back by the workflow; an embedded component editor's host saves `draftModule`
+		if (this.input instanceof CustomModuleSchemaEditorInput && (this.input.isFlowchartNodeMode || this.input.embeddedFieldId || this.input.readOnlyPreview)) {
+			// Node components are written back by the workflow; an embedded component editor's host saves `draftModule`;
+			// a Market "Set up" preview (UI-166) never saves
 			return;
 		}
 		const wsUri = this._workspaceUri || (this.input instanceof CustomModuleSchemaEditorInput ? this.input.workspaceUri : undefined);
@@ -1276,6 +1277,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		};
 
 		const handleToggleStatus = async () => {
+			if (input.readOnlyPreview) {
+				return; // UI-166: a Market preview never saves
+			}
 			activeMod.isDeprecated = !activeMod.isDeprecated;
 			activeMod.updatedAt = Date.now();
 			updateStatusVisuals();

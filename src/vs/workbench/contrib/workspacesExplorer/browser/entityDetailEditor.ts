@@ -1258,6 +1258,18 @@ function cardMemoryLabel(): HTMLElement {
 	return pill;
 }
 
+/**
+ * UI-166: the Market "Set up" preview grows with its content (its scrolling host is outside the inert preview, so the
+ * designer's own scroll areas are turned off) and the settings dialog sits in the page instead of floating.
+ */
+const SETUP_PREVIEW_CSS = `
+.entity-detail-root.entity-setup-preview .entity-setup-preview-dialog { position: static; width: 100% !important; max-width: none; height: auto !important; box-shadow: none; }
+.entity-detail-root.entity-setup-preview .component-settings-body { flex: none; overflow: visible; }
+.entity-detail-root.entity-setup-preview .custom-module-schema-editor { height: auto !important; overflow: visible !important; }
+.entity-detail-root.entity-setup-preview .schema-editor-main-viewport,
+.entity-detail-root.entity-setup-preview .schema-editor-toolbox { height: auto !important; overflow: visible !important; }
+`;
+
 export class EntityDetailEditor extends EditorPane {
 	static readonly ID = 'workbench.editor.entityDetail';
 
@@ -1688,6 +1700,53 @@ export class EntityDetailEditor extends EditorPane {
 		if (cardsOnly) {
 			this._trimPreviewToCards();
 		}
+	}
+
+	/**
+	 * UI-166: the "Set up" view of a Market item, drawn by the real editors and read-only (`inert`, nothing saved):
+	 * - a component (`fieldId`): the component settings dialog of a Freestyle ticket / the template editor, with the
+	 *   template designer in its embedded single-component mode inside the same dialog frame;
+	 * - a template (no `fieldId`): the template editor of that template.
+	 * The designer works on a copy of `mod`; it never saves (embedded mode / `readOnlyPreview`).
+	 */
+	public async mountSetupPreview(parent: HTMLElement, mod: ICustomModule, fieldId?: string): Promise<void> {
+		this._isCardPreview = true;
+		this.createEditor(parent);
+		const root = this._rootEl;
+		const container = this._container;
+		if (!root || !container) {
+			return;
+		}
+		root.classList.add('entity-setup-preview');
+		root.setAttribute('inert', '');
+		root.setAttribute('aria-hidden', 'true');
+		root.style.height = 'auto';
+		root.style.overflow = 'visible';
+		root.style.flexDirection = 'column';
+		container.style.display = 'none';
+		append(root, $('style', undefined, SETUP_PREVIEW_CSS));
+		const draft: ICustomModule = JSON.parse(JSON.stringify(mod));
+		const input = new CustomModuleSchemaEditorInput(`market-setup-preview::${mod.id}${fieldId ? `::${fieldId}` : ''}`, mod.name || mod.id);
+		input.draftModule = draft;
+		input.readOnlyPreview = true;
+		let host: HTMLElement;
+		if (fieldId) {
+			const field = draft.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+			if (!field) {
+				return;
+			}
+			input.embeddedFieldId = field.id;
+			host = $('div.component-settings-body');
+			const frame = this._componentSettingsFrame(field, field.label || field.id, host, field, () => { });
+			frame.element.classList.add('entity-setup-preview-dialog');
+			append(root, frame.element);
+		} else {
+			host = append(root, $('div.entity-setup-preview-designer'));
+		}
+		const pane = this._register(this._instantiationService.createInstance(CustomModuleSchemaEditor, this.group));
+		pane.create(host);
+		pane.setVisible(true);
+		await pane.setInput(input, undefined, {}, CancellationToken.None);
 	}
 
 	/** UI-165: a component's preview shows only its card: everything around the cards (header, status, log ...) is hidden. */
@@ -2483,68 +2542,9 @@ export class EntityDetailEditor extends EditorPane {
 			}
 		}
 
-		let closeBtn: HTMLButtonElement;
-		let cancelBtn: HTMLButtonElement;
-		let saveBtn: HTMLButtonElement;
 		const body = $('div.component-settings-body');
-		let overlay: HTMLElement;
-		// UI-79: the AI Prompt settings use the shared settings dialog frame: "Enabled" in the header, "Ignore errors" in
-		// the footer (both applied to the edited component on Save), "Cancel" / "Save changes"
-		let applyFrameToggles: ((target: ICustomField) => void) | undefined;
-		// UI-80 (group C): the input, data-entry and display components use the same frame ("Ignore errors" only for
-		// components that can fail when run)
-		const isAccInputSettings = isAccInputComponentType(field.type);
-		// UI-80: every type of ACC_STYLED_SETTINGS_TYPES (AI Prompt, groups A, B and C)
-		if (ACC_STYLED_SETTINGS_TYPES.has(field.type)) {
-			const draftPromptField = findDraftField(input.draftModule);
-			const canIgnore = canIgnoreError(field.type);
-			const enabledToggle = accToggle({ checked: !draftPromptField?.disabled, ariaLabel: 'Enabled', title: 'Enabled: the component runs. Off: it is skipped during execution.' });
-			const ignoreToggle = accToggle({ checked: isIgnoreErrorOn(draftPromptField ?? field), ariaLabel: 'Ignore errors', variant: 'warning', title: 'Ignore errors: a failure of this component does not stop the run (its Variable Name holds the error).' });
-			applyFrameToggles = target => {
-				target.disabled = !enabledToggle.isChecked();
-				if (canIgnore) {
-					setIgnoreError(target, ignoreToggle.isChecked());
-				}
-			};
-			cancelBtn = accButton('Cancel', 'secondary', { className: 'component-settings-cancel', attrs: { title: 'Discard the changes (Escape)' } });
-			saveBtn = accButton('Save changes', 'primary', { className: 'component-settings-save', attrs: { title: 'Save the component configuration to this ticket' } });
-			const spec = getComponentSpec(field.type);
-			const frameTitle = field.type === 'prompt' ? PROMPT_SETTINGS_TITLE : isAccInputSettings ? accInputSettingsTitle(field.type) : accSettingsTitle(field.type, componentTypeLabel(field.type));
-			const frame = accDialogFrame({
-				icon: field.type === 'prompt' ? AI_PROMPT_ICON : (spec?.icon ?? Codicon.settingsGear),
-				title: frameTitle,
-				ariaLabel: `${frameTitle}: ${label}`,
-				// UI-80: components with only a label / output variable (or one small section) get a shorter dialog
-				className: `component-settings-dialog-acc${!isAccInputSettings ? '' : ['text', 'textarea', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range'].includes(field.type) ? ' component-settings-dialog-short' : ['select', 'multiselect', 'number', 'display'].includes(field.type) ? ' component-settings-dialog-medium' : ''}`,
-				headerExtras: [accToggleRow('Enabled', enabledToggle, 'success', 'component-settings-enabled')],
-				body,
-				footerStart: canIgnore ? [accToggleRow('Ignore errors', ignoreToggle, 'warning', 'component-settings-ignore-errors')] : [],
-				footerEnd: [cancelBtn, saveBtn],
-				onClose: () => close()
-			});
-			closeBtn = frame.closeButton;
-			overlay = $('div.component-settings-overlay', undefined, frame.element);
-		} else {
-			closeBtn = $<HTMLButtonElement>('button.component-toolbox-icon-btn', { type: 'button', title: 'Cancel (Escape)', 'aria-label': 'Cancel' },
-				$(`span${ThemeIcon.asCSSSelector(Codicon.close)}`)
-			);
-			cancelBtn = $<HTMLButtonElement>('button.component-settings-btn', { type: 'button', title: 'Discard the changes (Escape)' }, 'Cancel');
-			saveBtn = $<HTMLButtonElement>('button.component-settings-btn.primary', { type: 'button', title: 'Save the component configuration to this ticket' },
-				$(`span${ThemeIcon.asCSSSelector(Codicon.check)}`),
-				'Save'
-			);
-			overlay = $('div.component-settings-overlay', undefined,
-				$('div.component-settings-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': `Configure ${label}` },
-					$('div.component-settings-header', undefined,
-						$(`span${ThemeIcon.asCSSSelector(Codicon.settingsGear)}`),
-						$('span.component-settings-title', undefined, `Configure Component: ${label}`),
-						closeBtn
-					),
-					body,
-					$('div.component-settings-footer', undefined, cancelBtn, saveBtn)
-				)
-			);
-		}
+		const { element: dialogEl, closeBtn, cancelBtn, saveBtn, applyFrameToggles } = this._componentSettingsFrame(field, label, body, findDraftField(input.draftModule), () => close());
+		const overlay = $('div.component-settings-overlay', undefined, dialogEl);
 		root.append(overlay);
 		const pane = this._instantiationService.createInstance(CustomModuleSchemaEditor, this.group);
 		this._componentSettingsDialog = { overlay, pane };
@@ -2635,6 +2635,74 @@ export class EntityDetailEditor extends EditorPane {
 			close();
 			this._notificationService.error(`Failed to open the component configuration: ${err}`);
 		}
+	}
+
+	/**
+	 * The frame of the component settings dialog around `body` (where the template designer is mounted): the shared
+	 * settings frame ("Enabled" in the header, "Ignore errors" in the footer, Cancel / Save changes) for the types of
+	 * ACC_STYLED_SETTINGS_TYPES, else the older "Configure Component" dialog. Also used by the Market "Set up" preview
+	 * (UI-166), so it looks exactly like the real dialog.
+	 */
+	private _componentSettingsFrame(field: ICustomField, label: string, body: HTMLElement, draftField: ICustomField | undefined, close: () => void): { element: HTMLElement; closeBtn: HTMLButtonElement; cancelBtn: HTMLButtonElement; saveBtn: HTMLButtonElement; applyFrameToggles?: (target: ICustomField) => void } {
+		let closeBtn: HTMLButtonElement;
+		let cancelBtn: HTMLButtonElement;
+		let saveBtn: HTMLButtonElement;
+		let element: HTMLElement;
+		// UI-79: the AI Prompt settings use the shared settings dialog frame: "Enabled" in the header, "Ignore errors" in
+		// the footer (both applied to the edited component on Save), "Cancel" / "Save changes"
+		let applyFrameToggles: ((target: ICustomField) => void) | undefined;
+		// UI-80 (group C): the input, data-entry and display components use the same frame ("Ignore errors" only for
+		// components that can fail when run)
+		const isAccInputSettings = isAccInputComponentType(field.type);
+		// UI-80: every type of ACC_STYLED_SETTINGS_TYPES (AI Prompt, groups A, B and C)
+		if (ACC_STYLED_SETTINGS_TYPES.has(field.type)) {
+			const canIgnore = canIgnoreError(field.type);
+			const enabledToggle = accToggle({ checked: !draftField?.disabled, ariaLabel: 'Enabled', title: 'Enabled: the component runs. Off: it is skipped during execution.' });
+			const ignoreToggle = accToggle({ checked: isIgnoreErrorOn(draftField ?? field), ariaLabel: 'Ignore errors', variant: 'warning', title: 'Ignore errors: a failure of this component does not stop the run (its Variable Name holds the error).' });
+			applyFrameToggles = target => {
+				target.disabled = !enabledToggle.isChecked();
+				if (canIgnore) {
+					setIgnoreError(target, ignoreToggle.isChecked());
+				}
+			};
+			cancelBtn = accButton('Cancel', 'secondary', { className: 'component-settings-cancel', attrs: { title: 'Discard the changes (Escape)' } });
+			saveBtn = accButton('Save changes', 'primary', { className: 'component-settings-save', attrs: { title: 'Save the component configuration to this ticket' } });
+			const spec = getComponentSpec(field.type);
+			const frameTitle = field.type === 'prompt' ? PROMPT_SETTINGS_TITLE : isAccInputSettings ? accInputSettingsTitle(field.type) : accSettingsTitle(field.type, componentTypeLabel(field.type));
+			const frame = accDialogFrame({
+				icon: field.type === 'prompt' ? AI_PROMPT_ICON : (spec?.icon ?? Codicon.settingsGear),
+				title: frameTitle,
+				ariaLabel: `${frameTitle}: ${label}`,
+				// UI-80: components with only a label / output variable (or one small section) get a shorter dialog
+				className: `component-settings-dialog-acc${!isAccInputSettings ? '' : ['text', 'textarea', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range'].includes(field.type) ? ' component-settings-dialog-short' : ['select', 'multiselect', 'number', 'display'].includes(field.type) ? ' component-settings-dialog-medium' : ''}`,
+				headerExtras: [accToggleRow('Enabled', enabledToggle, 'success', 'component-settings-enabled')],
+				body,
+				footerStart: canIgnore ? [accToggleRow('Ignore errors', ignoreToggle, 'warning', 'component-settings-ignore-errors')] : [],
+				footerEnd: [cancelBtn, saveBtn],
+				onClose: () => close()
+			});
+			closeBtn = frame.closeButton;
+			element = frame.element;
+		} else {
+			closeBtn = $<HTMLButtonElement>('button.component-toolbox-icon-btn', { type: 'button', title: 'Cancel (Escape)', 'aria-label': 'Cancel' },
+				$(`span${ThemeIcon.asCSSSelector(Codicon.close)}`)
+			);
+			cancelBtn = $<HTMLButtonElement>('button.component-settings-btn', { type: 'button', title: 'Discard the changes (Escape)' }, 'Cancel');
+			saveBtn = $<HTMLButtonElement>('button.component-settings-btn.primary', { type: 'button', title: 'Save the component configuration to this ticket' },
+				$(`span${ThemeIcon.asCSSSelector(Codicon.check)}`),
+				'Save'
+			);
+			element = $('div.component-settings-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': `Configure ${label}` },
+				$('div.component-settings-header', undefined,
+					$(`span${ThemeIcon.asCSSSelector(Codicon.settingsGear)}`),
+					$('span.component-settings-title', undefined, `Configure Component: ${label}`),
+					closeBtn
+				),
+				body,
+				$('div.component-settings-footer', undefined, cancelBtn, saveBtn)
+			);
+		}
+		return { element, closeBtn, cancelBtn, saveBtn, applyFrameToggles };
 	}
 
 	/**
