@@ -34,6 +34,7 @@ import { AgentCentralProgressView } from './agentCentralProgressView.js';
 import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webMemoryChangeLines, webMessageId, webSafeText, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
+import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
 import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -326,6 +327,8 @@ export interface IFoundChat {
 interface IAnswerExtras {
 	readonly memoryChanges: IMemoryChange[];
 	readonly foundChats: IFoundChat[];
+	/** CI-172: the fake-claim guard of this answer (its finishAnswer gives the answer as shown and saved) */
+	readonly claimGuard?: AgentCentralClaimGuard;
 }
 
 export interface IChatSessionRecord {
@@ -3112,7 +3115,7 @@ export class CenteredChatWidget extends Disposable {
 		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
 		const cts = new CancellationTokenSource();
 		const timeout = setTimeout(() => cts.cancel(), 5 * 60_000);
-		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [] };
+		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], claimGuard: new AgentCentralClaimGuard() };
 		(async () => {
 			try {
 				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
@@ -3134,6 +3137,8 @@ export class CenteredChatWidget extends Disposable {
 				if (cts.token.isCancellationRequested) {
 					reply.text += '\n\n*(The answer took too long and was stopped.)*';
 					reply.progress.finish('timeout');
+				} else if (webExtras.claimGuard) {
+					reply.text = webExtras.claimGuard.finishAnswer(reply.text);
 				}
 			} catch (err) {
 				reply.text += `\n\n**Error:** ${err?.message || String(err)}`;
@@ -4203,6 +4208,8 @@ export class CenteredChatWidget extends Disposable {
 You have direct access to tool capabilities that manage the AnyAgent Workspace & Ticketing System.
 When the user gives you a request or when structured context is provided (such as "[Workspace: ... | Ticket: ... | Target: ...]"), you MUST call the appropriate tool(s) to fulfill the operation.
 
+${AGENT_CENTRAL_REAL_TOOLS_RULE}
+
 AVAILABLE ANYAGENT TOOLS (every AnyAgent AI tool; if one below is not in your tool list, this build does not have it: never pretend to call it):
 ${describeAgentCentralToolsForPrompt()}
 
@@ -4874,7 +4881,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		};
 
-		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [] };
+		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], claimGuard: new AgentCentralClaimGuard() };
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
@@ -4925,6 +4932,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			endReason = cts.token.isCancellationRequested ? 'cancelled' : stopReason;
 			if (stopReason === 'cancelled' || cts.token.isCancellationRequested) {
 				fullResponseText = withStoppedNote(fullResponseText);
+			} else if (extras.claimGuard) {
+				// CI-172: fake tool records removed; a warning when the AI claimed changes but called no tool
+				fullResponseText = extras.claimGuard.finishAnswer(fullResponseText);
 			}
 		} catch (err) {
 			if (cts.token.isCancellationRequested) {
@@ -5294,6 +5304,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}));
 		// CI-167: a repeated read is not run again; building raises the step limit
 		const repeats = new AgentCentralRepeatedReads();
+		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
 		const userNotes: string[] = [];
 		let step = 0;
 		const result = await runAgentLoop(this.requestService, {
@@ -5309,12 +5320,23 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			invokeTool: async (call, token) => {
 				const repeated = repeats.check(call.name, call.args, step);
 				if (repeated) {
+					claimGuard.recordCall(call.name, repeated, true);
 					return { text: repeated, blocked: repeated };
 				}
 				const outcome: { failed?: boolean } = {};
 				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, notes => userNotes.push(...notes), outcome);
 				repeats.done(call.name);
+				// a failed call is not a successful change (counted like a call that did not run)
+				claimGuard.recordCall(call.name, text, !!outcome.failed);
 				return outcome.failed ? { text, isError: true } : { text };
+			},
+			// CI-172: an answer that claims changes (or types a tool record) without a real tool call is sent back once
+			onAnswer: text => {
+				const nudge = claimGuard.onAnswer(text);
+				if (nudge) {
+					onToken(`\n\n${FAKE_CLAIM_NUDGE_SHOWN}\n\n`);
+				}
+				return nudge;
 			},
 			stepLimit: () => repeats.stepLimit(AGENT_CENTRAL_MAX_STEPS),
 			onEvent: e => {

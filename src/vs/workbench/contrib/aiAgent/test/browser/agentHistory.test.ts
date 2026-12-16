@@ -18,7 +18,7 @@ suite('CI-146 conversation history in the agent loop', () => {
 
 	const history: IAgentHistoryMessage[] = [
 		{ role: 'user', text: 'Just draw the flow first.' },
-		{ role: 'assistant', text: 'Drew the skeleton. [I used these tools: anyagent_edit_workflow]' }
+		{ role: 'assistant', text: 'Drew the skeleton.' }
 	];
 	const p = (providerId: string, model: string, baseUrl?: string): IAgentLoopProvider => ({ providerId, model, apiKey: 'k-123456', baseUrl });
 	async function run(provider: IAgentLoopProvider, replies: ScriptedReply[], h: readonly IAgentHistoryMessage[] = history) {

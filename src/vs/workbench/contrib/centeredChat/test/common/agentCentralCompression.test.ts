@@ -150,7 +150,7 @@ suite('CI-160 Agent Central chat compression', () => {
 		const req = buildSummaryRequest(undefined, [{ role: 'user', content: 'The code word is ORCHID-42.' }, { role: 'assistant', content: 'Noted.\n\n> **AI Invoking Tool:** `anyagent_create_ticket`\n> **Result:** big' }]);
 		assert.ok(req.includes('(none yet)'));
 		assert.ok(req.includes('User: The code word is ORCHID-42.'));
-		assert.ok(req.includes('[I used these tools: anyagent_create_ticket]'));
+		assert.ok(req.includes('(AnyAgent record: tools called here: anyagent_create_ticket (1 time))'));
 		assert.ok(!req.includes('**Result:** big'));
 		assert.strictEqual(finalizeSummary('<think>hmm</think>\n Goals: x '), 'Goals: x');
 		const long = finalizeSummary('s'.repeat(AGENT_CENTRAL_SUMMARY_KEEP_CHARS + 100));

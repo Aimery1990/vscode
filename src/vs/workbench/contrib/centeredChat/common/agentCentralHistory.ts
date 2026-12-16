@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
+import { FAKE_CLAIM_NUDGE_SHOWN, FAKE_CLAIM_WARNING } from './agentCentralClaimGuard.js';
 
 /*
  * CI-146 (ANYAG-0632): what Agent Central sends its model from the earlier turns of the chat, so a follow-up like
@@ -10,8 +11,15 @@ import { IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
  *
  * - The user and assistant texts of the current conversation are sent, oldest first.
  * - Each tool call of an earlier answer is shown in the chat as a quoted block ("> **AI Invoking Tool:** ..." with its
- *   parameters and result). Those blocks are replaced by one line naming the tools ("[I used these tools: ...]"): the
- *   model can read the current state again with its tools, and the results would cost many tokens.
+ *   parameters and result). Those blocks are left out of the assistant turn: the model can read the current state again
+ *   with its tools, and the results would cost many tokens.
+ * - CI-172 (ANYAG-0763): which tools that answer called is said by the app in a note at the start of the NEXT user turn
+ *   (toolUseNote), never in the assistant's own words. Before CI-172 a line "[I used these tools: ...]" was put into the
+ *   assistant turn; the model learned it and typed it into new answers instead of calling tools. Real tool-call /
+ *   tool-result messages for earlier turns were not used: the chat stores only the shown text (no call ids, results cut
+ *   for display), and every provider adapter would need its own message format for them.
+ * - The guard's lines in an earlier answer (agentCentralClaimGuard) are left out of it too; the note then says that the
+ *   answer called no tool.
  * - At most AGENT_CENTRAL_HISTORY_MAX_TURNS turns and AGENT_CENTRAL_HISTORY_MAX_CHARS characters (the newest are kept);
  *   one long turn is cut in the middle.
  */
@@ -25,7 +33,77 @@ export const AGENT_CENTRAL_HISTORY_TURN_CHARS = 6000;
 
 const TOOL_BLOCK_START = /^> \*\*AI Invoking Tool:\*\* `([^`]+)`/;
 
-/** An assistant text of the chat without its tool blocks; each run of tool blocks becomes one line naming the tools. */
+/** CI-172: the tools of one earlier answer (a run of the same tool counted once with its number). */
+export interface IToolUse {
+	readonly name: string;
+	readonly count: number;
+	readonly failed: boolean;
+}
+
+/**
+ * CI-172: an assistant text of the chat split into its own words (tool blocks removed) and the tools it called. The
+ * tool record is NOT put back into the assistant's words: the model copied such a line ("[I used these tools: ...]")
+ * into new answers instead of calling tools.
+ */
+export function splitToolBlocks(text: string): { text: string; tools: IToolUse[] } {
+	const lines = String(text ?? '').split('\n');
+	const out: string[] = [];
+	const tools: { name: string; count: number; failed: boolean }[] = [];
+	let i = 0;
+	while (i < lines.length) {
+		if (!TOOL_BLOCK_START.test(lines[i])) {
+			out.push(lines[i]);
+			i++;
+			continue;
+		}
+		// a run of tool blocks: their quoted lines and the blank lines between two blocks
+		const run: { name: string; failed: boolean }[] = [];
+		while (i < lines.length && (lines[i].startsWith('>') || (lines[i].trim() === '' && TOOL_BLOCK_START.test(lines.slice(i + 1).find(l => l.trim() !== '') ?? '')))) {
+			const m = TOOL_BLOCK_START.exec(lines[i]);
+			if (m) {
+				run.push({ name: m[1], failed: false });
+			} else if (/^> \*\*(Tool Failed|Tool Error|Not run):?\*\*/.test(lines[i]) && run.length) {
+				run[run.length - 1].failed = true;
+			}
+			i++;
+		}
+		// the same tool many times in a row (e.g. watching a run) is named once with a count
+		for (const t of run) {
+			const last = tools[tools.length - 1];
+			if (last && last.name === t.name && last.failed === t.failed) {
+				last.count++;
+			} else {
+				tools.push({ name: t.name, count: 1, failed: t.failed });
+			}
+		}
+		out.push('');
+	}
+	return { text: out.join('\n').replace(/\n{3,}/g, '\n\n').trim(), tools };
+}
+
+/** CI-172: the tools of an answer in plain words: "anyagent_get_workflow (1 time), anyagent_edit_workflow (2 times, failed)". */
+export function describeToolUses(tools: readonly IToolUse[]): string {
+	return tools.map(t => `${t.name} (${t.count} ${t.count === 1 ? 'time' : 'times'}${t.failed ? ', failed' : ''})`).join(', ');
+}
+
+/**
+ * CI-172: the app's record of the tools an earlier answer called, sent at the start of the NEXT user turn (never in the
+ * assistant's words, so it is no pattern for the model's own answers).
+ */
+export function toolUseNote(tools: readonly IToolUse[]): string {
+	return `(AnyAgent note, written by the app: in the answer above, the assistant really called these tools: ${describeToolUses(tools)}. Their results are not repeated here; read the current state with tools when you need it. Only real tool calls change anything.)`;
+}
+
+/** CI-172: the assistant turn of an earlier answer that had only tool calls (its tools are in the note after it). */
+export const AGENT_CENTRAL_TOOLS_ONLY_TURN = '(This answer had no text besides its tool calls.)';
+
+/** CI-172: the app's note for an earlier answer that claimed changes but called no tool (see agentCentralClaimGuard). */
+export const NO_TOOL_CLAIM_NOTE = '(AnyAgent note, written by the app: in the answer above, the assistant called no tool, so nothing was changed, although its text said so.)';
+
+/**
+ * An assistant text without its tool blocks, with a short third-person record of the tools in their place (for the
+ * summary request of CI-160 and the chat search of CI-162, which are not sent to the answering model as its own turn).
+ */
 export function summarizeToolBlocks(text: string): string {
 	const lines = String(text ?? '').split('\n');
 	const out: string[] = [];
@@ -36,29 +114,12 @@ export function summarizeToolBlocks(text: string): string {
 			i++;
 			continue;
 		}
-		// a run of tool blocks: their quoted lines and the blank lines between two blocks
-		const tools: { name: string; failed: boolean }[] = [];
+		const start = i;
 		while (i < lines.length && (lines[i].startsWith('>') || (lines[i].trim() === '' && TOOL_BLOCK_START.test(lines.slice(i + 1).find(l => l.trim() !== '') ?? '')))) {
-			const m = TOOL_BLOCK_START.exec(lines[i]);
-			if (m) {
-				tools.push({ name: m[1], failed: false });
-			} else if (/^> \*\*(Tool Failed|Tool Error|Not run):?\*\*/.test(lines[i]) && tools.length) {
-				tools[tools.length - 1].failed = true;
-			}
 			i++;
 		}
-		// the same tool many times in a row (e.g. watching a run) is named once with a count
-		const names: { label: string; count: number }[] = [];
-		for (const t of tools) {
-			const label = t.failed ? `${t.name} (failed)` : t.name;
-			const last = names[names.length - 1];
-			if (last && last.label === label) {
-				last.count++;
-			} else {
-				names.push({ label, count: 1 });
-			}
-		}
-		out.push(`[I used these tools: ${names.map(n => n.count > 1 ? `${n.label} x${n.count}` : n.label).join(', ')}]`);
+		const { tools } = splitToolBlocks(lines.slice(start, i).join('\n'));
+		out.push(`(AnyAgent record: tools called here: ${describeToolUses(tools)})`);
 	}
 	return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -103,19 +164,46 @@ export function buildAgentCentralHistory(messages: readonly { readonly role: 'us
 	const maxTurns = limits.maxTurns ?? AGENT_CENTRAL_HISTORY_MAX_TURNS;
 	const maxChars = limits.maxChars ?? AGENT_CENTRAL_HISTORY_MAX_CHARS;
 	const turnChars = limits.turnChars ?? AGENT_CENTRAL_HISTORY_TURN_CHARS;
-	const turns: IAgentHistoryMessage[] = [];
+	const turns: { role: 'user' | 'assistant'; text: string; note?: string }[] = [];
 	for (const m of messages) {
-		const raw = m.role === 'assistant' ? summarizeToolBlocks(m.content) : String(m.content ?? '').trim();
+		let raw: string;
+		let note: string | undefined;
+		if (m.role === 'assistant') {
+			// CI-172: the tool record goes into a note of the app on the next user turn, not into the assistant's words
+			const split = splitToolBlocks(m.content);
+			const guarded = split.text.includes(FAKE_CLAIM_WARNING);
+			raw = split.text.split('\n').filter(l => !l.includes(FAKE_CLAIM_WARNING) && !l.includes(FAKE_CLAIM_NUDGE_SHOWN)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+			const notes = [split.tools.length ? toolUseNote(split.tools) : '', guarded ? NO_TOOL_CLAIM_NOTE : ''].filter(Boolean);
+			note = notes.length ? notes.join('\n') : undefined;
+			if (!raw && note) {
+				raw = AGENT_CENTRAL_TOOLS_ONLY_TURN;
+			}
+		} else {
+			raw = String(m.content ?? '').trim();
+		}
 		if (!raw) {
 			continue;
 		}
 		if (m.role === 'user' && turns.length && turns[turns.length - 1].role === 'user') {
 			turns.push({ role: 'assistant', text: AGENT_CENTRAL_NO_ANSWER_TURN });
 		}
-		turns.push({ role: m.role, text: raw });
+		turns.push({ role: m.role, text: raw, note });
 	}
 	if (turns.length && turns[turns.length - 1].role === 'user') {
 		turns.push({ role: 'assistant', text: AGENT_CENTRAL_NO_ANSWER_TURN });
+	}
+	// CI-172: each note starts the user turn after its answer (after the last answer: a user turn of its own, which the
+	// providers join with the message being sent, see conversationTurns)
+	for (let i = 0; i < turns.length; i++) {
+		const note = turns[i].note;
+		if (!note) {
+			continue;
+		}
+		if (i + 1 < turns.length) {
+			turns[i + 1].text = `${note}\n\n${turns[i + 1].text}`;
+		} else {
+			turns.push({ role: 'user', text: note });
+		}
 	}
 	const picked: IAgentHistoryMessage[] = [];
 	let chars = 0;
