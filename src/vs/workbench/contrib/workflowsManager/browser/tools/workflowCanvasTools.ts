@@ -488,6 +488,8 @@ export class EditWorkflowTool implements IToolImpl {
 				nodes: next.nodes.map(n => ({ id: String(n.id), title: String(n.label), shape: n.type === 'diamond' ? 'decision' : n.type === 'circle' ? String(n.label).trim().toLowerCase() === 'start' ? 'start' : 'end' : 'step', cards: Array.isArray(n.pipeline) ? n.pipeline.length : 0, size: { width: Math.round(Number(n.width)), height: Math.round(Number(n.height)) }, ...(typeof n.description === 'string' ? { description: n.description } : {}) })),
 				links: next.links.map(l => ({ id: String(l.id), from: String(l.from), to: String(l.to), ...(typeof l.label === 'string' && l.label ? { condition: l.label } : {}) })),
 				warnings,
+				// CI-174: "go on" words written as a condition ("Proceed") were stored as "always"
+				...(result.conditionsFixed?.length ? { conditions_fixed: result.conditionsFixed } : {}),
 				// CI-169: what this call ticked on AI Agent cards, and the high-risk permissions it left to a person
 				...(result.granted?.length ? { permissions_granted: result.granted } : {}),
 				...(result.notGranted?.length ? { permissions_not_granted: result.notGranted } : {}),

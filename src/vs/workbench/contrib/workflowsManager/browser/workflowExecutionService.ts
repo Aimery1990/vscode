@@ -13,6 +13,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ioContractBlocksRun, isRunEndNode, resolveWorkflowIoContract } from '../common/workflowIoContract.js';
+import { linkConditionRunError } from '../common/workflowLinkCondition.js';
 import { isFailLinkLabel } from '../common/workflowAiCanvas.js';
 import { ICustomField, ICustomModule, IEntityPersistenceService, generateSmartPythonVarName, normalizeLegacyFieldTypes, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, sshTicketValueOutputText } from '../../entityPersistence/common/entityPersistence.js';
 import { IWorkflowExecutionService, IWorkflowResumeOptions, IWorkflowResumeOutcome, IWorkflowStopOutcome, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
@@ -6372,6 +6373,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			this._emitLog(run, 'info', `Evaluating condition(s) on ${outgoingLinks.length} outgoing branch(es) from '${currentNode.label}'`, { nodeId: currentNode.id });
 			const matchedNodes: IFlowchartNode[] = [];
 			let firstConditionError: string | undefined = undefined;
+			let firstErrorCondition = '';
 			if (!run.linkStates) { run.linkStates = {}; }
 
 			for (const link of outgoingLinks) {
@@ -6398,7 +6400,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					}
 				} catch (err) {
 					conditionError = err.message || String(err);
-					if (!firstConditionError) { firstConditionError = conditionError; }
+					if (!firstConditionError) { firstConditionError = conditionError; firstErrorCondition = rawLabel; }
 				}
 
 				const target = data.nodes.find(n => n.id === link.to);
@@ -6412,7 +6414,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						status: 'error',
 						conditionLabel: rawLabel,
 						evaluationResult: false,
-						error: conditionError,
+						// CI-174: one plain sentence first, the original error kept
+						error: linkConditionRunError(rawLabel, conditionError ?? ''),
 						explanation: `Syntax/Evaluation Error: ${conditionError}`
 					};
 					if (link.id) { run.linkStates[`${link.from}->${link.to}`] = run.linkStates[linkKey]; }
@@ -6489,7 +6492,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 			// Execution BLOCKED: No outgoing branch condition was satisfied!
 			const blockMsg = firstConditionError
-				? `Condition error on branch from '${currentNode.label}': ${firstConditionError}`
+				? linkConditionRunError(firstErrorCondition, `Condition error on branch from '${currentNode.label}': ${firstConditionError}`)
 				: `No outgoing branch condition was satisfied from '${currentNode.label}'. Execution stopped.`;
 
 			if (run.nodeStates[currentNode.id]) {

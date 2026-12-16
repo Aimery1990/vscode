@@ -296,6 +296,32 @@ export function runVariablesBefore(data: unknown, nodeId: string, stepIndex: num
 	return out;
 }
 
+/**
+ * The names (variableKey) a run of this workflow can read: workflow Inputs, node variables, cards (title, id, output
+ * variable), names Python assigns, imported tickets, values every run has. CI-174: also used for link conditions.
+ */
+export function workflowVariableKeys(data: unknown): Set<string> {
+	const cards: ICustomField[] = [];
+	const extra: string[] = [...WORKFLOW_BUILT_IN_VARIABLES];
+	for (const node of nodesOf(data)) {
+		extra.push(...runVariablesOfNode(node));
+		for (const v of Array.isArray(node.outputVariables) ? node.outputVariables : isRecord(node.outputVariable) ? [node.outputVariable] : []) {
+			if (isRecord(v)) {
+				extra.push(str(v.name).replace(/^@/, ''));
+			}
+		}
+		for (const step of stepsOf(node)) {
+			const card = enabledCard(step);
+			if (card) {
+				cards.push(card);
+			}
+		}
+	}
+	const known = definedVariableKeys(cards);
+	extra.filter(Boolean).forEach(n => known.add(variableKey(n)));
+	return known;
+}
+
 export interface IWorkflowUndefinedVariables {
 	readonly node: string;
 	readonly node_id: string;
@@ -310,19 +336,7 @@ export interface IWorkflowUndefinedVariables {
  */
 export function findWorkflowUndefinedVariables(data: unknown): IWorkflowUndefinedVariables[] {
 	const nodes = nodesOf(data);
-	const cards: ICustomField[] = [];
-	const extra: string[] = [...WORKFLOW_BUILT_IN_VARIABLES];
-	for (const node of nodes) {
-		extra.push(...runVariablesOfNode(node));
-		for (const step of stepsOf(node)) {
-			const card = enabledCard(step);
-			if (card) {
-				cards.push(card);
-			}
-		}
-	}
-	const known = definedVariableKeys(cards);
-	extra.forEach(n => known.add(variableKey(n)));
+	const known = workflowVariableKeys(data);
 	// one Inputs card holding every known name stands for "the rest of the workflow" when one card is checked
 	const everything: ICustomField = { id: '__ci164_workflow_variables__', label: '__ci164_workflow_variables__', type: 'parameters', parameters: [...known].map((k, i) => ({ id: `v${i}`, name: k })) };
 	const out: IWorkflowUndefinedVariables[] = [];

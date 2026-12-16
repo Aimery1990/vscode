@@ -31,6 +31,8 @@ import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
 import { routeLinks } from './workflowLinkRouting.js';
+import { ALWAYS_LINK_CONDITIONS, checkLinkCondition, FAILED_LINK_CONDITIONS, goOnConditionToAlways, linkConditionErrorSentence } from './workflowLinkCondition.js';
+import { workflowVariableKeys } from './workflowTemplateInputs.js';
 import { isRunFoldersOn, RUN_FOLDERS_AI_SETTING, RUN_FOLDERS_SETTING_KEY } from './workflowRunFolder.js';
 
 type Json = Record<string, unknown>;
@@ -84,8 +86,8 @@ export const PERSON_STEP_PATTERNS: readonly RegExp[] = [
 ];
 
 /** Link conditions that always pass / pass only when the node before failed or was rejected (`_evaluateCondition`). */
-export const ALWAYS_CONDITIONS: readonly string[] = ['true', 'yes', 'success', 'pass', 'continue', 'ok', 'always'];
-export const FAILED_CONDITIONS: readonly string[] = ['false', 'no', 'fail', 'reject'];
+export const ALWAYS_CONDITIONS: readonly string[] = ALWAYS_LINK_CONDITIONS;
+export const FAILED_CONDITIONS: readonly string[] = FAILED_LINK_CONDITIONS;
 
 /** CI-167: a link that a failed node follows (its error branch) instead of failing the run: the condition "fail" (any case). */
 export function isFailLinkLabel(label: unknown): boolean {
@@ -218,7 +220,7 @@ export interface IAiWorkflowLink {
 }
 
 export interface IAiWorkflowWarning {
-	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step' | 'multiple_outputs' | 'unclear_input' | 'sub_workflow_cycle' | 'agent_missing_permission';
+	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step' | 'multiple_outputs' | 'unclear_input' | 'sub_workflow_cycle' | 'agent_missing_permission' | 'bad_condition';
 	readonly message: string;
 	readonly node?: string;
 	readonly link?: string;
@@ -520,6 +522,15 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 			}
 		}
 	}
+	// CI-174: a condition a run cannot work out stops the run there (NameError / SyntaxError)
+	const known = workflowVariableKeys(data);
+	for (const l of data.links) {
+		const cond = String(l.label ?? '').trim();
+		const bad = cond && byId.has(String(l.from)) ? checkLinkCondition(cond, known) : undefined;
+		if (bad) {
+			warnings.push({ problem: 'bad_condition', link: String(l.id), message: `Link ${String(l.id)} (${title(String(l.from))} -> ${title(String(l.to))}): ${linkConditionErrorSentence(cond)} (${bad.reason}.)` });
+		}
+	}
 	warnings.push(...runBlockingContractWarnings(data));
 	return warnings;
 }
@@ -572,6 +583,8 @@ export interface IWorkflowEditResult {
 	readonly granted?: IWorkflowPermissionGrant[];
 	/** CI-169: high-risk permissions an AI Agent card needs (or the AI ticked) that were NOT ticked: a person decides. */
 	readonly notGranted?: IWorkflowPermissionGrant[];
+	/** CI-174: conditions this call wrote that only said "go on" (Proceed, Next ...), stored as "always". */
+	readonly conditionsFixed?: { readonly link: string; readonly was: string; readonly now: string }[];
 	/** CI-170: limits / timeouts the AI set on cards in this call, with its reason (recorded on the card). */
 	readonly limitsSet?: { readonly node: string; readonly card: string; readonly values: Record<string, number>; readonly because: string }[];
 }
@@ -2446,10 +2459,32 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 			return { ok: false, error: `Operation ${i + 1} (${isRecord(op) ? String(op.op ?? '?') : '?'}): ${msg} Nothing was changed.`, done: [], created: { nodes: {}, links: [], cards: [] }, placed: [], moved: [] };
 		}
 	}
+	const conditionsFixed = fixGoOnConditions(data, labelled);
+	conditionsFixed.forEach(f => done.push(`link ${f.link}: condition "${f.was}" stored as "${f.now}" (a run cannot work out "${f.was}")`));
 	const placed = placeNewNodes(data, pending);
 	const moved = separateOverlappingNodes(data, touched);
 	placeEditedLinkLabels(data, labelled);
-	return { ok: true, data, done, created, placed, moved };
+	return { ok: true, data, done, created, placed, moved, ...(conditionsFixed.length ? { conditionsFixed } : {}) };
+}
+
+/** CI-174: a condition this call wrote that only says "go on" ("Proceed") is stored as "always" (a run would stop with NameError). */
+function fixGoOnConditions(data: { nodes: Json[]; links: Json[] }, labelled: ReadonlySet<string>): { link: string; was: string; now: string }[] {
+	const fixed: { link: string; was: string; now: string }[] = [];
+	let known: Set<string> | undefined;
+	for (const l of data.links) {
+		const was = String(l.label ?? '').trim();
+		if (!was || !labelled.has(String(l.id))) {
+			continue;
+		}
+		known ??= workflowVariableKeys(data);
+		const now = goOnConditionToAlways(was, known);
+		if (now && now !== was) {
+			l.label = now;
+			l.condition = now;
+			fixed.push({ link: String(l.id), was, now });
+		}
+	}
+	return fixed;
 }
 
 /** A new canvas for a workflow ticket that has no canvas file yet: a Start node only. */

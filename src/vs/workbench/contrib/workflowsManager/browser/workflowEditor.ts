@@ -17,6 +17,8 @@ import { AgentCanvasSelectionPublisher, canvasSelectionOf } from './agentCanvasS
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
 import { ioContractBlocksRun } from '../common/workflowIoContract.js';
+import { checkLinkCondition, ILinkConditionProblem, linkConditionErrorSentence } from '../common/workflowLinkCondition.js';
+import { workflowVariableKeys } from '../common/workflowTemplateInputs.js';
 import { applyNodeText, nodeHoverText, nodePanelName, readNodeText } from '../common/workflowNodeText.js';
 import { serializeFlowchart, withoutTransientFields } from '../common/workflowTransientFields.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
@@ -7850,6 +7852,15 @@ export class WorkflowEditor extends EditorPane {
 				const selLinkId = Array.from(this._selectedLinkIds)[0];
 				const link = this._data.links.find(l => l.id === selLinkId);
 				currentLineColor = link?.color || this._activeLineColor || '#0d9488';
+				// CI-174: a condition a run cannot work out: say so in plain words at the top of the link settings
+				const problem = link?.label ? checkLinkCondition(link.label, workflowVariableKeys(this._data)) : undefined;
+				if (link?.label && problem) {
+					const warn = append(parent, $('.workflow-link-condition-warning'));
+					append(warn, $('span.workflow-link-condition-warning-icon' + ThemeIcon.asCSSSelector(Codicon.warning)));
+					const text = append(warn, $('.workflow-link-condition-warning-text'));
+					append(text, $('div')).textContent = linkConditionErrorSentence(link.label);
+					append(text, $('div.workflow-link-condition-warning-reason')).textContent = `Why: ${problem.reason}. Double-click the condition on the line to change it.`;
+				}
 			}
 
 			// Section 1: Line Color
@@ -16654,6 +16665,14 @@ export class WorkflowEditor extends EditorPane {
 		}, 20);
 	}
 
+	/** CI-174: a warning icon on the condition label and the plain sentence as its tooltip. */
+	private _markInvalidLinkCondition(labelEl: HTMLElement, label: string, problem: ILinkConditionProblem): void {
+		labelEl.classList.add('condition-invalid');
+		const icon = $('span.link-condition-invalid-icon' + ThemeIcon.asCSSSelector(Codicon.warning));
+		labelEl.insertBefore(icon, labelEl.firstChild);
+		labelEl.title = `${linkConditionErrorSentence(label)}\n(${problem.reason}.)\n\nDouble-click to edit the condition.`;
+	}
+
 	private _renderLinkLabelContent(parent: HTMLElement, rawLabel: string, status?: string): void {
 		clearNode(parent);
 		if (!rawLabel) { return; }
@@ -16813,6 +16832,9 @@ export class WorkflowEditor extends EditorPane {
 
 		this._routeLinks();
 		const labelPlaces = this._placeLinkLabels();
+		// CI-174: conditions a run cannot work out ("Proceed": NameError) are marked on their label
+		let conditionKeys: Set<string> | undefined;
+		const conditionProblem = (label: string) => checkLinkCondition(label, conditionKeys ??= workflowVariableKeys(this._data));
 
 		for (const link of this._data.links) {
 			const fromNode = this._data.nodes.find(n => n.id === link.from);
@@ -17077,6 +17099,12 @@ export class WorkflowEditor extends EditorPane {
 				} else if (linkState?.status === 'rejected') {
 					labelEl.classList.add('status-rejected');
 					labelEl.title = `[\u2717] Condition Rejected: ${link.label}\n${linkState.explanation || ''}`;
+				}
+				if (linkState?.status !== 'error') {
+					const problem = conditionProblem(link.label);
+					if (problem) {
+						this._markInvalidLinkCondition(labelEl, link.label, problem);
+					}
 				}
 
 				labelEl.onmousedown = (e) => {
