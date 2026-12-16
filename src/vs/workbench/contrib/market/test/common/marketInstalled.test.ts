@@ -9,7 +9,7 @@ import { getAllComponentSpecs, getNodeComponentPalette } from '../../../customMo
 import {
 	addedCardTypesOfWorkflowOps, allComponentIds, canvasUsesComponent, decideFirstRunOrigin, DEFAULT_INSTALLED_COMPONENTS, deleteConfirmDetail, DELETED_COMPONENT_NOTICE, ensureComponentsInstalled,
 	fieldsUseComponent, filterInstalledComponents, IInstalledFile, IMarketItemRef, initialInstalledFile, installedComponentsSentence, MarketInstalledState, marketInstalledState, parseInstalledFile,
-	serializeInstalledFile, setMarketInstaller, withInstalled, withoutInstalled
+	serializeInstalledFile, setMarketInstaller, withInstalled, withNewDefaultComponents, withoutInstalled
 } from '../../common/marketInstalled.js';
 
 /** An installed list with exactly these component ids. */
@@ -68,6 +68,32 @@ suite('marketInstalled (UI-153: every component is an App)', () => {
 		for (const bad of ['', '   ', 'not json', '[]', '{"installed": 3}']) {
 			assert.strictEqual(parseInstalledFile(bad), undefined, bad);
 		}
+	});
+
+	test('CI-179: a list written before Schedule gets it once; a later Delete is kept; a deleted older component is not re-added', () => {
+		const now = new Date('2026-12-16T12:00:00.000Z');
+		// a new-install list of UI-153 (24 defaults, the user deleted "check" since), no knownComponents
+		const old: IInstalledFile = { ...fileOf(DEFAULT_INSTALLED_COMPONENTS.filter(id => id !== 'schedule' && id !== 'check')), origin: 'new-install' };
+		const migrated = withNewDefaultComponents(old, now);
+		const ids = migrated.installed.map(e => e.id);
+		assert.ok(ids.includes('schedule'), 'Schedule added');
+		assert.ok(!ids.includes('check'), 'a component the user deleted before stays deleted');
+		assert.ok(!ids.includes('ssh'), 'a non-default component is not added to a new-install list');
+		assert.strictEqual(migrated.installed.find(e => e.id === 'schedule')?.by, 'default');
+		assert.deepStrictEqual([...(migrated.knownComponents ?? [])].sort(), [...allComponentIds()].sort());
+		// once migrated nothing changes; the same file object comes back
+		assert.strictEqual(withNewDefaultComponents(migrated, now), migrated);
+		// the user deletes Schedule: it is never added again (also after a round trip through the file)
+		const deleted = withoutInstalled(migrated, { kind: 'component', id: 'schedule' }, now);
+		const reread = parseInstalledFile(serializeInstalledFile(deleted))!;
+		assert.strictEqual(withNewDefaultComponents(reread, now), reread);
+		assert.ok(!reread.installed.some(e => e.id === 'schedule'));
+		// an existing-user list without knownComponents gets the new component too
+		const existing: IInstalledFile = { ...fileOf(allComponentIds().filter(id => id !== 'schedule')), origin: 'existing-user' };
+		assert.ok(withNewDefaultComponents(existing, now).installed.some(e => e.id === 'schedule'));
+		// a list made now already knows every component
+		const fresh = initialInstalledFile('new-install', now);
+		assert.strictEqual(withNewDefaultComponents(fresh, now), fresh);
 	});
 
 	test('withInstalled / withoutInstalled change only what is asked (and return the same file when nothing changes)', () => {

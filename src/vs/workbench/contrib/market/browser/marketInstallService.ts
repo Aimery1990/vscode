@@ -21,7 +21,7 @@ import { IWorkflowsManagerService } from '../../workflowsManager/common/workflow
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import {
 	canvasUsesComponent, decideFirstRunOrigin, fieldsUseComponent, IFirstRunSignals, IInstalledFile, IMarketItemRef, initialInstalledFile, MARKET_INSTALLED_FILE, MARKET_ROOT_ENV,
-	MARKET_SUBFOLDER, MarketFirstRunOrigin, MarketInstallSource, marketInstalledState, parseInstalledFile, serializeInstalledFile, setMarketInstaller, withInstalled, withoutInstalled
+	MARKET_SUBFOLDER, MarketFirstRunOrigin, MarketInstallSource, marketInstalledState, parseInstalledFile, serializeInstalledFile, setMarketInstaller, withInstalled, withNewDefaultComponents, withoutInstalled
 } from '../common/marketInstalled.js';
 import { IMarketComponentUsage, IMarketInstallService } from '../common/marketInstallService.js';
 
@@ -96,6 +96,12 @@ export class MarketInstallService extends Disposable implements IMarketInstallSe
 		const existing = await this._read(file);
 		if (existing) {
 			this._apply(existing);
+			// CI-179: components added to the app since this list was written (e.g. Schedule) are installed once
+			if (withNewDefaultComponents(existing) !== existing) {
+				void this.identityService.whenSignedIn()
+					.then(() => this._store.isDisposed ? undefined : this._change(f => ({ next: f, result: undefined })))
+					.catch(err => console.error('[Market] could not add the new components to the installed Apps:', err));
+			}
 		} else {
 			const origin = decideFirstRunOrigin(await this._firstRunSignals());
 			const created = initialInstalledFile(origin);
@@ -124,6 +130,7 @@ export class MarketInstallService extends Disposable implements IMarketInstallSe
 	}
 
 	private _apply(file: IInstalledFile): void {
+		file = withNewDefaultComponents(file);
 		this._file = file;
 		marketInstalledState.set(file);
 	}
@@ -157,9 +164,11 @@ export class MarketInstallService extends Disposable implements IMarketInstallSe
 		const run = async () => {
 			await this.whenLoaded();
 			const target = this.installedFile();
-			const current = (await this._read(target)) ?? this._file ?? initialInstalledFile('existing-user');
+			const read = (await this._read(target)) ?? this._file ?? initialInstalledFile('existing-user');
+			// CI-179: the newest list, with the components added to the app since it was written
+			const current = withNewDefaultComponents(read);
 			const { next, result } = change(current);
-			if (next !== current) {
+			if (next !== read) {
 				await this._write(target, next);
 			}
 			this._apply(next);

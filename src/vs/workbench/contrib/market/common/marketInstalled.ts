@@ -50,6 +50,12 @@ export interface IInstalledFile {
 	readonly installed: readonly IInstalledEntry[];
 	readonly updatedAt: string;
 	readonly origin?: MarketFirstRunOrigin;
+	/**
+	 * CI-179: every component id the list has already been checked against (see {@link withNewDefaultComponents}). A
+	 * component that is known but not installed was deleted by the user and is never added back by an update. Missing in
+	 * lists written before CI-179: they know the components of UI-153 (every component except {@link COMPONENTS_ADDED_LATER}).
+	 */
+	readonly knownComponents?: readonly string[];
 }
 
 export const MARKET_INSTALLED_FILE_VERSION = 1;
@@ -68,6 +74,15 @@ export const DEFAULT_INSTALLED_COMPONENTS: readonly ComponentType[] = [
 	'table', 'display',
 	'create_tickets', 'run_tickets', 'sub_workflow',
 	'check', 'button_group', 'schedule'
+];
+
+/**
+ * CI-179: components added to the registry after the Market list started (UI-153). An update adds them once to an
+ * existing installed.json (when they are default components, or the list was made for an existing user, who had every
+ * component), so nobody has to "Get" a new default component. Append new ones here.
+ */
+export const COMPONENTS_ADDED_LATER: readonly { readonly id: ComponentType; readonly since: string }[] = [
+	{ id: 'schedule', since: 'CI-179' }
 ];
 
 /** Every component type of the registry (all are Apps of kind `component`). */
@@ -127,11 +142,13 @@ export function parseInstalledFile(text: string | undefined): IInstalledFile | u
 			installed.push(entry);
 		}
 	}
+	const known = (raw as { knownComponents?: unknown }).knownComponents;
 	return {
 		version: MARKET_INSTALLED_FILE_VERSION,
 		installed,
 		updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
-		...(obj.origin === 'new-install' || obj.origin === 'existing-user' ? { origin: obj.origin } : {})
+		...(obj.origin === 'new-install' || obj.origin === 'existing-user' ? { origin: obj.origin } : {}),
+		...(Array.isArray(known) ? { knownComponents: known.filter((k): k is string => typeof k === 'string') } : {})
 	};
 }
 
@@ -169,7 +186,24 @@ export function initialInstalledFile(origin: MarketFirstRunOrigin, now: Date = n
 	const at = now.toISOString();
 	const ids = origin === 'new-install' ? [...DEFAULT_INSTALLED_COMPONENTS] : allComponentIds();
 	const by: MarketInstallSource = origin === 'new-install' ? 'default' : 'existing-user';
-	return { version: MARKET_INSTALLED_FILE_VERSION, installed: ids.map(id => ({ kind: 'component', id, installedAt: at, by })), updatedAt: at, origin };
+	return { version: MARKET_INSTALLED_FILE_VERSION, installed: ids.map(id => ({ kind: 'component', id, installedAt: at, by })), updatedAt: at, origin, knownComponents: allComponentIds() };
+}
+
+/**
+ * CI-179: the list with the components it does not know yet (added to the app after the list was written) installed
+ * once: a new default component always, any new component for a list made for an existing user. Afterwards every
+ * component is known, so one the user deletes later stays deleted. Returns `file` itself when nothing changes.
+ */
+export function withNewDefaultComponents(file: IInstalledFile, now: Date = new Date()): IInstalledFile {
+	const all = allComponentIds();
+	const known = new Set(file.knownComponents ?? all.filter(id => !COMPONENTS_ADDED_LATER.some(c => c.id === id)));
+	const fresh = all.filter(id => !known.has(id));
+	if (!fresh.length && file.knownComponents) {
+		return file;
+	}
+	const add = fresh.filter(id => file.origin === 'existing-user' || (DEFAULT_INSTALLED_COMPONENTS as readonly string[]).includes(id));
+	const next = withInstalled(file, add.map(id => ({ kind: 'component' as const, id })), 'default', now);
+	return { ...next, knownComponents: Array.from(new Set([...known, ...all])) };
 }
 
 /** The file with `refs` added (already installed ones are left as they are). */
