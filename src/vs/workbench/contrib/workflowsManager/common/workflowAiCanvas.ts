@@ -563,7 +563,7 @@ export interface IWorkflowEditResult {
 	/** What each operation did, in order. */
 	readonly done: string[];
 	/** The ids the new nodes / links / cards got (the AI's own id for a node when it gave one). */
-	readonly created: { readonly nodes: Record<string, string>; readonly links: string[]; readonly cards: { readonly node: string; readonly card: string; readonly title: string; readonly variable?: string }[] };
+	readonly created: { readonly nodes: Record<string, string>; readonly links: string[]; readonly cards: { readonly node: string; readonly card: string; readonly title: string; readonly variable?: string; readonly model?: string }[] };
 	/** Node ids placed automatically (no position given). */
 	readonly placed: string[];
 	/** CI-146: node ids moved down so that no two nodes overlap (a node grew when cards were added, ...). */
@@ -1156,6 +1156,15 @@ function setVariable(comp: Json, raw: unknown): void {
 	comp.outputVariableManual = true;
 }
 
+/** CI-173: set by {@link cardOpAliases} when it dropped a model the AI chose itself. */
+const MODEL_LEFT_OUT = '__modelLeftOut';
+
+/** Whether the user's quoted words name the provider or model the AI set. */
+function userNamedModel(userSaid: unknown, settings: Json): boolean {
+	const said = typeof userSaid === 'string' ? userSaid.toLowerCase() : '';
+	return !!said && [settings.targetProvider, settings.targetModel].some(v => typeof v === 'string' && v.trim() && said.includes(v.trim().toLowerCase()));
+}
+
 /**
  * CI-173: a card written the way anyagent_generate_custom_module takes it (`label`, `config`) means `title`, `settings`
  * here; the builder mixes the two up and the settings were silently dropped (an AI Prompt card without its text).
@@ -1168,10 +1177,18 @@ export function cardOpAliases(op: Json): Json {
 	if (out.title === undefined && typeof out.label === 'string') {
 		out.title = out.label;
 	}
+	// the builder often filled in a model of its own (targetProvider "openai", targetModel "gpt-4o") that the user has
+	// no credential for, and the run failed; the card keeps the user's own model unless the user named one (user_said)
+	if (isRecord(out.settings) && (out.settings.targetProvider !== undefined || out.settings.targetModel !== undefined) && !userNamedModel(out.user_said, out.settings)) {
+		const { targetProvider: _p, targetModel: _m, ...rest } = out.settings;
+		out.settings = rest;
+		out[MODEL_LEFT_OUT] = true;
+	}
 	return out;
 }
 
-function addCard(node: Json, opIn: Json, newId: (p: string) => string, i: number): { card: string; title: string; variable?: string } {
+
+function addCard(node: Json, opIn: Json, newId: (p: string) => string, i: number): { card: string; title: string; variable?: string; model?: string } {
 	const op = cardOpAliases(opIn);
 	if (node.type === 'circle') {
 		throw new EditError(`node ${String(node.id)} is a ${isStartNode(node) ? 'Start' : 'circle'} node; put cards into a step node.`);
@@ -1206,7 +1223,7 @@ function addCard(node: Json, opIn: Json, newId: (p: string) => string, i: number
 	} else {
 		pipeline.push(step);
 	}
-	return { card: String(comp.id), title, ...(comp.outputVariableName ? { variable: String(comp.outputVariableName) } : {}) };
+	return { card: String(comp.id), title, ...(comp.outputVariableName ? { variable: String(comp.outputVariableName) } : {}), ...(op[MODEL_LEFT_OUT] ? { model: 'the user\'s own model (targetProvider / targetModel left out: kept only when user_said quotes the user naming it)' } : {}) };
 }
 
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -2472,7 +2489,7 @@ export const WORKFLOW_BUILD_GUIDE = [
 	'DOCUMENTS FROM A TEMPLATE: an AI Prompt card writes the text ({"type": "prompt", "title": "Write Spec", "variable": "spec_text", "settings": {"defaultContent": "Write the requirement spec of {project}"}}), then a Create Tickets card in the same step creates the ticket: {"type": "create_tickets", "title": "Create Spec Ticket", "settings": {"wfTicketType": "<template id>", "wfTicketTitle": "...", "wfTicketParams": {"<template input>": "{spec_text}"}}}. When no existing template fits, create one first with anyagent_generate_custom_module (with an Inputs card for the values a ticket needs and an Output card for its result), then use its id. A ticket made this way must run on its own: after each save, the {variables} its template\'s runnable cards use but do not define are added to that template\'s Inputs (templates_updated / tell_the_user say so); give their values in wfTicketParams or as workflow variables of the same name.',
 	'AI AGENT CARDS (type ai_agent): only for steps that need open-ended multi-step judgement, or when the user asks for one. It gets only the tools of its permissions: settings agentTools (a new card has ["tickets.read", "tickets.create", "tickets.run", "templates.read"]) and agentScope (in a workflow node, without agentScope it works on the whole workspace). Decide what each card must read, create, change, delete or run and set agentTools in the same add_card / add_node / update_card. When the user\'s message asks for or allows an action ("create templates or tickets as needed", "delete ..."), tick that permission and give "user_said" with their words quoted. Low-risk needs (tickets.change, templates.create, templates.change) are ticked for you with the reason (permissions_granted). Deleting tickets or templates without the user\'s words: not ticked (permissions_not_granted): ask the user. Other workspaces or adding workspaces without the user\'s words: STOP and ask the user before you go on (stop_and_ask_the_user).',
 	'LIMITS: set limits that fit each task: agentMaxSteps (default 40), agentTimeLimitSec (default 1200), agentMaxTokens (default 800000) on AI Agent cards; shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs on other cards; give "limits_reason" on that card (e.g. "the goal creates 8 tickets"). The aim is a usable result, not a run that ends with nothing produced.',
-	'CARD SETTINGS TO GET RIGHT: Inputs (parameters) {"parameters": [{"name": "project", "default_value": "My Site"}]}; Output (output) {"outputSpecs": [{"name": "summary", "value": "{summary_text}"}]}; Display (display) wfDisplayValue is a Python expression: show text with an f-string, e.g. f"Created {spec_ticket}", never plain words. A later node reads a card\'s result as {variable}. AI Prompt and AI Agent cards: leave targetProvider / targetModel out (the card then uses the user\'s own model); set them only when the user names a model.',
+	'CARD SETTINGS TO GET RIGHT: Inputs (parameters) {"parameters": [{"name": "project", "default_value": "My Site"}]}; Output (output) {"outputSpecs": [{"name": "summary", "value": "{summary_text}"}]}; Display (display) wfDisplayValue is a Python expression: show text with an f-string, e.g. f"Created {spec_ticket}", never plain words. A later node reads a card\'s result as {variable}. AI Prompt and AI Agent cards: leave targetProvider / targetModel out (the card then uses the user\'s own model); on an AI Agent card they are kept only when user_said quotes the user naming that model (a person can pick another model on the card).',
 	'COVER WHAT THE USER DID NOT SAY, where it fits: a failure branch (a link with condition "fail" to a step that reports the error), a check for empty input, retries with a limit (counter + "attempt < 3" back / "attempt >= 3" out), an exit for every loop, a person approving risky or irreversible steps (an Action Buttons card: {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "..."} and links @review == \'Approve\'), timeouts on long steps, telling the user the result at the end, and steps that are safe to run again. Whether the AI may press Action Buttons is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
 	`IN THE ANSWER, under "${WHAT_I_ADDED_HEADING}": every permission ticked on an AI Agent card (permissions_granted: card, permission, why) and every limit you set (limits_set, with why); permissions_not_granted go in a separate sentence that asks the user.`
 ].join('\n');

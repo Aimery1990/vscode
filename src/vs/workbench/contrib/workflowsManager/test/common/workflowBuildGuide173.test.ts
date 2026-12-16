@@ -41,6 +41,22 @@ suite('CI-173 builder diet', () => {
 		assert.strictEqual(comp.defaultContent, 'Write about {project}');
 	});
 
+	test('a model the AI picked itself is left out; the user\'s named model is kept', () => {
+		const data = { nodes: [{ id: 'start', type: 'circle', x: 200, y: 40, width: 64, height: 64, label: 'Start' }], links: [] };
+		const mine = { type: 'ai_agent', title: 'Mine', settings: { agentGoal: 'x', targetProvider: 'openai', targetModel: 'gpt-4o' }, user_said: 'create templates as needed' };
+		const named = { type: 'ai_agent', title: 'Named', settings: { agentGoal: 'y', targetProvider: 'anthropic', targetModel: 'claude-x' }, user_said: 'use claude-x for this step' };
+		const prompt = { type: 'prompt', title: 'Prompt', settings: { defaultContent: 'z', targetProvider: 'openai' } };
+		const r = applyWorkflowEdits(data, [{ op: 'add_node', id: 'a', title: 'A', cards: [mine, named, prompt] }], { newId: p => `${p}_x` });
+		assert.ok(r.ok, r.error);
+		const comps = (r.data!.nodes.find(n => n.id === 'a')!.pipeline as { component: Record<string, unknown> }[]).map(p => p.component);
+		assert.strictEqual(comps[0].targetProvider ?? '', '');
+		assert.strictEqual(comps[0].targetModel ?? '', '');
+		assert.strictEqual(comps[1].targetModel, 'claude-x');
+		assert.match(String(r.created.cards[0].model), /user's own model/);
+		assert.strictEqual(r.created.cards[1].model, undefined);
+		assert.strictEqual(comps[2].targetProvider ?? '', '');
+	});
+
 	test('a Display card: an expression stays an expression, text with {variables} becomes an f-string', () => {
 		assert.strictEqual(displayExpression('{row_count}'), 'row_count');
 		assert.strictEqual(displayExpression('train_log[-5:]'), 'train_log[-5:]');
