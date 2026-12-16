@@ -4,6 +4,7 @@
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
@@ -90,6 +91,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		}
 		return report;
 	};
+	const schemaOf = new Map(request.tools.map(t => [t.name, t.inputSchema]));
 	const stoppedReason = (): AgentStopReason => timedOut ? 'timeout' : 'cancelled';
 
 	try {
@@ -151,7 +153,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			}
 			input += stepUsage.input;
 			output += stepUsage.output;
-			sentChars += turn.text.length + JSON.stringify(turn.toolCalls).length;
+			// CI-175: a call whose arguments could not be used is replayed as {} (its raw text is not sent again)
+			sentChars += turn.text.length + JSON.stringify(turn.toolCalls.map(c => ({ id: c.id, name: c.name, args: c.args }))).length;
 			emit({ kind: 'usage', step, usage: stepUsage, total: total() });
 			if (turn.text) {
 				finalText = turn.text;
@@ -181,17 +184,25 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			}
 
 			const results: { call: IAgentToolCall; outcome: IAgentToolOutcome }[] = [];
-			for (const call of turn.toolCalls) {
+			for (const sent of turn.toolCalls) {
 				if (cts.token.isCancellationRequested) {
 					break;
 				}
+				// CI-175: a list / object parameter sent as a JSON string is taken as the list / object (the tool's schema says which)
+				const coerced = sent.argsProblem ? undefined : coerceArgsToSchema(sent.args, schemaOf.get(sent.name));
+				const call: IAgentToolCall = coerced && coerced.args !== sent.args ? { ...sent, args: coerced.args } : sent;
 				emit({ kind: 'tool_call', step, call });
 				const start = Date.now();
 				let outcome: IAgentToolOutcome;
-				try {
-					outcome = await callbacks.invokeTool(call, cts.token);
-				} catch (err) {
-					outcome = { text: `Tool execution error: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+				if (call.argsProblem) {
+					// CI-175: arguments that are not valid JSON never run (as {} they gave misleading errors): the real cause
+					outcome = { text: toolArgsErrorForModel(call.name, call.argsProblem), isError: true };
+				} else {
+					try {
+						outcome = await callbacks.invokeTool(call, cts.token);
+					} catch (err) {
+						outcome = { text: `Tool execution error: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+					}
 				}
 				// CI-148: binary / cached data left out, long results cut with a note (a no-op on an already prepared text)
 				const prepared = prepareToolResultForModel(outcome.text, toolResultLimit);

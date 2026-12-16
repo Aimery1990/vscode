@@ -8,6 +8,7 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { AgentEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
+import { parseToolArguments } from '../../common/toolArgs.js';
 import { IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
 
 /*
@@ -173,13 +174,17 @@ export interface ILlmAdapterOptions {
 	readonly effort: AgentEffort;
 }
 
-export function parseArgs(text: string | undefined): Record<string, unknown> {
-	try {
-		const v = JSON.parse(text || '{}');
-		return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-	} catch {
-		return {};
+/**
+ * CI-175: a tool call from the argument text the model sent (`cutOff`: the provider said the output was cut off).
+ * `replay` is the argument text to keep in the conversation: the text as sent, the repaired JSON after a safe repair,
+ * or `{}` when it could not be used (the broken text is never sent back to the model; it stays in `call.argsProblem`).
+ */
+export function toolCallFromText(id: string, name: string, text: string | undefined, cutOff = false): { readonly call: IAgentToolCall; readonly replay: string } {
+	const parsed = parseToolArguments(text, cutOff);
+	if (parsed.problem) {
+		return { call: { id, name, args: {}, argsProblem: parsed.problem }, replay: '{}' };
 	}
+	return { call: { id, name, args: parsed.args }, replay: parsed.repairs.length || !(text ?? '').trim() ? JSON.stringify(parsed.args) : text! };
 }
 
 export function newCallId(prefix = 'call'): string {

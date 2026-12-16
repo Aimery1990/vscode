@@ -21,7 +21,9 @@ export interface IRecordedRequest {
 
 export type ScriptedReply =
 	| { readonly status: number; readonly error: string }
-	| { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Record<string, unknown>; readonly id?: string; readonly signature?: string }[]; readonly thinking?: string; readonly signature?: string; readonly usage?: { input: number; output: number }; readonly delayMs?: number };
+	| { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Record<string, unknown>; readonly id?: string; readonly signature?: string; /** CI-175: the argument text exactly as sent (instead of JSON of `args`) */ readonly rawArgs?: string }[]; readonly thinking?: string; readonly signature?: string; readonly usage?: { input: number; output: number }; readonly delayMs?: number; /** CI-175: the output was cut off at the output limit */ readonly cutOff?: boolean };
+
+const argText = (t: { readonly args: Record<string, unknown>; readonly rawArgs?: string }) => t.rawArgs ?? JSON.stringify(t.args);
 
 function isError(r: ScriptedReply): r is { readonly status: number; readonly error: string } {
 	return typeof (r as { status?: unknown }).status === 'number';
@@ -41,7 +43,10 @@ export function openAiChatBody(r: Exclude<ScriptedReply, { status: number }>): s
 	if (r.text) {
 		events.push({ choices: [{ index: 0, delta: { role: 'assistant', content: r.text } }] });
 	}
-	(r.tools ?? []).forEach((t, i) => events.push({ choices: [{ index: 0, delta: { tool_calls: [{ index: i, id: t.id ?? `call_${i}`, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } }] } }] }));
+	(r.tools ?? []).forEach((t, i) => events.push({ choices: [{ index: 0, delta: { tool_calls: [{ index: i, id: t.id ?? `call_${i}`, type: 'function', function: { name: t.name, arguments: argText(t) } }] } }] }));
+	if (r.cutOff) {
+		events.push({ choices: [{ index: 0, delta: {}, finish_reason: 'length' }] });
+	}
 	if (r.usage) {
 		events.push({ choices: [], usage: { prompt_tokens: r.usage.input, completion_tokens: r.usage.output } });
 	}
@@ -64,10 +69,10 @@ export function anthropicBody(r: Exclude<ScriptedReply, { status: number }>): st
 	}
 	for (const t of r.tools ?? []) {
 		events.push({ type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: t.id ?? `toolu_${i}`, name: t.name, input: {} } });
-		events.push({ type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(t.args) } });
+		events.push({ type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: argText(t) } });
 		events.push({ type: 'content_block_stop', index: i++ });
 	}
-	events.push({ type: 'message_delta', delta: { stop_reason: r.tools?.length ? 'tool_use' : 'end_turn' }, usage: { output_tokens: r.usage?.output ?? 5 } });
+	events.push({ type: 'message_delta', delta: { stop_reason: r.cutOff ? 'max_tokens' : r.tools?.length ? 'tool_use' : 'end_turn' }, usage: { output_tokens: r.usage?.output ?? 5 } });
 	events.push({ type: 'message_stop' });
 	return sse(events);
 }
@@ -92,8 +97,8 @@ export function responsesBody(r: Exclude<ScriptedReply, { status: number }>): st
 	if (r.text) {
 		output.push({ type: 'message', content: [{ type: 'output_text', text: r.text }] });
 	}
-	(r.tools ?? []).forEach((t, i) => output.push({ type: 'function_call', call_id: t.id ?? `fc_${i}`, name: t.name, arguments: JSON.stringify(t.args) }));
-	return JSON.stringify({ output, usage: { input_tokens: r.usage?.input ?? 10, output_tokens: r.usage?.output ?? 5 } });
+	(r.tools ?? []).forEach((t, i) => output.push({ type: 'function_call', call_id: t.id ?? `fc_${i}`, name: t.name, arguments: argText(t) }));
+	return JSON.stringify({ output, ...(r.cutOff ? { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } } : {}), usage: { input_tokens: r.usage?.input ?? 10, output_tokens: r.usage?.output ?? 5 } });
 }
 
 /** A scripted transport: `replies[n]` answers request n (in the format of the request's URL). */

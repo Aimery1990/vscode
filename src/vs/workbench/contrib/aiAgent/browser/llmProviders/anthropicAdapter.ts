@@ -5,7 +5,7 @@
 import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, parseArgs, postJson, readBody, SseParser } from './llmHttp.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -106,6 +106,9 @@ export class AnthropicAdapter implements ILlmAdapter {
 		let input = 0;
 		let output = 0;
 		let streamError: string | undefined;
+		// CI-175: the argument text of each tool_use block (parsed after the stream, when the stop reason is known)
+		const partialJsonOf = new Map<IBlock, string>();
+		let cutOff = false;
 		const parser = new SseParser(json => {
 			const type = json.type;
 			if (type === 'message_start') {
@@ -140,11 +143,15 @@ export class AnthropicAdapter implements ILlmAdapter {
 				}
 			} else if (type === 'content_block_stop' && current) {
 				if (current.type === 'tool_use') {
-					current.input = parseArgs(partialJson);
+					partialJsonOf.set(current, partialJson);
+					current.input = {};
 				}
 				blocks.push(current);
 				current = undefined;
 			} else if (type === 'message_delta') {
+				if ((json.delta as { stop_reason?: string } | undefined)?.stop_reason === 'max_tokens') {
+					cutOff = true;
+				}
 				const usage = json.usage as { output_tokens?: number; input_tokens?: number } | undefined;
 				output = usage?.output_tokens ?? output;
 				if (usage?.input_tokens) {
@@ -160,11 +167,12 @@ export class AnthropicAdapter implements ILlmAdapter {
 		if (streamError) {
 			throw new LlmHttpError(undefined, `Error from ANTHROPIC API: ${streamError}`);
 		}
-		const toolCalls: IAgentToolCall[] = blocks.filter(b => b.type === 'tool_use').map(b => ({
-			id: String(b.id || newCallId('toolu')),
-			name: String(b.name || ''),
-			args: (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>
-		}));
+		// CI-175: arguments that are not valid JSON are kept in the call (not run); the block is replayed with {}
+		const toolCalls: IAgentToolCall[] = blocks.filter(b => b.type === 'tool_use').map(b => {
+			const { call } = toolCallFromText(String(b.id || newCallId('toolu')), String(b.name || ''), partialJsonOf.get(b), cutOff);
+			b.input = call.args;
+			return call;
+		});
 		if (blocks.length > 0) {
 			// every block exactly as the model sent it (thinking / redacted_thinking with their signatures)
 			this.messages.push({ role: 'assistant', content: blocks });

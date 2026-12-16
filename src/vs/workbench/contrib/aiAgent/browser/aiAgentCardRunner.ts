@@ -9,6 +9,7 @@ import { AGENT_CENTRAL_TOOLS } from '../../centeredChat/common/agentCentralTools
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
+import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AI_AGENT_TRACE_RESULT_LIMIT, AiAgentScope, cutText, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, findUntouchedMissingIds, mergeAiAgentChanges, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, withOwnWorkspace } from '../common/aiAgentGuard.js';
@@ -400,8 +401,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 							step: e.step,
 							kind: e.outcome.blocked ? 'blocked' : 'tool',
 							tool: e.call.name,
-							args: cutText(maskToolText(JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args)), 1000),
-							text: cutText(e.outcome.blocked ?? e.outcome.text, AI_AGENT_TRACE_RESULT_LIMIT),
+							// CI-175: arguments that were not valid JSON: what the AI sent (the call was not run)
+							args: cutText(maskToolText(e.call.argsProblem ? e.call.argsProblem.raw : JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args)), 1000),
+							text: cutText(e.call.argsProblem ? `${toolArgsProblemSummary(e.call.argsProblem)}, so the tool was not run.\nOriginal error: ${e.call.argsProblem.parserError}` : (e.outcome.blocked ?? e.outcome.text), AI_AGENT_TRACE_RESULT_LIMIT),
 							...(e.outcome.isError && !e.outcome.blocked ? { isError: true } : {}),
 							durationMs: e.durationMs
 						});

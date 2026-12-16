@@ -6,7 +6,7 @@ import { IRequestContext } from '../../../../../base/parts/request/common/reques
 import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, imageDataUrl, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
-import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, parseArgs, readBody, SseParser } from './llmHttp.js';
+import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser } from './llmHttp.js';
 
 /*
  * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
@@ -127,7 +127,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
 		}
 		const raw = await readBody(resp, ctx.token);
-		let parsed: { output?: Record<string, unknown>[]; output_text?: string; usage?: { input_tokens?: number; output_tokens?: number } } | undefined;
+		let parsed: { output?: Record<string, unknown>[]; output_text?: string; status?: string; incomplete_details?: { reason?: string }; usage?: { input_tokens?: number; output_tokens?: number } } | undefined;
 		try {
 			parsed = JSON.parse(raw);
 		} catch {
@@ -138,6 +138,8 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		}
 		let text = '';
 		const calls: IAgentToolCall[] = [];
+		// CI-175: the reply was cut off at the output limit (tool arguments may end early)
+		const cutOff = parsed?.status === 'incomplete' && parsed.incomplete_details?.reason === 'max_output_tokens';
 		for (const item of Array.isArray(parsed?.output) ? parsed!.output! : []) {
 			if (item.type === 'message' && Array.isArray(item.content)) {
 				for (const c of item.content as { text?: string }[]) {
@@ -157,9 +159,9 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 				this.input.push(item);
 			} else if (item.type === 'function_call') {
 				const callId = String(item.call_id || item.id || newCallId());
-				const args = String(item.arguments || '{}');
-				this.input.push({ type: 'function_call', call_id: callId, name: String(item.name || ''), arguments: args });
-				calls.push({ id: callId, name: String(item.name || ''), args: parseArgs(args) });
+				const { call, replay } = toolCallFromText(callId, String(item.name || ''), typeof item.arguments === 'string' ? item.arguments : '', cutOff);
+				this.input.push({ type: 'function_call', call_id: callId, name: call.name, arguments: replay });
+				calls.push(call);
 			}
 		}
 		if (!text && typeof parsed?.output_text === 'string' && parsed.output_text) {
@@ -316,9 +318,14 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		const toolCallsMap = new Map<number, { id: string; name: string; arguments: string }>();
 		let text = '';
 		let usage: { input: number; output: number } | undefined;
+		// CI-175: "length": the reply was cut off at the output limit (tool arguments may end early)
+		let cutOff = false;
 		const parser = new SseParser(json => {
-			const choice = (json.choices as { delta?: { content?: string; reasoning_content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
+			const choice = (json.choices as { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
 			const delta = choice?.delta;
+			if (choice?.finish_reason === 'length') {
+				cutOff = true;
+			}
 			if (delta?.reasoning_content) {
 				ctx.onThinking(delta.reasoning_content);
 			}
@@ -342,10 +349,12 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		await readBody(response, ctx.token, chunk => parser.push(chunk));
 		parser.end();
 
-		const toolCalls = Array.from(toolCallsMap.values()).map(tc => ({
-			id: tc.id || newCallId(),
+		// CI-175: arguments that are not valid JSON are kept in the call (not run) and replayed as {} (never resent)
+		const parsedCalls = Array.from(toolCallsMap.values()).map(tc => toolCallFromText(tc.id || newCallId(), tc.name, tc.arguments, cutOff));
+		const toolCalls = parsedCalls.map(({ call, replay }) => ({
+			id: call.id,
 			type: 'function' as const,
-			function: { name: tc.name, arguments: tc.arguments }
+			function: { name: call.name, arguments: replay }
 		}));
 		if (toolCalls.length > 0) {
 			this.messages.push({ role: 'assistant', content: text || '', tool_calls: toolCalls });
@@ -354,7 +363,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		}
 		return {
 			text,
-			toolCalls: toolCalls.map(tc => ({ id: tc.id, name: tc.function.name, args: parseArgs(tc.function.arguments) })),
+			toolCalls: parsedCalls.map(p => p.call),
 			usage
 		};
 	}

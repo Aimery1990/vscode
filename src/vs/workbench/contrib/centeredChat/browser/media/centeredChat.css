@@ -2221,6 +2221,16 @@ Streaming & Markdown Output Styles
 	font-weight: 600;
 }
 
+/* CI-175: a failed tool row may say why it was not run: the whole reason is shown (wrapped), not cut with "…" */
+.centered-chat-progress-row.failed {
+	align-items: flex-start;
+}
+
+.centered-chat-progress-row.failed .centered-chat-progress-label {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
 .centered-chat-progress-duration {
 	flex: 0 0 auto;
 	font-variant-numeric: tabular-nums;

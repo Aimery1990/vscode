@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { IToolArgsProblem } from './toolArgs.js';
 
 /*
  * CI-140: the shared "model + tools" loop of AnyAgent (Agent Central and the AI Agent card use the same one).
@@ -28,6 +29,11 @@ export interface IAgentToolCall {
 	readonly id: string;
 	readonly name: string;
 	readonly args: Record<string, unknown>;
+	/**
+	 * CI-175: the arguments the model sent could not be used (not valid JSON, cut off, not an object): the loop does not
+	 * run the call; the model is told the real cause (toolArgsErrorForModel) and the raw text stays here for the log.
+	 */
+	readonly argsProblem?: IToolArgsProblem;
 }
 
 /** What a tool call gave back (the text the model reads). */

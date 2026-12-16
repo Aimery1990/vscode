@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AgentLoopEvent, AgentStopReason } from '../../aiAgent/common/agentLoop.js';
+import { toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 
 /*
  * UI-154 (ANYAG-0762): what an Agent Central answer is doing right now, step by step (like Claude Code).
@@ -82,6 +83,8 @@ export interface IAgentStepRow {
 	tools?: number;
 	/** A saved row: its words as they were saved. */
 	label?: string;
+	/** CI-175: tool rows that were not run: why, in plain words ("The AI's tool request was not valid JSON (…)"). */
+	reason?: string;
 }
 
 /** What is saved with a finished answer (short keys: it is stored with every answer of every chat). */
@@ -187,6 +190,9 @@ export function stepRowLabel(row: IAgentStepRow, activity?: AgentProgressActivit
 	}
 	if (row.kind === 'tool') {
 		const name = plainToolName(row.tool || '');
+		if (row.reason) {
+			return `${name}, not run: ${row.reason}`;
+		}
 		return row.state === 'blocked' ? `${name} (not run again: same read as before)` : name;
 	}
 	if (row.state === 'running') {
@@ -317,6 +323,9 @@ export class AgentCentralProgress {
 				if (row) {
 					row.state = e.outcome.blocked ? 'blocked' : e.outcome.isError ? 'failed' : 'ok';
 					row.ms = e.durationMs;
+					if (e.call.argsProblem) {
+						row.reason = toolArgsProblemSummary(e.call.argsProblem);
+					}
 				}
 				this.activity = 'waiting';
 				this.currentTool = undefined;

@@ -26,6 +26,7 @@ import { toolNotesSection, userNotesFromToolResult } from '../common/agentCentra
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
+import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
@@ -253,6 +254,19 @@ const CHAT_TOOL_TEXT_MAX = 2500;
 
 function cutForChat(text: string): string {
 	return text.length > CHAT_TOOL_TEXT_MAX ? `${text.slice(0, CHAT_TOOL_TEXT_MAX)}\n... (${text.length - CHAT_TOOL_TEXT_MAX} more characters not shown here)` : text;
+}
+
+/**
+ * CI-175: the chat block of a tool call that was not run because its arguments were not valid JSON: the plain reason,
+ * the parser's own error and what the AI sent (its beginning and its end when it is long).
+ */
+function toolArgsProblemForChat(toolId: string, problem: IToolArgsProblem): string {
+	const half = Math.floor(CHAT_TOOL_TEXT_MAX / 2);
+	const raw = problem.raw.length > CHAT_TOOL_TEXT_MAX
+		? `${problem.raw.slice(0, half)}\n... (${problem.raw.length - 2 * half} characters not shown here) ...\n${problem.raw.slice(-half)}`
+		: problem.raw;
+	const quoted = raw.split('\n').join('\n> ');
+	return `\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Not run:** ${toolArgsProblemSummary(problem)}.\n>\n> Original error: ${problem.parserError}\n>\n> **What the AI sent (${problem.length.toLocaleString('en-US')} characters):**\n> \`\`\`\`text\n> ${quoted}\n> \`\`\`\`\n\n`;
 }
 
 /** CI-140: the provider of an Agent Central model call (CI-160: also of the call that summarizes the chat). */
@@ -5329,6 +5343,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				}
 				if (e.kind === 'text_delta') {
 					onToken(e.text);
+				} else if (e.kind === 'tool_result' && e.call.argsProblem) {
+					// CI-175: the call was not run (its arguments were not valid JSON): the reason, the parser's error and what was sent
+					claimGuard.recordCall(e.call.name, e.outcome.text, true);
+					onToken(toolArgsProblemForChat(e.call.name, e.call.argsProblem));
 				} else if (e.kind === 'notice' && e.text === IMAGES_NOT_SUPPORTED_NOTICE) {
 					// UI-145: one plain sentence in the answer; the images stay in the input
 					onToken(`*${IMAGES_NOT_SUPPORTED_NOTICE}*\n\n`);
