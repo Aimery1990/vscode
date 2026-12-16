@@ -45,6 +45,7 @@ export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = 
 	anyagent_get_workflow_state: 'Checking the workflow run',
 	anyagent_resume_workflow_step: 'Continuing the workflow run',
 	anyagent_stop_workflow: 'Stopping the workflow run',
+	anyagent_read_run_log: 'Reading the run log',
 	anyagent_memory_list: 'Listing the memories',
 	anyagent_memory_read: 'Reading a memory',
 	anyagent_memory_write: 'Saving a memory',

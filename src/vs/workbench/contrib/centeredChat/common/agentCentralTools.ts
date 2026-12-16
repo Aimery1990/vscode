@@ -45,6 +45,8 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 	{ id: 'anyagent_get_workflow_state', use: 'See how a workflow run is going: status, current node, recent log lines and variables (by run_id, or the latest run of a workflow_uri).' },
 	{ id: 'anyagent_resume_workflow_step', use: 'Continue a workflow run that is paused (step mode), or press a button of an Action Buttons card the run waits at (user_input {"label": "<button>"} plus a reason). Pressing works only when the card\'s "Let the AI press these buttons" is on (the user\'s choice, default off); otherwise it is refused and you ask the user to click.' },
 	{ id: 'anyagent_stop_workflow', use: 'Stop a running, paused or daemon workflow run.' },
+	// CI-178: earlier runs and full run logs (read only)
+	{ id: 'anyagent_read_run_log', use: 'List the runs of a ticket or workflow, or read one run\'s full log (only errors, one node, text; paged).' },
 	// The Python built-ins, also callable as tools (they need no running workflow; they take workspace_uri = an absolute folder path, not a workspace code)
 	{ id: 'CREATE_TICKETS', use: 'Create one ticket from a template at a folder path (workspace_uri + target_path). Prefer anyagent_create_ticket; use this only when you already have the folder path.' },
 	{ id: 'GET_TICKET', use: 'Read ONE ticket (or one of its fields) by ID, name or path, with its folder (entityUri) and outputs.' },

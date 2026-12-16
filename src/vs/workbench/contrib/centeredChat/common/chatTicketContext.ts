@@ -103,6 +103,7 @@ const TICKET_ID_TOOLS = new Set([
 	'anyagent_move_ticket',
 	'anyagent_get_workflow',
 	'anyagent_get_workflow_context',
+	'anyagent_read_run_log',
 	'anyagent_edit_workflow'
 ]);
 

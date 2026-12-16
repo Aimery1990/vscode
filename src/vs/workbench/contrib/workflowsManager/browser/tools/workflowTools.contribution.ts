@@ -19,6 +19,8 @@ import { setAiAgentRunToolHost } from '../aiAgentRunTools.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ICredentialVaultService } from '../../../customModules/common/credentialVault.js';
 import { EditWorkflowTool, GetWorkflowContextTool, GetWorkflowTool, IWorkflowCanvasToolDeps } from './workflowCanvasTools.js';
+import { ReadRunLogTool } from './readRunLogTool.js';
+import { ITicketRunActivityService } from '../../common/ticketRunActivity.js';
 import {
 	ExecuteWorkflowTool,
 	GetWorkflowStateTool,
@@ -117,6 +119,9 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 			for (const tool of [new GetWorkflowContextTool(canvasDeps), new GetWorkflowTool(canvasDeps), new EditWorkflowTool(canvasDeps)]) {
 				registerSafe(tool.getToolData(), tool);
 			}
+			// CI-178: the runs and run logs of a ticket (read-only)
+			const readRunLogTool = new ReadRunLogTool({ resolver: ticketEngine, fileService: canvasDeps.fileService, runs: executionService, history: accessor.get(ITicketRunActivityService) });
+			registerSafe(readRunLogTool.getToolData(), readRunLogTool);
 		});
 	}
 }

@@ -45,7 +45,7 @@ export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = [
 	{
 		id: 'tickets.read', subject: 'tickets', action: 'read', label: 'Read tickets', changes: false, scoped: false,
 		help: 'The agent can look at tickets, their history, the workspace tree, workflow canvases and workflow runs of its own workspace. It changes nothing.',
-		tools: ['anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_query_workspace_tree', 'anyagent_check_ticket_relations', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'anyagent_get_workflow_state', 'anyagent_get_workflow', 'anyagent_get_workflow_context']
+		tools: ['anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_query_workspace_tree', 'anyagent_check_ticket_relations', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'anyagent_get_workflow_state', 'anyagent_get_workflow', 'anyagent_get_workflow_context', 'anyagent_read_run_log']
 	},
 	{
 		id: 'tickets.create', subject: 'tickets', action: 'create', label: 'Create tickets', changes: true, scoped: true,
