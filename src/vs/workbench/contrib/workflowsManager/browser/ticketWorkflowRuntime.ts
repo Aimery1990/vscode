@@ -18,6 +18,7 @@ import { IEntityPersistenceService, IBaseEntitySnapshot, CustomFieldType, ICusto
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
 import { browserSecretVariableNames, effectiveBrowserVariables, maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, mergeBrowserRequestHeaders, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
+import { effectiveScheduleConfig, normalizeScheduleTicketValue, pickScheduleConfig, scheduleMainOutput } from '../../customModules/common/scheduleComponent.js';
 import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
@@ -3099,6 +3100,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							break;
 						}
 
+						case 'schedule': {
+							// Schedule component (CI-179): the scheduler starts runs; in a run it only publishes its rule as a sentence
+							const scheduleConfig = effectiveScheduleConfig(pickScheduleConfig(field), normalizeScheduleTicketValue(customMetadata[fieldLabel] ?? customMetadata[field.id]));
+							stepOutput = scheduleMainOutput(scheduleConfig);
+							contextVariables[fieldLabel] = stepOutput;
+							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
+							stepDetails = { schedule: stepOutput, paused: scheduleConfig.schedulePaused === true };
+							break;
+						}
+
 						case 'check': {
 							// Check component (CI-71): resolve the value, judge it; a failed check fails the step
 							const ticketCheck = normalizeCheckTicketValue(customMetadata[fieldLabel] ?? customMetadata[field.id]);
@@ -4982,6 +4993,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					if (!shellRes.ok) {
 						throw new Error(shellRes.error || `${shellRes.shell} exited with code ${shellRes.exitCode}`);
 					}
+					break;
+				}
+				case 'schedule': {
+					// CI-179: in a node run the Schedule card only publishes its rule as a sentence (the scheduler starts runs)
+					stepOutput = scheduleMainOutput(pickScheduleConfig(field));
+					contextVariables[fieldLabel] = stepOutput;
+					contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
+					stepDetails = { schedule: stepOutput, paused: field.schedulePaused === true };
+					field.lastExecutionLog = `>>> Schedule "${fieldLabel}": ${stepOutput}`;
+					field.lastExecutionOutput = stepOutput;
 					break;
 				}
 				case 'check': {

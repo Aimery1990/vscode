@@ -61,6 +61,7 @@ import { AI_PROMPT_ICON, getComponentSpec, getNodeComponentPalette, componentTyp
 import { filterInstalledComponents } from '../../market/common/marketInstalled.js';
 import { getSubWorkflowTicketVisual } from '../../customModules/common/subWorkflowType.js';
 import { findWorkflowNameReferences } from '../../customModules/common/componentNames.js';
+import { defaultScheduleConfig, describeSchedule, pickScheduleConfig } from '../../customModules/common/scheduleComponent.js';
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { accShortenedHint } from '../../customModules/browser/componentCardStyles.js';
@@ -6042,7 +6043,8 @@ export class WorkflowEditor extends EditorPane {
 			get_tickets: { label: 'GET TICKETS', icon: Codicon.search, color: '#60a5fa', bg: 'rgba(59, 130, 246, 0.16)', border: 'rgba(96, 165, 250, 0.45)' },
 			display: { label: 'DISPLAY', icon: Codicon.eye, color: '#f472b6', bg: 'rgba(236, 72, 153, 0.16)', border: 'rgba(244, 114, 182, 0.45)' },
 			parameters: { label: 'INPUTS', icon: Codicon.symbolVariable, color: '#c084fc', bg: 'rgba(168, 85, 247, 0.16)', border: 'rgba(192, 132, 252, 0.45)' },
-			output: { label: 'OUTPUT', icon: Codicon.output, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', border: 'rgba(52, 211, 153, 0.45)' }
+			output: { label: 'OUTPUT', icon: Codicon.output, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', border: 'rgba(52, 211, 153, 0.45)' },
+			schedule: { label: 'SCHEDULE', icon: Codicon.clock, color: '#38bdf8', bg: 'rgba(14, 165, 233, 0.16)', border: 'rgba(56, 189, 248, 0.45)' }
 		};
 		const compMeta = comp ? compMetaMap[comp.type] : undefined;
 
@@ -6121,6 +6123,12 @@ export class WorkflowEditor extends EditorPane {
 				case 'http_request': {
 					metadataLabel = 'API Endpoint';
 					metadataValue = comp.httpUrl ? `[${(comp.httpMethod || 'GET').toUpperCase()}] ${comp.httpUrl}` : '(no URL configured)';
+					break;
+				}
+				case 'schedule': {
+					// CI-179: the rule in one sentence on the node
+					metadataLabel = comp.schedulePaused ? 'Schedule (off)' : 'Schedule';
+					metadataValue = describeSchedule(pickScheduleConfig(comp));
 					break;
 				}
 				case 'shell': {
@@ -21362,6 +21370,8 @@ export class WorkflowEditor extends EditorPane {
 				return `${varName} = ${title} (git ${comp.gitCommand || 'status'})`;
 			case 'shell':
 				return `${varName} = ${title} (${comp.shellType || 'shell'} script)`;
+			case 'schedule':
+				return `${varName} = ${describeSchedule(pickScheduleConfig(comp))}${comp.schedulePaused ? ' (off)' : ''}`;
 			case 'python':
 				return `${varName} = ${title} (Python Script)`;
 			default:
@@ -21591,7 +21601,8 @@ export class WorkflowEditor extends EditorPane {
 			http_request: 'API Request',
 			git: 'Git',
 			button_group: 'Review',
-			python: 'Python Script'
+			python: 'Python Script',
+			schedule: 'Schedule'
 		};
 
 		const baseLabel = defaultLabels[compType] || compType;
@@ -21664,7 +21675,9 @@ export class WorkflowEditor extends EditorPane {
 			wfTicketTarget: '',
 			wfTicketStatus: '',
 			wfTicketParams: {},
-			wfDisplayValue: ''
+			wfDisplayValue: '',
+			// CI-179: a new Schedule runs every day at 09:00
+			...(compType === 'schedule' ? defaultScheduleConfig() : {})
 		};
 
 		const newStep: INodePipelineStep = {

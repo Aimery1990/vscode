@@ -83,6 +83,8 @@ import { checkTicketAttachments, readTicketAttachmentManifest, withTicketAttachm
 import { attachmentTamperTooltip, IAttachmentManifest } from '../common/ticketAttachmentIntegrity.js';
 import { clampFocusSelection, findFocusRestoreIndex, focusKindOf, focusOrdinalOf, IEditableFocusKey, IFocusTargetInfo, isStrayKeyboardClick, TICKET_PAGE_DESTRUCTIVE_BUTTON_SELECTOR, wasFocusedByTab } from '../common/ticketPageFocus.js';
 import { TicketMentionController } from './ticketMentionChips.js';
+import { effectiveScheduleConfig, IScheduleComponentConfig, normalizeScheduleTicketValue, parseScheduleStateFile, pickScheduleConfig, SCHEDULE_STATE_FILE_NAME, scheduleOwnSettings, scheduleStateKey } from '../../customModules/common/scheduleComponent.js';
+import { renderScheduleConfigForm, renderScheduleStatusView } from '../../customModules/browser/scheduleComponentView.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
 import { AI_AGENT_SETTINGS_TITLE, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
@@ -391,6 +393,8 @@ interface IEditorParts {
 	httpCardMount?: HTMLElement;
 	checkCardMount?: HTMLElement;
 	checkPrimitiveCards?: HTMLElement[];
+	scheduleCardMount?: HTMLElement;
+	schedulePrimitiveCards?: HTMLElement[];
 	ignoredFailureNote?: HTMLElement;
 	sshPrimitiveCards?: HTMLElement[];
 	statusLifecycleInfoBtn?: HTMLButtonElement;
@@ -448,7 +452,7 @@ const SHOW_TICKET_INSTRUCTIONS = false;
 type EditorPartRole = keyof IEditorParts;
 
 /** Roles that keep every element built for them (in build order). */
-const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'httpPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'aiAgentPrimitiveCards', 'checkPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
+const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'httpPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'aiAgentPrimitiveCards', 'checkPrimitiveCards', 'schedulePrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
 
 const partRolesOf = new WeakMap<Element, readonly EditorPartRole[]>();
 const builtParts = new WeakMap<Element, IEditorParts>();
@@ -3839,6 +3843,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._hydrateAiAgentPrimitiveCards();
 		this._hydrateHttpPrimitiveCards();
 		this._hydrateCheckPrimitiveCards();
+		this._hydrateSchedulePrimitiveCards();
 		this._syncButtonGroupDecisionState();
 		this._renderBrowserCredentialNames();
 		this._appendWorkflowRuntimeBlocks(mod);
@@ -4124,6 +4129,7 @@ export class EntityDetailEditor extends EditorPane {
 			this._hydrateAiAgentPrimitiveCards();
 			this._hydrateHttpPrimitiveCards();
 			this._hydrateCheckPrimitiveCards();
+			this._hydrateSchedulePrimitiveCards();
 			this._syncButtonGroupDecisionState();
 			this._renderBrowserCredentialNames();
 			this._applyAttachmentTamperMarks();
@@ -20173,6 +20179,62 @@ ${rawErr}
 		}
 	}
 
+	/**
+	 * Schedule cards (CI-179): the settings form (the ticket's own settings win over the template; only what differs is
+	 * kept on the ticket) and the card's last output from `.agents/schedule_state.json`, redrawn when that file changes
+	 * and every 30 seconds (the "Next run" moves on).
+	 */
+	private _hydrateSchedulePrimitiveCards(): void {
+		if (!this._container || !this._entityUri) { return; }
+		const ticketFolder = this._entityUri.path.endsWith('.md') ? ticketFolderOfFile(this._entityUri) : this._entityUri;
+		const stateUri = URI.joinPath(ticketFolder, '.agents', SCHEDULE_STATE_FILE_NAME);
+		const cards = Array.from((this._pageParts.schedulePrimitiveCards ?? [])) as HTMLElement[];
+		for (const card of cards) {
+			const fieldKey = card.getAttribute('data-field-key') || '';
+			const fieldId = card.getAttribute('data-field-id') || '';
+			const mount = partsOf(card).scheduleCardMount as HTMLElement | null;
+			if (!mount || !fieldKey) { continue; }
+			clearNode(mount);
+			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
+			const templateConfig = pickScheduleConfig(schemaField);
+			let ticketConfig: IScheduleComponentConfig = normalizeScheduleTicketValue(card.getAttribute('data-schedule-json') || '') ?? {};
+			const effective = () => effectiveScheduleConfig(templateConfig, ticketConfig);
+			const stateKey = scheduleStateKey(schemaField?.id || fieldId || fieldKey);
+
+			const settings = append(mount, accSection('schedule-card-section', ...accSectionHeader('When it runs')));
+			const outputBody = $('div.schedule-status-mount');
+			const showStatus = async () => {
+				let text: string | undefined;
+				try {
+					text = (await this._fileService.readFile(stateUri)).value.toString();
+				} catch {
+					text = undefined;
+				}
+				renderScheduleStatusView(outputBody, effective(), parseScheduleStateFile(text).cards[stateKey], Date.now());
+			};
+			renderScheduleConfigForm(settings, effective(), next => {
+				ticketConfig = scheduleOwnSettings(templateConfig, next);
+				const str = JSON.stringify(ticketConfig);
+				card.setAttribute('data-schedule-json', str);
+				if (!this._isPreviewMode) {
+					void this._persistCustomFieldQuietly(fieldKey, str);
+				}
+				void showStatus();
+			}, { readOnly: this._isPreviewMode });
+			append(mount, accDivider());
+			append(mount, accSection('acc-output-section schedule-output-section', ...accSectionHeader('Output'), outputBody));
+			void showStatus();
+			const listener = this._fileService.onDidFilesChange(e => {
+				if (e.contains(stateUri)) {
+					void showStatus();
+				}
+			});
+			const win = getWindow(card);
+			const timer = win.setInterval(() => { void showStatus(); }, 30000);
+			this._mediaCleanupFns.push(() => { listener.dispose(); win.clearInterval(timer); });
+		}
+	}
+
 	/** Git component cards (CI-24): settings form (ticket values win over the template), Run button, last result. */
 	private _hydrateGitPrimitiveCards(): void {
 		if (!this._container) { return; }
@@ -26178,6 +26240,18 @@ ${rawErr}
 						accFrame.subline,
 						accDivider(),
 						part('shellCardMount', $('div.shell-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' })),
+						accFrame.footer
+					))));
+				} else if (fType === 'schedule') {
+					// Schedule card (CI-179): times / repeat / days / On-Off, the rule as a sentence and its last output (next run,
+					// last run, missed / skipped); hydrated by _hydrateSchedulePrimitiveCards
+					const scheduleStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
+					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'schedule', title: k, typeLabel: 'Schedule', actions: stepBadge() });
+					customFieldsContent.push(part(['sectionCards', 'schedulePrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card schedule-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'schedule', 'data-schedule-json': textOf(scheduleStored) },
+						accFrame.header,
+						accFrame.subline,
+						accDivider(),
+						part('scheduleCardMount', $('div.schedule-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' })),
 						accFrame.footer
 					))));
 				} else if (fType === 'check') {

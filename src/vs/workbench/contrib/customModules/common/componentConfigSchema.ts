@@ -6,6 +6,7 @@ import { aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
 import { findPlaintextBrowserCredentials, normalizeBrowserCredentials } from './browserCredentials.js';
 import { ConfigPropRole, IComponentConfigProp, getComponentProps, getComponentSpec } from './componentRegistry.js';
 import { IGitComponentConfig, validateGitConfig } from './gitComponent.js';
+import { scheduleConfigProblems } from './scheduleComponent.js';
 import { IShellComponentConfig, validateShellConfig } from './shellComponent.js';
 
 /*
@@ -145,6 +146,15 @@ export function validateComponentConfig(type: string, config: Readonly<Record<st
 		for (const problem of validateShellConfig(config as IShellComponentConfig, false)) {
 			if (!errors.some(e => e.prop === problem.prop)) {
 				errors.push({ code: problem.code, prop: problem.prop, message: `'${label}.${problem.prop}': ${problem.message}` });
+			}
+		}
+	}
+
+	if (spec.type === 'schedule') {
+		// CI-179: times of day, weekdays / month days / date for the chosen repeat (only what was given is checked here)
+		for (const problem of scheduleConfigProblems(config)) {
+			if (!errors.some(e => e.prop === problem.prop) && (config[problem.prop] !== undefined || options.checkRequired !== false)) {
+				errors.push({ code: 'invalidValue', prop: problem.prop, message: `'${label}.${problem.prop}': ${problem.message}` });
 			}
 		}
 	}

@@ -57,6 +57,7 @@ export type CustomFieldType =
 	| 'http_request'
 	| 'shell'
 	| 'check'
+	| 'schedule'
 	| 'sub_workflow'
 	| 'ai_agent';
 
@@ -729,6 +730,16 @@ export interface ICustomField {
 		max?: number;
 		maxInclusive?: boolean;
 	};
+	/**
+	 * Schedule component (CI-179): times of day ("HH:MM"), repeat (once / daily / weekly / monthly), the date (once),
+	 * weekdays ("mon".."sun", weekly), days of the month ("1".."31", monthly) and the On / Off switch (paused).
+	 */
+	scheduleTimes?: string[];
+	scheduleRepeat?: 'once' | 'daily' | 'weekly' | 'monthly';
+	scheduleDate?: string;
+	scheduleWeekdays?: string[];
+	scheduleMonthDays?: string[];
+	schedulePaused?: boolean;
 	/** Check component: result of the last run (passed, actual value, expected condition, error). */
 	checkLastResult?: { passed: boolean; actual: string; expected: string; error?: string; at?: string; durationMs?: number };
 	defaultUrl?: string;

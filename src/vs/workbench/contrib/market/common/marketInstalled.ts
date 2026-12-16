@@ -59,7 +59,7 @@ export const MARKET_INSTALLED_FILE = 'installed.json';
 /** Env var that replaces the Market folder (tests run on a temporary folder and never touch the real file). */
 export const MARKET_ROOT_ENV = 'ANYAGENT_MARKET_ROOT';
 
-/** The 24 components a new install starts with (design_market.md section 3); the other 13 are in the Market for Get. */
+/** The 25 components a new install starts with (design_market.md section 3; CI-179 adds Schedule); the other 13 are in the Market for Get. */
 export const DEFAULT_INSTALLED_COMPONENTS: readonly ComponentType[] = [
 	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'date_range', 'dynamic_list', 'attachment',
 	'parameters', 'output',
@@ -67,7 +67,7 @@ export const DEFAULT_INSTALLED_COMPONENTS: readonly ComponentType[] = [
 	'python', 'shell', 'http_request',
 	'table', 'display',
 	'create_tickets', 'run_tickets', 'sub_workflow',
-	'check', 'button_group'
+	'check', 'button_group', 'schedule'
 ];
 
 /** Every component type of the registry (all are Apps of kind `component`). */

@@ -25,12 +25,12 @@ suite('marketInstalled (UI-153: every component is an App)', () => {
 		setMarketInstaller(undefined);
 	});
 
-	test('24 default components + 13 in the Market = every registry component', () => {
-		assert.strictEqual(DEFAULT_INSTALLED_COMPONENTS.length, 24);
-		assert.strictEqual(new Set(DEFAULT_INSTALLED_COMPONENTS).size, 24);
+	test('25 default components (CI-179: Schedule) + 13 in the Market = every registry component', () => {
+		assert.strictEqual(DEFAULT_INSTALLED_COMPONENTS.length, 25);
+		assert.strictEqual(new Set(DEFAULT_INSTALLED_COMPONENTS).size, 25);
 		const all = allComponentIds();
 		assert.strictEqual(all.length, getAllComponentSpecs().length);
-		assert.strictEqual(all.length, 37);
+		assert.strictEqual(all.length, 38);
 		assert.ok(DEFAULT_INSTALLED_COMPONENTS.every(t => all.includes(t)));
 		const market = all.filter(t => !(DEFAULT_INSTALLED_COMPONENTS as readonly string[]).includes(t)).sort();
 		assert.deepStrictEqual(market, ['browser', 'datetime', 'datetime_range', 'get_outputs', 'get_ticket', 'get_tickets', 'git', 'media_player', 'ssh', 'time', 'time_range', 'tts', 'voice_note']);
@@ -46,7 +46,7 @@ suite('marketInstalled (UI-153: every component is an App)', () => {
 		assert.strictEqual(decideFirstRunOrigin({ ...none, workspaces: undefined }), 'existing-user');
 	});
 
-	test('the first installed list: defaults for a new install, all 37 for an existing user', () => {
+	test('the first installed list: defaults for a new install, all 38 for an existing user', () => {
 		const now = new Date('2026-12-15T10:00:00.000Z');
 		const fresh = initialInstalledFile('new-install', now);
 		assert.deepStrictEqual(fresh.installed.map(e => e.id), [...DEFAULT_INSTALLED_COMPONENTS]);
@@ -92,7 +92,7 @@ suite('marketInstalled (UI-153: every component is an App)', () => {
 		assert.ok(!state.isComponentInstalled('browser'));
 		assert.ok(state.isComponentInstalled('PYTHON '), 'type ids are matched like the registry does');
 		assert.ok(state.isComponentInstalled('no_such_type'), 'unknown types are never hidden');
-		assert.strictEqual(state.installedComponents().length, 24);
+		assert.strictEqual(state.installedComponents().length, 25);
 		assert.strictEqual(state.notInstalledComponents().length, 13);
 		state.set(fileOf(DEFAULT_INSTALLED_COMPONENTS));
 		assert.strictEqual(fired, 1, 'the same list again is no change');

@@ -4986,7 +4986,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				}
 				const isDirectComponentStep = stepComp && (
 					step.type === 'component' ||
-					['parameters', 'output', 'prompt', 'ai_agent', 'table', 'browser', 'tts', 'media_player', 'voice_note', 'ssh', 'git', 'shell', 'python', 'http_request', 'button_group', 'check'].includes(stepComp.type)
+					['parameters', 'output', 'prompt', 'ai_agent', 'table', 'browser', 'tts', 'media_player', 'voice_note', 'ssh', 'git', 'shell', 'python', 'http_request', 'button_group', 'check', 'schedule'].includes(stepComp.type)
 				);
 				const isRunTicketStep = step.type === 'run_ticket' || step.type === 'run_tickets' || step.type === 'RUN_TICKETS' || step.type === 'runTickets';
 				const isCallFnStep = step.type === 'call_function' || step.type === 'custom_code' || (step.expression && this._isFunctionCallExpression(step.expression));

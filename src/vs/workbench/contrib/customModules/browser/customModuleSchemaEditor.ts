@@ -103,6 +103,8 @@ import { offerWorkspaceUpdates } from './templateSavedWorkspaces.js';
 import { createSavedWorkspacesPanel } from './templateSavedWorkspacesPanel.js';
 import { showTemplateMergePanel } from '../../workspacesExplorer/browser/templateMergePanel.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
+import { renderScheduleConfigForm, renderScheduleStatusView } from './scheduleComponentView.js';
+import { describeSchedule, IScheduleCardState, parseScheduleStateFile, pickScheduleConfig, SCHEDULE_STATE_FILE_NAME, scheduleStateKey } from '../common/scheduleComponent.js';
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
@@ -4335,6 +4337,43 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							this._persistCurrentModule().catch(() => { });
 						}
 					}, { tokens: checkTokens });
+				}
+
+				// Schedule settings (CI-179): times, repeat, days, On / Off, the rule as a sentence; in a workflow node also
+				// the card's last output (next run, last run, missed / skipped) from the workflow's schedule_state.json
+				if (field.type === 'schedule') {
+					const scheduleBox = append(fieldCard, $('.schedule-schema-config.acc-panel'));
+					append(scheduleBox, ...accSectionHeader('Schedule', { subtitle: isFlowchartNodeMode ? 'Runs this workflow by itself at these times, like pressing Run.' : 'Runs each ticket of this template by itself at these times, like pressing Run.' }));
+					const statusMount = $('div.schedule-status-mount');
+					const showStatus = async () => {
+						const folder = isFlowchartNodeMode ? input.workspaceUri : undefined;
+						let state: IScheduleCardState | undefined;
+						if (folder && input.nodeId) {
+							try {
+								const text = (await this._instantiationService.invokeFunction(accessor => accessor.get(IFileService).readFile(URI.joinPath(folder, '.agents', SCHEDULE_STATE_FILE_NAME)))).value.toString();
+								state = parseScheduleStateFile(text).cards[scheduleStateKey(field.id || field.label, input.nodeId)];
+							} catch {
+								state = undefined;
+							}
+						}
+						renderScheduleStatusView(statusMount, pickScheduleConfig(field), state, Date.now());
+					};
+					renderScheduleConfigForm(scheduleBox, pickScheduleConfig(field), next => {
+						field.scheduleTimes = next.scheduleTimes ?? [];
+						field.scheduleRepeat = next.scheduleRepeat ?? 'daily';
+						field.scheduleDate = next.scheduleDate;
+						field.scheduleWeekdays = next.scheduleWeekdays ?? [];
+						field.scheduleMonthDays = next.scheduleMonthDays ?? [];
+						field.schedulePaused = next.schedulePaused === true;
+						this._syncDraft();
+						if (!isFlowchartNodeMode) {
+							this._persistCurrentModule().catch(() => { });
+						}
+						void showStatus();
+					});
+					append(scheduleBox, ...accSectionHeader('Output'));
+					append(scheduleBox, statusMount);
+					void showStatus();
 				}
 
 				// SSH Terminal settings (UI-71): host, port, user / password (credential pickers), folder, commands, output lines.
@@ -10750,6 +10789,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									};
 								} else if (f.type === 'git') {
 									val = f.gitLastResult ? gitMainOutput(f.gitLastResult) : (f.gitRemoteUrl || '');
+								} else if (f.type === 'schedule') {
+									val = describeSchedule(pickScheduleConfig(f));
 								} else if (f.type === 'shell') {
 									val = f.shellLastResult ? shellMainOutput(f.shellLastResult) : '';
 								} else if (['create_tickets', 'run_tickets', 'get_outputs', 'get_ticket', 'get_tickets', 'display', 'sub_workflow'].includes(f.type)) {
@@ -17394,6 +17435,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				subProps['tableName'] = f.tableDbTableName || '';
 			} else if (f.type === 'git') {
 				valToInsert = (f.gitRemoteUrl || '').trim();
+			} else if (f.type === 'schedule') {
+				valToInsert = describeSchedule(pickScheduleConfig(f));
 			} else if (f.type === 'shell') {
 				valToInsert = f.shellLastResult ? shellMainOutput(f.shellLastResult).trim() : '';
 			} else {
@@ -18301,6 +18344,8 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 						lines.push(`- **${key}**: \`${String(v)}\``);
 					}
 				}
+			} else if (f.type === 'schedule') {
+				lines.push(`- **Schedule**: ${describeSchedule(pickScheduleConfig(f))}${f.schedulePaused ? ' (off)' : ''}`);
 			} else if (f.type === 'shell') {
 				lines.push(`- **Shell**: \`${f.shellType || 'default'}\``);
 				lines.push(`- **Working directory**: \`${f.shellCwd || '(workspace folder)'}\``);

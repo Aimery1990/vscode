@@ -913,6 +913,63 @@ export const COMPONENT_SPECS = {
 		templatePalette: { defaultName: 'Check' }
 	},
 
+	schedule: {
+		type: 'schedule',
+		displayName: 'Schedule (Timer)',
+		icon: Codicon.clock,
+		category: 'input',
+		usableIn: ['ticket', 'node'],
+		ai: 'exposed',
+		purpose: 'Runs its ticket or workflow by itself at set times, like pressing Run.',
+		description: 'Runs the ticket (or the workflow it is in) by itself at the set times while AnyAgent is open, like pressing Run. No cron: scheduleTimes ["HH:MM"], scheduleRepeat once | daily | weekly | monthly, scheduleWeekdays ["mon".."sun"] (weekly), scheduleMonthDays ["1".."31"] (monthly; a missing day runs on the month\'s last day), scheduleDate "YYYY-MM-DD" (once). Example: {scheduleTimes: ["09:00"], scheduleRepeat: "weekly", scheduleWeekdays: ["mon", "thu"]}.',
+		runtime: 'A scheduler in the app starts the ticket run at each set time (recorded as run by Schedule). Missed times (app closed, computer asleep) are not made up; a time that comes while the ticket still runs is skipped. In a run the card does nothing and publishes the rule as a sentence.',
+		props: [
+			{ name: 'scheduleTimes', kind: 'stringArray', required: true, ticketValue: true, description: 'Times of day, 24-hour "HH:MM", local time.' },
+			{ name: 'scheduleRepeat', kind: 'string', enum: ['once', 'daily', 'weekly', 'monthly'], default: 'daily', ticketValue: true, description: 'How often.' },
+			{ name: 'scheduleWeekdays', kind: 'stringArray', ticketValue: true, description: 'weekly: days, e.g. ["mon", "thu"].' },
+			{ name: 'scheduleMonthDays', kind: 'stringArray', ticketValue: true, description: 'monthly: days of the month, e.g. ["1", "15"].' },
+			{ name: 'scheduleDate', kind: 'string', ticketValue: true, description: 'once: the date, "YYYY-MM-DD".' },
+			{ name: 'schedulePaused', kind: 'boolean', default: false, ticketValue: true, description: 'true: the schedule is off.' }
+		],
+		outputs: [
+			{ name: '{var}', type: 'string', when: 'both', description: 'the rule as a sentence', example: '"Every Mon and Thu at 09:00"' },
+			{ name: '{Label}', type: 'string', when: 'both', description: 'same value in Python, by the card title' }
+		],
+		example: {
+			id: 'schedule_1',
+			label: 'Schedule',
+			type: 'schedule',
+			scheduleTimes: ['09:00', '18:00'],
+			scheduleRepeat: 'weekly',
+			scheduleWeekdays: ['mon', 'thu']
+		},
+		notes: [
+			'Put it first. One Schedule card is enough; it runs the whole ticket or workflow.',
+			'Times use this computer\'s time zone; runs happen only while AnyAgent is open.'
+		],
+		help: {
+			badge: 'Triggers & Timing',
+			summary: 'Makes the ticket (or the workflow it is in) run by itself at set times, like pressing Run. Pick times, pick how often, done. The card shows the rule in plain words, the next run, the last run and any missed or skipped time.',
+			designerConfig: [
+				{ name: 'Times', desc: 'One or more times of day (hour and minute). "+ Add time" adds one.' },
+				{ name: 'Repeat', desc: 'Only once (pick a date), Every day, Every week (tick the days) or Every month (tick the days of the month; a month without that day runs on its last day).' },
+				{ name: 'On / Off', desc: 'Off: it never runs until you turn it on again.' }
+			],
+			headline: 'How a Schedule Starts Runs',
+			steps: [
+				{ step: '1. Watch', detail: 'While AnyAgent is open, the app checks every Schedule card in your managed workspaces (one window does it, so nothing starts twice).' },
+				{ step: '2. Start', detail: 'At a set time the ticket runs exactly as if Run was pressed; the run history shows "Schedule" as who started it.' },
+				{ step: '3. Missed / skipped', detail: 'A time that passed while AnyAgent was closed or the computer was asleep is not made up ("Missed: ..."). A time that comes while the ticket still runs is skipped ("Skipped: still running").' }
+			],
+			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
+			downstreamPassing: 'Later cards read the rule as a sentence, e.g. "Every Mon and Thu at 09:00".',
+			syntaxExamples: ['{schedule}', 'TICKET_CONTEXT["Schedule"]'],
+			tips: ['Times use this computer\'s time zone.', 'To stop it for a while, turn it Off instead of deleting it.']
+		},
+		templatePalette: { defaultName: 'Schedule' },
+		nodePalette: { label: 'Schedule', accent: '#38bdf8', icon: Codicon.clock, tooltip: 'Runs this workflow by itself at set times.' }
+	},
+
 	python: {
 		type: 'python',
 		displayName: 'Python (Code Automation)',
@@ -2018,7 +2075,7 @@ export type ComponentType = keyof typeof COMPONENT_SPECS;
 
 /** Components of the template designer / Freestyle toolbox ("Base Primitives"); shown alphabetically by label (UI-72). Every entry needs `templatePalette`. */
 export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
-	'parameters', 'prompt', 'ai_agent', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'check', 'python', 'http_request', 'table', 'output',
+	'parameters', 'prompt', 'ai_agent', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'check', 'schedule', 'python', 'http_request', 'table', 'output',
 	'create_tickets', 'run_tickets', 'get_outputs', 'display', 'sub_workflow', 'ssh',
 	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range',
 	'dynamic_list', 'attachment', 'button_group'
@@ -2027,7 +2084,7 @@ export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
 /** Components of the workflow editor "Node Components" palette; shown alphabetically by label (UI-72). Every entry needs `nodePalette`. */
 export const NODE_PALETTE_ORDER: readonly ComponentType[] = [
 	'parameters', 'output', 'python', 'create_tickets', 'run_tickets', 'get_outputs', 'get_tickets', 'display',
-	'prompt', 'ai_agent', 'table', 'browser', 'tts', 'media_player', 'voice_note', 'ssh', 'shell', 'http_request', 'git', 'button_group'
+	'prompt', 'ai_agent', 'table', 'browser', 'tts', 'media_player', 'voice_note', 'ssh', 'shell', 'http_request', 'git', 'button_group', 'schedule'
 ];
 
 /** Help of a Reusable Class instance (a Container bound to a composite class); not a component type of its own. */

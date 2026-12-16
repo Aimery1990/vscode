@@ -47,8 +47,9 @@ export const FAILING_TOOLTIP_CAP = 5;
  * - `Workflow`: a workflow (RUN_TICKETS, a Run Ticket node, CREATE_TICKETS with auto run).
  * CI-131: Depends On (CI-59) and Follow Children (CI-62) never change a Status. CI-132: they may start a run (Run
  * After Dependencies / Run After Children), recorded as `Workflow` named "after <ID> finished".
+ * - `Schedule` (CI-179): a Schedule card started it at its set time (name: the card and the time).
  */
-export type TicketRunBy = 'User' | 'AI Agent' | 'Workflow';
+export type TicketRunBy = 'User' | 'AI Agent' | 'Workflow' | 'Schedule';
 
 /** Who started a run: {@link TicketRunBy} plus an optional name (the AI agent's or the workflow's). */
 export interface ITicketRunOrigin {

@@ -150,7 +150,7 @@ export function aiWorkflowCardTypes(): string[] {
 
 const NODE_CARD_TYPES = [
 	'parameters', 'output', 'python', 'shell', 'http_request', 'prompt', 'ai_agent', 'browser', 'git', 'ssh', 'button_group',
-	'sub_workflow', 'table', 'tts', 'display', 'run_tickets', 'create_tickets', 'get_outputs', 'get_ticket', 'get_tickets'
+	'sub_workflow', 'table', 'tts', 'display', 'run_tickets', 'create_tickets', 'get_outputs', 'get_ticket', 'get_tickets', 'schedule'
 ];
 
 /** Cards that run as a built-in Python call (their step carries the call; see the canvas' `_syncComponentStepMetadata`). */
@@ -902,6 +902,7 @@ function cardDefaults(type: string, newId: (p: string) => string): Json {
 		case 'create_tickets': return { wfTicketType: '', wfTicketTitle: 'New Ticket', wfTicketPath: '.', wfTicketParams: {} };
 		case 'run_tickets': case 'get_outputs': case 'get_ticket': return { wfTicketTarget: '', wfTicketParams: {} };
 		case 'display': return { wfDisplayValue: '' };
+		case 'schedule': return { scheduleTimes: ['09:00'], scheduleRepeat: 'daily', scheduleWeekdays: [], scheduleMonthDays: [], schedulePaused: false };
 		default: return {};
 	}
 }

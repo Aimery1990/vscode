@@ -6,6 +6,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { CustomFieldType, IActionButton, ICompositeComponent, ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import { COMPONENT_SPECS, IComponentSpec, TEMPLATE_PALETTE_ORDER } from './componentRegistry.js';
 import { sortByComponentLabel } from './componentSort.js';
+import { defaultScheduleConfig } from './scheduleComponent.js';
 import { filterInstalledComponents } from '../../market/common/marketInstalled.js';
 
 /**
@@ -159,6 +160,16 @@ export function createComponentField(item: IComponentPaletteItem, fields: readon
 			field.checkMode = 'text';
 			field.checkCriteria = { conditions: [{ op: 'contains', value: '', ignoreCase: true }] };
 			break;
+		case 'schedule': {
+			// CI-179: every day at 09:00, on
+			const schedule = defaultScheduleConfig();
+			field.scheduleTimes = schedule.scheduleTimes;
+			field.scheduleRepeat = schedule.scheduleRepeat;
+			field.scheduleWeekdays = schedule.scheduleWeekdays;
+			field.scheduleMonthDays = schedule.scheduleMonthDays;
+			field.schedulePaused = false;
+			break;
+		}
 		case 'python':
 			field.pythonPath = '';
 			field.pythonEnvMode = 'existing';
