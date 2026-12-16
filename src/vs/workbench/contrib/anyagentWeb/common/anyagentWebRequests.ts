@@ -11,6 +11,8 @@
  * CI-162: `memory.list` reads the long-term memories (User + current workspace) and `memory.delete` deletes one of
  * them (the user's own notes, like the desktop Memory panel's Delete; never a ticket or template); `memory.undo` undoes a
  * memory change the AI made in a web chat answer (the chat's "Memory updated" line, like its Undo on the desktop).
+ * UI-156: `chat.list` lists the Agent Central chats of this computer and `chat.open` reads one (read only); `chat.send`
+ * with a `session_id` continues that chat.
  */
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
@@ -18,7 +20,7 @@ import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplor
 import { describeRunFolder } from '../../workflowsManager/common/workflowRunFolder.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'memory.list', 'memory.delete', 'memory.undo'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'memory.list', 'memory.delete', 'memory.undo'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -32,6 +34,9 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
 	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string }
 	| { readonly kind: 'chatPoll'; readonly sessionId: string; readonly after?: string }
+	/** UI-156: the chats of this computer, and the messages of one (the newest `limit` before the message `before`) */
+	| { readonly kind: 'chatList' }
+	| { readonly kind: 'chatOpen'; readonly sessionId: string; readonly before?: string; readonly limit?: number }
 	| { readonly kind: 'memoryList' }
 	| { readonly kind: 'memoryDelete'; readonly scope: 'user' | 'workspace'; readonly name: string }
 	| { readonly kind: 'memoryUndo'; readonly sessionId: string; readonly messageId: string; readonly index: number }
@@ -114,6 +119,19 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: 'session_id is missing.' };
 			}
 			return { kind: 'chatPoll', sessionId, after: str(p.after) };
+		}
+		case 'chat.list':
+			return { kind: 'chatList' };
+		case 'chat.open': {
+			const sessionId = str(p.session_id);
+			if (!sessionId) {
+				return { kind: 'error', error: 'session_id is missing.' };
+			}
+			const limit = num(p.limit);
+			if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
+				return { kind: 'error', error: 'limit must be a whole number from 1 to 100.' };
+			}
+			return { kind: 'chatOpen', sessionId, before: str(p.before), limit };
 		}
 		case 'memory.list':
 			return { kind: 'memoryList' };

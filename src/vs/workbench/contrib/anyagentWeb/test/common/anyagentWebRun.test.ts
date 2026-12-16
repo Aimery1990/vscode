@@ -23,8 +23,8 @@ suite('AnyAgent Web: board, run and run state (ANYAG-0590 / UI-113)', () => {
 		}
 	});
 
-	test('the whitelist is tight: runTicket is the only method that changes a ticket (CI-162: memory.delete only deletes a memory note)', () => {
-		assert.deepStrictEqual([...ANYAGENT_WEB_METHODS].sort(), ['chat.poll', 'chat.send', 'getBoard', 'getHistory', 'getRunState', 'getTicket', 'getTree', 'getWorkflow', 'listWorkspaces', 'memory.delete', 'memory.list', 'memory.undo', 'runTicket']);
+	test('the whitelist is tight: runTicket is the only method that changes a ticket (CI-162: memory.delete only deletes a memory note; UI-156: chat.list / chat.open only read)', () => {
+		assert.deepStrictEqual([...ANYAGENT_WEB_METHODS].sort(), ['chat.list', 'chat.open', 'chat.poll', 'chat.send', 'getBoard', 'getHistory', 'getRunState', 'getTicket', 'getTree', 'getWorkflow', 'listWorkspaces', 'memory.delete', 'memory.list', 'memory.undo', 'runTicket']);
 		assert.strictEqual(ANYAGENT_WEB_RUN_METHOD, 'runTicket');
 		assert.strictEqual(ANYAGENT_WEB_RUN_BY_NAME, 'AnyAgent Web');
 		for (const m of ['runTicketWithChildren', 'stopRun', 'setStatus', 'moveTicket', 'createTicket', 'updateTicket', 'deleteTicket', 'clearHistory', 'anyagent_run_ticket', 'hasOwnProperty']) {

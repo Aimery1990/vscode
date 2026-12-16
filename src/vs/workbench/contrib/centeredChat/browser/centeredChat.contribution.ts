@@ -33,7 +33,8 @@ import { IAction } from '../../../../base/common/actions.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
+import { IPathService } from '../../../services/path/common/pathService.js';
 
 const chatIcon = registerIcon('centered-chat-icon', Codicon.sparkleFilled, localize('chatIcon', 'Icon for centered AI chat central.'));
 const TOGGLE_CENTERED_CHAT_COMMAND_ID = 'workbench.action.chat.toggleCenteredChatPopup';
@@ -158,6 +159,15 @@ class NewBrowserTabTitleBarWidget extends BaseActionViewItem {
 	}
 }
 
+/** UI-156: the home folder (texts sent to the website show it as `~`); undefined when it cannot be read. */
+function webHome(accessor: ServicesAccessor): string | undefined {
+	try {
+		return accessor.get(IPathService).userHome({ preferLocal: true }).fsPath;
+	} catch {
+		return undefined;
+	}
+}
+
 export class CenteredChatContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.centeredChat';
@@ -204,8 +214,15 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string }): Promise<IWebChatSendResult> => {
 			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined);
 		}));
-		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, (_accessor, args?: { session_id?: string; after?: string }): IWebChatPollResult => {
-			return this.widget.pollWebMessages(String(args?.session_id ?? ''), args?.after ? String(args.after) : undefined);
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, (accessor, args?: { session_id?: string; after?: string }): IWebChatPollResult => {
+			return this.widget.pollWebMessages(String(args?.session_id ?? ''), args?.after ? String(args.after) : undefined, webHome(accessor));
+		}));
+		// UI-156: the website lists this computer's chats and opens one (read only; sending goes through chat.send)
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, (accessor): IWebChatListResult => {
+			return this.widget.listWebChats(webHome(accessor));
+		}));
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, (accessor, args?: { session_id?: string; before?: string; limit?: number }): IWebChatOpenResult => {
+			return this.widget.openWebChat(String(args?.session_id ?? ''), args?.before ? String(args.before) : undefined, typeof args?.limit === 'number' ? args.limit : undefined, webHome(accessor));
 		}));
 
 		// CI-162: Undo of a "Memory updated" line of a web chat answer

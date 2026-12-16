@@ -43,6 +43,19 @@ suite('AnyAgent Web: only read requests and chat are answered (ANYAG-0573)', () 
 		assert.deepStrictEqual(planAnyAgentWebRequest('chat.poll', { session_id: 's1', after: 'm1' }), { kind: 'chatPoll', sessionId: 's1', after: 'm1' });
 	});
 
+	test('UI-156: chat.list and chat.open read the computer\'s chats; only their own parameters pass', () => {
+		assert.deepStrictEqual(planAnyAgentWebRequest('chat.list', { anything: 1, session_id: 's1' }), { kind: 'chatList' });
+		assert.deepStrictEqual(planAnyAgentWebRequest('chat.open', { session_id: ' s1 ', text: 'x', role: 'system' }), { kind: 'chatOpen', sessionId: 's1', before: undefined, limit: undefined });
+		assert.deepStrictEqual(planAnyAgentWebRequest('chat.open', { session_id: 's1', before: 'm4', limit: '20' }), { kind: 'chatOpen', sessionId: 's1', before: 'm4', limit: 20 });
+		assert.strictEqual(planAnyAgentWebRequest('chat.open', {}).kind, 'error');
+		for (const limit of [0, 101, 2.5, -1]) {
+			assert.strictEqual(planAnyAgentWebRequest('chat.open', { session_id: 's1', limit }).kind, 'error', String(limit));
+		}
+		for (const m of ['chat.rename', 'chat.remove', 'chat.clear', 'chat.write', 'CHAT.LIST']) {
+			assert.deepStrictEqual(planAnyAgentWebRequest(m, { session_id: 's1' }), { kind: 'error', error: NOT_ALLOWED_FROM_WEB }, m);
+		}
+	});
+
 	test('CI-162: the Memory list (read) and deleting one memory (scope + name only)', () => {
 		assert.deepStrictEqual(planAnyAgentWebRequest('memory.list', { scope: 'user', anything: 1 }), { kind: 'memoryList' });
 		assert.deepStrictEqual(planAnyAgentWebRequest('memory.delete', { scope: 'workspace', name: ' report-day ', body: 'x', action: 'add' }), { kind: 'memoryDelete', scope: 'workspace', name: 'report-day' });

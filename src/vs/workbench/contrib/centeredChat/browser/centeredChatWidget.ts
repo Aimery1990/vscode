@@ -31,7 +31,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMessage, IWebChatPollResult, IWebChatSendResult, webChatMessagesAfter, webChatSummary, webMemoryChangeLines, webToolRefusal } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webMemoryChangeLines, webMessageId, webSafeText, webToolRefusal } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
@@ -295,6 +295,8 @@ interface IVoiceRecording {
  * in memory, saved to the same storage; a change in one is shown by the other.
  */
 const sharedSessions: { sessions: IChatSessionRecord[]; loaded: boolean } = { sessions: [], loaded: false };
+/** UI-156: the chats an Agent Central on this computer is answering in now (the website does not send into them meanwhile). */
+const desktopAnsweringSessions = new Set<string>();
 const onDidChangeSharedSessions = new Emitter<{ readonly from: object; readonly sessionId?: string }>();
 
 export interface IChatMessageRecord {
@@ -3072,11 +3074,12 @@ export class CenteredChatWidget extends Disposable {
 			throw new Error('The message is too long (more than 8000 characters).');
 		}
 		this.ensureSessionsLoaded();
-		let session = sessionId ? this.sessions.find(s => s.id === sessionId && s.source === 'web') : undefined;
+		// UI-156: any saved chat of this computer can be continued from the web (the reply still uses the read tools only)
+		let session = sessionId ? this.sessions.find(s => s.id === sessionId && (s.source === 'web' || hasChatMessages(s))) : undefined;
 		if (sessionId && !session) {
 			throw new Error('This conversation is not on the computer any more. Start a new one.');
 		}
-		if (session && this.webReplies.get(session.id)?.done === false) {
+		if (session && (this.webReplies.get(session.id)?.done === false || desktopAnsweringSessions.has(session.id))) {
 			throw new Error('The computer is still answering the last message. Wait for the answer first.');
 		}
 		const model = await this.resolveWebModel();
@@ -3152,35 +3155,65 @@ export class CenteredChatWidget extends Disposable {
 		return { session_id: webSessionId, message_id: userMessage.id! };
 	}
 
-	/** The messages of the web conversation `sessionId` after the message `after` (see {@link webChatMessagesAfter}). */
-	public pollWebMessages(sessionId: string, after?: string): IWebChatPollResult {
+	/** The messages of the chat `sessionId` after the message `after` (see {@link webChatMessagesAfter}). */
+	public pollWebMessages(sessionId: string, after?: string, home?: string): IWebChatPollResult {
+		const { session, messages, busy } = this.webChatMessages(sessionId, home);
+		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
+		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT);
+		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}) };
+	}
+
+	/** UI-156: the saved chats of this computer for the website's list (the one used last first, no empty ones). */
+	public listWebChats(home?: string): IWebChatListResult {
 		this.ensureSessionsLoaded();
-		const session = this.sessions.find(s => s.id === sessionId && s.source === 'web');
+		return webChatList(this.sessions, home);
+	}
+
+	/**
+	 * UI-156: one chat for the website: its newest messages (or the ones before the message `before`, for "Show earlier
+	 * messages"), shown like Agent Central (tool blocks as one line, the steps summary, pictures as placeholders).
+	 */
+	public openWebChat(sessionId: string, before?: string, limit?: number, home?: string): IWebChatOpenResult {
+		const { session, messages, busy } = this.webChatMessages(sessionId, home);
+		const window = webChatWindow(messages, before, limit);
+		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT);
+		return {
+			session_id: session.id, title: webSafeText(chatDisplayName(session), home), started_on: session.source === 'web' ? 'web' : 'computer',
+			busy, messages: window.messages, earlier_count: window.earlier_count, ...(summary ? { summary } : {})
+		};
+	}
+
+	/** The messages of a saved chat as the website shows them, with the reply the computer is writing now. */
+	private webChatMessages(sessionId: string, home: string | undefined): { session: IChatSessionRecord; messages: IWebChatMessage[]; busy: boolean } {
+		this.ensureSessionsLoaded();
+		const session = this.sessions.find(s => s.id === sessionId && (s.source === 'web' || hasChatMessages(s)));
 		if (!session) {
 			throw new Error('This conversation is not on the computer any more. Start a new one.');
 		}
-		const messages: IWebChatMessage[] = session.messages.map(m => {
+		const messages: IWebChatMessage[] = session.messages.map((m, i) => {
 			// CI-162: the "Memory updated" lines of an answer (Undo through memory.undo)
 			const lines = m.role === 'assistant' ? webMemoryChangeLines(m.memoryChanges, describeMemoryChange) : undefined;
 			// UI-154: the summary line (and step rows) of a finished answer
 			const progress = m.role === 'assistant' && m.progress ? AgentCentralProgress.fromRecord(m.progress)?.toWeb() : undefined;
-			return { id: m.id ?? '', role: m.role, text: m.content, done: true, ...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {}) };
+			return {
+				id: webMessageId(m, i), role: m.role, text: webChatText(m.role, m.content, home), done: true,
+				...(m.timestamp ? { time: m.timestamp } : {}), ...(m.locatorTag ? { tag: webSafeText(m.locatorTag, home) } : {}),
+				...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {})
+			};
 		});
 		const reply = this.webReplies.get(sessionId);
-		const busy = !!reply && !reply.done;
-		if (reply && busy) {
+		const busy = (!!reply && !reply.done) || desktopAnsweringSessions.has(sessionId);
+		if (reply && !reply.done) {
 			// UI-154: what the computer is doing right now (status line, step rows)
-			messages.push({ id: reply.messageId, role: 'assistant', text: reply.text, done: false, progress: reply.progress.toWeb() });
+			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: reply.progress.toWeb() });
 		}
 		// CI-160: a failed compression is shown on the web above the answer it concerns (the saved answer is not changed)
 		const failure = session.summaryFailure;
 		const failed = failure ? messages[failure.beforeIndex] : undefined;
 		if (failure && failed && failed.role === 'assistant') {
-			messages[failure.beforeIndex] = { ...failed, text: `*${AGENT_CENTRAL_SUMMARY_FAILED_TEXT}*\n\nOriginal error: ${failure.error}\n\n${failed.text}` };
+			messages[failure.beforeIndex] = { ...failed, text: `*${AGENT_CENTRAL_SUMMARY_FAILED_TEXT}*\n\nOriginal error: ${webSafeText(failure.error, home)}\n\n${failed.text}` };
 		}
-		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
-		const summary = webChatSummary(session.messages, session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT);
-		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}) };
+		return { session, messages, busy };
 	}
 
 	/** Shows the new web messages when Agent Central is open on that conversation. */
@@ -4751,6 +4784,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const sessionId = this.currentSessionId;
 		let finished = false;
 		this.setStreamingButtonState(true);
+		desktopAnsweringSessions.add(sessionId);
 
 		const streamSessionDisposables = new DisposableStore();
 
@@ -4903,6 +4937,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		} finally {
 			finished = true;
+			desktopAnsweringSessions.delete(sessionId);
 			if (animationFrameId) {
 				mainWindow.cancelAnimationFrame(animationFrameId);
 				animationFrameId = null;
