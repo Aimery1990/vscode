@@ -12,6 +12,7 @@
  *   ticket's run history (the Records view's data, newest first).
  * - getWorkflow (ANYAG-0610 / UI-116): the canvas of a workflow (or Sub-Workflow) ticket, read from the same file and
  *   with the same current / last run the Workflow Editor shows (see anyagentWebWorkflow.ts). Read only.
+ * - getWorkflowNode (UI-159 / ANYAG-0785): one node of that canvas, complete (whole error, card outputs, run log lines).
  * Free text is masked with maskSecretsInTextForWeb; no local paths are sent here.
  */
 
@@ -31,7 +32,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { ANYAGENT_WEB_RUN_BY_NAME, boardForWeb, runHistoryForWeb, webRunRefusal } from '../common/anyagentWebRequests.js';
-import { normalizeWorkflowFlowchart, stripLocalPaths, workflowForWeb } from '../common/anyagentWebWorkflow.js';
+import { normalizeWorkflowFlowchart, stripLocalPaths, workflowForWeb, workflowNodeForWeb } from '../common/anyagentWebWorkflow.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
 import { joinPath } from '../../../../base/common/resources.js';
 
@@ -193,6 +194,32 @@ export class AnyAgentWebActions {
 	 * node states are those of the run the canvas shows (the workflow's active / latest run).
 	 */
 	async workflow(workspaceId: string, ticketId: string): Promise<unknown> {
+		const w = await this.loadWorkflow(workspaceId, ticketId);
+		return {
+			workspace_id: workspaceId,
+			ticket_id: w.ticketId,
+			title: w.title,
+			kind: w.kind,
+			...(w.missing ? { empty_reason: 'This workflow has no canvas yet. Open it on the computer to draw one.' } : {}),
+			...workflowForWeb(w.data, w.run, w.mask)
+		};
+	}
+
+	/**
+	 * getWorkflowNode (UI-159 / ANYAG-0785): one node of the canvas getWorkflow shows, complete: its last run with the
+	 * whole error, each card's last output and run log, and the node's lines of the run log (see workflowNodeForWeb).
+	 */
+	async workflowNode(workspaceId: string, ticketId: string, nodeId: string): Promise<unknown> {
+		const w = await this.loadWorkflow(workspaceId, ticketId);
+		const node = workflowNodeForWeb(w.data, w.run, nodeId, w.mask);
+		if (!node) {
+			throw new Error(`The workflow ${w.ticketId} has no node with the ID '${nodeId}'. Refresh the page: the canvas may have changed.`);
+		}
+		return { workspace_id: workspaceId, ticket_id: w.ticketId, title: w.title, ...node };
+	}
+
+	/** The flowchart file the Workflow Editor opens and the run its canvas shows (active / latest), plus the text mask. */
+	private async loadWorkflow(workspaceId: string, ticketId: string) {
 		const t = await this.find(workspaceId, ticketId);
 		const type = (t.node?.type || '').toLowerCase();
 		const isSub = isSubWorkflowTicketType(t.node?.type);
@@ -220,13 +247,6 @@ export class AnyAgentWebActions {
 		}
 		const roots = [t.workspaceUri.fsPath, t.workspaceUri.toString(), t.workspaceUri.path];
 		const mask = (text: string) => maskSecretsInTextForWeb(stripLocalPaths(text, roots));
-		return {
-			workspace_id: workspaceId,
-			ticket_id: t.ticketId,
-			title: t.node?.title !== undefined ? mask(t.node.title) : undefined,
-			kind: isSub ? 'sub_workflow' : 'workflow',
-			...(missing ? { empty_reason: 'This workflow has no canvas yet. Open it on the computer to draw one.' } : {}),
-			...workflowForWeb(data, run, mask)
-		};
+		return { ticketId: t.ticketId, title: t.node?.title !== undefined ? mask(t.node.title) : undefined, kind: isSub ? 'sub_workflow' : 'workflow', missing, data, run, mask };
 	}
 }

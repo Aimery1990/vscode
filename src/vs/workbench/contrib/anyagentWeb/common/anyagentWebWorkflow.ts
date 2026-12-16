@@ -21,6 +21,7 @@ import { closestPorts, IPlacedLinkLabel, linkPathData, placeLinkLabels, portCoor
 import { effectiveWaypoints, routeLinks } from '../../workflowsManager/common/workflowLinkRouting.js';
 import { CapsuleRunStatus, resolveCapsuleRunState } from '../../workflowsManager/common/capsuleRunState.js';
 import type { IWorkflowStepRunState } from '../../workflowsManager/common/workflowExecutionModel.js';
+import { buildComponentOutputModel, explainComponentError } from '../../customModules/common/componentOutputModel.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 // UI-118: the line geometry now lives in workflowsManager/common/workflowLinkLabels.ts (shared with the Workflow Editor)
@@ -341,6 +342,8 @@ export interface IWorkflowRunInput {
 	readonly completedAt?: number;
 	readonly nodeStates?: Record<string, INodeStateInput | undefined>;
 	readonly linkStates?: Record<string, { status?: string } | undefined>;
+	/** UI-159: the run's log lines (the Workflow Editor's Execution Logs); getWorkflowNode sends a node's own lines. */
+	readonly logs?: readonly { readonly timestamp?: number; readonly level?: string; readonly nodeId?: string; readonly message?: string }[];
 }
 
 const LIVE_RUN = new Set(['running', 'waiting_human', 'paused']);
@@ -349,7 +352,14 @@ const OUTPUT_MAX = 2000;
 const SETTING_MAX = 300;
 const SETTINGS_MAX = 14;
 /** component keys that are bulky, internal or only meaningful on the computer */
-const SKIP_SETTING = /^(id|type|required|voiceClips|audio.*|.*Uri|.*Path|.*Base64|.*Blob|capsuleWidth|outputVariableManual)$/;
+const SKIP_SETTING = /^(id|type|required|voiceClips|audio.*|.*Uri|.*Path|.*Base64|.*Blob|capsuleWidth|outputVariableManual|lastExecution.*|lastExecutedAt|lastAiAgentRun)$/;
+/**
+ * UI-159: getWorkflowNode sends the node's texts whole (the web's Copy buttons copy them complete); only a text far
+ * longer than any real error, output or log is cut, with a sentence saying so (the relay takes at most 5 MB a message).
+ */
+const FULL_TEXT_MAX = 400_000;
+/** UI-159: the node's newest log lines sent (older ones are counted, not sent). */
+const NODE_LOG_LINES_MAX = 1500;
 
 function cut(text: string, max: number): string {
 	return text.length > max ? `${text.slice(0, max)}…` : text;
@@ -480,6 +490,7 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 			if (cap) {
 				capsules.push({ ...cap, ...(failed ? { failed: true } : {}), ...(step.disabled ? { disabled: true } : {}), ...runFields });
 				components.push({
+					step_index: index,
 					kind: cap.kind,
 					kind_label: comp_label(cap, step),
 					title: mask(String(step.component?.label || step.label || step.ticketName || cap.text)),
@@ -625,6 +636,93 @@ export function workflowForWeb(data: IWebWfData, run: IWorkflowRunInput | undefi
 		bounds: data.nodes.length ? { min_x: minX, min_y: minY, max_x: maxX, max_y: maxY } : null,
 		run: run ? clean({ run_number: run.runNumber, status: run.status, live, started_at: run.startedAt, completed_at: run.completedAt }) : null
 	};
+}
+
+/** UI-159: a whole text for the web, cut only past FULL_TEXT_MAX (then it says how much was left out). */
+export function fullTextForWeb(text: string, max = FULL_TEXT_MAX): string {
+	return text.length > max ? `${text.slice(0, max)}\n\n[Cut here: ${text.length - max} more characters are on the computer.]` : text;
+}
+
+/**
+ * UI-159 (ANYAG-0785): everything the website's node panel shows for ONE node, complete, so its Copy buttons copy the
+ * whole text: the node (name, type, ID), its last run (status, times, the error as a plain sentence plus the original
+ * error, the output), each card with its last output (the desktop node editor's Output area: status, when / how long,
+ * value, error, run log; componentOutputModel.ts) and the node's lines of the run log (the Workflow Editor's Execution
+ * Logs). Read only; every text masked with `mask`. Undefined when the canvas has no node with this ID.
+ */
+export function workflowNodeForWeb(data: IWebWfData, run: IWorkflowRunInput | undefined, nodeId: string, mask: (text: string) => string): Json | undefined {
+	const node = data.nodes.find(n => n.id === nodeId);
+	if (!node) {
+		return undefined;
+	}
+	const canvas = workflowForWeb({ ...data, links: [] }, run, mask).nodes as Json[];
+	const drawn = canvas.find(n => n.id === nodeId) as Json & { details: { kind_label: string; components: Json[]; run?: IWebWfRunState } };
+	const st = run?.nodeStates?.[nodeId];
+	const full = (text: string) => fullTextForWeb(mask(text));
+	const pipeline = node.pipeline ?? [];
+	const cards = drawn.details.components.map(c => {
+		const index = Number(c.step_index);
+		const step = pipeline[index] ?? {};
+		const comp = (step.component ?? {}) as Json;
+		const ss = st?.stepStates?.[index];
+		const stepState = ss && (!ss.stepId || !step.id || ss.stepId === step.id) ? ss : undefined;
+		const has = (k: string) => comp[k] !== undefined && comp[k] !== null && comp[k] !== '';
+		const stepStatus = stepState?.status === 'ignored' ? 'failed' : stepState?.status;
+		const model = buildComponentOutputModel({
+			lastExecutionStatus: has('lastExecutionStatus') ? String(comp.lastExecutionStatus) : (stepStatus === 'success' || stepStatus === 'failed' || stepStatus === 'skipped' ? stepStatus : undefined),
+			lastExecutionOutput: comp.lastExecutionOutput,
+			lastExecutionLog: has('lastExecutionLog') ? comp.lastExecutionLog : (stepState?.status === 'ignored' && stepState.error ? `[Failed (ignored)]: ${stepState.error}` : undefined),
+			lastExecutionDurationMs: comp.lastExecutionDurationMs ?? (stepState?.startedAt && stepState.completedAt ? stepState.completedAt - stepState.startedAt : undefined),
+			lastExecutedAt: comp.lastExecutedAt,
+			error: stepState?.status === 'failed' && stepState.error ? stepState.error : undefined
+		}, 'node');
+		const type = typeof comp.type === 'string' ? comp.type : '';
+		return clean({
+			id: String(step.id ?? comp.id ?? `step-${index}`),
+			step: index + 1,
+			title: c.title,
+			kind: c.kind,
+			kind_label: c.kind_label,
+			type: type || undefined,
+			icon: c.icon,
+			color: c.color,
+			variable: type && type !== 'parameters' && type !== 'output' && type !== 'display' ? componentVarName(comp) : (step.targetVariable ? step.targetVariable.replace(/^@/, '') : undefined),
+			disabled: c.disabled,
+			state: model.state,
+			status_label: model.statusLabel,
+			meta: model.meta || undefined,
+			value: model.valueText ? full(model.valueText) : undefined,
+			value_is_json: model.valueIsJson || undefined,
+			error_sentence: model.errorSentence ? mask(model.errorSentence) : undefined,
+			original_error: model.originalError ? full(model.originalError) : undefined,
+			log: model.logText && model.logText !== model.valueText ? full(model.logText) : undefined,
+			empty_hint: model.emptyHint,
+			settings: c.settings
+		});
+	});
+	const r = drawn.details.run;
+	const rawError = st?.error ? String(st.error) : '';
+	const explained = rawError ? explainComponentError(rawError) : undefined;
+	const allLines = (run?.logs ?? []).filter(l => l && l.nodeId === nodeId);
+	const lines = allLines.slice(-NODE_LOG_LINES_MAX).map(l => clean({ time: typeof l.timestamp === 'number' ? l.timestamp : undefined, level: String(l.level || 'info'), message: full(String(l.message ?? '')) }));
+	return clean({
+		node_id: node.id,
+		label: mask(node.label),
+		kind_label: drawn.details.kind_label,
+		description: node.description ? mask(node.description) : undefined,
+		run: r ? clean({
+			...r,
+			output: st?.output !== undefined ? full(valueText(st.output)) : undefined,
+			error: rawError ? full(rawError) : undefined,
+			error_sentence: explained ? mask(explained.sentence.replace(/^This component failed/, 'This node failed')) : undefined,
+			original_error: explained?.original ? full(explained.original) : undefined
+		}) : undefined,
+		run_number: run?.runNumber,
+		cards,
+		log_lines: lines,
+		log_lines_left_out: allLines.length > lines.length ? allLines.length - lines.length : undefined,
+		open_tickets: drawn.open_tickets
+	});
 }
 
 function comp_label(cap: IWebWfCapsule, step: IWebWfStep): string {

@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NOT_ALLOWED_FROM_WEB, planAnyAgentWebRequest } from '../../common/anyagentWebRequests.js';
-import { labelParts, linkPathData, normalizeWorkflowFlowchart, orthogonalWaypoints, stripLocalPaths, workflowForWeb } from '../../common/anyagentWebWorkflow.js';
+import { fullTextForWeb, labelParts, linkPathData, normalizeWorkflowFlowchart, orthogonalWaypoints, stripLocalPaths, workflowForWeb, workflowNodeForWeb } from '../../common/anyagentWebWorkflow.js';
 
 interface ITestNode { id: string; status?: string; failed_badge?: string; fill?: string; stroke?: string; capsules: Record<string, unknown>[]; open_tickets?: unknown; details: { components: { settings: { value: string }[] }[]; run: { error: string; output: string } } }
 interface ITestEdge { id: string; status?: string; stroke: string; marker_end?: string }
@@ -138,4 +138,87 @@ suite('AnyAgent Web: the workflow canvas (ANYAG-0610 / UI-116)', () => {
 		assert.deepStrictEqual(stopped.map(c => c.run_state), ['skipped', 'ignored', 'stopped']);
 		assert.deepStrictEqual(capsOf(undefined).map(c => c.run_state), [undefined, undefined, undefined]);
 	});
+
+	// ---------------- UI-159 (ANYAG-0785): one node, complete, for the web's node panel ----------------
+
+	interface INodeAnswer {
+		node_id: string; label: string; kind_label: string; run_number?: number;
+		run?: { status: string; error?: string; error_sentence?: string; original_error?: string; output?: string; failed_step?: string; duration_ms?: number };
+		cards: { id: string; step: number; title: string; type?: string; variable?: string; state: string; status_label: string; meta?: string; value?: string; value_is_json?: boolean; error_sentence?: string; original_error?: string; log?: string; empty_hint: string; settings: { name: string; value: string }[] }[];
+		log_lines: { time?: number; level: string; message: string }[]; log_lines_left_out?: number;
+	}
+	const LONG_ERROR = `Traceback (most recent call last):\n${'  File "step.py", line 12, in run\n    raise ValueError("bad row")\n'.repeat(60)}ValueError: bad row with key sk-ABCDEFGH12345678 END-OF-ERROR`;
+	const nodeFlow = {
+		nodes: [{
+			id: 'deliver', type: 'round-rect', x: 0, y: 0, width: 260, height: 110, label: 'Deliver', pipeline: [
+				{ id: 'p1', type: 'component', component: { id: 'c1', type: 'check', label: 'Check Answer', outputVariableName: 'v_check', lastExecutionStatus: 'success', lastExecutionOutput: true, lastExecutionDurationMs: 909, lastExecutedAt: '6:03:45 PM', lastExecutionLog: 'checked: ok' } },
+				{ id: 'p2', type: 'component', component: { id: 'c2', type: 'ssh', label: 'Remote Host', sshHost: '127.0.0.1', lastExecutionStatus: 'failed', lastExecutionLog: `[Execution Error]: ${LONG_ERROR}` } },
+				{ id: 'p3', type: 'component', component: { id: 'c3', type: 'http_request', label: 'Notify', outputVariableName: 'v_notify' } }
+			]
+		}], links: []
+	};
+	const nodeRun = {
+		runNumber: 7, status: 'failed', startedAt: 1000,
+		nodeStates: { deliver: { status: 'failed', startedAt: 1000, completedAt: 4000, durationMs: 3000, error: LONG_ERROR, failedStepIndex: 1, stepStates: { 0: { status: 'success' as const, stepId: 'p1' }, 1: { status: 'failed' as const, stepId: 'p2', error: LONG_ERROR } } } },
+		logs: [
+			{ timestamp: 1000, level: 'info', nodeId: 'deliver', message: 'Node started' },
+			{ timestamp: 1500, level: 'info', nodeId: 'other', message: 'not this node' },
+			{ timestamp: 4000, level: 'error', nodeId: 'deliver', message: `Step 2 failed: ${LONG_ERROR}` }
+		]
+	};
+
+	test('getWorkflowNode needs a workspace, a ticket and a node; passes nothing else on', () => {
+		assert.deepStrictEqual(planAnyAgentWebRequest('getWorkflowNode', { workspace_id: 'WF-0000', ticket_id: 'WF-0001', node_id: ' deliver ', save: true }), { kind: 'workflowNode', workspaceId: 'WF-0000', ticketId: 'WF-0001', nodeId: 'deliver' });
+		assert.strictEqual(planAnyAgentWebRequest('getWorkflowNode', { workspace_id: 'WF-0000', ticket_id: 'WF-0001' }).kind, 'error');
+		assert.strictEqual(planAnyAgentWebRequest('getWorkflowNode', { workspace_id: 'WF-0000', node_id: 'x' }).kind, 'error');
+		assert.strictEqual(planAnyAgentWebRequest('saveWorkflowNode', { workspace_id: 'WF-0000', ticket_id: 'WF-0001', node_id: 'x' }).kind, 'error');
+	});
+
+	test('one node: the whole error (masked), a plain sentence, the run, each card\'s last output and the node\'s log lines', () => {
+		const n = workflowNodeForWeb(normalizeWorkflowFlowchart(nodeFlow), nodeRun, 'deliver', mask) as unknown as INodeAnswer;
+		const maskedError = LONG_ERROR.replace('sk-ABCDEFGH12345678', MASK);
+		assert.ok(LONG_ERROR.length > 3000);
+		assert.strictEqual(n.label, 'Deliver');
+		assert.strictEqual(n.run_number, 7);
+		assert.strictEqual(n.run?.status, 'failed');
+		assert.strictEqual(n.run?.error, maskedError, 'the error is whole (getWorkflow cuts it at 2000), secrets masked');
+		assert.ok(n.run?.error?.endsWith('END-OF-ERROR'));
+		assert.strictEqual(n.run?.error_sentence, 'This node failed when it last ran.');
+		assert.strictEqual(n.run?.original_error, maskedError);
+		assert.strictEqual(n.run?.failed_step, 'Step #2');
+		assert.deepStrictEqual(n.cards.map(c => [c.title, c.type, c.variable, c.state, c.status_label]), [
+			['Check Answer', 'check', 'v_check', 'succeeded', 'Succeeded'],
+			['Remote Host', 'ssh', 'remote_host', 'failed', 'Failed'],
+			['Notify', 'http_request', 'v_notify', 'none', 'Not run yet']
+		]);
+		assert.strictEqual(n.cards[0].value, 'true');
+		assert.strictEqual(n.cards[0].value_is_json, true);
+		assert.strictEqual(n.cards[0].meta, 'Ran 6:03:45 PM · 909 ms');
+		assert.strictEqual(n.cards[0].log, 'checked: ok');
+		assert.strictEqual(n.cards[1].error_sentence, 'This component failed when it last ran.');
+		assert.strictEqual(n.cards[1].original_error, maskedError);
+		assert.strictEqual(n.cards[1].log, `[Execution Error]: ${maskedError}`);
+		assert.strictEqual(n.cards[2].value, undefined);
+		assert.match(n.cards[2].empty_hint, /Not run yet/);
+		assert.ok(n.cards.every(c => c.settings.every(s => !/^lastExecution|^lastExecutedAt$/.test(s.name))), 'the last run is the Output area, not a setting');
+		assert.deepStrictEqual(n.log_lines.map(l => [l.time, l.level, l.message.slice(0, 13)]), [[1000, 'info', 'Node started'], [4000, 'error', 'Step 2 failed']]);
+		assert.ok(n.log_lines[1].message.endsWith('END-OF-ERROR') && !n.log_lines[1].message.includes('sk-ABCDEFGH'));
+		assert.strictEqual(workflowNodeForWeb(normalizeWorkflowFlowchart(nodeFlow), nodeRun, 'nope', mask), undefined);
+	});
+
+	test('a card without its own last-run values takes the step\'s run state; no run: nothing about a run', () => {
+		const flow = { nodes: [{ id: 'b', type: 'round-rect', x: 0, y: 0, width: 300, height: 120, label: 'Build', pipeline: [{ id: 'p0', type: 'component', component: { id: 'c0', type: 'shell', label: 'Build It' } }] }], links: [] };
+		const n = workflowNodeForWeb(normalizeWorkflowFlowchart(flow), { status: 'failed', nodeStates: { b: { status: 'failed', stepStates: { 0: { status: 'failed', stepId: 'p0', error: 'exit 2' } } } } }, 'b', mask) as unknown as INodeAnswer;
+		assert.deepStrictEqual([n.cards[0].state, n.cards[0].original_error], ['failed', 'exit 2']);
+		const idle = workflowNodeForWeb(normalizeWorkflowFlowchart(flow), undefined, 'b', mask) as unknown as INodeAnswer;
+		assert.strictEqual(idle.run, undefined);
+		assert.deepStrictEqual(idle.log_lines, []);
+		assert.strictEqual(idle.cards[0].state, 'none');
+	});
+
+	test('only a text far longer than any real one is cut, and it says so', () => {
+		assert.strictEqual(fullTextForWeb('abc', 5), 'abc');
+		assert.strictEqual(fullTextForWeb('abcdefgh', 5), 'abcde\n\n[Cut here: 3 more characters are on the computer.]');
+	});
 });
+
