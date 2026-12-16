@@ -1156,7 +1156,23 @@ function setVariable(comp: Json, raw: unknown): void {
 	comp.outputVariableManual = true;
 }
 
-function addCard(node: Json, op: Json, newId: (p: string) => string, i: number): { card: string; title: string; variable?: string } {
+/**
+ * CI-173: a card written the way anyagent_generate_custom_module takes it (`label`, `config`) means `title`, `settings`
+ * here; the builder mixes the two up and the settings were silently dropped (an AI Prompt card without its text).
+ */
+export function cardOpAliases(op: Json): Json {
+	const out: Json = { ...op };
+	if (out.settings === undefined && isRecord(out.config)) {
+		out.settings = out.config;
+	}
+	if (out.title === undefined && typeof out.label === 'string') {
+		out.title = out.label;
+	}
+	return out;
+}
+
+function addCard(node: Json, opIn: Json, newId: (p: string) => string, i: number): { card: string; title: string; variable?: string } {
+	const op = cardOpAliases(opIn);
 	if (node.type === 'circle') {
 		throw new EditError(`node ${String(node.id)} is a ${isStartNode(node) ? 'Start' : 'circle'} node; put cards into a step node.`);
 	}
@@ -2338,6 +2354,7 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 				case 'update_card': {
 					const node = findNode(data, op.node);
 					const { step, comp } = findCard(node, op.card);
+					Object.assign(op, cardOpAliases(op));
 					const type = String(comp.type);
 					const changed: string[] = [];
 					const toolsBefore = comp.agentTools === undefined || comp.agentTools === null ? [...DEFAULT_AI_AGENT_PERMISSIONS] : normalizePermissions(comp.agentTools);
@@ -2439,7 +2456,7 @@ export const WORKFLOW_BUILD_GUIDANCE = [
 	'2. Gather once: anyagent_get_workflow_context (its build_guide has the full building rules: follow them), anyagent_get_workflow, and anyagent_list_custom_modules for the templates. Do not read the same thing again. A locked canvas: tell the user to unlock it.',
 	'3. Plan the steps, the decisions (a condition on each link), loops (a counter and an exit), the inputs (an Inputs card in the first step) and the result (ONE Output card, in ONE last step where the branches meet).',
 	'4. Build RUNNABLE steps (each with the cards that do its work) in a few large anyagent_edit_workflow calls: one call can add all nodes with their cards and links. Only when the user asks for just the outline, frame or logic: a SKELETON (nodes and links, no cards).',
-	'5. Prefer tickets and concrete cards: the document or result of a step is a ticket made by a Create Tickets card from a template (an AI Prompt card before it writes the content); when no template fits, create one first (anyagent_generate_custom_module). An AI Agent card only for open-ended multi-step work.',
+	'5. Prefer tickets and concrete cards: the document or result of a step is a ticket made by a Create Tickets card from a template (an AI Prompt card before it writes the content); when no template fits, create one first (anyagent_generate_custom_module) and then use it in that step\'s Create Tickets card (wfTicketType = its id). An AI Agent card only for open-ended multi-step work.',
 	'6. A run waits for a person ONLY at an Action Buttons card (type button_group); a title or description never makes it wait.',
 	`7. Fix the warnings of the result ("A run will NOT start" must be fixed). Then answer with a short summary, followed by a line with exactly this heading, word for word: ${WHAT_I_ADDED_HEADING}`,
 	'   (do not reword it: not "Things I added"). Under it, a numbered list, one item per line (what and why), including each permission ticked on an AI Agent card and each limit you set.'

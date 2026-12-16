@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { displayExpression, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDANCE, WORKFLOW_BUILD_GUIDE } from '../../common/workflowAiCanvas.js';
+import { applyWorkflowEdits, cardOpAliases, displayExpression, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDANCE, WORKFLOW_BUILD_GUIDE } from '../../common/workflowAiCanvas.js';
 
 /**
  * CI-173 (ANYAG-0764): the always-sent building rules stay short; the details (tickets first, permissions, limits) are
@@ -25,6 +25,20 @@ suite('CI-173 builder diet', () => {
 		for (const re of [/prefer tickets/, /wfTicketType/, /wfTicketParams/, /user_said/, /permissions_not_granted/, /stop_and_ask_the_user/, /limits_reason/, /agentMaxSteps \(default 40\)/, /leave targetProvider \/ targetModel out/, /f-string/]) {
 			assert.match(WORKFLOW_BUILD_GUIDE, re);
 		}
+	});
+
+	test('a card written with label / config (the template tool\'s words) is read as title / settings', () => {
+		assert.deepStrictEqual(cardOpAliases({ type: 'prompt', label: 'Write', config: { defaultContent: 'x' } }), { type: 'prompt', label: 'Write', config: { defaultContent: 'x' }, title: 'Write', settings: { defaultContent: 'x' } });
+		assert.deepStrictEqual(cardOpAliases({ type: 'prompt', title: 'T', settings: { a: 1 }, config: { b: 2 } }), { type: 'prompt', title: 'T', settings: { a: 1 }, config: { b: 2 } });
+	});
+
+	test('add_node with a card given label / config keeps its title and its text', () => {
+		const data = { nodes: [{ id: 'start', type: 'circle', x: 200, y: 40, width: 64, height: 64, label: 'Start' }], links: [] };
+		const r = applyWorkflowEdits(data, [{ op: 'add_node', id: 'a', title: 'A', cards: [{ type: 'prompt', label: 'Write Spec', config: { defaultContent: 'Write about {project}' } }] }], { newId: p => `${p}_x` });
+		assert.ok(r.ok, r.error);
+		const comp = (r.data!.nodes.find(n => n.id === 'a')!.pipeline as { component: Record<string, unknown> }[])[0].component;
+		assert.strictEqual(comp.label, 'Write Spec');
+		assert.strictEqual(comp.defaultContent, 'Write about {project}');
 	});
 
 	test('a Display card: an expression stays an expression, text with {variables} becomes an f-string', () => {
