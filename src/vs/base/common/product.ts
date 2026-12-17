@@ -101,6 +101,8 @@ export interface IProductConfiguration {
 	readonly date?: string;
 	readonly quality?: string;
 	readonly commit?: string;
+	/** AnyAgent (CI-183): stamped `true` by the packaging build; a packaged app never honours test-only hooks. */
+	readonly anyagentPackaged?: boolean;
 
 	readonly nameShort: string;
 	readonly nameLong: string;

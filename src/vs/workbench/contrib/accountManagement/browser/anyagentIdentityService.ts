@@ -11,6 +11,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { FileWriteOperation, registerFileWriteGuard } from '../../../../platform/files/common/fileWriteGuard.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
@@ -49,19 +50,23 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		@IStorageService private readonly _storageService: IStorageService,
 		@IPathService private readonly _pathService: IPathService,
 		@IFileService private readonly _fileService: IFileService,
-		@ILogService private readonly _logService: ILogService
+		@ILogService private readonly _logService: ILogService,
+		@IProductService productService: IProductService
 	) {
 		super();
 		this._register(setAnyAgentWriteGateSource(this));
 		this._register(registerFileWriteGuard((resource, operation) => this._guardWrite(resource, operation)));
 
-		// UI test harness: a dev build (or a packaged app started with --enable-smoke-test-driver, CI-181) started with
-		// ANYAGENT_AUTOTEST_IDENTITY is signed in as a test identity
-		const testIdentity = allowsAnyAgentAutotestHooks(environmentService) ? processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV]?.trim() : undefined;
+		// UI test harness: a source build started with ANYAGENT_AUTOTEST_IDENTITY is signed in as a test identity. An
+		// installed app never is, whatever its flags or env variables (CI-183): it always asks for a real sign-in.
+		const testIdentity = allowsAnyAgentAutotestHooks(environmentService, productService) ? processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV]?.trim() : undefined;
 		if (testIdentity) {
 			this._machine.pin({ email: normalizeAccountIdentifier(testIdentity), accountLabel: testIdentity, providerId: 'autotest', isTestIdentity: true });
-			this._logService.warn(`[AnyAgentIdentity] Signed in as the automated-test identity '${testIdentity}' (${ANYAGENT_AUTOTEST_IDENTITY_ENV}, test runs only).`);
+			this._logService.warn(`[AnyAgentIdentity] Signed in as the automated-test identity '${testIdentity}' (${ANYAGENT_AUTOTEST_IDENTITY_ENV}, source builds only).`);
 			return;
+		}
+		if (processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV]?.trim()) {
+			this._logService.warn(`[AnyAgentIdentity] ${ANYAGENT_AUTOTEST_IDENTITY_ENV} is ignored: an installed app always needs a real sign-in (CI-183).`);
 		}
 
 		this._register(this._authenticationService.onDidChangeSessions(() => this._requestPass()));
