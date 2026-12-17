@@ -13,6 +13,9 @@
  * - getWorkflow (ANYAG-0610 / UI-116): the canvas of a workflow (or Sub-Workflow) ticket, read from the same file and
  *   with the same current / last run the Workflow Editor shows (see anyagentWebWorkflow.ts). Read only.
  * - getWorkflowNode (UI-159 / ANYAG-0785): one node of that canvas, complete (whole error, card outputs, run log lines).
+ * - schedule.get / schedule.set (UI-168 / ANYAG-0806): the Schedule cards of a ticket, and new settings for one of them
+ *   (already checked by planAnyAgentWebRequest), written to ticket.md like a desktop edit (the change recorder notes it
+ *   in the ticket history as `User (AnyAgent Web)`). Workflow node Schedule cards are not changed from the web.
  * Free text is masked with maskSecretsInTextForWeb; no local paths are sent here.
  */
 
@@ -35,6 +38,12 @@ import { ANYAGENT_WEB_RUN_BY_NAME, boardForWeb, runHistoryForWeb, webRunRefusal 
 import { normalizeWorkflowFlowchart, stripLocalPaths, workflowForWeb, workflowNodeForWeb } from '../common/anyagentWebWorkflow.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
 import { joinPath } from '../../../../base/common/resources.js';
+import { IScheduleComponentConfig, parseScheduleStateFile, SCHEDULE_STATE_FILE_NAME } from '../../customModules/common/scheduleComponent.js';
+import { isWorkflowTicketType } from '../../workflowsManager/common/workflowTicketRun.js';
+import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
+import { readTicketFileResolved } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
+import { parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
+import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, scheduleValueKey, setTicketMdCustomValue, webScheduleRefusal } from '../common/anyagentWebSchedule.js';
 
 /** A ticket of a managed workspace, found by its ID. */
 interface IFoundTicket {
@@ -216,6 +225,90 @@ export class AnyAgentWebActions {
 			throw new Error(`The workflow ${w.ticketId} has no node with the ID '${nodeId}'. Refresh the page: the canvas may have changed.`);
 		}
 		return { workspace_id: workspaceId, ticket_id: w.ticketId, title: w.title, ...node };
+	}
+
+	/** UI-168: why the web may not change this ticket's Schedule, or undefined. */
+	private scheduleRefusal(t: IFoundTicket): string | undefined {
+		return webScheduleRefusal({ removed: t.node?.removed, category: t.node?.category, isWorkspace: t.isWorkspace, isWorkflow: isWorkflowTicketType(t.node?.type) || isSubWorkflowTicketType(t.node?.type) });
+	}
+
+	/** UI-168: the ticket's structure (Schedule cards), its ticket.md values and the scheduler's notes. */
+	private async loadSchedule(t: IFoundTicket) {
+		const ticket = await this.runtime.getTicket(t.workspaceUri, t.folder.toString());
+		if (!ticket.success) {
+			throw new Error(`Ticket ${t.ticketId} could not be read on the computer. Original error: ${ticket.error || 'unknown'}`);
+		}
+		const ticketMd = joinPath(t.folder, '.agents', 'ticket.md');
+		const content = await readTicketFileResolved(this.fileService, ticketMd, { form: 'exact' });
+		let stateText: string | undefined;
+		try {
+			stateText = (await this.fileService.readFile(joinPath(t.folder, '.agents', SCHEDULE_STATE_FILE_NAME))).value.toString();
+		} catch {
+			stateText = undefined;
+		}
+		return { fields: (ticket.schema?.fields ?? []) as unknown[], ticketMd, content, values: parseTicketMdValues(content).custom, state: parseScheduleStateFile(stateText) };
+	}
+
+	/** schedule.get (UI-168): the Schedule cards of a ticket, with their next run worked out on this computer. */
+	async scheduleGet(workspaceId: string, ticketId: string): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		const refused = this.scheduleRefusal(t);
+		if (t.isWorkspace) {
+			return { workspace_id: workspaceId, ticket_id: t.ticketId, cards: [], can_change: false, cannot_change_reason: refused };
+		}
+		const s = await this.loadSchedule(t);
+		return {
+			workspace_id: workspaceId,
+			ticket_id: t.ticketId,
+			cards: scheduleCardsForWeb(s.fields, s.values, s.state, Date.now(), maskSecretsInTextForWeb),
+			can_change: !refused,
+			...(refused ? { cannot_change_reason: refused } : {}),
+			...this.clockForWeb()
+		};
+	}
+
+	/**
+	 * schedule.set (UI-168): new settings (all six, checked) for the Schedule card `cardId` of a ticket. Only that card's
+	 * value in ticket.md changes, through the shared ticket write path (recorded as `User (AnyAgent Web)`).
+	 */
+	async scheduleSet(workspaceId: string, ticketId: string, cardId: string, config: IScheduleComponentConfig): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		const refused = this.scheduleRefusal(t);
+		if (refused) {
+			throw new Error(refused);
+		}
+		const s = await this.loadSchedule(t);
+		const field = findScheduleField(s.fields, cardId);
+		if (!field) {
+			const names = s.fields.filter(f => f && typeof f === 'object' && String((f as { type?: unknown }).type || '').toLowerCase() === 'schedule').map(f => `'${String((f as { id?: unknown }).id || '')}'`);
+			throw new Error(`Ticket ${t.ticketId} has no Schedule card '${cardId}'.${names.length ? ` Its Schedule cards: ${names.join(', ')}.` : ' It has no Schedule card.'} Refresh the page: the ticket may have changed.`);
+		}
+		const key = scheduleValueKey(field, s.values);
+		const value = scheduleValueForTicket(field, config);
+		const before = s.values[key];
+		const changed = (before ?? '{}').trim() !== value && !(before === undefined && value === '{}');
+		if (changed) {
+			await writeTicketFile(this.fileService, s.ticketMd, setTicketMdCustomValue(s.content, key, value), { kind: 'User', name: ANYAGENT_WEB_RUN_BY_NAME });
+			this.logService.info('[AnyAgentWeb] schedule.set: a Schedule card was changed from the website');
+			this.notificationService.info(`The schedule '${field.label || field.id}' of ticket ${t.ticketId} was changed from AnyAgent Web.`);
+		}
+		const values = { ...s.values, [key]: value };
+		const card = scheduleCardsForWeb([field], values, s.state, Date.now(), maskSecretsInTextForWeb)[0];
+		return { workspace_id: workspaceId, ticket_id: t.ticketId, saved: true, changed, card, ...this.clockForWeb() };
+	}
+
+	/** UI-168: this computer's date and time zone (the web's "Today" / "Tomorrow" and the time zone note). */
+	private clockForWeb(): { today: string; tomorrow: string; time_zone: string } {
+		const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
+		const day = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+		let zone = '';
+		try {
+			zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+		} catch {
+			zone = '';
+		}
+		const now = Date.now();
+		return { today: day(now), tomorrow: day(now + 86400000), time_zone: zone };
 	}
 
 	/** The flowchart file the Workflow Editor opens and the run its canvas shows (active / latest), plus the text mask. */

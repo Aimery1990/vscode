@@ -88,7 +88,8 @@ interface IAnyAgentWebWindowService {
  * is paired, always shows the status bar item ("Connect to Web" when not paired), runs the one-click connect (like
  * `gh auth login`: the server gives a code, the browser opens the allow page, the computer polls until it is allowed),
  * and answers the website's requests that the main-process connection hands to this window: only the read tools, the
- * board, Agent Central chat and (UI-113) running one ticket like its Run button (see planAnyAgentWebRequest).
+ * board, Agent Central chat, (UI-113) running one ticket like its Run button and (UI-168) a ticket's Schedule card
+ * settings (see planAnyAgentWebRequest).
  */
 class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowService {
 	declare readonly _serviceBrand: undefined;
@@ -374,7 +375,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		} else if (!paired) {
 			message = localize('anyagentWeb.statusMsg.none', "AnyAgent Web: this computer is not connected. Click Connect to Web at the bottom right.");
 		} else if (status.state === 'connected') {
-			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, and see or delete its memories. It cannot edit or delete tickets or templates.", host, name);
+			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, see or delete its memories, and change the times of a ticket's Schedule card. It cannot otherwise edit or delete tickets or templates.", host, name);
 		} else if (status.state === 'unpaired') {
 			message = localize('anyagentWeb.statusMsg.unpaired', "AnyAgent Web: {0} does not know this computer any more (it was removed on the website). Click Connect to Web to connect it again.", host);
 		} else if (status.state === 'connecting') {
@@ -472,6 +473,10 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.actions().workflow(plan.workspaceId, plan.ticketId) };
 			case 'workflowNode':
 				return { ok: true, result: await this.actions().workflowNode(plan.workspaceId, plan.ticketId, plan.nodeId) };
+			case 'scheduleGet':
+				return { ok: true, result: await this.actions().scheduleGet(plan.workspaceId, plan.ticketId) };
+			case 'scheduleSet':
+				return { ok: true, result: await this.actions().scheduleSet(plan.workspaceId, plan.ticketId, plan.cardId, plan.config) };
 		}
 	}
 }

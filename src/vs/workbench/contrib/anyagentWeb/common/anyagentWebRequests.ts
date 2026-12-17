@@ -15,14 +15,19 @@
  * memory change the AI made in a web chat answer (the chat's "Memory updated" line, like its Undo on the desktop).
  * UI-156: `chat.list` lists the Agent Central chats of this computer and `chat.open` reads one (read only); `chat.send`
  * with a `session_id` continues that chat.
+ * UI-168 (ANYAG-0806): `schedule.get` reads the Schedule cards of one ticket and `schedule.set` changes the six Schedule
+ * settings of ONE of them (checked with the desktop card's rules, recorded in the ticket history like a desktop edit,
+ * by `User (AnyAgent Web)`); nothing else of the ticket can be changed (see anyagentWebSchedule.ts).
  */
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { describeRunFolder } from '../../workflowsManager/common/workflowRunFolder.js';
+import { checkWebScheduleSettings } from './anyagentWebSchedule.js';
+import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -46,6 +51,9 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'board' | 'run' | 'runState' | 'workflow'; readonly workspaceId: string; readonly ticketId: string }
 	/** UI-159: one node of a workflow canvas, complete (read only) */
 	| { readonly kind: 'workflowNode'; readonly workspaceId: string; readonly ticketId: string; readonly nodeId: string }
+	/** UI-168: the Schedule cards of a ticket (read), and new settings for one of them (checked already) */
+	| { readonly kind: 'scheduleGet'; readonly workspaceId: string; readonly ticketId: string }
+	| { readonly kind: 'scheduleSet'; readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly config: IScheduleComponentConfig }
 	| { readonly kind: 'error'; readonly error: string };
 
 function str(v: unknown): string | undefined {
@@ -190,6 +198,29 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: 'node_id is missing.' };
 			}
 			return { kind: 'workflowNode', workspaceId, ticketId, nodeId };
+		}
+		case 'schedule.get':
+		case 'schedule.set': {
+			const workspaceId = str(p.workspace_id);
+			const ticketId = str(p.ticket_id);
+			if (!workspaceId) {
+				return { kind: 'error', error: 'workspace_id is missing.' };
+			}
+			if (!ticketId) {
+				return { kind: 'error', error: 'ticket_id is missing.' };
+			}
+			if (method === 'schedule.get') {
+				return { kind: 'scheduleGet', workspaceId, ticketId };
+			}
+			const cardId = typeof p.card_id === 'string' ? p.card_id.trim() : '';
+			if (!cardId) {
+				return { kind: 'error', error: 'card_id is missing (the id of the Schedule card).' };
+			}
+			const checked = checkWebScheduleSettings(p.settings);
+			if (!checked.ok) {
+				return { kind: 'error', error: checked.error };
+			}
+			return { kind: 'scheduleSet', workspaceId, ticketId, cardId, config: checked.config };
 		}
 	}
 	return { kind: 'error', error: NOT_ALLOWED_FROM_WEB };
