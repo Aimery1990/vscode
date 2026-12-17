@@ -67,7 +67,7 @@ jobs:
         working-directory: build
         run: |
           set -e
-          for i in 1 2 3 4 5; do npm ci && break; if [ $i -eq 5 ]; then exit 1; fi; echo "npm ci failed ($i), retrying"; done
+          for i in 1 2 3 4 5; do ../scripts/anyagent-run-logged.sh "Install build dependencies" npm ci && break; if [ $i -eq 5 ]; then exit 1; fi; echo "npm ci failed ($i), retrying"; done
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -75,8 +75,8 @@ jobs:
         run: |
           set -e
           source ./build/azure-pipelines/linux/setup-env.sh
-          node build/npm/preinstall.ts
-          for i in 1 2 3 4 5; do npm ci && break; if [ $i -eq 5 ]; then exit 1; fi; echo "npm ci failed ($i), retrying"; done
+          ./scripts/anyagent-run-logged.sh "Preinstall" node build/npm/preinstall.ts
+          for i in 1 2 3 4 5; do ./scripts/anyagent-run-logged.sh "Install dependencies" npm ci && break; if [ $i -eq 5 ]; then exit 1; fi; echo "npm ci failed ($i), retrying"; done
         env:
           npm_config_arch: ${{ env.NPM_ARCH }}
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
@@ -87,12 +87,12 @@ jobs:
       - name: Download built-in extensions
         run: |
           mkdir -p .build
-          node build/lib/builtInExtensions.ts
+          ./scripts/anyagent-run-logged.sh "Download built-in extensions" node build/lib/builtInExtensions.ts
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Compile and package the app (${{ env.GULP_TASK }})
-        run: npm run gulp "$GULP_TASK"
+        run: ./scripts/anyagent-run-logged.sh "Compile and package the app ($GULP_TASK)" npm run gulp "$GULP_TASK"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -109,8 +109,8 @@ jobs:
       - name: Build the .deb
         run: |
           set -e
-          npm run gulp vscode-linux-x64-prepare-deb
-          npm run gulp vscode-linux-x64-build-deb
+          ./scripts/anyagent-run-logged.sh "Prepare the .deb" npm run gulp vscode-linux-x64-prepare-deb
+          ./scripts/anyagent-run-logged.sh "Build the .deb" npm run gulp vscode-linux-x64-build-deb
           cp .build/linux/deb/amd64/deb/*.deb .build/linux/out/
           rm -rf .build/linux/deb
           dpkg-deb --info .build/linux/out/*.deb
@@ -118,8 +118,8 @@ jobs:
       - name: Build the .rpm
         run: |
           set -e
-          npm run gulp vscode-linux-x64-prepare-rpm
-          npm run gulp vscode-linux-x64-build-rpm
+          ./scripts/anyagent-run-logged.sh "Prepare the .rpm" npm run gulp vscode-linux-x64-prepare-rpm
+          ./scripts/anyagent-run-logged.sh "Build the .rpm" npm run gulp vscode-linux-x64-build-rpm
           cp .build/linux/rpm/x86_64/*.rpm .build/linux/out/
           rm -rf .build/linux/rpm
           rpm -qip .build/linux/out/*.rpm
