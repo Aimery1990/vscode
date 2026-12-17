@@ -4,6 +4,7 @@
 
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
 import { CustomFieldType, ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import { QWEN_TTS_LANGUAGES } from '../../agentsManager/common/qwenTts.js';
 import { sortByComponentLabel } from './componentSort.js';
@@ -799,7 +800,7 @@ export const COMPONENT_SPECS = {
 		props: [
 			{ name: 'shellScript', kind: 'string', required: true, ticketValue: true, description: 'Command or multi-line script. {var} references are passed as environment variables (never pasted as text).' },
 			{ name: 'shellCwd', kind: 'string', ticketValue: true, description: 'Working directory: absolute, ~/..., or relative to the workspace / workflow folder (default: that folder). Supports {var}.' },
-			{ name: 'shellType', kind: 'string', enum: ['zsh', 'bash', 'sh'], default: 'zsh', ticketValue: true, description: 'Shell: zsh (default on macOS), bash (default elsewhere) or sh.' },
+			{ name: 'shellType', kind: 'string', enum: ['zsh', 'bash', 'sh'], default: isMacintosh ? 'zsh' : 'bash', ticketValue: true, description: 'Shell: zsh (default on macOS), bash (default elsewhere) or sh.' },
 			{ name: 'shellEnv', kind: 'string', ticketValue: true, description: 'Extra environment variables, one KEY=VALUE per line; values support {var} and credential references {{credential:Title/item}} (Settings → Credentials; resolved at run time, masked as •••• in the output). Never plain-text secrets.' },
 			{ name: 'shellTimeoutSec', kind: 'number', default: 120, ticketValue: true, description: 'Timeout in seconds (1-3600); the process group is killed after it.' },
 			{ name: 'shellConfirmedHash', kind: 'string', role: 'state', ticketValue: true, description: 'Confirmation marker set by the UI (user edit or Confirm dialog). Never written by AI; a changed script invalidates it.' },
@@ -823,7 +824,7 @@ export const COMPONENT_SPECS = {
 			type: 'shell',
 			shellScript: 'npm ci\nnpm run build -- --out "{out_dir}"',
 			shellCwd: '{repo_path}',
-			shellType: 'zsh',
+			shellType: isMacintosh ? 'zsh' : 'bash',
 			shellTimeoutSec: 600
 		},
 		notes: [

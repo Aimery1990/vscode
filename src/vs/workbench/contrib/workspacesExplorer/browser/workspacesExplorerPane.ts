@@ -37,7 +37,7 @@ import { describeTreeLoadError, describeTreeLoadProgress, workspacesViewPlacehol
 import { mark } from '../../../../base/common/performance.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
-import { isMacintosh } from '../../../../base/common/platform.js';
+import { revealInOsLabel } from '../../customModules/common/osLabels.js';
 import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -2790,7 +2790,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						new Action('show_in_explorer', 'Show in Explorer', ThemeIcon.asClassName(Codicon.folderLibrary), true, async () => {
 							await this.showInExplorer(ws.uri);
 						}),
-						new Action('reveal_in_os', isMacintosh ? 'Reveal in Finder' : 'Reveal in Explorer', ThemeIcon.asClassName(Codicon.folder), true, async () => {
+						new Action('reveal_in_os', revealInOsLabel(), ThemeIcon.asClassName(Codicon.folder), true, async () => {
 							try {
 								await this.commandService.executeCommand('revealFileInOS', ws.uri);
 							} catch {
@@ -3402,7 +3402,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				);
 
 				childActions.push(
-					new Action('reveal_in_os', isMacintosh ? 'Reveal in Finder' : 'Reveal in Explorer', ThemeIcon.asClassName(Codicon.folder), true, async () => {
+					new Action('reveal_in_os', revealInOsLabel(), ThemeIcon.asClassName(Codicon.folder), true, async () => {
 						try {
 							await this.commandService.executeCommand('revealFileInOS', child.uri);
 						} catch {

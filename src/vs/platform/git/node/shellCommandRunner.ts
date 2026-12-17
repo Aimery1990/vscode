@@ -4,8 +4,10 @@
 
 import * as fs from 'fs';
 import { win32 } from '../../../base/common/path.js';
+import { OperatingSystem } from '../../../base/common/platform.js';
 import { IGitExecResult, IShellExecRequest, LocalShellType } from '../common/localGitService.js';
 import { IRunningProcessCommand, startProcessCommand } from './processCommandRunner.js';
+import { shellNotFoundMessage as notFoundText } from '../common/shellNotFound.js';
 
 /*
  * Runs the script of an AnyAgent `shell` component (CI-55): `<shell> -c <script> anyagent-shell`. The script is ONE
@@ -76,7 +78,7 @@ export function shellNotFoundMessage(shell: LocalShellType, platform: NodeJS.Pla
 			? 'zsh is not available on Windows. Pick bash or sh (they run in Git Bash, part of Git for Windows).'
 			: `${shell} was not found on this computer. Install Git for Windows (https://git-scm.com/download/win), which includes Git Bash, then run the card again.`;
 	}
-	return `${shell} was not found on this computer. Pick another shell.`;
+	return notFoundText(shell, platform === 'linux' ? OperatingSystem.Linux : OperatingSystem.Macintosh);
 }
 
 /** Absolute path of a shell (first existing well-known location), or undefined on Windows when there is none. */

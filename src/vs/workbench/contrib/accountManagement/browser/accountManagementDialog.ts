@@ -30,6 +30,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPriceCatalog, lookupModelPrice } from '../../agentsManager/browser/modelPricing.js';
 import { accButton, accField, accIconButton, accPill, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
+import { secretStoreName } from '../../customModules/common/osLabels.js';
 
 export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Credentials' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
 
@@ -608,7 +609,7 @@ export class AccountManagementDialog extends Disposable {
 		voiceBtn.onclick = () => this.switchTab('VoiceModels', container, targetDocument);
 
 		// Saved credentials (secure OS keychain)
-		const credSec = section(page, 'Secure Custom Credentials (OS Keychain)');
+		const credSec = section(page, `Secure Custom Credentials (${secretStoreName()})`);
 		const credentials = await this.agentCredentialService.getCredentials();
 
 		if (credentials.length === 0) {
