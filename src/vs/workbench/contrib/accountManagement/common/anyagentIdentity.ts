@@ -59,6 +59,15 @@ export class NotSignedInError extends Error {
 export const ANYAGENT_AUTOTEST_IDENTITY_ENV = 'ANYAGENT_AUTOTEST_IDENTITY';
 
 /**
+ * CI-181: whether the automated-test hooks (ANYAGENT_AUTOTEST_* env variables) are honoured. A dev build (run from
+ * sources) always honours them. A packaged app (the .app from the .dmg) honours them only when it was started with
+ * `--enable-smoke-test-driver` (the packaged-app smoke test); a normal start of the installed app never does.
+ */
+export function allowsAnyAgentAutotestHooks(environment: { readonly isBuilt: boolean; readonly enableSmokeTestDriver?: boolean }): boolean {
+	return !environment.isBuilt || !!environment.enableSmokeTestDriver;
+}
+
+/**
  * Normalizes an account string the way the per-user services do: `provider:Name (mail@x.com)`, `Name (mail@x.com)` and
  * `mail@x.com` all become `mail@x.com` (lower case).
  */

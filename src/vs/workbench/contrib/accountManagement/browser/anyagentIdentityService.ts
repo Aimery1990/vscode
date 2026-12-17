@@ -17,7 +17,7 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
-import { ANYAGENT_AUTOTEST_IDENTITY_ENV, AnyAgentIdentityState, AnyAgentIdentityStateMachine, IAnyAgentIdentityChange, IAnyAgentIdentityService, IIdentityPassResult, IResolvedIdentity, isAnyAgentDataPath, normalizeAccountIdentifier, NotSignedInError, setAnyAgentWriteGateSource } from '../common/anyagentIdentity.js';
+import { allowsAnyAgentAutotestHooks, ANYAGENT_AUTOTEST_IDENTITY_ENV, AnyAgentIdentityState, AnyAgentIdentityStateMachine, IAnyAgentIdentityChange, IAnyAgentIdentityService, IIdentityPassResult, IResolvedIdentity, isAnyAgentDataPath, normalizeAccountIdentifier, NotSignedInError, setAnyAgentWriteGateSource } from '../common/anyagentIdentity.js';
 
 /** The providers the per-user services look at, in their order (first account found wins). */
 const KNOWN_PROVIDERS = ['google', 'github', 'microsoft', 'apple'];
@@ -55,11 +55,12 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		this._register(setAnyAgentWriteGateSource(this));
 		this._register(registerFileWriteGuard((resource, operation) => this._guardWrite(resource, operation)));
 
-		// UI test harness: a dev build started with ANYAGENT_AUTOTEST_IDENTITY is signed in as a test identity
-		const testIdentity = environmentService.isBuilt ? undefined : processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV]?.trim();
+		// UI test harness: a dev build (or a packaged app started with --enable-smoke-test-driver, CI-181) started with
+		// ANYAGENT_AUTOTEST_IDENTITY is signed in as a test identity
+		const testIdentity = allowsAnyAgentAutotestHooks(environmentService) ? processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV]?.trim() : undefined;
 		if (testIdentity) {
 			this._machine.pin({ email: normalizeAccountIdentifier(testIdentity), accountLabel: testIdentity, providerId: 'autotest', isTestIdentity: true });
-			this._logService.warn(`[AnyAgentIdentity] Signed in as the automated-test identity '${testIdentity}' (${ANYAGENT_AUTOTEST_IDENTITY_ENV}, dev build only).`);
+			this._logService.warn(`[AnyAgentIdentity] Signed in as the automated-test identity '${testIdentity}' (${ANYAGENT_AUTOTEST_IDENTITY_ENV}, test runs only).`);
 			return;
 		}
 

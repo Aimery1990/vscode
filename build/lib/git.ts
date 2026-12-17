@@ -9,7 +9,26 @@ import fs from 'fs';
  * Returns the sha1 commit version of a repository or undefined in case of failure.
  */
 export function getVersion(repo: string): string | undefined {
-	const git = path.join(repo, '.git');
+	let git = path.join(repo, '.git');
+	// AnyAgent (CI-181): in a git worktree (or submodule) `.git` is a file `gitdir: <folder>`; HEAD lives in that folder
+	// and the branch refs in its common folder (`commondir`).
+	let commonGit = git;
+	try {
+		if (fs.statSync(git).isFile()) {
+			const gitdir = /^gitdir: (.*)$/m.exec(fs.readFileSync(git, 'utf8'))?.[1]?.trim();
+			if (gitdir) {
+				git = path.resolve(repo, gitdir);
+				commonGit = git;
+				try {
+					commonGit = path.resolve(git, fs.readFileSync(path.join(git, 'commondir'), 'utf8').trim());
+				} catch {
+					// not a worktree: refs are in the same folder
+				}
+			}
+		}
+	} catch {
+		return undefined;
+	}
 	const headPath = path.join(git, 'HEAD');
 	let head: string;
 
@@ -30,7 +49,7 @@ export function getVersion(repo: string): string | undefined {
 	}
 
 	const ref = refMatch[1];
-	const refPath = path.join(git, ref);
+	const refPath = fs.existsSync(path.join(git, ref)) ? path.join(git, ref) : path.join(commonGit, ref);
 
 	try {
 		return fs.readFileSync(refPath, 'utf8').trim();
@@ -38,7 +57,7 @@ export function getVersion(repo: string): string | undefined {
 		// noop
 	}
 
-	const packedRefsPath = path.join(git, 'packed-refs');
+	const packedRefsPath = path.join(commonGit, 'packed-refs');
 	let refsRaw: string;
 
 	try {

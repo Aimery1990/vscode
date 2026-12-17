@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { Emitter } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { AnyAgentIdentityState, AnyAgentIdentityStateMachine, assertAnyAgentWriteAllowed, decideEditorAccess, IResolvedIdentity, isAnyAgentDataPath, isAnyAgentWriteAllowed, isUnknownOwner, normalizeAccountIdentifier, NOT_SIGNED_IN_WRITE_MESSAGE, NotSignedInError, readOwnerAccount, setAnyAgentWriteGateSource, whenAnyAgentWriteAllowed } from '../../common/anyagentIdentity.js';
+import { allowsAnyAgentAutotestHooks, AnyAgentIdentityState, AnyAgentIdentityStateMachine, assertAnyAgentWriteAllowed, decideEditorAccess, IResolvedIdentity, isAnyAgentDataPath, isAnyAgentWriteAllowed, isUnknownOwner, normalizeAccountIdentifier, NOT_SIGNED_IN_WRITE_MESSAGE, NotSignedInError, readOwnerAccount, setAnyAgentWriteGateSource, whenAnyAgentWriteAllowed } from '../../common/anyagentIdentity.js';
 
 const ALICE: IResolvedIdentity = { email: 'alice@x.com', accountLabel: 'Alice (alice@x.com)', providerId: 'google' };
 const BOB: IResolvedIdentity = { email: 'bob@x.com', accountLabel: 'Bob (bob@x.com)', providerId: 'google' };
@@ -152,5 +152,20 @@ suite('AnyAgent identity — UI-40 protected paths and write gate', () => {
 			changes.dispose();
 		}
 		assert.strictEqual(isAnyAgentWriteAllowed(), true);
+	});
+});
+
+suite('AnyAgent identity — CI-181 test hooks in a packaged app', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a dev build always honours the test hooks', () => {
+		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: false }), true);
+		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: false, enableSmokeTestDriver: false }), true);
+	});
+
+	test('a packaged app honours them only with --enable-smoke-test-driver', () => {
+		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: true }), false);
+		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: true, enableSmokeTestDriver: false }), false);
+		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: true, enableSmokeTestDriver: true }), true);
 	});
 });
