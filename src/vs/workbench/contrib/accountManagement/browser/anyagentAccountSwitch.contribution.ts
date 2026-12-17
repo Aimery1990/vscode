@@ -4,10 +4,10 @@
 
 import { Sequencer } from '../../../../base/common/async.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
+import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
@@ -18,15 +18,11 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CHAT_IMAGES_FOLDER_NAME } from '../../centeredChat/common/agentCentralChatImages.js';
-import { ANYAGENT_ACCOUNT_CURRENT_STORAGE_KEY, deriveAccountKey, getCurrentAnyAgentAccountKey, setCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
+import { ANYAGENT_ACCOUNT_CURRENT_STORAGE_KEY, deriveAccountKey, getCurrentAnyAgentAccountKey, PER_ACCOUNT_STORAGE_KEYS, setCurrentAnyAgentAccount, SIGNED_OUT_ACCOUNT, storageKeyForAccount } from '../../customModules/common/anyagentAccountData.js';
 import { getAnyAgentBaseFolder } from '../../customModules/common/anyagentGlobalPaths.js';
 import { AnyAgentIdentityState, IAnyAgentIdentityService, IResolvedIdentity } from '../common/anyagentIdentity.js';
-import { accountFolder, claimLegacyData, decideAccountStart, inspectLegacyData, isAccountDecided, legacyQuestionText, migrateOwnPerEmailData, startAccountEmpty } from '../common/anyagentAccountMigration.js';
+import { describeLegacyDecision, migrateOwnPerEmailData, startAccount } from '../common/anyagentAccountMigration.js';
 
-export const LEGACY_QUESTION_YES = 'Yes, it\'s mine';
-export const LEGACY_QUESTION_NO = 'No, start empty';
-/** APPLICATION storage: the "data copied" message, shown once by the window that reloads after Yes. */
-const CLAIM_NOTICE_STORAGE_KEY = 'anyagent.account.claimNotice';
 /** `anyagent.account.perEmailCopied:<accountKey>` = '1' once the old per-e-mail values were copied for that account (copy runs once). */
 const PER_EMAIL_COPIED_STORAGE_KEY = 'anyagent.account.perEmailCopied';
 /** `<accountKey>|<epoch ms>` of the last reload this contribution asked for; guards against a reload loop. */
@@ -42,9 +38,9 @@ const RELOAD_LOOP_GUARD_MS = 60_000;
  * editors are closed and the WINDOW RELOADS, so every view, cache and background service starts again with the new
  * account's data only. (Chosen over refreshing each view: one reliable path, nothing can keep showing the old data.)
  *
- * At a sign-in it also: copies the values the old app kept for this e-mail to the account (silently, they are its own);
- * and, the first time an account starts while data from before accounts were separated exists and nobody claimed it,
- * asks whether that data is the user's (Yes: copied in; No: start empty).
+ * At a sign-in it also, silently (no question is ever asked, CI-187): copies the values the old app kept for this e-mail
+ * to the account, and gives the data from before accounts were separated to the account that data names as its owner
+ * (anyagentAccountMigration.ts `startAccount`); every other account starts empty.
  */
 export class AnyAgentAccountSwitchContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.anyagentAccountSwitch';
@@ -57,26 +53,27 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 		@IStorageService private readonly _storageService: IStorageService,
 		@IFileService private readonly _fileService: IFileService,
 		@IPathService private readonly _pathService: IPathService,
-		@IDialogService private readonly _dialogService: IDialogService,
-		@INotificationService private readonly _notificationService: INotificationService,
 		@IHostService private readonly _hostService: IHostService,
 		@ISecretStorageService private readonly _secretStorageService: ISecretStorageService,
 		@IEditorService private readonly _editorService: IEditorService,
+		@ITerminalService private readonly _terminalService: ITerminalService,
 		@IUserDataProfileService private readonly _userDataProfileService: IUserDataProfileService,
 		@ILogService private readonly _logService: ILogService
 	) {
 		super();
-		const notice = this._storageService.get(CLAIM_NOTICE_STORAGE_KEY, StorageScope.APPLICATION);
-		if (notice) {
-			this._storageService.remove(CLAIM_NOTICE_STORAGE_KEY, StorageScope.APPLICATION);
-			this._notificationService.info(notice);
-		}
 		this._register(this._identityService.onDidChangeIdentity(e => this._queue(e.state, e.identity)));
 		this._queue(this._identityService.identityState, this._identityService.identity);
 	}
 
 	private _queue(state: AnyAgentIdentityState, identity: IResolvedIdentity | undefined): void {
-		void this._sequencer.queue(() => this._handle(state, identity)).catch(err => this._logService.error('[AnyAgentAccount] account switch failed', err));
+		void this._sequencer.queue(() => this._handle(state, identity)).catch(err => {
+			// CI-187: the reload ends this window; work cut off by it is not an error
+			if (this._reloading || isCancellationError(err)) {
+				this._logService.trace('[AnyAgentAccount] account switch stopped by the window reload');
+			} else {
+				this._logService.error('[AnyAgentAccount] account switch failed', err);
+			}
+		});
 	}
 
 	private async _handle(state: AnyAgentIdentityState, identity: IResolvedIdentity | undefined): Promise<void> {
@@ -99,36 +96,21 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 					reload = true;
 				}
 			}
-			if (!await isAccountDecided(this._fileService, base, target)) {
-				const legacy = await inspectLegacyData(this._fileService, this._storageService, base);
-				const decision = decideAccountStart(false, legacy);
-				if (decision === 'ask') {
-					const { result } = await this._dialogService.prompt<'yes' | 'no' | undefined>({
-						type: Severity.Info,
-						message: 'AnyAgent data from before accounts were separated',
-						detail: legacyQuestionText(legacy),
-						buttons: [
-							{ label: LEGACY_QUESTION_YES, run: () => 'yes' },
-							{ label: LEGACY_QUESTION_NO, run: () => 'no' }
-						]
-					});
-					if (result === 'yes') {
-						const chatImages = URI.joinPath(this._userDataProfileService.currentProfile.globalStorageHome, CHAT_IMAGES_FOLDER_NAME);
-						const claim = await claimLegacyData(this._fileService, this._storageService, this._secretStorageService, base, target, new Date(), chatImages);
-						this._logService.info(`[AnyAgentAccount] account ${target} took the earlier data: ${claim.copiedFolders.length} folder(s), ${claim.copiedKeys} value(s), ${claim.copiedSecrets} secret(s) copied`);
-						// shown by the reloaded window (see the constructor)
-						this._storageService.store(CLAIM_NOTICE_STORAGE_KEY, `The earlier AnyAgent data was copied into your account (${accountFolder(base, target).fsPath}). The original files stay in ${base.fsPath} as a backup; AnyAgent no longer uses them.`, StorageScope.APPLICATION, StorageTarget.MACHINE);
-						reload = true;
-					} else if (result === 'no') {
-						await startAccountEmpty(this._fileService, base, target, 'declined');
-						this._logService.info(`[AnyAgentAccount] account ${target} starts empty (the earlier data is not theirs)`);
-					} else {
-						this._logService.info(`[AnyAgentAccount] account ${target}: question closed without an answer; it is asked again next time`);
-					}
-				} else {
-					await startAccountEmpty(this._fileService, base, target, 'none');
-				}
+			// CI-187: who owns the data from before accounts were separated is decided from that data itself, never asked
+			const chatImages = URI.joinPath(this._userDataProfileService.currentProfile.globalStorageHome, CHAT_IMAGES_FOLDER_NAME);
+			const result = await startAccount(this._fileService, this._storageService, this._secretStorageService, base, target, new Date(), chatImages);
+			if (result.freshDecision && result.decision) {
+				this._logService.info(`[AnyAgentAccount] earlier data (from before accounts were separated): ${describeLegacyDecision(result.decision)}`);
 			}
+			if (result.action === 'claimed' && result.claim) {
+				const c = result.claim;
+				this._logService.info(`[AnyAgentAccount] account ${target} owns the earlier data: copied ${c.copiedFiles} file(s), ${c.mergedRuns} earlier run(s), ${c.copiedKeys} value(s), ${c.copiedSecrets} secret(s); kept ${c.skippedFiles} file(s) it already had; originals stay in the AnyAgent folder`);
+				reload = true;
+			}
+		}
+		// CI-187: nothing belongs to "signed out" (the app is sign-in first): drop values a service wrote before the account was known
+		if (target) {
+			this._dropSignedOutValues();
 		}
 		this._storageService.store(ANYAGENT_ACCOUNT_CURRENT_STORAGE_KEY, target ?? '', StorageScope.APPLICATION, StorageTarget.MACHINE);
 		if (!reload) {
@@ -144,16 +126,42 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 		this._reloading = true;
 		this._logService.info(`[AnyAgentAccount] the account of this window changed (${windowAccount ?? 'signed out'} -> ${target ?? 'signed out'}): reloading the window`);
 		await this._storageService.flush();
-		if (windowAccount) {
-			// the old account's editors must not come back in the new account's window
+		// CI-187: everything of the previous account is closed before the new account loads: its editors (they must not
+		// come back in the new window), its terminals (they would be reconnected after the reload). The chat panel, running
+		// workflows and schedules live in this window and end with it; while the switch runs, AnyAgent data writes of the
+		// old account are refused (anyagentIdentityService.ts); the AnyAgent Web connection is closed by its contribution.
+		try {
+			await this._editorService.closeEditors(this._editorService.getEditors(EditorsOrder.SEQUENTIAL));
+		} catch (err) {
+			this._logService.warn('[AnyAgentAccount] could not close the editors before the reload', err);
+		}
+		for (const terminal of [...this._terminalService.instances]) {
 			try {
-				await this._editorService.closeEditors(this._editorService.getEditors(EditorsOrder.SEQUENTIAL));
-			} catch (err) {
-				this._logService.warn('[AnyAgentAccount] could not close the editors before the reload', err);
+				terminal.dispose();
+			} catch {
+				// already gone
 			}
 		}
 		setCurrentAnyAgentAccount(target);
 		await this._hostService.reload();
+	}
+
+	/** Removes the per-account values stored for "signed out" (a service that wrote before the account was known). */
+	private _dropSignedOutValues(): void {
+		let dropped = 0;
+		for (const def of PER_ACCOUNT_STORAGE_KEYS) {
+			if (def.base === 'anyagent.quickNotes.items') {
+				continue; // notes typed before signing in are merged into the account by the Quick Notes service
+			}
+			const key = storageKeyForAccount(def.base, SIGNED_OUT_ACCOUNT);
+			if (this._storageService.get(key, def.scope) !== undefined) {
+				this._storageService.remove(key, def.scope);
+				dropped++;
+			}
+		}
+		if (dropped) {
+			this._logService.info(`[AnyAgentAccount] removed ${dropped} value(s) stored before the account was known (nothing belongs to "signed out")`);
+		}
 	}
 }
 

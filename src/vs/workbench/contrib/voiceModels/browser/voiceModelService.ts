@@ -17,7 +17,7 @@ import { ASR_SAMPLE_RATE } from '../common/wavAudio.js';
 import { decodeAudioTo16kMono } from './subtitleExtractor.js';
 import { buildTimedTranscriptionPrompt, getTimedTranscriptionPlan, ISubtitleSegment, normalizeSegments, parseSubtitleJson } from '../common/subtitles.js';
 import { CancellationError } from '../../../../base/common/errors.js';
-import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { accountStorageKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
 
 /** Subset of the Gemini `generateContent` response that transcription reads. */
 interface IGeminiGenerateContentResponse {
@@ -133,7 +133,10 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		if (savedModels.length === 0 && removedBuiltIns.size === 0) {
 			this._models = [...builtIns];
 			this._activeModelId = 'gemini-1.5-flash-voice';
-			this._saveModels();
+			// CI-187: the defaults are only written for a signed-in account (nothing is stored for "signed out")
+			if (hasCurrentAnyAgentAccount(this.storageService)) {
+				this._saveModels();
+			}
 		} else {
 			// Ensure built-in models exist (unless the user deleted them)
 			for (const def of builtIns) {

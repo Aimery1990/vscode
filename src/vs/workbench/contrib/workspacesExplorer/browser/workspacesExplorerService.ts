@@ -736,6 +736,11 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		return finalItems;
 	}
 
+	/** CI-187: the Owner Account of a new workspace / ticket: the confirmed signed-in account (normalized e-mail). */
+	private ownerForNewItems(): string {
+		return this.identityService.identity?.email || this.activeUserEmail || 'unauthenticated';
+	}
+
 	/** CI-186: true when the folder is a workspace whose Owner Account is the signed-in account (read only). */
 	private async _isOwnedByActiveAccount(folder: URI): Promise<boolean> {
 		const base = folder.path.endsWith('.code-workspace') ? dirname(folder) : folder;
@@ -995,7 +1000,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			title: options.title || options.name,
 			entityType: 'workspace',
 			entityCode: wsCode,
-			ownerAccount: this.activeUserEmail || 'unauthenticated',
+			ownerAccount: this.ownerForNewItems(), // CI-187: the confirmed signed-in account
 			createdAt: '',
 			description: options.description || `Workspace for ${options.name}`,
 			status: options.status || 'open',
@@ -2567,7 +2572,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			assignedAgentId: options.assignedAgentId,
 			assignedAgentName: options.assignedAgentName,
 			agentRulePrompt: options.agentRulePrompt,
-			ownerAccount: this.activeUserEmail || 'unauthenticated',
+			ownerAccount: this.ownerForNewItems(), // CI-187: the confirmed signed-in account
 			description: description || (subWorkflowDraft ? buildSubWorkflowTicketDescription(subWorkflowDraft) : (options.title ? options.title : `${parentType} ${type}`)),
 			belongsToWorkspaceUri: workspaceRootUri.toString(),
 			typeDefinition: (options.typeDefinition && options.typeDefinition !== 'Built-in (System)' && options.typeDefinition !== 'None') ? options.typeDefinition : undefined,

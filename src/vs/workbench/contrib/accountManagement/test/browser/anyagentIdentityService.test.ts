@@ -21,6 +21,7 @@ import { IExtensionService } from '../../../../services/extensions/common/extens
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { AnyAgentIdentityService } from '../../browser/anyagentIdentityService.js';
 import { isAnyAgentWriteAllowed, NOT_SIGNED_IN_WRITE_MESSAGE } from '../../common/anyagentIdentity.js';
+import { deriveAccountKey, resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 
 async function rejectsNotSignedIn(promise: Promise<unknown>, what: string): Promise<void> {
 	await assert.rejects(promise, (err: Error) => err.message === NOT_SIGNED_IN_WRITE_MESSAGE, what);
@@ -94,6 +95,7 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 	});
 	teardown(() => {
 		disposables.clear();
+		resetCurrentAnyAgentAccountForTests();
 	});
 	ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -134,8 +136,29 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		assert.strictEqual(identity?.email, 'alice@x.com');
 		assert.strictEqual(identity?.providerId, 'google');
 		assert.strictEqual(isAnyAgentWriteAllowed(), true);
+		// CI-187: the window still shows nobody's data (it reloads for alice): her data is not written yet
+		await rejectsNotSignedIn(fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('changed')), 'window not switched yet');
+		setCurrentAnyAgentAccount(deriveAccountKey('alice@x.com'));
 		await fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('changed'));
 		assert.strictEqual((await fileService.readFile(file('/ws/T-1/.agents/ticket.md'))).value.toString(), 'changed');
+	});
+
+	test('CI-187: while the window switches accounts only the new account\'s own folder is written; never "signed out"', async () => {
+		const service = createService();
+		extensionsRegistered.complete(true);
+		sessions.complete([ALICE_SESSION]);
+		await service.whenSignedIn();
+		const alice = deriveAccountKey('alice@x.com')!;
+		const bob = deriveAccountKey('bob@x.com')!;
+		setCurrentAnyAgentAccount(bob); // the window still holds bob's data
+		await rejectsNotSignedIn(fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('x')), 'old account ticket');
+		await rejectsNotSignedIn(fileService.writeFile(file(`/home/u/.anyagent/accounts/${bob}/run_history/index.json`), VSBuffer.fromString('x')), 'old account folder');
+		await fileService.writeFile(file(`/home/u/.anyagent/accounts/${alice}/account.json`), VSBuffer.fromString('{}'));
+		await fileService.writeFile(file('/home/u/.anyagent/legacy_owner.json'), VSBuffer.fromString('{}'));
+		await fileService.writeFile(file('/ws/T-1/notes.txt'), VSBuffer.fromString('other files are free'));
+		setCurrentAnyAgentAccount(alice);
+		await fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('x'));
+		await rejectsNotSignedIn(fileService.writeFile(file('/home/u/.anyagent/accounts/signed-out/entity_type/a.yaml'), VSBuffer.fromString('x')), 'signed-out folder');
 	});
 
 	test('no account: stays resolving until the extensions are registered, then signed out (writes still refused)', async () => {

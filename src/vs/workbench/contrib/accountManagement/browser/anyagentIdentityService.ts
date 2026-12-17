@@ -16,7 +16,8 @@ import { AuthenticationSession, IAuthenticationService } from '../../../services
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
-import { deriveAccountKey, setCurrentAnyAgentAccount, wasAnyAgentAccountReadBeforeSet } from '../../customModules/common/anyagentAccountData.js';
+import { ANYAGENT_ACCOUNTS_SUBFOLDER, deriveAccountKey, getCurrentAnyAgentAccountKey, LEGACY_CLAIMED_FILE, setCurrentAnyAgentAccount, SIGNED_OUT_ACCOUNT, wasAnyAgentAccountReadBeforeSet } from '../../customModules/common/anyagentAccountData.js';
+import { LEGACY_OWNER_FILE } from '../common/anyagentAccountMigration.js';
 import { getAnyAgentBaseFolder, getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { ANYAGENT_AUTOTEST_IDENTITY_ENV, AnyAgentIdentityState, AnyAgentIdentityStateMachine, IAnyAgentIdentityChange, IAnyAgentIdentityService, IIdentityPassResult, IResolvedIdentity, isAnyAgentDataPath, normalizeAccountIdentifier, NotSignedInError, setAnyAgentWriteGateSource } from '../common/anyagentIdentity.js';
 
@@ -205,7 +206,7 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 	 */
 	private _guardWrite(resource: URI, operation: FileWriteOperation): void | Promise<void> {
 		if (this._machine.state === 'signedIn') {
-			return;
+			return this._guardSignedInWrite(resource, operation);
 		}
 		if (resource.scheme !== Schemas.file && resource.scheme !== Schemas.vscodeRemote) {
 			return;
@@ -222,8 +223,41 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		}
 	}
 
-	private _refuse(resource: URI, operation: FileWriteOperation): never {
-		this._logService.info(`[AnyAgentIdentity] Refused ${operation} of ${resource.toString()}: ${this._machine.state === 'resolving' ? 'the signed-in account is not confirmed yet' : 'not signed in'}.`);
+	/**
+	 * CI-187: signed in, but the window still shows another account (the switch is reloading it) or nobody: AnyAgent data
+	 * writes are refused, except the new account's own folder (where its data is being set up) and the files that record
+	 * the decision about the earlier data. Nothing is ever written for "signed out".
+	 */
+	private _guardSignedInWrite(resource: URI, operation: FileWriteOperation): void {
+		if (resource.scheme !== Schemas.file && resource.scheme !== Schemas.vscodeRemote) {
+			return;
+		}
+		let base: string;
+		try {
+			base = getAnyAgentBaseFolder(this._storageService, this._pathService.userHome({ preferLocal: true })).path.replace(/\/+$/, '');
+		} catch {
+			return;
+		}
+		const path = resource.path;
+		const inside = (folder: string) => path === folder || path.startsWith(folder + '/');
+		if (inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${SIGNED_OUT_ACCOUNT}`)) {
+			this._refuse(resource, operation, 'nothing is stored for "signed out"');
+		}
+		const mine = deriveAccountKey(this._machine.identity?.email);
+		const windowAccount = getCurrentAnyAgentAccountKey(this._storageService);
+		if (!mine || mine === windowAccount || !isAnyAgentDataPath(path, [base])) {
+			return;
+		}
+		const allowed = inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${mine}`)
+			|| path.startsWith(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/.claim-${mine}-`)
+			|| path === `${base}/${LEGACY_CLAIMED_FILE}` || path === `${base}/${LEGACY_OWNER_FILE}`;
+		if (!allowed) {
+			this._refuse(resource, operation, 'the window is switching to another account');
+		}
+	}
+
+	private _refuse(resource: URI, operation: FileWriteOperation, why?: string): never {
+		this._logService.info(`[AnyAgentIdentity] Refused ${operation} of ${resource.toString()}: ${why ?? (this._machine.state === 'resolving' ? 'the signed-in account is not confirmed yet' : 'not signed in')}.`);
 		throw new NotSignedInError();
 	}
 }

@@ -32,7 +32,8 @@ import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, workspacesR
 import { WORKSPACE_PINS_STORAGE_KEY } from '../../workspacesExplorer/common/workspacePins.js';
 import { AnyAgentWebActions } from './anyagentWebActions.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
-import { accountSecretKey, accountStorageKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
+import { accountSecretKey, accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 
 registerMainProcessRemoteService(IAnyAgentWebService, ANYAGENT_WEB_CHANNEL);
 
@@ -114,15 +115,28 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		@INotificationService private readonly notificationService: INotificationService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@ILogService private readonly logService: ILogService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService
 	) {
 		super();
+		// CI-187: the signed-in account changed and this window still holds the previous account's data (it reloads for
+		// the new one): the web connection is closed first, so the website never gets data of the wrong account
+		this._register(this.identityService.onDidChangeIdentity(e => {
+			if (e.state !== 'resolving' && this.switchingAccount() && this.status.state !== 'off') {
+				this.logService.info('[AnyAgentWeb] the signed-in account changed: closing the connection of the previous account');
+				void this.webService.disconnect();
+			}
+		}));
 		this._register(this.webService.onDidChangeStatus(status => {
 			this.status = status;
 			this.updateStatusEntry();
 		}));
 		this._register(this.webService.onRequest(request => {
 			if (request.windowId === this.nativeHostService.windowId) {
+				if (this.switchingAccount()) {
+					this.logService.info('[AnyAgentWeb] a request arrived while the window switches accounts: not answered');
+					return;
+				}
 				this.answer(request);
 			}
 		}));
@@ -148,6 +162,16 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 
 	private async deviceName(): Promise<string> {
 		return this.storageService.get(DEVICE_NAME_KEY, StorageScope.APPLICATION, '') || await this.webService.getDefaultDeviceName();
+	}
+
+	/** CI-187: true while the confirmed account differs from the account whose data this window holds. */
+	private switchingAccount(): boolean {
+		const state = this.identityService.identityState;
+		if (state === 'resolving') {
+			return false;
+		}
+		const confirmed = state === 'signedIn' ? deriveAccountKey(this.identityService.identity?.email) : undefined;
+		return confirmed !== getCurrentAnyAgentAccountKey(this.storageService);
 	}
 
 	/** CI-186: the device token of the signed-in account of this window (another account is not paired). */
