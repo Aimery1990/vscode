@@ -1,0 +1,231 @@
+# Copyright (c) 2026 Urbay Inc. All rights reserved.
+#
+# CI-182 (ANYAG-0817): builds the AnyAgent Linux packages (x64): .deb (Ubuntu / Debian), .rpm (Fedora) and a .tar.gz,
+# uploads them as artifacts, then checks them on fresh machines:
+#   - smoke-deb: installs the .deb on a fresh Ubuntu 24.04 runner, starts the app under Xvfb with a temporary HOME and
+#     runs scripts/anyagent-linux-smoke.mts (window, sign-in screen, Workspaces, Agent Central, Market, renderer log),
+#     uploads the screenshots, then removes the package and checks it is gone.
+#   - check-rpm: installs the .rpm in a Fedora container, runs `anyagent --version`, removes it again.
+# No signing. Runs by hand (workflow_dispatch) or on a push to the linux-package branch.
+
+name: AnyAgent Linux packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      minify:
+        description: Minified build (smaller, slower to build). Turn off if the build runs out of memory.
+        type: boolean
+        default: true
+  push:
+    branches:
+      - linux-package
+
+permissions:
+  contents: read
+
+concurrency:
+  group: anyagent-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build .deb / .rpm / .tar.gz (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      VSCODE_ARCH: x64
+      NPM_ARCH: x64
+      # our builds are not made on Microsoft's reference machines: a different generated dependency list only warns
+      VSCODE_LINUX_ALLOW_NEW_DEPENDENCIES: '1'
+      NODE_OPTIONS: --max-old-space-size=8192
+      GULP_TASK: ${{ (github.event_name == 'workflow_dispatch' && !inputs.minify) && 'vscode-linux-x64' || 'vscode-linux-x64-min' }}
+    steps:
+      - name: Free disk space and add swap
+        run: |
+          set -e
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo fallocate -l 12G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          df -h / && free -h
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install system packages
+        run: |
+          set -e
+          ./build/azure-pipelines/linux/apt-retry.sh sudo apt-get update
+          ./build/azure-pipelines/linux/apt-retry.sh sudo apt-get install -y pkg-config libxkbfile-dev libkrb5-dev libgbm1 \
+            libgtk-3-0 rpm fakeroot dpkg-dev python-is-python3
+
+      - name: Install build dependencies
+        working-directory: build
+        run: |
+          set -e
+          for i in 1 2 3 4 5; do npm ci && break; if [ $i -eq 5 ]; then exit 1; fi; echo "npm ci failed ($i), retrying"; done
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install dependencies (native modules built against an old glibc sysroot, so the app runs on older distros)
+        run: |
+          set -e
+          source ./build/azure-pipelines/linux/setup-env.sh
+          node build/npm/preinstall.ts
+          for i in 1 2 3 4 5; do npm ci && break; if [ $i -eq 5 ]; then exit 1; fi; echo "npm ci failed ($i), retrying"; done
+        env:
+          npm_config_arch: ${{ env.NPM_ARCH }}
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+          ONNXRUNTIME_NODE_INSTALL: skip
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download built-in extensions
+        run: |
+          mkdir -p .build
+          node build/lib/builtInExtensions.ts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compile and package the app (${{ env.GULP_TASK }})
+        run: npm run gulp "$GULP_TASK"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Make the .tar.gz
+        run: |
+          set -e
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p .build/linux/out
+          tar -czf ".build/linux/out/anyagent-${VERSION}-linux-x64.tar.gz" -C .. \
+            --transform 's,^VSCode-linux-x64,anyagent-linux-x64,' VSCode-linux-x64
+          rm -rf .build/sysroots/*/x86_64-linux-gnu/share/doc || true
+          df -h /
+
+      - name: Build the .deb
+        run: |
+          set -e
+          npm run gulp vscode-linux-x64-prepare-deb
+          npm run gulp vscode-linux-x64-build-deb
+          cp .build/linux/deb/amd64/deb/*.deb .build/linux/out/
+          rm -rf .build/linux/deb
+          dpkg-deb --info .build/linux/out/*.deb
+
+      - name: Build the .rpm
+        run: |
+          set -e
+          npm run gulp vscode-linux-x64-prepare-rpm
+          npm run gulp vscode-linux-x64-build-rpm
+          cp .build/linux/rpm/x86_64/*.rpm .build/linux/out/
+          rm -rf .build/linux/rpm
+          rpm -qip .build/linux/out/*.rpm
+
+      - name: List the packages
+        run: ls -la .build/linux/out
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: anyagent-linux-x64
+          path: .build/linux/out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke-deb:
+    name: Install the .deb on Ubuntu 24.04 and smoke check
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout (for the smoke check script)
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            scripts/anyagent-linux-smoke.mts
+            package.json
+            .nvmrc
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Download the packages
+        uses: actions/download-artifact@v8
+        with:
+          name: anyagent-linux-x64
+          path: pkg
+
+      - name: Install the .deb
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth ./pkg/*.deb
+          test -x /usr/bin/anyagent
+          test -f /usr/share/pixmaps/anyagent.png
+          grep -q '^Name=Any Agent$' /usr/share/applications/anyagent.desktop
+          grep -q '^Icon=anyagent$' /usr/share/applications/anyagent.desktop
+          grep -q 'x-scheme-handler/anyagent' /usr/share/applications/anyagent-url-handler.desktop
+          stat -c '%a %U' /usr/share/anyagent/chrome-sandbox
+          anyagent --version
+
+      - name: Install playwright-core (same version as the repo)
+        run: |
+          set -e
+          PW=$(node -p "const p = require('./package.json'); (p.dependencies || {})['playwright-core'] || (p.devDependencies || {})['playwright-core']")
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright-core@$PW"
+          echo "{}" > "$RUNNER_TEMP/pw/package.json"
+
+      - name: Smoke check under Xvfb
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" node scripts/anyagent-linux-smoke.mts --bin /usr/share/anyagent/anyagent --out "$RUNNER_TEMP/smoke"
+        env:
+          ANYAG_PLAYWRIGHT_DIR: ${{ runner.temp }}/pw
+
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: anyagent-linux-smoke-screenshots
+          path: ${{ runner.temp }}/smoke
+          if-no-files-found: warn
+
+      - name: Remove the package and check it is gone
+        run: |
+          set -e
+          sudo apt-get remove -y anyagent
+          if dpkg -s anyagent >/dev/null 2>&1; then echo "anyagent is still installed"; exit 1; fi
+          for f in /usr/bin/anyagent /usr/share/anyagent /usr/share/applications/anyagent.desktop /usr/share/pixmaps/anyagent.png; do
+            if [ -e "$f" ]; then echo "still there: $f"; exit 1; fi
+          done
+          echo "removed"
+
+  check-rpm:
+    name: Install the .rpm on Fedora
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: fedora:41
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@v8
+        with:
+          name: anyagent-linux-x64
+          path: pkg
+
+      - name: Install, run --version, remove
+        run: |
+          set -e
+          dnf install -y ./pkg/*.rpm
+          test -x /usr/bin/anyagent
+          grep -q '^Name=Any Agent$' /usr/share/applications/anyagent.desktop
+          # the launcher refuses root without its own user data folder
+          anyagent --user-data-dir /tmp/aa-udd --version
+          dnf remove -y anyagent
+          if rpm -q anyagent; then echo "anyagent is still installed"; exit 1; fi
+          test ! -e /usr/share/anyagent
+          echo "removed"
