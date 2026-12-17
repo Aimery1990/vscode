@@ -16,6 +16,7 @@ import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWo
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { aiAgentRunStatus, formatAiAgentLog, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
+import { createModelPickerField } from './modelPickerField.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
@@ -152,18 +153,25 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	for (const c of options.modelChoices ?? []) {
 		append(credSelect, $('option', { value: c.credentialId }, `${c.name} (${c.providerId})`));
 	}
-	const modelInput = append(modelRow, $('input.acc-input.ai-agent-model-input', { type: 'text', style: 'flex: 1 1 180px; width: auto;', 'aria-label': 'Model ID', list: '' })) as HTMLInputElement;
-	const datalist = append(modelRow, $('datalist')) as HTMLDataListElement;
-	datalist.id = `ai-agent-models-${Math.random().toString(36).slice(2, 9)}`;
-	modelInput.setAttribute('list', datalist.id);
-	const fillModels = () => {
-		clearNode(datalist);
-		const choice = (options.modelChoices ?? []).find(c => c.credentialId === credSelect.value);
-		for (const m of choice?.models ?? []) {
-			append(datalist, $('option', { value: m }));
+	// UI-172: a picker that lists every model of the chosen credential (the old `<input list>` only showed the models
+	// matching the text already in the box, i.e. only the current model)
+	const modelPicker = createModelPickerField(modelRow, {
+		className: 'ai-agent-model-picker',
+		ariaLabel: 'Model ID',
+		onPick: model => {
+			config.targetModel = model;
+			updateEffort();
+			emit('targetModel');
 		}
-		modelInput.disabled = ro || !credSelect.value;
-		modelInput.placeholder = credSelect.value ? 'Model ID (empty: the first model of this credential)' : (fb.targetModel ? `${fb.targetModel} (template)` : 'Uses the default model');
+	});
+	const fillModels = () => {
+		const choice = (options.modelChoices ?? []).find(c => c.credentialId === credSelect.value);
+		modelPicker.update({
+			models: choice?.models ?? [],
+			value: credSelect.value ? config.targetModel : undefined,
+			placeholder: credSelect.value ? 'The first model of this credential' : (fb.targetModel ? `${fb.targetModel} (template)` : 'Uses the default model'),
+			disabled: ro || !credSelect.value
+		});
 	};
 	credSelect.value = config.targetCredentialId ?? '';
 	if (credSelect.value !== (config.targetCredentialId ?? '')) {
@@ -171,7 +179,6 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		append(credSelect, $('option', { value: config.targetCredentialId ?? '' }, `Missing credential (${config.targetCredentialId})`));
 		credSelect.value = config.targetCredentialId ?? '';
 	}
-	modelInput.value = config.targetModel ?? '';
 	credSelect.disabled = ro;
 	fillModels();
 	credSelect.onchange = () => {
@@ -180,19 +187,12 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		config.targetProvider = choice?.providerId;
 		if (!choice) {
 			config.targetModel = undefined;
-			modelInput.value = '';
-		} else if (!modelInput.value || !choice.models.includes(modelInput.value)) {
+		} else if (!config.targetModel || !choice.models.includes(config.targetModel)) {
 			config.targetModel = choice.models[0];
-			modelInput.value = choice.models[0] ?? '';
 		}
 		fillModels();
 		updateEffort();
 		emit('targetCredentialId');
-	};
-	modelInput.onchange = () => {
-		config.targetModel = modelInput.value.trim() || undefined;
-		updateEffort();
-		emit('targetModel');
 	};
 
 	// 5. Thinking strength (CI-143: the app's select, like Model and the change scope)

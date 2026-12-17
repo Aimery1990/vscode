@@ -101,6 +101,7 @@ import {
 	IWorkflowRecord
 } from '../common/workflowExecutionModel.js';
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
+import { attachInputSuggestions, IInputSuggestion } from '../../customModules/browser/modelPickerField.js';
 
 export interface INodeVariable {
 	name: string;
@@ -2772,6 +2773,21 @@ export class WorkflowEditor extends EditorPane {
 		this._drawLinks();
 		if (this._inspectorEl) { this._renderInspector(this._inspectorEl); }
 		this._refreshVariablesDrawer();
+	}
+
+	/** UI-172: the variables of all nodes (first occurrence), with their initial value and node, for name suggestions. */
+	private _existingVariableChoices(): IInputSuggestion[] {
+		const seen = new Set<string>();
+		const out: IInputSuggestion[] = [];
+		for (const n of this._data?.nodes || []) {
+			for (const v of this._getNodeVariables(n)) {
+				if (v.name && !seen.has(v.name)) {
+					seen.add(v.name);
+					out.push({ value: v.name, detail: `(=${v.initialValue || 'None'}) [${n.label}]` });
+				}
+			}
+		}
+		return out;
 	}
 
 	private _updateExistingVarsDatalist(): void {
@@ -8454,7 +8470,8 @@ export class WorkflowEditor extends EditorPane {
 						nameInput.style.boxSizing = 'border-box';
 						nameInput.type = 'text';
 						nameInput.value = v.name;
-						nameInput.setAttribute('list', 'workflow-existing-vars-list');
+						// UI-172: every known variable when focused (an `<input list>` only offered names matching the current one)
+						attachInputSuggestions(nameInput, () => this._existingVariableChoices());
 						nameInput.placeholder = 'e.g. status, count, monitor1';
 						nameInput.onchange = () => {
 							const cleaned = nameInput.value.trim().replace(/^@/, '').replace(/[^a-zA-Z0-9_\u4e00-\u9fa5]/g, '_') || `var_${i + 1}`;
