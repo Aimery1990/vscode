@@ -13,6 +13,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
 import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
@@ -79,10 +80,11 @@ export class WorkspaceRequestInboxService extends Disposable implements IWorkspa
 		@INotificationService private readonly notificationService: INotificationService,
 		@IViewsService private readonly viewsService: IViewsService,
 		@ILogService private readonly logService: ILogService,
-		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService
+		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IProductService productService: IProductService
 	) {
 		super();
-		this._noWatch = allowsAnyAgentAutotestHooks(environmentService) && !!processEnv[ANYAGENT_AUTOTEST_NO_INBOX_WATCH_ENV];
+		this._noWatch = allowsAnyAgentAutotestHooks(environmentService, productService) && !!processEnv[ANYAGENT_AUTOTEST_NO_INBOX_WATCH_ENV];
 	}
 
 	getInboxFolder(): URI {

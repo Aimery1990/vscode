@@ -10,9 +10,11 @@ import { Action2, registerAction2 } from '../../../../../platform/actions/common
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { isAnyAgentSourceBuild } from '../../../accountManagement/common/anyagentIdentity.js';
 import { ILanguageModelToolsService } from '../../../chat/common/tools/languageModelToolsService.js';
 
 /** CI-113: the dev-build command that runs one AnyAgent AI tool exactly as the in-app AI calls it (no model involved). */
@@ -36,9 +38,9 @@ interface IDevTestNotification {
 class AiToolDevInvokeContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.anyagentAiToolDevInvoke';
 
-	constructor(@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService) {
+	constructor(@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService, @IProductService productService: IProductService) {
 		super();
-		if (environmentService.isBuilt) {
+		if (!isAnyAgentSourceBuild(environmentService, productService)) { // CI-183: never in an installed app
 			return;
 		}
 		this._register(registerAction2(class DevInvokeAiToolAction extends Action2 {

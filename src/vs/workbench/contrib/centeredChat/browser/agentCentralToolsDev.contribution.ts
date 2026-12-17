@@ -8,8 +8,10 @@ import { Action2, registerAction2 } from '../../../../platform/actions/common/ac
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { isAnyAgentSourceBuild } from '../../accountManagement/common/anyagentIdentity.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { getAgentCentralToolIds } from '../common/agentCentralTools.js';
 
@@ -24,9 +26,9 @@ export const DEV_LIST_AGENT_CENTRAL_TOOLS_COMMAND_ID = 'workbench.action.anyagen
 class AgentCentralToolsDevContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.anyagentAgentCentralToolsDev';
 
-	constructor(@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService) {
+	constructor(@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService, @IProductService productService: IProductService) {
 		super();
-		if (environmentService.isBuilt) {
+		if (!isAnyAgentSourceBuild(environmentService, productService)) { // CI-183: never in an installed app
 			return;
 		}
 		this._register(registerAction2(class DevListAgentCentralToolsAction extends Action2 {

@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { Emitter } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { allowsAnyAgentAutotestHooks, AnyAgentIdentityState, AnyAgentIdentityStateMachine, assertAnyAgentWriteAllowed, decideEditorAccess, IResolvedIdentity, isAnyAgentDataPath, isAnyAgentWriteAllowed, isUnknownOwner, normalizeAccountIdentifier, NOT_SIGNED_IN_WRITE_MESSAGE, NotSignedInError, readOwnerAccount, setAnyAgentWriteGateSource, whenAnyAgentWriteAllowed } from '../../common/anyagentIdentity.js';
+import { allowsAnyAgentAutotestHooks, AnyAgentIdentityState, AnyAgentIdentityStateMachine, assertAnyAgentWriteAllowed, decideEditorAccess, IResolvedIdentity, isAnyAgentDataPath, isAnyAgentSourceBuild, isAnyAgentWriteAllowed, isUnknownOwner, normalizeAccountIdentifier, NOT_SIGNED_IN_WRITE_MESSAGE, NotSignedInError, readOwnerAccount, setAnyAgentWriteGateSource, whenAnyAgentWriteAllowed } from '../../common/anyagentIdentity.js';
 
 const ALICE: IResolvedIdentity = { email: 'alice@x.com', accountLabel: 'Alice (alice@x.com)', providerId: 'google' };
 const BOB: IResolvedIdentity = { email: 'bob@x.com', accountLabel: 'Bob (bob@x.com)', providerId: 'google' };
@@ -155,17 +155,24 @@ suite('AnyAgent identity — UI-40 protected paths and write gate', () => {
 	});
 });
 
-suite('AnyAgent identity — CI-181 test hooks in a packaged app', () => {
+suite('AnyAgent identity — CI-183 test hooks only in a source build', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('a dev build always honours the test hooks', () => {
-		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: false }), true);
-		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: false, enableSmokeTestDriver: false }), true);
+	test('a source build (not built, no packaging stamp, no commit) honours the test hooks', () => {
+		assert.strictEqual(isAnyAgentSourceBuild({ isBuilt: false }, {}), true);
+		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: false }, {}), true);
 	});
 
-	test('a packaged app honours them only with --enable-smoke-test-driver', () => {
-		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: true }), false);
-		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: true, enableSmokeTestDriver: false }), false);
-		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: true, enableSmokeTestDriver: true }), true);
+	test('an installed app never honours them, even with --enable-smoke-test-driver', () => {
+		const smokeFlag = { isBuilt: true, enableSmokeTestDriver: true };
+		assert.strictEqual(allowsAnyAgentAutotestHooks(smokeFlag, { anyagentPackaged: true, commit: 'c4df9abad84' }), false);
+		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: true }, {}), false);
+	});
+
+	test('VSCODE_DEV in the env of an installed app does not turn the hooks on (product stamp or commit wins)', () => {
+		// VSCODE_DEV=1 makes isBuilt false; the packaging stamp / commit in product.json still says "installed app"
+		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: false }, { anyagentPackaged: true }), false);
+		assert.strictEqual(allowsAnyAgentAutotestHooks({ isBuilt: false }, { commit: 'c4df9abad84' }), false);
+		assert.strictEqual(isAnyAgentSourceBuild({ isBuilt: false }, { anyagentPackaged: true, commit: 'c4df9abad84' }), false);
 	});
 });

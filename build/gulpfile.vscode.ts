@@ -323,6 +323,8 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 		const productJsonStream = gulp.src(['product.json'], { base: '.' })
 			.pipe(jsonEditor((json: Record<string, unknown>) => {
 				json.commit = commit;
+				// AnyAgent (CI-183): marks an installed app; test-only hooks (test sign-in identity, dev commands) are off
+				json.anyagentPackaged = true;
 				json.date = readISODate(out);
 				json.checksums = checksums;
 				json.version = version;

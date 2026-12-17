@@ -24,6 +24,8 @@ import './agentMemoryTools.js';
 import './agentMemoryWebCommands.js';
 import './agentChatHistorySearchTool.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
+import { isAnyAgentSourceBuild } from '../../accountManagement/common/anyagentIdentity.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -177,14 +179,15 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 	constructor(
 		@IActionViewItemService actionViewItemService: IActionViewItemService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService
+		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IProductService productService: IProductService
 	) {
 		super();
 		this.widget = this.instantiationService.createInstance(CenteredChatWidget);
 
 		// CI-161: "AnyAgent (Dev): Show Agent Central System Prompt" (development builds only): the system prompt the next
 		// Agent Central message gets, written to the window log as `[AnyAgentDevTool] Agent Central system prompt: "<JSON>"`
-		if (!environmentService.isBuilt) {
+		if (isAnyAgentSourceBuild(environmentService, productService)) { // CI-183: never in an installed app
 			const widget = this.widget;
 			this._register(registerAction2(class DevShowAgentCentralSystemPromptAction extends Action2 {
 				constructor() {
