@@ -210,6 +210,8 @@ export const PER_ACCOUNT_STORAGE_KEYS: readonly IPerAccountStorageKey[] = [
 	{ base: 'anyagent.subWorkflows.library', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'old sub-workflow library' },
 	{ base: 'anyagent.workflow.latestSubWorkflowRuns.v1', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'latest sub-workflow runs' },
 	{ base: 'anyagent.quickNotes.items', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.PerEmail, what: 'quick notes' },
+	{ base: 'anyagent.quickNotes.defaultConversion', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.PerEmail, what: 'quick notes: remembered conversion' },
+	{ base: 'anyagent.quickNotes.rememberPromptSuppressed', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.PerEmail, what: 'quick notes: "remember" question turned off' },
 	{ base: 'anyagent.centeredChat.sessions.v1', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'Agent Central chats' },
 	{ base: 'anyagent.centeredChat.activeSessionId.v1', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'open Agent Central chat' },
 	{ base: 'anyagent.centeredChat.activeCredentialId', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'Agent Central chosen AI key' },

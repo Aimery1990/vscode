@@ -6,6 +6,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { CanonicalStatusCategory } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IStatusOption } from '../../workspacesExplorer/common/ticketStatusPicker.js';
 import { IQuickNoteConversion, IQuickNoteItem, IQuickNoteLink, QuickNoteFileFormat, QuickNoteStatus } from './quickNotes.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 /*
  * UI-88: the pure parts of the Quick Notes conversion (status mapping, migration, titles, file names, preferences).
@@ -270,13 +271,17 @@ export const TITLE_SYSTEM_PROMPT = 'You write ticket titles. Read the note the u
 const DEFAULT_CONVERSION_KEY_PREFIX = 'anyagent.quickNotes.defaultConversion';
 const REMEMBER_PROMPT_KEY_PREFIX = 'anyagent.quickNotes.rememberPromptSuppressed';
 
-function userKey(prefix: string, user: string): string {
-	return `${prefix}:${user || 'unauthenticated'}`;
+/**
+ * CI-186: the preferences belong to the signed-in account of this window (`<prefix>:acct:<accountKey>`, see
+ * anyagentAccountData.ts); the old per-e-mail values are copied there at sign-in. `_user` is kept for the callers.
+ */
+function userKey(prefix: string, _user: string, storage: IStorageService): string {
+	return accountStorageKey(prefix, storage);
 }
 
 export function readDefaultConversion(storage: IStorageService, user: string): IQuickNoteConversion | undefined {
 	try {
-		return parseQuickNoteConversion(JSON.parse(storage.get(userKey(DEFAULT_CONVERSION_KEY_PREFIX, user), StorageScope.PROFILE) || 'null'));
+		return parseQuickNoteConversion(JSON.parse(storage.get(userKey(DEFAULT_CONVERSION_KEY_PREFIX, user, storage), StorageScope.PROFILE) || 'null'));
 	} catch {
 		return undefined;
 	}
@@ -285,18 +290,18 @@ export function readDefaultConversion(storage: IStorageService, user: string): I
 export function writeDefaultConversion(storage: IStorageService, user: string, conversion: IQuickNoteConversion | undefined): void {
 	const valid = parseQuickNoteConversion(conversion);
 	if (valid) {
-		storage.store(userKey(DEFAULT_CONVERSION_KEY_PREFIX, user), JSON.stringify(valid), StorageScope.PROFILE, StorageTarget.USER);
+		storage.store(userKey(DEFAULT_CONVERSION_KEY_PREFIX, user, storage), JSON.stringify(valid), StorageScope.PROFILE, StorageTarget.USER);
 	} else {
-		storage.remove(userKey(DEFAULT_CONVERSION_KEY_PREFIX, user), StorageScope.PROFILE);
+		storage.remove(userKey(DEFAULT_CONVERSION_KEY_PREFIX, user, storage), StorageScope.PROFILE);
 	}
 }
 
 export function readRememberPromptSuppressed(storage: IStorageService, user: string): boolean {
-	return storage.getBoolean(userKey(REMEMBER_PROMPT_KEY_PREFIX, user), StorageScope.PROFILE, false);
+	return storage.getBoolean(userKey(REMEMBER_PROMPT_KEY_PREFIX, user, storage), StorageScope.PROFILE, false);
 }
 
 export function writeRememberPromptSuppressed(storage: IStorageService, user: string, suppressed: boolean): void {
-	storage.store(userKey(REMEMBER_PROMPT_KEY_PREFIX, user), suppressed, StorageScope.PROFILE, StorageTarget.USER);
+	storage.store(userKey(REMEMBER_PROMPT_KEY_PREFIX, user, storage), suppressed, StorageScope.PROFILE, StorageTarget.USER);
 }
 
 export function sameConversion(a: IQuickNoteConversion | undefined, b: IQuickNoteConversion | undefined): boolean {
