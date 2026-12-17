@@ -146,6 +146,7 @@ jobs:
             npm run gulp vscode-win32-x64-user-setup
             if ($LASTEXITCODE -ne 0) { throw "gulp vscode-win32-x64-user-setup failed" }
             $version = node -p "require('./package.json').version"
+            if ($LASTEXITCODE -ne 0) { throw "could not read the version from package.json" }
             New-Item -ItemType Directory -Force .build\win32\out | Out-Null
             Move-Item .build\win32-x64\user-setup\AnyAgentSetup.exe ".build\win32\out\AnyAgentUserSetup-x64-$version.exe"
             Get-ChildItem .build\win32\out | Format-Table Name, Length | Out-String -Width 200
@@ -202,6 +203,7 @@ jobs:
             if (-not $un) { throw "no uninstall entry for Any Agent" }
             Write-Host "uninstall entry: $($un.DisplayName) / $($un.Publisher) / $($un.PSChildName)"
             $ver = & (Join-Path $dir 'bin\anyagent.cmd') --version
+            if ($LASTEXITCODE -ne 0) { throw "anyagent --version exit code $LASTEXITCODE" }
             Write-Host "anyagent --version: $ver"
             if (-not $ver) { throw "anyagent --version printed nothing" }
             "APP_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -211,7 +213,9 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Install playwright-core same version as the repo' -Command {
             $pw = node -p "require('./package.json').devDependencies['playwright-core']"
+            if ($LASTEXITCODE -ne 0) { throw "could not read the playwright-core version" }
             npm install --no-save --prefix "$env:RUNNER_TEMP\pw" "playwright-core@$pw"
+            if ($LASTEXITCODE -ne 0) { throw "npm install playwright-core failed" }
             '{}' | Out-File -FilePath "$env:RUNNER_TEMP\pw\package.json" -Encoding ascii
           }
 
