@@ -8,7 +8,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
-import { ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING, ChatEntitlementContext } from '../../../../services/chat/common/chatEntitlementService.js';
+import { ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING, ChatEntitlementContext, isAnyAgentBuiltInChatAvailable } from '../../../../services/chat/common/chatEntitlementService.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { BUILTIN_CHAT_VIEW_CONTAINER_ID, shouldReplaceRememberedAuxiliaryContainer } from '../../browser/builtInChatSwitch.js';
 import { AGENT_CENTRAL_SIDE_CONTAINER_ID } from '../../browser/agentCentralSideView.js';
@@ -35,6 +35,12 @@ suite('UI-141 built-in chat switch', () => {
 	test('switch on shows it again; an unregistered setting changes nothing', () => {
 		assert.deepStrictEqual(hiddenWith(true), { hidden: false, contextKey: false });
 		assert.deepStrictEqual(hiddenWith(undefined), { hidden: false, contextKey: false });
+	});
+
+	test('CI-183: a build without the Copilot extension has no built-in chat; source builds and old products keep the switch', () => {
+		assert.strictEqual(isAnyAgentBuiltInChatAvailable({ anyagentCopilotBundled: false }), false);
+		assert.strictEqual(isAnyAgentBuiltInChatAvailable({ anyagentCopilotBundled: true }), true);
+		assert.strictEqual(isAnyAgentBuiltInChatAvailable({}), true);
 	});
 
 	test('a remembered built-in chat container is replaced by Agent Central only while the chat is off', () => {

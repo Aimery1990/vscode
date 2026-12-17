@@ -13,7 +13,7 @@ import { Disposable, DisposableMap, DisposableStore } from '../../../../base/com
 import * as strings from '../../../../base/common/strings.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING } from '../../../services/chat/common/chatEntitlementService.js';
+import { isAnyAgentBuiltInChatAvailable, ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING } from '../../../services/chat/common/chatEntitlementService.js';
 import { ExtensionIdentifier, IExtensionManifest } from '../../../../platform/extensions/common/extensions.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
@@ -70,7 +70,7 @@ const chatViewDescriptor: IViewDescriptor = {
 	},
 	ctorDescriptor: new SyncDescriptor(ChatViewPane),
 	when: ContextKeyExpr.and(
-		ContextKeyExpr.equals(`config.${ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING}`, true), // AnyAgent (UI-141): hidden unless the built-in chat is switched on
+		(isAnyAgentBuiltInChatAvailable() ? ContextKeyExpr.equals(`config.${ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING}`, true) : ContextKeyExpr.false()), // AnyAgent (UI-141): hidden unless the built-in chat is switched on
 		ChatContextKeys.accountPolicyGateActive.negate(),
 		ContextKeyExpr.or(
 			ContextKeyExpr.and(

@@ -315,6 +315,13 @@ const nativeExtensions = [
 	'microsoft-authentication',
 ];
 
+/**
+ * AnyAgent (CI-183): the built-in Copilot extension (extensions/copilot, about 350-490 MB) is NOT shipped in the
+ * AnyAgent app. AnyAgent's AI (Agent Central, AI Agent / AI Prompt cards) uses its own model providers, and the editor's
+ * built-in Chat is hidden. ANYAGENT_BUNDLE_COPILOT=1 brings it back into a build (not used for releases).
+ */
+export const anyagentBundleCopilot = process.env['ANYAGENT_BUNDLE_COPILOT'] === '1';
+
 const excludedExtensions = [
 	'copilot',
 	'vscode-api-tests',

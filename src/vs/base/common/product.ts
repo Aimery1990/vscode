@@ -103,6 +103,8 @@ export interface IProductConfiguration {
 	readonly commit?: string;
 	/** AnyAgent (CI-183): stamped `true` by the packaging build; a packaged app never honours test-only hooks. */
 	readonly anyagentPackaged?: boolean;
+	/** AnyAgent (CI-183): `false` when the build left out the built-in Copilot extension; the built-in Chat then stays hidden. */
+	readonly anyagentCopilotBundled?: boolean;
 
 	readonly nameShort: string;
 	readonly nameLong: string;
