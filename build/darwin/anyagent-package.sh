@@ -18,8 +18,11 @@
 #   - ANYAGENT_CODESIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)": real signature with the
 #     hardened runtime; with ANYAGENT_NOTARIZE=1 the .dmg is also notarized and stapled.
 #
-# Sign-in config: the Google sign-in client (resources/auth/auth_providers.json) is not in git. Set
-# ANYAGENT_AUTH_PROVIDERS_FILE=<path> when the repo copy does not have it; without it the app cannot sign in.
+# Sign-in config (CI-183): the app gets only the PUBLIC Google desktop client ID, never a client secret. It comes
+# from ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID, else from providers.google.clientId of the local (git-ignored)
+# resources/auth/auth_providers.json or ANYAGENT_AUTH_PROVIDERS_FILE=<path>. Token swaps go through the AnyAgent
+# server (ANYAGENT_OAUTH_TOKEN_SERVER, default https://urbay.ai/anyagent), which adds the secret. The build fails if
+# any client secret ends up inside the app.
 
 set -euo pipefail
 
@@ -32,7 +35,7 @@ SKIP_BUILD=0
 for arg in "$@"; do
 	case "$arg" in
 		--skip-build) SKIP_BUILD=1 ;;
-		-h|--help) sed -n '5,23p' "$0"; exit 0 ;;
+		-h|--help) sed -n '5,26p' "$0"; exit 0 ;;
 		*) echo "Unknown option: $arg"; exit 2 ;;
 	esac
 done
@@ -61,6 +64,9 @@ fi
 if [[ ! -d "$APP" ]]; then
 	echo "The app was not found at: $APP"; exit 1
 fi
+
+echo "== Check: no client secret inside the app (CI-183)"
+node "$REPO_DIR/build/lib/anyagentSignInConfig.ts" check-app "$APP"
 
 # Source maps are only useful for debugging the app itself (about 230 MB): not shipped
 find "$APP/Contents/Resources/app" \( -name '*.js.map' -o -name '*.css.map' \) -type f -delete

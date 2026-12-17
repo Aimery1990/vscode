@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import * as crypto from 'crypto';
 import * as http from 'http';
 import * as url from 'url';
 import * as fs from 'fs';
@@ -36,7 +37,13 @@ export interface GoogleOAuthSession {
 
 export interface GoogleOAuthConfig {
 	clientId: string;
+	/**
+	 * Only in a source build (the local, git-ignored resources/auth/auth_providers.json). An installed app has no
+	 * secret (CI-183): its token swaps go through the AnyAgent server (`tokenServerUrl`), which adds it.
+	 */
 	clientSecret: string;
+	/** CI-183: base address of the AnyAgent server that swaps codes for tokens, e.g. https://urbay.ai/anyagent */
+	tokenServerUrl: string;
 	authUri: string;
 	tokenUri: string;
 	userInfoUri: string;
@@ -51,6 +58,14 @@ export class GoogleOAuthService {
 	private static DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
 	private static DEFAULT_USER_INFO_URI = 'https://www.googleapis.com/oauth2/v2/userinfo';
 	private static DEFAULT_SCOPES = ['openid', 'profile', 'email'];
+	/** CI-183: the AnyAgent server that adds the client secret to Google token swaps (installed apps). */
+	public static DEFAULT_TOKEN_SERVER_URL = 'https://urbay.ai/anyagent';
+
+	/** Base address of the token server: ANYAGENT_OAUTH_TOKEN_SERVER (dev / tests) > config > default. */
+	private static tokenServerUrl(configured: string | undefined): string {
+		const fromEnv = (process.env.ANYAGENT_OAUTH_TOKEN_SERVER || '').trim();
+		return (fromEnv || (configured || '').trim() || GoogleOAuthService.DEFAULT_TOKEN_SERVER_URL).replace(/\/+$/, '');
+	}
 
 	private config: GoogleOAuthConfig;
 
@@ -77,6 +92,7 @@ export class GoogleOAuthService {
 						return {
 							clientId: g.clientId || GoogleOAuthService.DEFAULT_CLIENT_ID,
 							clientSecret: g.clientSecret || GoogleOAuthService.DEFAULT_CLIENT_SECRET,
+							tokenServerUrl: GoogleOAuthService.tokenServerUrl(g.tokenServerUrl),
 							authUri: g.authUri || GoogleOAuthService.DEFAULT_AUTH_URI,
 							tokenUri: g.tokenUri || GoogleOAuthService.DEFAULT_TOKEN_URI,
 							userInfoUri: g.userInfoUri || GoogleOAuthService.DEFAULT_USER_INFO_URI,
@@ -93,6 +109,7 @@ export class GoogleOAuthService {
 		return {
 			clientId: GoogleOAuthService.DEFAULT_CLIENT_ID,
 			clientSecret: GoogleOAuthService.DEFAULT_CLIENT_SECRET,
+			tokenServerUrl: GoogleOAuthService.tokenServerUrl(undefined),
 			authUri: GoogleOAuthService.DEFAULT_AUTH_URI,
 			tokenUri: GoogleOAuthService.DEFAULT_TOKEN_URI,
 			userInfoUri: GoogleOAuthService.DEFAULT_USER_INFO_URI,
@@ -104,6 +121,10 @@ export class GoogleOAuthService {
 	public async login(scopes: string[] = this.config.scopes): Promise<GoogleOAuthSession> {
 		const port = 54321;
 		const redirectUri = `http://localhost:${port}/callback`;
+		// CI-183: PKCE (RFC 7636) for the installed-app flow, plus a state value against forged callbacks
+		const codeVerifier = crypto.randomBytes(48).toString('base64url');
+		const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+		const state = crypto.randomBytes(24).toString('base64url');
 
 		return new Promise<GoogleOAuthSession>((resolve, reject) => {
 			const server = http.createServer(async (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -112,6 +133,11 @@ export class GoogleOAuthService {
 					if (reqUrl.pathname === '/callback') {
 						const code = reqUrl.query.code as string;
 						const error = reqUrl.query.error as string;
+						if (!error && reqUrl.query.state !== state) {
+							res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+							res.end('This sign-in answer does not belong to the sign-in AnyAgent started. Close this tab and sign in again from AnyAgent.');
+							return;
+						}
 
 						if (error) {
 							res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -135,7 +161,7 @@ export class GoogleOAuthService {
 							server.close();
 
 							try {
-								const session = await this.exchangeCodeForToken(code, redirectUri, scopes);
+								const session = await this.exchangeCodeForToken(code, codeVerifier, redirectUri, scopes);
 								resolve(session);
 							} catch (tokenErr) {
 								reject(tokenErr);
@@ -149,7 +175,7 @@ export class GoogleOAuthService {
 			});
 
 			server.listen(port, async () => {
-				const authUrl = `${this.config.authUri}?client_id=${encodeURIComponent(this.config.clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(scopes.join(' '))}&access_type=offline&prompt=consent`;
+				const authUrl = `${this.config.authUri}?client_id=${encodeURIComponent(this.config.clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(scopes.join(' '))}&access_type=offline&prompt=consent&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256&state=${encodeURIComponent(state)}`;
 				await vscode.env.openExternal(vscode.Uri.parse(authUrl));
 			});
 
@@ -159,26 +185,43 @@ export class GoogleOAuthService {
 		});
 	}
 
-	private async exchangeCodeForToken(code: string, redirectUri: string, scopes: string[]): Promise<GoogleOAuthSession> {
-		const params = new URLSearchParams();
-		params.append('code', code);
-		params.append('client_id', this.config.clientId);
-		params.append('client_secret', this.config.clientSecret);
-		params.append('redirect_uri', redirectUri);
-		params.append('grant_type', 'authorization_code');
-
-		const response = await fetch(this.config.tokenUri, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-			body: params.toString()
-		});
-
+	/**
+	 * CI-183: one token swap with Google. A source build that has the client secret in its local config talks to Google
+	 * directly (as before). Otherwise (every installed app) the AnyAgent server adds the secret and asks Google.
+	 */
+	private async tokenRequest(kind: 'token' | 'refresh', fields: Record<string, string>): Promise<any> {
+		let response: Response;
+		let where: string;
+		if (this.config.clientSecret) {
+			where = this.config.tokenUri;
+			const params = new URLSearchParams({ ...fields, client_id: this.config.clientId, client_secret: this.config.clientSecret, grant_type: kind === 'token' ? 'authorization_code' : 'refresh_token' });
+			response = await fetch(where, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: params.toString() });
+		} else {
+			where = `${this.config.tokenServerUrl}/api/desktop-oauth/${kind}`;
+			try {
+				response = await fetch(where, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ ...fields, client_id: this.config.clientId }),
+					signal: AbortSignal.timeout(30_000)
+				});
+			} catch (err: any) {
+				throw new Error(`Could not reach the AnyAgent sign-in server (${where}). Original error: ${err?.cause?.message || err?.message || err}`);
+			}
+		}
 		if (!response.ok) {
 			const text = await response.text();
-			throw new Error(`Token exchange failed (${response.status}): ${text}`);
+			const what = kind === 'token' ? 'Google sign-in could not be finished' : 'The Google sign-in could not be renewed';
+			throw new Error(`${what}. Original error: (${response.status} from ${where}) ${text}`);
 		}
+		return response.json();
+	}
 
-		const tokenData: any = await response.json();
+	private async exchangeCodeForToken(code: string, codeVerifier: string, redirectUri: string, scopes: string[]): Promise<GoogleOAuthSession> {
+		if (!this.config.clientId) {
+			throw new Error('This AnyAgent build has no Google sign-in client ID, so Google sign-in is not available.');
+		}
+		const tokenData: any = await this.tokenRequest('token', { code, code_verifier: codeVerifier, redirect_uri: redirectUri });
 		const accessToken = tokenData.access_token;
 		const refreshToken = tokenData.refresh_token;
 		const idToken = tokenData.id_token;
@@ -203,6 +246,26 @@ export class GoogleOAuthService {
 		};
 
 		return session;
+	}
+
+	/**
+	 * CI-183: a new access token for a stored session whose token ran out (refresh token swap, through the AnyAgent
+	 * server in an installed app). Returns the updated, stored session; throws with the original error otherwise.
+	 */
+	public async refreshSession(session: GoogleOAuthSession): Promise<GoogleOAuthSession> {
+		if (!session.refreshToken) {
+			throw new Error('This Google session has no refresh token; sign in again.');
+		}
+		const tokenData: any = await this.tokenRequest('refresh', { refresh_token: session.refreshToken });
+		const updated: GoogleOAuthSession = {
+			...session,
+			accessToken: tokenData.access_token || session.accessToken,
+			idToken: tokenData.id_token || session.idToken,
+			refreshToken: tokenData.refresh_token || session.refreshToken,
+			expiresAt: Date.now() + (tokenData.expires_in || 3600) * 1000
+		};
+		await this.storeSession(updated);
+		return updated;
 	}
 
 	public async fetchUserProfile(accessToken: string): Promise<GoogleUserProfile> {
