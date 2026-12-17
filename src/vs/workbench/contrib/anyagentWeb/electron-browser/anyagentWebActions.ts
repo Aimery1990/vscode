@@ -16,6 +16,8 @@
  * - schedule.get / schedule.set (UI-168 / ANYAG-0806): the Schedule cards of a ticket, and new settings for one of them
  *   (already checked by planAnyAgentWebRequest), written to ticket.md like a desktop edit (the change recorder notes it
  *   in the ticket history as `User (AnyAgent Web)`). Workflow node Schedule cards are not changed from the web.
+ * - tts.audio (UI-171 / ANYAG-0813): one piece (2 MB at most) of the sound file an Audio / TTS card made, read only
+ *   from the ticket's own attachments folder (no links, sound files only, at most 25 MB; see anyagentWebAudio.ts).
  * Free text is masked with maskSecretsInTextForWeb; no local paths are sent here.
  */
 
@@ -43,6 +45,8 @@ import { isWorkflowTicketType } from '../../workflowsManager/common/workflowTick
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { readTicketFileResolved } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
+import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
+import { IWebAudioPath, looksLikeAudio, WEB_AUDIO_FOLDER, webAudioFileRefusal, webAudioPiece } from '../common/anyagentWebAudio.js';
 import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, scheduleValueKey, setTicketMdCustomValue, webScheduleRefusal } from '../common/anyagentWebSchedule.js';
 
 /** A ticket of a managed workspace, found by its ID. */
@@ -295,6 +299,57 @@ export class AnyAgentWebActions {
 		const values = { ...s.values, [key]: value };
 		const card = scheduleCardsForWeb([field], values, s.state, Date.now(), maskSecretsInTextForWeb)[0];
 		return { workspace_id: workspaceId, ticket_id: t.ticketId, saved: true, changed, card, ...this.clockForWeb() };
+	}
+
+	/**
+	 * tts.audio (UI-171): one piece of the sound file `audio` (already checked: attachments/<sound file>) of a ticket.
+	 * The attachments folder and the file must not be links; the file must be a sound file (first bytes) of at most
+	 * 25 MB. Returns the piece as base64 with the file's size, so the web asks for the next piece until `done`.
+	 */
+	async ttsAudio(workspaceId: string, ticketId: string, audio: IWebAudioPath, offset: number): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		if (t.isWorkspace) {
+			throw new Error('Sound can only be played from a ticket, not from the workspace itself.');
+		}
+		const folder = joinPath(t.folder, WEB_AUDIO_FOLDER);
+		const file = joinPath(folder, audio.name);
+		const notFound = `The sound file "${audio.path}" of ticket ${t.ticketId} was not found on the computer. Make the sound again on the computer.`;
+		let folderStat, fileStat;
+		try {
+			folderStat = await this.fileService.stat(folder);
+			fileStat = await this.fileService.stat(file);
+		} catch {
+			throw new Error(notFound);
+		}
+		const refused = webAudioFileRefusal(audio.name, {
+			folderIsLink: !!folderStat.isSymbolicLink, folderIsDirectory: folderStat.isDirectory,
+			isLink: !!fileStat.isSymbolicLink, isFile: fileStat.isFile, size: fileStat.size
+		});
+		if (refused) {
+			throw new Error(refused);
+		}
+		const piece = webAudioPiece(fileStat.size, offset);
+		if (!piece.ok) {
+			throw new Error(piece.error);
+		}
+		const head = await this.fileService.readFile(file, { position: 0, length: 16 });
+		if (!looksLikeAudio(head.value.buffer)) {
+			throw new Error(`"${audio.name}" is not a sound file (its content is not MP3, WAV, Ogg / Opus, FLAC, AAC, M4A or WebM), so it is not sent to the web.`);
+		}
+		const content = await this.fileService.readFile(file, { position: piece.value.offset, length: piece.value.length });
+		const bytes: VSBuffer = content.value;
+		return {
+			workspace_id: workspaceId,
+			ticket_id: t.ticketId,
+			path: audio.path,
+			name: audio.name,
+			mime: audio.mime,
+			size: fileStat.size,
+			offset: piece.value.offset,
+			length: bytes.byteLength,
+			done: piece.value.offset + bytes.byteLength >= fileStat.size,
+			data: encodeBase64(bytes)
+		};
 	}
 
 	/** UI-168: this computer's date and time zone (the web's "Today" / "Tomorrow" and the time zone note). */

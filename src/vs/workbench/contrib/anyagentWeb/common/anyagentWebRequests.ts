@@ -18,16 +18,19 @@
  * UI-168 (ANYAG-0806): `schedule.get` reads the Schedule cards of one ticket and `schedule.set` changes the six Schedule
  * settings of ONE of them (checked with the desktop card's rules, recorded in the ticket history like a desktop edit,
  * by `User (AnyAgent Web)`); nothing else of the ticket can be changed (see anyagentWebSchedule.ts).
+ * UI-171 (ANYAG-0813): `tts.audio` reads one piece of the sound file an Audio / TTS card made, only from the ticket's
+ * own attachments folder, only sound files, at most 25 MB (see anyagentWebAudio.ts). Read only.
  */
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { describeRunFolder } from '../../workflowsManager/common/workflowRunFolder.js';
 import { checkWebScheduleSettings } from './anyagentWebSchedule.js';
+import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagentWebAudio.js';
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -54,6 +57,8 @@ export type AnyAgentWebPlan =
 	/** UI-168: the Schedule cards of a ticket (read), and new settings for one of them (checked already) */
 	| { readonly kind: 'scheduleGet'; readonly workspaceId: string; readonly ticketId: string }
 	| { readonly kind: 'scheduleSet'; readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly config: IScheduleComponentConfig }
+	/** UI-171: one piece of a TTS card's sound file (the path is checked already: attachments/<sound file>) */
+	| { readonly kind: 'ttsAudio'; readonly workspaceId: string; readonly ticketId: string; readonly audio: IWebAudioPath; readonly offset: number }
 	| { readonly kind: 'error'; readonly error: string };
 
 function str(v: unknown): string | undefined {
@@ -221,6 +226,25 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: checked.error };
 			}
 			return { kind: 'scheduleSet', workspaceId, ticketId, cardId, config: checked.config };
+		}
+		case 'tts.audio': {
+			const workspaceId = str(p.workspace_id);
+			const ticketId = str(p.ticket_id);
+			if (!workspaceId) {
+				return { kind: 'error', error: 'workspace_id is missing.' };
+			}
+			if (!ticketId) {
+				return { kind: 'error', error: 'ticket_id is missing.' };
+			}
+			const audio = checkWebAudioPath(p.path);
+			if (!audio.ok) {
+				return { kind: 'error', error: audio.error };
+			}
+			const offset = checkWebAudioOffset(p.offset);
+			if (!offset.ok) {
+				return { kind: 'error', error: offset.error };
+			}
+			return { kind: 'ttsAudio', workspaceId, ticketId, audio: audio.value, offset: offset.value };
 		}
 	}
 	return { kind: 'error', error: NOT_ALLOWED_FROM_WEB };
