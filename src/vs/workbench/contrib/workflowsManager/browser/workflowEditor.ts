@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { LOCAL_DEFAULT_PYTHON_COMMAND, pathBaseName } from '../common/runnerPlatform.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
 import { sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import './media/workflowEditor.css';
@@ -368,7 +369,7 @@ interface IWfAutocompleteItem<TRaw = unknown> {
  * may hold an interpreter object (`{ interpreterPath }`) instead of a path.
  */
 function pythonPathSettingToPath(setting: string | { interpreterPath?: unknown } | undefined): string {
-	return typeof setting === 'string' ? setting : String(setting?.interpreterPath || 'python3');
+	return typeof setting === 'string' ? setting : String(setting?.interpreterPath || LOCAL_DEFAULT_PYTHON_COMMAND);
 }
 
 type IWfTicketRef = NonNullable<IFlowchartNode['imports']>[number] | INodePipelineStep;
@@ -809,7 +810,7 @@ export class WorkflowEditor extends EditorPane {
 	private _floatingZoomBarEl?: HTMLElement;
 	private _floatingPythonEnvBtn?: HTMLElement;
 	private _isFloatingToolbarExpanded: boolean = false;
-	private _detectedPythonPath: string = 'python3';
+	private _detectedPythonPath: string = LOCAL_DEFAULT_PYTHON_COMMAND;
 	private _cachedCustomModules: ICustomModule[] = [];
 	private _lastStepPillClick: { nodeId: string; stepId: string; time: number } | undefined;
 	private _selectedCapsule: { nodeId: string; stepId: string } | null = null;
@@ -13455,8 +13456,8 @@ export class WorkflowEditor extends EditorPane {
 		titleText.textContent = 'Python Step Editor';
 
 		const pyEnvChip = append(headerRow, $('span.node-function-py-env-chip'));
-		const activePyPath = pythonPathSettingToPath(this._data?.pythonPath || this._detectedPythonPath || 'python3');
-		const shortPyLabel = activePyPath.includes('.venv') ? '.venv (Python)' : (activePyPath.split('/').pop() || 'python3');
+		const activePyPath = pythonPathSettingToPath(this._data?.pythonPath || this._detectedPythonPath || LOCAL_DEFAULT_PYTHON_COMMAND);
+		const shortPyLabel = activePyPath.includes('.venv') ? '.venv (Python)' : (pathBaseName(activePyPath) || LOCAL_DEFAULT_PYTHON_COMMAND);
 		const renderPyEnvChipContent = (labelStr: string) => {
 			clearNode(pyEnvChip);
 			const iconEl = append(pyEnvChip, $('span' + ThemeIcon.asCSSSelector(Codicon.python)));
@@ -13480,7 +13481,7 @@ export class WorkflowEditor extends EditorPane {
 		pyEnvChip.onclick = (e) => {
 			e.stopPropagation();
 			this._showPythonInterpreterMenu(pyEnvChip, (newPath) => {
-				const lbl = newPath.includes('.venv') ? '.venv (Python)' : (newPath.split('/').pop() || 'python3');
+				const lbl = newPath.includes('.venv') ? '.venv (Python)' : (pathBaseName(newPath) || LOCAL_DEFAULT_PYTHON_COMMAND);
 				renderPyEnvChipContent(lbl);
 				pyEnvChip.title = `Active Python Interpreter: ${newPath}`;
 			});
@@ -21025,19 +21026,19 @@ export class WorkflowEditor extends EditorPane {
 				const envInfo = await this._ticketRuntimeService.detectPythonEnvironment(wfDir, this._data?.pythonPath);
 				resolvedPath = typeof envInfo === 'string'
 					? envInfo
-					: (envInfo?.interpreterPath || this._data?.pythonPath || 'python3');
-				this._detectedPythonPath = String(resolvedPath || 'python3');
+					: (envInfo?.interpreterPath || this._data?.pythonPath || LOCAL_DEFAULT_PYTHON_COMMAND);
+				this._detectedPythonPath = String(resolvedPath || LOCAL_DEFAULT_PYTHON_COMMAND);
 			} catch {
-				resolvedPath = this._data?.pythonPath || 'python3';
+				resolvedPath = this._data?.pythonPath || LOCAL_DEFAULT_PYTHON_COMMAND;
 			}
 		} else {
-			resolvedPath = this._data?.pythonPath || 'python3';
+			resolvedPath = this._data?.pythonPath || LOCAL_DEFAULT_PYTHON_COMMAND;
 		}
 
 		if (!this._floatingPythonEnvBtn.isConnected) { return; }
-		const cleanResolved = String(resolvedPath || 'python3');
+		const cleanResolved = String(resolvedPath || LOCAL_DEFAULT_PYTHON_COMMAND);
 		const isVenv = cleanResolved.includes('.venv') || cleanResolved.includes('venv');
-		const shortLabel = isVenv ? '.venv (Python)' : (cleanResolved.split('/').pop() || 'python3');
+		const shortLabel = isVenv ? '.venv (Python)' : (pathBaseName(cleanResolved) || LOCAL_DEFAULT_PYTHON_COMMAND);
 		clearNode(this._floatingPythonEnvBtn);
 		append(this._floatingPythonEnvBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.python)));
 		this._floatingPythonEnvBtn.title = `Python Environment: ${shortLabel}\nPath: ${cleanResolved}\n(Click to select Python interpreter, test environment, or create .venv)`;

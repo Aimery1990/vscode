@@ -70,6 +70,8 @@ import { ILocalGitService } from '../../../../platform/git/common/localGitServic
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { env as processEnv } from '../../../../base/common/process.js';
+import { isWindows } from '../../../../base/common/platform.js';
+import { RunnerPlatform, chainRunnerCommands, defaultPythonCommand, normalizePythonCommand, runnerCommandName, runnerCommandWithSentinel, runnerPlatformOf, runnerSentinelRegex, runnerTempDir, runnerTerminalShell, sshCardUnsupportedReason, stepFinishedEcho, venvActivationPrefix, venvBinFolder, venvPythonFile } from '../common/runnerPlatform.js';
 import { IHumanDecisionContext, IHumanDecisionService, normalizeDecisionButtons, publishButtonGroupOutputs, resolveWaitingPrompt } from '../common/humanDecision.js';
 import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicketValue, effectiveShellConfig, getShellConfirmationKey, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, publishShellOutputs, runShellPlan, shellFailureResult, shellMainOutput, shellNeedsConfirmationMessage, shellTicketValueOutputText, shellCredentialKey, shellCredentialRefs, SHELL_MAX_OUTPUT_BYTES } from '../../customModules/common/shellComponent.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
@@ -797,6 +799,21 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 	resetCancellation(): void {
 		// Cancellation uses monotonic _cancelEpoch so new operations are automatically valid
+	}
+
+	/** CI-180: the platform of the hidden runner terminals (see common/runnerPlatform.ts). */
+	private get _runnerPlatform(): RunnerPlatform {
+		return runnerPlatformOf(isWindows);
+	}
+
+	/** CI-180: folder of short-lived helper files: `/tmp` on macOS / Linux, the user's TEMP folder on Windows. */
+	private _runnerTmpDirUri(): URI {
+		return URI.file(runnerTempDir(this._runnerPlatform, processEnv));
+	}
+
+	/** CI-180: shell fields of a hidden runner terminal: none on macOS / Linux (default shell), `cmd.exe` on Windows. */
+	private _runnerShellConfig(): { executable?: string; args?: string[]; env?: Record<string, string> } {
+		return runnerTerminalShell(this._runnerPlatform) ?? {};
 	}
 
 	async cancelAllActiveOperations(reason?: string): Promise<number> {
@@ -7994,14 +8011,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 		const timestamp = Date.now();
 		const randSuffix = Math.random().toString(36).substring(2, 7);
-		const tmpDirPath = (typeof process !== 'undefined' && process.env && (process.env.TMPDIR || process.env.TEMP))
-			? (process.env.TMPDIR || process.env.TEMP)!.replace(/\/+$/, '')
-			: '/tmp';
-		const scriptUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.py`);
-		const logUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.log`);
-		const resultUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.result.json`);
-		const rpcReqUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.rpc_req.json`);
-		const rpcResUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.rpc_res.json`);
+		// CI-180: `/tmp` on macOS / Linux (as before: the renderer has no Node `process`, so TMPDIR was never read), TEMP on Windows
+		const tmpDirUri = this._runnerTmpDirUri();
+		const scriptUri = URI.joinPath(tmpDirUri, `.anyagent_py_${timestamp}_${randSuffix}.py`);
+		const logUri = URI.joinPath(tmpDirUri, `.anyagent_py_${timestamp}_${randSuffix}.log`);
+		const resultUri = URI.joinPath(tmpDirUri, `.anyagent_py_${timestamp}_${randSuffix}.result.json`);
+		const rpcReqUri = URI.joinPath(tmpDirUri, `.anyagent_py_${timestamp}_${randSuffix}.rpc_req.json`);
+		const rpcResUri = URI.joinPath(tmpDirUri, `.anyagent_py_${timestamp}_${randSuffix}.rpc_res.json`);
 		const needsHostRpc = pythonScriptNeedsHostRpc(code);
 		// CI-77: the card's visible "Time limit" (empty: 120 s, 600 s for scripts calling the app; 0: no limit)
 		const timeLimit = resolvePythonTimeLimit(options?.timeLimitSec, undefined, needsHostRpc);
@@ -8178,6 +8194,12 @@ def _anyagent_find_ticket_dir(ticket_id_or_obj):
             p = ticket_id_or_obj.get(k)
             if isinstance(p, str) and p.strip():
                 clean_p = p.replace('file://', '')
+                if os.name == 'nt':
+                    # CI-180: file:///c%3A/x -> c:/x
+                    import urllib.parse
+                    clean_p = urllib.parse.unquote(clean_p)
+                    if len(clean_p) > 2 and clean_p[0] == '/' and clean_p[2] == ':':
+                        clean_p = clean_p[1:]
                 if os.path.isdir(clean_p):
                     return clean_p
         tid = ticket_id_or_obj.get('ticketId') or ticket_id_or_obj.get('ticket_id') or ticket_id_or_obj.get('ticketName') or ticket_id_or_obj.get('id')
@@ -8772,20 +8794,14 @@ atexit.register(_anyagent_capture_exit_output)
 			}
 
 			const envDetection = await this.detectPythonEnvironment(wsUri, cleanPyPath);
-			const resolvedPython = envDetection.interpreterPath || 'python3';
+			const runnerPlatform = this._runnerPlatform;
+			const resolvedPython = envDetection.interpreterPath || defaultPythonCommand(runnerPlatform);
 			const venvRoot = envDetection.venvRoot;
 
-			const isWin = typeof process !== 'undefined' && process.platform === 'win32';
 			let venvPrefix = '';
 			if (venvRoot) {
-				const binDir = isWin
-					? URI.joinPath(URI.file(venvRoot), 'Scripts').fsPath
-					: URI.joinPath(URI.file(venvRoot), 'bin').fsPath;
-				if (isWin) {
-					venvPrefix = `set "VIRTUAL_ENV=${venvRoot}" && set "PATH=${binDir};%PATH%" && set "PYTHONHOME=" && `;
-				} else {
-					venvPrefix = `export VIRTUAL_ENV="${venvRoot}"; export PATH="${binDir}:$PATH"; unset PYTHONHOME; `;
-				}
+				const binDir = URI.joinPath(URI.file(venvRoot), venvBinFolder(runnerPlatform)).fsPath;
+				venvPrefix = venvActivationPrefix(runnerPlatform, venvRoot, binDir);
 			}
 
 			// 4. Run via background terminal
@@ -8794,12 +8810,13 @@ atexit.register(_anyagent_capture_exit_output)
 					name: 'AnyAgent Python Runner',
 					// CI-155: a workflow run with a run folder starts the script inside it
 					cwd: options?.runFolderUri ?? wsUri,
-					hideFromUser: true
+					hideFromUser: true,
+					...this._runnerShellConfig()
 				}
 			});
 
 			const sentinel = `___ANY_AGENT_PY_${timestamp}___`;
-			const escapedPy = resolvedPython.includes(' ') ? `"${resolvedPython}"` : resolvedPython;
+			const escapedPy = runnerCommandName(resolvedPython);
 			const escapedScript = `"${scriptUri.fsPath}"`;
 			const escapedLog = `"${logUri.fsPath}"`;
 
@@ -8821,7 +8838,7 @@ atexit.register(_anyagent_capture_exit_output)
 				const banner = `>>> [Pipeline Step ${stepIdx}/${totalSteps}] External Script: ${rawScript}`;
 				commands.push(`echo ${JSON.stringify(banner)} >> ${escapedLog}`);
 				commands.push(`${escapedPy} -u ${escExt} >> ${escapedLog} 2>&1`);
-				commands.push(`echo "[✓ Step ${stepIdx} finished with exit code 0]\n" >> ${escapedLog}`);
+				commands.push(stepFinishedEcho(runnerPlatform, stepIdx, escapedLog, true));
 			}
 
 			if (hasInlineCode || commands.length === 0) {
@@ -8831,11 +8848,11 @@ atexit.register(_anyagent_capture_exit_output)
 					: `>>> Running Python Script`;
 				commands.push(`echo ${JSON.stringify(banner)} >> ${escapedLog}`);
 				commands.push(`${escapedPy} -u ${escapedScript} >> ${escapedLog} 2>&1`);
-				commands.push(`echo "[✓ Step ${stepIdx} finished with exit code 0]" >> ${escapedLog}`);
+				commands.push(stepFinishedEcho(runnerPlatform, stepIdx, escapedLog, false));
 			}
 
-			const chained = commands.join(' && ');
-			const runCmd = `${venvPrefix}${chained}; echo "${sentinel}:$?"`;
+			const chained = chainRunnerCommands(commands);
+			const runCmd = runnerCommandWithSentinel(runnerPlatform, chained, sentinel, venvPrefix);
 
 			let exitCode = 0;
 			let finished = false;
@@ -8961,7 +8978,7 @@ atexit.register(_anyagent_capture_exit_output)
 				};
 				this._activeTerminals.add(activeEntry);
 
-				const regex = new RegExp(`${sentinel}:(\\d+)`);
+				const regex = runnerSentinelRegex(sentinel);
 				terminalListeners.data = terminal.onData(data => {
 					const match = regex.exec(data);
 					if (match) {
@@ -9099,10 +9116,8 @@ atexit.register(_anyagent_capture_exit_output)
 			targetVenvUri = URI.joinPath(wsUri, rawName);
 		}
 
-		const isWin = typeof process !== 'undefined' && process.platform === 'win32';
-		const targetPythonUri = isWin
-			? URI.joinPath(targetVenvUri, 'Scripts', 'python.exe')
-			: URI.joinPath(targetVenvUri, 'bin', 'python');
+		const runnerPlatform = this._runnerPlatform;
+		const targetPythonUri = URI.joinPath(targetVenvUri, venvBinFolder(runnerPlatform), venvPythonFile(runnerPlatform));
 		const timestamp = Date.now();
 		const logUri = URI.joinPath(wsUri, `.venv_create_${timestamp}.log`);
 
@@ -9111,12 +9126,13 @@ atexit.register(_anyagent_capture_exit_output)
 				config: {
 					name: 'AnyAgent Venv Creator',
 					cwd: wsUri,
-					hideFromUser: true
+					hideFromUser: true,
+					...this._runnerShellConfig()
 				}
 			});
 
 			const sentinel = `___VENV_CREATE_${timestamp}___`;
-			const cmd = `python3 -m venv "${targetVenvUri.fsPath}" > "${logUri.fsPath}" 2>&1; echo "${sentinel}:$?"`;
+			const cmd = runnerCommandWithSentinel(runnerPlatform, `${defaultPythonCommand(runnerPlatform)} -m venv "${targetVenvUri.fsPath}" > "${logUri.fsPath}" 2>&1`, sentinel);
 
 			let exitCode = 0;
 			let finished = false;
@@ -9133,7 +9149,7 @@ atexit.register(_anyagent_capture_exit_output)
 						resolve();
 					}
 				};
-				const regex = new RegExp(`${sentinel}:(\\d+)`);
+				const regex = runnerSentinelRegex(sentinel);
 				terminalListeners.data = terminal.onData(data => {
 					const match = regex.exec(data);
 					if (match) {
@@ -9203,23 +9219,17 @@ atexit.register(_anyagent_capture_exit_output)
 			};
 		}
 
-		const resolved = envDetection.interpreterPath || 'python3';
+		const runnerPlatform = this._runnerPlatform;
+		const resolved = envDetection.interpreterPath || defaultPythonCommand(runnerPlatform);
 		const venvRoot = envDetection.venvRoot;
-		const isWin = typeof process !== 'undefined' && process.platform === 'win32';
 		let venvPrefix = '';
 		if (venvRoot) {
-			const binDir = isWin
-				? URI.joinPath(URI.file(venvRoot), 'Scripts').fsPath
-				: URI.joinPath(URI.file(venvRoot), 'bin').fsPath;
-			if (isWin) {
-				venvPrefix = `set "VIRTUAL_ENV=${venvRoot}" && set "PATH=${binDir};%PATH%" && set "PYTHONHOME=" && `;
-			} else {
-				venvPrefix = `export VIRTUAL_ENV="${venvRoot}"; export PATH="${binDir}:$PATH"; unset PYTHONHOME; `;
-			}
+			const binDir = URI.joinPath(URI.file(venvRoot), venvBinFolder(runnerPlatform)).fsPath;
+			venvPrefix = venvActivationPrefix(runnerPlatform, venvRoot, binDir);
 		}
 
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDirUri = URI.file('/tmp');
+		const tmpDirUri = this._runnerTmpDirUri();
 		const logUri = URI.joinPath(tmpDirUri, `.anyagent_py_test_${timestamp}.log`);
 
 		try {
@@ -9227,13 +9237,14 @@ atexit.register(_anyagent_capture_exit_output)
 				config: {
 					name: 'AnyAgent Python Tester',
 					cwd: wsUri,
-					hideFromUser: true
+					hideFromUser: true,
+					...this._runnerShellConfig()
 				}
 			});
 
 			const sentinel = `___PY_TEST_${timestamp}___`;
-			const escaped = resolved.includes(' ') ? `"${resolved}"` : resolved;
-			const cmd = `${venvPrefix}${escaped} --version > "${logUri.fsPath}" 2>&1; echo "${sentinel}:$?"`;
+			const escaped = runnerCommandName(resolved);
+			const cmd = runnerCommandWithSentinel(runnerPlatform, `${escaped} --version > "${logUri.fsPath}" 2>&1`, sentinel, venvPrefix);
 
 			let exitCode = 0;
 			let finished = false;
@@ -9250,7 +9261,7 @@ atexit.register(_anyagent_capture_exit_output)
 						resolve();
 					}
 				};
-				const regex = new RegExp(`${sentinel}:(\\d+)`);
+				const regex = runnerSentinelRegex(sentinel);
 				terminalListeners.data = terminal.onData(data => {
 					const match = regex.exec(data);
 					if (match) {
@@ -9309,9 +9320,9 @@ atexit.register(_anyagent_capture_exit_output)
 
 		const wsUri = this._toUri(workspaceUri);
 		const envDetection = await this.detectPythonEnvironment(wsUri, pythonPath);
-		const resolved = (envDetection.isValid && envDetection.interpreterPath) ? envDetection.interpreterPath : 'python3';
+		const resolved = (envDetection.isValid && envDetection.interpreterPath) ? envDetection.interpreterPath : defaultPythonCommand(this._runnerPlatform);
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDir = URI.file('/tmp');
+		const tmpDir = this._runnerTmpDirUri();
 		const inputUri = URI.joinPath(tmpDir, `.anyagent_wf_ast_in_${timestamp}.json`);
 		const scriptUri = URI.joinPath(tmpDir, `.anyagent_wf_ast_parse_${timestamp}.py`);
 		const outUri = URI.joinPath(tmpDir, `.anyagent_wf_ast_out_${timestamp}.json`);
@@ -9351,13 +9362,14 @@ atexit.register(_anyagent_capture_exit_output)
 				config: {
 					name: 'AnyAgent Python AST Parser',
 					cwd: wsUri,
-					hideFromUser: true
+					hideFromUser: true,
+					...this._runnerShellConfig()
 				}
 			});
 
 			const sentinel = `___PY_AST_${timestamp}___`;
-			const escapedPy = resolved.includes(' ') ? `"${resolved}"` : resolved;
-			const cmd = `${escapedPy} "${scriptUri.fsPath}" "${inputUri.fsPath}" "${outUri.fsPath}"; echo "${sentinel}:$?"`;
+			const escapedPy = runnerCommandName(resolved);
+			const cmd = runnerCommandWithSentinel(this._runnerPlatform, `${escapedPy} "${scriptUri.fsPath}" "${inputUri.fsPath}" "${outUri.fsPath}"`, sentinel);
 
 			let finished = false;
 			const waitPromise = new Promise<void>((resolve) => {
@@ -9371,7 +9383,7 @@ atexit.register(_anyagent_capture_exit_output)
 						resolve();
 					}
 				};
-				const regex = new RegExp(`${sentinel}:(\\d+)`);
+				const regex = runnerSentinelRegex(sentinel);
 				terminalListeners.data = terminal.onData(data => {
 					if (regex.test(data)) {
 						finishOnce();
@@ -9432,13 +9444,12 @@ atexit.register(_anyagent_capture_exit_output)
 		if (rawPath === '[object Object]' || rawPath === 'undefined' || rawPath === 'null') {
 			rawPath = '';
 		}
-		const isWin = typeof process !== 'undefined' && process.platform === 'win32';
+		const runnerPlatform = this._runnerPlatform;
+		const isWin = runnerPlatform === 'win32';
 
-		// Case 1: Empty candidate -> Check for standard .venv in workspace, else fallback to python3
+		// Case 1: Empty candidate -> Check for standard .venv in workspace, else fallback to python3 (python on Windows)
 		if (!rawPath) {
-			const venvPy = isWin
-				? URI.joinPath(wsUri, '.venv', 'Scripts', 'python.exe')
-				: URI.joinPath(wsUri, '.venv', 'bin', 'python');
+			const venvPy = URI.joinPath(wsUri, '.venv', venvBinFolder(runnerPlatform), venvPythonFile(runnerPlatform));
 			if (await this.fileService.exists(venvPy)) {
 				return {
 					isValid: true,
@@ -9450,7 +9461,7 @@ atexit.register(_anyagent_capture_exit_output)
 			return {
 				isValid: true,
 				isVenv: false,
-				interpreterPath: 'python3'
+				interpreterPath: defaultPythonCommand(runnerPlatform)
 			};
 		}
 
@@ -9459,7 +9470,7 @@ atexit.register(_anyagent_capture_exit_output)
 			return {
 				isValid: true,
 				isVenv: false,
-				interpreterPath: rawPath
+				interpreterPath: normalizePythonCommand(runnerPlatform, rawPath)
 			};
 		}
 
@@ -9704,7 +9715,7 @@ atexit.register(_anyagent_capture_exit_output)
 		} else if (options.workspaceUri) {
 			baseUri = this._toUri(options.workspaceUri);
 		} else {
-			baseUri = URI.file('/tmp');
+			baseUri = this._runnerTmpDirUri();
 		}
 
 		let resolvedDbPath = ':memory:';
@@ -9721,7 +9732,7 @@ atexit.register(_anyagent_capture_exit_output)
 			resolvedDbPath = resolvedDbUri.fsPath;
 			workDirUri = (await this.fileService.exists(baseUri)) ? baseUri : URI.joinPath(resolvedDbUri, '..');
 		} else if (!(await this.fileService.exists(workDirUri))) {
-			workDirUri = URI.file('/tmp');
+			workDirUri = this._runnerTmpDirUri();
 		}
 		if (!(await this.fileService.exists(workDirUri))) {
 			try {
@@ -9730,7 +9741,7 @@ atexit.register(_anyagent_capture_exit_output)
 		}
 
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDirUri = URI.file('/tmp');
+		const tmpDirUri = this._runnerTmpDirUri();
 		const inJsonUri = URI.joinPath(tmpDirUri, `.anyagent_sqlite_op_in_${timestamp}.json`);
 		const outJsonUri = URI.joinPath(tmpDirUri, `.anyagent_sqlite_op_out_${timestamp}.json`);
 		const runnerPyUri = URI.joinPath(tmpDirUri, `.anyagent_sqlite_op_runner_${timestamp}.py`);
@@ -10395,19 +10406,20 @@ atexit.register(_anyagent_capture_exit_output)
 			await this.fileService.writeFile(runnerPyUri, VSBuffer.fromString(pythonRunner));
 
 			const envDetection = await this.detectPythonEnvironment(workDirUri);
-			const pythonCmd = envDetection.interpreterPath || 'python3';
-			const escapedPython = pythonCmd.includes(' ') ? `"${pythonCmd}"` : pythonCmd;
+			const pythonCmd = envDetection.interpreterPath || defaultPythonCommand(this._runnerPlatform);
+			const escapedPython = runnerCommandName(pythonCmd);
 
 			const terminal = await this.terminalService.createTerminal({
 				config: {
 					name: 'AnyAgent SQLite Engine',
 					cwd: workDirUri,
-					hideFromUser: true
+					hideFromUser: true,
+					...this._runnerShellConfig()
 				}
 			});
 
 			const sentinel = `___SQLITE_OP_${timestamp}___`;
-			const cmd = `${escapedPython} "${runnerPyUri.fsPath}" > "${logUri.fsPath}" 2>&1; echo "${sentinel}:$?"`;
+			const cmd = runnerCommandWithSentinel(this._runnerPlatform, `${escapedPython} "${runnerPyUri.fsPath}" > "${logUri.fsPath}" 2>&1`, sentinel);
 
 			let finished = false;
 			let activeEntry: { terminal: ITerminalInstance; abort: () => void; label: string } | undefined;
@@ -10428,7 +10440,7 @@ atexit.register(_anyagent_capture_exit_output)
 					label: 'AnyAgent SQLite Engine'
 				};
 				this._activeTerminals.add(activeEntry);
-				const regex = new RegExp(`${sentinel}:(\\d+)`);
+				const regex = runnerSentinelRegex(sentinel);
 				terminalListeners.data = terminal.onData(data => {
 					const match = regex.exec(data);
 					if (match) {
@@ -11041,9 +11053,13 @@ atexit.register(_anyagent_capture_exit_output)
 				error: 'SSH Host / IP is required.'
 			};
 		}
+		const sshUnsupported = sshCardUnsupportedReason(this._runnerPlatform);
+		if (sshUnsupported) {
+			return { success: false, connectionFailed: true, host, port, user, cwd, command, output: '', exitCode: 1, durationMs: 0, error: sshUnsupported };
+		}
 
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDirUri = URI.file('/tmp');
+		const tmpDirUri = this._runnerTmpDirUri();
 		const inJsonUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_in_${timestamp}.json`);
 		const outJsonUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_out_${timestamp}.json`);
 		const runnerPyUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_runner_${timestamp}.py`);
@@ -11241,14 +11257,15 @@ atexit.register(_anyagent_capture_exit_output)
 
 			const workDirUri = options.workspaceUri ? this._toUri(options.workspaceUri) : tmpDirUri;
 			const envDetection = await this.detectPythonEnvironment(workDirUri);
-			const pythonCmd = envDetection.interpreterPath || 'python3';
-			const escapedPython = pythonCmd.includes(' ') ? `"${pythonCmd}"` : pythonCmd;
+			const pythonCmd = envDetection.interpreterPath || defaultPythonCommand(this._runnerPlatform);
+			const escapedPython = runnerCommandName(pythonCmd);
 
 			const terminal = await this.terminalService.createTerminal({
 				config: {
 					name: 'AnyAgent SSH Runner',
 					cwd: tmpDirUri,
 					hideFromUser: true,
+					...this._runnerShellConfig(),
 					// never revived / persisted (its environment holds the password)
 					isTransient: true,
 					env: { ANYAGENT_SSH_PASSWORD: password }
@@ -11256,7 +11273,7 @@ atexit.register(_anyagent_capture_exit_output)
 			});
 
 			const sentinel = `___SSH_OP_${timestamp}___`;
-			const cmd = `${escapedPython} "${runnerPyUri.fsPath}" > "${logUri.fsPath}" 2>&1; echo "${sentinel}:$?"`;
+			const cmd = runnerCommandWithSentinel(this._runnerPlatform, `${escapedPython} "${runnerPyUri.fsPath}" > "${logUri.fsPath}" 2>&1`, sentinel);
 
 			let finished = false;
 			let activeEntry: { terminal: ITerminalInstance; abort: () => void; label: string } | undefined;
@@ -11277,7 +11294,7 @@ atexit.register(_anyagent_capture_exit_output)
 					label: 'AnyAgent SSH Runner'
 				};
 				this._activeTerminals.add(activeEntry);
-				const regex = new RegExp(`${sentinel}:(\\d+)`);
+				const regex = runnerSentinelRegex(sentinel);
 				terminalListeners.data = terminal.onData(data => {
 					if (regex.test(data)) {
 						finishOnce();
@@ -11490,7 +11507,8 @@ atexit.register(_anyagent_capture_exit_output)
 			return;
 		}
 
-		if (!password) {
+		// CI-180: Windows has no Python `pty`: open plain ssh (Windows OpenSSH asks for the password in the terminal)
+		if (!password || this._runnerPlatform === 'win32') {
 			const plainTerminal = await this.terminalService.createTerminal({
 				config: {
 					name: `SSH: ${user}@${host}:${port}`
@@ -11505,7 +11523,7 @@ atexit.register(_anyagent_capture_exit_output)
 		// CI-108: no file holds the password: the terminal's own process is the python helper below (not a shell), and it
 		// gets the password through its environment (transient terminal: never revived / persisted)
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDirUri = URI.file('/tmp');
+		const tmpDirUri = this._runnerTmpDirUri();
 		const scriptUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_interactive_${timestamp}.py`);
 
 		const pyInteractive = [

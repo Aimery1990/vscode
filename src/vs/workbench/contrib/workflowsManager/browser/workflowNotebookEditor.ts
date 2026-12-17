@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { LOCAL_DEFAULT_PYTHON_COMMAND, pathBaseName } from '../common/runnerPlatform.js';
 import './media/workflowEditor.css';
 import { $, append, clearNode, Dimension, getWindow } from '../../../../base/browser/dom.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -157,7 +158,7 @@ export class WorkflowNotebookEditor extends EditorPane {
 	private _workflowId: string = '';
 	private _workflowName: string = '';
 	private _pythonPath?: string;
-	private _detectedPythonPath: string = 'python3';
+	private _detectedPythonPath: string = LOCAL_DEFAULT_PYTHON_COMMAND;
 	private _currentScrollKey: string = '';
 	private _isRestoringScroll: boolean = false;
 	private _userHasScrolledSinceRender: boolean = false;
@@ -323,9 +324,9 @@ export class WorkflowNotebookEditor extends EditorPane {
 		if (this._workflowUri) {
 			try {
 				const envInfo = await this._ticketRuntimeService.detectPythonEnvironment(this._workflowUri, this._pythonPath);
-				this._detectedPythonPath = envInfo?.interpreterPath || this._pythonPath || 'python3';
+				this._detectedPythonPath = envInfo?.interpreterPath || this._pythonPath || LOCAL_DEFAULT_PYTHON_COMMAND;
 			} catch {
-				this._detectedPythonPath = this._pythonPath || 'python3';
+				this._detectedPythonPath = this._pythonPath || LOCAL_DEFAULT_PYTHON_COMMAND;
 			}
 		}
 
@@ -883,7 +884,7 @@ export class WorkflowNotebookEditor extends EditorPane {
 		this._kernelStatusDot = append(this._kernelBadgeEl, $('span.nb-kernel-dot.idle'));
 		this._kernelStatusText = append(this._kernelBadgeEl, $('span.nb-kernel-status', {}, 'Idle'));
 		const isVenv = this._detectedPythonPath.includes('.venv') || this._detectedPythonPath.includes('venv');
-		const shortPy = isVenv ? '.venv (Python)' : (this._detectedPythonPath.split('/').pop() || 'python3');
+		const shortPy = isVenv ? '.venv (Python)' : (pathBaseName(this._detectedPythonPath) || LOCAL_DEFAULT_PYTHON_COMMAND);
 		append(this._kernelBadgeEl, $('span.nb-kernel-py', {}, `| ${shortPy}`));
 		this._kernelBadgeEl.title = `Persistent Python Kernel: ${this._detectedPythonPath}`;
 

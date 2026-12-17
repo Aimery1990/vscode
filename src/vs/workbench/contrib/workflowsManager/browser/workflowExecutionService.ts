@@ -89,6 +89,8 @@ import { describeKernelStop, isAbandonedKernelDir, KERNEL_DIR_PREFIX, KERNEL_EXI
 import { nodeVariableSkipReason, nodeVariablesToApplyAfterCards, variablesSetByCards } from '../common/workflowNodeVariables.js';
 import { LoopStallTracker, loopConditionFingerprint, loopConditionVariables, loopStalledMessage } from '../common/workflowLoopGuard.js';
 import { isWindows } from '../../../../base/common/platform.js';
+import { env as processEnv } from '../../../../base/common/process.js';
+import { defaultPythonCommand, kernelCommandLine, runnerPlatformOf, runnerTempDir, runnerTerminalShell } from '../common/runnerPlatform.js';
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { applyStatusAfterWorkflowRun } from './runCompletionStatus.js';
@@ -2465,10 +2467,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	private async _cleanupStaleKernelDirsOnStartup(): Promise<void> {
 		try {
-			const tmpRoot = (typeof process !== 'undefined' && process.env && (process.env.TMPDIR || process.env.TEMP))
-				? (process.env.TMPDIR || process.env.TEMP)!.replace(/\/+$/, '')
-				: '/tmp';
-			const candidateRoots = Array.from(new Set([tmpRoot, '/tmp']));
+			// CI-180: `/tmp` on macOS / Linux (as before), the user's TEMP folder on Windows
+			const tmpRoot = runnerTempDir(runnerPlatformOf(isWindows), processEnv);
+			const candidateRoots = [tmpRoot];
 			for (const rootPath of candidateRoots) {
 				try {
 					const rootUri = URI.file(rootPath);
@@ -7086,10 +7087,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			const envInfo = await this.ticketRuntimeService.detectPythonEnvironment(workflowDir, customPythonPath);
 			const pythonPath = typeof envInfo === 'string'
 				? envInfo
-				: (envInfo?.interpreterPath || customPythonPath || 'python3');
-			const tmpRoot = (typeof process !== 'undefined' && process.env && (process.env.TMPDIR || process.env.TEMP))
-				? (process.env.TMPDIR || process.env.TEMP)!.replace(/\/+$/, '')
-				: '/tmp';
+				: (envInfo?.interpreterPath || customPythonPath || defaultPythonCommand(runnerPlatformOf(isWindows)));
+			const tmpRoot = runnerTempDir(runnerPlatformOf(isWindows), processEnv);
 			// CI-157: a restart gets its own folder, so the stopped process can never remove the new one's ready.flag or take its steps
 			const kernelDir = URI.file(`${tmpRoot}/${kernelDirName(run.runId, restartCount)}`);
 			if (!(await this.fileService.exists(kernelDir))) {
@@ -7756,14 +7755,17 @@ finally:
 					name: `Workflow Python Kernel (${run.runId})`,
 					// CI-155: with a run folder, Python starts inside it (the files it writes are the run's)
 					cwd: run.runFolderUri ? URI.parse(run.runFolderUri).fsPath : workflowDir.fsPath,
-					hideFromUser: true
+					hideFromUser: true,
+					// CI-180: Windows runs the kernel from cmd.exe (not the user's PowerShell); macOS / Linux keep the default shell
+					...(runnerTerminalShell(runnerPlatformOf(isWindows)) ?? {})
 				}
 			});
 
 			// CI-157: on macOS / Linux the shell is replaced by Python (exec), so the terminal reports when Python itself ends
-			// (killed, crashed, out of memory) and with which exit code, instead of the run waiting for an answer forever
+			// (killed, crashed, out of memory) and with which exit code, instead of the run waiting for an answer forever.
+			// CI-180: on Windows cmd.exe exits with Python's exit code right after it.
 			const quotedCmd = `"${pythonPath}" "${kernelPyUri.fsPath}" "${kernelDir.fsPath}"${run.fullSpeed ? ' "--full-speed"' : ''}`;
-			const cmdLine = isWindows ? quotedCmd : `exec ${quotedCmd}`;
+			const cmdLine = kernelCommandLine(runnerPlatformOf(isWindows), quotedCmd);
 			const exitState: { exited: boolean; exitCode?: number } = { exited: false };
 			const exitListener = terminal.onExit(e => {
 				exitState.exited = true;

@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { LOCAL_DEFAULT_PYTHON_COMMAND } from '../common/runnerPlatform.js';
 import { FULL_COPY_HINT } from '../../customModules/common/fullCopyText.js';
 import { guardCanvasWrite } from './workflowCanvasLockGuard.js';
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
@@ -3435,7 +3436,7 @@ export class WorkflowPythonEditorBridge {
 
 		const pathInput = append(inputRow, $('input')) as HTMLInputElement;
 		pathInput.type = 'text';
-		pathInput.value = editor['_data']?.pythonPath || editor['_detectedPythonPath'] || 'python3';
+		pathInput.value = editor['_data']?.pythonPath || editor['_detectedPythonPath'] || LOCAL_DEFAULT_PYTHON_COMMAND;
 		pathInput.placeholder = 'e.g. .venv/bin/python or /usr/bin/python3';
 		pathInput.style.flex = '1';
 		pathInput.style.background = '#09090b';
@@ -3466,7 +3467,7 @@ export class WorkflowPythonEditorBridge {
 		statusBox.style.marginBottom = '10px';
 		statusBox.style.color = '#a1a1aa';
 		statusBox.style.wordBreak = 'break-all';
-		statusBox.textContent = `Current detected: ${editor['_detectedPythonPath'] || 'python3'}`;
+		statusBox.textContent = `Current detected: ${editor['_detectedPythonPath'] || LOCAL_DEFAULT_PYTHON_COMMAND}`;
 
 		const applyPath = async (newPath?: string) => {
 			const clean = (newPath || '').trim();
@@ -3475,7 +3476,7 @@ export class WorkflowPythonEditorBridge {
 				await editor['_saveFlowchartData']();
 			}
 			await editor['_updatePythonEnvButtonLabel']();
-			const active = editor['_data']?.pythonPath || editor['_detectedPythonPath'] || 'python3';
+			const active = editor['_data']?.pythonPath || editor['_detectedPythonPath'] || LOCAL_DEFAULT_PYTHON_COMMAND;
 			pathInput.value = active;
 			if (onUpdated) { onUpdated(active); }
 		};
