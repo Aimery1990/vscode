@@ -60,6 +60,8 @@ export class GoogleOAuthService {
 	private static DEFAULT_SCOPES = ['openid', 'profile', 'email'];
 	/** CI-183: the AnyAgent server that adds the client secret to Google token swaps (installed apps). */
 	public static DEFAULT_TOKEN_SERVER_URL = 'https://urbay.ai/anyagent';
+	/** CI-183: shown when the build has no Google client ID (the packaging had no ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID). */
+	public static NOT_SET_UP_MESSAGE = 'Google sign-in is not set up in this AnyAgent build (it has no Google client ID).';
 
 	/** Base address of the token server: ANYAGENT_OAUTH_TOKEN_SERVER (dev / tests) > config > default. */
 	private static tokenServerUrl(configured: string | undefined): string {
@@ -119,6 +121,11 @@ export class GoogleOAuthService {
 	}
 
 	public async login(scopes: string[] = this.config.scopes): Promise<GoogleOAuthSession> {
+		// CI-183: a build made without ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID has no client ID; say so at once instead of
+		// opening a Google error page in the browser and waiting for a callback that never comes
+		if (!this.config.clientId) {
+			throw new Error(GoogleOAuthService.NOT_SET_UP_MESSAGE);
+		}
 		const port = 54321;
 		const redirectUri = `http://localhost:${port}/callback`;
 		// CI-183: PKCE (RFC 7636) for the installed-app flow, plus a state value against forged callbacks
@@ -219,7 +226,7 @@ export class GoogleOAuthService {
 
 	private async exchangeCodeForToken(code: string, codeVerifier: string, redirectUri: string, scopes: string[]): Promise<GoogleOAuthSession> {
 		if (!this.config.clientId) {
-			throw new Error('This AnyAgent build has no Google sign-in client ID, so Google sign-in is not available.');
+			throw new Error(GoogleOAuthService.NOT_SET_UP_MESSAGE);
 		}
 		const tokenData: any = await this.tokenRequest('token', { code, code_verifier: codeVerifier, redirect_uri: redirectUri });
 		const accessToken = tokenData.access_token;
