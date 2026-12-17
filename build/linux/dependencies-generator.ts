@@ -87,8 +87,14 @@ export async function getDependencies(packageType: 'deb' | 'rpm', buildDir: stri
 	const mergedDependencies = mergePackageDeps(dependencies);
 
 	// Exclude bundled dependencies and sort
+	// AnyAgent (CI-182): a musl (Alpine) build of a native module that is still in the app is never loaded on the glibc
+	// distributions the .deb / .rpm are for; its libc.musl requirement would make the package uninstallable there.
+	const muslDependencies = Array.from(mergedDependencies).filter(dependency => /^(libc\.musl|ld-musl)/.test(dependency));
+	if (muslDependencies.length) {
+		console.warn('Leaving out musl requirements (a musl build of a native module is in the app): ' + muslDependencies.join(', '));
+	}
 	const sortedDependencies: string[] = Array.from(mergedDependencies).filter(dependency => {
-		return !bundledDeps.some(bundledDep => dependency.startsWith(bundledDep));
+		return !bundledDeps.some(bundledDep => dependency.startsWith(bundledDep)) && !muslDependencies.includes(dependency);
 	}).sort();
 
 	const referenceGeneratedDeps = packageType === 'deb' ?

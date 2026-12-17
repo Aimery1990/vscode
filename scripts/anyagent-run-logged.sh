@@ -10,7 +10,8 @@
 #   scripts/anyagent-run-logged.sh "<step name>" <command> [args...]
 #
 # CI-183: with ANYAGENT_NOTICE_PATTERN=<extended regex> set, every output line matching it (for example '^RESULT ' of a
-# smoke check) also becomes a ::notice annotation, whether the command passed or failed.
+# smoke check) also becomes a ::notice annotation, whether the command passed or failed. With ANYAGENT_ANNOTATE_TAIL=<n>
+# the ::error annotation holds the last n output lines instead of the lines that look like errors.
 
 set -uo pipefail
 name="$1"
@@ -28,7 +29,11 @@ fi
 if [ "$rc" -ne 0 ]; then
 	tail_lines=$(tail -n 120 "$log")
 	# lines that look like errors; fall back to the last lines when none match
-	err_lines=$(grep -E "error|Error|ERROR|ERR!|FAIL|failed|Cannot|not found|Killed|heap out of memory" "$log" | grep -v "^npm warn" | tail -n 25)
+	err_lines=$(grep -E "error|Error|ERROR|ERR!|FAIL|[Ff]ailed|Cannot|not found|Killed|heap out of memory|Problem|nothing provides|conflict" "$log" | grep -v "^npm warn" | tail -n 25)
+	# ANYAGENT_ANNOTATE_TAIL=<n>: the annotation is the last n lines instead (for steps that print their own summary last)
+	if [ -n "${ANYAGENT_ANNOTATE_TAIL:-}" ]; then
+		err_lines=$(tail -n "$ANYAGENT_ANNOTATE_TAIL" "$log")
+	fi
 	if [ -z "$err_lines" ]; then
 		err_lines=$(tail -n 25 "$log")
 	fi

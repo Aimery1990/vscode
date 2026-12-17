@@ -15,3 +15,9 @@
 @vscode/windows-registry/*.txt
 @vscode/windows-registry/package.json
 !@vscode/windows-registry/dist/index.d.ts
+
+# AnyAgent (CI-182): npm installs the musl (Alpine) builds of these native modules next to the glibc ones. The .deb / .rpm
+# are for glibc distributions, where the musl builds are never loaded; shipping them would make the .rpm require
+# libc.musl-x86_64.so.1, which no Fedora package provides.
+@parcel/watcher-linux-*-musl/**
+@vscode/os-proxy-resolver-linux-*-musl/**

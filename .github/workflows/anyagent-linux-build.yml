@@ -145,6 +145,10 @@ jobs:
           cp .build/linux/rpm/x86_64/*.rpm .build/linux/out/
           rm -rf .build/linux/rpm
           rpm -qip .build/linux/out/*.rpm
+          # the package requirements, visible on the run page (a requirement no Fedora package provides breaks dnf install)
+          reqs=$(rpm -qpR .build/linux/out/*.rpm | grep -v '^rpmlib(' | sed 's/ *$//' | paste -sd ' ' -)
+          echo "::notice title=.rpm Requires::$reqs"
+          if echo "$reqs" | grep -q musl; then echo "::error title=.rpm Requires::the .rpm requires a musl library: $reqs"; exit 1; fi
 
       - name: List the packages
         run: ls -la .build/linux/out
@@ -272,16 +276,27 @@ jobs:
       - name: Install the .rpm
         run: |
           ./scripts/anyagent-run-logged.sh "Install the .rpm" bash -c '
-            set -ex
+            set -x
             ls -la pkg
             rpm -qpi pkg/*.rpm
-            if ! dnf install -y --nogpgcheck ./pkg/*.rpm; then
-              echo "Error: dnf install failed. Requires of the package:"; rpm -qpR pkg/*.rpm; exit 1
+            if ! dnf install -y --nogpgcheck ./pkg/*.rpm > /tmp/dnf-install.log 2>&1; then
+              set +x
+              cat /tmp/dnf-install.log
+              echo "== Requires of the package:"
+              rpm -qpR pkg/*.rpm | paste -sd " " -
+              echo "== dnf could not install the .rpm. Its error:"
+              grep -v "^\s*$" /tmp/dnf-install.log | grep -iE "problem|nothing provides|conflict|error|fail|cannot|not signed|signature" | head -20
+              grep -q . /tmp/dnf-install.log || echo "(dnf printed nothing)"
+              exit 1
             fi
-            rpm -q anyagent
-            test -x /usr/bin/anyagent
-            grep -q "^Name=Any Agent$" /usr/share/applications/anyagent.desktop
+            cat /tmp/dnf-install.log | tail -20
+            rpm -q anyagent || exit 1
+            test -x /usr/bin/anyagent || exit 1
+            grep -q "^Name=Any Agent$" /usr/share/applications/anyagent.desktop || exit 1
           '
+        env:
+          # the annotation shows the end of the output: the Requires list and dnf's own error lines
+          ANYAGENT_ANNOTATE_TAIL: '25'
 
       - name: Run anyagent --version
         run: |
