@@ -6,6 +6,11 @@
 #     runs scripts/anyagent-linux-smoke.mts (window, sign-in screen, Workspaces, Agent Central, Market, renderer log),
 #     uploads the screenshots, then removes the package and checks it is gone.
 #   - check-rpm: installs the .rpm in a Fedora container, runs `anyagent --version`, removes it again.
+# Sign-in (CI-183): the app gets only the PUBLIC Google desktop client ID, from the repository variable
+# ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID (Settings > Secrets and variables > Actions > Variables; not a secret). Without it the
+# build still succeeds, but the app has no Google sign-in. The build fails if any client secret is inside the app.
+# Failing steps go through scripts/anyagent-run-logged.sh: their error lines become ::error annotations; the smoke
+# check's RESULT line becomes a ::notice annotation.
 # No signing. Runs by hand (workflow_dispatch) or on a push to the linux-package branch.
 
 name: AnyAgent Linux packages
@@ -95,6 +100,23 @@ jobs:
         run: ./scripts/anyagent-run-logged.sh "Compile and package the app ($GULP_TASK)" npm run gulp "$GULP_TASK"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # CI-183: public client ID only (a repository variable, not a secret); empty means "no Google sign-in"
+          ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID }}
+
+      - name: Check the packaged app (no client secret, sign-in config, no Copilot)
+        run: |
+          ./scripts/anyagent-run-logged.sh "Check the packaged app" bash -c '
+            set -e
+            app=../VSCode-linux-x64
+            node build/lib/anyagentSignInConfig.ts check-app "$app"
+            if [ -e "$app/resources/app/extensions/copilot" ]; then echo "Error: extensions/copilot is inside the app"; exit 1; fi
+            cfg="$app/resources/app/resources/auth/auth_providers.json"
+            if [ -f "$cfg" ]; then
+              node -e "const c = require(process.argv[1]); const g = c.providers.google; if (!g.clientId || Object.keys(c.providers).length !== 1) { console.error(\"Error: unexpected sign-in config\"); process.exit(1); } console.log(\"Google sign-in config: client ID set, token server \" + g.tokenServerUrl);" "$(realpath "$cfg")"
+            else
+              echo "::notice title=Google sign-in not set up::The repository variable ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID is empty, so this build has no Google sign-in (the sign-in screen says it is not set up)."
+            fi
+          '
 
       - name: Make the .tar.gz
         run: |
@@ -146,6 +168,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/anyagent-linux-smoke.mts
+            scripts/anyagent-run-logged.sh
             package.json
             .nvmrc
           sparse-checkout-cone-mode: false
@@ -163,16 +186,20 @@ jobs:
 
       - name: Install the .deb
         run: |
-          set -e
-          sudo apt-get update
-          sudo apt-get install -y xvfb xauth ./pkg/*.deb
-          test -x /usr/bin/anyagent
-          test -f /usr/share/pixmaps/anyagent.png
-          grep -q '^Name=Any Agent$' /usr/share/applications/anyagent.desktop
-          grep -q '^Icon=anyagent$' /usr/share/applications/anyagent.desktop
-          grep -q 'x-scheme-handler/anyagent' /usr/share/applications/anyagent-url-handler.desktop
-          stat -c '%a %U' /usr/share/anyagent/chrome-sandbox
-          anyagent --version
+          ./scripts/anyagent-run-logged.sh "Install the .deb" bash -c '
+            set -ex
+            sudo apt-get update
+            sudo apt-get install -y xvfb xauth ./pkg/*.deb
+            test -x /usr/bin/anyagent
+            test -f /usr/share/pixmaps/anyagent.png
+            grep -q "^Name=Any Agent$" /usr/share/applications/anyagent.desktop
+            grep -q "^Icon=anyagent$" /usr/share/applications/anyagent.desktop
+            grep -q "x-scheme-handler/anyagent" /usr/share/applications/anyagent-url-handler.desktop
+            stat -c "%a %U" /usr/share/anyagent/chrome-sandbox
+            anyagent --version
+          '
+        env:
+          DONT_PROMPT_WSL_INSTALL: '1'
 
       - name: Install playwright-core (same version as the repo)
         run: |
@@ -182,9 +209,11 @@ jobs:
           echo "{}" > "$RUNNER_TEMP/pw/package.json"
 
       - name: Smoke check under Xvfb
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" node scripts/anyagent-linux-smoke.mts --bin /usr/share/anyagent/anyagent --out "$RUNNER_TEMP/smoke"
+        run: ./scripts/anyagent-run-logged.sh "Smoke check" xvfb-run -a -s "-screen 0 1600x1000x24" node scripts/anyagent-linux-smoke.mts --bin /usr/share/anyagent/anyagent --out "$RUNNER_TEMP/smoke"
         env:
           ANYAG_PLAYWRIGHT_DIR: ${{ runner.temp }}/pw
+          # the smoke check's last line `RESULT {...}` becomes a ::notice annotation (visible on the run page)
+          ANYAGENT_NOTICE_PATTERN: '^RESULT '
 
       - name: Upload the screenshots
         if: always()
@@ -194,15 +223,26 @@ jobs:
           path: ${{ runner.temp }}/smoke
           if-no-files-found: warn
 
+      # `apt-get remove` keeps a package that has a postrm script in the "config-files" state (dpkg -l shows `rc`), and
+      # `dpkg -s` still succeeds for it: most likely why the old check failed. purge removes it fully; the check now looks at
+      # the package status instead of the exit code of dpkg -s.
       - name: Remove the package and check it is gone
         run: |
-          set -e
-          sudo apt-get remove -y anyagent
-          if dpkg -s anyagent >/dev/null 2>&1; then echo "anyagent is still installed"; exit 1; fi
-          for f in /usr/bin/anyagent /usr/share/anyagent /usr/share/applications/anyagent.desktop /usr/share/pixmaps/anyagent.png; do
-            if [ -e "$f" ]; then echo "still there: $f"; exit 1; fi
-          done
-          echo "removed"
+          ./scripts/anyagent-run-logged.sh "Remove the .deb" bash -c '
+            set -e
+            pkill -f "^/usr/share/anyagent/" || true  # an app process left by the smoke check (anchored: never this script)
+            sudo apt-get purge -y anyagent
+            status=$(dpkg-query -W -f="\${db:Status-Abbrev}" anyagent 2>/dev/null || true)
+            echo "dpkg status after purge: [$status]"
+            case "$status" in ""|un*|pn*) ;; *) echo "Error: anyagent is still known to dpkg ($status)"; dpkg -l anyagent || true; exit 1 ;; esac
+            gone=1
+            for f in /usr/bin/anyagent /usr/share/anyagent /usr/share/applications/anyagent.desktop /usr/share/applications/anyagent-url-handler.desktop /usr/share/pixmaps/anyagent.png; do
+              if [ -e "$f" ] || [ -L "$f" ]; then echo "Error: still there after purge: $f"; ls -la "$f" | head -20; gone=0; fi
+            done
+            if [ -d /usr/share/anyagent ]; then echo "Files left in /usr/share/anyagent:"; find /usr/share/anyagent | head -40; fi
+            [ "$gone" = 1 ]
+            echo "removed"
+          '
 
   check-rpm:
     name: Install the .rpm on Fedora
@@ -211,21 +251,60 @@ jobs:
     timeout-minutes: 30
     container: fedora:41
     steps:
+      # git lets actions/checkout fetch only the one script below (without git it downloads the whole repository)
+      - name: Install git
+        run: dnf install -y git-core
+
+      - name: Checkout (for the step logger)
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            scripts/anyagent-run-logged.sh
+          sparse-checkout-cone-mode: false
+
       - name: Download the packages
         uses: actions/download-artifact@v8
         with:
           name: anyagent-linux-x64
           path: pkg
 
-      - name: Install, run --version, remove
+      # the .rpm is not signed (dnf5 may check signatures of local packages too)
+      - name: Install the .rpm
         run: |
-          set -e
-          dnf install -y ./pkg/*.rpm
-          test -x /usr/bin/anyagent
-          grep -q '^Name=Any Agent$' /usr/share/applications/anyagent.desktop
-          # the launcher refuses root without its own user data folder
-          anyagent --user-data-dir /tmp/aa-udd --version
-          dnf remove -y anyagent
-          if rpm -q anyagent; then echo "anyagent is still installed"; exit 1; fi
-          test ! -e /usr/share/anyagent
-          echo "removed"
+          ./scripts/anyagent-run-logged.sh "Install the .rpm" bash -c '
+            set -ex
+            ls -la pkg
+            rpm -qpi pkg/*.rpm
+            if ! dnf install -y --nogpgcheck ./pkg/*.rpm; then
+              echo "Error: dnf install failed. Requires of the package:"; rpm -qpR pkg/*.rpm; exit 1
+            fi
+            rpm -q anyagent
+            test -x /usr/bin/anyagent
+            grep -q "^Name=Any Agent$" /usr/share/applications/anyagent.desktop
+          '
+
+      - name: Run anyagent --version
+        run: |
+          ./scripts/anyagent-run-logged.sh "Run anyagent --version" bash -c '
+            set -x
+            # the launcher refuses root without its own user data folder; --no-sandbox as the message asks for root
+            if ! anyagent --no-sandbox --user-data-dir /tmp/aa-udd --version; then
+              echo "Error: anyagent --version failed. Libraries the app cannot find:"
+              ldd /usr/share/anyagent/anyagent | grep "not found" || echo "(none)"
+              exit 1
+            fi
+          '
+        env:
+          DONT_PROMPT_WSL_INSTALL: '1'
+
+      - name: Remove the .rpm and check it is gone
+        run: |
+          ./scripts/anyagent-run-logged.sh "Remove the .rpm" bash -c '
+            set -x
+            dnf remove -y anyagent || { echo "Error: dnf remove failed"; exit 1; }
+            if rpm -q anyagent; then echo "Error: anyagent is still installed"; exit 1; fi
+            if [ -e /usr/share/anyagent ] || [ -e /usr/bin/anyagent ] || [ -L /usr/bin/anyagent ]; then
+              echo "Error: files are left after removal:"; ls -la /usr/bin/anyagent 2>&1; find /usr/share/anyagent | head -40; exit 1
+            fi
+            echo "removed"
+          '

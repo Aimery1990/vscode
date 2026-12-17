@@ -8,6 +8,9 @@
 # an ::error annotation (annotations are visible on the public run page).
 #
 #   scripts/anyagent-run-logged.sh "<step name>" <command> [args...]
+#
+# CI-183: with ANYAGENT_NOTICE_PATTERN=<extended regex> set, every output line matching it (for example '^RESULT ' of a
+# smoke check) also becomes a ::notice annotation, whether the command passed or failed.
 
 set -uo pipefail
 name="$1"
@@ -16,6 +19,12 @@ log="${RUNNER_TEMP:-/tmp}/anyagent-step-$$.log"
 
 "$@" 2>&1 | tee "$log"
 rc=${PIPESTATUS[0]}
+if [ -n "${ANYAGENT_NOTICE_PATTERN:-}" ]; then
+	grep -E -- "$ANYAGENT_NOTICE_PATTERN" "$log" | tail -n 5 | while IFS= read -r line; do
+		note=$(printf '%s' "$line" | cut -c1-1500 | sed -e 's/%/%25/g' -e 's/\r/%0D/g')
+		echo "::notice title=${name}::${note}"
+	done
+fi
 if [ "$rc" -ne 0 ]; then
 	tail_lines=$(tail -n 120 "$log")
 	# lines that look like errors; fall back to the last lines when none match
