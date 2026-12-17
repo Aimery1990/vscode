@@ -159,9 +159,12 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 
 	private async _runPass(): Promise<IIdentityPassResult> {
 		const declared = this._authenticationService.declaredProviders.map(p => p.id);
-		const ids = Array.from(new Set([...KNOWN_PROVIDERS, ...declared]))
-			.filter(id => declared.includes(id) || this._authenticationService.isAuthenticationProviderRegistered(id));
+		// CI-187: only the providers an AnyAgent account comes from. Other declared providers (e.g. the Microsoft
+		// extension's 'microsoft-sovereign-cloud', which never answers unless configured) used to keep every signed-out
+		// start "not certain" until the 30 s timeout: no sign-in screen for 30 s after a start or a sign-out.
+		const ids = KNOWN_PROVIDERS.filter(id => declared.includes(id) || this._authenticationService.isAuthenticationProviderRegistered(id));
 		let conclusive = this._extensionsRegistered;
+		const unanswered: string[] = [];
 		const results = await Promise.all(ids.map(async providerId => {
 			let timeoutId: ReturnType<typeof setTimeout> | undefined;
 			try {
@@ -169,16 +172,22 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 				const sessions = await Promise.race([this._authenticationService.getSessions(providerId, undefined, undefined, true), timeout]);
 				if (!sessions) {
 					conclusive = false;
+					unanswered.push(`${providerId} (no answer in ${PROVIDER_TIMEOUT_MS / 1000}s)`);
 					return undefined;
 				}
 				return sessions.length > 0 ? { providerId, session: sessions[0] } : undefined;
-			} catch {
+			} catch (err) {
 				conclusive = false;
+				unanswered.push(`${providerId} (${err instanceof Error ? err.message.slice(0, 120) : 'error'})`);
 				return undefined;
 			} finally {
 				clearTimeout(timeoutId);
 			}
 		}));
+		if (unanswered.length && this._machine.state === 'resolving') {
+			// CI-187: why "signed out" is not certain yet (provider ids only); until then no sign-in screen is shown
+			this._logService.info(`[AnyAgentIdentity] not certain yet: ${unanswered.join(', ')}`);
+		}
 		const found = results.find((r): r is { providerId: string; session: AuthenticationSession } => !!r);
 		if (!found) {
 			return { identity: undefined, conclusive };

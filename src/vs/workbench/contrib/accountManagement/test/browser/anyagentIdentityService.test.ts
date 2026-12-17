@@ -103,7 +103,7 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		const auth = {
 			get declaredProviders() { return declared; },
 			isAuthenticationProviderRegistered: (id: string) => declared.some(p => p.id === id),
-			getSessions: (id: string) => id === 'google' ? sessions.p : Promise.resolve([]),
+			getSessions: (id: string) => id === 'google' ? sessions.p : id === 'microsoft-sovereign-cloud' ? new Promise(() => { /* never answers */ }) : Promise.resolve([]),
 			onDidChangeSessions: onDidChangeSessions.event,
 			onDidRegisterAuthenticationProvider: Event.None,
 			onDidUnregisterAuthenticationProvider: Event.None,
@@ -208,6 +208,16 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		sessions.complete([ALICE_SESSION]);
 		assert.strictEqual((await signedIn).email, 'alice@x.com');
 		assert.strictEqual(service.identityState, 'signedIn');
+	});
+
+	test('CI-187: a declared provider that is not an account provider and never answers does not hold back "signed out"', async () => {
+		declared = [{ id: 'google', label: 'Google' }, { id: 'microsoft-sovereign-cloud', label: 'Sovereign' }];
+		const service = createService();
+		const signedOut = Event.toPromise(Event.filter(service.onDidChangeIdentity, e => e.state === 'signedOut'));
+		sessions.complete([]);
+		extensionsRegistered.complete(true);
+		await signedOut; // the never-answering provider is not asked (it would time out and keep the state "resolving")
+		assert.strictEqual(service.identityState, 'signedOut');
 	});
 
 	test('the write guard is removed with the service', async () => {
