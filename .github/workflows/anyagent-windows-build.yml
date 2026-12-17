@@ -233,8 +233,10 @@ jobs:
       - name: Install playwright-core (same version as the repo)
         run: |
           & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Install playwright-core same version as the repo' -Command {
-            $pw = node -p "require('./package.json').devDependencies['playwright-core']"
-            if ($LASTEXITCODE -ne 0) { throw "could not read the playwright-core version" }
+            # playwright-core is a regular dependency of the repo (not a devDependency); read both lists
+            $pw = node -p "const p = require('./package.json'); (p.dependencies || {})['playwright-core'] || (p.devDependencies || {})['playwright-core'] || ''"
+            if ($LASTEXITCODE -ne 0 -or -not $pw) { throw "could not read the playwright-core version from package.json" }
+            Write-Host "playwright-core version: $pw"
             npm install --no-save --prefix "$env:RUNNER_TEMP\pw" "playwright-core@$pw"
             if ($LASTEXITCODE -ne 0) { throw "npm install playwright-core failed" }
             '{}' | Out-File -FilePath "$env:RUNNER_TEMP\pw\package.json" -Encoding ascii
