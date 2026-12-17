@@ -38,7 +38,7 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { ToggleTitleBarConfigAction } from '../../../../browser/parts/titlebar/titlebarActions.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
-import { ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING, ChatEntitlement, ChatEntitlementContext, ChatEntitlementContextKeys, ChatEntitlementRequests, ChatEntitlementService, IChatEntitlementService, isProUser } from '../../../../services/chat/common/chatEntitlementService.js';
+import { isAnyAgentBuiltInChatAvailable, ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING, ChatEntitlement, ChatEntitlementContext, ChatEntitlementContextKeys, ChatEntitlementRequests, ChatEntitlementService, IChatEntitlementService, isProUser } from '../../../../services/chat/common/chatEntitlementService.js';
 import { EnablementState, IWorkbenchExtensionEnablementService } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { ExtensionUrlHandlerOverrideRegistry, IExtensionUrlHandlerOverride } from '../../../../services/extensions/browser/extensionUrlHandler.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
@@ -231,7 +231,7 @@ export class ChatSetupContribution extends Disposable implements IWorkbenchContr
 					title: ChatSetupTriggerAction.CHAT_SETUP_ACTION_LABEL,
 					category: CHAT_CATEGORY,
 					f1: true,
-					precondition: ContextKeyExpr.and(ContextKeyExpr.equals(`config.${ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING}`, true), ContextKeyExpr.or( // AnyAgent (UI-141): hidden with the built-in chat
+					precondition: ContextKeyExpr.and((isAnyAgentBuiltInChatAvailable() ? ContextKeyExpr.equals(`config.${ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING}`, true) : ContextKeyExpr.false()), ContextKeyExpr.or( // AnyAgent (UI-141): hidden with the built-in chat
 						ChatContextKeys.Setup.hidden,
 						ChatContextKeys.Setup.disabledInWorkspace,
 						ChatContextKeys.Setup.untrusted,

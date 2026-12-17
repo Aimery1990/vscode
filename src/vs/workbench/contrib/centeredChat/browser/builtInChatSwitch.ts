@@ -13,7 +13,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
-import { ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING } from '../../../services/chat/common/chatEntitlementService.js';
+import { ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING, isAnyAgentBuiltInChatAvailable } from '../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService } from '../../../services/panecomposite/browser/panecomposite.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../common/views.js';
@@ -34,6 +34,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
+			// CI-183: an app without the built-in Copilot extension has no built-in Chat to show: the setting is not offered
+			included: isAnyAgentBuiltInChatAvailable(),
 			description: localize('anyagentBuiltInChat.enabled', "Show the editor's built-in Chat (Chat view, title bar chat button, status bar entry and Chat commands). Off by default: AnyAgent's own chat is Agent Central.")
 		}
 	}
@@ -71,7 +73,7 @@ class BuiltInChatSwitchContribution extends Disposable implements IWorkbenchCont
 	}
 
 	private isBuiltInChatEnabled(): boolean {
-		return this.configurationService.getValue<boolean>(ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING) === true;
+		return isAnyAgentBuiltInChatAvailable() && this.configurationService.getValue<boolean>(ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING) === true;
 	}
 
 	private rewriteRememberedContainer(): void {

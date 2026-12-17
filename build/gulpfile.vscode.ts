@@ -38,6 +38,7 @@ import globCallback from 'glob';
 import rceditCallback from 'rcedit';
 import { spawnTsgo } from './lib/tsgo.ts';
 import { publicSignInConfig } from './lib/anyagentSignInConfig.ts';
+import { anyagentBundleCopilot } from './lib/extensions.ts';
 import File from 'vinyl';
 import { runEsbuildTranspile, runEsbuildBundle } from './lib/esbuild.ts';
 
@@ -327,6 +328,8 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 				json.commit = commit;
 				// AnyAgent (CI-183): marks an installed app; test-only hooks (test sign-in identity, dev commands) are off
 				json.anyagentPackaged = true;
+				// AnyAgent (CI-183): the built-in Copilot extension is left out; the app hides everything that points to it
+				json.anyagentCopilotBundled = anyagentBundleCopilot;
 				json.date = readISODate(out);
 				json.checksums = checksums;
 				json.version = version;
@@ -679,6 +682,9 @@ function prepareCopilotRipgrepShimTask(platform: string, arch: string, destinati
 	const outputDir = path.join(path.dirname(root), destinationFolderName);
 
 	return async () => {
+		if (!anyagentBundleCopilot) {
+			return; // AnyAgent (CI-183): no built-in Copilot extension in the app
+		}
 		// On Windows with win32VersionedUpdate, app resources live under a
 		// commit-hash prefix: {output}/{commitHash}/resources/app/
 		const versionedResourcesFolder = util.getVersionedResourcesFolder(platform, commit!);
