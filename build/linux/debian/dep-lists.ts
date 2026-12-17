@@ -20,6 +20,10 @@ export const recommendedDeps = [
 	'libvulkan1', // Move to additionalDeps once support for Trusty and Jessie are dropped.
 	'bubblewrap', // agent command sandboxing
 	'socat', // agent command sandboxing
+	'libsecret-1-0', // AnyAgent (CI-182): saved API keys are encrypted with the system keyring
+	'python3', // AnyAgent: Python cards
+	'git', // AnyAgent: Git cards
+	'openssh-client', // AnyAgent: SSH cards
 ];
 
 export const referenceGeneratedDepsByArch = {

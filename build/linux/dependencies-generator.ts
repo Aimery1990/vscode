@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import { spawnSync } from 'child_process';
+import { existsSync } from 'fs';
 import path from 'path';
 import { getChromiumSysroot, getVSCodeSysroot } from './debian/install-sysroot.ts';
 import { generatePackageDeps as generatePackageDepsDebian } from './debian/calculate-deps.ts';
@@ -20,7 +21,9 @@ import product from '../../product.json' with { type: 'json' };
 // If true, we fail the build if there are new dependencies found during that task.
 // The reference dependencies, which one has to update when the new dependencies
 // are valid, are in dep-lists.ts
-const FAIL_BUILD_FOR_NEW_DEPENDENCIES: boolean = true;
+// AnyAgent (CI-182): set VSCODE_LINUX_ALLOW_NEW_DEPENDENCIES=1 to only warn (our builds do not use Microsoft's
+// reference build machines, so the generated list can differ slightly from dep-lists.ts).
+const FAIL_BUILD_FOR_NEW_DEPENDENCIES: boolean = process.env['VSCODE_LINUX_ALLOW_NEW_DEPENDENCIES'] !== '1';
 
 // Based on https://source.chromium.org/chromium/chromium/src/+/refs/tags/148.0.7778.280:chrome/installer/linux/BUILD.gn;l=64-80
 // and the Linux Archive build
@@ -63,6 +66,12 @@ export async function getDependencies(packageType: 'deb' | 'rpm', buildDir: stri
 	// Add chrome sandbox and crashpad handler.
 	files.push(path.join(buildDir, 'chrome-sandbox'));
 	files.push(path.join(buildDir, 'chrome_crashpad_handler'));
+	// AnyAgent (CI-182): the tunnel CLI (Rust) is not built for AnyAgent packages; skip files that are not there.
+	const missing = files.filter(f => !f || !existsSync(f));
+	if (missing.length) {
+		console.warn('Skipping files that are not in the build: ' + missing.join(', '));
+	}
+	files.splice(0, files.length, ...files.filter(f => f && existsSync(f)));
 
 	// Generate the dependencies.
 	let dependencies: Set<string>[];

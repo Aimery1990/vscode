@@ -19,6 +19,10 @@ export const additionalDeps = [
 export const recommendedDeps = [
 	'bubblewrap', // agent command sandboxing
 	'socat', // agent command sandboxing
+	'libsecret', // AnyAgent (CI-182): saved API keys are encrypted with the system keyring
+	'python3', // AnyAgent: Python cards
+	'git', // AnyAgent: Git cards
+	'openssh-clients', // AnyAgent: SSH cards
 ];
 
 export const referenceGeneratedDepsByArch = {

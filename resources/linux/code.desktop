@@ -1,16 +1,16 @@
 [Desktop Entry]
 Name=@@NAME_LONG@@
-Comment=Code Editing. Redefined.
-GenericName=Text Editor
+Comment=Work with AI agents on your workspaces, tickets and workflows
+GenericName=AI Agent Workspace
 Exec=@@EXEC@@ %F
 Icon=@@ICON@@
 Type=Application
 StartupNotify=false
 StartupWMClass=@@NAME_SHORT@@
-Categories=TextEditor;Development;IDE;
+Categories=Development;Utility;
 MimeType=application/x-@@NAME@@-workspace;
 Actions=new-empty-window;
-Keywords=vscode;
+Keywords=anyagent;ai;agent;workflow;ticket;
 
 [Desktop Action new-empty-window]
 Name=New Empty Window

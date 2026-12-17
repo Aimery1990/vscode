@@ -5,14 +5,10 @@ Depends: @@DEPENDS@@
 Recommends: @@RECOMMENDS@@
 Priority: optional
 Architecture: @@ARCHITECTURE@@
-Maintainer: Microsoft Corporation <vscode-linux@microsoft.com>
-Homepage: https://code.visualstudio.com/
+Maintainer: Urbay Inc. <aimery@mac.home>
 Installed-Size: @@INSTALLEDSIZE@@
-Provides: visual-studio-@@NAME@@
-Conflicts: visual-studio-@@NAME@@
-Replaces: visual-studio-@@NAME@@
-Description: Code editing. Redefined.
- Visual Studio Code is a new choice of tool that combines the simplicity of
- a code editor with what developers need for the core edit-build-debug cycle.
- See https://code.visualstudio.com/docs/setup/linux for installation
- instructions and FAQ.
+Description: Any Agent: work with AI agents on workspaces, tickets and workflows
+ Any Agent keeps your work in workspaces of tickets. Each ticket has cards
+ (Python, Shell, SSH, Git, AI Agent, text to speech and more) that run on
+ this computer. Agent Central is a chat that can read and change your
+ tickets, and workflows chain tickets together.

@@ -1,12 +1,12 @@
 [Desktop Entry]
 Name=@@NAME_LONG@@ - URL Handler
-Comment=Code Editing. Redefined.
-GenericName=Text Editor
+Comment=Opens @@NAME_LONG@@ links (sign-in and AnyAgent Web)
+GenericName=AI Agent Workspace
 Exec=@@EXEC@@ --open-url %U
 Icon=@@ICON@@
 Type=Application
 NoDisplay=true
 StartupNotify=true
-Categories=Utility;TextEditor;Development;IDE;
+Categories=Development;Utility;
 MimeType=x-scheme-handler/@@URLPROTOCOL@@;
-Keywords=vscode;
+Keywords=anyagent;

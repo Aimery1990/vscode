@@ -4,15 +4,9 @@
 	<metadata_license>@@LICENSE@@</metadata_license>
 	<project_license>@@LICENSE@@</project_license>
 	<name>@@NAME_LONG@@</name>
-	<url type="homepage">https://code.visualstudio.com</url>
-	<summary>Visual Studio Code. Code editing. Redefined.</summary>
+	<summary>Work with AI agents on your workspaces, tickets and workflows</summary>
 	<description>
-		<p>Visual Studio Code is a new choice of tool that combines the simplicity of a code editor with what developers need for the core edit-build-debug cycle. See https://code.visualstudio.com/docs/setup/linux for installation instructions and FAQ.</p>
+		<p>@@NAME_LONG@@ keeps your work in workspaces of tickets. Each ticket has cards (Python, Shell, SSH, Git, AI Agent, text to speech and more) that run on this computer. Agent Central is a chat that can read and change your tickets, and workflows chain tickets together.</p>
 	</description>
-	<screenshots>
-		<screenshot type="default">
-			<image>https://code.visualstudio.com/home/home-screenshot-linux-lg.png</image>
-			<caption>Editing TypeScript and searching for extensions</caption>
-		</screenshot>
-	</screenshots>
+	<launchable type="desktop-id">@@NAME@@.desktop</launchable>
 </component>
