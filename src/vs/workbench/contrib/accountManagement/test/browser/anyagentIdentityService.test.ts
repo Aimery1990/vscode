@@ -8,19 +8,21 @@ import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { env as processEnv } from '../../../../../base/common/process.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { registerFileWriteGuard } from '../../../../../platform/files/common/fileWriteGuard.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { AnyAgentIdentityService } from '../../browser/anyagentIdentityService.js';
-import { isAnyAgentWriteAllowed, NOT_SIGNED_IN_WRITE_MESSAGE } from '../../common/anyagentIdentity.js';
+import { ANYAGENT_AUTOTEST_IDENTITY_ENV, isAnyAgentWriteAllowed, NOT_SIGNED_IN_WRITE_MESSAGE } from '../../common/anyagentIdentity.js';
 
 async function rejectsNotSignedIn(promise: Promise<unknown>, what: string): Promise<void> {
 	await assert.rejects(promise, (err: Error) => err.message === NOT_SIGNED_IN_WRITE_MESSAGE, what);
@@ -97,7 +99,7 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 	});
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createService(isBuilt = true): AnyAgentIdentityService {
+	function createService(isBuilt = true, product: Partial<IProductService> = {}): AnyAgentIdentityService {
 		const auth = {
 			get declaredProviders() { return declared; },
 			isAuthenticationProviderRegistered: (id: string) => declared.some(p => p.id === id),
@@ -111,8 +113,42 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		const environmentService = { isBuilt } as IWorkbenchEnvironmentService;
 		const storageService = { get: () => undefined } as unknown as IStorageService;
 		const pathService = { userHome: () => file('/home/u') } as unknown as IPathService;
-		return disposables.add(new AnyAgentIdentityService(auth, extensionService, environmentService, storageService, pathService, fileService, new NullLogService()));
+		return disposables.add(new AnyAgentIdentityService(auth, extensionService, environmentService, storageService, pathService, fileService, new NullLogService(), product as IProductService));
 	}
+
+	test('CI-183: an installed app refuses the test identity even with --enable-smoke-test-driver and the env variable', () => {
+		const old = processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV];
+		processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV] = 'autotest@anyagent.local';
+		try {
+			// packaged: built, smoke-test flag on, product stamped as packaged with a commit
+			const packaged = disposables.add(new AnyAgentIdentityService(
+				{ declaredProviders: [], isAuthenticationProviderRegistered: () => false, getSessions: () => Promise.resolve([]), onDidChangeSessions: Event.None, onDidRegisterAuthenticationProvider: Event.None, onDidUnregisterAuthenticationProvider: Event.None, onDidChangeDeclaredProviders: Event.None } as unknown as IAuthenticationService,
+				{ whenInstalledExtensionsRegistered: () => extensionsRegistered.p } as unknown as IExtensionService,
+				{ isBuilt: true, enableSmokeTestDriver: true } as unknown as IWorkbenchEnvironmentService,
+				{ get: () => undefined } as unknown as IStorageService,
+				{ userHome: () => file('/home/u') } as unknown as IPathService,
+				fileService, new NullLogService(), { anyagentPackaged: true, commit: 'c4df9abad84' } as IProductService));
+			assert.notStrictEqual(packaged.identityState, 'signedIn');
+			assert.strictEqual(packaged.identity, undefined);
+			assert.strictEqual(isAnyAgentWriteAllowed(), false, 'no test identity: AnyAgent data stays locked until a real sign-in');
+			packaged.dispose();
+			// VSCODE_DEV in the env of an installed app (isBuilt false) is refused too
+			const devEnv = createService(false, { anyagentPackaged: true, commit: 'c4df9abad84' });
+			assert.strictEqual(devEnv.identity, undefined);
+			devEnv.dispose();
+			// a source build still uses it
+			const source = createService(false);
+			assert.strictEqual(source.identityState, 'signedIn');
+			assert.strictEqual(source.identity?.email, 'autotest@anyagent.local');
+			source.dispose();
+		} finally {
+			if (old === undefined) {
+				delete processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV];
+			} else {
+				processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV] = old;
+			}
+		}
+	});
 
 	test('while resolving: AnyAgent data writes are refused, other files are not; signing in lifts it', async () => {
 		const service = createService();

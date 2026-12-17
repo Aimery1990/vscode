@@ -59,12 +59,22 @@ export class NotSignedInError extends Error {
 export const ANYAGENT_AUTOTEST_IDENTITY_ENV = 'ANYAGENT_AUTOTEST_IDENTITY';
 
 /**
- * CI-181: whether the automated-test hooks (ANYAGENT_AUTOTEST_* env variables) are honoured. A dev build (run from
- * sources) always honours them. A packaged app (the .app from the .dmg) honours them only when it was started with
- * `--enable-smoke-test-driver` (the packaged-app smoke test); a normal start of the installed app never does.
+ * CI-183: true only when AnyAgent runs from its sources (the dev build started by `launch.sh` / `scripts/code.sh`). An
+ * installed app (the .app from the .dmg, or any other packaged build) is never a source build, whatever flags or env
+ * variables it was started with: the build stamps `anyagentPackaged: true` and a commit into its product.json, and
+ * either one is enough. (`isBuilt` alone is not enough: it only looks at the VSCODE_DEV env variable.)
  */
-export function allowsAnyAgentAutotestHooks(environment: { readonly isBuilt: boolean; readonly enableSmokeTestDriver?: boolean }): boolean {
-	return !environment.isBuilt || !!environment.enableSmokeTestDriver;
+export function isAnyAgentSourceBuild(environment: { readonly isBuilt: boolean }, product: { readonly commit?: string; readonly anyagentPackaged?: boolean }): boolean {
+	return !environment.isBuilt && !product.anyagentPackaged && !product.commit;
+}
+
+/**
+ * Whether the automated-test hooks (ANYAGENT_AUTOTEST_* env variables, e.g. the test identity that skips Google
+ * sign-in) are honoured. CI-183: only in a source build; an installed app never honours them, not even with
+ * `--enable-smoke-test-driver` (the CI-181 exception is gone).
+ */
+export function allowsAnyAgentAutotestHooks(environment: { readonly isBuilt: boolean }, product: { readonly commit?: string; readonly anyagentPackaged?: boolean }): boolean {
+	return isAnyAgentSourceBuild(environment, product);
 }
 
 /**
