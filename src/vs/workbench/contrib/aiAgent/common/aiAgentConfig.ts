@@ -4,7 +4,7 @@
 
 import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
-import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions } from './aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
 
 /*
  * CI-140: settings, defaults, limits and the stored result of the AI Agent card (`ai_agent`). The template keeps the
@@ -35,6 +35,20 @@ export const AI_AGENT_LIMITS = {
 	agentMaxTokens: { min: 10000, max: 2000000 }
 } as const;
 
+/** CI-188: the limits of a card that may use files or commands (coding runs are long): 500 steps, 4 hours. */
+export const AI_AGENT_CODING_LIMITS = {
+	agentMaxSteps: { min: 1, max: 500 },
+	agentTimeLimitSec: { min: 10, max: 14400 },
+	agentMaxTokens: { min: 10000, max: 20000000 }
+} as const;
+
+export type AiAgentLimitRanges = { readonly [K in 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens']: { readonly min: number; readonly max: number } };
+
+/** CI-188: the limit ranges of a card with these permissions (higher with Files or Commands ticked). */
+export function aiAgentLimitsFor(permissions: readonly string[]): AiAgentLimitRanges {
+	return hasCodingPermission(permissions) ? AI_AGENT_CODING_LIMITS : AI_AGENT_LIMITS;
+}
+
 /** A tool result longer than this is cut before the model reads it. */
 export const AI_AGENT_TOOL_RESULT_LIMIT = 20000;
 /** A tool result kept in the trace is cut to this. */
@@ -49,7 +63,10 @@ export const AI_AGENT_CONFIG_KEYS = [
 	// CI-169: which permissions the AI that built the workflow ticked, and why (shown under "Tools the agent may use")
 	'agentToolsGrantedBy',
 	// CI-170: the limits the AI that built the workflow set, and why (shown under "Limits")
-	'limitsSetBy'
+	'limitsSetBy',
+	// CI-188: "Folders the agent may use" (the workspace folder unless turned off, plus these) and the environment
+	// variables passed to its commands although their names look like secrets
+	'agentFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
@@ -77,6 +94,12 @@ export interface IAiAgentConfig {
 	agentToolsGrantedBy?: IAiAgentToolGrant[];
 	/** CI-170: the limits the AI that built the workflow set, and why (a record for people). */
 	limitsSetBy?: ILimitsRecord;
+	/** CI-188: folders (file system paths) the file and command tools may use besides the workspace folder. */
+	agentFolders?: string[];
+	/** CI-188: the workspace folder of the ticket is a folder the agent may use (default true). */
+	agentUseWorkspaceFolder?: boolean;
+	/** CI-188: environment variables passed on to its commands although their names look like secrets. */
+	agentKeepEnv?: string[];
 }
 
 /**
@@ -308,6 +331,21 @@ export interface IResolvedAiAgentConfig {
 	readonly agentAnswerFormat: AiAgentAnswerFormat;
 	readonly agentAnswerSchema: string;
 	readonly useWorkspaceMemory: boolean;
+	readonly agentFolders: readonly string[];
+	readonly agentUseWorkspaceFolder: boolean;
+	readonly agentKeepEnv: readonly string[];
+}
+
+/** CI-188: the folders a run may use: the workspace folder (unless turned off) and the added folders, without repeats. */
+export function aiAgentAllowedFolders(config: Pick<IResolvedAiAgentConfig, 'agentFolders' | 'agentUseWorkspaceFolder'>, workspaceFolder: string | undefined): string[] {
+	const out: string[] = [];
+	for (const f of [...(config.agentUseWorkspaceFolder && workspaceFolder ? [workspaceFolder] : []), ...config.agentFolders]) {
+		const t = f.trim().replace(/[/\\]+$/, '') || f.trim();
+		if (t && !out.includes(t)) {
+			out.push(t);
+		}
+	}
+	return out;
 }
 
 /** One line of a run's step list. */
@@ -405,6 +443,10 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (grants.length > 0) { out.agentToolsGrantedBy = grants; }
 	const limits = normalizeLimitsRecord(source.limitsSetBy);
 	if (limits) { out.limitsSetBy = limits; }
+	const list = (v: unknown) => (Array.isArray(v) ? v : typeof v === 'string' && v.trim() ? v.split(/\n|,/) : []).map(x => String(x ?? '').trim()).filter(Boolean);
+	if (source.agentFolders !== undefined && source.agentFolders !== null) { out.agentFolders = list(source.agentFolders); }
+	if (typeof source.agentUseWorkspaceFolder === 'boolean' || source.agentUseWorkspaceFolder === 'true' || source.agentUseWorkspaceFolder === 'false') { out.agentUseWorkspaceFolder = source.agentUseWorkspaceFolder === true || source.agentUseWorkspaceFolder === 'true'; }
+	if (source.agentKeepEnv !== undefined && source.agentKeepEnv !== null) { out.agentKeepEnv = list(source.agentKeepEnv); }
 	return out;
 }
 
@@ -420,6 +462,9 @@ export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgen
 		const isEmpty = own === undefined || (typeof own === 'string' && own.trim() === '');
 		return isEmpty ? template[key] : own;
 	};
+	const tools = pick('agentTools') ?? [...AI_AGENT_DEFAULTS.agentTools];
+	// CI-188: Files / Commands ticked: higher limits are allowed
+	const ranges = aiAgentLimitsFor(tools);
 	// a ticket that chose another model keeps its own provider / model / credential together
 	const ownModel = !!(ticket.targetModel || ticket.targetProvider || ticket.targetCredentialId);
 	return {
@@ -430,29 +475,35 @@ export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgen
 		targetModel: ownModel ? ticket.targetModel : template.targetModel,
 		targetCredentialId: ownModel ? ticket.targetCredentialId : template.targetCredentialId,
 		agentEffort: pick('agentEffort') ?? AI_AGENT_DEFAULTS.agentEffort,
-		agentTools: pick('agentTools') ?? [...AI_AGENT_DEFAULTS.agentTools],
+		agentTools: tools,
 		agentScope: pick('agentScope') ?? AI_AGENT_DEFAULTS.agentScope,
-		agentMaxSteps: clamp(pick('agentMaxSteps'), AI_AGENT_DEFAULTS.agentMaxSteps, AI_AGENT_LIMITS.agentMaxSteps),
-		agentTimeLimitSec: clamp(pick('agentTimeLimitSec'), AI_AGENT_DEFAULTS.agentTimeLimitSec, AI_AGENT_LIMITS.agentTimeLimitSec),
-		agentMaxTokens: clamp(pick('agentMaxTokens'), AI_AGENT_DEFAULTS.agentMaxTokens, AI_AGENT_LIMITS.agentMaxTokens),
+		agentMaxSteps: clamp(pick('agentMaxSteps'), AI_AGENT_DEFAULTS.agentMaxSteps, ranges.agentMaxSteps),
+		agentTimeLimitSec: clamp(pick('agentTimeLimitSec'), AI_AGENT_DEFAULTS.agentTimeLimitSec, ranges.agentTimeLimitSec),
+		agentMaxTokens: clamp(pick('agentMaxTokens'), AI_AGENT_DEFAULTS.agentMaxTokens, ranges.agentMaxTokens),
 		agentAnswerFormat: pick('agentAnswerFormat') ?? AI_AGENT_DEFAULTS.agentAnswerFormat,
 		agentAnswerSchema: pick('agentAnswerSchema') ?? '',
-		useWorkspaceMemory: pick('useWorkspaceMemory') ?? false
+		useWorkspaceMemory: pick('useWorkspaceMemory') ?? false,
+		// CI-188: a ticket that lists its own folders uses them (not added to the template's)
+		agentFolders: pick('agentFolders') ?? [],
+		agentUseWorkspaceFolder: pick('agentUseWorkspaceFolder') ?? true,
+		agentKeepEnv: pick('agentKeepEnv') ?? []
 	};
 }
 
 /** Problems of settings written by the AI or a person (empty list: fine). Used by the ticket value check. */
 export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>): string[] {
 	const problems: string[] = [];
+	// CI-188: Files / Commands in agentTools allow higher limits (a value without agentTools: the default permissions)
+	const coding = hasCodingPermission(normalizePermissions(value.agentTools ?? DEFAULT_AI_AGENT_PERMISSIONS));
 	const range = (key: keyof typeof AI_AGENT_LIMITS) => {
 		const raw = value[key];
 		if (raw === undefined || raw === null || raw === '') {
 			return;
 		}
 		const n = num(raw);
-		const r = AI_AGENT_LIMITS[key];
+		const r = coding ? AI_AGENT_CODING_LIMITS[key] : AI_AGENT_LIMITS[key];
 		if (n === undefined || n < r.min || n > r.max) {
-			problems.push(`'${key}' must be a number from ${r.min} to ${r.max} (got ${JSON.stringify(raw)})`);
+			problems.push(`'${key}' must be a number from ${r.min} to ${r.max}${coding ? '' : ` (up to ${AI_AGENT_CODING_LIMITS[key].max} when a files.* or commands.run permission is ticked)`} (got ${JSON.stringify(raw)})`);
 		}
 	};
 	range('agentMaxSteps');

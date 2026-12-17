@@ -17,12 +17,16 @@
  * tickets.run), so the grid leaves that cell empty.
  */
 
-export type AiAgentSubject = 'tickets' | 'templates' | 'workspaces';
+import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
+
+export type AiAgentSubject = 'tickets' | 'templates' | 'workspaces' | 'files' | 'commands';
 export type AiAgentAction = 'read' | 'create' | 'change' | 'delete' | 'run' | 'add';
 export type AiAgentPermissionId =
 	| 'tickets.read' | 'tickets.create' | 'tickets.change' | 'tickets.delete' | 'tickets.run'
 	| 'templates.read' | 'templates.create' | 'templates.change' | 'templates.delete'
-	| 'workspaces.read' | 'workspaces.add';
+	| 'workspaces.read' | 'workspaces.add'
+	// CI-188: write code (files of the allowed folders, commands)
+	| 'files.read' | 'files.create' | 'files.change' | 'files.delete' | 'commands.run';
 
 export interface IAiAgentPermission {
 	readonly id: AiAgentPermissionId;
@@ -97,6 +101,32 @@ export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = [
 		id: 'workspaces.add', subject: 'workspaces', action: 'add', label: 'Add workspaces', changes: true, scoped: false,
 		help: 'The agent can create a new workspace, or add an existing workspace folder to the Workspaces pane.',
 		tools: ['anyagent_create_workspace', 'anyagent_add_existing_workspace']
+	},
+	// CI-188 (ANYAG-0829): files of the allowed folders ("Folders the agent may use") and commands; all off by default
+	{
+		id: 'files.read', subject: 'files', action: 'read', label: 'Read files', changes: false, scoped: false,
+		help: 'The agent can list, read and search the files in the folders it may use. Files that likely hold secrets (.env, keys) are never read.',
+		tools: [LIST_FILES_TOOL, READ_FILE_TOOL, SEARCH_FILES_TOOL]
+	},
+	{
+		id: 'files.create', subject: 'files', action: 'create', label: 'Create files', changes: true, scoped: false,
+		help: 'The agent can create new files (and folders) in the folders it may use.',
+		tools: [WRITE_FILE_TOOL]
+	},
+	{
+		id: 'files.change', subject: 'files', action: 'change', label: 'Change files', changes: true, scoped: false,
+		help: 'The agent can change files that exist in the folders it may use.',
+		tools: [WRITE_FILE_TOOL, EDIT_FILE_TOOL]
+	},
+	{
+		id: 'files.delete', subject: 'files', action: 'delete', label: 'Delete files', changes: true, scoped: false,
+		help: 'The agent can delete files and empty folders in the folders it may use.',
+		tools: [DELETE_FILE_TOOL]
+	},
+	{
+		id: 'commands.run', subject: 'commands', action: 'run', label: 'Run commands', changes: true, scoped: false,
+		help: 'The agent can run command lines (build, tests, git ...) in the folders it may use. Commands run with your own permissions on this computer.',
+		tools: [RUN_COMMAND_TOOL]
 	}
 ];
 
@@ -111,8 +141,18 @@ export const DEFAULT_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['ti
 /** The grid of the settings: rows and columns (a cell without a permission stays empty). */
 export const AI_AGENT_GRID_ROWS: readonly { readonly subject: AiAgentSubject; readonly label: string }[] = [
 	{ subject: 'tickets', label: 'Tickets' },
-	{ subject: 'templates', label: 'Templates' }
+	{ subject: 'templates', label: 'Templates' },
+	// CI-188
+	{ subject: 'files', label: 'Files' },
+	{ subject: 'commands', label: 'Commands' }
 ];
+
+/** CI-188: the permissions that let the agent write code (files, commands): they raise the limits (aiAgentLimitsFor). */
+export const CODING_PERMISSIONS: readonly AiAgentPermissionId[] = ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'];
+
+export function hasCodingPermission(permissions: readonly string[]): boolean {
+	return CODING_PERMISSIONS.some(p => permissions.includes(p));
+}
 export const AI_AGENT_GRID_COLUMNS: readonly { readonly action: AiAgentAction; readonly label: string; readonly changes: boolean }[] = [
 	{ action: 'read', label: 'Read', changes: false },
 	{ action: 'create', label: 'Create', changes: true },

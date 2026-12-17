@@ -157,7 +157,9 @@ const CARD_NAMES_PLAIN: Readonly<Record<string, { readonly card: string; readonl
 const PERMISSION_VERBS: Readonly<Record<AiAgentPermissionId, string>> = {
 	'tickets.read': 'read tickets', 'tickets.create': 'create tickets', 'tickets.change': 'change tickets', 'tickets.delete': 'delete tickets',
 	'tickets.run': 'run tickets or workflows', 'templates.read': 'read templates', 'templates.create': 'create templates', 'templates.change': 'change templates',
-	'templates.delete': 'delete templates', 'workspaces.read': 'use other workspaces', 'workspaces.add': 'add workspaces'
+	'templates.delete': 'delete templates', 'workspaces.read': 'use other workspaces', 'workspaces.add': 'add workspaces',
+	// CI-188
+	'files.read': 'read files', 'files.create': 'create files', 'files.change': 'change files', 'files.delete': 'delete files', 'commands.run': 'run commands'
 };
 
 /** "a", "a and b", "a, b and c". */

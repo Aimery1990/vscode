@@ -4447,7 +4447,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							// UI-150: auto-saved like the other settings (CI-87); typing in the goal saves once it pauses
 							if (agentSaveTimer) { clearTimeout(agentSaveTimer); }
 							agentSaveTimer = setTimeout(() => { agentSaveTimer = undefined; this._persistCurrentModule().catch(() => { }); }, 400);
-						}, { cardChoices, modelChoices, defaultModelLabel, inWorkflowNode: this.input instanceof CustomModuleSchemaEditorInput && !!this.input.isFlowchartNodeMode, cardTitle: field.label || field.id });
+						}, {
+							cardChoices, modelChoices, defaultModelLabel, inWorkflowNode: this.input instanceof CustomModuleSchemaEditorInput && !!this.input.isFlowchartNodeMode, cardTitle: field.label || field.id,
+							// CI-188: "Folders the agent may use": the system folder picker
+							pickFolder: async () => (await this._fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose a folder the agent may use', openLabel: 'Add folder' }))?.[0]?.fsPath
+						});
 					};
 					renderAgentForm([], undefined);
 					// CI-168: the Output area (the same view as the ticket card): the node's last run, or how to get one

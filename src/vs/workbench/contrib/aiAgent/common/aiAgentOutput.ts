@@ -92,7 +92,16 @@ export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string): string
 		lines.push('What it changed:');
 		for (const g of AI_AGENT_CHANGE_GROUPS) {
 			for (const ch of changes.filter(c => c.kind === g.kind)) {
-				lines.push(`  ${g.label}: ${ch.id}${ch.title ? ` "${ch.title}"` : ''}${ch.what ? ` (${ch.what})` : ''}`);
+				if (ch.kind === 'command') {
+					// CI-188: the command line and its result
+					lines.push(`  ${g.label}: $ ${ch.title ?? ''} (in ${ch.target}; exit ${ch.exitCode ?? '?'}${ch.what ? `, ${ch.what}` : ''})`);
+					continue;
+				}
+				lines.push(`  ${g.label}: ${ch.id}${ch.title && ch.title !== ch.id && ch.open !== 'file' ? ` "${ch.title}"` : ''}${ch.what ? ` (${ch.what})` : ''}`);
+				if (ch.diff) {
+					// CI-188: the whole diff of a file the agent created / changed / deleted
+					lines.push(...ch.diff.split('\n').map(l => `    ${l}`));
+				}
 			}
 		}
 	}

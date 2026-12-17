@@ -11,7 +11,9 @@ import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExpl
 import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AI_AGENT_TRACE_RESULT_LIMIT, AiAgentScope, cutText, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
-import { answerIdWarning, changesFromToolResult, findUntouchedMissingIds, mergeAiAgentChanges, ticketIdsInText } from '../common/aiAgentChanges.js';
+import { answerIdWarning, changesFromToolResult, commandChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
+import { AGENT_CODING_COMPACTION, codingGuidance, CodingPermission, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
+import { ICodingToolRun } from './codingToolsService.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { goalChangeNotDone } from '../common/aiAgentNeeds.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
@@ -54,6 +56,11 @@ export interface IAiAgentCardDeps {
 	 * starts know who started them: recursion and nesting guard). Undefined for other tools (they go to `tools`).
 	 */
 	invokeWithCallChain?(toolId: string, parameters: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> | undefined;
+	/**
+	 * CI-188: runs the file and command tools with this card's allowed folders (codingToolsService.ts). Undefined: they
+	 * cannot run here (a call says so).
+	 */
+	readonly coding?: { readonly context: ICodingToolContext; run(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<ICodingToolRun> };
 }
 
 /** CI-141: the tool a JSON-format AI Agent gives its final answer with. */
@@ -110,7 +117,7 @@ const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
 export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool call or script over many reasoning turns, and stop as soon as the goal is met.';
 
 /** The card's system prompt (not the Agent Central one). */
-export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock'>, toolIds: readonly string[]): string {
+export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock'>, toolIds: readonly string[], codingFolders?: readonly string[]): string {
 	const c = input.config;
 	const uses = new Map(AGENT_CENTRAL_TOOLS.map(t => [t.id, t.use]));
 	const lines: string[] = [];
@@ -145,6 +152,10 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 		}
 	} else {
 		lines.push('You may only read: you cannot change anything.');
+	}
+	if (toolIds.some(isCodingTool)) {
+		// CI-188: how to write code with the file and command tools, and in which folders
+		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools.filter((p): p is CodingPermission => p.startsWith('files.') || p.startsWith('commands.')) }));
 	}
 	if (toolIds.includes('anyagent_resume_workflow_step')) {
 		// CI-145: pressing Action Buttons is the user's choice per card
@@ -247,7 +258,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				inputSchema: { type: 'object', properties: { answer: schema.schema && Object.keys(schema.schema).length > 0 ? schema.schema : { description: 'Your answer as a JSON value (object, list, text, number ...).' } }, required: ['answer'] }
 			});
 		}
-		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL));
+		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders);
+		const coding = tools.some(t => isCodingTool(t.name));
 		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 		/** CI-167: the tools whose calls ran and succeeded in this run (the goal check) and the "not reached" reason. */
 		const succeededTools: string[] = [];
@@ -286,6 +298,33 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const trace: IAiAgentTraceEntry[] = live.trace;
 		const thinking = new Map<number, string>();
 		const changed = () => aiAgentLiveRuns.changed(input.cardKey);
+		/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
+		const filesBefore = new Map<string, string | undefined>();
+		let commandCount = 0;
+		const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
+		const shownPath = (p: string) => firstFolder && (p.startsWith(`${firstFolder}/`) || p.startsWith(`${firstFolder}\\`)) ? p.slice(firstFolder.length + 1) : p;
+		const runCoding = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
+			if (!deps.coding) {
+				return { text: JSON.stringify({ success: false, error: `${call.name} cannot run here (files and commands are only available in the desktop app).` }), isError: true };
+			}
+			sentParameters.set(call.id, call.args);
+			const r = await deps.coding.run(call.name, call.args, token);
+			if (!r.isError && !/^\s*\{\s*"success"\s*:\s*false\b/.test(r.text)) {
+				succeededTools.push(call.name);
+			}
+			if (r.file) {
+				if (!filesBefore.has(r.file.path)) {
+					filesBefore.set(r.file.path, r.file.before);
+				}
+				const before = filesBefore.get(r.file.path);
+				const item = fileChangeItem(r.file.path, before, r.file.after, call.name, unifiedDiff(shownPath(r.file.path), before, r.file.after));
+				live.changes = setFileChange(live.changes, r.file.path, item);
+			}
+			if (r.command) {
+				live.changes = [...live.changes, commandChangeItem(++commandCount, r.command.command, r.command.cwd, r.command.exitCode, r.command.status)];
+			}
+			return { text: maskToolText(r.text), isError: r.isError };
+		};
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
 			if (json && call.name === SUBMIT_FINAL_ANSWER_TOOL) {
 				if (!Object.prototype.hasOwnProperty.call(call.args, 'answer')) {
@@ -304,6 +343,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			const refused = await checkAiAgentToolCall(guardCtx, call.name, call.args);
 			if (refused) {
 				return { text: refused, blocked: refused, isError: true };
+			}
+			if (isCodingTool(call.name)) {
+				// CI-188: files and commands run with this card's allowed folders
+				return runCoding(call, token);
 			}
 			// CI-167: its own workspace when the model left it out (without "Use other workspaces")
 			let parameters = withOwnWorkspace(guardCtx, call.name, call.args, schemaProps.get(call.name) ?? []);
@@ -358,7 +401,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			maxSteps: c.agentMaxSteps,
 			timeLimitMs: c.agentTimeLimitSec * 1000,
 			maxTotalTokens: c.agentMaxTokens,
-			toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT
+			toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
+			// CI-188: long coding runs keep the newest tool results full and shorten the older long ones
+			...(coding ? { compactOlderToolResults: AGENT_CODING_COMPACTION } : {})
 		}, {
 			invokeTool,
 			...(json ? {

@@ -19,8 +19,10 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { IRequestService } from '../../../../platform/request/common/request.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
-import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
+import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool } from '../../aiAgent/common/codingTools.js';
+import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
@@ -4350,7 +4352,7 @@ Whenever text you write contains several items (numbered steps 1. 2. 3., bullets
 CUSTOM MODULES (TICKET TEMPLATES):
 When the user asks for a new template, form, entity type or approval flow (e.g. expense reimbursement, contract review, a V-model document), create it with 'anyagent_generate_custom_module':
 1. module_id (kebab-case or snake_case), module_name, a fitting color, type_definition (what it is and why it is used), type_prompt (how an AI processes its tickets) and fields: cards chosen from the Base Primitives (text, textarea, select / multiselect with options, switch, date / time ranges, dynamic_list for repeated items, attachment, table ...). auto_open is true by default (the Schema Designer opens).
-2. AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools; 'ai_agent' (AI Agent) works on its own over several steps with the AnyAgent tools its agentTools permissions give (tickets.read, tickets.create, tickets.run, templates.read are the default of a new card; also tickets.change, tickets.delete, templates.create, templates.change, templates.delete, workspaces.add; ticked permissions act without asking). Run just one card with anyagent_run_ticket only_card and read its result with anyagent_get_ticket_data. ${PREFER_FIXED_CARDS_TEMPLATE_RULE}
+2. AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools; 'ai_agent' (AI Agent) works on its own over several steps with the AnyAgent tools its agentTools permissions give (tickets.read, tickets.create, tickets.run, templates.read are the default of a new card; also tickets.change, tickets.delete, templates.create, templates.change, templates.delete, workspaces.add, and to write code files.read, files.create, files.change, files.delete, commands.run with agentFolders = the project folder; ticked permissions act without asking). Run just one card with anyagent_run_ticket only_card and read its result with anyagent_get_ticket_data. ${PREFER_FIXED_CARDS_TEMPLATE_RULE}
 3. INPUTS AND OUTPUT: a template is like a function. Give every NEW template an Inputs card (type 'parameters': the values a ticket of it needs, each a {variable}) and an Output card (type 'output': its result, e.g. {"label": "spec", "fieldKey": "<main card id>"} plus {"label": "success", "sourceExpression": "True"}). Leave one out only with a reason in 'no_inputs_reason' / 'no_output_reason'; otherwise they are added for you (default_cards and tell_the_user say so: tell the user).
 4. Changing only the '/Type Definition' or '/Type Prompt' of a template (e.g. via [Pre-Injected Template Instruction]): keep type_definition to 1 or 2 sentences and type_prompt directional, without field names, SQLite column names or {Variable} tokens; call 'anyagent_generate_custom_module' with module_id, the new text and 'auto_open': false, and omit 'fields' so every card is kept.
 
@@ -4401,6 +4403,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		prompt += await this.memoryPromptBlock(web);
 		if (web) {
 			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
+		}
+		// CI-188: files and commands (the "Agent Central: Files and Commands" setting)
+		if (this.centralCodingTools().length > 0) {
+			try {
+				const ctx = await this.centralCodingContext();
+				if (ctx) {
+					prompt += `\n\n${codingGuidance(ctx)}`;
+				}
+			} catch { /* no coding block */ }
 		}
 		const focusPrompt = buildTicketFocusPrompt(this.ticketFocus);
 		if (focusPrompt) {
@@ -5098,7 +5109,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
-			const result = await this.languageModelToolsService.invokeTool(
+			const result = isCodingTool(toolId) ? await this.runCentralCodingTool(toolId, args, token) : await this.languageModelToolsService.invokeTool(
 				{ callId, toolId, parameters: args, context: undefined },
 				async (t) => Math.ceil(t.length / 4),
 				token
@@ -5324,7 +5335,56 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	/** CI-136: the tools Agent Central gives its model; ANYAG-0573: only the read tools in an AnyAgent Web conversation. */
 	private chatToolData(web: boolean) {
 		const tools = getAgentCentralToolData(this.languageModelToolsService);
-		return web ? tools.filter(t => isAgentCentralWebTool(t.id)) : tools;
+		// CI-188: the file and command tools only as far as "Agent Central: Files and Commands" allows (never from the web)
+		const coding = web ? [] : this.centralCodingTools();
+		const allowed = tools.filter(t => !isCodingTool(t.id) || coding.includes(t.id));
+		return web ? allowed.filter(t => isAgentCentralWebTool(t.id)) : allowed;
+	}
+
+	/** CI-188: the file and command tools Agent Central may use now (its setting). */
+	private centralCodingTools(): string[] {
+		try {
+			const mode = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).centralMode();
+			return mode === 'off' ? [] : codingToolsFor(mode === 'full' ? ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'] : ['files.read']);
+		} catch {
+			return [];
+		}
+	}
+
+	/** CI-188: the folder of the workspace Agent Central is focused on (its files and commands may use it). */
+	private async focusedWorkspaceFolder(): Promise<string | undefined> {
+		if (!this.ticketFocusEntityUri) {
+			return undefined;
+		}
+		try {
+			const root = await this.workspacesExplorerService.findWorkspaceRootUri(URI.parse(this.ticketFocusEntityUri));
+			return root?.scheme === 'file' ? root.fsPath : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** CI-188: Agent Central's file and command context (undefined: off). */
+	private async centralCodingContext() {
+		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+		const focused = await this.focusedWorkspaceFolder();
+		return service.centralContext(focused ? [focused] : []);
+	}
+
+	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). */
+	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
+		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+		const ctx = await this.centralCodingContext();
+		if (!ctx || !this.centralCodingTools().includes(toolId)) {
+			const error = 'Not run: Agent Central may not use this tool. Turn on "Agent Central: Files and Commands" in Settings (read: read files; full: also change files and run commands).';
+			return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error }) }], toolResultError: error };
+		}
+		const r = await service.run(toolId, args, ctx, token);
+		let error: string | undefined;
+		if (r.isError) {
+			try { error = String(JSON.parse(r.text).error ?? 'The tool failed.'); } catch { error = 'The tool failed.'; }
+		}
+		return { content: [{ kind: 'text', value: r.text }], ...(error ? { toolResultError: error } : {}) };
 	}
 
 	/**
@@ -5360,6 +5420,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
 		const systemPrompt = await this.getDynamicSystemPrompt(web);
+		// CI-188: with files and commands on, a coding answer may take many steps
+		const codingOn = !web && this.centralCodingTools().includes('anyagent_run_command');
+		const centralMaxSteps = codingOn ? AGENT_CENTRAL_CODING_MAX_STEPS : AGENT_CENTRAL_MAX_STEPS;
 		const tools = this.chatToolData(web).map(tool => ({
 			name: tool.id,
 			description: tool.modelDescription || tool.userDescription || tool.displayName,
@@ -5381,7 +5444,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			history: options.history,
 			tools,
 			effort: 'default',
-			maxSteps: AGENT_CENTRAL_MAX_STEPS
+			maxSteps: centralMaxSteps,
+			// CI-188: long coding answers: older large tool results are shortened, the newest stay full
+			...(codingOn ? { compactOlderToolResults: AGENT_CODING_COMPACTION } : {})
 		}, {
 			invokeTool: async (call, token) => {
 				const repeated = repeats.check(call.name, call.args, step);
@@ -5405,14 +5470,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				}
 				return stallGuard.onAnswer(text);
 			},
-			stepLimit: () => repeats.stepLimit(AGENT_CENTRAL_MAX_STEPS),
+			stepLimit: () => repeats.stepLimit(centralMaxSteps),
 			onEvent: e => {
 				if (e.kind === 'step_start') {
 					step = e.step;
 				}
 				if (options.progress) {
 					// UI-154: the limit grows while the answer builds (CI-167)
-					options.progress.stepLimit = repeats.stepLimit(AGENT_CENTRAL_MAX_STEPS);
+					options.progress.stepLimit = repeats.stepLimit(centralMaxSteps);
 					options.progress.handle(e);
 					options.onProgress?.();
 				}

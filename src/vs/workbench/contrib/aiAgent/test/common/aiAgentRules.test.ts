@@ -26,15 +26,16 @@ suite('CI-140 AI Agent rules', () => {
 		for (const id of AGENT_CENTRAL_TOOL_IDS) {
 			const perms = permissionsOfTool(id);
 			// CI-161: the memory tools are Agent Central only (no AI Agent card uses memory)
-			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : id === 'anyagent_generate_custom_module' ? 2 : 1;
+			// CI-188: anyagent_write_file is in Create files and Change files (a new file vs an existing one)
+			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : id === 'anyagent_generate_custom_module' || id === 'anyagent_write_file' ? 2 : 1;
 			assert.strictEqual(perms.length, expected, `${id} is in ${perms.length} permissions`);
 		}
 		assert.deepStrictEqual([...AGENT_CENTRAL_ONLY_TOOL_IDS], ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_search_chat_history']);
 		const all = AI_AGENT_PERMISSIONS.flatMap(p => p.tools);
 		assert.deepStrictEqual(all.filter(id => !AGENT_CENTRAL_TOOL_IDS.includes(id)), []);
-		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.read', 'workspaces.add']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.read', 'files.create', 'files.change', 'files.delete', 'commands.run']);
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => p.scoped).map(p => p.id), ['tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run']);
-		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => !p.changes).map(p => p.id), ['tickets.read', 'templates.read', 'workspaces.read']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => !p.changes).map(p => p.id), ['tickets.read', 'templates.read', 'workspaces.read', 'files.read']);
 		assert.deepStrictEqual([...DEFAULT_AI_AGENT_PERMISSIONS], ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read']); // CI-171
 		// no tool runs a template: the grid cell Templates / Run stays empty
 		assert.strictEqual(permissionAt('templates', 'run'), undefined);

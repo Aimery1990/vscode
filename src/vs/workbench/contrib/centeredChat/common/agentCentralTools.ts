@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IToolData } from '../../chat/common/tools/languageModelToolsService.js';
+import { CODING_TOOL_DEFS, isCodingTool } from '../../aiAgent/common/codingTools.js';
 
 /**
  * CI-136: the ONE list of tools Agent Central gives its model (the same for Anthropic, OpenAI and Gemini). Whatever
@@ -59,6 +60,8 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 	{ id: 'anyagent_memory_write', use: 'Add, update or delete one long-term memory (action, scope, name, description, type, body); "remember ..." adds, "forget ..." deletes; same name updates; passwords, keys and tokens are refused. Also save lasting preferences and corrections you notice yourself (the user can Undo).' },
 	// CI-162 (ANYAG-0708): the earlier chats (read only)
 	{ id: 'anyagent_search_chat_history', use: 'Search the user\'s earlier Agent Central chats by keywords (when the user refers to an earlier chat); returns chat title, chat id, date and short snippets around the matches.' },
+	// CI-188: files and commands (the same tools as the AI Agent card's Files / Commands; given only when the setting allows)
+	...CODING_TOOL_DEFS.map(t => ({ id: t.id, use: t.use })),
 ];
 
 /**
@@ -74,6 +77,9 @@ export const AGENT_CENTRAL_ONLY_TOOL_IDS: readonly string[] = ['anyagent_memory_
  * is reached the answer says so and "continue" goes on (agentCentralStepLimitMessage).
  */
 export const AGENT_CENTRAL_MAX_STEPS = 40; // CI-170: was 20
+
+/** CI-188: the step limit when Agent Central may run commands ("Files and Commands": full): writing code takes many steps. */
+export const AGENT_CENTRAL_CODING_MAX_STEPS = 200;
 
 /** The fixed tool IDs, in the order the model sees them. */
 export const AGENT_CENTRAL_TOOL_IDS: readonly string[] = AGENT_CENTRAL_TOOLS.map(t => t.id);
@@ -118,5 +124,6 @@ export function getAgentCentralToolIds(source: IAgentCentralToolSource): string[
 
 /** The "AVAILABLE ANYAGENT TOOLS" lines of the Agent Central system prompt, one tool per line. */
 export function describeAgentCentralToolsForPrompt(): string {
-	return AGENT_CENTRAL_TOOLS.map(t => `- ${t.id}: ${t.use}`).join('\n');
+	// CI-188: the file and command tools are described by their own block, only when the setting gives them
+	return AGENT_CENTRAL_TOOLS.filter(t => !isCodingTool(t.id)).map(t => `- ${t.id}: ${t.use}`).join('\n');
 }

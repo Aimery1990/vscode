@@ -2,6 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
+import { CodingPermission, ICodingToolContext } from '../../aiAgent/common/codingTools.js';
+import { CODING_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename as resourceBasename, relativePath } from '../../../../base/common/resources.js';
 import { mediaSubtitlesFileName, pickMediaSubtitlesState, resolveMediaSubtitlesConfig } from '../../voiceModels/common/subtitleConfig.js';
@@ -56,8 +59,8 @@ import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
-import { aiAgentStepDetails, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
+import { aiAgentAllowedFolders, buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { compactAiAgentRecordForNode } from '../../aiAgent/common/aiAgentOutput.js';
 import { isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
@@ -6608,11 +6611,31 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				wsCode = undefined;
 			}
 		}
+		// CI-188: the file and command tools with the card's "Folders the agent may use"
+		let coding: IAiAgentCardDeps['coding'];
+		const codingPermissions = config.agentTools.filter((p): p is CodingPermission => CODING_PERMISSIONS.includes(p)) as CodingPermission[];
+		if (codingPermissions.length > 0) {
+			try {
+				const codingService = this.instantiationService.invokeFunction(accessor => accessor.get(ICodingToolsService));
+				const context: ICodingToolContext = {
+					allowedFolders: aiAgentAllowedFolders(config, wsFolder),
+					protectedFolders: await codingService.protectedFolders(),
+					permissions: codingPermissions,
+					keepEnvNames: config.agentKeepEnv,
+					who: 'this AI Agent',
+					whereToAdd: '"Folders the agent may use" in the AI Agent settings'
+				};
+				coding = { context, run: (toolId, args, token) => codingService.run(toolId, args, context, token) };
+			} catch (err) {
+				this.logService.warn(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': the file and command tools are not available: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		}
 		let record: IAiAgentRunRecord;
 		try {
 			record = await runAiAgentCard({
 				credentials: services.credentials,
 				tools: services.tools,
+				coding,
 				transport: this._aiAgentTransport(),
 				invokeWithCallChain,
 				ticketExists: host ? id => this._aiAgentTicketExists(host.resolver, id) : undefined,

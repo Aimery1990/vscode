@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AiAgentScope } from './aiAgentConfig.js';
+import { isCodingTool } from './codingTools.js';
 import { allowedToolIds, AiAgentPermissionId, notAllowedToolText, permissionsOfTool, TEMPLATE_WRITE_TOOL } from './aiAgentToolGroups.js';
 
 /*
@@ -53,6 +54,10 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 	}
 	if (!allowedToolIds(ctx.permissions).has(toolId)) {
 		return notAllowedToolText(toolId);
+	}
+	if (isCodingTool(toolId)) {
+		// CI-188: file and command tools check their paths against the allowed folders themselves (codingTools.ts)
+		return undefined;
 	}
 	// CI-167: reading stays in its own workspace too (change tools keep their own workspace check below)
 	const other = permissionsOfTool(toolId).some(p => p.changes) ? undefined : otherWorkspaceProblem(ctx, toolId, args);

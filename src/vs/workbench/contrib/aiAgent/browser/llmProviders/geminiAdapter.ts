@@ -4,7 +4,7 @@
 
 import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
-import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
+import { ICompactOlderToolResults, IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser } from './llmHttp.js';
 
 /*
@@ -39,7 +39,7 @@ export class GeminiAdapter implements ILlmAdapter {
 		this.effort = effortParamsFor('gemini', options.provider.model, options.effort);
 	}
 
-	fitInput(maxChars: number): IShrinkReport {
+	fitInput(maxChars: number, compact?: ICompactOlderToolResults): IShrinkReport {
 		const lastModel = this.contents.reduce((last, c, i) => c.role === 'model' && i >= this.historyCount ? i : last, -1);
 		const parts: IShrinkableText[] = [];
 		this.contents.forEach((c, i) => {
@@ -55,7 +55,7 @@ export class GeminiAdapter implements ILlmAdapter {
 				}
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
 	}
 
 	private body(): object {

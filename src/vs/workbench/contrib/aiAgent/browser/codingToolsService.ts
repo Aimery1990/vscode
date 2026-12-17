@@ -1,0 +1,570 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import * as glob from '../../../../base/common/glob.js';
+import { IPath, posix, win32 } from '../../../../base/common/path.js';
+import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
+import { env as processEnv } from '../../../../base/common/process.js';
+import { URI } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
+import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
+import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
+import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { IPathService } from '../../../services/path/common/pathService.js';
+import { ISearchService, QueryType, resultIsMatch } from '../../../services/search/common/search.js';
+import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import {
+	applyExactEdit, CODING_LIMITS, CodingPermission, codingToolDef, commandNamesSecretFile, commandTimeoutSec, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
+	ICodingToolContext, IResolvedPath, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
+	writePermissionFor
+} from '../common/codingTools.js';
+
+/*
+ * CI-188 (ANYAG-0829): runs the seven file and command tools (common/codingTools.ts) for the AI Agent card and Agent
+ * Central alike. Files go through the file service; commands through the same shared-process runner the Shell card
+ * uses (ILocalGitService.execShell: its own process group, killed on timeout and on Stop). Every path is checked
+ * against the caller's allowed folders first.
+ */
+
+export const ICodingToolsService = createDecorator<ICodingToolsService>('anyagentCodingToolsService');
+
+/** Agent Central: "Files and commands" (off: the tools are not given to it). */
+export const CENTRAL_CODING_SETTING = 'anyagent.agentCentral.filesAndCommands';
+/** Agent Central: folders it may use besides the open workspace folders. */
+export const CENTRAL_CODING_FOLDERS_SETTING = 'anyagent.agentCentral.codingFolders';
+export type CentralCodingMode = 'off' | 'read' | 'full';
+
+/** What one tool call did (the caller records the file / command change). */
+export interface ICodingToolRun {
+	/** The JSON text the model reads ({"success": ...}). */
+	readonly text: string;
+	readonly isError: boolean;
+	/** A file the call created / changed / deleted: its content before and after (undefined: did not exist / deleted). */
+	readonly file?: { readonly path: string; readonly before?: string; readonly after?: string };
+	readonly command?: { readonly command: string; readonly cwd: string; readonly exitCode: number; readonly status: string };
+}
+
+export interface ICodingToolsService {
+	readonly _serviceBrand: undefined;
+	run(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun>;
+	/** Folders of AnyAgent's own data (accounts, the app's user data): never used by the tools. */
+	protectedFolders(): Promise<string[]>;
+	/** Agent Central's mode (its setting). */
+	centralMode(): CentralCodingMode;
+	/** Agent Central's context: the open workspace folders, `extraFolders` (e.g. the focused workspace) and its added folders; undefined when off. */
+	centralContext(extraFolders?: readonly string[]): Promise<ICodingToolContext | undefined>;
+}
+
+export const CENTRAL_WHERE_TO_ADD = 'Settings > "Agent Central: Coding Folders"';
+
+function ok(data: Record<string, unknown>): ICodingToolRun {
+	return { text: JSON.stringify({ success: true, ...data }, undefined, 2), isError: false };
+}
+
+function fail(error: string, extra?: Record<string, unknown>): ICodingToolRun {
+	return { text: JSON.stringify({ success: false, error, ...(extra ?? {}) }, undefined, 2), isError: true };
+}
+
+function errText(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}
+
+function str(v: unknown): string | undefined {
+	return typeof v === 'string' ? v : undefined;
+}
+
+/** A guard result that is already the tool's answer (an error). */
+function isRun(v: IResolvedPath | ICodingToolRun): v is ICodingToolRun {
+	return typeof (v as ICodingToolRun).text === 'string';
+}
+
+function isError<T extends object>(v: T | { readonly error: string }): v is { readonly error: string } {
+	return typeof (v as { error?: unknown }).error === 'string';
+}
+
+const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
+
+export class CodingToolsService implements ICodingToolsService {
+	declare readonly _serviceBrand: undefined;
+
+	private readonly path: IPath = isWindows ? win32 : posix;
+
+	constructor(
+		@IFileService private readonly fileService: IFileService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
+		@IEnvironmentService private readonly environmentService: IEnvironmentService
+	) { }
+
+	centralMode(): CentralCodingMode {
+		const v = this.configurationService.getValue<string>(CENTRAL_CODING_SETTING);
+		return v === 'read' || v === 'full' ? v : 'off';
+	}
+
+	async centralContext(extraFolders: readonly string[] = []): Promise<ICodingToolContext | undefined> {
+		const mode = this.centralMode();
+		if (mode === 'off') {
+			return undefined;
+		}
+		const added = this.configurationService.getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
+		const folders: string[] = [];
+		const add = (f: string | undefined) => {
+			const t = (f ?? '').trim();
+			if (t && !folders.includes(t)) {
+				folders.push(t);
+			}
+		};
+		for (const f of this.workspaceContextService.getWorkspace().folders) {
+			if (f.uri.scheme === 'file') {
+				add(f.uri.fsPath);
+			}
+		}
+		extraFolders.forEach(add);
+		(Array.isArray(added) ? added : []).forEach(f => add(String(f ?? '')));
+		const permissions: CodingPermission[] = mode === 'full' ? ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'] : ['files.read'];
+		return { allowedFolders: folders, protectedFolders: await this.protectedFolders(), permissions, who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD };
+	}
+
+	async protectedFolders(): Promise<string[]> {
+		const out: string[] = [];
+		try {
+			out.push(this.path.dirname(this.environmentService.userRoamingDataHome.fsPath));
+		} catch { /* no user data folder */ }
+		let home: string | undefined;
+		try {
+			home = (await this.instantiationService.invokeFunction(a => a.get(IPathService)).userHome({ preferLocal: true })).fsPath;
+		} catch {
+			home = processEnv['HOME'] || processEnv['USERPROFILE'];
+		}
+		if (home) {
+			out.push(this.path.join(home, '.anyagent', 'accounts'));
+		}
+		return out;
+	}
+
+	private async realpath(p: string): Promise<string | undefined> {
+		try {
+			const uri = URI.file(p);
+			if (!(await this.fileService.exists(uri))) {
+				return undefined;
+			}
+			const real = await this.fileService.realpath(uri);
+			return (real ?? uri).fsPath;
+		} catch {
+			return undefined;
+		}
+	}
+
+	private async guard(ctx: ICodingToolContext, raw: unknown, what: string): Promise<IResolvedPath | ICodingToolRun> {
+		const r = await resolveAllowedPath(this.path, ctx, raw === undefined || raw === null || raw === '' ? (what === 'folder' || what === 'cwd' ? ctx.allowedFolders[0] : raw) : raw, p => this.realpath(p), what);
+		return isError(r) ? fail(r.error, { allowed_folders: ctx.allowedFolders }) : r;
+	}
+
+	async run(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
+		const def = codingToolDef(toolId);
+		if (!def) {
+			return fail(`${toolId} is not a file or command tool.`);
+		}
+		// write_file needs Create or Change (decided below); the others their own permission
+		if (toolId !== WRITE_FILE_TOOL && !def.permissions.some(p => ctx.permissions.includes(p))) {
+			return fail(`Not run: ${ctx.who} may not use ${toolId} (it needs "${def.permissions.join('" or "')}").`);
+		}
+		try {
+			let result: ICodingToolRun;
+			switch (toolId) {
+				case LIST_FILES_TOOL: result = await this.listFiles(args, ctx, token); break;
+				case READ_FILE_TOOL: result = await this.readFile(args, ctx); break;
+				case SEARCH_FILES_TOOL: result = await this.searchFiles(args, ctx, token); break;
+				case WRITE_FILE_TOOL: result = await this.writeFile(args, ctx); break;
+				case EDIT_FILE_TOOL: result = await this.editFile(args, ctx); break;
+				case DELETE_FILE_TOOL: result = await this.deleteFile(args, ctx); break;
+				case RUN_COMMAND_TOOL: result = await this.runCommand(args, ctx, token); break;
+				default: return fail(`${toolId} is not a file or command tool.`);
+			}
+			// secrets that a file or an output shows are masked before any model reads them
+			return { ...result, text: maskSecretsInTextForWeb(result.text) };
+		} catch (err) {
+			return fail(`${toolId} failed. Original error: ${maskSecretsInTextForWeb(errText(err))}`);
+		}
+	}
+
+	private rel(base: string, p: string): string {
+		const r = this.path.relative(base, p);
+		return (r || '.').split(this.path.sep).join('/');
+	}
+
+	// ----- list_files -----
+
+	private async listFiles(args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
+		const g = await this.guard(ctx, args.folder, 'folder');
+		if (isRun(g)) {
+			return g;
+		}
+		const depthRaw = Number(args.depth);
+		const depth = Number.isFinite(depthRaw) && depthRaw >= 1 ? Math.min(CODING_LIMITS.listMaxDepth, Math.floor(depthRaw)) : CODING_LIMITS.listDefaultDepth;
+		const pattern = str(args.glob)?.trim();
+		const includeSkipped = args.include_skipped === true || args.include_skipped === 'true';
+		let root: IFileStat;
+		try {
+			root = await this.fileService.resolve(URI.file(g.real), { resolveMetadata: true });
+		} catch (err) {
+			return fail(`Could not open the folder "${String(args.folder ?? g.real)}". Original error: ${errText(err)}`);
+		}
+		if (!root.isDirectory) {
+			return fail(`"${String(args.folder)}" is a file, not a folder. Read it with anyagent_read_file.`);
+		}
+		const entries: string[] = [];
+		let more = 0;
+		const skipped = new Set<string>();
+		const walk = async (stat: IFileStat, level: number): Promise<void> => {
+			const children = [...(stat.children ?? [])].sort((a, b) => (a.isDirectory === b.isDirectory ? a.name.localeCompare(b.name) : a.isDirectory ? -1 : 1));
+			for (const child of children) {
+				if (token.isCancellationRequested) {
+					return;
+				}
+				const rel = this.rel(g.real, child.resource.fsPath);
+				if (child.isDirectory) {
+					if (!includeSkipped && DEFAULT_SKIPPED_FOLDERS.includes(child.name)) {
+						skipped.add(child.name);
+						continue;
+					}
+					if (!pattern) {
+						if (entries.length < CODING_LIMITS.listMaxEntries) { entries.push(`${rel}/`); } else { more++; }
+					}
+					if (level < depth) {
+						let full: IFileStat | undefined;
+						try {
+							full = await this.fileService.resolve(child.resource, { resolveMetadata: true });
+						} catch {
+							full = undefined;
+						}
+						if (full) {
+							await walk(full, level + 1);
+						}
+					}
+				} else {
+					if (pattern && !glob.match(pattern, rel)) {
+						continue;
+					}
+					const size = (child as { size?: number }).size;
+					const line = `${rel}${size !== undefined ? ` (${size} bytes)` : ''}${isLikelySecretPath(child.resource.fsPath) ? ' [likely holds secrets: not readable]' : ''}`;
+					if (entries.length < CODING_LIMITS.listMaxEntries) { entries.push(line); } else { more++; }
+				}
+			}
+		};
+		await walk(root, 1);
+		return ok({
+			folder: g.real,
+			entries,
+			...(more > 0 ? { note: `${more} more entries not shown. List a subfolder, use a glob, or a smaller depth.` } : {}),
+			...(skipped.size > 0 ? { skipped_folders: `Not listed: ${[...skipped].join(', ')} (set include_skipped to true to list them).` } : {})
+		});
+	}
+
+	// ----- read_file -----
+
+	private async readText(path: string): Promise<{ text: string } | { error: string; binary?: boolean }> {
+		const uri = URI.file(path);
+		const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
+		if (stat.isDirectory) {
+			return { error: 'It is a folder, not a file. List it with anyagent_list_files.' };
+		}
+		if (stat.size > CODING_LIMITS.readHardMaxBytes) {
+			return { error: `The file is too large to read (${stat.size} bytes; at most ${CODING_LIMITS.readHardMaxBytes}). Search it with anyagent_search_files or run a command (e.g. head / tail).` };
+		}
+		const content = await this.fileService.readFile(uri);
+		if (looksBinary(content.value.buffer)) {
+			return { error: `It is a binary file (${stat.size} bytes), not text, so it cannot be read as lines.`, binary: true };
+		}
+		return { text: content.value.toString() };
+	}
+
+	private async readFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
+		const g = await this.guard(ctx, args.path, 'path');
+		if (isRun(g)) {
+			return g;
+		}
+		if (!(await this.fileService.exists(URI.file(g.real)))) {
+			return fail(`The file "${String(args.path)}" does not exist.`);
+		}
+		const r = await this.readText(g.real);
+		if (isError(r)) {
+			return fail(`Not read: "${String(args.path)}": ${r.error}`);
+		}
+		const n = numberedLines(r.text, args.start_line as number | undefined, args.end_line as number | undefined);
+		return ok({ path: g.real, lines: `${n.from}-${n.to} of ${n.total}`, content: n.text, ...(n.note ? { note: n.note } : {}) });
+	}
+
+	// ----- search_files -----
+
+	private async searchFiles(args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
+		const query = str(args.query) ?? '';
+		if (!query) {
+			return fail('No query was given.');
+		}
+		const g = await this.guard(ctx, args.folder, 'folder');
+		if (isRun(g)) {
+			return g;
+		}
+		const isRegex = args.is_regex === true || args.is_regex === 'true';
+		const caseSensitive = args.case_sensitive === true || args.case_sensitive === 'true';
+		let re: RegExp | undefined;
+		if (isRegex) {
+			try {
+				re = new RegExp(query, caseSensitive ? '' : 'i');
+			} catch (err) {
+				return fail(`The regular expression is not valid. Original error: ${errText(err)}`);
+			}
+		}
+		const pattern = str(args.glob)?.trim();
+		const matches: string[] = [];
+		let total = 0;
+		let engine = 'ripgrep';
+		const push = (file: string, line: number, text: string) => {
+			if (isLikelySecretPath(file)) {
+				return;
+			}
+			total++;
+			if (matches.length < CODING_LIMITS.searchMaxMatches) {
+				const t = text.replace(/\r?\n$/, '');
+				matches.push(`${this.rel(g.real, file)}:${line}: ${t.length > CODING_LIMITS.searchLineChars ? `${t.slice(0, CODING_LIMITS.searchLineChars)}...` : t}`);
+			}
+		};
+		let searched = false;
+		try {
+			const search = this.instantiationService.invokeFunction(a => a.get(ISearchService));
+			const exclude: glob.IExpression = {};
+			DEFAULT_SKIPPED_FOLDERS.forEach(f => exclude[`**/${f}`] = true);
+			const complete = await search.textSearch({
+				type: QueryType.Text,
+				contentPattern: { pattern: query, isRegExp: isRegex, isCaseSensitive: caseSensitive },
+				folderQueries: [{ folder: URI.file(g.real), disregardIgnoreFiles: false }],
+				excludePattern: exclude,
+				...(pattern ? { includePattern: { [pattern]: true } } : {}),
+				maxResults: CODING_LIMITS.searchMaxMatches * 4,
+				previewOptions: { matchLines: 1, charsPerLine: CODING_LIMITS.searchLineChars + 40 }
+			}, token);
+			for (const fm of complete.results) {
+				for (const r of fm.results ?? []) {
+					if (resultIsMatch(r)) {
+						const line = (r.rangeLocations[0]?.source.startLineNumber ?? 0) + 1;
+						push(fm.resource.fsPath, line, r.previewText);
+					}
+				}
+			}
+			searched = true;
+		} catch {
+			searched = false;
+		}
+		if (!searched) {
+			// no search service (or it failed): read the files one by one
+			engine = 'file walk';
+			const rx = re ?? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? '' : 'i');
+			let files = 0;
+			const walk = async (dir: URI): Promise<void> => {
+				let stat: IFileStat;
+				try {
+					stat = await this.fileService.resolve(dir, { resolveMetadata: true });
+				} catch {
+					return;
+				}
+				for (const child of stat.children ?? []) {
+					if (token.isCancellationRequested || files > CODING_LIMITS.searchMaxFiles) {
+						return;
+					}
+					if (child.isDirectory) {
+						if (!DEFAULT_SKIPPED_FOLDERS.includes(child.name)) {
+							await walk(child.resource);
+						}
+						continue;
+					}
+					const rel = this.rel(g.real, child.resource.fsPath);
+					if ((pattern && !glob.match(pattern, rel)) || ((child as { size?: number }).size ?? 0) > 1024 * 1024 || isLikelySecretPath(child.resource.fsPath)) {
+						continue;
+					}
+					files++;
+					try {
+						const c = await this.fileService.readFile(child.resource);
+						if (looksBinary(c.value.buffer)) {
+							continue;
+						}
+						c.value.toString().split(/\r?\n/).forEach((l, i) => { if (rx.test(l)) { push(child.resource.fsPath, i + 1, l); } });
+					} catch {
+						// unreadable: skipped
+					}
+				}
+			};
+			await walk(URI.file(g.real));
+		}
+		return ok({
+			folder: g.real,
+			matches,
+			total_matches: total,
+			...(total > matches.length ? { note: `${total - matches.length} more matches not shown. Narrow the query, the folder or the glob.` } : {}),
+			...(total === 0 ? { note: 'No matches.' } : {}),
+			engine
+		});
+	}
+
+	// ----- write / edit / delete -----
+
+	/** The text content of a file for the diff (undefined: does not exist; a binary / huge file: a placeholder). */
+	private async contentForDiff(path: string): Promise<string | undefined> {
+		const uri = URI.file(path);
+		try {
+			const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
+			if (stat.isDirectory) {
+				return undefined;
+			}
+			if (stat.size > MAX_DIFF_SOURCE_BYTES) {
+				return `[large file, ${stat.size} bytes]`;
+			}
+			const c = await this.fileService.readFile(uri);
+			return looksBinary(c.value.buffer) ? `[binary file, ${stat.size} bytes]` : c.value.toString();
+		} catch {
+			return undefined;
+		}
+	}
+
+	private async writeFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
+		const g = await this.guard(ctx, args.path, 'path');
+		if (isRun(g)) {
+			return g;
+		}
+		if (typeof args.content !== 'string') {
+			return fail('"content" must be the whole new text of the file.');
+		}
+		if (args.content.length > CODING_LIMITS.writeMaxChars) {
+			return fail(`The content is too long (${args.content.length} characters; at most ${CODING_LIMITS.writeMaxChars}).`);
+		}
+		const uri = URI.file(g.real);
+		const exists = await this.fileService.exists(uri);
+		if (exists && (await this.fileService.resolve(uri)).isDirectory) {
+			return fail(`"${String(args.path)}" is a folder.`);
+		}
+		const need = writePermissionFor(exists);
+		if (!ctx.permissions.includes(need)) {
+			return fail(exists
+				? `Not run: "${String(args.path)}" exists, and ${ctx.who} may not change files ("Change files" is not allowed).`
+				: `Not run: "${String(args.path)}" does not exist, and ${ctx.who} may not create files ("Create files" is not allowed).`);
+		}
+		const before = exists ? await this.contentForDiff(g.real) : undefined;
+		await this.fileService.writeFile(uri, VSBuffer.fromString(args.content));
+		return { ...ok({ path: g.real, action: exists ? 'replaced' : 'created', characters: args.content.length, lines: args.content === '' ? 0 : args.content.split('\n').length }), file: { path: g.real, before, after: args.content } };
+	}
+
+	private async editFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
+		const g = await this.guard(ctx, args.path, 'path');
+		if (isRun(g)) {
+			return g;
+		}
+		const uri = URI.file(g.real);
+		if (!(await this.fileService.exists(uri))) {
+			return fail(`The file "${String(args.path)}" does not exist. Create it with anyagent_write_file.`);
+		}
+		const r = await this.readText(g.real);
+		if (isError(r)) {
+			return fail(`Not changed: "${String(args.path)}": ${r.error}`);
+		}
+		if (typeof args.old_text !== 'string' || typeof args.new_text !== 'string') {
+			return fail('"old_text" and "new_text" must be text.');
+		}
+		const edit = applyExactEdit(r.text, args.old_text, args.new_text, args.replace_all === true || args.replace_all === 'true');
+		if (isError(edit)) {
+			return fail(`Not changed: ${edit.error}`, { matches: edit.matches });
+		}
+		await this.fileService.writeFile(uri, VSBuffer.fromString(edit.content));
+		return { ...ok({ path: g.real, replaced: edit.replaced }), file: { path: g.real, before: r.text, after: edit.content } };
+	}
+
+	private async deleteFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
+		const g = await this.guard(ctx, args.path, 'path');
+		if (isRun(g)) {
+			return g;
+		}
+		if (ctx.allowedFolders.some(f => this.path.normalize(f) === g.real) || g.real === g.folder) {
+			return fail('Not deleted: an allowed folder itself is never deleted.');
+		}
+		const uri = URI.file(g.real);
+		if (!(await this.fileService.exists(uri))) {
+			return fail(`"${String(args.path)}" does not exist.`);
+		}
+		const stat = await this.fileService.resolve(uri);
+		if (stat.isDirectory) {
+			if ((stat.children ?? []).length > 0) {
+				return fail(`Not deleted: the folder "${String(args.path)}" is not empty (${stat.children!.length} entries). Delete its files first; only empty folders are deleted.`);
+			}
+			await this.fileService.del(uri, { recursive: false, useTrash: false });
+			return ok({ path: g.real, action: 'deleted the empty folder' });
+		}
+		const before = await this.contentForDiff(g.real);
+		await this.fileService.del(uri, { recursive: false, useTrash: false });
+		return { ...ok({ path: g.real, action: 'deleted' }), file: { path: g.real, before, after: undefined } };
+	}
+
+	// ----- run_command -----
+
+	private async runCommand(args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
+		const command = (str(args.command) ?? '').trim();
+		if (!command) {
+			return fail('No command was given.');
+		}
+		const g = await this.guard(ctx, args.cwd, 'cwd');
+		if (isRun(g)) {
+			return g;
+		}
+		try {
+			if (!(await this.fileService.resolve(URI.file(g.real))).isDirectory) {
+				return fail(`cwd "${String(args.cwd)}" is a file, not a folder.`);
+			}
+		} catch {
+			return fail(`cwd "${String(args.cwd ?? g.real)}" does not exist.`);
+		}
+		const secret = commandNamesSecretFile(command);
+		if (secret) {
+			return fail(`Refused: the command names "${secret}", which looks like a file that holds secrets (passwords, keys, tokens). ${ctx.who} never reads or copies such files.`);
+		}
+		let service: ILocalGitService | undefined;
+		try {
+			service = this.instantiationService.invokeFunction(a => a.get(ILocalGitService));
+		} catch {
+			service = undefined;
+		}
+		if (!service) {
+			return fail('Commands can only run in the desktop app (the local process service is not available here).');
+		}
+		const timeoutSec = commandTimeoutSec(args.timeout_sec);
+		const opId = generateUuid();
+		const svc = service;
+		const listener = token.onCancellationRequested(() => { svc.cancel(opId).catch(() => undefined); });
+		try {
+			const env: Record<string, string> = {};
+			if (processEnv['PATH']) {
+				env['PATH'] = processEnv['PATH'];
+			}
+			const r = await svc.execShell(opId, {
+				shell: isMacintosh ? 'zsh' : 'bash',
+				platformShell: true,
+				script: command,
+				cwd: g.real,
+				env,
+				timeoutMs: timeoutSec * 1000,
+				maxOutputBytes: CODING_LIMITS.commandKeepBytes,
+				keepTail: true,
+				removeSecretEnv: { keep: ctx.keepEnvNames ?? [] }
+			});
+			const cancelled = r.cancelled || token.isCancellationRequested;
+			const data = formatCommandResult({ ...r, cancelled }, command, g.real, timeoutSec);
+			return { text: JSON.stringify(data, undefined, 2), isError: false, command: { command, cwd: g.real, exitCode: r.exitCode, status: String(data.status) } };
+		} finally {
+			listener.dispose();
+		}
+	}
+}

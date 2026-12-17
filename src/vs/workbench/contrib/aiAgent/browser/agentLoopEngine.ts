@@ -85,7 +85,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	};
 	/** Shortens the conversation to `max` characters (as far as it can); returns its size afterwards. */
 	const fit = (max: number): { after: number } => {
-		const report = adapter.fitInput(max);
+		const report = adapter.fitInput(max, request.compactOlderToolResults);
 		if (report.toolResultsShortened || report.turnsShortened || report.latestCut) {
 			notice('The conversation was shortened to fit the model\'s input limit (older tool results and messages were summarized).');
 		}

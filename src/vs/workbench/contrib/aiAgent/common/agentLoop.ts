@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { ICompactOlderToolResults } from './toolResultFit.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
 
@@ -119,6 +120,8 @@ export interface IAgentLoopRequest {
 	 * (older tool results, then earlier turns, then the newest tool results). Undefined: agentInputCharLimit(provider, model).
 	 */
 	readonly maxInputChars?: number;
+	/** CI-188: shorten older long tool results before every request (long coding runs); the newest stay full. */
+	readonly compactOlderToolResults?: ICompactOlderToolResults;
 }
 
 export type AgentStopReason = 'done' | 'max_steps' | 'timeout' | 'token_budget' | 'cancelled' | 'error';

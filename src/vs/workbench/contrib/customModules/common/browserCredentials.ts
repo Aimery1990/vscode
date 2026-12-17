@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { looksLikeSecretVariableName as looksLikeSecretEnvName } from '../../../../platform/git/common/secretEnv.js';
 import { CREDENTIAL_MASK, containsCredentialRef, parseSingleCredentialRef } from './credentialVault.js';
 
 /**
@@ -286,12 +287,9 @@ export function withTicketLoginCredentials<T extends IBrowserCredentialLike>(cre
 // UI-76: the Browser variable table
 // ---------------------------------------------------------------------------------------------
 
-/** Names that look like secrets (token, password, API key, cookie ...): a plain value gets the credential hint. */
-const SECRET_VARIABLE_NAME = /(PASSWORD|PASSWD|SECRET|TOKEN|API[-_]?KEY|APIKEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|CREDENTIAL|AUTH|COOKIE|SESSION|(^|[-_])KEY($|[-_]))/i;
-
-/** True when a variable name looks like a secret (TOKEN, PASSWORD, SECRET, API_KEY, KEY, Authorization ...). */
+/** True when a variable name looks like a secret (TOKEN, PASSWORD, SECRET, API_KEY, KEY, Authorization ...). CI-188: the pattern lives in platform/git/common/secretEnv.ts (also used by the AI Agent's commands). */
 export function looksLikeSecretVariableName(name: string): boolean {
-	return SECRET_VARIABLE_NAME.test(name.trim());
+	return looksLikeSecretEnvName(name);
 }
 
 /** One row of the variable table: `name = value` (value: plain text, a {variable} or a credential reference). */

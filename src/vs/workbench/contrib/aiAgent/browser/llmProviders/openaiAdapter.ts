@@ -5,7 +5,7 @@
 import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
 import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, imageDataUrl, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
-import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
+import { ICompactOlderToolResults, IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser } from './llmHttp.js';
 
 /*
@@ -68,7 +68,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		this.effort = effort ?? effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
 	}
 
-	fitInput(maxChars: number): IShrinkReport {
+	fitInput(maxChars: number, compact?: ICompactOlderToolResults): IShrinkReport {
 		const lastCall = this.input.reduce((last, item, i) => item.type === 'function_call' ? i : last, -1);
 		const parts: IShrinkableText[] = [];
 		this.input.forEach((item, i) => {
@@ -78,7 +78,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 				parts.push({ kind: 'tool_result', latest: i > lastCall, get: () => String(item.output ?? ''), set: t => { item.output = t; } });
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
 	}
 
 	private body(): object {
@@ -207,9 +207,9 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		this.effort = effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
 	}
 
-	fitInput(maxChars: number): IShrinkReport {
+	fitInput(maxChars: number, compact?: ICompactOlderToolResults): IShrinkReport {
 		if (this.responses) {
-			return this.responses.fitInput(maxChars);
+			return this.responses.fitInput(maxChars, compact);
 		}
 		// fallback B may have removed the system message (and joined it into the first user message)
 		const offset = this.messages[0]?.role === 'system' ? 1 : 0;
@@ -222,7 +222,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				parts.push({ kind: 'tool_result', latest: i > lastAssistant, get: () => String(m.content), set: t => { m.content = t; } });
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
 	}
 
 	private body(): object {

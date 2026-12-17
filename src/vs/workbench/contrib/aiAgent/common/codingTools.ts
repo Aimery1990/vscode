@@ -1,0 +1,505 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { LcsDiff } from '../../../../base/common/diff/diff.js';
+import { IPath } from '../../../../base/common/path.js';
+
+/*
+ * CI-188 (ANYAG-0829): the seven file and command tools an AI can write code with. ONE implementation, shared by the
+ * AI Agent card (its "Files" / "Commands" permissions) and Agent Central (its "Files and commands" setting); both
+ * give the same allowed folders and get the same results (browser/codingToolsService.ts runs them). This file holds the
+ * pure parts: the tool definitions, the path guard (inside an allowed folder after realpath, never a likely-secret
+ * file), the edit matching, the output shortening and the diff of a changed file.
+ */
+
+export const LIST_FILES_TOOL = 'anyagent_list_files';
+export const READ_FILE_TOOL = 'anyagent_read_file';
+export const SEARCH_FILES_TOOL = 'anyagent_search_files';
+export const WRITE_FILE_TOOL = 'anyagent_write_file';
+export const EDIT_FILE_TOOL = 'anyagent_edit_file';
+export const DELETE_FILE_TOOL = 'anyagent_delete_file';
+export const RUN_COMMAND_TOOL = 'anyagent_run_command';
+
+export type CodingPermission = 'files.read' | 'files.create' | 'files.change' | 'files.delete' | 'commands.run';
+
+/** One coding tool: what the model reads (description, schema) and the line of the system prompts. */
+export interface ICodingToolDef {
+	readonly id: string;
+	readonly displayName: string;
+	/** The permission of the AI Agent card that gives it (write_file needs files.create or files.change: see writePermissionFor). */
+	readonly permissions: readonly CodingPermission[];
+	/** Plain words on what the code does (the model's tool description; keep it short). */
+	readonly description: string;
+	/** One line for the tool list of a system prompt. */
+	readonly use: string;
+	readonly inputSchema: object;
+	/** The tool changes files or runs something. */
+	readonly changes: boolean;
+}
+
+/** Limits of the tools (the results stay below the agent loop's tool result cap, so nothing is cut there). */
+export const CODING_LIMITS = {
+	listMaxEntries: 400,
+	listDefaultDepth: 3,
+	listMaxDepth: 12,
+	readMaxLines: 2000,
+	readMaxChars: 16000,
+	/** A file larger than this is never read whole (start_line / end_line still work on it up to readHardMaxBytes). */
+	readHardMaxBytes: 20 * 1024 * 1024,
+	searchMaxMatches: 150,
+	searchLineChars: 240,
+	searchMaxFiles: 20000,
+	writeMaxChars: 2 * 1024 * 1024,
+	commandDefaultTimeoutSec: 120,
+	commandMaxTimeoutSec: 1800,
+	/** Characters of a command's output the model gets: stdout and stderr, each its start and its end. */
+	commandStdoutChars: 12000,
+	commandStderrChars: 4000,
+	/** Bytes the runner keeps per stream (start and end). */
+	commandKeepBytes: 2 * 1024 * 1024,
+	/** Characters of a file's diff kept for the card. */
+	diffMaxChars: 30000
+} as const;
+
+/** Folders list_files and search_files skip unless asked (include_hidden_build_folders). */
+export const DEFAULT_SKIPPED_FOLDERS: readonly string[] = ['.git', 'node_modules', 'out'];
+
+const PATH_DESC = 'Absolute path, or a path relative to the first allowed folder.';
+
+export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
+	{
+		id: LIST_FILES_TOOL, displayName: 'List Files', permissions: ['files.read'], changes: false,
+		description: `Lists the files and folders under a folder (an allowed folder), depth-first, as "path/" for folders and "path (size)" for files. Skips ${DEFAULT_SKIPPED_FOLDERS.join(', ')} unless include_skipped is true. At most ${CODING_LIMITS.listMaxEntries} entries; then it says how many more there are.`,
+		use: 'List files and folders under a folder (optional glob filter, depth).',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				folder: { type: 'string', description: `The folder. ${PATH_DESC} Default: the first allowed folder.` },
+				glob: { type: 'string', description: 'Only files whose path (relative to folder) matches this glob, e.g. "**/*.ts" or "src/**".' },
+				depth: { type: 'number', description: `How many folder levels to go down (1 = only the folder itself). Default ${CODING_LIMITS.listDefaultDepth}, at most ${CODING_LIMITS.listMaxDepth}.` },
+				include_skipped: { type: 'boolean', description: `true: also go into ${DEFAULT_SKIPPED_FOLDERS.join(', ')}.` }
+			}
+		}
+	},
+	{
+		id: READ_FILE_TOOL, displayName: 'Read File', permissions: ['files.read'], changes: false,
+		description: `Reads a text file and returns its lines numbered "N: text". Optional start_line / end_line (1-based, inclusive). Returns at most ${CODING_LIMITS.readMaxLines} lines or ${CODING_LIMITS.readMaxChars} characters; then it says which start_line reads the rest. Binary files and likely-secret files (.env, keys, ...) are refused.`,
+		use: 'Read a text file with numbered lines (optional line range).',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				path: { type: 'string', description: `The file. ${PATH_DESC}` },
+				start_line: { type: 'number', description: 'First line to return (1-based). Default 1.' },
+				end_line: { type: 'number', description: 'Last line to return (inclusive). Default: as many as fit.' }
+			},
+			required: ['path']
+		}
+	},
+	{
+		id: SEARCH_FILES_TOOL, displayName: 'Search Files', permissions: ['files.read'], changes: false,
+		description: `Searches the text of the files under a folder and returns "path:line: text" for each matching line (at most ${CODING_LIMITS.searchMaxMatches}). query is plain text unless is_regex is true. Uses ripgrep when available. Skips ${DEFAULT_SKIPPED_FOLDERS.join(', ')}, binary files and likely-secret files.`,
+		use: 'Search file contents for text or a regex; returns path:line: text.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				query: { type: 'string', description: 'The text (or regular expression with is_regex) to find.' },
+				is_regex: { type: 'boolean', description: 'true: query is a regular expression.' },
+				case_sensitive: { type: 'boolean', description: 'true: match upper / lower case exactly. Default false.' },
+				folder: { type: 'string', description: `The folder to search. ${PATH_DESC} Default: the first allowed folder.` },
+				glob: { type: 'string', description: 'Only files whose path (relative to folder) matches this glob, e.g. "**/*.py".' }
+			},
+			required: ['query']
+		}
+	},
+	{
+		id: WRITE_FILE_TOOL, displayName: 'Write File', permissions: ['files.create', 'files.change'], changes: true,
+		description: 'Writes the whole content of a file: creates it (and its missing parent folders) or replaces an existing file completely. A new file needs the "Create files" permission, replacing one "Change files". To change part of a file use anyagent_edit_file.',
+		use: 'Create a file or replace a file\'s whole content (creates parent folders).',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				path: { type: 'string', description: `The file. ${PATH_DESC}` },
+				content: { type: 'string', description: 'The complete new content of the file.' }
+			},
+			required: ['path', 'content']
+		}
+	},
+	{
+		id: EDIT_FILE_TOOL, displayName: 'Edit File', permissions: ['files.change'], changes: true,
+		description: 'Replaces old_text with new_text in an existing file. old_text must match the file exactly (spaces and line breaks too) and occur exactly once, unless replace_all is true; otherwise nothing is changed and the error says how many matches there are. Read the file first.',
+		use: 'Replace an exact, unique piece of text in a file (or every match with replace_all).',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				path: { type: 'string', description: `The file. ${PATH_DESC}` },
+				old_text: { type: 'string', description: 'The exact text to replace (include enough lines around it to make it unique).' },
+				new_text: { type: 'string', description: 'The text to put in its place.' },
+				replace_all: { type: 'boolean', description: 'true: replace every match of old_text.' }
+			},
+			required: ['path', 'old_text', 'new_text']
+		}
+	},
+	{
+		id: DELETE_FILE_TOOL, displayName: 'Delete File', permissions: ['files.delete'], changes: true,
+		description: 'Deletes one file, or one empty folder. A folder that is not empty is refused.',
+		use: 'Delete a file or an empty folder.',
+		inputSchema: {
+			type: 'object',
+			properties: { path: { type: 'string', description: `The file or empty folder. ${PATH_DESC}` } },
+			required: ['path']
+		}
+	},
+	{
+		id: RUN_COMMAND_TOOL, displayName: 'Run Command', permissions: ['commands.run'], changes: true,
+		description: `Runs a command line with this computer's shell (zsh / bash on macOS and Linux, cmd.exe on Windows) in cwd (an allowed folder), with the user's own permissions, no input and no terminal. Returns exit_code, stdout and stderr (long output: its start and its end, with the total size). Stops it and its child processes after timeout_sec (default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}). Variables whose names look like secrets are not passed on.`,
+		use: 'Run a shell command in an allowed folder (build, tests, git ...); returns exit code and output.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				command: { type: 'string', description: 'The command line, e.g. "npm test" or "python -m pytest -q".' },
+				cwd: { type: 'string', description: `The folder to run in. ${PATH_DESC} Default: the first allowed folder.` },
+				timeout_sec: { type: 'number', description: `Seconds before it is stopped. Default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}.` }
+			},
+			required: ['command']
+		}
+	}
+];
+
+export const CODING_TOOL_IDS: readonly string[] = CODING_TOOL_DEFS.map(t => t.id);
+
+export function isCodingTool(id: string): boolean {
+	return CODING_TOOL_IDS.includes(id);
+}
+
+export function codingToolDef(id: string): ICodingToolDef | undefined {
+	return CODING_TOOL_DEFS.find(t => t.id === id);
+}
+
+/** The tools of `permissions` (write_file with Create or Change files). */
+export function codingToolsFor(permissions: readonly string[]): string[] {
+	return CODING_TOOL_DEFS.filter(t => t.permissions.some(p => permissions.includes(p))).map(t => t.id);
+}
+
+/** Which permission a write_file call needs: create (the file does not exist) or change. */
+export function writePermissionFor(exists: boolean): CodingPermission {
+	return exists ? 'files.change' : 'files.create';
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Allowed folders and the path guard
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** What the tools of one run may use. */
+export interface ICodingToolContext {
+	/** Folders the tools may use (file system paths); the first one is the default folder. */
+	readonly allowedFolders: readonly string[];
+	/** Folders never used (AnyAgent's accounts, the app's user data ...). */
+	readonly protectedFolders?: readonly string[];
+	/** The permissions the run has (the card's ticked ones; Agent Central: by its setting). */
+	readonly permissions: readonly CodingPermission[];
+	/** Environment variable names the user listed: passed on to commands even when they look like secrets. */
+	readonly keepEnvNames?: readonly string[];
+	/** Who runs the tools, for messages ("this AI Agent", "Agent Central"). */
+	readonly who: string;
+	/** Where the allowed folders are set, for messages. */
+	readonly whereToAdd: string;
+}
+
+/** Path segments / names of files that likely hold secrets: never read, written, listed in search results or deleted. */
+const SECRET_FILE_NAME = /^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks|keystore|keychain|keychain-db|ppk|asc|gpg)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|\.netrc|_netrc|\.git-credentials|\.npmrc|\.pypirc|\.pgpass|credentials(?:\.json)?|\.htpasswd)$/i;
+const SECRET_FOLDER = /^(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|keychains)$/i;
+
+/** True when a path names a file (or lies in a folder) that likely holds secrets. */
+export function isLikelySecretPath(path: string): boolean {
+	const segs = path.split(/[/\\]+/).filter(Boolean);
+	if (segs.length === 0) {
+		return false;
+	}
+	if (SECRET_FILE_NAME.test(segs[segs.length - 1])) {
+		return true;
+	}
+	if (segs.some(s => SECRET_FOLDER.test(s))) {
+		return true;
+	}
+	const joined = segs.join('/').toLowerCase();
+	// AnyAgent's own accounts and key stores of the system
+	return /(^|\/)\.anyagent\/accounts(\/|$)/.test(joined) || /(^|\/)library\/keychains(\/|$)/.test(joined) || /(^|\/)\.config\/gcloud(\/|$)/.test(joined);
+}
+
+/** A command that names a likely-secret file (cat .env, cp ~/.ssh/id_rsa ...): refused (a best-effort check). */
+export function commandNamesSecretFile(command: string): string | undefined {
+	for (const raw of command.split(/[\s'"`;|&<>()=,]+/)) {
+		const token = raw.trim();
+		if (token && !/^-/.test(token) && isLikelySecretPath(token)) {
+			return token;
+		}
+	}
+	return undefined;
+}
+
+function isInsideFolder(p: IPath, path: string, folder: string): boolean {
+	const rel = p.relative(folder, path);
+	return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
+}
+
+export interface IResolvedPath {
+	/** The path with symlinks resolved (what the tool uses). */
+	readonly real: string;
+	/** The allowed folder it is in (real path). */
+	readonly folder: string;
+}
+
+/**
+ * The path a tool may use, or a plain error. `raw` is absolute, or relative to the first allowed folder; `..` is
+ * resolved, then symlinks (realpath of the path, or of its nearest existing parent for a new file), so a link cannot
+ * lead out of the allowed folders. Likely-secret files and protected folders are refused.
+ */
+export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw: unknown, realpath: (path: string) => Promise<string | undefined>, what = 'path'): Promise<IResolvedPath | { readonly error: string }> {
+	const text = typeof raw === 'string' ? raw.trim().replace(/^file:\/\//, '') : '';
+	if (ctx.allowedFolders.length === 0) {
+		return { error: `${ctx.who} has no allowed folders, so it cannot use files or run commands. Add a folder under ${ctx.whereToAdd}.` };
+	}
+	if (!text) {
+		return { error: `No ${what} was given.` };
+	}
+	const base = ctx.allowedFolders[0];
+	const requested = p.isAbsolute(text) ? p.normalize(text) : p.join(base, text);
+	const folders: string[] = [];
+	for (const f of ctx.allowedFolders) {
+		folders.push((await realpath(f)) ?? p.normalize(f));
+	}
+	const named = ctx.allowedFolders.map(f => `"${f}"`).join(', ');
+	const outside = () => ({ error: `Refused: "${text}" is outside the folders ${ctx.who} may use (${named}). Use a path inside them, or add the folder under ${ctx.whereToAdd}.` });
+	if (isLikelySecretPath(requested)) {
+		return { error: `Refused: "${text}" looks like a file that holds secrets (passwords, keys, tokens), so ${ctx.who} never reads, writes or deletes it.` };
+	}
+	// realpath of the path, or of its nearest existing parent (a file that does not exist yet)
+	let real: string | undefined;
+	let rest: string[] = [];
+	let cur = requested;
+	for (let i = 0; i < 256; i++) {
+		real = await realpath(cur);
+		if (real !== undefined) {
+			break;
+		}
+		const parent = p.dirname(cur);
+		if (parent === cur) {
+			break;
+		}
+		rest = [p.basename(cur), ...rest];
+		cur = parent;
+	}
+	const final = real !== undefined ? (rest.length ? p.join(real, ...rest) : real) : requested;
+	const folder = folders.find(f => isInsideFolder(p, final, f));
+	if (!folder) {
+		return outside();
+	}
+	if (isLikelySecretPath(final)) {
+		return { error: `Refused: "${text}" leads to a file that likely holds secrets, so ${ctx.who} never reads, writes or deletes it.` };
+	}
+	for (const prot of ctx.protectedFolders ?? []) {
+		if (isInsideFolder(p, final, prot)) {
+			return { error: `Refused: "${text}" is in a folder of AnyAgent's own data (${prot}), which ${ctx.who} never uses.` };
+		}
+	}
+	return { real: final, folder };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reading, editing, output
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** True when the bytes look like a binary file (a NUL byte in the first 8000 bytes). */
+export function looksBinary(bytes: Uint8Array): boolean {
+	const n = Math.min(bytes.length, 8000);
+	for (let i = 0; i < n; i++) {
+		if (bytes[i] === 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** The lines of a file numbered "N: text", within the limits; `note` says how to read the rest. */
+export function numberedLines(content: string, startLine?: number, endLine?: number): { text: string; from: number; to: number; total: number; note?: string } {
+	const lines = content.split(/\r?\n/);
+	if (lines.length > 1 && lines[lines.length - 1] === '' && /\n$/.test(content)) {
+		lines.pop();
+	}
+	const total = lines.length;
+	const from = Math.max(1, Math.floor(Number(startLine) || 1));
+	const wantedTo = endLine !== undefined && Number.isFinite(Number(endLine)) ? Math.min(total, Math.floor(Number(endLine))) : total;
+	const out: string[] = [];
+	let chars = 0;
+	let to = from - 1;
+	for (let n = from; n <= wantedTo && n - from < CODING_LIMITS.readMaxLines; n++) {
+		const line = `${n}: ${lines[n - 1]}`;
+		if (chars + line.length + 1 > CODING_LIMITS.readMaxChars && out.length > 0) {
+			break;
+		}
+		out.push(line.length > CODING_LIMITS.readMaxChars ? `${line.slice(0, CODING_LIMITS.readMaxChars)} [line cut: ${line.length - CODING_LIMITS.readMaxChars} more characters]` : line);
+		chars += line.length + 1;
+		to = n;
+	}
+	let note: string | undefined;
+	if (from > total) {
+		note = `The file has only ${total} lines.`;
+	} else if (to < wantedTo) {
+		note = `Showing lines ${from}-${to} of ${total}. Read the rest with start_line ${to + 1}.`;
+	}
+	return { text: out.join('\n'), from, to, total, ...(note ? { note } : {}) };
+}
+
+/** Exact, unique replace (or every match with replaceAll). */
+export function applyExactEdit(content: string, oldText: string, newText: string, replaceAll: boolean): { content: string; replaced: number } | { error: string; matches: number } {
+	if (oldText === '') {
+		return { error: 'old_text is empty. Give the exact text to replace (to write a whole file use anyagent_write_file).', matches: 0 };
+	}
+	let matches = 0;
+	for (let i = content.indexOf(oldText); i >= 0; i = content.indexOf(oldText, i + oldText.length)) {
+		matches++;
+	}
+	if (matches === 0) {
+		const hint = content.includes(oldText.trim()) ? ' (it matches when the spaces / line breaks at its start or end are left out: copy the text exactly)' : (content.replace(/\r\n/g, '\n').includes(oldText.replace(/\r\n/g, '\n')) ? ' (the file uses other line breaks: \\r\\n vs \\n)' : '');
+		return { error: `old_text was not found in the file (0 matches)${hint}. Read the file again and copy the text exactly.`, matches: 0 };
+	}
+	if (matches > 1 && !replaceAll) {
+		return { error: `old_text occurs ${matches} times in the file. Add more lines around it so it is unique, or set replace_all to true to replace all ${matches}.`, matches };
+	}
+	if (oldText === newText) {
+		return { error: 'old_text and new_text are the same: nothing would change.', matches };
+	}
+	const out = replaceAll ? content.split(oldText).join(newText) : content.replace(oldText, () => newText);
+	return { content: out, replaced: replaceAll ? matches : 1 };
+}
+
+/** The start and the end of a long text with the middle left out (and how much). */
+export function headTail(text: string, max: number): { text: string; cut: number } {
+	if (text.length <= max) {
+		return { text, cut: 0 };
+	}
+	const head = Math.floor(max * 0.4);
+	const tail = max - head;
+	const cut = text.length - head - tail;
+	return { text: `${text.slice(0, head)}\n… [${cut} characters left out here; the start and the end are shown] …\n${text.slice(text.length - tail)}`, cut };
+}
+
+/** The result of a command as the model reads it. */
+export function formatCommandResult(r: { exitCode: number; stdout: string; stderr: string; durationMs: number; timedOut: boolean; cancelled?: boolean; error?: string; stdoutBytes?: number; stderrBytes?: number }, command: string, cwd: string, timeoutSec: number): Record<string, unknown> {
+	const out = headTail(r.stdout ?? '', CODING_LIMITS.commandStdoutChars);
+	const err = headTail(r.stderr ?? '', CODING_LIMITS.commandStderrChars);
+	const status = r.timedOut ? `stopped after the time limit of ${timeoutSec} s (it and its child processes were killed)` : r.cancelled ? 'stopped by the user (Stop)' : r.exitCode === 0 ? 'succeeded' : r.exitCode === -1 ? 'could not start' : `failed with exit code ${r.exitCode}`;
+	return {
+		success: !r.timedOut && !r.cancelled && r.exitCode === 0,
+		command,
+		cwd,
+		exit_code: r.exitCode,
+		status,
+		duration_ms: r.durationMs,
+		stdout: out.text,
+		stderr: err.text,
+		output_size: `stdout ${r.stdoutBytes ?? (r.stdout ?? '').length} bytes, stderr ${r.stderrBytes ?? (r.stderr ?? '').length} bytes${out.cut || err.cut ? ' (the middle of long output is left out above)' : ''}`,
+		...(r.error && !r.timedOut ? { error: r.error } : {})
+	};
+}
+
+/** A command's timeout in seconds (default 120, 1 to 1800). */
+export function commandTimeoutSec(raw: unknown): number {
+	const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+	return Number.isFinite(n) && n > 0 ? Math.min(CODING_LIMITS.commandMaxTimeoutSec, Math.max(1, Math.round(n))) : CODING_LIMITS.commandDefaultTimeoutSec;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What a run changed: a unified diff per file
+// ---------------------------------------------------------------------------------------------------------------------
+
+function splitLines(text: string): string[] {
+	return text === '' ? [] : text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+}
+
+/**
+ * A unified diff ("--- before", "+++ after", "@@ ... @@" hunks with 3 lines of context) of a file, cut to
+ * CODING_LIMITS.diffMaxChars, and the lines added / removed. `before` undefined: a new file; `after` undefined: deleted.
+ */
+export function unifiedDiff(path: string, before: string | undefined, after: string | undefined): { diff: string; added: number; removed: number } {
+	const a = splitLines(before ?? '');
+	const b = splitLines(after ?? '');
+	const changes = new LcsDiff({ getElements: () => a }, { getElements: () => b }).ComputeDiff(false).changes;
+	let added = 0;
+	let removed = 0;
+	const lines: string[] = [`--- ${before === undefined ? '/dev/null' : `a/${path}`}`, `+++ ${after === undefined ? '/dev/null' : `b/${path}`}`];
+	const CONTEXT = 3;
+	let i = 0;
+	while (i < changes.length) {
+		// group changes whose context overlaps into one hunk
+		let j = i;
+		while (j + 1 < changes.length && changes[j + 1].originalStart - (changes[j].originalStart + changes[j].originalLength) <= CONTEXT * 2) {
+			j++;
+		}
+		const first = changes[i];
+		const last = changes[j];
+		const aStart = Math.max(0, first.originalStart - CONTEXT);
+		const aEnd = Math.min(a.length, last.originalStart + last.originalLength + CONTEXT);
+		const bStart = Math.max(0, first.modifiedStart - CONTEXT);
+		const bEnd = Math.min(b.length, last.modifiedStart + last.modifiedLength + CONTEXT);
+		lines.push(`@@ -${aEnd > aStart ? aStart + 1 : aStart},${aEnd - aStart} +${bEnd > bStart ? bStart + 1 : bStart},${bEnd - bStart} @@`);
+		let ai = aStart;
+		for (let k = i; k <= j; k++) {
+			const c = changes[k];
+			for (; ai < c.originalStart; ai++) {
+				lines.push(` ${a[ai]}`);
+			}
+			for (let r = 0; r < c.originalLength; r++) {
+				lines.push(`-${a[c.originalStart + r]}`);
+				removed++;
+			}
+			for (let r = 0; r < c.modifiedLength; r++) {
+				lines.push(`+${b[c.modifiedStart + r]}`);
+				added++;
+			}
+			ai = c.originalStart + c.originalLength;
+		}
+		for (; ai < aEnd; ai++) {
+			lines.push(` ${a[ai]}`);
+		}
+		i = j + 1;
+	}
+	let diff = lines.join('\n');
+	if (diff.length > CODING_LIMITS.diffMaxChars) {
+		diff = `${diff.slice(0, CODING_LIMITS.diffMaxChars)}\n… [diff cut: ${diff.length - CODING_LIMITS.diffMaxChars} more characters]`;
+	}
+	return { diff, added, removed };
+}
+
+/**
+ * CI-188: the part of a system prompt (AI Agent card and Agent Central) that says how to work with the file and command
+ * tools, and which folders they may use.
+ */
+export function codingGuidance(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions'>): string {
+	const can = [
+		ctx.permissions.includes('files.read') ? 'list, read and search files' : '',
+		ctx.permissions.includes('files.create') ? 'create files' : '',
+		ctx.permissions.includes('files.change') ? 'change files' : '',
+		ctx.permissions.includes('files.delete') ? 'delete files' : '',
+		ctx.permissions.includes('commands.run') ? 'run commands' : ''
+	].filter(Boolean);
+	const lines = [
+		`FILES AND COMMANDS: you may ${can.join(', ')} only inside these folders (paths outside them are refused):`,
+		...(ctx.allowedFolders.length ? ctx.allowedFolders.map((f, i) => `${i + 1}. ${f}`) : ['(none: no folder is allowed yet)']),
+		'Relative paths are taken from the first folder. Files that likely hold secrets (.env, keys, credentials) are always refused: do not try to read them another way.',
+		'Work like a careful developer: look first (list, search, read the files you will change), make small exact edits with anyagent_edit_file (anyagent_write_file for new files or full rewrites)' + (ctx.permissions.includes('commands.run') ? ', then build and run the tests with anyagent_run_command, read the errors, fix them and run again until they pass.' : '.'),
+		'Never claim a file was changed or a test passed unless a tool result in this run shows it.'
+	];
+	if (ctx.permissions.includes('commands.run')) {
+		lines.push('Commands run with the user\'s own permissions on this computer, without input: use non-interactive flags. Do not run commands that delete or change things outside these folders, push, publish or deploy, unless the goal asks for it.');
+	}
+	return lines.join('\n');
+}
+
+/**
+ * CI-188: in runs with file and command tools, every tool result but the newest 8 is shortened to its first 1500
+ * characters before each model request (toolResultFit.ts compactOlderToolResults): a long coding run does not resend
+ * every file it ever read, while the results it works on stay complete.
+ */
+export const AGENT_CODING_COMPACTION = { keepRecent: 8, maxChars: 1500 } as const;

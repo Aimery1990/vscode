@@ -19917,9 +19917,25 @@ ${rawErr}
 				case 'workspace':
 					await this._editorService.openEditor(new EntityDetailEditorInput(URI.file(change.target), change.title || change.id), { pinned: true });
 					return;
+				case 'file':
+					// CI-188: a file the agent created or changed
+					await this._editorService.openEditor({ resource: URI.file(change.target), options: { pinned: true } });
+					return;
+				case 'command':
+					return;
 			}
 		} catch (err) {
 			this._notificationService.warn(`Could not open ${change.id}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	/** CI-188: a folder for "Folders the agent may use" (the system folder picker). */
+	private async _pickAgentFolder(): Promise<string | undefined> {
+		try {
+			const picked = await this._fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose a folder the agent may use', openLabel: 'Add folder' });
+			return picked?.[0]?.fsPath;
+		} catch {
+			return undefined;
 		}
 	}
 
@@ -19975,6 +19991,10 @@ ${rawErr}
 				}
 			};
 			this._mediaCleanupFns.push(flushSave);
+			let agentWorkspaceFolder: string | undefined;
+			if (entityUri) {
+				void this._workspacesExplorerService?.findWorkspaceRootUri(entityUri).then(root => { agentWorkspaceFolder = root?.fsPath; }, () => undefined);
+			}
 			const renderForm = (modelChoices: readonly IAiAgentModelChoice[], defaultModelLabel: string | undefined) => {
 				clearNode(formBox);
 				renderAiAgentConfigForm(formBox, ticketConfig, next => {
@@ -19989,7 +20009,7 @@ ${rawErr}
 					showMemoryLabel();
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
-				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId });
+				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder });
 			};
 			renderForm([], undefined);
 			void (async () => {
