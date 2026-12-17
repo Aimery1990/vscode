@@ -27,6 +27,12 @@ export const LEGACY_QUESTION_YES = 'Yes, it\'s mine';
 export const LEGACY_QUESTION_NO = 'No, start empty';
 /** APPLICATION storage: the "data copied" message, shown once by the window that reloads after Yes. */
 const CLAIM_NOTICE_STORAGE_KEY = 'anyagent.account.claimNotice';
+/** `anyagent.account.perEmailCopied:<accountKey>` = '1' once the old per-e-mail values were copied for that account (copy runs once). */
+const PER_EMAIL_COPIED_STORAGE_KEY = 'anyagent.account.perEmailCopied';
+/** `<accountKey>|<epoch ms>` of the last reload this contribution asked for; guards against a reload loop. */
+const LAST_SWITCH_RELOAD_STORAGE_KEY = 'anyagent.account.lastSwitchReload';
+/** A second reload for the same account within this time is refused (and logged) instead of looping. */
+const RELOAD_LOOP_GUARD_MS = 60_000;
 
 /**
  * CI-186: the signed-in account decides which AnyAgent data the window shows.
@@ -82,10 +88,16 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 		let reload = target !== windowAccount;
 		if (target && identity) {
 			const base = getAnyAgentBaseFolder(this._storageService, this._pathService.userHome({ preferLocal: true }));
-			const migrated = await migrateOwnPerEmailData(this._storageService, this._secretStorageService, identity.email, target);
-			if (migrated > 0) {
-				this._logService.info(`[AnyAgentAccount] account ${target}: copied ${migrated} value(s) the old app kept for this account`);
-				reload = true;
+			// Once per account: a service may later rewrite or drop a copied value (e.g. ticket snapshots), and copying again
+			// on every start would reload the window on every start (endless reload loop, 2026-12-17).
+			const copiedKey = `${PER_EMAIL_COPIED_STORAGE_KEY}:${target}`;
+			if (!this._storageService.get(copiedKey, StorageScope.APPLICATION)) {
+				const migrated = await migrateOwnPerEmailData(this._storageService, this._secretStorageService, identity.email, target);
+				this._storageService.store(copiedKey, '1', StorageScope.APPLICATION, StorageTarget.MACHINE);
+				if (migrated > 0) {
+					this._logService.info(`[AnyAgentAccount] account ${target}: copied ${migrated} value(s) the old app kept for this account`);
+					reload = true;
+				}
 			}
 			if (!await isAccountDecided(this._fileService, base, target)) {
 				const legacy = await inspectLegacyData(this._fileService, this._storageService, base);
@@ -122,6 +134,13 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 		if (!reload) {
 			return;
 		}
+		const last = this._storageService.get(LAST_SWITCH_RELOAD_STORAGE_KEY, StorageScope.APPLICATION)?.split('|');
+		const now = Date.now();
+		if (last && last[0] === (target ?? '') && now - Number(last[1]) >= 0 && now - Number(last[1]) < RELOAD_LOOP_GUARD_MS) {
+			this._logService.error(`[AnyAgentAccount] not reloading the window again for account ${target ?? 'signed out'}: it was reloaded for the same account less than ${RELOAD_LOOP_GUARD_MS / 1000} s ago (reload loop guard)`);
+			return;
+		}
+		this._storageService.store(LAST_SWITCH_RELOAD_STORAGE_KEY, `${target ?? ''}|${now}`, StorageScope.APPLICATION, StorageTarget.MACHINE);
 		this._reloading = true;
 		this._logService.info(`[AnyAgentAccount] the account of this window changed (${windowAccount ?? 'signed out'} -> ${target ?? 'signed out'}): reloading the window`);
 		await this._storageService.flush();
