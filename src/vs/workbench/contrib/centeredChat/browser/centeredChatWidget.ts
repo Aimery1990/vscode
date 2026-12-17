@@ -61,6 +61,8 @@ import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService,
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
 import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, splitDataUrl } from '../common/agentCentralAttachments.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
+import { CHAT_IMAGES_FOLDER_NAME, chatImageMissingText, chatImageNotKeptText, deleteChatImages, IChatImageRecord, IChatImageToKeep, parseChatImageRecords, readChatImage, saveChatImages } from '../common/agentCentralChatImages.js';
+import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 
 interface IAttachment {
 	name: string;
@@ -327,6 +329,8 @@ export interface IChatMessageRecord {
 	progress?: IAgentProgressRecord;
 	/** CI-175: the texts shown shortened in this answer's tool blocks, with their complete originals (Copy copies them in full) */
 	fullTexts?: IChatFullText[];
+	/** UI-167: the images the user sent with this message (files in the chat's image folder, see agentCentralChatImages) */
+	images?: IChatImageRecord[];
 }
 
 /** CI-162: an earlier chat found by the chat history search, shown under the answer. */
@@ -521,6 +525,8 @@ export class CenteredChatWidget extends Disposable {
 	/** UI-163: the enlarged image shown over the window (Esc, the backdrop or Close closes it) */
 	private imageViewer: { readonly element: HTMLElement; readonly close: () => void } | undefined;
 	private readonly imageViewerClose = this._register(new MutableDisposable());
+	/** UI-167: the URLs of the kept images shown (by "<chat id>/<file>"), freed when the chat is deleted or this closes. */
+	private readonly chatImageUrls = new Map<string, Promise<string | undefined>>();
 	/** UI-145: numbers the pasted images ("Pasted image 1.png", ...). */
 	private pastedImageCount = 0;
 	/** UI-145: dragenter / dragleave of files over the chat (the drop highlight shows while it is above 0). */
@@ -558,7 +564,8 @@ export class CenteredChatWidget extends Disposable {
 		@IVoiceModelService private readonly voiceModelService: IVoiceModelService,
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
-		@IFileService private readonly fileService: IFileService
+		@IFileService private readonly fileService: IFileService,
+		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService
 	) {
 		super();
 		this.ticketDataEngine = this.instantiationService.createInstance(TicketDataEngine);
@@ -570,6 +577,9 @@ export class CenteredChatWidget extends Disposable {
 		this._register(this.agentCredentialService.onDidChangeCredentials(() => {
 			this.loadCredentialsAndModels();
 		}));
+
+		// UI-167: the image URLs made for the kept images are freed when this Agent Central goes away
+		this._register(toDisposable(() => this.forgetChatImageUrls()));
 
 		// CI-147: the other Agent Central changed a conversation: show it when it is the one on screen
 		this._register(onDidChangeSharedSessions.event(e => {
@@ -3280,6 +3290,8 @@ export class CenteredChatWidget extends Disposable {
 					const locBar = append(userMsg, $('.centered-chat-context-locator-tag-bubble'));
 					locBar.textContent = msg.locatorTag;
 				}
+				// UI-167: the images sent with the message (kept with the chat); old messages have none
+				this.renderSavedImages(userMsg, session.id, msg.images);
 				const contentSpan = append(userMsg, $('span'));
 				contentSpan.textContent = msg.content;
 
@@ -3506,6 +3518,13 @@ export class CenteredChatWidget extends Disposable {
 	private deleteSession(sessionId: string): void {
 		this.sessions = this.sessions.filter(s => s.id !== sessionId);
 		this.saveSessions(this.sessions);
+		// UI-167: its kept images go with it
+		this.forgetChatImageUrls(sessionId);
+		deleteChatImages(this.fileService, this.chatImagesRoot, sessionId).then(ok => {
+			if (!ok) {
+				console.error(`Failed to delete the saved images of chat ${sessionId}`);
+			}
+		});
 		if (this.currentSessionId === sessionId) {
 			// UI-131: the chat used last takes its place
 			const saved = sessionsByRecentUse(this.sessions);
@@ -4171,8 +4190,9 @@ export class CenteredChatWidget extends Disposable {
 	 * provider takes) and the message part that lists all of them (with the content of text files). Voice notes are left
 	 * out (they are transcribed into the text).
 	 */
-	private async attachmentsForModel(attachments: readonly IAttachment[]): Promise<{ images: IAgentImage[]; block: string }> {
+	private async attachmentsForModel(attachments: readonly IAttachment[]): Promise<{ images: IAgentImage[]; block: string; byAttachment: Map<IAttachment, IAgentImage> }> {
 		const images: IAgentImage[] = [];
+		const byAttachment = new Map<IAttachment, IAgentImage>();
 		const listed: IAttachmentForPrompt[] = [];
 		for (const att of attachments) {
 			if (att.isAudio) {
@@ -4184,6 +4204,7 @@ export class CenteredChatWidget extends Disposable {
 				const image = await imageForModel(att.name, data.mimeType, data.base64);
 				if (image) {
 					images.push(image);
+					byAttachment.set(att, image);
 					listed.push({ name: att.name, size: att.size, image: true });
 					continue;
 				}
@@ -4198,7 +4219,7 @@ export class CenteredChatWidget extends Disposable {
 			}
 			listed.push({ name: att.name, size: att.size, text });
 		}
-		return { images, block: attachmentsPromptBlock(listed) };
+		return { images, block: attachmentsPromptBlock(listed), byAttachment };
 	}
 
 	private renderAttachmentTags(): void {
@@ -4679,6 +4700,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			});
 		}
 		const forModel = await this.attachmentsForModel(sentAttachments);
+		// UI-167: the images are kept with the chat (files in its image folder) so History shows them again
+		const keptImages = await this.keepSentImages(this.currentSessionId, sentAttachments, forModel.byAttachment);
+		this.renderImagesNotKept(userMsg, keptImages);
 		if (forModel.block) {
 			fullPrompt = fullPrompt ? `${fullPrompt}\n\n${forModel.block}` : forModel.block;
 		}
@@ -4773,7 +4797,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			role: 'user',
 			content: fullPrompt,
 			timestamp: userTimeFormatted,
-			locatorTag: locatorSummary || undefined
+			locatorTag: locatorSummary || undefined,
+			...(keptImages.length ? { images: keptImages } : {})
 		});
 
 		// Clear inputs
@@ -5542,6 +5567,107 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				pre.insertAdjacentElement('afterend', btn);
 			}
 		});
+	}
+
+	/** UI-167: the folder with the kept images of the chats (one folder per chat, next to the profile's storage). */
+	private get chatImagesRoot(): URI {
+		return URI.joinPath(this.userDataProfileService.currentProfile.globalStorageHome, CHAT_IMAGES_FOLDER_NAME);
+	}
+
+	/**
+	 * UI-167: saves the images of a sent message with the chat: the original image, or the smaller copy sent to the
+	 * model when the original is over the limit. One record per image (kept, or why not).
+	 */
+	private async keepSentImages(sessionId: string, attachments: readonly IAttachment[], forModel: ReadonlyMap<IAttachment, IAgentImage>): Promise<IChatImageRecord[]> {
+		const toKeep: IChatImageToKeep[] = [];
+		for (const att of attachments) {
+			if (!att.isImage || att.isAudio) {
+				continue;
+			}
+			await att.reading;
+			const data = splitDataUrl(att.content);
+			const model = forModel.get(att);
+			if (!data && !model) {
+				continue;
+			}
+			const smaller = model ? { mimeType: model.mimeType, data: decodeBase64(model.base64) } : undefined;
+			toKeep.push(data
+				? { name: att.name, mimeType: att.mimeType || data.mimeType, data: decodeBase64(data.base64), smaller }
+				: { name: att.name, mimeType: smaller!.mimeType, data: smaller!.data });
+		}
+		if (toKeep.length === 0) {
+			return [];
+		}
+		const session = this.sessions.find(s => s.id === sessionId);
+		try {
+			return await saveChatImages(this.fileService, this.chatImagesRoot, sessionId, toKeep, session?.messages ?? []);
+		} catch (err) {
+			return toKeep.map(i => ({ name: i.name, size: i.data.byteLength, notKept: `saving it failed. Original error: ${err instanceof Error ? err.message : String(err)}` }));
+		}
+	}
+
+	/** UI-167: one plain line in the message for each image that was not kept with the chat. */
+	private renderImagesNotKept(userMsg: HTMLElement, records: readonly IChatImageRecord[]): void {
+		for (const r of records) {
+			if (r.notKept) {
+				append(userMsg, $('.centered-chat-msg-image-note')).textContent = chatImageNotKeptText(r);
+			}
+		}
+	}
+
+	/** UI-167: the images of a saved message: thumbnails (click to enlarge, UI-163) or a line saying why one is missing. */
+	private renderSavedImages(userMsg: HTMLElement, sessionId: string, images: unknown): void {
+		for (const record of parseChatImageRecords(images)) {
+			const label = append(userMsg, $('div'));
+			label.style.fontSize = '9px';
+			label.style.opacity = '0.7';
+			label.style.marginBottom = '4px';
+			label.style.fontWeight = 'bold';
+			label.textContent = `Attached: ${record.name}`;
+			if (record.notKept || !record.file) {
+				append(userMsg, $('.centered-chat-msg-image-note')).textContent = chatImageNotKeptText(record);
+				continue;
+			}
+			const thumb = append(userMsg, $('img.centered-chat-msg-attachment-thumb.centered-chat-msg-saved-image')) as HTMLImageElement;
+			thumb.alt = record.name;
+			this.makeImageEnlargeable(thumb, record.name, this.messageDisposables);
+			this.chatImageUrl(sessionId, record).then(url => {
+				if (url) {
+					thumb.src = url;
+				} else if (thumb.isConnected) {
+					const note = $('.centered-chat-msg-image-note');
+					note.textContent = chatImageMissingText(record.name);
+					thumb.replaceWith(note);
+				}
+			});
+		}
+	}
+
+	/** UI-167: a URL of a kept image (read once from its file, then reused while this Agent Central is open). */
+	private chatImageUrl(sessionId: string, record: IChatImageRecord): Promise<string | undefined> {
+		const key = `${sessionId}/${record.file}`;
+		let url = this.chatImageUrls.get(key);
+		if (!url) {
+			url = readChatImage(this.fileService, this.chatImagesRoot, sessionId, record).then(data => {
+				if (!data) {
+					this.chatImageUrls.delete(key);
+					return undefined;
+				}
+				return URL.createObjectURL(new Blob([data.buffer as Uint8Array<ArrayBuffer>], { type: record.mimeType || 'image/png' }));
+			});
+			this.chatImageUrls.set(key, url);
+		}
+		return url;
+	}
+
+	/** UI-167: frees the image URLs of a chat (all chats when no id is given). */
+	private forgetChatImageUrls(sessionId?: string): void {
+		for (const [key, url] of [...this.chatImageUrls]) {
+			if (!sessionId || key.startsWith(`${sessionId}/`)) {
+				this.chatImageUrls.delete(key);
+				url.then(u => u && URL.revokeObjectURL(u));
+			}
+		}
 	}
 
 	/** UI-163: a thumbnail of an image the user attached: a click (or Enter / Space) shows it large over the window. */

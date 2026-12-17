@@ -2419,3 +2419,10 @@ Streaming & Markdown Output Styles
 	outline: 2px solid var(--vscode-focusBorder);
 	outline-offset: 1px;
 }
+
+/* UI-167: a line in a sent message for an image that was not kept with the chat (or whose saved file is missing) */
+.centered-chat-msg-image-note {
+	font-size: 11px;
+	margin: 2px 0 6px;
+	color: var(--vscode-descriptionForeground);
+}
