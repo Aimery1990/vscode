@@ -287,7 +287,9 @@ task.task(compileNativeExtensionsBuildTask);
  * Compiles the built-in copilot extension for the build.
  * Used by non-CI local builds where copilot is not downloaded as a VSIX.
  */
-export const compileCopilotExtensionBuildTask = task.define('compile-copilot-extension-build', () => ext.packageCopilotExtensionStream(false).pipe(gulp.dest('.build')));
+export const compileCopilotExtensionBuildTask = task.define('compile-copilot-extension-build', () => ext.anyagentBundleCopilot
+	? ext.packageCopilotExtensionStream(false).pipe(gulp.dest('.build'))
+	: es.readArray([])); // AnyAgent (CI-183): Copilot is not shipped (see anyagentBundleCopilot)
 task.task(compileCopilotExtensionBuildTask);
 
 /**

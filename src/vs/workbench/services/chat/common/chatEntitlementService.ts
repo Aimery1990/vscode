@@ -41,6 +41,14 @@ import { IDefaultAccount, IEntitlementsData } from '../../../../base/common/defa
  */
 export const ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING = 'anyagent.builtInChat.enabled';
 
+/**
+ * AnyAgent (CI-183): false when this build does not ship the built-in Copilot extension (the installed AnyAgent app).
+ * The built-in Chat then always stays hidden (its setup would only point to Copilot); the switch above does nothing.
+ */
+export function isAnyAgentBuiltInChatAvailable(p: { readonly anyagentCopilotBundled?: boolean } = product): boolean {
+	return p.anyagentCopilotBundled !== false;
+}
+
 export namespace ChatEntitlementContextKeys {
 
 	export const Setup = {
@@ -1411,7 +1419,8 @@ export class ChatEntitlementContext extends Disposable {
 		if (
 			this._forceHidden ||
 			this.configurationService.getValue(ChatEntitlementContext.CHAT_DISABLED_CONFIGURATION_KEY) === true ||
-			this.configurationService.getValue(ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING) === false // AnyAgent: built-in chat switched off (UI-141)
+			this.configurationService.getValue(ANYAGENT_BUILTIN_CHAT_ENABLED_SETTING) === false || // AnyAgent: built-in chat switched off (UI-141)
+			!isAnyAgentBuiltInChatAvailable() // AnyAgent (CI-183): no Copilot extension in this build
 		) {
 			return {
 				...state,
