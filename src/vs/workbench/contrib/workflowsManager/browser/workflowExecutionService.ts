@@ -2623,7 +2623,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				}
 			}
 			if (!this._activeRunsByWorkflow.has(uriStr)) {
-				const sorted = this.getRunsForWorkflow(uriStr);
+				// CI-185: a run the user Reset away is not shown on the canvas again after a restart
+				const sorted = this._runsNotReset(uriStr);
 				if (sorted.length > 0) {
 					this._activeRunsByWorkflow.set(uriStr, sorted[0].runId);
 				}
@@ -2861,21 +2862,6 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		} catch { }
 	}
 
-	private async _clearWorkflowVarsDir(workflowUriStr: string): Promise<void> {
-		try {
-			const varsDirUri = this._getWorkflowVarsDirUri(workflowUriStr);
-			if (await this.fileService.exists(varsDirUri)) {
-				await this.fileService.del(varsDirUri, { recursive: true });
-			}
-			const prefix = varsDirUri.toString();
-			for (const key of Array.from(this._spilledVarSignatures.keys())) {
-				if (key.startsWith(prefix)) {
-					this._spilledVarSignatures.delete(key);
-				}
-			}
-		} catch { }
-	}
-
 	async persistRunsForWorkflow(workflowUri: URI | string): Promise<void> {
 		const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
 		const allRuns = this.getRunsForWorkflow(uriStr);
@@ -2968,6 +2954,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			// CI-153: log messages are kept in full (the log view shortens long lines; Copy copies them in full)
 			const cleanLogs = (r.logs || []).slice(-500);
 			return {
+				// CI-185: resetAt first, so the 4 KB head read of workflow_runs.json (parseWorkflowRunsHead) sees it
+				...(r.resetAt ? { resetAt: r.resetAt } : {}),
 				...r,
 				contextVariables: cleanVars,
 				nodeStates: cleanNodeStates,
@@ -2983,6 +2971,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			this.logService.warn(`[WorkflowExecution] JSON.stringify failed on ${runs.length} runs, attempting safe fallback while preserving contextVariables:`, strErr);
 			try {
 				const minimalRuns = runs.slice(0, 3).map(r => ({
+					...(r.resetAt ? { resetAt: r.resetAt } : {}),
 					runId: r.runId,
 					runNumber: r.runNumber,
 					workflowUri: r.workflowUri,
@@ -3009,6 +2998,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		if (jsonStr.length > 6 * 1024 * 1024) {
 			this.logService.warn(`[WorkflowExecution] Serialized runs size is ${(jsonStr.length / 1024 / 1024).toFixed(2)} MB, trimming heavy logs/history while preserving contextVariables.`);
 			const minimalRuns = runs.slice(0, 3).map(r => ({
+				...(r.resetAt ? { resetAt: r.resetAt } : {}),
 				runId: r.runId,
 				runNumber: r.runNumber,
 				workflowUri: r.workflowUri,
@@ -3162,20 +3152,32 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 	}
 
+	/**
+	 * Deletes Run History (the "Clear All Run History" button) and saves it to disk, so the runs do not come back after a
+	 * restart. CI-185: this is the only `clearRuns` (an older copy without the save used to win, being defined later).
+	 */
 	clearRuns(workflowUri?: URI | string): void {
-		if (workflowUri) {
-			const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
+		const uriStrs = workflowUri
+			? [typeof workflowUri === 'string' ? workflowUri : workflowUri.toString()]
+			: Array.from(new Set(Array.from(this._runs.values()).map(r => r.workflowUri).filter(Boolean)));
+		for (const uriStr of uriStrs) {
 			for (const [id, r] of this._runs.entries()) {
 				if (r.workflowUri === uriStr) {
 					this._runs.delete(id);
 				}
 			}
 			this._activeRunsByWorkflow.delete(uriStr);
-			this.persistRunsForWorkflow(uriStr);
-		} else {
+			void this.persistRunsForWorkflow(uriStr);
+		}
+		if (!workflowUri) {
 			this._runs.clear();
 			this._activeRunsByWorkflow.clear();
 		}
+	}
+
+	/** CI-185: the runs of a workflow the user has not Reset away (newest first); Run History still lists all runs. */
+	private _runsNotReset(workflowUriStr: string): IWorkflowExecutionRun[] {
+		return this.getRunsForWorkflow(workflowUriStr).filter(r => !r.resetAt);
 	}
 
 	getDisplayCards(workflowUri: URI | string): IWorkflowDisplayCard[] {
@@ -3201,21 +3203,12 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 	}
 
-	clearRuns(workflowUri?: URI | string): void {
-		if (workflowUri) {
-			const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
-			for (const [id, run] of this._runs.entries()) {
-				if (run.workflowUri === uriStr) {
-					this._runs.delete(id);
-				}
-			}
-			this._activeRunsByWorkflow.delete(uriStr);
-		} else {
-			this._runs.clear();
-			this._activeRunsByWorkflow.clear();
-		}
-	}
-
+	/**
+	 * Reset (whole workflow): stops an active run, clears the Live Display cards and puts the canvas back to idle.
+	 * CI-185: saved run history is kept. Every run is marked `resetAt` and saved, so after a restart the canvas stays
+	 * idle, a later partial run starts clean and the ticket is no longer marked failed by an old run. Deleting history
+	 * is only done by the Run History delete buttons (`deleteRun` / `clearRuns`).
+	 */
 	resetWorkflow(workflowUri: URI | string): void {
 		const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
 		const activeRunId = this._activeRunsByWorkflow.get(uriStr);
@@ -3229,9 +3222,14 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				stepResolve();
 			}
 		}
-		this.clearRuns(uriStr);
+		const resetAt = Date.now();
+		for (const r of this.getRunsForWorkflow(uriStr)) {
+			if (!r.resetAt) {
+				r.resetAt = resetAt;
+			}
+		}
+		this._activeRunsByWorkflow.delete(uriStr);
 		this.clearDisplayCards(uriStr);
-		void this._clearWorkflowVarsDir(uriStr);
 		void this.persistRunsForWorkflow(uriStr);
 
 		const idleRun: IWorkflowExecutionRun = {
@@ -3265,7 +3263,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		const activeRunId = this._activeRunsByWorkflow.get(uriStr);
 		let targetRun = activeRunId ? this._runs.get(activeRunId) : undefined;
 		if (!targetRun) {
-			const runs = this.getRunsForWorkflow(uriStr);
+			const runs = this._runsNotReset(uriStr);
 			if (runs.length > 0) {
 				targetRun = runs[0];
 				this._activeRunsByWorkflow.set(uriStr, targetRun.runId);
@@ -3361,7 +3359,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 		// If running a selective node/subset or from a mid-workflow node and no variables found in active run, inherit from latest prior run that has data
 		if (isPartialRun) {
-			const priorRunsList = this.getRunsForWorkflow(uriStr);
+			// CI-185: never continue from runs made before a Reset
+			const priorRunsList = this._runsNotReset(uriStr);
 			if (!priorStateSource && priorRunsList.length > 0) {
 				priorStateSource = priorRunsList[0];
 			}

@@ -4530,7 +4530,7 @@ export class WorkflowEditor extends EditorPane {
 		const right = append(header, $('.log-header-right'));
 		// Reset Execution Button (Selected Nodes Only when nodes are selected, or Global Reset when none selected)
 		const resetBtn = append(right, $('.log-btn-icon'));
-		resetBtn.title = localize('resetExecutionTooltip', 'Reset Workflow Execution (Selected nodes only when selected, or full workflow when none selected)');
+		resetBtn.title = localize('resetExecutionTooltip', 'Reset the selected nodes, or the whole workflow when no node is selected. Run History is kept.');
 		append(resetBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.debugRestart)));
 		resetBtn.onclick = () => {
 			this._handleResetWorkflowExecution();
@@ -4771,7 +4771,7 @@ export class WorkflowEditor extends EditorPane {
 			clearNode(this._logBodyEl);
 		}
 		this._refreshVariablesDrawer();
-		this._notificationService.status(localize('workflowResetInfo', 'All workflow execution data reset to IDLE.'), { hideAfter: 3000 });
+		this._notificationService.status(localize('workflowResetInfo', 'Workflow reset to idle. Run History is kept.'), { hideAfter: 3000 });
 	}
 
 	/** The workflow's "status after a run" settings (CI-58), saved in workflow_flowchart.json. */
@@ -5027,7 +5027,7 @@ export class WorkflowEditor extends EditorPane {
 		const selCountForReset = this._selectedNodeIds.size;
 		resetBtn.title = selCountForReset > 0
 			? localize('resetSelectedNodesTitle', 'Reset Execution for {0} Selected Node(s) (keeps all other nodes intact)', selCountForReset)
-			: localize('resetWorkflowTitle', 'Reset All Workflow Execution Data (select nodes first to reset only selected nodes)');
+			: localize('resetWorkflowTitle', 'Reset the whole workflow to idle (select nodes first to reset only those). Run History is kept.');
 		append(resetBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.debugRestart)));
 		if (!this._isToolbarCompact) {
 			append(resetBtn, $('.item-label')).textContent = selCountForReset > 0 ? `Reset (${selCountForReset})` : 'Reset';
@@ -21932,9 +21932,10 @@ export class WorkflowEditor extends EditorPane {
 				if (activeRun?.contextVariables) {
 					Object.assign(ctx, activeRun.contextVariables);
 				} else {
-					const runs = this._workflowExecutionService.getRunsForWorkflow(this._workflowUri);
-					if (runs && runs.length > 0 && runs[0]?.contextVariables) {
-						Object.assign(ctx, runs[0].contextVariables);
+					// CI-185: runs made before a Reset are history only
+					const latest = this._workflowExecutionService.getRunsForWorkflow(this._workflowUri).find(r => !r.resetAt);
+					if (latest?.contextVariables) {
+						Object.assign(ctx, latest.contextVariables);
 					}
 				}
 			}

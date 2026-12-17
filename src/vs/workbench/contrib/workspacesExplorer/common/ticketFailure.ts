@@ -227,6 +227,7 @@ export async function writeTicketLastRunRecord(fileService: IFileService, ticket
 /**
  * The latest run (the first object: runs are saved newest first) from the head of workflow_runs.json. Only the head
  * is read, so the top-level keys written before the large ones (status, runNumber, startedAt, updatedAt) are used.
+ * A run marked `resetAt` (Reset after it, CI-185) gives `undefined`: it is history only.
  */
 export function parseWorkflowRunsHead(head: string | undefined): IWorkflowRunHead | undefined {
 	if (!head) {
@@ -240,6 +241,10 @@ export function parseWorkflowRunsHead(head: string | undefined): IWorkflowRunHea
 	const body = head.slice(start + 1);
 	const nested = body.search(/:\s*[{[]/);
 	const top = nested >= 0 ? body.slice(0, nested) : body;
+	// CI-185: the user pressed Reset after this run (kept in Run History, resetAt saved as its first key): it no longer counts
+	if (/^\s*"resetAt"\s*:\s*\d/.test(body)) {
+		return undefined;
+	}
 	const status = top.match(/"status"\s*:\s*"([a-z_]+)"/i)?.[1];
 	if (!status) {
 		return undefined;

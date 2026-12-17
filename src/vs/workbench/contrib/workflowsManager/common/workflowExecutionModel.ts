@@ -285,6 +285,12 @@ export interface IWorkflowExecutionRun {
 	 * the run that called it. Unset: the setting is off (everything as before).
 	 */
 	runFolderUri?: string;
+	/**
+	 * CI-185: when the user pressed Reset (whole workflow) after this run (epoch ms). The run stays in Run History and in
+	 * `.agents/workflow_runs.json`, but the canvas no longer shows it, a later "Run from here" / selected-nodes run does
+	 * not continue from it, and it no longer marks the ticket as failed. Saved as the first key of the run.
+	 */
+	resetAt?: number;
 }
 
 export type WorkflowLinkStatus = 'passed' | 'rejected' | 'error';
