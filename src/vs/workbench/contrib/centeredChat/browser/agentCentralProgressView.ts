@@ -23,6 +23,18 @@ const STATE_WORDS: Record<AgentStepRowState, string> = {
 	stopped: 'stopped',
 };
 
+/**
+ * UI-169 (ANYAG-0807): the Copy on each step row. `rowText(i)` gives the complete original text of row i (read when
+ * Copy is clicked, so a running answer copies what it has so far); `write` puts it on the clipboard.
+ */
+export interface IAgentProgressRowCopy {
+	rowText(index: number): string;
+	write(text: string): Promise<void>;
+}
+
+/** UI-169: how long a row's Copy says "Copied" */
+const COPIED_MS = 2000;
+
 function iconEl(icon: ThemeIcon, spin = false): HTMLElement {
 	const el = $('span' + ThemeIcon.asCSSSelector(icon));
 	if (spin) {
@@ -52,7 +64,7 @@ export class AgentCentralProgressView {
 	private expanded = false;
 	private wasDone = false;
 
-	constructor(private readonly progress: AgentCentralProgress) {
+	constructor(private readonly progress: AgentCentralProgress, private readonly rowCopy?: IAgentProgressRowCopy) {
 		this.element = $('.centered-chat-progress');
 		this.status = append(this.element, $('.centered-chat-progress-status', { role: 'status', 'aria-live': 'polite' }));
 		this.statusIcon = append(this.status, iconEl(Codicon.loading, true));
@@ -137,6 +149,43 @@ export class AgentCentralProgressView {
 		append(el, iconEl(STATE_ICON[row.state], row.state === 'running')).classList.add('centered-chat-progress-state');
 		append(el, $('span.centered-chat-progress-label')).textContent = label;
 		append(el, $('span.centered-chat-progress-duration')).textContent = duration;
+		if (this.rowCopy) {
+			this.drawCopyButton(el, index, label);
+		}
+	}
+
+	/** UI-169: the row's Copy (copies the complete original text of the step; never opens or closes anything). */
+	private drawCopyButton(rowEl: HTMLElement, index: number, label: string): void {
+		const rowCopy = this.rowCopy!;
+		const btn = append(rowEl, $<HTMLButtonElement>('button.centered-chat-progress-copy', { type: 'button', title: 'Copy', 'aria-label': `Copy the full text of this step: ${label}` }));
+		const icon = append(btn, iconEl(Codicon.copy));
+		const text = append(btn, $('span.centered-chat-progress-copy-label'));
+		text.textContent = 'Copy';
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		btn.onmousedown = e => e.stopPropagation();
+		btn.onclick = async e => {
+			e.preventDefault();
+			e.stopPropagation();
+			let ok = true;
+			try {
+				await rowCopy.write(rowCopy.rowText(index));
+			} catch {
+				ok = false;
+			}
+			icon.className = ThemeIcon.asClassName(ok ? Codicon.check : Codicon.error);
+			text.textContent = ok ? 'Copied' : 'Copy failed';
+			btn.title = ok ? 'Copied' : 'Copy failed';
+			btn.classList.add('copied');
+			if (timer) {
+				clearTimeout(timer);
+			}
+			timer = setTimeout(() => {
+				icon.className = ThemeIcon.asClassName(Codicon.copy);
+				text.textContent = 'Copy';
+				btn.title = 'Copy';
+				btn.classList.remove('copied');
+			}, COPIED_MS);
+		};
 	}
 
 	private drawThinking(step: number): void {

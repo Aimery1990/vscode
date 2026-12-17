@@ -33,8 +33,8 @@ import { PREFER_FIXED_CARDS_TEMPLATE_RULE, WORKFLOW_BUILD_GUIDANCE } from '../..
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
-import { AgentCentralProgressView } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal } from '../common/agentCentralWebChat.js';
+import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
@@ -3324,7 +3324,8 @@ export class CenteredChatWidget extends Disposable {
 				// UI-154: the summary line of the answer's steps (click: the step rows)
 				const savedProgress = msg.progress ? AgentCentralProgress.fromRecord(msg.progress) : undefined;
 				if (savedProgress) {
-					aiMsg.appendChild(new AgentCentralProgressView(savedProgress).element);
+					// UI-169: each step row has Copy (the complete original text of the step)
+					aiMsg.appendChild(new AgentCentralProgressView(savedProgress, this.stepRowCopy(savedProgress, () => msg.content, () => msg.fullTexts)).element);
 				}
 				const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
 				const mdString = new MarkdownString(msg.content || '...');
@@ -3707,6 +3708,14 @@ export class CenteredChatWidget extends Disposable {
 				this.switchSession(session.id);
 			};
 		}
+	}
+
+	/** UI-169 (ANYAG-0807): the Copy of the step rows of an answer (`content` / `fullTexts`: the answer as it is now). */
+	private stepRowCopy(progress: AgentCentralProgress, content: () => string, fullTexts: () => readonly IChatFullText[] | undefined): IAgentProgressRowCopy {
+		return {
+			rowText: i => progressRowCopyTexts(progress.toWeb(), content() ?? '', fullTexts())[i] ?? '',
+			write: text => this.clipboardService.writeText(text),
+		};
 	}
 
 	private async copyToClipboard(text: string, labelSpan?: HTMLElement): Promise<void> {
@@ -4842,7 +4851,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 		// UI-154: what the answer is doing right now (status line + step rows), above the answer text
 		const progress = new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS);
-		const progressView = new AgentCentralProgressView(progress);
+		// UI-169: each step row has Copy (what the answer has of that step so far, in full)
+		const progressView = new AgentCentralProgressView(progress, this.stepRowCopy(progress, () => fullResponseText, () => extras.fullTexts));
 		aiMsg.appendChild(progressView.element);
 		let progressFrame: number | null = null;
 		const updateProgress = () => {

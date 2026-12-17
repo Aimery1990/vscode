@@ -489,3 +489,23 @@ export function webChatCopyText(role: 'user' | 'assistant', content: string, ful
 	const full = webFullText(webSafeText(webImagePlaceholders(raw), home));
 	return full === shown ? undefined : full;
 }
+
+/**
+ * UI-169 (ANYAG-0807): what a step row's Copy copies (the same as the website's row Copy): its complete original text
+ * (a tool row: the whole tool call, its parameters and its result or error), else the row's words with the tool id.
+ */
+export function stepRowCopyText(row: { readonly label: string; readonly tool?: string; readonly full_text?: string }): string {
+	if (row.full_text) {
+		return row.full_text;
+	}
+	return row.tool && !row.label.includes(row.tool) ? `${row.label} (${row.tool})` : row.label;
+}
+
+/**
+ * UI-169: the Copy text of each step row of an answer on the computer (same order as the rows): the answer's tool
+ * blocks with their shortened texts put back in full, matched to the rows like the website's (nothing masked: it stays
+ * on this computer). `content` and `fullTexts` are the answer so far (a running answer: what is written yet).
+ */
+export function progressRowCopyTexts(progress: IWebChatProgress, content: string, fullTexts: readonly IChatFullText[] | undefined): string[] {
+	return webProgressWithFullTexts(progress, content, fullTexts, t => t).rows.map(stepRowCopyText);
+}

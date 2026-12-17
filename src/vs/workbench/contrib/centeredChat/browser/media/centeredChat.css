@@ -2236,6 +2236,59 @@ Streaming & Markdown Output Styles
 	font-variant-numeric: tabular-nums;
 }
 
+/* UI-169 (ANYAG-0807): each step row has a Copy at its end (the complete original text of the step; same look as the website's row Copy). Icon only; after a click it says "Copied" for 2 seconds. */
+.centered-chat-progress-copy {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 3px;
+	min-width: 20px;
+	height: 18px;
+	margin: -1px 0 -1px 2px;
+	padding: 0 3px;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--vscode-foreground, #cccccc);
+	font-size: 10px;
+	opacity: 0.45;
+	cursor: pointer;
+}
+
+.centered-chat-progress-row:hover .centered-chat-progress-copy {
+	opacity: 0.8;
+}
+
+.centered-chat-progress-copy:hover,
+.centered-chat-progress-copy:focus-visible,
+.centered-chat-progress-copy.copied {
+	opacity: 1;
+	background: rgba(255, 255, 255, 0.1);
+	border-color: rgba(255, 255, 255, 0.2);
+}
+
+.monaco-workbench.vs .centered-chat-progress-copy:hover,
+.monaco-workbench.vs .centered-chat-progress-copy:focus-visible,
+.monaco-workbench.vs .centered-chat-progress-copy.copied,
+.monaco-workbench.hc-light .centered-chat-progress-copy:hover,
+.monaco-workbench.hc-light .centered-chat-progress-copy.copied {
+	background: rgba(0, 0, 0, 0.06);
+	border-color: rgba(0, 0, 0, 0.16);
+}
+
+.centered-chat-progress-copy .codicon {
+	font-size: 12px;
+}
+
+.centered-chat-progress-copy-label {
+	display: none;
+}
+
+.centered-chat-progress-copy.copied .centered-chat-progress-copy-label {
+	display: inline;
+}
+
 .centered-chat-progress-thinking {
 	min-width: 0;
 	margin: 0 0 2px 14px;
