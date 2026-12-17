@@ -91,10 +91,29 @@ function codeOfTicketId(segment: string): string | undefined {
 	return m ? m[1].toLowerCase() : undefined;
 }
 
+/** CI-180: `/c:/x` (the path of a Windows file:// URI) -> `c:/x`; other paths are returned as they are. */
+function withoutSlashBeforeDrive(p: string): string {
+	return /^\/[a-zA-Z]:([\\/]|$)/.test(p) ? p.slice(1) : p;
+}
+
+/**
+ * CI-180: one spelling of a file path, for comparing: `file:///c%3A/x`, `/c:/x`, `C:\x\` -> `c:/x` (Windows paths: `/`
+ * separators and no case, as Windows ignores case); macOS / Linux paths only lose a trailing separator.
+ */
+export function comparablePath(raw: string): string {
+	let p = raw.trim().replace(/^file:\/\//, '');
+	try { p = decodeURIComponent(p); } catch { /* keep */ }
+	p = withoutSlashBeforeDrive(p);
+	if (/^[a-zA-Z]:([\\/]|$)/.test(p) || p.startsWith('\\\\')) {
+		return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+	}
+	return p.replace(/[/\\]+$/, '');
+}
+
 function plainPath(raw: string): string | undefined {
 	let p = raw.trim().replace(/^file:\/\//, '');
 	try { p = decodeURIComponent(p); } catch { /* keep */ }
-	p = p.replace(/[/\\]+$/, '');
+	p = withoutSlashBeforeDrive(p).replace(/[/\\]+$/, '');
 	return p.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(p) ? p : undefined;
 }
 
@@ -115,7 +134,7 @@ export function otherWorkspaceProblem(ctx: IAiAgentGuardContext, toolId: string,
 	if (code) {
 		for (const key of TICKET_REF_ARGS) {
 			for (const ref of texts(args[key])) {
-				if (ref.startsWith('/') && plainPath(ref)) {
+				if (plainPath(ref)) {
 					continue; // a folder path: checked below
 				}
 				const other = ref.split(/[/\\]/).filter(Boolean).map(codeOfTicketId).find(c => c && c !== code);
@@ -206,7 +225,7 @@ export function workflowFolderOf(raw: unknown): string | undefined {
 	}
 	let p = text.replace(/^file:\/\//, '');
 	try { p = decodeURIComponent(p); } catch { /* keep */ }
-	p = p.replace(/[/\\]+$/, '').replace(/[/\\]\.agents[/\\]workflow_flowchart\.json$/, '');
+	p = withoutSlashBeforeDrive(p).replace(/[/\\]+$/, '').replace(/[/\\]\.agents[/\\]workflow_flowchart\.json$/, '');
 	return p.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(p) ? p : undefined;
 }
 
@@ -292,8 +311,8 @@ function ownCardWriteProblem(ctx: IAiAgentGuardContext, toolId: string, args: Re
 }
 
 function isInside(folder: string, root: string): boolean {
-	const f = folder.replace(/[/\\]+$/, '');
-	const r = root.replace(/[/\\]+$/, '');
+	const f = comparablePath(folder);
+	const r = comparablePath(root);
 	return f === r || f.startsWith(`${r}/`) || f.startsWith(`${r}\\`);
 }
 
@@ -307,7 +326,7 @@ function workspaceArgProblem(ctx: IAiAgentGuardContext, args: Record<string, unk
 	try { decoded = decodeURIComponent(v); } catch { /* keep */ }
 	const code = (ctx.workspaceCode || '').toLowerCase();
 	const ok = (code && (decoded.toLowerCase() === code || decoded.toLowerCase() === `${code}-0000`))
-		|| (ctx.workspaceFolder && decoded === ctx.workspaceFolder.replace(/[/\\]+$/, ''));
+		|| (ctx.workspaceFolder && comparablePath(decoded) === comparablePath(ctx.workspaceFolder));
 	return ok ? undefined : `Not run: this AI Agent may only change ${what} of its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode})` : ''}, not '${raw}'.`;
 }
 
@@ -363,7 +382,7 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 				return undefined;
 			}
 			const target = texts(args.target_path)[0] || '';
-			const folder = target.startsWith('/') ? target : (ctx.workspaceFolder ? `${ctx.workspaceFolder.replace(/[/\\]+$/, '')}/${target}` : target);
+			const folder = plainPath(target) ?? (ctx.workspaceFolder ? `${ctx.workspaceFolder.replace(/[/\\]+$/, '')}/${target}` : target);
 			if (ctx.scope === 'ticket' || !ctx.ticketFolder || !isInside(folder, ctx.ticketFolder)) {
 				return outside(`creating a ticket at '${target || '/'}'`);
 			}

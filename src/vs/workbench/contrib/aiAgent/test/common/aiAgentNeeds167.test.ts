@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { aiAgentCardNameUses, aiAgentNeededPermissions, aiAgentPermissionProblem, goalChangeNotDone } from '../../common/aiAgentNeeds.js';
-import { checkAiAgentToolCall, IAiAgentGuardContext, otherWorkspaceProblem, withOwnWorkspace } from '../../common/aiAgentGuard.js';
+import { checkAiAgentToolCall, comparablePath, IAiAgentGuardContext, otherWorkspaceProblem, withOwnWorkspace } from '../../common/aiAgentGuard.js';
 import { summarizePermissions } from '../../common/aiAgentToolGroups.js';
 import { checkWorkflowGraph, isFailLinkLabel } from '../../../workflowsManager/common/workflowAiCanvas.js';
 import { canIgnoreError, classifyStepFailure, stepFailureOutcome } from '../../../customModules/common/ignoreError.js';
@@ -118,6 +118,18 @@ suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 		// unknown own workspace: nothing limited here
 		assert.strictEqual(otherWorkspaceProblem(ctx({ workspaceCode: undefined, workspaceFolder: undefined }), 'anyagent_get_ticket_data', { ticket_id: 'ANYAG-0012' }), undefined);
 		assert.strictEqual(summarizePermissions(['tickets.read', 'workspaces.read']), 'Tickets: read \u00b7 Use other workspaces');
+	});
+
+	test('CI-180 own workspace on Windows: file URIs, backslashes and letter case', async () => {
+		assert.strictEqual(comparablePath('file:///c%3A/Spaces/DEMOW/'), 'c:/spaces/demow');
+		assert.strictEqual(comparablePath('/C:/Spaces/DEMOW'), 'c:/spaces/demow');
+		assert.strictEqual(comparablePath('C:\\Spaces\\DEMOW\\'), 'c:/spaces/demow');
+		assert.strictEqual(comparablePath('/spaces/DEMOW/'), '/spaces/DEMOW');
+		const win = ctx({ workspaceFolder: 'c:\\Spaces\\DEMOW' });
+		assert.strictEqual(await checkAiAgentToolCall(win, 'GET_TICKETS', { workspace_uri: 'file:///c%3A/Spaces/DEMOW', path: 'C:\\Spaces\\DEMOW\\DEMOW-0049' }), undefined);
+		assert.strictEqual(await checkAiAgentToolCall(win, 'anyagent_list_custom_modules', { workspace_id: 'C:\\spaces\\demow' }), undefined);
+		assert.match((await checkAiAgentToolCall(win, 'GET_TICKETS', { workspace_uri: 'file:///c%3A/Spaces/DEMOW', path: 'C:\\Spaces\\AIMER' }))!, /the folder 'C:\\Spaces\\AIMER'/);
+		assert.match((await checkAiAgentToolCall(win, 'anyagent_list_custom_modules', { workspace_id: 'file:///d%3A/Other' }))!, /another workspace/);
 	});
 
 	test('own workspace filled in when the model leaves it out', () => {
