@@ -7,6 +7,9 @@
 #     sign-in screen, Workspaces, Agent Central, Market, no renderer errors), upload the screenshots
 #   - uninstall silently and check the app folder and the uninstall entry are gone
 # The installer is NOT code signed: Windows SmartScreen shows "Windows protected your PC" -> "More info" -> "Run anyway".
+# Every run step goes through build/win32/anyagent-ci-step.ps1: on failure the last 80 lines of its output go to the job
+# summary and become ::error annotations (readable without access to the job logs); the smoke check's RESULT line
+# becomes a ::notice annotation.
 # Runs by hand (workflow_dispatch) or on a push to the windows-port branch.
 
 name: AnyAgent Windows installer
@@ -59,25 +62,31 @@ jobs:
       - name: Install build dependencies
         working-directory: build
         run: |
-          for ($i = 1; $i -le 5; $i++) {
-            npm ci
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 5) { throw "npm ci (build) failed after 5 attempts" }
-            Write-Host "npm ci failed ($i), retrying"; Start-Sleep -Seconds 5
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Install build dependencies' -Command {
+            for ($i = 1; $i -le 5; $i++) {
+              npm ci
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($i -eq 5) { throw "npm ci (build) failed after 5 attempts" }
+              Write-Host "npm ci failed ($i), retrying"; Start-Sleep -Seconds 5
+            }
           }
+
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install dependencies (native modules are built for Electron on Windows here)
         run: |
-          node build/npm/preinstall.ts
-          if ($LASTEXITCODE -ne 0) { throw "preinstall failed" }
-          for ($i = 1; $i -le 5; $i++) {
-            npm ci
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 5) { throw "npm ci failed after 5 attempts" }
-            Write-Host "npm ci failed ($i), retrying"; Start-Sleep -Seconds 5
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Install dependencies native modules are built for Electron on Windows here' -Command {
+            node build/npm/preinstall.ts
+            if ($LASTEXITCODE -ne 0) { throw "preinstall failed" }
+            for ($i = 1; $i -le 5; $i++) {
+              npm ci
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($i -eq 5) { throw "npm ci failed after 5 attempts" }
+              Write-Host "npm ci failed ($i), retrying"; Start-Sleep -Seconds 5
+            }
           }
+
         env:
           npm_config_arch: ${{ env.NPM_ARCH }}
           npm_config_foreground_scripts: 'true'
@@ -88,9 +97,12 @@ jobs:
 
       - name: Download built-in extensions
         run: |
-          New-Item -ItemType Directory -Force .build | Out-Null
-          node build/lib/builtInExtensions.ts
-          if ($LASTEXITCODE -ne 0) { throw "built-in extensions download failed" }
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Download built-in extensions' -Command {
+            New-Item -ItemType Directory -Force .build | Out-Null
+            node build/lib/builtInExtensions.ts
+            if ($LASTEXITCODE -ne 0) { throw "built-in extensions download failed" }
+          }
+
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -98,37 +110,46 @@ jobs:
         # the packaging step removes old signatures of bundled .node / .exe files with `signtool remove` before
         # stamping AnyAgent's version info on them
         run: |
-          $st = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $st) { throw "signtool.exe not found" }
-          Write-Host "signtool: $($st.FullName)"
-          $st.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Put signtool.exe Windows SDK on PATH' -Command {
+            $st = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $st) { throw "signtool.exe not found" }
+            Write-Host "signtool: $($st.FullName)"
+            $st.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
 
       - name: Compile and package the app (${{ env.GULP_TASK }})
         run: |
-          npm run gulp $env:GULP_TASK
-          if ($LASTEXITCODE -ne 0) { throw "gulp $env:GULP_TASK failed" }
-          npm run gulp vscode-win32-x64-inno-updater
-          if ($LASTEXITCODE -ne 0) { throw "gulp vscode-win32-x64-inno-updater failed" }
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Compile and package the app' -Command {
+            npm run gulp $env:GULP_TASK
+            if ($LASTEXITCODE -ne 0) { throw "gulp $env:GULP_TASK failed" }
+            npm run gulp vscode-win32-x64-inno-updater
+            if ($LASTEXITCODE -ne 0) { throw "gulp vscode-win32-x64-inno-updater failed" }
+          }
+
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check the packaged app
         run: |
-          $app = Join-Path (Split-Path $PWD -Parent) 'VSCode-win32-x64'
-          Get-ChildItem $app | Format-Table Name, Length
-          if (-not (Test-Path (Join-Path $app 'Any Agent.exe'))) { throw "Any Agent.exe missing" }
-          if (-not (Test-Path (Join-Path $app 'bin\anyagent.cmd'))) { throw "bin\anyagent.cmd missing" }
-          $v = (Get-Item (Join-Path $app 'Any Agent.exe')).VersionInfo
-          Write-Host "ProductName=$($v.ProductName) CompanyName=$($v.CompanyName) FileVersion=$($v.FileVersion)"
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Check the packaged app' -Command {
+            $app = Join-Path (Split-Path $PWD -Parent) 'VSCode-win32-x64'
+            Get-ChildItem $app | Format-Table Name, Length | Out-String -Width 200
+            if (-not (Test-Path (Join-Path $app 'Any Agent.exe'))) { throw "Any Agent.exe missing" }
+            if (-not (Test-Path (Join-Path $app 'bin\anyagent.cmd'))) { throw "bin\anyagent.cmd missing" }
+            $v = (Get-Item (Join-Path $app 'Any Agent.exe')).VersionInfo
+            Write-Host "ProductName=$($v.ProductName) CompanyName=$($v.CompanyName) FileVersion=$($v.FileVersion)"
+          }
 
       - name: Build the installer (Inno Setup, user setup)
         run: |
-          npm run gulp vscode-win32-x64-user-setup
-          if ($LASTEXITCODE -ne 0) { throw "gulp vscode-win32-x64-user-setup failed" }
-          $version = node -p "require('./package.json').version"
-          New-Item -ItemType Directory -Force .build\win32\out | Out-Null
-          Move-Item .build\win32-x64\user-setup\AnyAgentSetup.exe ".build\win32\out\AnyAgentUserSetup-x64-$version.exe"
-          Get-ChildItem .build\win32\out | Format-Table Name, Length
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Build the installer Inno Setup, user setup' -Command {
+            npm run gulp vscode-win32-x64-user-setup
+            if ($LASTEXITCODE -ne 0) { throw "gulp vscode-win32-x64-user-setup failed" }
+            $version = node -p "require('./package.json').version"
+            New-Item -ItemType Directory -Force .build\win32\out | Out-Null
+            Move-Item .build\win32-x64\user-setup\AnyAgentSetup.exe ".build\win32\out\AnyAgentUserSetup-x64-$version.exe"
+            Get-ChildItem .build\win32\out | Format-Table Name, Length | Out-String -Width 200
+          }
 
       - name: Upload the installer
         uses: actions/upload-artifact@v7
@@ -152,6 +173,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/anyagent-windows-smoke.mts
+            build/win32/anyagent-ci-step.ps1
             package.json
             .nvmrc
           sparse-checkout-cone-mode: false
@@ -169,30 +191,37 @@ jobs:
 
       - name: Install silently (current user, no admin)
         run: |
-          $setup = Get-ChildItem pkg\*.exe | Select-Object -First 1
-          Write-Host "installer: $($setup.Name) ($([math]::Round($setup.Length / 1MB)) MB)"
-          $p = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode', "/LOG=$env:RUNNER_TEMP\install.log" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install.log" -Tail 60; throw "installer exit code $($p.ExitCode)" }
-          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Any Agent'
-          if (-not (Test-Path (Join-Path $dir 'Any Agent.exe'))) { Get-Content "$env:RUNNER_TEMP\install.log" -Tail 60; throw "Any Agent.exe not installed in $dir" }
-          $un = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Get-ItemProperty | Where-Object { $_.DisplayName -like 'Any Agent*' }
-          if (-not $un) { throw "no uninstall entry for Any Agent" }
-          Write-Host "uninstall entry: $($un.DisplayName) / $($un.Publisher) / $($un.PSChildName)"
-          $ver = & (Join-Path $dir 'bin\anyagent.cmd') --version
-          Write-Host "anyagent --version: $ver"
-          if (-not $ver) { throw "anyagent --version printed nothing" }
-          "APP_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Install silently current user, no admin' -Command {
+            $setup = Get-ChildItem pkg\*.exe | Select-Object -First 1
+            Write-Host "installer: $($setup.Name) ($([math]::Round($setup.Length / 1MB)) MB)"
+            $p = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode', "/LOG=$env:RUNNER_TEMP\install.log" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install.log" -Tail 60; throw "installer exit code $($p.ExitCode)" }
+            $dir = Join-Path $env:LOCALAPPDATA 'Programs\Any Agent'
+            if (-not (Test-Path (Join-Path $dir 'Any Agent.exe'))) { Get-Content "$env:RUNNER_TEMP\install.log" -Tail 60; throw "Any Agent.exe not installed in $dir" }
+            $un = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Get-ItemProperty | Where-Object { $_.DisplayName -like 'Any Agent*' }
+            if (-not $un) { throw "no uninstall entry for Any Agent" }
+            Write-Host "uninstall entry: $($un.DisplayName) / $($un.Publisher) / $($un.PSChildName)"
+            $ver = & (Join-Path $dir 'bin\anyagent.cmd') --version
+            Write-Host "anyagent --version: $ver"
+            if (-not $ver) { throw "anyagent --version printed nothing" }
+            "APP_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
 
       - name: Install playwright-core (same version as the repo)
         run: |
-          $pw = node -p "require('./package.json').devDependencies['playwright-core']"
-          npm install --no-save --prefix "$env:RUNNER_TEMP\pw" "playwright-core@$pw"
-          '{}' | Out-File -FilePath "$env:RUNNER_TEMP\pw\package.json" -Encoding ascii
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Install playwright-core same version as the repo' -Command {
+            $pw = node -p "require('./package.json').devDependencies['playwright-core']"
+            npm install --no-save --prefix "$env:RUNNER_TEMP\pw" "playwright-core@$pw"
+            '{}' | Out-File -FilePath "$env:RUNNER_TEMP\pw\package.json" -Encoding ascii
+          }
 
       - name: Start the app and smoke check
         run: |
-          node scripts/anyagent-windows-smoke.mts --bin "$env:APP_DIR\Any Agent.exe" --out "$env:RUNNER_TEMP\smoke"
-          if ($LASTEXITCODE -ne 0) { throw "smoke check failed" }
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Start the app and smoke check' -NoticePattern '^RESULT ' -Command {
+            node scripts/anyagent-windows-smoke.mts --bin "$env:APP_DIR\Any Agent.exe" --out "$env:RUNNER_TEMP\smoke"
+            if ($LASTEXITCODE -ne 0) { throw "smoke check failed" }
+          }
+
         env:
           ANYAG_PLAYWRIGHT_DIR: ${{ runner.temp }}/pw
 
@@ -206,15 +235,17 @@ jobs:
 
       - name: Uninstall silently and check it is gone
         run: |
-          Get-Process -Name 'Any Agent' -ErrorAction SilentlyContinue | Stop-Process -Force
-          Start-Sleep -Seconds 3
-          $unins = Get-ChildItem "$env:APP_DIR\unins*.exe" | Select-Object -First 1
-          if (-not $unins) { throw "uninstaller not found" }
-          $p = Start-Process -FilePath $unins.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "uninstaller exit code $($p.ExitCode)" }
-          # the uninstaller finishes in a copy of itself: wait for the folder to go
-          for ($i = 0; $i -lt 30 -and (Test-Path "$env:APP_DIR\Any Agent.exe"); $i++) { Start-Sleep -Seconds 2 }
-          if (Test-Path "$env:APP_DIR\Any Agent.exe") { throw "Any Agent.exe is still there" }
-          $un = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Get-ItemProperty | Where-Object { $_.DisplayName -like 'Any Agent*' }
-          if ($un) { throw "the uninstall entry is still there" }
-          Write-Host "removed"
+          & "$env:GITHUB_WORKSPACE/build/win32/anyagent-ci-step.ps1" -Name 'Uninstall silently and check it is gone' -Command {
+            Get-Process -Name 'Any Agent' -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 3
+            $unins = Get-ChildItem "$env:APP_DIR\unins*.exe" | Select-Object -First 1
+            if (-not $unins) { throw "uninstaller not found" }
+            $p = Start-Process -FilePath $unins.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "uninstaller exit code $($p.ExitCode)" }
+            # the uninstaller finishes in a copy of itself: wait for the folder to go
+            for ($i = 0; $i -lt 30 -and (Test-Path "$env:APP_DIR\Any Agent.exe"); $i++) { Start-Sleep -Seconds 2 }
+            if (Test-Path "$env:APP_DIR\Any Agent.exe") { throw "Any Agent.exe is still there" }
+            $un = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Get-ItemProperty | Where-Object { $_.DisplayName -like 'Any Agent*' }
+            if ($un) { throw "the uninstall entry is still there" }
+            Write-Host "removed"
+          }
