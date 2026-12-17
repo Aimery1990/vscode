@@ -70,6 +70,7 @@
     "export-policy-data": "node build/lib/policies/exportPolicyData.ts",
     "web": "echo 'npm run web' is replaced by './scripts/code-server' or './scripts/code-web'",
     "compile-cli": "npm run gulp compile-cli",
+    "package-mac": "bash build/darwin/anyagent-package.sh",
     "compile-web": "npm run gulp compile-web",
     "serve-out-rspack": "cd build/rspack && npx rspack serve --config rspack.serve-out.config.mts",
     "watch-web": "npm run gulp watch-web",

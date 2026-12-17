@@ -687,8 +687,9 @@ export class CodeApplication extends Disposable {
 			app.setAppUserModelId(win32AppUserModelId);
 		}
 
-		// Explicitly set macOS Dock icon to ensure AnyAgent logo is displayed immediately
-		if (isMacintosh && app.dock) {
+		// Explicitly set macOS Dock icon to ensure AnyAgent logo is displayed immediately. Only when running from sources
+		// (the dev Electron binary has its own icon); a packaged .app shows the icon of its bundle (CI-181).
+		if (isMacintosh && app.dock && !this.environmentMainService.isBuilt) {
 			try {
 				const iconPng = join(this.environmentMainService.appRoot, 'resources/darwin/code.png');
 				if (existsSync(iconPng)) {

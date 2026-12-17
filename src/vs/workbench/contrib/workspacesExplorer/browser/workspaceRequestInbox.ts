@@ -17,7 +17,7 @@ import { IStorageService, StorageScope } from '../../../../platform/storage/comm
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
-import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
+import { allowsAnyAgentAutotestHooks, IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { ANYAGENT_GLOBAL_DATA_PATH_KEY, AnyAgentGlobalSubfolder, getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { describeWorkspaceRequestPass, IWorkspaceRequestAddOutcome, IWorkspaceRequestRecord, processWorkspaceRequestInbox, WORKSPACE_REQUEST_SETTLE_MS, WORKSPACE_REQUESTS_PROCESSED_FOLDER } from '../common/workspaceRequests.js';
@@ -82,7 +82,7 @@ export class WorkspaceRequestInboxService extends Disposable implements IWorkspa
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService
 	) {
 		super();
-		this._noWatch = !environmentService.isBuilt && !!processEnv[ANYAGENT_AUTOTEST_NO_INBOX_WATCH_ENV];
+		this._noWatch = allowsAnyAgentAutotestHooks(environmentService) && !!processEnv[ANYAGENT_AUTOTEST_NO_INBOX_WATCH_ENV];
 	}
 
 	getInboxFolder(): URI {

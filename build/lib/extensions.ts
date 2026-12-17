@@ -481,7 +481,10 @@ export function packageCopilotExtensionStream(disableMangle: boolean): Stream {
 	);
 
 	const productionDependencies = getProductionDependencies('extensions/copilot');
-	const dependenciesSrc = productionDependencies.map(d => path.relative(root, d)).map(d => [`${d}/**`, `!${d}/**/{test,tests}/**`]).flat();
+	// AnyAgent (CI-181): the copilot postinstall (run while the extension is bundled) deletes the runtime marker
+	// `@github/copilot/shims.txt`; the glob may already have listed it, which fails a local build with ENOENT. The
+	// marker is written again at runtime, so it is never packaged.
+	const dependenciesSrc = productionDependencies.map(d => path.relative(root, d)).map(d => [`${d}/**`, `!${d}/**/{test,tests}/**`]).flat().concat('!extensions/copilot/node_modules/@github/copilot/shims.txt');
 
 	return es.merge(
 		localExtensionsStream,

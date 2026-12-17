@@ -60,13 +60,12 @@ export class GoogleOAuthService {
 
 	private loadConfig(): GoogleOAuthConfig {
 		try {
-			const workspaceFolders = vscode.workspace.workspaceFolders;
-			const rootPath = workspaceFolders && workspaceFolders.length > 0 ? workspaceFolders[0].uri.fsPath : undefined;
-
+			// CI-181: the config sits in <app root>/resources/auth/ both when running from sources (the desktop repo) and
+			// in a packaged app (copied into the bundle at build time). Never read it from an opened workspace folder.
 			const possiblePaths = [
+				vscode.env.appRoot ? path.join(vscode.env.appRoot, 'resources', 'auth', 'auth_providers.json') : '',
 				path.join(__dirname, '..', '..', '..', 'resources', 'auth', 'auth_providers.json'),
-				path.join(__dirname, '..', '..', 'resources', 'auth', 'auth_providers.json'),
-				rootPath ? path.join(rootPath, 'resources', 'auth', 'auth_providers.json') : ''
+				path.join(__dirname, '..', '..', 'resources', 'auth', 'auth_providers.json')
 			];
 
 			for (const p of possiblePaths) {
