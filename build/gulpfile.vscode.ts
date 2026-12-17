@@ -421,12 +421,24 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 				'node_modules/zod/**'
 			], 'node_modules.asar'));
 
+		// AnyAgent (CI-181): the sign-in providers config (Google OAuth desktop client) is not in git. When the build
+		// machine has it (ANYAGENT_AUTH_PROVIDERS_FILE, else resources/auth/auth_providers.json) it is copied into the
+		// app as resources/auth/auth_providers.json, where the google-authentication extension looks for it.
+		const anyagentAuthConfigFile = process.env['ANYAGENT_AUTH_PROVIDERS_FILE'] || path.join(root, 'resources', 'auth', 'auth_providers.json');
+		const anyagentAuthConfig = fs.existsSync(anyagentAuthConfigFile)
+			? gulp.src(anyagentAuthConfigFile).pipe(rename('resources/auth/auth_providers.json'))
+			: es.readArray([]);
+		if (!fs.existsSync(anyagentAuthConfigFile)) {
+			console.warn(`[AnyAgent] No sign-in config at ${anyagentAuthConfigFile}: the packaged app has no Google sign-in client.`);
+		}
+
 		const mergeStreams = [
 			packageJsonStream,
 			productJsonStream,
 			license,
 			api,
 			telemetry,
+			anyagentAuthConfig,
 			sources,
 			deps
 		];
