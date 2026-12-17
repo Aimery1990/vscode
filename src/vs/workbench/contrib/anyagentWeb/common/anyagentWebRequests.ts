@@ -272,6 +272,22 @@ export interface IAnyAgentWebCountPill {
 	problems?: string;
 	total?: string;
 	tooltip: string;
+	/**
+	 * UI-170 (ANYAG-0811): the problem tickets below (failing or Blocked / Error category), in tree order, for the list a
+	 * click on the red number opens; at most 50 (PROBLEM_LIST_CAP). `ancestors`: the ticket IDs from the workspace
+	 * down to the ticket's parent, so the website can load and expand the path.
+	 */
+	problem_list?: IAnyAgentWebProblemTicket[];
+}
+
+export interface IAnyAgentWebProblemTicket {
+	ticket_id: string;
+	title: string;
+	reason: string;
+	kind: 'failing' | 'blocked';
+	status?: string;
+	status_category?: string;
+	ancestors: string[];
 }
 
 const TREE_LINE = /^(\s*(?:[\u2502 ]   )*)[\u251c\u2514]\u2500\u2500 \[[^\]]*\] (\S+) \[([^\]]*)\] (.*) \(Status: (.*?)(?:, (\d+) sub-items)?\)(?: \[CURRENT FOCUS\])?$/;

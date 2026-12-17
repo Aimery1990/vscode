@@ -6,6 +6,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IStatusFilter } from './ticketVisibility.js';
+import { CanonicalStatusCategory } from './workspacesExplorer.js';
 import { ChildCountMode, CHILD_COUNT_MODES, isSubtreeNodeVisible, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary } from './ticketSubtreeCount.js';
 
 /**
@@ -327,6 +328,9 @@ function describeRunFailure(status: string | undefined, lastRun: ITicketLastRunR
 /** A failing descendant as listed in an ancestor's tooltip. */
 export interface IFailingDescendant {
 	readonly label: string;
+	/** UI-170: the ticket ID and title, so tooltips always name the ID. */
+	readonly ticketId?: string;
+	readonly title?: string;
 	readonly reasons: readonly string[];
 	/** The ticket's own status is filtered out (UI-35: ancestors no longer matter). */
 	readonly hiddenByFilter: boolean;
@@ -335,6 +339,9 @@ export interface IFailingDescendant {
 /** A descendant whose status belongs to the Blocked category (UI-34), as listed in an ancestor's tooltip. */
 export interface IBlockedDescendant {
 	readonly label: string;
+	/** UI-170: the ticket ID and title, so tooltips always name the ID. */
+	readonly ticketId?: string;
+	readonly title?: string;
 	/** The ticket's status name (e.g. `Blocked`, `Waiting`). */
 	readonly status?: string;
 	readonly hiddenByFilter: boolean;
@@ -371,11 +378,12 @@ export function collectFailingDescendants(summary: ITicketSubtreeSummary, hidden
 			}
 			// UI-35: only the ticket's own status decides; a non-matching ancestor no longer hides it
 			const hiddenHere = !isSubtreeNodeVisible(node, hidden, includeRemoved);
+			const names = problemTicketNames(node);
 			if (node.failure) {
-				failing.push({ label: node.label || 'Untitled ticket', reasons: node.failure.reasons, hiddenByFilter: hiddenHere });
+				failing.push({ label: node.label || 'Untitled ticket', ...names, reasons: node.failure.reasons, hiddenByFilter: hiddenHere });
 			}
 			if (isBlockedSubtreeNode(node)) {
-				blocked.push({ label: node.label || 'Untitled ticket', status: node.status, hiddenByFilter: hiddenHere });
+				blocked.push({ label: node.label || 'Untitled ticket', ...names, status: node.status, hiddenByFilter: hiddenHere });
 			}
 			visit(node.children);
 		}
@@ -390,7 +398,7 @@ export function describeFailingBelow(summary: IFailingSummary, cap = FAILING_TOO
 	if (count === 0) {
 		return undefined;
 	}
-	const lines = summary.failing.slice(0, cap).map(f => `• ${f.label}${f.reasons.length ? ` — ${f.reasons[0]}` : ''}${f.hiddenByFilter ? ' (hidden by status filter)' : ''}`);
+	const lines = summary.failing.slice(0, cap).map(f => `• ${tooltipName(f)}${f.reasons.length ? ` — ${f.reasons[0]}` : ''}${f.hiddenByFilter ? ' (hidden by status filter)' : ''}`);
 	if (count > cap) {
 		lines.push(`… and ${count - cap} more`);
 	}
@@ -403,7 +411,7 @@ export function describeBlockedBelow(summary: IFailingSummary, cap = FAILING_TOO
 	if (blocked.length === 0) {
 		return undefined;
 	}
-	const lines = blocked.slice(0, cap).map(b => `• ${b.label}${b.status ? ` — Status: ${b.status.trim()}` : ''}${b.hiddenByFilter ? ' (hidden by status filter)' : ''}`);
+	const lines = blocked.slice(0, cap).map(b => `• ${tooltipName(b)}${b.status ? ` — Status: ${b.status.trim()}` : ''}${b.hiddenByFilter ? ' (hidden by status filter)' : ''}`);
 	if (blocked.length > cap) {
 		lines.push(`… and ${blocked.length - cap} more`);
 	}
@@ -414,6 +422,132 @@ export function describeBlockedBelow(summary: IFailingSummary, cap = FAILING_TOO
 export function describeProblemsBelow(summary: IFailingSummary, cap = FAILING_TOOLTIP_CAP): string | undefined {
 	const parts = [describeFailingBelow(summary, cap), describeBlockedBelow(summary, cap)].filter((p): p is string => !!p);
 	return parts.length ? parts.join('\n\n') : undefined;
+}
+
+/** UI-170: the ticket ID (the folder name when ticket.md has none) and the title when it differs from the ID. */
+function problemTicketNames(node: ITicketSubtreeNode): { ticketId?: string; title?: string } {
+	const ticketId = node.ticketId || node.resource?.path.split('/').filter(Boolean).pop() || undefined;
+	const title = node.title && node.title !== ticketId ? node.title : undefined;
+	return ticketId ? (title ? { ticketId, title } : { ticketId }) : {};
+}
+
+/** UI-170: "ANYAG-0123 Login" in tooltips: the ID always first (the label is used for old callers without an ID). */
+function tooltipName(item: { readonly label: string; readonly ticketId?: string; readonly title?: string }): string {
+	if (!item.ticketId) {
+		return item.label;
+	}
+	return item.title ? `${item.ticketId} ${item.title}` : item.ticketId;
+}
+
+// --- UI-170: the list behind the red problem count ---
+
+/** One problem ticket below a folder, as the list opened from the red number shows it. */
+export interface IProblemTicketItem {
+	/** The ticket folder (undefined only for nodes without a resource, which cannot be opened). */
+	readonly resource?: URI;
+	readonly ticketId: string;
+	/** '' when the ticket has no title of its own. */
+	readonly title: string;
+	readonly type?: string;
+	readonly status?: string;
+	readonly category?: CanonicalStatusCategory;
+	/** `failing` wins when the ticket both fails and is blocked. */
+	readonly kind: 'failing' | 'blocked';
+	/** One plain sentence: "Last run failed: Result is empty", "Blocked", "Error (status: Crashed)". */
+	readonly reason: string;
+	/** The ticket's own status is hidden by the status filter (the tree does not show it now). */
+	readonly hiddenByFilter: boolean;
+}
+
+/** Plain note for a problem ticket the status filter hides. */
+export const PROBLEM_HIDDEN_BY_FILTER_NOTE = 'Hidden by your status filter';
+
+/**
+ * UI-170: every problem ticket (failing or Blocked / Error category, see {@link isProblemSubtreeNode}) below a
+ * summarized folder, in tree order, each listed once. Same rules as the count: problems count whatever the status
+ * filter (flagged `hiddenByFilter`); removed tickets and their sub-trees are skipped unless "show removed items" is on.
+ */
+export function listProblemTickets(summary: ITicketSubtreeSummary, hidden: IStatusFilter, includeRemoved: boolean): IProblemTicketItem[] {
+	const out: IProblemTicketItem[] = [];
+	const visit = (nodes: readonly ITicketSubtreeNode[]) => {
+		for (const node of nodes) {
+			if (node.removed && !includeRemoved) {
+				continue;
+			}
+			if (isProblemSubtreeNode(node)) {
+				const names = problemTicketNames(node);
+				out.push({
+					...(node.resource ? { resource: node.resource } : {}),
+					ticketId: names.ticketId || node.label || 'Untitled ticket',
+					title: names.title ?? '',
+					...(node.type ? { type: node.type } : {}),
+					...(node.status ? { status: node.status } : {}),
+					...(node.category ? { category: node.category } : {}),
+					kind: node.failure ? 'failing' : 'blocked',
+					reason: describeProblemReason(node),
+					hiddenByFilter: !isSubtreeNodeVisible(node, hidden, includeRemoved)
+				});
+			}
+			visit(node.children);
+		}
+	};
+	visit(summary.children);
+	return out;
+}
+
+/**
+ * UI-170: why a ticket is a problem, in one short plain sentence. A failed last run names its error (or the component
+ * that failed); a failing ticket that is also blocked says so; a blocked one names its status when it is not simply
+ * "Blocked".
+ */
+export function describeProblemReason(node: ITicketSubtreeNode): string {
+	const blockedText = (): string => {
+		const status = node.status?.trim();
+		const word = node.category === 'Error' ? 'Error' : 'Blocked';
+		return status && status.toLowerCase() !== word.toLowerCase() ? `${word} (status: ${status})` : word;
+	};
+	if (!node.failure) {
+		return isBlockedSubtreeNode(node) ? blockedText() : '';
+	}
+	let reason: string;
+	const run = node.lastRun;
+	if (run && isFailedRunRecord(run) && !run.dismissedAt) {
+		reason = run.error
+			? `Last run failed: ${truncate(run.error, 100)}`
+			: run.failedStep ? `Last run failed: component '${run.failedStep}' failed` : 'Last run failed';
+	} else {
+		reason = node.failure.reasons[0] ?? 'Last run failed';
+	}
+	return isBlockedSubtreeNode(node) ? `${reason} · also ${blockedText()}` : reason;
+}
+
+/** UI-170: one line per item for a list / screen reader: "ANYAG-0003 Fix login — Last run failed: … (Hidden by your status filter)". */
+export function describeProblemListItem(item: IProblemTicketItem): string {
+	return `${item.ticketId}${item.title ? ` ${item.title}` : ''} — ${item.reason}${item.hiddenByFilter ? ` (${PROBLEM_HIDDEN_BY_FILTER_NOTE})` : ''}`;
+}
+
+/** UI-170: the heading of the list: "2 problem tickets below Components Issues (1 hidden by your status filter)". */
+export function describeProblemListHeading(items: readonly IProblemTicketItem[], scopeName: string): string {
+	const hidden = items.filter(i => i.hiddenByFilter).length;
+	const what = `${items.length} problem ticket${items.length === 1 ? '' : 's'} below ${scopeName}`;
+	return hidden > 0 ? `${what} (${hidden} hidden by your status filter)` : what;
+}
+
+/** UI-170: the last line of the red count's tooltip. */
+export const PROBLEM_LIST_HINT = 'Click the red number to list them and go to one';
+
+/** UI-170: how many tickets the list shows before "... and N more". */
+export const PROBLEM_LIST_CAP = 50;
+
+/** UI-170: the note while a ticket the status filter hides is shown for now. */
+export function describeRevealedDespiteFilter(ticketId: string, status: string | undefined): string {
+	const what = status?.trim() ? `${status.trim()} tickets` : 'this ticket';
+	return `${ticketId} is shown for now: your status filter hides ${what}. Your filter is not changed.`;
+}
+
+/** UI-170: the bar above the tree in "Show only these" mode. */
+export function describeProblemOnlyBar(count: number, scopeName: string): string {
+	return `Showing problem tickets only: ${count} below ${scopeName}`;
 }
 
 // --- problem / total fraction in the count pill (UI-32, UI-34) ---

@@ -90,6 +90,26 @@ suite('ticketFilterPath (UI-35)', () => {
 		assert.strictEqual(all.verdicts.size, 0);
 	});
 
+	test('UI-170: a hidden item the user asked to see is shown as revealed, not counted as hidden', () => {
+		const items = [
+			{ name: 'done parent', category: 'Done' as CanonicalStatusCategory, node: n('P', 'Done', [n('C', 'Done')]) },
+			{ name: 'todo', category: 'Todo' as CanonicalStatusCategory, node: n('T', 'Todo') },
+			{ name: 'other done', category: 'Done' as CanonicalStatusCategory, node: n('O', 'Done') }
+		];
+		const statusOf = (i: typeof items[number]) => ({ category: i.category });
+		const plain = applyStatusFilterWithPaths(items, HIDE_FINISHED, false, statusOf, i => i.node);
+		assert.deepStrictEqual(plain.visible.map(i => i.name), ['todo']);
+		assert.strictEqual(plain.hiddenCount, 3);
+		const revealed = applyStatusFilterWithPaths(items, HIDE_FINISHED, false, statusOf, i => i.node, i => i.name === 'done parent');
+		assert.deepStrictEqual(revealed.visible.map(i => i.name), ['done parent', 'todo']);
+		assert.deepStrictEqual(revealed.visible.map(i => revealed.verdicts.get(i)?.role), ['revealed', 'match']);
+		assert.strictEqual(revealed.hiddenCount, 1, 'only the other Done ticket is still hidden here');
+		// a revealed item that matches anyway stays a normal match
+		const matching = applyStatusFilterWithPaths(items, HIDE_FINISHED, false, statusOf, i => i.node, () => true);
+		assert.strictEqual(matching.verdicts.get(items[1]), matching.verdicts.get(matching.visible[1]));
+		assert.strictEqual(matching.verdicts.get(items[1])?.role, 'match');
+	});
+
 	test('path row tooltip', () => {
 		assert.strictEqual(describeFilterPathRow('Todo', 12), 'Status Todo — shown because 12 tickets below match the filter');
 		assert.strictEqual(describeFilterPathRow('Done', 1), 'Status Done — shown because 1 ticket below matches the filter');

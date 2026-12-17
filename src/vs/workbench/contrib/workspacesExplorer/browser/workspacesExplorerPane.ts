@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, append, clearNode, EventType, getActiveDocument, getWindow, isHTMLInputElement } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, EventType, getActiveDocument, getActiveElement, getWindow, isHTMLInputElement } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
@@ -80,7 +80,7 @@ import { describeHiddenTickets, describeStatusFilter, FINISHED_CATEGORIES, HIDDE
 import { getLabelColor } from '../common/ticketLabels.js';
 import { applyStatusFilterWithPaths, describeFilterPathRow, IStatusFilterVerdict } from '../common/ticketFilterPath.js';
 import { CHILD_COUNT_MODE_STORAGE_KEY, CHILD_COUNT_MODES, ChildCountMode, countSubtree, describeChildCountPill, ITicketSubtreeCounts, ITicketSubtreeNode, ITicketSubtreeSummary, parseChildCountMode } from '../common/ticketSubtreeCount.js';
-import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, dismissTicketRunFailure, formatFailureTime, formatTicketLastRunRecord, IFailingCounts, IFailingSummary, isFailedRunRecord, ITicketLastRunRecord, parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemListHeading, describeProblemListItem, describeProblemOnlyBar, describeProblemsBelow, describeRevealedDespiteFilter, IProblemTicketItem, listProblemTickets, PROBLEM_HIDDEN_BY_FILTER_NOTE, PROBLEM_LIST_CAP, PROBLEM_LIST_HINT, describeTicketFailure, dismissTicketRunFailure, formatFailureTime, formatTicketLastRunRecord, IFailingCounts, IFailingSummary, isFailedRunRecord, ITicketLastRunRecord, parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder.js';
 import { readIndependentFromParent, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
 import { readTicketMdForFields } from '../common/ticketMdRead.js';
@@ -92,7 +92,7 @@ import { renderLabelDefinitionsEditor } from './workspaceLabelsEditor.js';
 import { IWorkspacePin, isWorkspacePinned, orderByPins, parseWorkspacePins, pinWorkspace, serializeWorkspacePins, unpinWorkspace, WORKSPACE_PINS_STORAGE_KEY } from '../common/workspacePins.js';
 import { readTicketFileResolved } from './ticketFieldFiles.js';
 import { computeTicketRevealPath, describeRevealHiddenByFilter, WORKSPACES_AUTO_REVEAL_SETTING } from '../common/ticketReveal.js';
-import { buildPrunedTicketTree, describeSearchResult, findExactIdMatch, findMatchRange, GO_TO_TICKET_COMMAND_ID, IPrunedTicketTree, ITicketSearchEntry, ITicketSearchResult, normalizeTicketQuery, searchTickets, splitHighlight, TICKET_SEARCH_DEBOUNCE_MS, TICKET_SEARCH_MIN_QUERY_LENGTH } from '../common/ticketSearch.js';
+import { buildPrunedTicketTree, describeSearchResult, ITicketMatch, TicketMatchRank, findExactIdMatch, findMatchRange, GO_TO_TICKET_COMMAND_ID, IPrunedTicketTree, ITicketSearchEntry, ITicketSearchResult, normalizeTicketQuery, searchTickets, splitHighlight, TICKET_SEARCH_DEBOUNCE_MS, TICKET_SEARCH_MIN_QUERY_LENGTH } from '../common/ticketSearch.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 
 function getTicketTypeBadge(type: string, customModulesMap?: Map<string, { color: string; icon: ThemeIcon }>): { color: string; bg: string } {
@@ -237,7 +237,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 	private hasInitializedExpansion = false;
 	private filterText = '';
 	/** UI-21: deep ticket search (filter text of 2+ characters); undefined in the normal tree. */
-	private _activeSearch?: { readonly result: ITicketSearchResult; readonly tree: IPrunedTicketTree; readonly note: string };
+	private _activeSearch?: { readonly result: ITicketSearchResult; readonly tree: IPrunedTicketTree; readonly note: string; readonly problems?: true };
+	/** UI-170: "Show only these in the tree": the folder whose problem tickets (and their paths) the tree shows. */
+	private _problemView?: { readonly scopeUri: URI; readonly scopeName: string };
+	/** UI-170: tickets the status filter hides that are shown for now (picked from a problem list, plus their ancestors). */
+	private readonly _revealedDespiteFilter = new Set<string>();
+	private _revealedNoteEl?: HTMLElement;
+	private _problemListMenu?: IOpenContextView;
+	/** UI-170: the last rendered red number per folder key (the anchor of the list opened from a context menu). */
+	private readonly _problemCountEls = new Map<string, HTMLElement>();
 	/** UI-21: rows the user collapsed while in search results (the normal expansion state is left untouched). */
 	private readonly _searchCollapsed = new Set<string>();
 	/** UI-35: path-context rows of the status filter (auto-expanded) and the ones the user collapsed again. */
@@ -320,6 +328,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		this._hiddenStatusCategories = this._loadHiddenStatusCategories();
 		this._childCountMode = parseChildCountMode(this._storageService.get(CHILD_COUNT_MODE_STORAGE_KEY, StorageScope.PROFILE));
 		this._register(toDisposable(() => this._statusFilterMenu?.close()));
+		this._register(toDisposable(() => this._problemListMenu?.close()));
 		this._register(toDisposable(() => {
 			if (this._searchTimer) {
 				clearTimeout(this._searchTimer);
@@ -1204,6 +1213,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 	private _setHiddenStatusCategories(hidden: StatusFilter, filterIcon: HTMLElement): void {
 		this._hiddenStatusCategories = hidden;
+		// UI-170: tickets shown for now from a problem list follow the new filter
+		this._revealedDespiteFilter.clear();
+		this._updateRevealedNote(undefined);
 		this._filterPathKeys.clear();
 		this._filterPathCollapsed.clear();
 		this._storageService.store(HIDDEN_STATUS_CATEGORIES_STORAGE_KEY, serializeHiddenCategories(hidden.categories), StorageScope.PROFILE, StorageTarget.USER);
@@ -1359,7 +1371,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	 * row's visual signature. Rendering never waits for the scan: a cached (possibly stale) summary is used right away,
 	 * and the tree re-renders once a newer summary is ready.
 	 */
-	private _appendChildCountPill(container: HTMLElement, folderUri: URI): string {
+	private _appendChildCountPill(container: HTMLElement, folderUri: URI, scopeName: string): string {
 		// the summary is loaded even when the count is off: failing (UI-20) / blocked (UI-34) descendants still show as a red dot
 		const summary = this.workspacesExplorerService.peekTicketSubtreeSummary(folderUri);
 		this.workspacesExplorerService.getTicketSubtreeSummary(folderUri).then(fresh => {
@@ -1393,9 +1405,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 			const dot = append(container, $('span.ticket-failing-dot', {
 				style: 'flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));'
 			}));
-			dot.title = problemText;
-			dot.setAttribute('role', 'img');
-			dot.setAttribute('aria-label', problemText);
+			dot.title = `${problemText}\n\n${PROBLEM_LIST_HINT}`;
+			this._makeProblemCountClickable(dot, folderUri, scopeName);
 			return `dot:${problemText}`;
 		}
 		const fraction = problemText ? describeFailingFraction(memo.failingCounts, this._childCountMode, memo.counts) : undefined;
@@ -1404,13 +1415,290 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (fraction) {
 			append(pillEl, $('span.ticket-child-count-failing-num', { style: 'font-weight: 700; color: var(--vscode-errorForeground);' }, fraction.numerator));
 			append(pillEl, $('span.ticket-child-count-total', undefined, `/${fraction.denominator}`));
-			pillEl.title = `${fraction.summary}\n\n${problemText}\n\n${pill.tooltip}`;
+			pillEl.title = `${fraction.summary}\n\n${problemText}\n\n${PROBLEM_LIST_HINT}\n\n${pill.tooltip}`;
+			this._makeProblemCountClickable(pillEl, folderUri, scopeName);
 		} else {
 			pillEl.textContent = pill.text;
 			pillEl.title = problemText ? `${problemText}\n\n${pill.tooltip}` : pill.tooltip;
 		}
 		const { allBlocked = 0, directBlocked = 0 } = memo.failingCounts;
 		return `${this._childCountMode}:${fraction ? `${fraction.numerator}/${fraction.denominator}` : pill.text}:b${allBlocked}.${directBlocked}:${pillEl.title}`;
+	}
+
+	/**
+	 * UI-170: the red problem count (or the red dot when the count is off) is a button: a click, Enter or Space opens
+	 * the list of the problem tickets below. A pill without problems keeps no handler (a click selects the row as before).
+	 */
+	private _makeProblemCountClickable(el: HTMLElement, folderUri: URI, scopeName: string): void {
+		el.classList.add('ticket-problem-count-button');
+		this._problemCountEls.set(this.getCanonicalId(folderUri), el);
+		el.style.cursor = 'pointer';
+		el.tabIndex = 0;
+		el.setAttribute('role', 'button');
+		el.setAttribute('aria-haspopup', 'menu');
+		el.setAttribute('aria-label', `Problem tickets below ${scopeName}. Press Enter to list them`);
+		const open = (e: Event) => {
+			e.preventDefault();
+			e.stopPropagation();
+			void this._showProblemList(el, folderUri, scopeName);
+		};
+		el.addEventListener('mousedown', e => e.stopPropagation());
+		el.addEventListener('click', open);
+		el.addEventListener('keydown', (e: KeyboardEvent) => {
+			if (e.key === 'Enter' || e.key === ' ') {
+				open(e);
+			}
+		});
+	}
+
+	/** UI-170: the live red number of a row / workspace (rows are re-rendered), else the row itself. */
+	private _findProblemCountAnchor(folderUri: URI, fallback: HTMLElement): HTMLElement | undefined {
+		const el = this._problemCountEls.get(this.getCanonicalId(folderUri));
+		return el?.isConnected ? el : fallback.isConnected ? fallback : undefined;
+	}
+
+	/** UI-170: the problem tickets below `folderUri` under the current filter, from the (cached) sub-tree scan. */
+	private async _getProblemTickets(folderUri: URI): Promise<IProblemTicketItem[]> {
+		const summary = this.workspacesExplorerService.peekTicketSubtreeSummary(folderUri)
+			?? await this.workspacesExplorerService.getTicketSubtreeSummary(folderUri).catch(() => undefined);
+		return summary ? listProblemTickets(summary, this._hiddenStatusCategories, this._showRemovedItems) : [];
+	}
+
+	/** UI-170: problem-list entries of a row / workspace context menu (only when something below has a problem). */
+	private _problemMenuActions(folderUri: URI, scopeName: string, anchor: () => HTMLElement | undefined): IAction[] {
+		const summary = this.workspacesExplorerService.peekTicketSubtreeSummary(folderUri);
+		const count = summary ? listProblemTickets(summary, this._hiddenStatusCategories, this._showRemovedItems).length : 0;
+		if (count === 0) {
+			return [];
+		}
+		return [
+			toAction({
+				id: 'show_problem_tickets', label: `Show Problem Tickets Below (${count})...`, run: () => {
+					const el = anchor();
+					if (el) {
+						void this._showProblemList(el, folderUri, scopeName);
+					}
+				}
+			}),
+			toAction({ id: 'show_only_problem_tickets', label: 'Show Only Problem Tickets in the Tree', run: () => this._showProblemOnly(folderUri, scopeName) })
+		];
+	}
+
+	/**
+	 * UI-170: a small list under the red number: every problem ticket below (ID, title, a plain reason, whether the
+	 * status filter hides it). Choosing one reveals it in the tree, selects and opens it; "Show only these in the tree"
+	 * switches the tree to the problem tickets and their paths. Arrow keys move, Enter / Space choose, Escape closes.
+	 */
+	private async _showProblemList(anchor: HTMLElement, folderUri: URI, scopeName: string): Promise<void> {
+		this._problemListMenu?.close();
+		const items = await this._getProblemTickets(folderUri);
+		if (!anchor.isConnected) {
+			return;
+		}
+		this._problemListMenu = this.contextViewService.showContextView({
+			getAnchor: () => anchor,
+			render: (container) => {
+				const store = new DisposableStore();
+				const menu = append(container, $('.anyagent-problem-list-menu', {
+					style: 'min-width: 260px; max-width: 460px; max-height: 60vh; overflow-y: auto; padding: 4px 0; border-radius: 6px; font-size: 12px; background: var(--vscode-menu-background, var(--vscode-editorWidget-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35))); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);'
+				}));
+				menu.setAttribute('role', 'menu');
+				menu.setAttribute('aria-label', describeProblemListHeading(items, scopeName));
+				append(menu, $('div.anyagent-problem-list-heading', { style: 'padding: 3px 10px 5px; font-size: 11px; color: var(--vscode-descriptionForeground);' },
+					items.length ? describeProblemListHeading(items, scopeName) : `No problem tickets below ${scopeName} any more`));
+				const rows: HTMLElement[] = [];
+				const addRow = (row: HTMLElement, onSelect: () => void) => {
+					row.setAttribute('role', 'menuitem');
+					row.tabIndex = -1;
+					rows.push(row);
+					const hover = (on: boolean) => {
+						row.style.background = on ? 'var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground))' : '';
+						row.style.color = on ? 'var(--vscode-menu-selectionForeground, inherit)' : '';
+					};
+					store.add(addDisposableListener(row, EventType.MOUSE_OVER, () => hover(true)));
+					store.add(addDisposableListener(row, EventType.MOUSE_OUT, () => hover(getActiveElement() === row)));
+					store.add(addDisposableListener(row, EventType.FOCUS, () => hover(true)));
+					store.add(addDisposableListener(row, EventType.BLUR, () => hover(false)));
+					const select = (e: Event) => {
+						e.preventDefault();
+						e.stopPropagation();
+						this._problemListMenu?.close();
+						onSelect();
+					};
+					store.add(addDisposableListener(row, EventType.CLICK, select));
+					store.add(addDisposableListener(row, EventType.KEY_DOWN, (e: KeyboardEvent) => {
+						if (e.key === 'Enter' || e.key === ' ') {
+							select(e);
+						}
+					}));
+				};
+				const shown = items.slice(0, PROBLEM_LIST_CAP);
+				for (const item of shown) {
+					const row = append(menu, $('div.anyagent-problem-list-item', { style: 'display: flex; gap: 6px; padding: 4px 10px; cursor: pointer; align-items: flex-start;' }));
+					row.setAttribute('data-ticket-id', item.ticketId);
+					row.setAttribute('data-hidden-by-filter', item.hiddenByFilter ? '1' : '0');
+					row.title = describeProblemListItem(item);
+					row.setAttribute('aria-label', row.title);
+					const icon = append(row, $('span' + ThemeIcon.asCSSSelector(item.kind === 'failing' ? Codicon.error : Codicon.circleSlash), {
+						style: `flex-shrink: 0; margin-top: 1px; font-size: 13px; color: ${item.kind === 'failing' ? 'var(--vscode-errorForeground)' : 'var(--vscode-editorWarning-foreground, var(--vscode-errorForeground))'};`
+					}));
+					icon.setAttribute('aria-hidden', 'true');
+					const text = append(row, $('div', { style: 'display: flex; flex-direction: column; min-width: 0; gap: 1px;' }));
+					const line1 = append(text, $('div', { style: 'white-space: nowrap; overflow: hidden; text-overflow: ellipsis;' }));
+					append(line1, $('span.anyagent-problem-list-id', { style: 'font-weight: 600;' }, item.ticketId));
+					if (item.title) {
+						append(line1, $('span.anyagent-problem-list-title', undefined, ` ${item.title}`));
+					}
+					append(text, $('div.anyagent-problem-list-reason', { style: 'font-size: 11px; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;' }, item.reason));
+					if (item.hiddenByFilter) {
+						append(text, $('div.anyagent-problem-list-hidden', { style: 'font-size: 10.5px; font-style: italic; opacity: 0.8;' }, `${PROBLEM_HIDDEN_BY_FILTER_NOTE}: choosing it shows it for now`));
+					}
+					addRow(row, () => void this._openProblemTicket(item));
+				}
+				if (items.length > shown.length) {
+					append(menu, $('div', { style: 'padding: 3px 10px; font-size: 11px; font-style: italic; color: var(--vscode-descriptionForeground);' }, `... and ${items.length - shown.length} more. Use "Show only these in the tree" to see all of them`));
+				}
+				if (items.length) {
+					append(menu, $('div', { style: 'height: 1px; margin: 4px 0; background: var(--vscode-menu-separatorBackground, rgba(128, 128, 128, 0.35));' }));
+					const only = append(menu, $('div.anyagent-problem-list-only', { style: 'display: flex; align-items: center; gap: 6px; padding: 4px 10px; cursor: pointer;' }));
+					append(only, $('span' + ThemeIcon.asCSSSelector(Codicon.filter), { style: 'font-size: 13px;' })).setAttribute('aria-hidden', 'true');
+					append(only, $('span', undefined, 'Show only these in the tree'));
+					only.title = `The tree shows just the problem tickets below ${scopeName} and the path to each, also the ones your status filter hides. Your filter is not changed`;
+					addRow(only, () => this._showProblemOnly(folderUri, scopeName));
+				}
+
+				// keyboard: arrows move between the entries, Escape closes and returns to the red number
+				const win = getWindow(anchor);
+				const outer = new DisposableStore();
+				outer.add(store);
+				outer.add(addDisposableListener(menu, EventType.KEY_DOWN, (e: KeyboardEvent) => {
+					if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
+						return;
+					}
+					e.preventDefault();
+					e.stopPropagation();
+					const at = rows.indexOf(getActiveElement() as HTMLElement);
+					const next = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1
+						: e.key === 'ArrowDown' ? (at + 1) % rows.length : (at <= 0 ? rows.length - 1 : at - 1);
+					rows[next]?.focus();
+				}));
+				outer.add(addDisposableListener(win, EventType.MOUSE_DOWN, (e: MouseEvent) => {
+					const target = e.target as Node | null;
+					if (target && !menu.contains(target) && !anchor.contains(target)) {
+						this._problemListMenu?.close();
+					}
+				}, true));
+				outer.add(addDisposableListener(win, EventType.KEY_DOWN, (e: KeyboardEvent) => {
+					if (e.key === 'Escape') {
+						e.stopPropagation();
+						this._problemListMenu?.close();
+						if (anchor.isConnected) {
+							anchor.focus();
+						}
+					}
+				}, true));
+				setTimeout(() => rows[0]?.focus(), 0);
+				outer.add(toDisposable(() => menu.remove()));
+				return outer;
+			},
+			onHide: () => {
+				this._problemListMenu = undefined;
+			}
+		});
+	}
+
+	/**
+	 * UI-170: shows a problem ticket chosen from the list: expands the tree down to it, selects and opens it. A ticket
+	 * the status filter hides (and its hidden ancestors) is shown for now with a short note; the filter is not changed.
+	 * In "Show only these" mode the ticket is already in the tree: it is just selected and opened.
+	 */
+	private async _openProblemTicket(item: IProblemTicketItem): Promise<void> {
+		if (!item.resource) {
+			return;
+		}
+		const key = this.getCanonicalId(item.resource);
+		const index = await this.workspacesExplorerService.getTicketSearchIndex();
+		const entry = index.entries.find(e => e.key === key);
+		if (!entry) {
+			// not indexed (very large workspace): the plain reveal, which says so when the filter hides it
+			await this.revealResource(item.resource);
+			await this._openTicketEditor(item.resource, item.type);
+			return;
+		}
+		if (this._activeSearch?.problems && this._activeSearch.tree.visible.has(entry.key)) {
+			this._searchCollapsed.delete(entry.workspaceKey);
+			for (const a of entry.ancestors) {
+				this._searchCollapsed.delete(a.key);
+			}
+			this.selectedWorkspaceId = entry.workspaceKey;
+			this.selectedItemId = entry.key;
+			this.lastSelectedAnchorId = entry.key;
+			this.selectedItemIds.clear();
+			this.selectedItemIds.add(entry.key);
+			this._scrollToSelectionPending = true;
+			const rendered = this.renderContent();
+			await this._openTicketEditor(entry.resource, entry.type);
+			await rendered;
+			return;
+		}
+		this._problemView = undefined; // a ticket outside "Show only these": back to the normal tree
+		this._revealedDespiteFilter.clear();
+		if (item.hiddenByFilter) {
+			this._revealedDespiteFilter.add(entry.key);
+			for (const a of entry.ancestors) {
+				this._revealedDespiteFilter.add(a.key);
+			}
+		}
+		await this.revealTicket(entry, true);
+		this._updateRevealedNote(item.hiddenByFilter ? describeRevealedDespiteFilter(item.ticketId, item.status) : undefined);
+	}
+
+	/** UI-170: the note above the tree while tickets hidden by the filter are shown for now, with a "Hide Again" button. */
+	private _updateRevealedNote(text: string | undefined): void {
+		this._revealedNoteEl?.remove();
+		this._revealedNoteEl = undefined;
+		if (!text || !this.containerEl || !this.treeBoxEl) {
+			return;
+		}
+		const note = $('div.workspaces-revealed-note', {
+			style: 'flex-shrink: 0; display: flex; align-items: center; gap: 8px; font-size: 11px; padding: 3px 8px; border-radius: 4px; color: var(--vscode-foreground); background: var(--vscode-inputValidation-infoBackground, transparent); border: 1px solid var(--vscode-inputValidation-infoBorder, var(--vscode-focusBorder));'
+		});
+		note.setAttribute('role', 'status');
+		append(note, $('span', { style: 'flex: 1; min-width: 0;' }, text));
+		const hide = append(note, $('button.workspaces-revealed-note-hide', {
+			style: 'flex-shrink: 0; font-size: 11px; padding: 1px 8px; border-radius: 3px; cursor: pointer; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent);'
+		}, 'Hide Again'));
+		hide.title = 'Hide the ticket again, as your status filter says';
+		hide.onclick = () => this._hideRevealedAgain();
+		this.containerEl.insertBefore(note, this.treeBoxEl);
+		this._revealedNoteEl = note;
+	}
+
+	private _hideRevealedAgain(): void {
+		this._revealedDespiteFilter.clear();
+		this._updateRevealedNote(undefined);
+		this.renderContent();
+	}
+
+	/** UI-170: "Show only these in the tree": the problem tickets below `folderUri` and their paths, until "Show All". */
+	private _showProblemOnly(folderUri: URI, scopeName: string): void {
+		this._problemListMenu?.close();
+		this._problemView = { scopeUri: folderUri, scopeName };
+		this._revealedDespiteFilter.clear();
+		this._updateRevealedNote(undefined);
+		this._clearFilter();
+		this._searchCollapsed.clear();
+		this.renderContent();
+	}
+
+	private _exitProblemOnly(): void {
+		if (!this._problemView) {
+			return;
+		}
+		this._problemView = undefined;
+		this._searchCollapsed.clear();
+		this._scrollToSelectionPending = !!this.selectedItemId;
+		this.renderContent();
 	}
 
 	/**
@@ -2297,12 +2585,32 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 			const result = searchTickets(index.entries, query, { includeRemoved: this._showRemovedItems });
 			search = { result, tree: buildPrunedTicketTree(result.matches), note: describeSearchResult(result, this._filterInputEl?.value ?? query, index.truncated) };
+		} else if (this._problemView) {
+			// UI-170: "Show only these in the tree": the problem tickets below the chosen folder and the path to each
+			const view = this._problemView;
+			const [summary, index] = await Promise.all([
+				this.workspacesExplorerService.getTicketSubtreeSummary(view.scopeUri).catch(() => undefined),
+				this.workspacesExplorerService.getTicketSearchIndex()
+			]);
+			if (this.renderVersion !== currentVersion || !this.containerEl || !this.treeBoxEl) {
+				return false;
+			}
+			const order = new Map<string, number>();
+			for (const item of summary ? listProblemTickets(summary, this._hiddenStatusCategories, this._showRemovedItems) : []) {
+				if (item.resource) {
+					order.set(this.getCanonicalId(item.resource), order.size);
+				}
+			}
+			const matches: ITicketMatch[] = index.entries.filter(e => order.has(e.key))
+				.sort((a, b) => order.get(a.key)! - order.get(b.key)!)
+				.map(entry => ({ entry, rank: TicketMatchRank.ExactId }));
+			search = { result: { query: '', matches, total: matches.length, capped: false }, tree: buildPrunedTicketTree(matches), note: describeProblemOnlyBar(matches.length, view.scopeName), problems: true };
 		}
 		this._activeSearch = search;
 
 		const workspaceNameMatches = (w: IWorkspaceItem) => !this.filterText || w.name.toLowerCase().includes(this.filterText) || w.uri.fsPath.toLowerCase().includes(this.filterText);
 		const filteredWorkspaces = search
-			? workspaces.filter(w => search.tree.workspaceKeys.has(this.getCanonicalId(w.id)) || workspaceNameMatches(w))
+			? workspaces.filter(w => search.tree.workspaceKeys.has(this.getCanonicalId(w.id)) || (!search.problems && workspaceNameMatches(w)))
 			: workspaces.filter(workspaceNameMatches);
 
 		if (filteredWorkspaces.length > 0 && (!this.selectedWorkspaceId || (!this.filterText && !filteredWorkspaces.some(w => this.getCanonicalId(w.id) === this.selectedWorkspaceId)))) {
@@ -2313,7 +2621,22 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		this.targetSelectedElement = undefined;
 
-		if (search) {
+		if (search?.problems) {
+			// UI-170: the "Showing problem tickets only" bar with its way back
+			const bar = append(treeBox, $('div.ticket-problem-only-bar', {
+				style: 'display: flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 11px; padding: 3px 8px; border-radius: 4px; color: var(--vscode-foreground); background: var(--vscode-inputValidation-warningBackground, transparent); border: 1px solid var(--vscode-inputValidation-warningBorder, var(--vscode-editorWarning-foreground));'
+			}));
+			append(bar, $('span' + ThemeIcon.asCSSSelector(Codicon.filter), { style: 'flex-shrink: 0;' })).setAttribute('aria-hidden', 'true');
+			append(bar, $('span.ticket-problem-only-text', { style: 'flex: 1; min-width: 0;' }, search.result.total ? search.note : `No problem tickets left below ${this._problemView?.scopeName ?? 'it'}`));
+			const showAll = append(bar, $('button.ticket-problem-only-show-all', {
+				style: 'flex-shrink: 0; font-size: 11px; padding: 1px 8px; border-radius: 3px; cursor: pointer; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 1px solid var(--vscode-button-border, transparent);'
+			}, 'Show All'));
+			showAll.title = 'Go back to the normal tree';
+			showAll.onclick = () => this._exitProblemOnly();
+			bar.setAttribute('role', 'status');
+			bar.setAttribute('data-sync-key', 'ticket-problem-only-bar');
+			bar.setAttribute('data-visual-sig', `problems:${search.note}:${search.result.total}`);
+		} else if (search) {
 			const noteEl = append(treeBox, $('div.ticket-search-note', {
 				style: `font-size: 10.5px; padding: 0 2px; flex-shrink: 0; color: var(--vscode-descriptionForeground);${search.result.total === 0 ? ' text-align: center; padding: 10px 0;' : ''}`
 			}, search.note));
@@ -2495,7 +2818,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 					this.contextMenuService.showContextMenu({
 						getAnchor: () => ({ x: e.clientX, y: e.clientY }),
-						getActions: () => [...actions, new Separator(), this._createChildCountMenu()]
+						getActions: () => {
+							// UI-170: the problem list of the red count, also from the keyboard (context menu key)
+							const problems = this._problemMenuActions(ws.uri, ws.name, () => this._findProblemCountAnchor(ws.uri, cardHeader));
+							return [...actions, ...(problems.length ? [new Separator(), ...problems] : []), new Separator(), this._createChildCountMenu()];
+						}
 					});
 				};
 
@@ -2600,7 +2927,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				// UI-17: visible descendant tickets of the whole workspace
 				let wsChildCountSig = 'missing';
 				if (!ws.isMissing) {
-					wsChildCountSig = this._appendChildCountPill(headerLeft, ws.uri);
+					wsChildCountSig = this._appendChildCountPill(headerLeft, ws.uri, wsDisplayText);
 					if (headerLeft.lastElementChild !== wsTitleSpan) {
 						wsTitleSpan.style.flex = '0 1 auto';
 					}
@@ -2747,7 +3074,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 
 		const parentCanonicalKey = this.getCanonicalId(folderUri);
-		const visibleLimit = this.filterText
+		const visibleLimit = this.filterText || this._activeSearch
 			? undefined
 			: (this.nodeVisibleLimitMap.get(parentCanonicalKey) || MainWorkspaceViewPane.INITIAL_CHILDREN_BATCH_SIZE);
 
@@ -2782,7 +3109,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 			? { visible: page.items.filter(c => search.tree.visible.has(this.getCanonicalId(c.id))), hiddenCount: 0, verdicts: new Map<IWorkspaceChildItem, IStatusFilterVerdict>() }
 			: applyStatusFilterWithPaths(page.items, this._hiddenStatusCategories, this._showRemovedItems,
 				c => isTicketItem(c) && c.status ? { status: c.status, category: categoryOf(c, c.status) } : undefined,
-				c => summaryNodes.get(this.getCanonicalId(c.uri)));
+				c => summaryNodes.get(this.getCanonicalId(c.uri)),
+				c => this._revealedDespiteFilter.has(this.getCanonicalId(c.id)));
 		if (currentVersion === this.renderVersion && !this._treeLoad.isLoaded) {
 			// UI-54: "N tickets so far" under "Loading workspaces…"
 			this._loadTicketCount += children.filter(isTicketItem).length;
@@ -3135,6 +3463,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 				if (statusPriorityMenus.length > 0) {
 					childActions.push(new Separator(), ...statusPriorityMenus);
 				}
+				const problemActions = this._problemMenuActions(child.uri, child.title && child.title !== realTicketId ? `${realTicketId} ${child.title}` : realTicketId,
+					() => this._findProblemCountAnchor(child.uri, childRow));
+				if (problemActions.length) {
+					childActions.push(new Separator(), ...problemActions);
+				}
 				childActions.push(new Separator(), this._createChildCountMenu());
 
 				this.contextMenuService.showContextMenu({
@@ -3233,7 +3566,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			// UI-17: visible descendant tickets of this ticket, as a muted pill right after the title
 			let childCountSig = '';
 			if (isTicketEntity && isDirectory) {
-				childCountSig = `${this._appendTicketFailureMarker(childLeft, child.uri)}|${this._appendIndependentMarker(childLeft, child)}|${this._appendChildCountPill(childLeft, child.uri)}`;
+				childCountSig = `${this._appendTicketFailureMarker(childLeft, child.uri)}|${this._appendIndependentMarker(childLeft, child)}|${this._appendChildCountPill(childLeft, child.uri, childTicketId && childTicketId !== childDisplayText ? `${childTicketId} ${childDisplayText}` : childDisplayText)}`;
 				if (childLeft.lastElementChild !== childTitleSpan) {
 					childTitleSpan.style.flex = '0 1 auto';
 				}
@@ -3241,10 +3574,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			// UI-21: a search result whose status category is hidden by the funnel is still shown, with a hint
 			let hiddenByFilterHint = false;
-			if (search && isTicketEntity && child.status && isHiddenByStatusFilter(this._hiddenStatusCategories, child.status, categoryOf(child, child.status))) {
+			// UI-170: also a problem ticket (or its path) in "Show only these", and a ticket shown for now from a problem list
+			const isRevealed = filterVerdict?.role === 'revealed';
+			if ((search || isRevealed) && isTicketEntity && child.status && isHiddenByStatusFilter(this._hiddenStatusCategories, child.status, categoryOf(child, child.status))) {
 				hiddenByFilterHint = true;
-				const hint = append(childLeft, $('span.ticket-search-hidden-hint', { style: 'flex-shrink: 0; font-size: 9.5px; font-style: italic; color: var(--vscode-descriptionForeground);' }, '(hidden by filter)'));
-				hint.title = `${describeStatusFilter(this._hiddenStatusCategories)}. Shown because it is on the path to a search result`;
+				// UI-170: the hint gives way first in a narrow tree (the title keeps its room); the full text is in the tooltip
+				const hint = append(childLeft, $(isRevealed ? 'span.ticket-search-hidden-hint.ticket-revealed-hint' : 'span.ticket-search-hidden-hint', { style: 'flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-style: italic; color: var(--vscode-descriptionForeground);' }, isRevealed ? '(shown for now)' : '(hidden by filter)'));
+				hint.title = `${describeStatusFilter(this._hiddenStatusCategories)}. ${isRevealed
+					? 'Shown for now because you chose it from a problem list (or a ticket below it). Your filter is not changed'
+					: search?.problems ? 'Shown because it has a problem or is on the path to one' : 'Shown because it is on the path to a search result'}`;
 				if (childLeft.lastElementChild !== childTitleSpan) {
 					childTitleSpan.style.flex = '0 1 auto';
 				}
@@ -3309,7 +3647,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			childRow.setAttribute(
 				'data-visual-sig',
-				`${isDirectory ? (isExpanded ? 'exp' : 'col') : 'leaf'}|${depth}|${child.type}|${childDisplayText}|${childTicketId}|${badgeText}|${badgeBg}|${badgeFg}|${childIcon.className}|${childIcon.style.color}|${isRemoved ? '1' : '0'}|${isDraggable ? '1' : '0'}|${childLabels.map(l => `${l}:${getLabelColor(workspaceLabels, l)}`).join(',')}|${child.status || ''}:${statusCategory || ''}|${liveChip ? `run:${liveChip.text}:${liveChip.tooltip}` : ''}|${childCountSig}|${searchMatch ? `m:${search!.result.query}` : search ? 'a' : ''}${hiddenByFilterHint ? ':h' : ''}|${filterPathText ?? ''}`
+				`${isDirectory ? (isExpanded ? 'exp' : 'col') : 'leaf'}|${depth}|${child.type}|${childDisplayText}|${childTicketId}|${badgeText}|${badgeBg}|${badgeFg}|${childIcon.className}|${childIcon.style.color}|${isRemoved ? '1' : '0'}|${isDraggable ? '1' : '0'}|${childLabels.map(l => `${l}:${getLabelColor(workspaceLabels, l)}`).join(',')}|${child.status || ''}:${statusCategory || ''}|${liveChip ? `run:${liveChip.text}:${liveChip.tooltip}` : ''}|${childCountSig}|${searchMatch ? `m:${search!.result.query}` : search ? 'a' : ''}${hiddenByFilterHint ? (filterVerdict?.role === 'revealed' ? ':r' : ':h') : ''}|${search?.problems ? 'p' : ''}|${filterPathText ?? ''}`
 			);
 
 			// Single Click / Cmd+Click (multi-select) / Shift+Click (range-select)

@@ -15,13 +15,15 @@ import { IStatusFilter, isHiddenByStatusFilter } from './ticketVisibility.js';
  * - `path`: the ticket does not match itself but has matching tickets below it; it is shown dimmed as path context
  *   (and auto-expanded) so the matches below stay reachable.
  * - `hidden`: neither the ticket nor anything below it matches; the whole branch is hidden.
+ * - `revealed` (UI-170): the ticket would be hidden, but the user asked to see it (picked it from the problem list of a
+ *   red count, or it is an ancestor of such a ticket); it is shown for now, the filter itself is not changed.
  *
  * Whether matches exist below a ticket comes from the cached sub-tree summary (UI-17 / UI-21 scan), so collapsed and
  * not yet loaded branches are judged without expanding them. Removed tickets follow "show removed items" as before:
  * when that is off they and their sub-trees are not part of the tree at all.
  */
 
-export type StatusFilterRole = 'match' | 'path' | 'hidden';
+export type StatusFilterRole = 'match' | 'path' | 'hidden' | 'revealed';
 
 export interface IStatusFilterVerdict {
 	readonly role: StatusFilterRole;
@@ -103,14 +105,15 @@ export interface IStatusFilterPathResult<T> {
  * Splits one tree level for the filter. `statusOf` returns an item's status and its category, or undefined for items that
  * are not tickets / have no status (always shown). `nodeOf` returns the item's node in the parent's sub-tree summary;
  * without one (summary not ready yet) only the item's own status decides, like before UI-35.
- * With nothing hidden every item is shown.
+ * With nothing hidden every item is shown. `revealed` (UI-170) names the items to show even when they are hidden.
  */
 export function applyStatusFilterWithPaths<T>(
 	items: readonly T[],
 	hidden: IStatusFilter,
 	includeRemoved: boolean,
 	statusOf: (item: T) => { readonly status?: string; readonly category: CanonicalStatusCategory } | undefined,
-	nodeOf: (item: T) => ITicketSubtreeNode | undefined
+	nodeOf: (item: T) => ITicketSubtreeNode | undefined,
+	revealed?: (item: T) => boolean
 ): IStatusFilterPathResult<T> {
 	const verdicts = new Map<T, IStatusFilterVerdict>();
 	if (hidden.size === 0) {
@@ -129,7 +132,11 @@ export function applyStatusFilterWithPaths<T>(
 		const verdict: IStatusFilterVerdict = node
 			? classifyStatusFilterNode(node, hidden, includeRemoved, selfMatches)
 			: selfMatches ? { role: 'match', matchingBelow: 0, hiddenTickets: 0 } : { role: 'hidden', matchingBelow: 0, hiddenTickets: 1 };
-		if (verdict.role === 'hidden') {
+		if (verdict.role === 'hidden' && revealed?.(item)) {
+			// UI-170: shown for now although the filter hides it; its hidden descendants are counted one level down
+			visible.push(item);
+			verdicts.set(item, { role: 'revealed', matchingBelow: 0, hiddenTickets: 0 });
+		} else if (verdict.role === 'hidden') {
 			// an excluded removed node still occupies a row only when the scan listed it; count it as one
 			hiddenCount += Math.max(1, verdict.hiddenTickets);
 		} else {

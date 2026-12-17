@@ -4,10 +4,11 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { collectFailingDescendants, countFailing, describeBlockedBelow, describeRunBy, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTicketCheckRun, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, hasCheckComponent, isDismissedRunFailure, isFailedRunRecord, isFailedRunStatus, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeBlockedBelow, describeProblemListHeading, describeProblemListItem, describeProblemOnlyBar, describeProblemReason, describeRevealedDespiteFilter, listProblemTickets, describeRunBy, describeFailingBelow, describeFailingFraction, describeProblemsBelow, describeTicketCheckRun, describeTicketFailure, detectTicketFailure, dismissTicketRunFailure, formatTicketLastRunRecord, hasCheckComponent, isDismissedRunFailure, isFailedRunRecord, isFailedRunStatus, lastRunOutcome, parseTicketLastRunRecord, parseWorkflowRunsHead, ticketLastRunRecordFromSteps } from '../../common/ticketFailure.js';
 import * as ticketFailure from '../../common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../common/ticketSubtreeCount.js';
 import { CanonicalStatusCategory } from '../../common/workspacesExplorer.js';
+import { URI } from '../../../../../base/common/uri.js';
 
 function n(label: string, category: CanonicalStatusCategory | undefined, children: ITicketSubtreeNode[] = [], failing?: string, removed = false): ITicketSubtreeNode {
 	return { label, category, removed, children, failure: failing ? { reasons: [failing] } : undefined };
@@ -397,5 +398,69 @@ suite('ticketFailure', () => {
 		assert.strictEqual(describeTicketCheckRun({ status: 'Failed', at: iso, failedStep: 'Result Is Pass', runBy: 'Workflow', runByName: 'Nightly' }).tooltip, 'Last run (2026-11-28 18:00 by Workflow (Nightly)) failed: \'Result Is Pass\' failed');
 		assert.strictEqual(describeTicketCheckRun({ status: 'Completed', at: iso }).tooltip, 'Last run (2026-11-28 18:00): all Checks passed and no component failed', 'old record: unchanged text');
 		assert.deepStrictEqual(detectTicketFailure({ status: 'Todo', removed: false, lastRun: { status: 'Failed', at: iso, failedStep: 'Check', runBy: 'AI Agent' } })?.reasons, ['Last run failed (2026-11-28 18:00 by AI Agent) — component \'Check\' failed — the status (Todo) does not clear it; run again or Clear Failure Mark']);
+	});
+
+	suite('UI-170: the problem list behind the red count', () => {
+		const ws = URI.file('/tmp/ui170-ws');
+		const at = '2026-12-16T10:00:00.000Z';
+		const t = (id: string, title: string, status: string, category: CanonicalStatusCategory, extra: Partial<ITicketSubtreeNode> = {}, children: ITicketSubtreeNode[] = []): ITicketSubtreeNode =>
+			({ ticketId: id, title, label: `${id} ${title}`, status, category, removed: false, children, resource: URI.joinPath(ws, id), ...extra });
+		const failedDone = t('T-0003', 'Old login fix', 'Done', 'Done', {
+			failure: { reasons: ['Last run failed (2026-12-16 05:00 by User) — the status (Done) does not clear it; run again or Clear Failure Mark'] },
+			lastRun: { status: 'Failed', at, failedStep: 'Check Result', error: 'Result is empty' }
+		});
+		const blocked = t('T-0004', 'Waiting for API key', 'Blocked', 'Blocked');
+		const summary: ITicketSubtreeSummary = {
+			truncated: false,
+			children: [
+				t('T-0001', 'Epic', 'In Progress', 'In Progress', {}, [t('T-0002', 'Parent', 'Done', 'Done', {}, [failedDone]), t('T-0005', 'Fine', 'Todo', 'Todo')]),
+				blocked,
+				t('T-0006', 'Removed one', 'Removed', 'Removed', { removed: true, failure: { reasons: ['x'] } })
+			]
+		};
+		const hideFinished = new Set<CanonicalStatusCategory>(['Done', 'Archived', 'Removed'] as CanonicalStatusCategory[]);
+
+		test('lists every problem in tree order with ID, title, plain reason and the hidden flag', () => {
+			const items = listProblemTickets(summary, hideFinished, false);
+			assert.deepStrictEqual(items.map(i => ({ id: i.ticketId, title: i.title, kind: i.kind, reason: i.reason, hidden: i.hiddenByFilter, path: i.resource?.path })), [
+				{ id: 'T-0003', title: 'Old login fix', kind: 'failing', reason: 'Last run failed: Result is empty', hidden: true, path: '/tmp/ui170-ws/T-0003' },
+				{ id: 'T-0004', title: 'Waiting for API key', kind: 'blocked', reason: 'Blocked', hidden: false, path: '/tmp/ui170-ws/T-0004' }
+			]);
+			// nothing hidden: same tickets, none flagged
+			assert.deepStrictEqual(listProblemTickets(summary, none, false).map(i => i.hiddenByFilter), [false, false]);
+			// removed tickets only with "show removed items"
+			assert.deepStrictEqual(listProblemTickets(summary, none, true).map(i => i.ticketId), ['T-0003', 'T-0004', 'T-0006']);
+			// the count and the list agree
+			assert.strictEqual(countFailing(summary, hideFinished, false).all, listProblemTickets(summary, hideFinished, false).length);
+		});
+
+		test('reasons: error, failed component, workflow / legacy, blocked status names, both', () => {
+			assert.strictEqual(describeProblemReason({ ...failedDone, lastRun: { status: 'Failed', at, failedStep: 'Fetch' } }), 'Last run failed: component \'Fetch\' failed');
+			assert.strictEqual(describeProblemReason({ ...failedDone, lastRun: undefined, failure: { reasons: ['Last workflow run #4 failed'] } }), 'Last workflow run #4 failed');
+			assert.strictEqual(describeProblemReason(t('X-1', 'W', 'Waiting on vendor', 'Blocked')), 'Blocked (status: Waiting on vendor)');
+			assert.strictEqual(describeProblemReason(t('X-2', 'E', 'Crashed', 'Error')), 'Error (status: Crashed)');
+			assert.strictEqual(describeProblemReason({ ...blocked, failure: { reasons: ['r'] }, lastRun: { status: 'Failed', at, error: 'boom' } }), 'Last run failed: boom · also Blocked');
+			const long = describeProblemReason({ ...failedDone, lastRun: { status: 'Failed', at, error: 'e'.repeat(300) } });
+			assert.ok(long.length < 130 && long.endsWith('…'));
+		});
+
+		test('item line, heading, bar and the shown-for-now note', () => {
+			const items = listProblemTickets(summary, hideFinished, false);
+			assert.strictEqual(describeProblemListItem(items[0]), 'T-0003 Old login fix — Last run failed: Result is empty (Hidden by your status filter)');
+			assert.strictEqual(describeProblemListItem(items[1]), 'T-0004 Waiting for API key — Blocked');
+			assert.strictEqual(describeProblemListHeading(items, 'My Workspace'), '2 problem tickets below My Workspace (1 hidden by your status filter)');
+			assert.strictEqual(describeProblemListHeading(items.slice(1), 'T-0001 Epic'), '1 problem ticket below T-0001 Epic');
+			assert.strictEqual(describeProblemOnlyBar(2, 'My Workspace'), 'Showing problem tickets only: 2 below My Workspace');
+			assert.strictEqual(describeRevealedDespiteFilter('T-0003', 'Done'), 'T-0003 is shown for now: your status filter hides Done tickets. Your filter is not changed.');
+		});
+
+		test('tooltips always name the ticket ID', () => {
+			const text = describeProblemsBelow(collectFailingDescendants(summary, hideFinished, false))!;
+			assert.ok(text.includes('• T-0003 Old login fix — Last run failed'), text);
+			assert.ok(text.includes('• T-0004 Waiting for API key — Status: Blocked'), text);
+			// a ticket whose label lacks the ID (title-only label) still shows the ID
+			const titleOnly = { truncated: false, children: [{ ...blocked, label: 'Waiting for API key' }] };
+			assert.strictEqual(describeBlockedBelow(collectFailingDescendants(titleOnly, none, false)), '1 blocked below:\n• T-0004 Waiting for API key — Status: Blocked');
+		});
 	});
 });

@@ -15,7 +15,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
-import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure } from '../../workspacesExplorer/common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, listProblemTickets, PROBLEM_LIST_CAP, PROBLEM_LIST_HINT } from '../../workspacesExplorer/common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { parseWorklogEntries, worklogEntriesNewestFirst } from '../../workspacesExplorer/common/ticketWorklogPaging.js';
 import { maskCardValuesForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -24,7 +24,7 @@ import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetai
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { readTicketMdForFields } from '../../workspacesExplorer/common/ticketMdRead.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
+import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
 const WORKLOG_MAX_ENTRIES = 30;
@@ -94,7 +94,7 @@ export class AnyAgentWebDetails {
 	}
 
 	/** The count pill of a folder's sub-tree, like the tree draws it (mode All Levels, no status filter, no removed). */
-	private static countPill(children: readonly ITicketSubtreeNode[], truncated: boolean): IAnyAgentWebCountPill | undefined {
+	static countPill(children: readonly ITicketSubtreeNode[], truncated: boolean, ancestorsOf: (resource: URI) => readonly string[] = () => []): IAnyAgentWebCountPill | undefined {
 		const sub: ITicketSubtreeSummary = { children, truncated };
 		const counts = countSubtree(sub, NOTHING_HIDDEN, false);
 		const pill = describeChildCountPill(counts, 'all');
@@ -104,7 +104,21 @@ export class AnyAgentWebDetails {
 		const problemText = describeProblemsBelow(collectFailingDescendants(sub, NOTHING_HIDDEN, false));
 		const fraction = problemText ? describeFailingFraction(countFailing(sub, NOTHING_HIDDEN, false), 'all', counts) : undefined;
 		if (fraction) {
-			return { text: `${fraction.numerator}/${fraction.denominator}`, problems: fraction.numerator, total: fraction.denominator, tooltip: maskSecretsInTextForWeb(`${fraction.summary}\n\n${problemText}\n\n${pill.tooltip}`) };
+			// UI-170: the list behind the red number (the website marks the ones its own status filter hides)
+			const problemList = listProblemTickets(sub, NOTHING_HIDDEN, false).slice(0, PROBLEM_LIST_CAP).map((item): IAnyAgentWebProblemTicket => ({
+				ticket_id: item.ticketId,
+				title: maskSecretsInTextForWeb(item.title),
+				reason: maskSecretsInTextForWeb(item.reason),
+				kind: item.kind,
+				...(item.status ? { status: item.status } : {}),
+				...(item.category ? { status_category: item.category } : {}),
+				ancestors: item.resource ? [...ancestorsOf(item.resource)] : []
+			}));
+			return {
+				text: `${fraction.numerator}/${fraction.denominator}`, problems: fraction.numerator, total: fraction.denominator,
+				tooltip: maskSecretsInTextForWeb(`${fraction.summary}\n\n${problemText}\n\n${PROBLEM_LIST_HINT}\n\n${pill.tooltip}`),
+				problem_list: problemList
+			};
 		}
 		return { text: pill.text, tooltip: maskSecretsInTextForWeb(problemText ? `${problemText}\n\n${pill.tooltip}` : pill.tooltip) };
 	}
@@ -118,6 +132,18 @@ export class AnyAgentWebDetails {
 		const map = await this.typeVisuals(wsUri);
 		const summary = await this.workspacesService.getTicketSubtreeSummary(wsUri).catch(() => undefined);
 		const byPath = new Map<string, ITicketSubtreeNode>();
+		// UI-170: the ticket IDs above each ticket (workspace first), for the problem lists of the count pills
+		const ancestorIds = new Map<string, readonly string[]>();
+		const walkIds = (nodes: readonly ITicketSubtreeNode[], above: readonly string[]) => {
+			for (const n of nodes) {
+				if (n.resource) {
+					ancestorIds.set(n.resource.toString(), above);
+				}
+				walkIds(n.children, n.ticketId ? [...above, n.ticketId] : above);
+			}
+		};
+		walkIds(summary?.children ?? [], []);
+		const ancestorsOf = (resource: URI) => ancestorIds.get(resource.toString()) ?? [];
 		const walk = (nodes: readonly ITicketSubtreeNode[], folders: readonly ITicketSubtreeFolder[] | undefined) => {
 			for (const n of nodes) {
 				const rel = n.resource ? relativePath(wsUri, n.resource) : undefined;
@@ -158,7 +184,7 @@ export class AnyAgentWebDetails {
 				if (s) {
 					node.status_category = s.category;
 					node.removed = s.removed;
-					const pill = AnyAgentWebDetails.countPill(s.children, !!summary?.truncated);
+					const pill = AnyAgentWebDetails.countPill(s.children, !!summary?.truncated, ancestorsOf);
 					if (pill) {
 						node.count_pill = pill;
 					}
@@ -185,7 +211,7 @@ export class AnyAgentWebDetails {
 		const labels = await this.workspacesService.getWorkspaceLabels(wsUri).catch(() => []);
 		result.workspace_labels = labels.map(l => ({ name: maskSecretsInTextForWeb(l.name), color: l.color }));
 		if (basePath === '/' && summary) {
-			const pill = AnyAgentWebDetails.countPill(summary.children, summary.truncated);
+			const pill = AnyAgentWebDetails.countPill(summary.children, summary.truncated, ancestorsOf);
 			if (pill) {
 				result.workspace_count_pill = pill;
 			}
