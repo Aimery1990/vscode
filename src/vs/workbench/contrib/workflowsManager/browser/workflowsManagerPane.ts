@@ -28,7 +28,7 @@ import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
-import { isMacintosh } from '../../../../base/common/platform.js';
+import { revealInOsLabel } from '../../customModules/common/osLabels.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { WorkflowEditorInput } from './workflowEditorInput.js';
 import { createWorkflowDialog } from './workflowEditorDialog.js';
@@ -380,7 +380,7 @@ export class WorkflowsManagerPane extends ViewPane {
 				actionsList.push(new Action('show_in_explorer', 'Show in Explorer', ThemeIcon.asClassName(Codicon.folderLibrary), true, async () => {
 					await this.showInExplorer(folderUri);
 				}));
-				actionsList.push(new Action('reveal_in_os', isMacintosh ? 'Reveal in Finder' : 'Reveal in Explorer', ThemeIcon.asClassName(Codicon.folder), true, async () => {
+				actionsList.push(new Action('reveal_in_os', revealInOsLabel(), ThemeIcon.asClassName(Codicon.folder), true, async () => {
 					try {
 						await this.commandService.executeCommand('revealFileInOS', folderUri);
 					} catch {

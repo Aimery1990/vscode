@@ -47,6 +47,7 @@ import { hydrateVoiceClipList } from '../../workflowsManager/common/subWorkflowV
 import { inlineVoiceAudioForCopy } from '../common/ticketVoiceNotes.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { isMacintosh, isNative, isWeb, isWindows } from '../../../../base/common/platform.js';
+import { revealInOsLabel } from '../../customModules/common/osLabels.js';
 import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { resolveTicketPageLink } from '../common/ticketPageLinks.js';
@@ -23596,7 +23597,7 @@ ${rawErr}
 		}
 		const where = saveUri.scheme === 'file' ? saveUri.fsPath : saveUri.toString();
 		this._notificationService.prompt(Severity.Info, `Saved to ${where}`, saveUri.scheme === 'file' ? [{
-			label: isMacintosh ? 'Reveal in Finder' : (isWindows ? 'Reveal in File Explorer' : 'Open Containing Folder'),
+			label: revealInOsLabel(),
 			run: () => { void this._commandService.executeCommand('revealFileInOS', saveUri); }
 		}] : []);
 	}

@@ -5,6 +5,7 @@
 import * as fs from 'fs';
 import { IGitExecResult, IShellExecRequest, LocalShellType } from '../common/localGitService.js';
 import { IRunningProcessCommand, startProcessCommand } from './processCommandRunner.js';
+import { shellNotFoundMessage } from '../common/shellNotFound.js';
 
 /*
  * Runs the script of an AnyAgent `shell` component (CI-55): `<shell> -c <script> anyagent-shell`. The script is ONE
@@ -57,7 +58,7 @@ export function startShellCommand(request: IShellExecRequest): IRunningProcessCo
 		label: request.shell,
 		baseEnv: SHELL_NON_INTERACTIVE_ENV,
 		removeEnv: REMOVED_ENV,
-		notFoundMessage: `${request.shell} was not found on this computer. Pick another shell.`
+		notFoundMessage: shellNotFoundMessage(request.shell)
 	}, { cwd: request.cwd, env: request.env, timeoutMs: request.timeoutMs, maxOutputBytes: request.maxOutputBytes });
 }
 
