@@ -317,7 +317,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					filesBefore.set(r.file.path, r.file.before);
 				}
 				const before = filesBefore.get(r.file.path);
-				const item = fileChangeItem(r.file.path, before, r.file.after, call.name, unifiedDiff(shownPath(r.file.path), before, r.file.after));
+				const item = fileChangeItem(r.file.path, before, r.file.after, call.name, unifiedDiff(shownPath(r.file.path), before, r.file.after), shownPath(r.file.path));
 				live.changes = setFileChange(live.changes, r.file.path, item);
 			}
 			if (r.command) {

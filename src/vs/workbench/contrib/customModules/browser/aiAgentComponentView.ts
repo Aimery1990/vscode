@@ -674,15 +674,17 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 		}
 		return;
 	}
-	const label = c.target || c.id;
-	const pathStyle = `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; direction: rtl; text-align: left;`;
+	// the path inside the agent's folder; the full path in the tooltip
+	const label = c.title || c.target || c.id;
+	const full = c.target || c.id;
+	const pathStyle = `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;`;
 	if (onOpen && c.kind !== 'file_deleted') {
-		const link = append(row, $('a.ai-agent-change-open', { role: 'button', tabindex: '0', title: `${OPEN_TITLES.file}: ${label}`, style: `${pathStyle} cursor: pointer; color: var(--vscode-textLink-foreground); text-decoration: none;` }, label));
+		const link = append(row, $('a.ai-agent-change-open', { role: 'button', tabindex: '0', title: `${OPEN_TITLES.file}: ${full}`, style: `${pathStyle} cursor: pointer; color: var(--vscode-textLink-foreground); text-decoration: none;` }, label));
 		const open = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); onOpen(c); };
 		link.onclick = open;
 		link.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { open(ev); } };
 	} else {
-		append(row, $('span', { title: label, style: pathStyle }, label));
+		append(row, $('span', { title: full, style: pathStyle }, label));
 	}
 	if (c.what) {
 		append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap; flex: none;` }, c.what));

@@ -166,6 +166,8 @@ suite('CI-188 coding tools', () => {
 		assert.match(d.diff, /^--- a\/src\/a\.py\n\+\+\+ b\/src\/a\.py\n@@ -1,3 \+1,4 @@\n a\n-b\n\+B\n c\n\+d$/);
 		const created = fileChangeItem('/p/n.py', undefined, 'x\n', 'anyagent_write_file', unifiedDiff('n.py', undefined, 'x\n'));
 		assert.strictEqual(created!.kind, 'file_created');
+		assert.strictEqual(created!.title, 'n.py');
+		assert.strictEqual(fileChangeItem('/p/src/a.py', 'a', 'b', 'anyagent_edit_file', unifiedDiff('src/a.py', 'a', 'b'), 'src/a.py')!.title, 'src/a.py');
 		assert.match(created!.diff!, /--- \/dev\/null/);
 		let list = setFileChange([], '/p/n.py', created);
 		list = setFileChange(list, '/p/n.py', fileChangeItem('/p/n.py', undefined, undefined, 'anyagent_delete_file', unifiedDiff('n.py', undefined, undefined)));

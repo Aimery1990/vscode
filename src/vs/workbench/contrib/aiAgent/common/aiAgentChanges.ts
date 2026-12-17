@@ -64,12 +64,13 @@ export function isFileChange(kind: AiAgentChangeKind): boolean {
  * CI-188: the change item of one file from its content before the run (undefined: it did not exist) and now
  * (undefined: deleted). Undefined when the run left it as it was (or created and deleted it again).
  */
-export function fileChangeItem(path: string, before: string | undefined, after: string | undefined, tool: string, diff: { diff: string; added: number; removed: number }): IAiAgentChange | undefined {
+export function fileChangeItem(path: string, before: string | undefined, after: string | undefined, tool: string, diff: { diff: string; added: number; removed: number }, shown?: string): IAiAgentChange | undefined {
 	if (before === after) {
 		return undefined;
 	}
 	const kind: AiAgentChangeKind = before === undefined ? 'file_created' : after === undefined ? 'file_deleted' : 'file_changed';
-	const name = path.split(/[/\\]/).filter(Boolean).pop() ?? path;
+	// the card shows the path inside the agent's first folder (the full path is the target)
+	const name = shown || (path.split(/[/\\]/).filter(Boolean).pop() ?? path);
 	const what = kind === 'file_deleted' ? `deleted (${diff.removed} lines)` : `+${diff.added} -${diff.removed}`;
 	return { kind, id: path, title: name, open: 'file', target: path, tool, what, diff: diff.diff, added: diff.added, removed: diff.removed };
 }
