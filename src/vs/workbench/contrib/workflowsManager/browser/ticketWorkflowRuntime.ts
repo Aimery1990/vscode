@@ -6530,6 +6530,39 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 	}
 
+	/**
+	 * CI-189: an HTTP request of the HTTP Request card through the main-process request service (no CORS), for servers the
+	 * page's fetch refuses. Returns what the card's code reads of a fetch Response. Aborting `controller` cancels it.
+	 */
+	private async _httpThroughMainProcess(url: string, method: string, headers: Record<string, string>, body: string | undefined, timeoutMs: number, controller: AbortController) {
+		const reqService = this.instantiationService.invokeFunction(accessor => {
+			try {
+				return new RequestChannelClient(accessor.get(IMainProcessService).getChannel('request'));
+			} catch {
+				return accessor.get(IRequestService);
+			}
+		});
+		const cts = new CancellationTokenSource();
+		const onAbort = () => cts.cancel();
+		controller.signal.addEventListener('abort', onAbort, { once: true });
+		try {
+			const context = await reqService.request({ type: method, url, headers, ...(body !== undefined ? { data: body } : {}), timeout: timeoutMs, disableCache: true, callSite: 'ticketWorkflowRuntime.httpRequest' }, cts.token);
+			const text = (await asText(context)) ?? '';
+			const status = context.res.statusCode ?? 0;
+			const resHeaders = context.res.headers ?? {};
+			return {
+				status,
+				statusText: '',
+				ok: status >= 200 && status < 300,
+				text: async () => text,
+				headers: { forEach: (cb: (value: string, key: string) => void) => { for (const [k, v] of Object.entries(resHeaders)) { cb(Array.isArray(v) ? v.join(', ') : String(v ?? ''), k); } } }
+			};
+		} finally {
+			controller.signal.removeEventListener('abort', onAbort);
+			cts.dispose();
+		}
+	}
+
 	/** CI-140: tests replace the model transport (a scripted fake); otherwise the main-process request service. */
 	aiAgentTransportForTests: ILlmTransport | undefined;
 
@@ -10743,7 +10776,17 @@ atexit.register(_anyagent_capture_exit_output)
 				fetchOptions.body = bodyData;
 			}
 
-			const resp = await fetch(interpolatedUrl, fetchOptions);
+			let resp: Pick<Response, 'status' | 'statusText' | 'ok' | 'text'> & { headers: { forEach(cb: (value: string, key: string) => void): void } };
+			try {
+				resp = await fetch(interpolatedUrl, fetchOptions);
+			} catch (fetchErr) {
+				// CI-189: the page's fetch refuses servers that send no CORS headers (most APIs and local servers) with a bare
+				// "Failed to fetch": send the same request through the main process (no CORS), like the card fetch of tickets
+				if (controller.signal.aborted || !(fetchErr instanceof TypeError)) {
+					throw fetchErr;
+				}
+				resp = await this._httpThroughMainProcess(interpolatedUrl, method, reqHeaders, typeof bodyData === 'string' ? bodyData : undefined, timeoutMs, controller);
+			}
 			clearTimeout(timeoutId);
 			this._activeAbortControllers.delete(controller);
 
