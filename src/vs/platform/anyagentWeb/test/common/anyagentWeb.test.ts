@@ -5,12 +5,25 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import {
-	ANYAGENT_WEB_MAX_MESSAGE_BYTES, anyAgentWebApproveUrl, anyAgentWebRetryDelay, encodeAnyAgentWebResponse, parseAnyAgentWebServerMessage, parseAnyAgentWebServerUrl,
+	ANYAGENT_WEB_MAX_MESSAGE_BYTES, DEFAULT_ANYAGENT_WEB_SERVER_URL, effectiveAnyAgentWebServerUrl, LEGACY_DEFAULT_ANYAGENT_WEB_SERVER_URL, anyAgentWebApproveUrl, anyAgentWebRetryDelay, encodeAnyAgentWebResponse, parseAnyAgentWebServerMessage, parseAnyAgentWebServerUrl,
 	readAnyAgentWebDeviceRequest, readAnyAgentWebDeviceRequestPoll
 } from '../../common/anyagentWeb.js';
 
 suite('AnyAgent Web connection: addresses, retries and messages (ANYAG-0573)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('CI-184: the default is urbay.ai; a stored old default moves to it, custom addresses are kept', () => {
+		assert.strictEqual(DEFAULT_ANYAGENT_WEB_SERVER_URL, 'https://urbay.ai/anyagent');
+		assert.strictEqual(LEGACY_DEFAULT_ANYAGENT_WEB_SERVER_URL, 'https://aimery.link/anyagent');
+		for (const stored of [undefined, '', '  ', 'https://aimery.link/anyagent', 'https://aimery.link/anyagent/', ' HTTPS://Aimery.link/anyagent ']) {
+			assert.strictEqual(effectiveAnyAgentWebServerUrl(stored), 'https://urbay.ai/anyagent', String(stored));
+		}
+		for (const custom of ['https://urbay.ai/anyagent', 'http://127.0.0.1:3050/anyagent', 'https://my.example.com/anyagent', 'https://aimery.link/anyagent-test']) {
+			assert.strictEqual(effectiveAnyAgentWebServerUrl(custom), custom);
+		}
+		// the new default is a valid server address
+		assert.strictEqual(parseAnyAgentWebServerUrl(DEFAULT_ANYAGENT_WEB_SERVER_URL).ok, true);
+	});
 
 	test('the socket and connect-request addresses come from the server address', () => {
 		const aimery = {

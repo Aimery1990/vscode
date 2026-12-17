@@ -5,7 +5,7 @@
 /**
  * CI-34 Credentials (Settings → Credentials).
  *
- * A credential entry has a unique Title (e.g. "aimery.link API"), an optional note and one or more items. Each item
+ * A credential entry has a unique Title (e.g. "example.com API"), an optional note and one or more items. Each item
  * has a name, a kind (Username, Password, Token, API Key, Custom) and a value. Secret values live only in the app's
  * secret storage (`ISecretStorageService`, the same store the AI LLM Providers settings use for API keys); the entry
  * list itself (titles, item names, kinds and non-secret values such as a username) is profile storage.
@@ -144,7 +144,7 @@ function refPattern(): RegExp {
 	return new RegExp(CREDENTIAL_REF_SOURCE, 'g');
 }
 
-/** The visible reference stored in a component setting, e.g. `{{credential:aimery.link API/token}}`. */
+/** The visible reference stored in a component setting, e.g. `{{credential:example.com API/token}}`. */
 export function formatCredentialRef(title: string, item: string): string {
 	return `${REF_PREFIX}${title.trim()}/${item.trim()}}}`;
 }

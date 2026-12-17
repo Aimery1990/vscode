@@ -10,7 +10,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import {
-	ANYAGENT_WEB_CHANNEL, DEFAULT_ANYAGENT_WEB_SERVER_URL, IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus,
+	ANYAGENT_WEB_CHANNEL, effectiveAnyAgentWebServerUrl, IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus,
 	parseAnyAgentWebServerUrl
 } from '../../../../platform/anyagentWeb/common/anyagentWeb.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -136,7 +136,13 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	}
 
 	private serverUrl(): string {
-		return this.storageService.get(SERVER_URL_KEY, StorageScope.APPLICATION, DEFAULT_ANYAGENT_WEB_SERVER_URL);
+		const stored = this.storageService.get(SERVER_URL_KEY, StorageScope.APPLICATION);
+		const url = effectiveAnyAgentWebServerUrl(stored);
+		// CI-184: a remembered old default (https://aimery.link/anyagent) moves to the new default; custom addresses stay.
+		if (stored !== undefined && stored !== url) {
+			this.storageService.store(SERVER_URL_KEY, url, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		}
+		return url;
 	}
 
 	private async deviceName(): Promise<string> {

@@ -108,7 +108,7 @@ export class CredentialsSettingsTab extends Disposable {
 		}
 		if (!entries.length && this.editing !== 'new') {
 			const empty = this.el('div', 'credentials-empty', '');
-			empty.textContent = 'No credentials yet. Click "Add Credential" to add one (for example "aimery.link API" with a Username and a Token).';
+			empty.textContent = 'No credentials yet. Click "Add Credential" to add one (for example "example.com API" with a Username and a Token).';
 			root.appendChild(empty);
 		}
 		for (const entry of entries) {
@@ -216,7 +216,7 @@ export class CredentialsSettingsTab extends Disposable {
 			l.textContent = text;
 			return l;
 		};
-		const titleIn = this.input(this.draftTitle, 'e.g. aimery.link API', 'Title');
+		const titleIn = this.input(this.draftTitle, 'e.g. example.com API', 'Title');
 		titleIn.oninput = () => { this.draftTitle = titleIn.value; };
 		const noteIn = this.input(this.draftNote, 'Optional note, e.g. what it is for', 'Note');
 		noteIn.oninput = () => { this.draftNote = noteIn.value; };
