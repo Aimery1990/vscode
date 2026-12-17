@@ -9,7 +9,8 @@ import { IGitExecOptions, IGitExecResult } from '../common/localGitService.js';
 /*
  * Runs one local process for the AnyAgent `git` (CI-24) and `shell` (CI-55) components. The process never waits for a
  * person: stdin is closed, and on POSIX it runs in its own session (no controlling terminal); the whole process group
- * is killed on timeout / cancel (SIGTERM, then SIGKILL after 2 s). stdout / stderr are captured up to a byte limit
+ * is killed on timeout / cancel (SIGTERM, then SIGKILL after 2 s). On Windows (CI-180) the process and all its children
+ * are ended with `taskkill /T /F` (a signal would end only the first process, e.g. bash.exe, and leave its children). stdout / stderr are captured up to a byte limit
  * each. The result promise never rejects: the exit code (or `error`) tells what happened.
  */
 
@@ -17,6 +18,11 @@ import { IGitExecOptions, IGitExecResult } from '../common/localGitService.js';
 export const PROCESS_EXEC_DEFAULT_TIMEOUT_MS = 120_000;
 /** Default bytes kept per output stream. */
 export const PROCESS_EXEC_DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+
+/** CI-180: arguments of `taskkill` that end a process and all its child processes (Windows). */
+export function windowsTreeKillArgs(pid: number): string[] {
+	return ['/pid', String(pid), '/T', '/F'];
+}
 
 export interface IRunningProcessCommand {
 	readonly result: Promise<IGitExecResult>;
@@ -80,7 +86,10 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 			return;
 		}
 		try {
-			if (!isWindows && proc.pid) {
+			if (isWindows && proc.pid) {
+				const killer = cp.spawn('taskkill', windowsTreeKillArgs(proc.pid), { stdio: 'ignore', windowsHide: true });
+				killer.on('error', () => { try { proc?.kill(signal); } catch { /* already gone */ } });
+			} else if (proc.pid) {
 				process.kill(-proc.pid, signal);
 			} else {
 				proc.kill(signal);

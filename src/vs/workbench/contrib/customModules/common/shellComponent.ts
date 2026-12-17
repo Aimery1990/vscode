@@ -614,7 +614,7 @@ export function buildShellPlan(config: IShellComponentConfig, options: IShellBui
 			return { ok: false, error: 'No working directory: set one (there is no workspace folder).' };
 		}
 	} else {
-		if (options.homeDir && (cwd === '~' || cwd.startsWith('~/'))) {
+		if (options.homeDir && (cwd === '~' || cwd.startsWith('~/') || cwd.startsWith('~\\'))) {
 			cwd = join(options.homeDir, cwd.slice(1));
 		}
 		if (!isAbsolute(cwd)) {
