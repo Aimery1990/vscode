@@ -133,7 +133,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # CI-183: public client ID only (a repository variable, not a secret); empty means "no Google sign-in"
-          ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID }}
+          ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID || '865735688866-olcnbgh0age0i2ddspndrrqbdh8r41od.apps.googleusercontent.com' }}
 
       - name: Check the packaged app
         run: |
