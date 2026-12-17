@@ -483,12 +483,27 @@ export function packageCopilotExtensionStream(disableMangle: boolean): Stream {
 	const productionDependencies = getProductionDependencies('extensions/copilot');
 	const dependenciesSrc = productionDependencies.map(d => path.relative(root, d)).map(d => [`${d}/**`, `!${d}/**/{test,tests}/**`]).flat();
 
-	return es.merge(
+	// AnyAgent (CI-182): the copilot build runs its postinstall script, which deletes and re-creates files inside
+	// node_modules/@github/copilot (shims.txt, sdk/worker, sdk/tgrep, ...). Reading node_modules at the same time
+	// failed with ENOENT (lstat .../@github/copilot/shims.txt), so the dependencies are read after the build ended.
+	return concatStreamsInOrder(
 		localExtensionsStream,
-		gulp.src(dependenciesSrc, { base: '.' })
+		() => gulp.src(dependenciesSrc, { base: '.' })
 			.pipe(util2.cleanNodeModules(path.join(root, 'build', '.moduleignore')))
 			.pipe(util2.cleanNodeModules(path.join(root, 'build', `.moduleignore.${process.platform}`)))
 	).pipe(util2.setExecutableBit(['**/*.sh']));
+}
+
+/** All files of `first`, then (created only once `first` has ended) all files of `second`. */
+function concatStreamsInOrder(first: Stream, second: () => Stream): Stream {
+	const out = es.through();
+	const forward = (source: Stream, onEnd: () => void) => {
+		source.on('data', (file: unknown) => out.emit('data', file));
+		source.on('error', (err: unknown) => out.emit('error', err));
+		source.on('end', onEnd);
+	};
+	forward(first, () => forward(second(), () => out.emit('end')));
+	return out;
 }
 
 export function packageMarketplaceExtensionsStream(forWeb: boolean): Stream {
