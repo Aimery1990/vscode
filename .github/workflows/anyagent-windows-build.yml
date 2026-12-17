@@ -10,6 +10,10 @@
 # Every run step goes through build/win32/anyagent-ci-step.ps1: on failure the last 80 lines of its output go to the job
 # summary and become ::error annotations (readable without access to the job logs); the smoke check's RESULT line
 # becomes a ::notice annotation.
+# Sign-in (CI-183): the app gets only the PUBLIC Google desktop client ID, from the repository variable
+# ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID (Settings > Secrets and variables > Actions > Variables; not a secret). Without it the
+# build still succeeds, but the app has no Google sign-in. The build fails if any client secret is inside the app.
+# The built-in Copilot extension is not part of the app (CI-183).
 # Runs by hand (workflow_dispatch) or on a push to the windows-port branch.
 
 name: AnyAgent Windows installer
@@ -128,6 +132,8 @@ jobs:
 
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # CI-183: public client ID only (a repository variable, not a secret); empty means "no Google sign-in"
+          ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID }}
 
       - name: Check the packaged app
         run: |
@@ -138,6 +144,21 @@ jobs:
             if (-not (Test-Path (Join-Path $app 'bin\anyagent.cmd'))) { throw "bin\anyagent.cmd missing" }
             $v = (Get-Item (Join-Path $app 'Any Agent.exe')).VersionInfo
             Write-Host "ProductName=$($v.ProductName) CompanyName=$($v.CompanyName) FileVersion=$($v.FileVersion)"
+            # CI-183: no client secret anywhere in the app (prints file names only, never values)
+            node build/lib/anyagentSignInConfig.ts check-app $app
+            if ($LASTEXITCODE -ne 0) { throw "a client secret is inside the packaged app (see the file list above)" }
+            # the app resources may sit under a commit-hash folder (win32VersionedUpdate)
+            $copilot = Get-ChildItem $app -Recurse -Directory -Filter copilot -ErrorAction SilentlyContinue | Where-Object { $_.Parent.Name -eq 'extensions' }
+            if ($copilot) { throw "extensions\copilot is inside the app: $($copilot.FullName)" }
+            $cfg = Get-ChildItem $app -Recurse -File -Filter auth_providers.json -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cfg) {
+              $c = Get-Content $cfg.FullName -Raw | ConvertFrom-Json
+              $names = @($c.providers.PSObject.Properties.Name)
+              if (-not $c.providers.google.clientId -or $names.Count -ne 1) { throw "unexpected sign-in config in $($cfg.FullName)" }
+              Write-Host "Google sign-in config: client ID set, token server $($c.providers.google.tokenServerUrl)"
+            } else {
+              Write-Host "::notice title=Google sign-in not set up::The repository variable ANYAGENT_GOOGLE_DESKTOP_CLIENT_ID is empty, so this build has no Google sign-in (the sign-in screen says it is not set up)."
+            }
           }
 
       - name: Build the installer (Inno Setup, user setup)
