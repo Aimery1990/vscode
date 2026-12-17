@@ -4,7 +4,9 @@
 
 import { URI } from '../../../../base/common/uri.js';
 import { FileOperationResult, toFileOperationResult } from '../../../../platform/files/common/files.js';
+import { env as processEnv } from '../../../../base/common/process.js';
 import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
+import { accountStorageKey, ANYAGENT_ACCOUNTS_SUBFOLDER, ANYAGENT_DATA_ROOT_ENV, currentAccountPart } from './anyagentAccountData.js';
 
 /**
  * The one AnyAgent global folder (CI-26). Everything that is not stored inside a workspace lives in a
@@ -28,7 +30,9 @@ export const AnyAgentGlobalSubfolder = {
 	WorkflowHistory: 'workflow_history',
 	Workflows: 'workflows',
 	/** CI-113: the workspace request inbox (scripts drop `{"action": "add", "path": ...}` files to register workspaces). */
-	WorkspaceRequests: 'workspace_requests'
+	WorkspaceRequests: 'workspace_requests',
+	/** CI-186: one folder per account (`accounts/<accountKey>/`), holding all the subfolders above. */
+	Accounts: ANYAGENT_ACCOUNTS_SUBFOLDER
 } as const;
 
 export interface IAnyAgentGlobalPathSettings {
@@ -123,21 +127,40 @@ export function resolveAnyAgentGlobalPaths(settings: IAnyAgentGlobalPathSettings
 	};
 }
 
-/** Reads the raw path settings (profile scope storage, written by the Settings dialog). */
+/**
+ * Reads the raw path settings (profile scope storage, written by the Settings dialog). CI-186: the AnyAgent folder is a
+ * setting of the computer; the template and component folder overrides belong to the signed-in account.
+ * The env variable ANYAGENT_DATA_ROOT (tests) replaces the AnyAgent folder setting.
+ */
 export function readAnyAgentGlobalPathSettings(storageService: Pick<IStorageService, 'get'>): IAnyAgentGlobalPathSettings {
+	const envRoot = (processEnv[ANYAGENT_DATA_ROOT_ENV] || '').trim();
 	return {
-		globalDataPath: storageService.get(ANYAGENT_GLOBAL_DATA_PATH_KEY, StorageScope.PROFILE),
-		entityTypePath: storageService.get(ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, StorageScope.PROFILE),
-		entityComponentPath: storageService.get(ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, StorageScope.PROFILE)
+		globalDataPath: envRoot && isAcceptableGlobalPath(envRoot) ? envRoot : storageService.get(ANYAGENT_GLOBAL_DATA_PATH_KEY, StorageScope.PROFILE),
+		entityTypePath: storageService.get(accountStorageKey(ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, storageService), StorageScope.PROFILE),
+		entityComponentPath: storageService.get(accountStorageKey(ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, storageService), StorageScope.PROFILE)
 	};
+}
+
+/**
+ * CI-186: the AnyAgent folder of the computer (default `~/.anyagent`): it holds `accounts/<accountKey>/` per account,
+ * and the data from before accounts were separated (kept as it was; see anyagentAccountSwitch.ts). Only the account
+ * switch logic and the write guard use it; every store uses {@link getAnyAgentGlobalFolders}.
+ */
+export function getAnyAgentBaseFolder(storageService: Pick<IStorageService, 'get'>, userHome: URI): URI {
+	return URI.file(resolveAnyAgentGlobalPaths({ globalDataPath: readAnyAgentGlobalPathSettings(storageService).globalDataPath }, userHome.fsPath).root);
 }
 
 /**
  * The single entry point for global folders: reads the settings and resolves them against the real user home.
  * `userHome` is a file URI, e.g. `pathService.userHome({ preferLocal: true })` or `environmentService.userHome`.
+ * CI-186: `root` is the signed-in account's own folder `<AnyAgent folder>/accounts/<accountKey>` (signed out:
+ * `accounts/signed-out`, which nothing writes); all subfolders are inside it.
  */
 export function getAnyAgentGlobalFolders(storageService: Pick<IStorageService, 'get'>, userHome: URI): IAnyAgentGlobalFolders {
-	const paths = resolveAnyAgentGlobalPaths(readAnyAgentGlobalPathSettings(storageService), userHome.fsPath);
+	const settings = readAnyAgentGlobalPathSettings(storageService);
+	const base = resolveAnyAgentGlobalPaths({ globalDataPath: settings.globalDataPath }, userHome.fsPath).root;
+	const accountRoot = joinPath(joinPath(base, ANYAGENT_ACCOUNTS_SUBFOLDER), currentAccountPart(storageService));
+	const paths = resolveAnyAgentGlobalPaths({ ...settings, globalDataPath: accountRoot }, userHome.fsPath);
 	return {
 		root: URI.file(paths.root),
 		entityType: URI.file(paths.entityType),

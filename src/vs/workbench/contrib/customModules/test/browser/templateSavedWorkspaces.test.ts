@@ -19,6 +19,7 @@ import { globalTemplateHistoryDir, templateContentHash } from '../../common/temp
 import { listTemplateHistory, pickerHint, templateFromChoices } from '../../common/templateVersions.js';
 import { findWorkspaceTemplateCopies } from '../../common/templateWorkspaceCopies.js';
 import { parseTemplateYaml, stringifyYaml } from '../../common/templateYaml.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 const V1: ICustomField[] = [{ id: 'title', label: 'Title', type: 'text' }, { id: 'notes', label: 'Notes', type: 'textarea' }];
 const V2: ICustomField[] = [...V1, { id: 'owner', label: 'Owner', type: 'text' }];
@@ -28,9 +29,12 @@ function tpl(fields: ICustomField[], extra: Partial<ICustomModule> = {}): ICusto
 }
 
 suite('after "Save Module Schema": the workspaces with a copy (CI-93)', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
-	const globalDir = URI.file('/home/u/.anyagent/entity_type');
+	const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 	const g1 = tpl(V1, { version: 1 });
 	const g2 = tpl(V2, { version: 2 });
 	const wsA = URI.file('/wsA'), wsB = URI.file('/wsB'), wsC = URI.file('/wsC'), wsD = URI.file('/wsD'), wsE = URI.file('/wsE');

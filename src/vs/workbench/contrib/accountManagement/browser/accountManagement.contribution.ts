@@ -17,6 +17,8 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
 import { IAnyAgentIdentityService } from '../common/anyagentIdentity.js';
 import { AnyAgentIdentityService } from './anyagentIdentityService.js';
 import { decideSignInGate } from '../common/signInGate.js';
+// CI-186: the signed-in account decides which AnyAgent data the window shows (reload on account change, legacy question)
+import './anyagentAccountSwitch.contribution.js';
 
 // UI-40: the signed-in identity (gates AnyAgent data editors and writes); eager so the write guard is in place at startup
 registerSingleton(IAnyAgentIdentityService, AnyAgentIdentityService, InstantiationType.Eager);

@@ -17,6 +17,7 @@ import { ASR_SAMPLE_RATE } from '../common/wavAudio.js';
 import { decodeAudioTo16kMono } from './subtitleExtractor.js';
 import { buildTimedTranscriptionPrompt, getTimedTranscriptionPlan, ISubtitleSegment, normalizeSegments, parseSubtitleJson } from '../common/subtitles.js';
 import { CancellationError } from '../../../../base/common/errors.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 /** Subset of the Gemini `generateContent` response that transcription reads. */
 interface IGeminiGenerateContentResponse {
@@ -108,7 +109,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 			if (!e.external) {
 				return;
 			}
-			if (e.key === STORAGE_KEY_MODELS || e.key === STORAGE_KEY_ACTIVE_ID || e.key === STORAGE_KEY_REMOVED_BUILTINS) {
+			if (e.key === accountStorageKey(STORAGE_KEY_MODELS, this.storageService) || e.key === accountStorageKey(STORAGE_KEY_ACTIVE_ID, this.storageService) || e.key === accountStorageKey(STORAGE_KEY_REMOVED_BUILTINS, this.storageService)) {
 				this._loadModels();
 				this._onDidChangeVoiceModels.fire();
 			}
@@ -116,7 +117,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 	}
 
 	private _loadModels(): void {
-		const raw = this.storageService.get(STORAGE_KEY_MODELS, StorageScope.PROFILE);
+		const raw = this.storageService.get(accountStorageKey(STORAGE_KEY_MODELS, this.storageService), StorageScope.PROFILE);
 		let savedModels: IVoiceModel[] = [];
 		if (raw) {
 			try {
@@ -141,7 +142,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 				}
 			}
 			this._models = savedModels;
-			const savedActive = this.storageService.get(STORAGE_KEY_ACTIVE_ID, StorageScope.PROFILE);
+			const savedActive = this.storageService.get(accountStorageKey(STORAGE_KEY_ACTIVE_ID, this.storageService), StorageScope.PROFILE);
 			if (savedActive && this._models.some(m => m.id === savedActive)) {
 				this._activeModelId = savedActive;
 			} else {
@@ -153,7 +154,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 
 	private _getRemovedBuiltIns(): Set<string> {
 		try {
-			const ids = JSON.parse(this.storageService.get(STORAGE_KEY_REMOVED_BUILTINS, StorageScope.PROFILE) || '[]');
+			const ids = JSON.parse(this.storageService.get(accountStorageKey(STORAGE_KEY_REMOVED_BUILTINS, this.storageService), StorageScope.PROFILE) || '[]');
 			return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []);
 		} catch {
 			return new Set();
@@ -163,13 +164,13 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 	private _saveModels(): void {
 		// CI-115: the active id first, so a reader triggered by the models write already sees the new active model
 		this.storageService.store(
-			STORAGE_KEY_ACTIVE_ID,
+			accountStorageKey(STORAGE_KEY_ACTIVE_ID, this.storageService),
 			this._activeModelId,
 			StorageScope.PROFILE,
 			StorageTarget.USER
 		);
 		this.storageService.store(
-			STORAGE_KEY_MODELS,
+			accountStorageKey(STORAGE_KEY_MODELS, this.storageService),
 			JSON.stringify(this._models),
 			StorageScope.PROFILE,
 			StorageTarget.USER
@@ -255,7 +256,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		if (removed.isBuiltIn || DEFAULT_MODELS.some(def => def.id === id)) {
 			const removedBuiltIns = this._getRemovedBuiltIns();
 			removedBuiltIns.add(id);
-			this.storageService.store(STORAGE_KEY_REMOVED_BUILTINS, JSON.stringify([...removedBuiltIns]), StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(STORAGE_KEY_REMOVED_BUILTINS, this.storageService), JSON.stringify([...removedBuiltIns]), StorageScope.PROFILE, StorageTarget.USER);
 		}
 		if (this._activeModelId === id) {
 			const nextActive = this._models.find(m => m.isDefault) || this._models[0];

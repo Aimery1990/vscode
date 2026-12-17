@@ -26,6 +26,7 @@ import { CustomModulesService } from '../../browser/customModulesService.js';
 import { GenerateCustomModuleTool } from '../../browser/tools/customModuleTools.js';
 import { findUndefinedCardVariables, inputCandidateNames, setInCodeSentences, undefinedVariableNames } from '../../common/selfContainedInputs.js';
 import { parseTemplateYaml } from '../../common/templateYaml.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 /*
  * CI-165 follow-up:
@@ -35,6 +36,9 @@ import { parseTemplateYaml } from '../../common/templateYaml.js';
  *    fix (anyagent_generate_custom_module storage_scope "workspace") changes that copy; get_workflow's hint says so.
  */
 suite('CI-165 follow-up: names set inside code; the workspace copy is the one fixed', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const title: ICustomField = { id: 'title', label: 'Title', type: 'text', required: true };
 	const py: ICustomField = { id: 'compute_total', label: 'Compute Total', type: 'python', pythonCode: 'total = days * daily_cost\nOUTPUT = total' };
 	const out: ICustomField = { id: 'results', label: 'Results', type: 'output', outputSpecs: [{ fieldKey: 'total', label: 'total', enabled: true, isCustom: true, sourceExpression: '{total}' }] };
@@ -88,7 +92,7 @@ suite('CI-165 follow-up: names set inside code; the workspace copy is the one fi
 		let fileService: FileService;
 		let svc: CustomModulesService;
 		const wsA = URI.file('/w/alpha');
-		const globalFile = URI.file('/home/u/.anyagent/entity_type/spec.yaml');
+		const globalFile = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type/spec.yaml');
 		const copyA = URI.joinPath(wsA, '.agents', 'entity_type', 'spec.yaml');
 		const workspaces = [{ uri: wsA, name: 'Alpha', code: 'ALP', id: wsA.toString(), isCurrent: true }];
 		const explorer = { getWorkspaces: async () => workspaces.map(w => ({ ...w })) } as unknown as IWorkspacesExplorerService;

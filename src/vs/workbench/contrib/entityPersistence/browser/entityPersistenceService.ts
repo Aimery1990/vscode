@@ -25,6 +25,7 @@ import { ROOT_TICKET_PATH } from '../../workspacesExplorer/common/ticketRelation
 import { formatTicketDescriptionValue } from '../../workspacesExplorer/common/ticketDescription.js';
 import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketFieldReferences.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 const SNAPSHOTS_STORAGE_KEY = 'anyagent.entityPersistence.snapshots';
 export const SYSTEM_CONFIG_DIR_NAME = '.agents';
@@ -125,7 +126,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 	}
 
 	private get snapshotsStorageKey(): string {
-		return `${SNAPSHOTS_STORAGE_KEY}:${this.activeUserEmail || 'unauthenticated'}`;
+		return accountStorageKey(SNAPSHOTS_STORAGE_KEY, this.storageService); // CI-186
 	}
 
 	private normalizeUriString(uri: URI | string): string {

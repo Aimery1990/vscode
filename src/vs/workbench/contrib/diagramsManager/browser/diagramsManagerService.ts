@@ -12,6 +12,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IDiagramItem, IDiagramsManagerService, ICreateDiagramOptions } from '../common/diagramsManager.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { joinPath, dirname } from '../../../../base/common/resources.js';
+import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 
 const STORAGE_CUSTOM_DIAGRAM_DIRS = 'anyagent.diagrams.customDirectories';
 
@@ -46,8 +47,9 @@ export class DiagramsManagerService extends Disposable implements IDiagramsManag
 	}
 
 	private async getGlobalDiagramsDir(): Promise<URI> {
+		// CI-186: inside the signed-in account's own AnyAgent folder
 		const userHome = await this.pathService.userHome();
-		return joinPath(userHome, '.anyagent', 'diagrams');
+		return joinPath(getAnyAgentGlobalFolders(this.storageService, userHome).root, 'diagrams');
 	}
 
 	private getTrackedCustomDirs(): URI[] {

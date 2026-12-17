@@ -94,6 +94,7 @@ import { readTicketFileResolved } from './ticketFieldFiles.js';
 import { computeTicketRevealPath, describeRevealHiddenByFilter, WORKSPACES_AUTO_REVEAL_SETTING } from '../common/ticketReveal.js';
 import { buildPrunedTicketTree, describeSearchResult, ITicketMatch, TicketMatchRank, findExactIdMatch, findMatchRange, GO_TO_TICKET_COMMAND_ID, IPrunedTicketTree, ITicketSearchEntry, ITicketSearchResult, normalizeTicketQuery, searchTickets, splitHighlight, TICKET_SEARCH_DEBOUNCE_MS, TICKET_SEARCH_MIN_QUERY_LENGTH } from '../common/ticketSearch.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 function getTicketTypeBadge(type: string, customModulesMap?: Map<string, { color: string; icon: ThemeIcon }>): { color: string; bg: string } {
 	const t = (type || 'task').toLowerCase();
@@ -2463,16 +2464,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 	/** Pinned workspaces (UI-11), keyed by canonical workspace id; kept per profile, not in workspace files. */
 	private _getWorkspacePins(): IWorkspacePin[] {
-		return parseWorkspacePins(this._storageService.get(WORKSPACE_PINS_STORAGE_KEY, StorageScope.PROFILE));
+		return parseWorkspacePins(this._storageService.get(accountStorageKey(WORKSPACE_PINS_STORAGE_KEY, this._storageService), StorageScope.PROFILE));
 	}
 
 	private _toggleWorkspacePin(canonicalWsId: string): void {
 		const pins = this._getWorkspacePins();
 		const next = isWorkspacePinned(pins, canonicalWsId) ? unpinWorkspace(pins, canonicalWsId) : pinWorkspace(pins, canonicalWsId, Date.now());
 		if (next.length === 0) {
-			this._storageService.remove(WORKSPACE_PINS_STORAGE_KEY, StorageScope.PROFILE);
+			this._storageService.remove(accountStorageKey(WORKSPACE_PINS_STORAGE_KEY, this._storageService), StorageScope.PROFILE);
 		} else {
-			this._storageService.store(WORKSPACE_PINS_STORAGE_KEY, serializeWorkspacePins(next), StorageScope.PROFILE, StorageTarget.USER);
+			this._storageService.store(accountStorageKey(WORKSPACE_PINS_STORAGE_KEY, this._storageService), serializeWorkspacePins(next), StorageScope.PROFILE, StorageTarget.USER);
 		}
 		this.renderContent();
 	}

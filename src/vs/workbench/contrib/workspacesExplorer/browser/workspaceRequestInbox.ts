@@ -18,7 +18,8 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
-import { ANYAGENT_GLOBAL_DATA_PATH_KEY, AnyAgentGlobalSubfolder, getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
+import { deriveAccountKey, getCurrentAnyAgentAccountKey } from '../../customModules/common/anyagentAccountData.js';
+import { ANYAGENT_GLOBAL_DATA_PATH_KEY, AnyAgentGlobalSubfolder, getAnyAgentBaseFolder, getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { describeWorkspaceRequestPass, IWorkspaceRequestAddOutcome, IWorkspaceRequestRecord, processWorkspaceRequestInbox, WORKSPACE_REQUEST_SETTLE_MS, WORKSPACE_REQUESTS_PROCESSED_FOLDER } from '../common/workspaceRequests.js';
 import { revealWorkspaceInPane } from './workspaceRevealInPane.js';
@@ -85,9 +86,19 @@ export class WorkspaceRequestInboxService extends Disposable implements IWorkspa
 		this._noWatch = !environmentService.isBuilt && !!processEnv[ANYAGENT_AUTOTEST_NO_INBOX_WATCH_ENV];
 	}
 
+	/**
+	 * CI-186: the inbox is the drop box of the computer (`<AnyAgent folder>/workspace_requests`, where scripts write;
+	 * they cannot know the account), its requests are applied to the signed-in account only, and the handled requests
+	 * are recorded in that account's own folder ({@link getProcessedFolder}).
+	 */
 	getInboxFolder(): URI {
+		return URI.joinPath(getAnyAgentBaseFolder(this.storageService, this.pathService.userHome({ preferLocal: true })), AnyAgentGlobalSubfolder.WorkspaceRequests);
+	}
+
+	/** CI-186: `<account folder>/workspace_requests/processed`. */
+	getProcessedFolder(): URI {
 		const root = getAnyAgentGlobalFolders(this.storageService, this.pathService.userHome({ preferLocal: true })).root;
-		return URI.joinPath(root, AnyAgentGlobalSubfolder.WorkspaceRequests);
+		return URI.joinPath(root, AnyAgentGlobalSubfolder.WorkspaceRequests, WORKSPACE_REQUESTS_PROCESSED_FOLDER);
 	}
 
 	start(): void {
@@ -123,6 +134,9 @@ export class WorkspaceRequestInboxService extends Disposable implements IWorkspa
 		const identity = await this.identityService.whenIdentityResolved();
 		if (!identity || this.identityService.identityState !== 'signedIn') {
 			return undefined;
+		}
+		if (deriveAccountKey(identity.email) !== getCurrentAnyAgentAccountKey(this.storageService)) {
+			return undefined; // CI-186: this window still shows another account's data (it reloads for the new account)
 		}
 		if (identity.isTestIdentity) {
 			// automated-test identity of a dev build: the list of the test profile, whatever its account key
@@ -167,6 +181,7 @@ export class WorkspaceRequestInboxService extends Disposable implements IWorkspa
 				account,
 				now: () => new Date(),
 				skip: this._stuck,
+				processedFolder: this.getProcessedFolder(),
 				add: folder => this._add(folder)
 			});
 			for (const name of result.stuck) {

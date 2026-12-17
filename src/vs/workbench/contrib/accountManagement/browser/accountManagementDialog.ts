@@ -12,6 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
+import { accountStorageKey, currentAccountPart } from '../../customModules/common/anyagentAccountData.js';
 import { ANYAGENT_GLOBAL_DATA_PATH_KEY, ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, AnyAgentGlobalSubfolder, DEFAULT_ANYAGENT_GLOBAL_DATA_PATH, expandHomePath, getFolderNotAccessibleMessage, isFolderPermissionError, resolveAnyAgentGlobalPaths, validateGlobalPathInput } from '../../customModules/common/anyagentGlobalPaths.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -1444,14 +1445,18 @@ export class AccountManagementDialog extends Disposable {
 		};
 
 		const rootRow = createPathRow('AnyAgent Global Folder', ANYAGENT_GLOBAL_DATA_PATH_KEY, `Default: ${DEFAULT_ANYAGENT_GLOBAL_DATA_PATH}`, 'Choose the AnyAgent global folder');
-		const typeRow = createPathRow('Global Custom Modules (Templates) Storage Path', ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, `Default: <global folder>/${AnyAgentGlobalSubfolder.EntityType}`, 'Choose the global templates folder');
-		const componentRow = createPathRow('Global Components Storage Path', ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, `Default: <global folder>/${AnyAgentGlobalSubfolder.EntityComponent}`, 'Choose the global components folder');
+		// CI-186: the AnyAgent folder is shared by the computer; the template / component folders belong to the signed-in account
+		const typeKey = accountStorageKey(ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, this._storageService);
+		const componentKey = accountStorageKey(ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, this._storageService);
+		const typeRow = createPathRow('Global Custom Modules (Templates) Storage Path', typeKey, `Default: <global folder>/${AnyAgentGlobalSubfolder.EntityType}`, 'Choose the global templates folder');
+		const componentRow = createPathRow('Global Components Storage Path', componentKey, `Default: <global folder>/${AnyAgentGlobalSubfolder.EntityComponent}`, 'Choose the global components folder');
 
-		const resolveFromInputs = () => resolveAnyAgentGlobalPaths({
-			globalDataPath: rootRow.input.value,
-			entityTypePath: typeRow.input.value,
-			entityComponentPath: componentRow.input.value
-		}, homePath);
+		const resolveFromInputs = () => {
+			const base = resolveAnyAgentGlobalPaths({ globalDataPath: rootRow.input.value }, homePath).root;
+			const accountRoot = `${base.replace(/[\\/]+$/, '')}/${AnyAgentGlobalSubfolder.Accounts}/${currentAccountPart(this._storageService)}`;
+			const paths = resolveAnyAgentGlobalPaths({ globalDataPath: accountRoot, entityTypePath: typeRow.input.value, entityComponentPath: componentRow.input.value }, homePath);
+			return { ...paths, root: base, accountRoot };
+		};
 		const updateHints = () => {
 			const paths = resolveFromInputs();
 			const hintFor = (row: IPathRow, effective: string, extra?: string) => {
@@ -1459,7 +1464,7 @@ export class AccountManagementDialog extends Disposable {
 				row.hint.classList.toggle('aas-text-danger', !!error);
 				row.hint.textContent = error ?? `In use: ${effective}${extra ? ` ${extra}` : ''}`;
 			};
-			hintFor(rootRow, paths.root, `(run history goes to ${AnyAgentGlobalSubfolder.WorkflowHistory}/)`);
+			hintFor(rootRow, paths.root, `(your account's own data is in ${paths.accountRoot})`);
 			hintFor(typeRow, paths.entityType);
 			hintFor(componentRow, paths.entityComponent);
 		};
@@ -1468,7 +1473,7 @@ export class AccountManagementDialog extends Disposable {
 		const btnRow = append(formCard, $('div.aas-form-actions'));
 		const saveBtn = append(btnRow, settingsButton('Save Changes', 'primary'));
 		store.add(addDisposableListener(saveBtn, 'click', async () => {
-			const rows: Array<[IPathRow, string]> = [[rootRow, ANYAGENT_GLOBAL_DATA_PATH_KEY], [typeRow, ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY], [componentRow, ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY]];
+			const rows: Array<[IPathRow, string]> = [[rootRow, ANYAGENT_GLOBAL_DATA_PATH_KEY], [typeRow, typeKey], [componentRow, componentKey]];
 			for (const [row] of rows) {
 				const error = validateGlobalPathInput(row.input.value);
 				if (error) {

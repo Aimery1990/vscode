@@ -12,6 +12,7 @@ import { CountTokensCallback, ILanguageModelToolsService, IToolData, IToolImpl, 
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, parseSavedSessions } from '../common/agentCentralSessions.js';
 import { CHAT_SEARCH_DEFAULT_LIMIT, CHAT_SEARCH_MAX_LIMIT, IChatHistoryLike, searchChatHistory } from '../common/agentChatHistorySearch.js';
 import { CHAT_HISTORY_SEARCH_TOOL_ID, IAgentMemoryService, MEMORY_OFF_MESSAGE } from '../common/agentMemory.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 /*
  * CI-162 (ANYAG-0708): anyagent_search_chat_history. Reads the saved Agent Central chats (the same storage the chat
@@ -88,7 +89,7 @@ class ChatHistorySearchToolContribution extends Disposable implements IWorkbench
 		@IStorageService storageService: IStorageService,
 	) {
 		super();
-		const tool = new ChatHistorySearchTool(memory, () => parseSavedSessions<IChatHistoryLike>(storageService.get(AGENT_CENTRAL_SESSIONS_STORAGE_KEY, StorageScope.PROFILE, '[]')));
+		const tool = new ChatHistorySearchTool(memory, () => parseSavedSessions<IChatHistoryLike>(storageService.get(accountStorageKey(AGENT_CENTRAL_SESSIONS_STORAGE_KEY, storageService), StorageScope.PROFILE, '[]')));
 		this._register(toolsService.registerTool(tool.getToolData(), tool));
 	}
 }

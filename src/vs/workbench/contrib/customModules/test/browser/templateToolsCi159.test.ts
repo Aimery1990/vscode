@@ -24,16 +24,20 @@ import { findUnresolvedTemplateVariables } from '../../../workflowsManager/brows
 import { CustomModulesService } from '../../browser/customModulesService.js';
 import { GenerateCustomModuleTool } from '../../browser/tools/customModuleTools.js';
 import { extractVariableReferences } from '../../common/selfContainedInputs.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 /*
  * CI-159: generateCustomModule makes a template self-contained: {variables} its runnable cards use that no Input or card
  * defines are added to the Inputs card (created when absent) and reported; {x.y} of an undefined x is refused.
  */
 suite('CI-159 generateCustomModule adds missing variables to Inputs', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	let svc: CustomModulesService;
-	const globalDir = URI.file('/home/u/.anyagent/entity_type');
+	const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 	const wsA = URI.file('/w/alpha');
 	const workspaces = [{ uri: wsA, name: 'Alpha', code: 'ALP', id: wsA.toString(), isCurrent: true }];
 	const explorer = { getWorkspaces: async () => workspaces.map(w => ({ ...w })) } as unknown as IWorkspacesExplorerService;

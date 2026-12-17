@@ -27,6 +27,7 @@ import { stringifyYaml } from '../../common/templateYaml.js';
 import { buildPrimitivesCatalog } from '../../common/componentRegistry.js';
 import { GetPrimitivesCatalogTool } from '../../../workflowsManager/browser/tools/workflowTools.js';
 import { ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 /*
  * CI-148 (ANYAG-0643): anyagent_list_custom_modules returned 7.4 million characters for 24 templates: every card with
@@ -35,9 +36,12 @@ import { ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser
  * small; module_id / field_id / primitive_type / class_id give one item in full (never the binary or cached data).
  */
 suite('CI-148 list_custom_modules is a compact summary with details on request', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let svc: CustomModulesService;
-	const globalDir = URI.file('/home/u/.anyagent/entity_type');
+	const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 	const wsA = URI.file('/w/alpha');
 	const workspaces = [{ uri: wsA, name: 'Alpha', code: 'ALP', id: wsA.toString(), isCurrent: true }];
 	const explorer = { getWorkspaces: async () => workspaces.map(w => ({ ...w })) } as unknown as IWorkspacesExplorerService;

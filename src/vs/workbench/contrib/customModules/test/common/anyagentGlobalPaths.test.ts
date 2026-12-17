@@ -11,6 +11,7 @@ import {
 	ANYAGENT_GLOBAL_DATA_PATH_KEY,
 	ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY,
 	expandHomePath,
+	getAnyAgentBaseFolder,
 	getAnyAgentGlobalFolders,
 	getRetiredGlobalWorkspaceCode,
 	isAcceptableGlobalPath,
@@ -19,6 +20,7 @@ import {
 	toFolderAccessError,
 	validateGlobalPathInput
 } from '../../common/anyagentGlobalPaths.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 suite('AnyAgent global paths (CI-26)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -73,10 +75,12 @@ suite('AnyAgent global paths (CI-26)', () => {
 		assert.ok(validateGlobalPathInput('anyagent')?.includes('not an absolute path'));
 	});
 
-	test('getAnyAgentGlobalFolders reads the profile settings', () => {
+	test('getAnyAgentGlobalFolders reads the profile settings (CI-186: inside the signed-in account\'s folder)', () => {
+		setCurrentAnyAgentAccount('0123456789abcdef');
 		const values = new Map<string, string>([
 			[ANYAGENT_GLOBAL_DATA_PATH_KEY, '~/aa'],
-			[ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, '/c'],
+			[`${ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY}:acct:0123456789abcdef`, '/c'],
+			[ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, '/old-shared-override-is-ignored'],
 		]);
 		const scopes: StorageScope[] = [];
 		const storage = {
@@ -86,11 +90,16 @@ suite('AnyAgent global paths (CI-26)', () => {
 			}
 		} as Parameters<typeof getAnyAgentGlobalFolders>[0];
 		const folders = getAnyAgentGlobalFolders(storage, URI.file(home));
-		assert.strictEqual(folders.root.fsPath, URI.file('/home/tester/aa').fsPath);
-		assert.strictEqual(folders.entityType.fsPath, URI.file('/home/tester/aa/entity_type').fsPath);
+		assert.strictEqual(folders.root.fsPath, URI.file('/home/tester/aa/accounts/0123456789abcdef').fsPath);
+		assert.strictEqual(folders.entityType.fsPath, URI.file('/home/tester/aa/accounts/0123456789abcdef/entity_type').fsPath);
 		assert.strictEqual(folders.entityComponent.fsPath, URI.file('/c').fsPath);
-		assert.strictEqual(folders.workflowHistory.fsPath, URI.file('/home/tester/aa/workflow_history').fsPath);
+		assert.strictEqual(folders.workflowHistory.fsPath, URI.file('/home/tester/aa/accounts/0123456789abcdef/workflow_history').fsPath);
+		assert.strictEqual(getAnyAgentBaseFolder(storage, URI.file(home)).fsPath, URI.file('/home/tester/aa').fsPath);
 		assert.ok(scopes.every(s => s === StorageScope.PROFILE));
+		// signed out: a folder nothing is shown from
+		setCurrentAnyAgentAccount(undefined);
+		assert.strictEqual(getAnyAgentGlobalFolders(storage, URI.file(home)).root.fsPath, URI.file('/home/tester/aa/accounts/signed-out').fsPath);
+		resetCurrentAnyAgentAccountForTests();
 	});
 
 	test('retired global workspace codes are recognised', () => {

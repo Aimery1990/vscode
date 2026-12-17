@@ -24,6 +24,7 @@ import { CustomModulesService } from '../../browser/customModulesService.js';
 import { DeleteCustomModuleTool, GenerateCustomModuleTool, ListCustomModulesTool, ToggleCustomModuleStatusTool } from '../../browser/tools/customModuleTools.js';
 import { ListCredentialsTool } from '../../browser/tools/credentialTools.js';
 import { ICredentialVaultService } from '../../common/credentialVault.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 /*
  * CI-136: the template tools take the root ticket ID (ALP-0000) as workspace_id; toggleCustomModuleStatus changes the
@@ -31,11 +32,14 @@ import { ICredentialVaultService } from '../../common/credentialVault.js';
  * tableRows; listCredentials returns an {error} result instead of throwing.
  */
 suite('CI-136 template and credential tools match the tool reference', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	let svc: CustomModulesService;
 	let notified: string[];
-	const globalDir = URI.file('/home/u/.anyagent/entity_type');
+	const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 	const wsA = URI.file('/w/alpha');
 	const workspaces = [{ uri: wsA, name: 'Alpha', code: 'ALP', id: wsA.toString(), isCurrent: true }, { uri: URI.file('/w/beta'), name: 'Beta', code: 'BET', id: URI.file('/w/beta').toString() }];
 	const globalFile = URI.joinPath(globalDir, 'expense.yaml');

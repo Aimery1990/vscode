@@ -16,7 +16,8 @@ import { AuthenticationSession, IAuthenticationService } from '../../../services
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
-import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
+import { deriveAccountKey, setCurrentAnyAgentAccount, wasAnyAgentAccountReadBeforeSet } from '../../customModules/common/anyagentAccountData.js';
+import { getAnyAgentBaseFolder, getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { ANYAGENT_AUTOTEST_IDENTITY_ENV, AnyAgentIdentityState, AnyAgentIdentityStateMachine, IAnyAgentIdentityChange, IAnyAgentIdentityService, IIdentityPassResult, IResolvedIdentity, isAnyAgentDataPath, normalizeAccountIdentifier, NotSignedInError, setAnyAgentWriteGateSource } from '../common/anyagentIdentity.js';
 
 /** The providers the per-user services look at, in their order (first account found wins). */
@@ -59,6 +60,11 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		const testIdentity = environmentService.isBuilt ? undefined : processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV]?.trim();
 		if (testIdentity) {
 			this._machine.pin({ email: normalizeAccountIdentifier(testIdentity), accountLabel: testIdentity, providerId: 'autotest', isTestIdentity: true });
+			// CI-186: the test identity is known right away; when no store has read the account yet, this window uses it
+			// without a reload (the account switch contribution saves it as the last account)
+			if (!wasAnyAgentAccountReadBeforeSet()) {
+				setCurrentAnyAgentAccount(deriveAccountKey(this._machine.identity?.email));
+			}
 			this._logService.warn(`[AnyAgentIdentity] Signed in as the automated-test identity '${testIdentity}' (${ANYAGENT_AUTOTEST_IDENTITY_ENV}, dev build only).`);
 			return;
 		}
@@ -114,7 +120,8 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 	private _fire(): void {
 		const state = this._machine.state;
 		const identity = this._machine.identity;
-		this._logService.info(`[AnyAgentIdentity] ${state}${identity ? ` as ${identity.email} (${identity.providerId})` : ''}`);
+		// CI-186: never the e-mail in the log; the account key names the account
+		this._logService.info(`[AnyAgentIdentity] ${state}${identity ? ` as account ${deriveAccountKey(identity.email) ?? '?'} (${identity.providerId})` : ''}`);
 		this._onDidChangeIdentity.fire({ state, identity });
 	}
 
@@ -185,7 +192,8 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		try {
 			const home = this._pathService.userHome({ preferLocal: true });
 			const folders = getAnyAgentGlobalFolders(this._storageService, home);
-			return [folders.root, folders.entityType, folders.entityComponent, folders.workflowHistory, folders.workflows].map(u => u.path);
+			// CI-186: the whole AnyAgent folder (every account's folder and the data from before accounts were separated)
+			return [getAnyAgentBaseFolder(this._storageService, home), folders.root, folders.entityType, folders.entityComponent, folders.workflowHistory, folders.workflows].map(u => u.path);
 		} catch {
 			return [];
 		}

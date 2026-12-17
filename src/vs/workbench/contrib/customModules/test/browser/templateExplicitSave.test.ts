@@ -23,16 +23,20 @@ import { CustomModulesService } from '../../browser/customModulesService.js';
 import { findTemplateLocations } from '../../common/templateSnapshot.js';
 import { globalTemplateHistoryDir, hasUnsavedChanges, listTemplateHistoryDir, pickerHint, SAVED_BASE_FILE_NAME, templateContentHash, templateForNewTicket } from '../../common/templateVersions.js';
 import { parseTemplateYaml, stringifyYaml } from '../../common/templateYaml.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 const BASE: ICustomField[] = [{ id: 'title', label: 'Title', type: 'text' }, { id: 'notes', label: 'Notes', type: 'textarea' }];
 const CHECK: ICustomField = { id: 'check', label: 'Check', type: 'check', checkValue: '{notes}' };
 const OWNER: ICustomField = { id: 'owner', label: 'Owner', type: 'text' };
 
 suite('template versions come from explicit saves only (CI-87)', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	const ws = URI.file('/ws');
-	const globalDir = URI.file('/home/u/.anyagent/entity_type');
+	const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 	const globalFile = URI.joinPath(globalDir, 'xxx.yaml');
 	const historyDir = globalTemplateHistoryDir(globalDir, 'xxx');
 	const base = URI.joinPath(historyDir, SAVED_BASE_FILE_NAME);

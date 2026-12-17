@@ -30,6 +30,7 @@ import { ITerminalInstance, ITerminalService } from '../../terminal/browser/term
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { getAnyAgentGlobalFolders, IAnyAgentGlobalFolders, toFolderAccessError } from '../../customModules/common/anyagentGlobalPaths.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 import { Sequencer } from '../../../../base/common/async.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
@@ -1489,7 +1490,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 		this._latestSubWorkflowRunsLoaded = true;
 		try {
-			const raw = this.storageService.get(WorkflowExecutionService.SUB_WORKFLOW_LATEST_RUNS_STORAGE_KEY, StorageScope.PROFILE);
+			const raw = this.storageService.get(accountStorageKey(WorkflowExecutionService.SUB_WORKFLOW_LATEST_RUNS_STORAGE_KEY, this.storageService), StorageScope.PROFILE);
 			if (!raw) {
 				return;
 			}
@@ -1586,7 +1587,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				};
 			}
 			this.storageService.store(
-				WorkflowExecutionService.SUB_WORKFLOW_LATEST_RUNS_STORAGE_KEY,
+				accountStorageKey(WorkflowExecutionService.SUB_WORKFLOW_LATEST_RUNS_STORAGE_KEY, this.storageService),
 				JSON.stringify(persistObj),
 				StorageScope.PROFILE,
 				StorageTarget.USER
@@ -1906,7 +1907,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	private _readLegacySubWorkflowLibrary(): ISubWorkflowDefinition[] {
 		let raw: string | undefined;
 		try {
-			raw = this.storageService.get(SUB_WORKFLOWS_STORAGE_KEY, StorageScope.PROFILE);
+			raw = this.storageService.get(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), StorageScope.PROFILE);
 		} catch {
 			raw = undefined;
 		}
@@ -1916,7 +1917,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	/** Writes one legacy (not migrated) definition back into the profile-storage library, keeping every other entry. */
 	private _storeLegacySubWorkflow(def: ISubWorkflowDefinition): void {
 		try {
-			const parsed: unknown = JSON.parse(this.storageService.get(SUB_WORKFLOWS_STORAGE_KEY, StorageScope.PROFILE) || '[]');
+			const parsed: unknown = JSON.parse(this.storageService.get(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), StorageScope.PROFILE) || '[]');
 			const list: unknown[] = Array.isArray(parsed) ? parsed : [];
 			const idx = list.findIndex(item => !!item && typeof item === 'object' && (item as { id?: unknown }).id === def.id);
 			const stored: ISubWorkflowDefinition = JSON.parse(JSON.stringify(def));
@@ -1926,16 +1927,16 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			} else {
 				list.unshift(stored);
 			}
-			this.storageService.store(SUB_WORKFLOWS_STORAGE_KEY, JSON.stringify(list), StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), JSON.stringify(list), StorageScope.PROFILE, StorageTarget.USER);
 		} catch { }
 	}
 
 	private _removeLegacySubWorkflow(id: string): void {
 		try {
-			const parsed: unknown = JSON.parse(this.storageService.get(SUB_WORKFLOWS_STORAGE_KEY, StorageScope.PROFILE) || '[]');
+			const parsed: unknown = JSON.parse(this.storageService.get(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), StorageScope.PROFILE) || '[]');
 			const list: unknown[] = Array.isArray(parsed) ? parsed : [];
 			const next = list.filter(item => !(item && typeof item === 'object' && (item as { id?: unknown }).id === id));
-			this.storageService.store(SUB_WORKFLOWS_STORAGE_KEY, JSON.stringify(next), StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), JSON.stringify(next), StorageScope.PROFILE, StorageTarget.USER);
 		} catch { }
 	}
 

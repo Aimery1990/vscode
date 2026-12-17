@@ -23,17 +23,21 @@ import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/w
 import { CustomModulesService } from '../../browser/customModulesService.js';
 import { DeleteCustomModuleTool, DeleteCustomModuleToolId } from '../../browser/tools/customModuleTools.js';
 import { setTemplateSource, templateDeleteConfirmDetail, templateDeleteWorkspaceOf } from '../../common/templateVersions.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 /*
  * CI-124 (ANYAG-0388): deleting a template deletes ONE scope: no workspace = the global template only; a workspace =
  * only that workspace's own copy. Other workspaces' copies (their tickets' backup) and ticket folders are never touched.
  */
 suite('CI-124 deleteCustomModule deletes one scope only', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	let svc: CustomModulesService;
 	let tool: DeleteCustomModuleTool;
-	const globalDir = URI.file('/home/u/.anyagent/entity_type');
+	const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 	const wsA = URI.file('/w/alpha');
 	const wsB = URI.file('/w/beta');
 	const workspaces = [{ uri: wsA, name: 'Alpha', code: 'ALP', id: 'a1', isCurrent: true }, { uri: wsB, name: 'Beta', code: 'BET', id: 'b1' }];

@@ -63,6 +63,7 @@ import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentF
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { CHAT_IMAGES_FOLDER_NAME, chatImageMissingText, chatImageNotKeptText, deleteChatImages, IChatImageRecord, IChatImageToKeep, parseChatImageRecords, readChatImage, saveChatImages } from '../common/agentCentralChatImages.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
+import { accountFolderName, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 interface IAttachment {
 	name: string;
@@ -599,8 +600,8 @@ export class CenteredChatWidget extends Disposable {
 		}));
 
 		// Load saved active selection
-		this.activeCredentialId = this.storageService.get(STORAGE_KEY_CREDENTIAL_ID, StorageScope.PROFILE, '');
-		this.activeModelId = this.storageService.get(STORAGE_KEY_MODEL_ID, StorageScope.PROFILE, '');
+		this.activeCredentialId = this.storageService.get(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), StorageScope.PROFILE, '');
+		this.activeModelId = this.storageService.get(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), StorageScope.PROFILE, '');
 	}
 
 	private activeBreadcrumbDropdown: HTMLElement | undefined;
@@ -2990,13 +2991,13 @@ export class CenteredChatWidget extends Disposable {
 
 	/** UI-127: conversations without messages (saved by older versions) are not read back. */
 	private loadSessions(): IChatSessionRecord[] {
-		return parseSavedSessions<IChatSessionRecord>(this.storageService.get(STORAGE_KEY_SESSIONS, StorageScope.PROFILE, '[]'));
+		return parseSavedSessions<IChatSessionRecord>(this.storageService.get(accountStorageKey(STORAGE_KEY_SESSIONS, this.storageService), StorageScope.PROFILE, '[]'));
 	}
 
 	/** UI-127: only conversations with messages are saved; a new, empty one stays in memory until its first message. */
 	private saveSessions(sessions: IChatSessionRecord[], sessionId?: string): void {
 		try {
-			this.storageService.store(STORAGE_KEY_SESSIONS, serializeSessions(sessions), StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(STORAGE_KEY_SESSIONS, this.storageService), serializeSessions(sessions), StorageScope.PROFILE, StorageTarget.USER);
 		} catch (err) {
 			console.error('Failed to save chat sessions:', err);
 		}
@@ -3005,7 +3006,7 @@ export class CenteredChatWidget extends Disposable {
 
 	private getOrCreateCurrentSession(initialContext?: { workspaceId?: string; ticketId?: string }): IChatSessionRecord {
 		this.ensureSessionsLoaded();
-		const savedActiveId = this.storageService.get(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE, '');
+		const savedActiveId = this.storageService.get(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), StorageScope.PROFILE, '');
 		// UI-131: the chat on screen last (the active id), else (UI-132) this Agent Central's new chat the user already
 		// named, else the chat used last
 		let session = pickSessionToOpen(this.sessions, savedActiveId, this.currentSessionId)
@@ -3030,7 +3031,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 		this.currentSessionId = session.id;
 		if (hasChatMessages(session)) {
-			this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), session.id, StorageScope.PROFILE, StorageTarget.USER);
 		}
 		return session;
 	}
@@ -3061,7 +3062,7 @@ export class CenteredChatWidget extends Disposable {
 			this.saveSessions(this.sessions, sessionId);
 			// UI-127: the conversation on screen is saved now, so it is the one to open next time
 			if (session.messages.length === 1 && sessionId === this.currentSessionId) {
-				this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+				this.storageService.store(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), session.id, StorageScope.PROFILE, StorageTarget.USER);
 				// UI-132: "New chat" becomes the title from the first message (or keeps the name the user gave it)
 				this.updateChatName();
 			}
@@ -3479,7 +3480,7 @@ export class CenteredChatWidget extends Disposable {
 		this.sessions.unshift(newSession);
 		this.currentSessionId = newSession.id;
 		this._clearTicketFocus();
-		this.storageService.remove(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE);
+		this.storageService.remove(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), StorageScope.PROFILE);
 		this.closeHistoryDropdown();
 		this.renderSessionMessages(newSession);
 		this.showInlineNotice('Started a new conversation');
@@ -3510,7 +3511,7 @@ export class CenteredChatWidget extends Disposable {
 			}
 			this.currentSessionId = session.id;
 			this._clearTicketFocus();
-			this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), session.id, StorageScope.PROFILE, StorageTarget.USER);
 			this.closeHistoryDropdown();
 			this.renderSessionMessages(session);
 		}
@@ -3847,7 +3848,7 @@ export class CenteredChatWidget extends Disposable {
 					: undefined;
 				this.activeCredentialId = (defaultCred || this.availableCredentials[0]).id;
 				this.providerSelect.value = this.activeCredentialId;
-				this.storageService.store(STORAGE_KEY_CREDENTIAL_ID, this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
+				this.storageService.store(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
 			}
 
 			this.updateActiveModelSelection();
@@ -3874,7 +3875,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 
 		this.activeCredentialId = val;
-		this.storageService.store(STORAGE_KEY_CREDENTIAL_ID, this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
+		this.storageService.store(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
 		this.updateActiveModelSelection(true);
 	}
 
@@ -3931,7 +3932,7 @@ export class CenteredChatWidget extends Disposable {
 			const cred = this.getActiveCredential();
 			const defaultMatchesCred = !!defaultModel && !!cred && (defaultModel.credentialId ? defaultModel.credentialId === cred.id : defaultModel.providerId === cred.providerId);
 			this.activeModelId = defaultMatchesCred ? defaultModel!.modelId : models[0];
-			this.storageService.store(STORAGE_KEY_MODEL_ID, this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
 		}
 
 		if (this.modelPickerLabel) {
@@ -4008,7 +4009,7 @@ export class CenteredChatWidget extends Disposable {
 
 	private selectModel(model: string): void {
 		this.activeModelId = model;
-		this.storageService.store(STORAGE_KEY_MODEL_ID, this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
+		this.storageService.store(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
 		if (this.modelPickerLabel) {
 			this.modelPickerLabel.textContent = this.activeModelId;
 			this.modelPickerLabel.title = `Active Model: ${this.activeModelId}`;
@@ -5581,7 +5582,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** UI-167: the folder with the kept images of the chats (one folder per chat, next to the profile's storage). */
 	private get chatImagesRoot(): URI {
-		return URI.joinPath(this.userDataProfileService.currentProfile.globalStorageHome, CHAT_IMAGES_FOLDER_NAME);
+		// CI-186: one folder per signed-in account (the chats are per account too)
+		return URI.joinPath(this.userDataProfileService.currentProfile.globalStorageHome, CHAT_IMAGES_FOLDER_NAME, accountFolderName(this.storageService));
 	}
 
 	/**
