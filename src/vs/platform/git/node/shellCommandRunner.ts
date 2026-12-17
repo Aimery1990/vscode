@@ -71,14 +71,9 @@ export function shellCandidates(shell: LocalShellType, platform: NodeJS.Platform
 	return SHELL_CANDIDATES[shell] ?? [];
 }
 
-/** Message when the shell is not on this computer. */
+/** Message when the shell is not on this computer (text in common/shellNotFound.ts). */
 export function shellNotFoundMessage(shell: LocalShellType, platform: NodeJS.Platform): string {
-	if (platform === 'win32') {
-		return shell === 'zsh'
-			? 'zsh is not available on Windows. Pick bash or sh (they run in Git Bash, part of Git for Windows).'
-			: `${shell} was not found on this computer. Install Git for Windows (https://git-scm.com/download/win), which includes Git Bash, then run the card again.`;
-	}
-	return notFoundText(shell, platform === 'linux' ? OperatingSystem.Linux : OperatingSystem.Macintosh);
+	return notFoundText(shell, platform === 'win32' ? OperatingSystem.Windows : platform === 'linux' ? OperatingSystem.Linux : OperatingSystem.Macintosh);
 }
 
 /** Absolute path of a shell (first existing well-known location), or undefined on Windows when there is none. */
