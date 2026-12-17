@@ -11,8 +11,9 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../chat/common/tools/languageModelToolsService.js';
-import { CODING_TOOL_DEFS, ICodingToolDef } from '../common/codingTools.js';
-import { CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
+import { CODING_TOOL_DEFS } from '../common/codingTools.js';
+import { COMPONENT_TOOL_DEFS } from '../common/componentTools.js';
+import { CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 
 /*
  * CI-188 (ANYAG-0829): the seven file and command tools are registered once as AnyAgent tools (Agent Central gives every
@@ -45,12 +46,24 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: [],
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('anyagentAgentCentralCoding.folders', "More folders (full paths) Agent Central may use with files and commands.")
+		},
+		[CENTRAL_SSH_SETTING]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('anyagentAgentCentralCoding.ssh', "Agent Central may run SSH components: commands on other computers, with the logins of the credentials it names (the same as \"Remote computers (SSH)\" on an AI Agent card).")
+		},
+		[CENTRAL_WEB_SETTING]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('anyagentAgentCentralCoding.web', "Agent Central may run Browser components and HTTP requests that send data (POST, PUT, PATCH, DELETE), which can change things on web servers (the same as \"Web requests\" on an AI Agent card). Reading with GET is always allowed.")
 		}
 	}
 });
 
 class CodingTool implements IToolImpl {
-	constructor(private readonly def: ICodingToolDef, private readonly service: ICodingToolsService) { }
+	constructor(private readonly def: { readonly id: string; readonly displayName: string }, private readonly service: ICodingToolsService) { }
 
 	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
 		const p = context.parameters as Record<string, unknown> | undefined;
@@ -60,9 +73,7 @@ class CodingTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		const ctx = await this.service.centralContext();
-		const result = ctx
-			? await this.service.run(this.def.id, (invocation.parameters ?? {}) as Record<string, unknown>, ctx, token)
-			: { text: JSON.stringify({ success: false, error: `Not run: files and commands are off for Agent Central. Turn on "Agent Central: Files and Commands" in Settings.` }), isError: true };
+		const result = await this.service.run(this.def.id, (invocation.parameters ?? {}) as Record<string, unknown>, ctx, token);
 		return { content: [{ kind: 'text', value: result.text }], ...(result.isError ? { toolResultError: JSON.parse(result.text).error ?? 'The tool failed.' } : {}) };
 	}
 }
@@ -75,7 +86,7 @@ export class CodingToolsContribution extends Disposable implements IWorkbenchCon
 		@ICodingToolsService service: ICodingToolsService
 	) {
 		super();
-		for (const def of CODING_TOOL_DEFS) {
+		for (const def of [...CODING_TOOL_DEFS, ...COMPONENT_TOOL_DEFS]) {
 			if (toolsService.getTool(def.id)) {
 				continue;
 			}
@@ -87,7 +98,7 @@ export class CodingToolsContribution extends Disposable implements IWorkbenchCon
 				modelDescription: def.description,
 				source: ToolDataSource.Internal,
 				canBeReferencedInPrompt: false,
-				icon: def.id === 'anyagent_run_command' ? Codicon.terminal : Codicon.file,
+				icon: def.id === 'anyagent_run_command' ? Codicon.terminal : def.id.includes('component') ? Codicon.symbolMisc : Codicon.file,
 				inputSchema: def.inputSchema
 			}, new CodingTool(def, service)));
 		}

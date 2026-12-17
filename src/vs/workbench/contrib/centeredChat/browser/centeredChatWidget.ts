@@ -22,6 +22,11 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool } from '../../aiAgent/common/codingTools.js';
+import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
+import { agentToolEntry } from '../../aiAgent/common/agentToolRegistry.js';
+import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
+import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
+import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
@@ -4404,6 +4409,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (web) {
 			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
 		}
+		// CI-189: the short "how to work in AnyAgent" guide (the same as an AI Agent card's)
+		prompt += `\n\n${AGENT_WORK_GUIDE}`;
 		// CI-188: files and commands (the "Agent Central: Files and Commands" setting)
 		if (this.centralCodingTools().length > 0) {
 			try {
@@ -5109,7 +5116,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
-			const result = isCodingTool(toolId) ? await this.runCentralCodingTool(toolId, args, token) : await this.languageModelToolsService.invokeTool(
+			const result = isCodingTool(toolId) || isComponentTool(toolId) ? await this.runCentralCodingTool(toolId, args, token) : await this.centralRunTicket(toolId, args, token) ?? await this.languageModelToolsService.invokeTool(
 				{ callId, toolId, parameters: args, context: undefined },
 				async (t) => Math.ceil(t.length / 4),
 				token
@@ -5335,20 +5342,44 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	/** CI-136: the tools Agent Central gives its model; ANYAG-0573: only the read tools in an AnyAgent Web conversation. */
 	private chatToolData(web: boolean) {
 		const tools = getAgentCentralToolData(this.languageModelToolsService);
-		// CI-188: the file and command tools only as far as "Agent Central: Files and Commands" allows (never from the web)
-		const coding = web ? [] : this.centralCodingTools();
-		const allowed = tools.filter(t => !isCodingTool(t.id) || coding.includes(t.id));
-		return web ? allowed.filter(t => isAgentCentralWebTool(t.id)) : allowed;
+		// CI-189: the tools of the one tool list that Agent Central's settings allow (AnyAgent Web: never files / commands)
+		const permissions = web ? [] : this.centralPermissions();
+		const allowed = tools.filter(t => {
+			const entry = agentToolEntry(t.id);
+			return !entry || entry.permissions.some(p => permissions.includes(p)) || (web && isAgentCentralWebTool(t.id));
+		});
+		return web ? allowed.filter(t => isAgentCentralWebTool(t.id) && !isCodingTool(t.id) && !isComponentTool(t.id)) : allowed;
+	}
+
+	/** CI-189: the card permissions Agent Central has now (its settings). */
+	private centralPermissions(): string[] {
+		try {
+			return this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).centralPermissions();
+		} catch {
+			return [];
+		}
 	}
 
 	/** CI-188: the file and command tools Agent Central may use now (its setting). */
 	private centralCodingTools(): string[] {
-		try {
-			const mode = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).centralMode();
-			return mode === 'off' ? [] : codingToolsFor(mode === 'full' ? ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'] : ['files.read']);
-		} catch {
-			return [];
+		return codingToolsFor(this.centralPermissions());
+	}
+
+	/**
+	 * CI-189: anyagent_run_ticket of Agent Central when it may run commands ("Files and Commands": full): the Shell cards
+	 * of the ticket run without a person's Confirm, like an AI Agent card with "Run commands". Undefined otherwise (the
+	 * plain tool runs).
+	 */
+	private centralRunTicket(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> | undefined {
+		if (toolId !== 'anyagent_run_ticket' || !this.centralPermissions().includes('commands.run')) {
+			return undefined;
 		}
+		const host = getAiAgentRunToolHost();
+		if (!host) {
+			return undefined;
+		}
+		const runtime = this.instantiationService.invokeFunction(a => a.get(ITicketWorkflowRuntimeService));
+		return createAiAgentRunToolInvoker({ runtime, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, createSubWorkflowCallChain(), true)(toolId, args, token);
 	}
 
 	/** CI-188: the folder of the workspace Agent Central is focused on (its files and commands may use it). */
@@ -5364,18 +5395,18 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 	}
 
-	/** CI-188: Agent Central's file and command context (undefined: off). */
+	/** CI-188: Agent Central's file, command and component context (CI-189: with all its permissions). */
 	private async centralCodingContext() {
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		const focused = await this.focusedWorkspaceFolder();
-		return service.centralContext(focused ? [focused] : []);
+		return service.centralContext(focused ? [focused] : [], focused);
 	}
 
-	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). */
+	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). CI-189: components too. */
 	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		const ctx = await this.centralCodingContext();
-		if (!ctx || !this.centralCodingTools().includes(toolId)) {
+		if (isCodingTool(toolId) && !this.centralCodingTools().includes(toolId)) {
 			const error = 'Not run: Agent Central may not use this tool. Turn on "Agent Central: Files and Commands" in Settings (read: read files; full: also change files and run commands).';
 			return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error }) }], toolResultError: error };
 		}

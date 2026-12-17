@@ -12,7 +12,9 @@
 
 export type AiAgentChangeKind = 'created' | 'changed' | 'removed' | 'template' | 'ran' | 'workspace'
 	// CI-188: files of the allowed folders and commands
-	| 'file_created' | 'file_changed' | 'file_deleted' | 'command';
+	| 'file_created' | 'file_changed' | 'file_deleted' | 'command'
+	// CI-189: components run directly (anyagent_run_component)
+	| 'component';
 
 /** What a change item opens. */
 export type AiAgentChangeTarget = 'ticket' | 'template' | 'workflow' | 'workspace' | 'file' | 'command';
@@ -53,7 +55,8 @@ export const AI_AGENT_CHANGE_GROUPS: readonly { readonly kind: AiAgentChangeKind
 	{ kind: 'file_created', label: 'Files created' },
 	{ kind: 'file_changed', label: 'Files changed' },
 	{ kind: 'file_deleted', label: 'Files deleted' },
-	{ kind: 'command', label: 'Commands run' }
+	{ kind: 'command', label: 'Commands run' },
+	{ kind: 'component', label: 'Components run' }
 ];
 
 export function isFileChange(kind: AiAgentChangeKind): boolean {
@@ -89,6 +92,11 @@ export function setFileChange(list: readonly IAiAgentChange[], path: string, ite
 		out.push(item);
 	}
 	return out;
+}
+
+/** CI-189: the item of a component the run ran directly (one per call, numbered). */
+export function componentChangeItem(n: number, type: string, label: string, status: string, durationMs: number): IAiAgentChange {
+	return { kind: 'component', id: `component-${n}`, title: `${label} (${type})`, open: 'command', target: '', tool: 'anyagent_run_component', what: `${status === 'success' ? 'succeeded' : status}, ${durationMs} ms` };
 }
 
 /** CI-188: the item of a command the run ran (one per call, numbered). */

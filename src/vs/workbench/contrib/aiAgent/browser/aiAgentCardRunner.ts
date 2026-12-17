@@ -5,14 +5,15 @@
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
-import { AGENT_CENTRAL_TOOLS } from '../../centeredChat/common/agentCentralTools.js';
+import { AGENT_TOOLS } from '../common/agentToolRegistry.js';
+import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AI_AGENT_TRACE_RESULT_LIMIT, AiAgentScope, cutText, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
-import { answerIdWarning, changesFromToolResult, commandChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
-import { AGENT_CODING_COMPACTION, codingGuidance, CodingPermission, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
+import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
+import { AGENT_CODING_COMPACTION, codingGuidance, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
 import { ICodingToolRun } from './codingToolsService.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { goalChangeNotDone } from '../common/aiAgentNeeds.js';
@@ -119,7 +120,7 @@ export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool cal
 /** The card's system prompt (not the Agent Central one). */
 export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock'>, toolIds: readonly string[], codingFolders?: readonly string[]): string {
 	const c = input.config;
-	const uses = new Map(AGENT_CENTRAL_TOOLS.map(t => [t.id, t.use]));
+	const uses = new Map(AGENT_TOOLS.map(t => [t.id, t.use]));
 	const lines: string[] = [];
 	lines.push('You are an AI Agent card in AnyAgent. You work on your own, step by step: call tools to look things up or make changes, read their results, then decide the next step. When the goal is reached, reply WITHOUT calling a tool: that reply is your final answer and becomes the card\'s result.');
 	// CI-177: fewer model turns = fewer tokens, less cost and risk
@@ -153,9 +154,13 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	} else {
 		lines.push('You may only read: you cannot change anything.');
 	}
+	if (toolIds.length > 0) {
+		// CI-189: the same short guide Agent Central gets (run directly, a Freestyle ticket, or a template / workflow)
+		lines.push(AGENT_WORK_GUIDE);
+	}
 	if (toolIds.some(isCodingTool)) {
 		// CI-188: how to write code with the file and command tools, and in which folders
-		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools.filter((p): p is CodingPermission => p.startsWith('files.') || p.startsWith('commands.')) }));
+		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools }));
 	}
 	if (toolIds.includes('anyagent_resume_workflow_step')) {
 		// CI-145: pressing Action Buttons is the user's choice per card
@@ -259,7 +264,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			});
 		}
 		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders);
-		const coding = tools.some(t => isCodingTool(t.name));
+		const coding = tools.some(t => isCodingTool(t.name) || t.name === RUN_COMPONENT_TOOL);
 		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 		/** CI-167: the tools whose calls ran and succeeded in this run (the goal check) and the "not reached" reason. */
 		const succeededTools: string[] = [];
@@ -301,6 +306,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
 		const filesBefore = new Map<string, string | undefined>();
 		let commandCount = 0;
+		let componentCount = 0;
 		const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
 		const shownPath = (p: string) => firstFolder && (p.startsWith(`${firstFolder}/`) || p.startsWith(`${firstFolder}\\`)) ? p.slice(firstFolder.length + 1) : p;
 		const runCoding = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
@@ -323,6 +329,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (r.command) {
 				live.changes = [...live.changes, commandChangeItem(++commandCount, r.command.command, r.command.cwd, r.command.exitCode, r.command.status)];
 			}
+			if (r.component) {
+				live.changes = [...live.changes, componentChangeItem(++componentCount, r.component.type, r.component.label, r.component.status, r.component.durationMs)];
+			}
 			return { text: maskToolText(r.text), isError: r.isError };
 		};
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
@@ -344,8 +353,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (refused) {
 				return { text: refused, blocked: refused, isError: true };
 			}
-			if (isCodingTool(call.name)) {
-				// CI-188: files and commands run with this card's allowed folders
+			if (isCodingTool(call.name) || isComponentTool(call.name)) {
+				// CI-188: files and commands run with this card's allowed folders; CI-189: components too
 				return runCoding(call, token);
 			}
 			// CI-167: its own workspace when the model left it out (without "Use other workspaces")

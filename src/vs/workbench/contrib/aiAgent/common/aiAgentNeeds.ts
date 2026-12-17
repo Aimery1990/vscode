@@ -159,7 +159,9 @@ const PERMISSION_VERBS: Readonly<Record<AiAgentPermissionId, string>> = {
 	'tickets.run': 'run tickets or workflows', 'templates.read': 'read templates', 'templates.create': 'create templates', 'templates.change': 'change templates',
 	'templates.delete': 'delete templates', 'workspaces.read': 'use other workspaces', 'workspaces.add': 'add workspaces',
 	// CI-188
-	'files.read': 'read files', 'files.create': 'create files', 'files.change': 'change files', 'files.delete': 'delete files', 'commands.run': 'run commands'
+	'files.read': 'read files', 'files.create': 'create files', 'files.change': 'change files', 'files.delete': 'delete files', 'commands.run': 'run commands',
+	// CI-189
+	'memory.read': 'read memory', 'memory.change': 'change memory', 'components.run': 'run components', 'ssh.run': 'run commands on remote computers (SSH)', 'web.request': 'send web requests'
 };
 
 /** "a", "a and b", "a, b and c". */

@@ -334,7 +334,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		$('div', undefined, '1. Tickets: create, change, delete and run only inside the change scope below.'),
 		$('div', undefined, '2. Templates: only the templates of the agent\'s own workspace. No tool can run a template.'),
 		$('div', undefined, '3. If the agent runs a ticket that has its own AI Agent card, that one may not start a third. A ticket can have any number of AI Agent cards.'),
-		$('div', undefined, '4. Files and Commands: only inside "Folders the agent may use" below. Files that likely hold secrets (.env, keys) are never used. Commands run with your own permissions on this computer.')));
+		$('div', undefined, '4. Files and Commands: only inside "Folders the agent may use" below. Files that likely hold secrets (.env, keys) are never used. Commands run with your own permissions on this computer.'),
+		$('div', undefined, '5. Components: run one card directly, without a ticket. Shell, Python and Git also need Commands; SSH needs Remote computers (SSH); Browser and HTTP requests that send data need Web requests.')));
 	refresh();
 
 	const scopeBox = field(root, 'Tickets the agent may change', 'Limits creating, changing, deleting and running tickets. Reading is not limited. Templates and workspaces are not tickets, so this does not limit them.');
@@ -401,7 +402,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	envInput.onchange = () => { const names = envInput.value.split(/[,\s]+/).map(n => n.trim()).filter(Boolean); config.agentKeepEnv = names.length ? names : undefined; emit('agentKeepEnv'); };
 	renderFolders();
 	refreshCoding = () => {
-		foldersBox.style.display = hasCodingPermission(permissions()) ? 'flex' : 'none';
+		foldersBox.style.display = hasCodingPermission(permissions()) || permissions().includes('components.run') ? 'flex' : 'none';
 		refreshLimitRanges();
 	};
 
@@ -604,7 +605,8 @@ const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
 	file_created: Codicon.newFile,
 	file_changed: Codicon.diff,
 	file_deleted: Codicon.trash,
-	command: Codicon.terminal
+	command: Codicon.terminal,
+	component: Codicon.symbolMisc
 };
 
 const OPEN_TITLES: Readonly<Record<IAiAgentChange['open'], string>> = {
@@ -634,7 +636,7 @@ function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], ru
 		const section = append(box, $('div.ai-agent-change-group', { 'data-kind': group.kind, style: 'display: flex; flex-direction: column; gap: 2px;' }));
 		append(section, $('div', { style: 'font-size: 11.5px; opacity: 0.85;' }, `${group.label} (${items.length})`));
 		for (const c of items) {
-			if (isFileChange(c.kind) || c.kind === 'command') {
+			if (isFileChange(c.kind) || c.kind === 'command' || c.kind === 'component') {
 				renderCodingChange(section, c, onOpen, onCopy);
 				continue;
 			}
@@ -664,6 +666,12 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 	const item = append(section, $('div.ai-agent-change.ai-agent-coding-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; flex-direction: column; gap: 2px; padding-left: 8px; min-width: 0;' }));
 	const row = append(item, $('div', { style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0;' }));
 	append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
+	if (c.kind === 'component') {
+		// CI-189: a component the agent ran directly: its title and type, status and time
+		append(row, $('span.ai-agent-component-text', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, c.title ?? ''));
+		append(row, $('span.ai-agent-change-what', { 'data-status': c.what ?? '', style: `${HINT_STYLE} white-space: nowrap; flex: none;` }, c.what ?? ''));
+		return;
+	}
 	if (c.kind === 'command') {
 		const failed = c.exitCode !== 0;
 		append(row, $('span.ai-agent-command-text', { title: `${c.title ?? ''}\nin ${c.target}`, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;` }, `$ ${c.title ?? ''}`));

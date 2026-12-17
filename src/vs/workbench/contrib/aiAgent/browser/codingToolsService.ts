@@ -19,8 +19,11 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ISearchService, QueryType, resultIsMatch } from '../../../services/search/common/search.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS } from '../common/aiAgentToolGroups.js';
+import { isComponentTool } from '../common/componentTools.js';
+import { runComponentToolById } from './componentToolsRun.js';
 import {
-	applyExactEdit, CODING_LIMITS, CodingPermission, codingToolDef, commandNamesSecretFile, commandTimeoutSec, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
+	applyExactEdit, CODING_LIMITS, codingToolDef, commandNamesSecretFile, commandTimeoutSec, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
 	ICodingToolContext, IResolvedPath, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
 	writePermissionFor
 } from '../common/codingTools.js';
@@ -38,6 +41,10 @@ export const ICodingToolsService = createDecorator<ICodingToolsService>('anyagen
 export const CENTRAL_CODING_SETTING = 'anyagent.agentCentral.filesAndCommands';
 /** Agent Central: folders it may use besides the open workspace folders. */
 export const CENTRAL_CODING_FOLDERS_SETTING = 'anyagent.agentCentral.codingFolders';
+/** CI-189: Agent Central may run SSH components (commands on other computers). Default off. */
+export const CENTRAL_SSH_SETTING = 'anyagent.agentCentral.sshComponents';
+/** CI-189: Agent Central may run Browser components and HTTP requests that send data. Default off. */
+export const CENTRAL_WEB_SETTING = 'anyagent.agentCentral.webRequests';
 export type CentralCodingMode = 'off' | 'read' | 'full';
 
 /** What one tool call did (the caller records the file / command change). */
@@ -48,6 +55,8 @@ export interface ICodingToolRun {
 	/** A file the call created / changed / deleted: its content before and after (undefined: did not exist / deleted). */
 	readonly file?: { readonly path: string; readonly before?: string; readonly after?: string };
 	readonly command?: { readonly command: string; readonly cwd: string; readonly exitCode: number; readonly status: string };
+	/** CI-189: a component the call ran directly. */
+	readonly component?: { readonly type: string; readonly label: string; readonly status: string; readonly durationMs: number };
 }
 
 export interface ICodingToolsService {
@@ -57,8 +66,10 @@ export interface ICodingToolsService {
 	protectedFolders(): Promise<string[]>;
 	/** Agent Central's mode (its setting). */
 	centralMode(): CentralCodingMode;
-	/** Agent Central's context: the open workspace folders, `extraFolders` (e.g. the focused workspace) and its added folders; undefined when off. */
-	centralContext(extraFolders?: readonly string[]): Promise<ICodingToolContext | undefined>;
+	/** CI-189: the card permissions Agent Central has now (all but what its settings turn off). */
+	centralPermissions(): string[];
+	/** Agent Central's context: the open workspace folders, `extraFolders` (e.g. the focused workspace) and its added folders, with centralPermissions(). */
+	centralContext(extraFolders?: readonly string[], workspaceFolder?: string): Promise<ICodingToolContext>;
 }
 
 export const CENTRAL_WHERE_TO_ADD = 'Settings > "Agent Central: Coding Folders"';
@@ -88,6 +99,8 @@ function isError<T extends object>(v: T | { readonly error: string }): v is { re
 	return typeof (v as { error?: unknown }).error === 'string';
 }
 
+const CODING_PERMISSION_IDS: readonly string[] = CODING_PERMISSIONS;
+
 const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
 
 export class CodingToolsService implements ICodingToolsService {
@@ -108,11 +121,15 @@ export class CodingToolsService implements ICodingToolsService {
 		return v === 'read' || v === 'full' ? v : 'off';
 	}
 
-	async centralContext(extraFolders: readonly string[] = []): Promise<ICodingToolContext | undefined> {
+	centralPermissions(): string[] {
 		const mode = this.centralMode();
-		if (mode === 'off') {
-			return undefined;
-		}
+		const coding = mode === 'full' ? CODING_PERMISSION_IDS : mode === 'read' ? ['files.read'] : [];
+		const ssh = this.configurationService.getValue<boolean>(CENTRAL_SSH_SETTING) === true;
+		const web = this.configurationService.getValue<boolean>(CENTRAL_WEB_SETTING) === true;
+		return AI_AGENT_PERMISSION_IDS.filter(id => CODING_PERMISSION_IDS.includes(id) ? coding.includes(id) : id === 'ssh.run' ? ssh : id === 'web.request' ? web : true);
+	}
+
+	async centralContext(extraFolders: readonly string[] = [], workspaceFolder?: string): Promise<ICodingToolContext> {
 		const added = this.configurationService.getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
 		const folders: string[] = [];
 		const add = (f: string | undefined) => {
@@ -128,8 +145,7 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		extraFolders.forEach(add);
 		(Array.isArray(added) ? added : []).forEach(f => add(String(f ?? '')));
-		const permissions: CodingPermission[] = mode === 'full' ? ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'] : ['files.read'];
-		return { allowedFolders: folders, protectedFolders: await this.protectedFolders(), permissions, who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD };
+		return { allowedFolders: folders, protectedFolders: await this.protectedFolders(), permissions: this.centralPermissions(), who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD, workspaceFolder: workspaceFolder ?? extraFolders[0] ?? folders[0] };
 	}
 
 	async protectedFolders(): Promise<string[]> {
@@ -168,6 +184,15 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	async run(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
+		if (isComponentTool(toolId)) {
+			// CI-189: components as tools (the same folder guard)
+			try {
+				const r = await runComponentToolById(toolId, args, ctx, (raw, what) => resolveAllowedPath(this.path, ctx, raw, p => this.realpath(p), what), token);
+				return { text: maskSecretsInTextForWeb(r.text), isError: r.isError, ...(r.ran ? { component: r.ran } : {}) };
+			} catch (err) {
+				return fail(`${toolId} failed. Original error: ${maskSecretsInTextForWeb(errText(err))}`);
+			}
+		}
 		const def = codingToolDef(toolId);
 		if (!def) {
 			return fail(`${toolId} is not a file or command tool.`);

@@ -27,15 +27,17 @@ suite('CI-140 AI Agent rules', () => {
 			const perms = permissionsOfTool(id);
 			// CI-161: the memory tools are Agent Central only (no AI Agent card uses memory)
 			// CI-188: anyagent_write_file is in Create files and Change files (a new file vs an existing one)
-			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : id === 'anyagent_generate_custom_module' || id === 'anyagent_write_file' ? 2 : 1;
+			// CI-189: the component catalog tools are in Read templates and Run components
+			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : ['anyagent_generate_custom_module', 'anyagent_write_file', 'anyagent_list_components', 'anyagent_get_component_spec'].includes(id) ? 2 : 1;
 			assert.strictEqual(perms.length, expected, `${id} is in ${perms.length} permissions`);
 		}
-		assert.deepStrictEqual([...AGENT_CENTRAL_ONLY_TOOL_IDS], ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_search_chat_history']);
+		// CI-189: no Central-only tools any more (the card has the memory tools under "Memory")
+		assert.deepStrictEqual([...AGENT_CENTRAL_ONLY_TOOL_IDS], []);
 		const all = AI_AGENT_PERMISSIONS.flatMap(p => p.tools);
 		assert.deepStrictEqual(all.filter(id => !AGENT_CENTRAL_TOOL_IDS.includes(id)), []);
-		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.read', 'files.create', 'files.change', 'files.delete', 'commands.run']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.read', 'files.create', 'files.change', 'files.delete', 'commands.run', 'memory.read', 'memory.change', 'components.run', 'ssh.run', 'web.request']);
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => p.scoped).map(p => p.id), ['tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run']);
-		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => !p.changes).map(p => p.id), ['tickets.read', 'templates.read', 'workspaces.read', 'files.read']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => !p.changes).map(p => p.id), ['tickets.read', 'templates.read', 'workspaces.read', 'files.read', 'memory.read']);
 		assert.deepStrictEqual([...DEFAULT_AI_AGENT_PERMISSIONS], ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read']); // CI-171
 		// no tool runs a template: the grid cell Templates / Run stays empty
 		assert.strictEqual(permissionAt('templates', 'run'), undefined);

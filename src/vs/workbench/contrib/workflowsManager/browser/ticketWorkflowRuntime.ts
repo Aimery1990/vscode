@@ -2,9 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
-import { CodingPermission, ICodingToolContext } from '../../aiAgent/common/codingTools.js';
-import { CODING_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename as resourceBasename, relativePath } from '../../../../base/common/resources.js';
 import { mediaSubtitlesFileName, pickMediaSubtitlesState, resolveMediaSubtitlesConfig } from '../../voiceModels/common/subtitleConfig.js';
@@ -291,6 +291,12 @@ export interface ITicketRunOptions {
 	 * failure marker) is not changed. The card's value is saved as in a whole run.
 	 */
 	onlyFieldId?: string;
+	/**
+	 * CI-189: the run was started by an AI the user allowed to run commands ("Run commands" on the AI Agent card, Agent
+	 * Central "Files and Commands": full): its Shell scripts run without a person's Confirm (the permission is the
+	 * approval). Never a tool parameter: set only by the AI Agent card runner and Agent Central.
+	 */
+	aiApprovedShell?: boolean;
 }
 
 
@@ -735,8 +741,13 @@ export interface ITicketWorkflowRuntimeService {
 		 * CI-155: the workflow run's run folder: Python and Shell cards start in it, Create Tickets paths are relative to it,
 		 * Text to Speech audio is saved in it. Unset: as before.
 		 */
-		runFolderUri?: URI
+		runFolderUri?: URI,
+		/** CI-189: an AI with "Run commands" runs it (its permission is the approval of an AI-written Shell script). */
+		aiOptions?: { readonly aiApprovedShell?: boolean }
 	): Promise<IPrimitiveExecutionStepResult>;
+
+	/** CI-189: anyagent_run_component: one component, the workflow-node path, no ticket (aiAgent/browser/componentToolsRun.ts). */
+	runComponentForAi(request: IComponentRunRequest): Promise<IComponentRunResult>;
 
 	/**
 	 * Runs a git component configuration (CI-24): resolves {variables} (with `resolve`, or from `contextVariables`),
@@ -756,7 +767,7 @@ export interface ITicketWorkflowRuntimeService {
 	 */
 	executeShellComponent(
 		config: IShellComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string }
+		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean }
 	): Promise<IShellRunResult>;
 
 	validateAndSanitizeComponentOutput(
@@ -3092,6 +3103,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								contextVariables,
 								baseDir: wsUri.fsPath,
 								confirmationMarkers: [field.shellConfirmedHash, ticketShell?.shellConfirmedHash],
+								approvedByAi: options.aiApprovedShell === true,
 								confirmWhere: `ticket '${ticketResult.title || ticketResult.ticketId}'`
 							});
 							customMetadata[fieldLabel] = JSON.stringify(buildShellTicketValue(ticketShell, shellRes));
@@ -4258,7 +4270,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		contextVariables: Record<string, unknown>,
 		humanDecisionContext?: IHumanDecisionContext,
 		callChain?: ISubWorkflowCallChain,
-		runFolderUri?: URI
+		runFolderUri?: URI,
+		aiOptions?: { readonly aiApprovedShell?: boolean }
 	): Promise<IPrimitiveExecutionStepResult> {
 		const stepStart = Date.now();
 		const executedAt = new Date().toLocaleTimeString();
@@ -4985,6 +4998,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						// CI-155: with a run folder the script starts inside it
 						baseDir: (runFolderUri ?? workUri).fsPath,
 						confirmationMarkers: [field.shellConfirmedHash],
+						approvedByAi: aiOptions?.aiApprovedShell === true,
 						confirmWhere: nodeName ? `the workflow node '${nodeName}' (component '${fieldLabel}')` : `the workflow node with the component '${fieldLabel}'`
 					});
 					field.shellLastResult = buildShellTicketValue(undefined, shellRes).shellLastResult;
@@ -6600,7 +6614,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			label: `AI Agent '${fieldLabel}'${where.ticket ? ` of ${where.ticket.id}` : ''}`
 		});
 		const host = getAiAgentRunToolHost();
-		const invokeWithCallChain = host ? createAiAgentRunToolInvoker({ runtime: this, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, agentChain) : undefined;
+		const invokeWithCallChain = host ? createAiAgentRunToolInvoker({ runtime: this, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, agentChain, config.agentTools.includes('commands.run')) : undefined;
 		// CI-167: the workspace code also for a workflow node (no ticket): the agent stays in its own workspace
 		let wsCode = where.ticket ? where.ticket.id.replace(/-\d+$/, '') : undefined;
 		if (!wsCode && wsUri) {
@@ -6611,24 +6625,22 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				wsCode = undefined;
 			}
 		}
-		// CI-188: the file and command tools with the card's "Folders the agent may use"
+		// CI-188: the file and command tools with the card's "Folders the agent may use"; CI-189: and the component tools
 		let coding: IAiAgentCardDeps['coding'];
-		const codingPermissions = config.agentTools.filter((p): p is CodingPermission => CODING_PERMISSIONS.includes(p)) as CodingPermission[];
-		if (codingPermissions.length > 0) {
-			try {
-				const codingService = this.instantiationService.invokeFunction(accessor => accessor.get(ICodingToolsService));
-				const context: ICodingToolContext = {
-					allowedFolders: aiAgentAllowedFolders(config, wsFolder),
-					protectedFolders: await codingService.protectedFolders(),
-					permissions: codingPermissions,
-					keepEnvNames: config.agentKeepEnv,
-					who: 'this AI Agent',
-					whereToAdd: '"Folders the agent may use" in the AI Agent settings'
-				};
-				coding = { context, run: (toolId, args, token) => codingService.run(toolId, args, context, token) };
-			} catch (err) {
-				this.logService.warn(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': the file and command tools are not available: ${err instanceof Error ? err.message : String(err)}`);
-			}
+		try {
+			const codingService = this.instantiationService.invokeFunction(accessor => accessor.get(ICodingToolsService));
+			const context: ICodingToolContext = {
+				allowedFolders: aiAgentAllowedFolders(config, wsFolder),
+				protectedFolders: await codingService.protectedFolders(),
+				permissions: config.agentTools,
+				keepEnvNames: config.agentKeepEnv,
+				who: 'this AI Agent',
+				whereToAdd: '"Folders the agent may use" in the AI Agent settings',
+				workspaceFolder: wsFolder
+			};
+			coding = { context, run: (toolId, args, token) => codingService.run(toolId, args, context, token) };
+		} catch (err) {
+			this.logService.warn(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': the file, command and component tools are not available: ${err instanceof Error ? err.message : String(err)}`);
 		}
 		let record: IAiAgentRunRecord;
 		try {
@@ -7854,6 +7866,17 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 	}
 
+	async runComponentForAi(request: IComponentRunRequest): Promise<IComponentRunResult> {
+		const field: IRuntimeCustomField = Object.assign({}, request.config, { id: 'run_component', label: request.label, type: request.type as IRuntimeCustomField['type'] });
+		const workDir = URI.file(request.workDir || request.workspaceFolder || '/');
+		const ws = request.workspaceFolder ? URI.file(request.workspaceFolder) : workDir;
+		const contextVariables: Record<string, unknown> = { ...request.inputs };
+		const res = await this.executeNodeComponent(ws, workDir, field, contextVariables, undefined, undefined, undefined, { aiApprovedShell: true });
+		const details = res.details ? { ...res.details } : undefined;
+		const log = typeof field.lastExecutionLog === 'string' ? field.lastExecutionLog : (typeof details?.logs === 'string' ? details.logs : (typeof details?.commandLogs === 'string' ? details.commandLogs : undefined));
+		return { status: res.status, output: res.output, error: res.error, durationMs: res.durationMs, ...(log ? { log } : {}), ...(details ? { details } : {}) };
+	}
+
 	async executeGitComponent(
 		config: IGitComponentConfig,
 		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string }
@@ -7916,14 +7939,19 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 	async executeShellComponent(
 		config: IShellComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string }
+		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean }
 	): Promise<IShellRunResult> {
-		// 1. A script written / changed by AI runs only after a person confirmed it (CI-55)
+		// 1. A script written / changed by AI runs only after a person confirmed it (CI-55). CI-189: unless an AI that the
+		// user allowed to run commands ("Run commands" on its card, Agent Central "Files and Commands": full) runs it
 		try {
-			const storage = this.instantiationService.invokeFunction(accessor => accessor.get(IStorageService));
-			const confirmed = await isShellConfigConfirmed(getShellConfirmationKey(storage), config, options.confirmationMarkers);
-			if (!confirmed) {
-				return shellFailureResult(config, shellNeedsConfirmationMessage(options.confirmWhere), { needsConfirmation: true });
+			if (options.approvedByAi) {
+				this.logService.info('[TicketWorkflowRuntime] Shell script runs without a person\'s confirmation: the AI that runs it may run commands.');
+			} else {
+				const storage = this.instantiationService.invokeFunction(accessor => accessor.get(IStorageService));
+				const confirmed = await isShellConfigConfirmed(getShellConfirmationKey(storage), config, options.confirmationMarkers);
+				if (!confirmed) {
+					return shellFailureResult(config, shellNeedsConfirmationMessage(options.confirmWhere), { needsConfirmation: true });
+				}
 			}
 		} catch (err) {
 			return shellFailureResult(config, `The shell script could not be checked for confirmation: ${err?.message || String(err)}`, { needsConfirmation: true });

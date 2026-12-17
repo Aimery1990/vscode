@@ -27,7 +27,7 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		assert.deepStrictEqual([...effectiveAiAgentConfig({}, {}).agentTools], ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read']);
 		assert.deepStrictEqual([...LOW_RISK_AI_AGENT_PERMISSIONS], ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.run', 'templates.read', 'templates.create', 'templates.change']);
 		// CI-188: files and commands are high-risk too (the AI ticks them only with the user's words)
-		assert.deepStrictEqual(AI_AGENT_PERMISSION_IDS.filter(id => !isLowRiskPermission(id)), ['tickets.delete', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.read', 'files.create', 'files.change', 'files.delete', 'commands.run']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSION_IDS.filter(id => !isLowRiskPermission(id)), ['tickets.delete', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.read', 'files.create', 'files.change', 'files.delete', 'commands.run', 'memory.read', 'memory.change', 'components.run', 'ssh.run', 'web.request']);
 		assert.deepStrictEqual([...ASK_USER_FIRST_PERMISSIONS], ['workspaces.read', 'workspaces.add']);
 		// in a node a card without scope already works on the whole workspace: a new card that creates tickets has no warning
 		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: 'Create a doc ticket and run it.' }, true), undefined);

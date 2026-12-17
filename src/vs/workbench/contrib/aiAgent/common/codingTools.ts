@@ -196,8 +196,10 @@ export interface ICodingToolContext {
 	readonly allowedFolders: readonly string[];
 	/** Folders never used (AnyAgent's accounts, the app's user data ...). */
 	readonly protectedFolders?: readonly string[];
-	/** The permissions the run has (the card's ticked ones; Agent Central: by its setting). */
-	readonly permissions: readonly CodingPermission[];
+	/** The permissions the run has (the card's ticked ones; Agent Central: by its settings). CI-189: all of them, not only files / commands. */
+	readonly permissions: readonly string[];
+	/** CI-189: the workspace the agent works for (components that make or read tickets). */
+	readonly workspaceFolder?: string;
 	/** Environment variable names the user listed: passed on to commands even when they look like secrets. */
 	readonly keepEnvNames?: readonly string[];
 	/** Who runs the tools, for messages ("this AI Agent", "Agent Central"). */
@@ -476,7 +478,7 @@ export function unifiedDiff(path: string, before: string | undefined, after: str
  * CI-188: the part of a system prompt (AI Agent card and Agent Central) that says how to work with the file and command
  * tools, and which folders they may use.
  */
-export function codingGuidance(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions'>): string {
+export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]; readonly permissions: readonly string[] }): string {
 	const can = [
 		ctx.permissions.includes('files.read') ? 'list, read and search files' : '',
 		ctx.permissions.includes('files.create') ? 'create files' : '',
