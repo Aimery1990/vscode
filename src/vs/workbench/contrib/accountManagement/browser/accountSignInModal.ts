@@ -13,6 +13,10 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { runSignInAttempt } from '../common/signInAttempt.js';
+import { usableSignInProviders } from '../common/signInProviders.js';
+import { isAnyAgentSourceBuild } from '../common/anyagentIdentity.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
 import { anyAgentLogoSvg } from './anyagentLogo.js';
 
 const ttPolicy = createTrustedTypesPolicy('accountSignInModal', { createHTML: value => value });
@@ -76,7 +80,9 @@ export class AccountSignInModal extends Disposable {
 	constructor(
 		@ICommandService private readonly commandService: ICommandService,
 		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
-		@ILayoutService private readonly layoutService: ILayoutService
+		@ILayoutService private readonly layoutService: ILayoutService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@IProductService private readonly productService: IProductService
 	) {
 		super();
 	}
@@ -156,7 +162,8 @@ export class AccountSignInModal extends Disposable {
 		const buttonsStack = targetDocument.createElement('div');
 		buttonsStack.className = 'anyagent-signin-modal-buttons';
 		this.buttons = [];
-		for (const provider of PROVIDERS) {
+		// CI-183: an installed app shows only the providers it can sign in with (Google); a source build shows all
+		for (const provider of usableSignInProviders(PROVIDERS, isAnyAgentSourceBuild(this.environmentService, this.productService))) {
 			const btn = targetDocument.createElement('button');
 			btn.className = 'anyagent-signin-modal-button' + (provider.primary ? ' primary' : '');
 			btn.dataset.provider = provider.id;
