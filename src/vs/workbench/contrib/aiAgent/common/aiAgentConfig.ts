@@ -6,6 +6,7 @@ import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgent
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals } from './aiAgentProgress.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
+import { isCardMemoryOn } from './cardWorkspaceMemory.js';
 
 /*
  * CI-140: settings, defaults, limits and the stored result of the AI Agent card (`ai_agent`). The template keeps the
@@ -79,7 +80,7 @@ export function traceTextLimit(usedChars: number): number {
 export const AI_AGENT_CONFIG_KEYS = [
 	'agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId',
 	'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema',
-	// CI-163: "Use workspace memory" (default off)
+	// CI-163: "Use workspace memory" (CI-194: default on)
 	'useWorkspaceMemory',
 	// CI-169: which permissions the AI that built the workflow ticked, and why (shown under "Tools the agent may use")
 	'agentToolsGrantedBy',
@@ -111,7 +112,7 @@ export interface IAiAgentConfig {
 	agentMaxTokens?: number;
 	agentAnswerFormat?: AiAgentAnswerFormat;
 	agentAnswerSchema?: string;
-	/** CI-163: the prompt gets the workspace's memory index (read only). Default off. */
+	/** CI-163: the prompt gets the workspace's memory index (read only). CI-194: default on; only an explicit false is off. */
 	useWorkspaceMemory?: boolean;
 	/** CI-169: the permissions the AI that built the workflow ticked, and why (a record for people; never a permission itself). */
 	agentToolsGrantedBy?: IAiAgentToolGrant[];
@@ -567,7 +568,8 @@ export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgen
 		agentMaxTokens: clampLimit(pick('agentMaxTokens'), AI_AGENT_DEFAULTS.agentMaxTokens, ranges.agentMaxTokens),
 		agentAnswerFormat: pick('agentAnswerFormat') ?? AI_AGENT_DEFAULTS.agentAnswerFormat,
 		agentAnswerSchema: pick('agentAnswerSchema') ?? '',
-		useWorkspaceMemory: pick('useWorkspaceMemory') ?? false,
+		// CI-194: on unless the card (or its template) turned it off
+		useWorkspaceMemory: isCardMemoryOn(pick('useWorkspaceMemory'), 'ai_agent'),
 		// CI-188: a ticket that lists its own folders uses them (not added to the template's)
 		agentFolders: pick('agentFolders') ?? [],
 		agentUseWorkspaceFolder: pick('agentUseWorkspaceFolder') ?? true,

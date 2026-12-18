@@ -19983,7 +19983,7 @@ ${rawErr}
 			const memoryLabelSlot = append(mount, $('div.card-memory-label-slot'));
 			const showMemoryLabel = () => {
 				clearNode(memoryLabelSlot);
-				if (ticketConfig.useWorkspaceMemory ?? templateConfig.useWorkspaceMemory ?? false) {
+				if (isCardMemoryOn(ticketConfig.useWorkspaceMemory ?? templateConfig.useWorkspaceMemory, 'ai_agent')) {
 					append(memoryLabelSlot, cardMemoryLabel());
 				}
 			};
@@ -25787,7 +25787,7 @@ ${rawErr}
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory, 'ai_prompt') ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -25808,7 +25808,7 @@ ${rawErr}
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.prompt-card-body', { style: 'display: flex; flex-direction: column; gap: 12px; min-width: 0;' },
 							promptSubline.element,
 							// CI-163: "Use workspace memory" on: a visible label
-							...(isCardMemoryOn(fieldItem.useWorkspaceMemory) ? [$('div.card-memory-label-slot', undefined, cardMemoryLabel())] : []),
+							...(isCardMemoryOn(fieldItem.useWorkspaceMemory, 'ai_prompt') ? [$('div.card-memory-label-slot', undefined, cardMemoryLabel())] : []),
 							accDivider(),
 							part('promptTargetSelectorRow', $(`div.prompt-target-selector-row.${ACC_HIDDEN_CLASS}`, undefined, targetSelectorRow)),
 							...(preInjectedBlock ? [preInjectedBlock] : []),

@@ -9,7 +9,7 @@ import { getComponentProps } from '../../../customModules/common/componentRegist
 import { validateComponentConfig } from '../../../customModules/common/componentConfigSchema.js';
 import { buildAiAgentSystemPrompt } from '../../browser/aiAgentCardRunner.js';
 import { AI_AGENT_CONFIG_KEYS, effectiveAiAgentConfig, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
-import { buildCardMemoryBlock, CARD_MEMORY_HEADING, isCardMemoryOn, loadCardMemoryBlock, withCardMemory, workspaceMemoryIndexUri } from '../../common/cardWorkspaceMemory.js';
+import { buildCardMemoryBlock, CARD_MEMORY_HEADING, cardMemoryDefault, isCardMemoryOn, loadCardMemoryBlock, withCardMemory, workspaceMemoryIndexUri } from '../../common/cardWorkspaceMemory.js';
 
 /*
  * CI-163 (ANYAG-0704): "Use workspace memory" on the AI Agent and AI Prompt cards: off by default; on, the prompt gets the
@@ -53,9 +53,25 @@ suite('CI-163 card workspace memory', () => {
 		assert.ok(!isCardMemoryOn(undefined) && !isCardMemoryOn(false) && !isCardMemoryOn('false') && !isCardMemoryOn('yes'));
 	});
 
-	test('AI Agent: the setting is off by default; the ticket value wins; parsed from true / "true"', () => {
+	test('CI-194: the switch defaults by card type: AI Agent on, AI Prompt off; an explicit value wins', () => {
+		assert.strictEqual(cardMemoryDefault('ai_agent'), true);
+		assert.strictEqual(cardMemoryDefault('ai_prompt'), false);
+		assert.strictEqual(isCardMemoryOn(undefined, 'ai_agent'), true, 'ai_agent never set -> on');
+		assert.strictEqual(isCardMemoryOn('', 'ai_agent'), true);
+		assert.strictEqual(isCardMemoryOn(false, 'ai_agent'), false, 'ai_agent explicit false -> off');
+		assert.strictEqual(isCardMemoryOn('false', 'ai_agent'), false);
+		assert.strictEqual(isCardMemoryOn(true, 'ai_agent'), true);
+		assert.strictEqual(isCardMemoryOn(undefined, 'ai_prompt'), false, 'ai_prompt never set -> off');
+		assert.strictEqual(isCardMemoryOn(undefined), false, 'no type given = AI Prompt rule');
+		assert.strictEqual(isCardMemoryOn(true, 'ai_prompt'), true);
+	});
+
+	test('AI Agent: the setting is on by default (CI-194); the ticket value wins; parsed from true / "true"', () => {
 		assert.ok(AI_AGENT_CONFIG_KEYS.includes('useWorkspaceMemory'));
-		assert.strictEqual(effectiveAiAgentConfig({}, {}).useWorkspaceMemory, false);
+		assert.strictEqual(effectiveAiAgentConfig({}, {}).useWorkspaceMemory, true, 'never set -> on');
+		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ useWorkspaceMemory: false }), {}).useWorkspaceMemory, false, 'template explicit false -> off');
+		assert.strictEqual(effectiveAiAgentConfig({}, pickAiAgentConfig({ useWorkspaceMemory: false })).useWorkspaceMemory, false, 'ticket explicit false -> off');
+		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ useWorkspaceMemory: false }), pickAiAgentConfig({ useWorkspaceMemory: true })).useWorkspaceMemory, true, 'ticket true wins over template false');
 		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ useWorkspaceMemory: true }), {}).useWorkspaceMemory, true);
 		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ useWorkspaceMemory: true }), pickAiAgentConfig({ useWorkspaceMemory: false })).useWorkspaceMemory, false);
 		assert.strictEqual(pickAiAgentConfig({ useWorkspaceMemory: 'true' }).useWorkspaceMemory, true);
@@ -71,12 +87,12 @@ suite('CI-163 card workspace memory', () => {
 		assert.ok(!/anyagent_memory_/.test(on), 'no memory tools are named');
 	});
 
-	test('the AI sees the setting in the card schema (both cards), default false, and may write it', () => {
+	test('the AI sees the setting in the card schema (both cards), default true for AI Agent / false for AI Prompt, and may write it', () => {
 		for (const type of ['prompt', 'ai_agent']) {
 			const prop = getComponentProps(type).find(p => p.name === 'useWorkspaceMemory');
 			assert.ok(prop, type);
 			assert.strictEqual(prop!.kind, 'boolean');
-			assert.strictEqual(prop!.default, false);
+			assert.strictEqual(prop!.default, type === 'ai_agent', type);
 			assert.deepStrictEqual(validateComponentConfig(type, { useWorkspaceMemory: true }, { checkRequired: false, aiWrite: true }), [], type);
 			assert.ok(validateComponentConfig(type, { useWorkspaceMemory: 'sometimes' }, { checkRequired: false }).length > 0, type);
 		}

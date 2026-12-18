@@ -191,7 +191,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentMaxTokens: { kind: 'number', note: '0 = no limit (default), else at least 10000' },
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
 			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' },
-			useWorkspaceMemory: { kind: 'boolean', note: '"Use workspace memory": true gives the agent the workspace\'s memory list (read only); default false' },
+			useWorkspaceMemory: { kind: 'boolean', note: '"Use workspace memory": the agent gets the workspace\'s memory list (read only); default true, false turns it off' },
 			agentAutoModel: { kind: 'boolean', note: '"Choose the model automatically by task": true (default) sends look-ups and notes to the key\'s Fast model; false: everything uses the card\'s model' }
 		},
 		runKeys: [...AI_AGENT_RUN_KEYS],

@@ -12,6 +12,7 @@ import { IAiAgentCardRunInput, runAiAgentCard } from '../../browser/aiAgentCardR
 import { aiAgentLiveRuns } from '../../browser/aiAgentLiveRuns.js';
 import { resolveAgentModel } from '../../browser/aiAgentModel.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
+import { buildCardMemoryBlock, CARD_MEMORY_HEADING } from '../../common/cardWorkspaceMemory.js';
 
 /*
  * CI-140: one AI Agent card run with a scripted model and fake tools: the model sees only the allowed tools, a call to
@@ -75,6 +76,20 @@ suite('CI-140 AI Agent card run', () => {
 		assert.strictEqual(r0.body.reasoning_effort, 'medium');
 		assert.strictEqual(record.provider, 'custom-openai');
 		assert.strictEqual(record.model, 'fake-model');
+	});
+
+	test('CI-194: a card that never set "Use workspace memory" sends the memory list in its first request; explicit false sends none', async () => {
+		const index = '# Memory\n\n- [report-day](report-day.md) — Weekly reports go out on Friday';
+		// the runtime adds the block only when the resolved setting is on (ticketWorkflowRuntime: config.useWorkspaceMemory ? block : undefined)
+		const firstSystem = async (cardConfig: IAiAgentConfig) => {
+			const resolved = effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-model', ...cardConfig });
+			const { transport } = await runCard(cardConfig, [{ text: 'answer' }], undefined, { memoryBlock: resolved.useWorkspaceMemory ? buildCardMemoryBlock(index) : undefined });
+			return (transport.requests[0].body.messages as { content: string }[])[0].content;
+		};
+		const unset = await firstSystem({ agentGoal: 'g', agentTools: ['tickets.read'] });
+		assert.ok(unset.includes(CARD_MEMORY_HEADING) && unset.includes('report-day'), 'never set -> memory list sent');
+		const off = await firstSystem({ agentGoal: 'g', agentTools: ['tickets.read'], useWorkspaceMemory: false });
+		assert.ok(!off.includes(CARD_MEMORY_HEADING) && !off.includes('report-day'), 'explicit false -> no memory list');
 	});
 
 	test('a disallowed tool is not run; the step says Not allowed; the model is told', async () => {

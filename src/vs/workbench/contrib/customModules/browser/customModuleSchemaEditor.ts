@@ -5286,7 +5286,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					// CI-163: "Use workspace memory" (default off): the workspace's memory list is sent before the prompt
 					const memoryRow = append(promptSchemaBox, accPanel('prompt-settings-memory'));
 					const memoryToggle = accToggle({
-						checked: isCardMemoryOn(field.useWorkspaceMemory),
+						checked: isCardMemoryOn(field.useWorkspaceMemory, 'ai_prompt'),
 						ariaLabel: CARD_MEMORY_LABEL,
 						title: CARD_MEMORY_HELP,
 						className: 'prompt-settings-memory-toggle',

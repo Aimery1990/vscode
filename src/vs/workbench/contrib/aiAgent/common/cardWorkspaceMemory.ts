@@ -7,8 +7,9 @@ import { URI } from '../../../../base/common/uri.js';
 import { MEMORY_INDEX_FILE, MEMORY_INDEX_MAX_LINES, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/common/agentMemory.js';
 
 /*
- * CI-163 (ANYAG-0704): the "Use workspace memory" switch of the AI Agent and AI Prompt cards. Off by default (the user's
- * decision: workflow cards do not use memory unless the switch is on). On: the card's prompt gets the index of its
+ * CI-163 (ANYAG-0704): the "Use workspace memory" switch of the AI Agent and AI Prompt cards. CI-194 (ANYAG-0852): on by
+ * default for the AI Agent card (a card that never set it counts as on; an explicit false stays off); the AI Prompt card
+ * stays off by default. On: the card's prompt gets the index of its
  * workspace's memory (`<workspace>/.agents/memory/MEMORY.md`, one line per memory) with a line saying it may be outdated.
  * Read only: the cards never get the memory tools.
  */
@@ -22,9 +23,27 @@ export const CARD_MEMORY_HELP = 'Give the AI this workspace\'s saved memories li
 
 export const CARD_MEMORY_HEADING = '=== WORKSPACE MEMORY (read only) ===';
 
-/** True only for an explicit on (true / "true"); anything else is off (the default). */
-export function isCardMemoryOn(value: unknown): boolean {
-	return value === true || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
+/** The card types with the switch: `ai_agent` (on by default, CI-194) and `ai_prompt` (off by default). */
+export type CardMemoryCardType = 'ai_agent' | 'ai_prompt';
+
+/** CI-194: what a card that never set the switch gets. */
+export function cardMemoryDefault(cardType: CardMemoryCardType): boolean {
+	return cardType === 'ai_agent';
+}
+
+/**
+ * Whether the switch is on. An explicit true / "true" is on and an explicit false / "false" is off; anything else (not
+ * set) is the card type's default: on for the AI Agent, off for the AI Prompt.
+ */
+export function isCardMemoryOn(value: unknown, cardType: CardMemoryCardType = 'ai_prompt'): boolean {
+	const text = typeof value === 'string' ? value.trim().toLowerCase() : undefined;
+	if (value === true || text === 'true') {
+		return true;
+	}
+	if (value === false || text === 'false') {
+		return false;
+	}
+	return cardMemoryDefault(cardType);
 }
 
 /** `<workspace>/.agents/memory/MEMORY.md` (a `.code-workspace` file stands for its folder). */

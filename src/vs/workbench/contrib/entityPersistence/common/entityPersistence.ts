@@ -807,7 +807,7 @@ export interface ICustomField {
 	agentKeepEnv?: string[];
 	/** CI-193: AI Agent: "Choose the model automatically by task" (default true). */
 	agentAutoModel?: boolean;
-	/** CI-163: AI Agent / AI Prompt card: the prompt gets the workspace's memory index (read only). Default off. */
+	/** CI-163: AI Agent / AI Prompt card: the prompt gets the workspace's memory index (read only). Default on for AI Agent (CI-194), off for AI Prompt. */
 	useWorkspaceMemory?: boolean;
 	promptPreInjectedVisible?: boolean;
 	promptUserInputVisible?: boolean;

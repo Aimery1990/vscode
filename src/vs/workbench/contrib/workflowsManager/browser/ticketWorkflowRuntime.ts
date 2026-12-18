@@ -2484,7 +2484,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
 								try {
 									// CI-163: "Use workspace memory" on: the workspace memory index before the prompt
-									const promptMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._cardMemoryBlock(ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri) : undefined;
+									const promptMemory = isCardMemoryOn(field.useWorkspaceMemory, 'ai_prompt') ? await this._cardMemoryBlock(ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri) : undefined;
 									aiResponse = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, promptMemory), promptProvider, field.targetCredentialId);
 								} catch (promptErr) {
 									this.logService.warn(`[TicketWorkflowRuntime] AI Prompt call failed, checking for existing output:`, promptErr);
@@ -4426,7 +4426,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					} else {
 						this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
 						// CI-163: "Use workspace memory" on: the memory index of the workspace the node runs in
-						const nodeMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._cardMemoryBlock(wsUri) : undefined;
+						const nodeMemory = isCardMemoryOn(field.useWorkspaceMemory, 'ai_prompt') ? await this._cardMemoryBlock(wsUri) : undefined;
 						rawAiResp = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, nodeMemory), promptProvider, field.targetCredentialId);
 						if (!rawAiResp || /"error"\s*:\s*"[^"]*(?:rows|records|preview|omitted|batches)/i.test(rawAiResp) || rawAiResp.startsWith('[AI ')) {
 							const fallbackTableJson = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, undefined, true);

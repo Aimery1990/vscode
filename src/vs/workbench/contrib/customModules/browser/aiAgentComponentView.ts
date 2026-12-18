@@ -12,7 +12,7 @@ import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgen
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
-import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL, isCardMemoryOn } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
@@ -704,9 +704,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	}
 	updateFormat();
 
-	// 9. CI-163: "Use workspace memory" (default off; the ticket's own choice wins over the template's)
+	// 9. CI-163: "Use workspace memory" (CI-194: default on; the ticket's own choice wins over the template's)
 	const memoryBox = append(root, $('div.ai-agent-field.ai-agent-memory-field', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
-	const memoryOn = () => config.useWorkspaceMemory ?? fb.useWorkspaceMemory ?? false;
+	const memoryOn = () => isCardMemoryOn(config.useWorkspaceMemory ?? fb.useWorkspaceMemory, 'ai_agent');
 	const memoryToggle = accToggle({
 		checked: memoryOn(),
 		ariaLabel: CARD_MEMORY_LABEL,
