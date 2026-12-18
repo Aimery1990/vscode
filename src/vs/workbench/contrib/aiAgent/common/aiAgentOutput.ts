@@ -3,9 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AgentStopReason } from './agentLoop.js';
-import { explainAiAgentError, formatAiAgentAnswer, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
+import { explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { AI_AGENT_CHANGE_GROUPS } from './aiAgentChanges.js';
+import { AI_AGENT_CHANGE_GROUPS, IAiAgentChange } from './aiAgentChanges.js';
 import { formatUsageByModel } from './modelRouting.js';
 
 /*
@@ -174,34 +174,84 @@ export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: 
 			lines.push(`Note: ${n}`);
 		}
 	}
-	const changes = rec.changes ?? [];
-	if (changes.length) {
-		lines.push('', 'What it changed:');
-		for (const g of AI_AGENT_CHANGE_GROUPS) {
-			for (const ch of changes.filter(c => c.kind === g.kind)) {
-				if (ch.kind === 'command') {
-					// CI-188: the command line and its result
-					lines.push(`  ${g.label}: $ ${ch.title ?? ''} (in ${ch.target}; exit ${ch.exitCode ?? '?'}${ch.what ? `, ${ch.what}` : ''})`);
-					continue;
-				}
-				lines.push(`  ${g.label}: ${ch.id}${ch.title && ch.title !== ch.id && ch.open !== 'file' ? ` "${ch.title}"` : ''}${ch.what ? ` (${ch.what})` : ''}`);
-				if (ch.diff) {
-					// CI-188: the whole diff of a file the agent created / changed / deleted
-					lines.push(...ch.diff.split('\n').map(l => `    ${l}`));
-				}
+	lines.push(...changeLines(rec.changes ?? [], 'What it changed:'));
+	if (rec.trace.length) {
+		lines.push('', `Steps (${rec.trace.length}):`, ...stepLines(rec.trace));
+	} else if (stepLog) {
+		lines.push('', 'Run log:', stepLog);
+	}
+	return lines.join('\n');
+}
+
+/** UI-175: the "What it changed" lines of a copy (every change, whole diffs), preceded by an empty line and `heading`. */
+function changeLines(changes: readonly IAiAgentChange[], heading: string): string[] {
+	if (!changes.length) {
+		return [];
+	}
+	const lines = ['', heading];
+	for (const g of AI_AGENT_CHANGE_GROUPS) {
+		for (const ch of changes.filter(c => c.kind === g.kind)) {
+			if (ch.kind === 'command') {
+				// CI-188: the command line and its result
+				lines.push(`  ${g.label}: $ ${ch.title ?? ''} (in ${ch.target}; exit ${ch.exitCode ?? '?'}${ch.what ? `, ${ch.what}` : ''})`);
+				continue;
+			}
+			lines.push(`  ${g.label}: ${ch.id}${ch.title && ch.title !== ch.id && ch.open !== 'file' ? ` "${ch.title}"` : ''}${ch.what ? ` (${ch.what})` : ''}`);
+			if (ch.diff) {
+				// CI-188: the whole diff of a file the agent created / changed / deleted
+				lines.push(...ch.diff.split('\n').map(l => `    ${l}`));
 			}
 		}
 	}
-	if (rec.trace.length) {
-		lines.push('', `Steps (${rec.trace.length}):`);
-		for (const t of rec.trace) {
-			const [head, ...body] = formatAiAgentStep(t).split('\n');
-			// CI-193: a helper's steps are indented under the step that called it
-			const pad = t.sub ? '    ' : '';
-			lines.push(`${pad}${head}`, ...body.map(l => `${pad}  ${l}`));
+	return lines;
+}
+
+/** UI-175: every step in full (formatAiAgentStep), a helper's steps indented under the step that called it. */
+function stepLines(trace: readonly IAiAgentTraceEntry[]): string[] {
+	const lines: string[] = [];
+	for (const t of trace) {
+		const [head, ...body] = formatAiAgentStep(t).split('\n');
+		// CI-193: a helper's steps are indented under the step that called it
+		const pad = t.sub ? '    ' : '';
+		lines.push(`${pad}${head}`, ...body.map(l => `${pad}  ${l}`));
+	}
+	return lines;
+}
+
+/** UI-175: what a run that is still going has so far (the Copy all steps of a running card). */
+export interface IAiAgentLiveRunText {
+	readonly step: number;
+	readonly maxSteps?: number;
+	readonly toolCalls: number;
+	readonly tokens: number;
+	readonly durationMs: number;
+	readonly trace: readonly IAiAgentTraceEntry[];
+	readonly notices: readonly string[];
+	/** The answer text the model is writing now. */
+	readonly text?: string;
+	readonly changes?: readonly IAiAgentChange[];
+}
+
+/**
+ * UI-175 (ANYAG-0853): "Copy all steps" while the run is still going: a summary line (Running, step, tool calls, time,
+ * tokens), a line saying the run is not finished, the answer written so far, the notes, what it changed so far, then
+ * every step produced so far in full (the same text as formatAiAgentLog). Nothing is shortened.
+ */
+export function formatAiAgentLiveLog(run: IAiAgentLiveRunText, title?: string): string {
+	const lines: string[] = [];
+	lines.push(`AI Agent${title ? ` "${title}"` : ''}: Running · ${formatRunStatusLine(run)}`);
+	lines.push(`The run is not finished: these are the ${run.trace.length} step${run.trace.length === 1 ? '' : 's'} so far.`);
+	const text = (run.text ?? '').trim();
+	lines.push('', 'Answer so far:', text || '(not written yet)');
+	if (run.notices.length) {
+		lines.push('');
+		for (const n of run.notices) {
+			lines.push(`Note: ${n}`);
 		}
-	} else if (stepLog) {
-		lines.push('', 'Run log:', stepLog);
+	}
+	lines.push(...changeLines(run.changes ?? [], 'What it changed so far:'));
+	if (run.trace.length) {
+		lines.push('', `Steps so far (${run.trace.length}):`, ...stepLines(run.trace));
 	}
 	return lines.join('\n');
 }

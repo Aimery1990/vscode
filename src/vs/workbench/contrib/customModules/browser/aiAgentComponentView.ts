@@ -15,7 +15,7 @@ import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, ac
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL, isCardMemoryOn } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine } from '../../aiAgent/common/projectMapTools.js';
-import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
+import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { createModelPickerField } from './modelPickerField.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
@@ -750,6 +750,11 @@ export interface IAiAgentRunViewState {
 	/** CI-191: a running run: the cached part of its input tokens so far, and its round (2 and up: Continue). */
 	readonly cached?: number;
 	readonly round?: number;
+	/**
+	 * UI-175: the state now (a running card: the live run). The copy buttons read it when clicked, so a running card's
+	 * "Copy all steps" copies every step produced up to the click, not the steps of the last re-render.
+	 */
+	readonly current?: () => IAiAgentRunViewState;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -776,7 +781,7 @@ const OPEN_TITLES: Readonly<Record<IAiAgentChange['open'], string>> = {
 };
 
 /** CI-141: "What the agent changed": the changes of the successful tool calls, grouped; each item opens what it names. */
-function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], running: boolean, onOpen: ((change: IAiAgentChange) => void) | undefined, onCopy?: (text: string) => void): void {
+function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], running: boolean, onOpen: ((change: IAiAgentChange) => void) | undefined, copy?: ICopyContext, moreOpen?: Set<string>): void {
 	const box = append(root, $('div.ai-agent-changes', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
 	const head = append(box, $('div', { style: 'display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;' }));
 	append(head, $('span', { style: LABEL_STYLE }, 'What the agent changed'));
@@ -795,7 +800,7 @@ function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], ru
 		const rows: HTMLElement[] = [];
 		for (const c of items) {
 			if (isFileChange(c.kind) || c.kind === 'command' || c.kind === 'component') {
-				rows.push(renderCodingChange(section, c, onOpen, onCopy));
+				rows.push(renderCodingChange(section, c, onOpen, copy));
 				continue;
 			}
 			const row = append(section, $('div.ai-agent-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; padding-left: 8px; min-width: 0;' }));
@@ -824,15 +829,22 @@ function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], ru
 			more.style.alignSelf = 'flex-start';
 			more.style.marginLeft = '8px';
 			const label = more.lastElementChild!;
-			more.onclick = ev => {
-				ev.preventDefault();
-				ev.stopPropagation();
-				const open = more.getAttribute('aria-expanded') !== 'true';
+			const show = (open: boolean) => {
 				for (const r of hidden) {
 					r.style.display = open ? '' : 'none';
 				}
 				more.setAttribute('aria-expanded', String(open));
 				label.textContent = open ? 'Show fewer' : `Show all ${rows.length}`;
+				// UI-175: a running card keeps the list open across its re-renders
+				if (open) { moreOpen?.add(group.kind); } else { moreOpen?.delete(group.kind); }
+			};
+			if (moreOpen?.has(group.kind)) {
+				show(true);
+			}
+			more.onclick = ev => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				show(more.getAttribute('aria-expanded') !== 'true');
 			};
 		}
 	}
@@ -842,7 +854,7 @@ function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], ru
  * CI-188: a file the agent created / changed / deleted (its path opens the file; "Show diff" shows the diff from before
  * the run, "Copy diff" copies all of it), or a command it ran with its exit code.
  */
-function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((change: IAiAgentChange) => void) | undefined, onCopy: ((text: string) => void) | undefined): HTMLElement {
+function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((change: IAiAgentChange) => void) | undefined, copy: ICopyContext | undefined): HTMLElement {
 	const item = append(section, $('div.ai-agent-change.ai-agent-coding-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; flex-direction: column; gap: 2px; padding-left: 8px; min-width: 0;' }));
 	const row = append(item, $('div', { style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0;' }));
 	append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
@@ -856,9 +868,8 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 		const failed = c.exitCode !== 0;
 		append(row, $('span.ai-agent-command-text', { title: `${c.title ?? ''}\nin ${c.target}`, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;` }, `$ ${c.title ?? ''}`));
 		append(row, $('span.ai-agent-command-exit', { 'data-exit-code': String(c.exitCode ?? ''), style: `${HINT_STYLE} white-space: nowrap; flex: none;${failed ? ' color: var(--vscode-editorWarning-foreground, #d7ba7d);' : ''}` }, `exit ${c.exitCode ?? '?'}${c.what && c.what !== 'succeeded' ? ` · ${c.what}` : ''}`));
-		if (onCopy) {
-			const copy = append(row, accIconButton(Codicon.copy, 'Copy command', undefined, 'ai-agent-copy-command'));
-			copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(c.title ?? ''); };
+		if (copy) {
+			append(row, copyIconButton(copy, `command:${c.id}`, 'Copy command', 'Copy command (the whole command line)', 'ai-agent-copy-command', true, () => c.title ?? ''));
 		}
 		return item;
 	}
@@ -892,70 +903,113 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 			pre.style.display = open ? 'block' : 'none';
 			toggle.textContent = open ? 'Hide diff' : 'Show diff';
 		};
-		if (onCopy) {
-			const copy = append(row, accButton('Copy diff', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-copy-diff' })) as HTMLButtonElement;
-			copy.style.flex = 'none';
-			copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(c.diff!); };
+		if (copy) {
+			// UI-175: an icon button like every copy button of the card (the tooltip says what it copies)
+			append(row, copyIconButton(copy, `diff:${c.id}`, 'Copy diff', 'Copy diff (the whole diff from before the run)', 'ai-agent-copy-diff', true, () => c.diff!));
 		}
 	}
 	return item;
 }
 
 /**
- * UI-174: a "Copy all steps" text button: copies the whole run (formatAiAgentLog: header, answer, error, notes, what
- * changed, every step in full; a workflow node reads its full-run file first). Says "Copied" for 2 s, toggles nothing.
+ * UI-175 (ANYAG-0853): a copy button of the run view: the copy icon only (no words), the tooltip and aria-label say what it
+ * copies; after a click the icon is a check for 2 s ("Copied"). `ctx.scope` keeps that check across the re-renders of a
+ * running card (the button is drawn again each second); `key` names the button within the card.
  */
-function copyRunButton(state: IAiAgentRunViewState, rec: IAiAgentRunRecord, onCopy: (text: string) => void, className: string, title: string): HTMLButtonElement {
-	const btn = accButton('Copy all steps', 'secondary', { small: true, icon: Codicon.copy, className, attrs: { title, 'aria-label': 'Copy all steps' } }) as HTMLButtonElement;
-	btn.style.flex = 'none';
-	btn.style.whiteSpace = 'nowrap';
+interface ICopyContext {
+	readonly scope: HTMLElement;
+	readonly onCopy: (text: string) => void;
+}
+
+function copyIconButton(ctx: ICopyContext, key: string, label: string, title: string, className: string, small: boolean, text: () => string | Promise<string>): HTMLButtonElement {
+	const btn = accIconButton(Codicon.copy, label, { title, 'data-copy-key': key }, `${className} ai-agent-copy-icon${small ? ' acc-icon-btn-small' : ''}`);
 	btn.onmousedown = ev => ev.stopPropagation();
 	btn.onclick = ev => {
 		ev.preventDefault();
 		ev.stopPropagation();
-		if (state.loadFull && rec.trace.length) {
-			void state.loadFull().then(full => onCopy(formatAiAgentLog(full.record, state.title, full.note)));
+		const t = text();
+		if (typeof t === 'string') {
+			ctx.onCopy(t);
 		} else {
-			onCopy(formatAiAgentLog(rec, state.title, undefined, state.logText));
+			void t.then(v => ctx.onCopy(v));
 		}
-		flashCopied(btn);
+		markCopied(ctx.scope, key);
+		showCopied(btn, COPIED_MS);
 	};
+	const left = (copiedUntil.get(ctx.scope)?.get(key) ?? 0) - Date.now();
+	if (left > 0) {
+		showCopied(btn, left);
+	}
 	return btn;
+}
+
+/**
+ * UI-174 / UI-175: "Copy all steps": the whole run (formatAiAgentLog: header, answer, error, notes, what changed, every
+ * step in full; a workflow node reads its full-run file first). While the run goes on it copies the steps so far
+ * (formatAiAgentLiveLog), read at click time from `state.current`, so it never copies an old snapshot.
+ */
+function copyRunButton(ctx: ICopyContext, state: IAiAgentRunViewState, key: string, className: string, title: string): HTMLButtonElement {
+	return copyIconButton(ctx, key, 'Copy all steps', title, className, false, () => aiAgentRunCopyText(state));
+}
+
+/** UI-175: the text of "Copy all steps" now: the run so far while it goes on, else the whole stored run. */
+export function aiAgentRunCopyText(state: IAiAgentRunViewState): string | Promise<string> {
+	const s = state.current?.() ?? state;
+	const title = s.title ?? state.title;
+	if (s.running) {
+		return formatAiAgentLiveLog({
+			step: s.step ?? 0, maxSteps: s.maxSteps, toolCalls: s.toolCalls ?? s.trace.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).length,
+			tokens: s.tokens ?? 0, durationMs: Date.now() - (s.startedAt ?? Date.now()), trace: s.trace, notices: s.notices, text: s.streamingText, changes: s.changes
+		}, title);
+	}
+	const rec = s.record;
+	if (!rec) {
+		return '';
+	}
+	if (s.loadFull && rec.trace.length) {
+		return s.loadFull().then(full => formatAiAgentLog(full.record, title, full.note));
+	}
+	return formatAiAgentLog(rec, title, undefined, s.logText);
 }
 
 /** UI-174: how many entries a list of "What the agent changed" shows before "Show all N". */
 const CHANGES_SHOWN = 5;
 
-/** UI-173: how long a Copy button says "Copied". */
+/** UI-173: how long a copy button shows "Copied" (the check icon). */
 const COPIED_MS = 2000;
 
-/** UI-173: a Copy button says "Copied" (check icon) for a moment after a click, then its own words again. */
-function flashCopied(btn: HTMLButtonElement): void {
-	// accButton: the icon first, the words last
-	const label = btn.lastElementChild;
-	const icon = btn.childElementCount > 1 ? btn.firstElementChild : null;
-	if (!label) {
-		return;
+/** UI-175: per card (the run view's parent) and copy button: until when it shows the check, across re-renders. */
+const copiedUntil = new WeakMap<HTMLElement, Map<string, number>>();
+
+function markCopied(scope: HTMLElement, key: string): void {
+	let m = copiedUntil.get(scope);
+	if (!m) {
+		m = new Map();
+		copiedUntil.set(scope, m);
 	}
-	const words = btn.dataset.copyLabel ?? label.textContent ?? 'Copy';
-	btn.dataset.copyLabel = words;
-	label.textContent = 'Copied';
+	m.set(key, Date.now() + COPIED_MS);
+}
+
+/** UI-173 / UI-175: a copy button shows the check icon for `ms`, then the copy icon again (no words either way). */
+function showCopied(btn: HTMLButtonElement, ms: number): void {
+	const icon = btn.firstElementChild;
 	if (icon) {
 		icon.className = ThemeIcon.asClassName(Codicon.check);
 	}
 	btn.classList.add('copied');
+	btn.setAttribute('data-copied', 'true');
 	const prev = Number(btn.dataset.copyTimer);
 	if (prev) {
 		clearTimeout(prev);
 	}
 	btn.dataset.copyTimer = String(setTimeout(() => {
-		label.textContent = words;
 		if (icon) {
 			icon.className = ThemeIcon.asClassName(Codicon.copy);
 		}
 		btn.classList.remove('copied');
+		btn.removeAttribute('data-copied');
 		delete btn.dataset.copyTimer;
-	}, COPIED_MS));
+	}, ms));
 }
 
 function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
@@ -1005,8 +1059,15 @@ function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord): void {
  * the original error); then the notices, what the agent changed and the steps (collapsed).
  */
 export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunViewState, onCopy: (text: string) => void, onOpen?: (change: IAiAgentChange) => void): void {
+	// UI-175: a running card is drawn again each second; a mouse press inside it holds that until the press ends, so a
+	// click on a button (Copy all steps) is never lost to a button drawn again between press and release
+	if (holdWhilePressed(parent, () => renderAiAgentRunView(parent, state, onCopy, onOpen))) {
+		return;
+	}
+	const kept = openStateOf(parent, state.running);
 	clearNode(parent);
-	const root = append(parent, $('div.ai-agent-run-view', { style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
+	const root = append(parent, $('div.ai-agent-run-view', { 'data-running': String(state.running), style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
+	const copyCtx: ICopyContext = { scope: parent, onCopy };
 	const rec = state.running ? undefined : state.record;
 	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
 	const done = rec?.stopReason === 'done';
@@ -1022,17 +1083,9 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	} else {
 		statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
 	}
-	const aside: HTMLElement[] = [];
-	if (rec) {
-		// UI-174: one button at the top copies the whole run (answer, error, what changed, every step in full)
-		aside.push(copyRunButton(state, rec, onCopy, 'ai-agent-copy-run', 'Copy the whole run: the answer, any error, what the agent changed and every step in full'));
-	}
-	if (!state.running && answer.text) {
-		const copy = accIconButton(Codicon.copy, 'Copy answer', { title: 'Copy answer (only the answer text)' }, 'ai-agent-copy-answer');
-		copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(answer.text); };
-		aside.push(copy);
-	}
-	const section = append(root, accSection('acc-output-section ai-agent-answer-box', ...accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill], aside })));
+	// UI-175 (user): no copy buttons in this header; "Copy answer" sits inside the answer box, "Copy all steps" on the
+	// Steps header only
+	const section = append(root, accSection('acc-output-section ai-agent-answer-box', ...accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill] })));
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
 	if (state.running || rec) {
 		const statusText = state.running
@@ -1054,9 +1107,16 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	if (rec && !done) {
 		renderRunError(section, rec);
 	}
-	const box = append(section, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
+	const answerWrap = append(section, $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' }));
+	const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
 	if (answer.text) {
 		box.textContent = answer.text;
+		if (!state.running) {
+			// UI-175: the answer's copy icon in the top right corner of the answer box (it stays there when the box scrolls)
+			box.style.setProperty('padding-right', '34px', 'important');
+			const copy = append(answerWrap, copyIconButton(copyCtx, 'answer', 'Copy answer', 'Copy answer', 'ai-agent-copy-answer', true, () => answer.text));
+			copy.style.cssText += 'position: absolute; top: 6px; right: 6px;';
+		}
 	} else if (state.running) {
 		append(box, accOutputPlaceholder('The agent is working. The answer appears here when it is done.'));
 	} else if (rec) {
@@ -1074,21 +1134,24 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, n)));
 	}
 	// 3. what the agent changed
-	renderChanges(root, state.running ? (state.changes ?? []) : (rec?.changes ?? []), state.running, onOpen, onCopy);
+	renderChanges(root, state.running ? (state.changes ?? []) : (rec?.changes ?? []), state.running, onOpen, copyCtx, kept.more);
 	// 4. steps (collapsed list; each step expands)
 	const trace = state.running ? state.trace : (rec?.trace ?? []);
 	if (trace.length > 0) {
-		const steps = append(root, $('details.ai-agent-steps', { ...(state.running ? { open: '' } : {}) })) as HTMLDetailsElement;
+		const steps = append(root, $('details.ai-agent-steps', { ...((kept.steps ?? state.running) ? { open: '' } : {}) })) as HTMLDetailsElement;
+		steps.addEventListener('toggle', () => { kept.steps = steps.open; });
 		const callCount = trace.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).length;
 		const stepsSummary = append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }, $('span', undefined, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`)));
-		if (rec) {
-			// CI-168 / UI-173 / UI-174: the same "Copy all steps" as at the top; clicking it never opens or closes the list
-			append(stepsSummary, copyRunButton(state, rec, onCopy, 'ai-agent-copy-log ai-agent-copy-all-steps', 'Copy the whole run: the answer, what the agent changed and every step with its arguments and full result'));
-		}
+		// CI-168 / UI-173 / UI-174: "Copy all steps" (the whole run); clicking it never opens or closes the list.
+		// UI-175: the only copy-all button of the card, also while the run goes on (every step so far, read at the click)
+		append(stepsSummary, copyRunButton(copyCtx, state, 'steps', 'ai-agent-copy-log ai-agent-copy-all-steps', state.running
+			? 'Copy all steps (so far)'
+			: 'Copy all steps'));
 		const list = append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
 		for (const [index, t] of trace.entries()) {
 			const head = stepTitle(t);
-			const item = append(list, $('details.ai-agent-step', { 'data-kind': t.kind })) as HTMLDetailsElement;
+			const item = append(list, $('details.ai-agent-step', { 'data-kind': t.kind, ...(kept.rows.has(index) ? { open: '' } : {}) })) as HTMLDetailsElement;
+			item.addEventListener('toggle', () => { if (item.open) { kept.rows.add(index); } else { kept.rows.delete(index); } });
 			const summary = append(item, $('summary', { style: 'cursor: pointer; font-size: 12px; display: flex; gap: 6px; align-items: center;' }));
 			if (head.blocked) {
 				append(summary, accPill('Not allowed', 'warning', Codicon.circleSlash));
@@ -1103,27 +1166,20 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 				pill.style.flex = 'none';
 			}
 			append(summary, $('span.ai-agent-step-title', { style: `flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;${t.kind === 'thinking' ? ' opacity: 0.7;' : ''}` }, head.text));
-			// UI-173: each step row has Copy: the step's complete text (arguments and full result), never the shortened title
-			const rowCopy = append(summary, accButton('Copy', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-step-copy', attrs: { title: 'Copy this step: its arguments and full result', 'aria-label': `Copy the full text of this step: ${head.text.slice(0, 80)}` } })) as HTMLButtonElement;
-			// the same width for "Copy" and "Copied", so the buttons stay lined up
-			rowCopy.style.cssText += 'flex: none; min-width: 76px;';
-			rowCopy.onmousedown = ev => ev.stopPropagation();
-			rowCopy.onclick = ev => {
-				ev.preventDefault();
-				ev.stopPropagation();
+			// UI-173: each step row has a copy button: the step's complete text (arguments and full result), never the
+			// shortened title. UI-175: a small icon button, so the title keeps the width
+			append(summary, copyIconButton(copyCtx, `step:${index}`, 'Copy this step', 'Copy this step', 'ai-agent-step-copy', true, () => {
 				if (state.loadFull && !state.running) {
 					// UI-173: the same step of the full record (a node keeps the last steps; they line up from the end)
 					const shown = trace.length;
-					void state.loadFull().then(full => {
+					return state.loadFull().then(full => {
 						const at = full.record.trace.length - shown + index;
 						const step = full.record.trace[at] ?? t;
-						onCopy(full.note && isTrimmedStep(step) ? `${formatAiAgentStep(step)}\n\n${full.note}` : formatAiAgentStep(step));
+						return full.note && isTrimmedStep(step) ? `${formatAiAgentStep(step)}\n\n${full.note}` : formatAiAgentStep(step);
 					});
-				} else {
-					onCopy(formatAiAgentStep(t));
 				}
-				flashCopied(rowCopy);
-			};
+				return formatAiAgentStep(t);
+			}));
 			const body = append(item, $('div', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px 14px;' }));
 			if (t.args) {
 				append(body, $('div', { style: LABEL_STYLE }, 'Arguments'));
@@ -1138,6 +1194,66 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		// CI-168: a workflow node run from before CI-168 kept only its step log text
 		renderRunLog(root, state.logText, onCopy, 'ai-agent');
 	}
+}
+
+/** UI-175: what the user opened in a running card (the step list, step rows, "Show all N" lists), kept across re-renders. */
+interface IOpenState {
+	running: boolean;
+	steps?: boolean;
+	readonly rows: Set<number>;
+	readonly more: Set<string>;
+}
+const openStates = new WeakMap<HTMLElement, IOpenState>();
+
+/** UI-175: the open state of `parent`'s run view: kept while the card stays running, new otherwise. */
+function openStateOf(parent: HTMLElement, running: boolean): IOpenState {
+	const old = openStates.get(parent);
+	if (old && old.running && running) {
+		return old;
+	}
+	const fresh: IOpenState = { running, rows: new Set(), more: new Set() };
+	openStates.set(parent, fresh);
+	return fresh;
+}
+
+/** UI-175: per run view parent: whether a mouse press is going on in it, and the drawing held until it ends. */
+const pressState = new WeakMap<HTMLElement, { pressed: boolean; pending?: () => void }>();
+
+function holdWhilePressed(parent: HTMLElement, redraw: () => void): boolean {
+	let st = pressState.get(parent);
+	if (!st) {
+		const created: { pressed: boolean; pending?: () => void } = { pressed: false };
+		st = created;
+		pressState.set(parent, created);
+		parent.addEventListener('pointerdown', () => {
+			created.pressed = true;
+			const win = parent.ownerDocument.defaultView;
+			let safety: ReturnType<typeof setTimeout> | undefined = undefined;
+			const release = () => {
+				win?.removeEventListener('pointerup', release, true);
+				win?.removeEventListener('pointercancel', release, true);
+				if (safety !== undefined) {
+					clearTimeout(safety);
+				}
+				// after the click of this press
+				setTimeout(() => {
+					created.pressed = false;
+					const pending = created.pending;
+					created.pending = undefined;
+					pending?.();
+				}, 0);
+			};
+			win?.addEventListener('pointerup', release, true);
+			win?.addEventListener('pointercancel', release, true);
+			// never hold longer than 3 s (a press that ends outside the window)
+			safety = setTimeout(release, 3000);
+		}, true);
+	}
+	if (st.pressed) {
+		st.pending = redraw;
+		return true;
+	}
+	return false;
 }
 
 /** CI-191: "10 to 86400" or "at least 1" (steps and tokens have no upper bound). */

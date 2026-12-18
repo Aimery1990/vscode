@@ -87,7 +87,7 @@ import { effectiveScheduleConfig, IScheduleComponentConfig, normalizeScheduleTic
 import { renderScheduleConfigForm, renderScheduleStatusView } from '../../customModules/browser/scheduleComponentView.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
-import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
@@ -20051,20 +20051,25 @@ ${rawErr}
 				this._clipboardService.writeText(text);
 				this._notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
 			};
-			const showRun = () => {
+			/** The run view state now (UI-175: the copy buttons of a running card read it when clicked). */
+			const runViewState = (): IAiAgentRunViewState => {
 				const live = key ? aiAgentLiveRuns.get(key) : undefined;
 				const running = !!live && !live.result;
 				if (live?.result) {
 					record = live.result;
 				}
-				runBtn.disabled = running || this._isPreviewMode;
-				continueBtn.style.display = !running && record?.progress && !this._isPreviewMode ? '' : 'none';
-				stopBtn.style.display = running ? '' : 'none';
 				const maxSteps = live?.maxSteps ?? (ticketConfig.agentMaxSteps ?? templateConfig.agentMaxSteps ?? AI_AGENT_DEFAULTS.agentMaxSteps);
-				renderAiAgentRunView(runMount, running && live ? {
+				return running && live ? {
 					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
-					trace: live.trace, notices: live.notices, streamingText: live.text, changes: live.changes
-				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel }, copy, change => { void this._openAiAgentChange(change); });
+					trace: [...live.trace], notices: [...live.notices], streamingText: live.text, changes: live.changes, title: fieldLabel
+				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
+			};
+			const showRun = () => {
+				const state = runViewState();
+				runBtn.disabled = state.running || this._isPreviewMode;
+				continueBtn.style.display = !state.running && record?.progress && !this._isPreviewMode ? '' : 'none';
+				stopBtn.style.display = state.running ? '' : 'none';
+				renderAiAgentRunView(runMount, { ...state, current: runViewState }, copy, change => { void this._openAiAgentChange(change); });
 			};
 			showRun();
 			if (key) {

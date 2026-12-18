@@ -7,7 +7,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { IComponentOutputModel } from '../common/componentOutputModel.js';
-import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accShortenedHint, setShortenedText } from './componentCardStyles.js';
+import { accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accShortenedHint, setShortenedText } from './componentCardStyles.js';
 
 /*
  * CI-168: the shared Output area (see componentOutputModel.ts): the AI Prompt / AI Agent card's output style (section
@@ -35,7 +35,9 @@ export function renderRunLog(parent: HTMLElement, logText: string, onCopy: (text
 	const details = append(parent, $(`details.${classPrefix}-log`)) as HTMLDetailsElement;
 	const summary = append(details, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }));
 	append(summary, $('span', undefined, 'Run log'));
-	const copyLog = append(summary, accButton('Copy log', 'secondary', { small: true, icon: Codicon.copy, className: `${classPrefix}-copy-log` })) as HTMLButtonElement;
+	// UI-175: the copy icon only, like every copy button of the cards (the tooltip says what it copies)
+	const copyLog = append(summary, accIconButton(Codicon.copy, 'Copy log', { title: 'Copy log (the whole run log)' }, `${classPrefix}-copy-log acc-icon-btn-small`));
+	copyLog.onmousedown = ev => ev.stopPropagation();
 	copyLog.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(logText); };
 	const pre = append(details, $(`pre.${classPrefix}-log-text`, { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 4px 0 0; max-height: 280px; overflow: auto;` }));
 	const hint = append(details, accShortenedHint());

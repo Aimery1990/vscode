@@ -45,13 +45,14 @@ suite('UI-173 AI Agent Steps copy (view)', () => {
 			assert.ok(copied[0].startsWith('Step 1 · Used tool: tool_a\nArguments: {"a":1}'));
 			assert.strictEqual(rows[1].open, false, 'Copy does not open the row');
 			const all = el.querySelector('.ai-agent-copy-all-steps') as HTMLButtonElement;
-			assert.strictEqual(all.textContent, 'Copy all steps');
+			assert.strictEqual(all.textContent, '', 'UI-175: the copy icon only');
+			assert.strictEqual(all.getAttribute('aria-label'), 'Copy all steps');
 			all.click();
 			assert.strictEqual(steps.open, false, 'Copy all steps does not open the list');
 			assert.ok(copied[1].startsWith('AI Agent "Card A": Succeeded'));
 			assert.ok(copied[1].includes('Model: m1 · Stop reason: done · Tokens: 5 input, 6 output, 11 total'));
 			assert.ok(copied[1].includes('Step 1 · Thinking:') && copied[1].includes(LONG) && copied[1].includes('Step 2 · Used tool: tool_b'));
-			assert.strictEqual(all.textContent, 'Copied', 'says Copied for a moment');
+			assert.ok(all.querySelector('.codicon-check') && all.classList.contains('copied'), 'UI-175: shows the check icon for a moment');
 		} finally {
 			el.remove();
 		}

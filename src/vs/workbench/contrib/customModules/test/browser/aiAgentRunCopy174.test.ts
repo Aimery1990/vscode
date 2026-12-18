@@ -36,25 +36,27 @@ suite('UI-174 AI Agent copy whole run (view)', () => {
 		return { el, copied };
 	};
 
-	test('the top button copies the answer and every step; Copy answer only the answer; nothing toggles', () => {
+	test('UI-175: the Steps header icon copies the whole run; Copy answer sits in the answer box; no copy buttons in the Answer header', () => {
 		const { el, copied } = render({ running: false, maxSteps: 200, trace: [], notices: [], record: rec, title: 'Coder' });
 		try {
-			const top = el.querySelector('.ai-agent-answer-box .acc-section-header .ai-agent-copy-run') as HTMLButtonElement;
-			assert.ok(top, 'in the Answer header');
-			assert.strictEqual(top.textContent, 'Copy all steps');
-			const answerCopy = el.querySelector('.ai-agent-copy-answer') as HTMLButtonElement;
+			assert.strictEqual(el.querySelector('.ai-agent-answer-box .acc-section-header button'), null, 'no buttons in the Answer header');
+			assert.strictEqual(el.querySelector('.ai-agent-copy-run'), null, 'the top copy-all is gone');
+			const all = el.querySelector('details.ai-agent-steps > summary .ai-agent-copy-all-steps') as HTMLButtonElement;
+			assert.strictEqual(all.textContent, '', 'the copy icon only');
+			assert.strictEqual(all.getAttribute('aria-label'), 'Copy all steps');
+			const answerCopy = el.querySelector('.ai-agent-answer-wrap > .ai-agent-copy-answer') as HTMLButtonElement;
+			assert.ok(answerCopy, 'Copy answer inside the answer box');
 			assert.strictEqual(answerCopy.getAttribute('aria-label'), 'Copy answer');
-			assert.match(answerCopy.title, /^Copy answer/);
-			top.click();
-			assert.strictEqual(top.textContent, 'Copied');
+			assert.strictEqual(answerCopy.title, 'Copy answer');
+			assert.strictEqual(el.querySelector('.ai-agent-answer')?.textContent, 'ANSWER-UI174', 'the answer text is unchanged');
+			all.click();
+			assert.ok(all.querySelector('.codicon-check'), 'the check icon');
 			assert.ok(copied[0].startsWith('AI Agent "Coder": Succeeded'));
 			assert.ok(copied[0].includes('\nAnswer:\nANSWER-UI174\n'));
 			assert.ok(copied[0].includes('Step 1 · Used tool') && copied[0].includes('Step 190 · Used tool') && copied[0].endsWith(LAST));
 			assert.strictEqual((el.querySelector('details.ai-agent-steps') as HTMLDetailsElement).open, false);
-			(el.querySelector('.ai-agent-copy-all-steps') as HTMLButtonElement).click();
-			assert.strictEqual(copied[1], copied[0], 'the Steps header button does the same');
 			answerCopy.click();
-			assert.strictEqual(copied[2], 'ANSWER-UI174');
+			assert.strictEqual(copied[1], 'ANSWER-UI174');
 		} finally {
 			el.remove();
 		}
@@ -85,10 +87,10 @@ suite('UI-174 AI Agent copy whole run (view)', () => {
 		}
 	});
 
-	test('workflow node: the top button reads the full-run file', async () => {
+	test('workflow node: Copy all steps reads the full-run file', async () => {
 		const { el, copied } = render({ running: false, maxSteps: 200, trace: [], notices: [], record: compactAiAgentRecordForNode(rec), title: 'Node', loadFull: async () => ({ record: rec }) });
 		try {
-			(el.querySelector('.ai-agent-copy-run') as HTMLButtonElement).click();
+			(el.querySelector('.ai-agent-copy-all-steps') as HTMLButtonElement).click();
 			await new Promise(r => setTimeout(r, 0));
 			assert.ok(copied[0].endsWith(LAST), 'the full last result although the node keeps 1000 characters');
 			assert.ok(copied[0].includes('\nAnswer:\nANSWER-UI174\n'));
