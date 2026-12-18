@@ -5,6 +5,13 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { startShellCommand } from '../../node/shellCommandRunner.js';
+import { LocalGitService } from '../../node/localGitService.js';
+import { NullLogService } from '../../../log/common/log.js';
+import { spawnSync } from 'child_process';
+import * as os from 'os';
+
+const alive = (pattern: string) => (spawnSync('pgrep', ['-f', pattern], { encoding: 'utf8' }).stdout || '').trim();
+const settle = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 /*
  * CI-188: the AI Agent's commands: long output keeps its start and its end, secret-looking variables are not passed on
@@ -45,5 +52,48 @@ suite('CI-188 command runner', () => {
 		assert.ok(Date.now() - started < 5000);
 		assert.strictEqual(r.cancelled, true);
 		assert.ok(!r.stdout.includes('never'));
+	});
+
+	test('CI-189: cancelled before it was spawned (cwd still being checked): it never runs', async function () {
+		if (process.platform === 'win32') { this.skip(); }
+		const running = startShellCommand({ shell: 'sh', platformShell: true, script: 'sleep 57.1; echo never', cwd: os.tmpdir() });
+		running.kill();
+		const r = await running.result;
+		assert.strictEqual(r.cancelled, true);
+		await settle(300);
+		assert.strictEqual(alive('sleep 57.1'), '');
+	});
+
+	test('CI-189: cancelled right at spawn: the process group is killed', async function () {
+		if (process.platform === 'win32') { this.skip(); }
+		const running = startShellCommand({ shell: 'sh', platformShell: true, script: 'sleep 57.2 & sleep 57.2; echo never' });
+		running.kill();
+		const r = await running.result;
+		assert.strictEqual(r.cancelled, true);
+		await settle(300);
+		assert.strictEqual(alive('sleep 57.2'), '');
+	});
+
+	test('CI-189: a child that ignores SIGTERM is not left behind when the shell ends', async function () {
+		if (process.platform === 'win32') { this.skip(); }
+		const running = startShellCommand({ shell: 'sh', platformShell: true, script: '(trap "" TERM; sleep 57.3) & sleep 57.3; echo never' });
+		await settle(400);
+		running.kill();
+		const r = await running.result;
+		assert.strictEqual(r.cancelled, true);
+		await settle(300);
+		assert.strictEqual(alive('sleep 57.3'), '');
+	});
+
+	test('CI-189: a cancel that overtakes the start (same operation id) still stops it', async function () {
+		if (process.platform === 'win32') { this.skip(); }
+		const service = new LocalGitService(new NullLogService());
+		await service.cancel('op-189');
+		const started = Date.now();
+		const r = await service.execShell('op-189', { shell: 'sh', platformShell: true, script: 'sleep 57.4; echo never' });
+		assert.strictEqual(r.cancelled, true);
+		assert.ok(Date.now() - started < 3000);
+		await settle(300);
+		assert.strictEqual(alive('sleep 57.4'), '');
 	});
 });

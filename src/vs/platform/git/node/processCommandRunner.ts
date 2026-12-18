@@ -120,12 +120,25 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 	let killRequested: 'timeout' | 'cancel' | undefined;
 
 	const killTree = (signal: NodeJS.Signals) => {
-		if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+		if (!proc?.pid) {
+			// CI-189: not spawned yet: the spawn below sees killRequested and kills it at once
+			return;
+		}
+		if (!isWindows) {
+			// CI-189: the whole process group, also when the shell itself already ended (its children may live on)
+			try {
+				process.kill(-proc.pid, signal);
+				return;
+			} catch {
+				// no such group (already gone, or the child has not made its own group yet): the process itself below
+			}
+		}
+		if (proc.exitCode !== null || proc.signalCode !== null) {
 			return;
 		}
 		try {
 			if (!isWindows && proc.pid) {
-				process.kill(-proc.pid, signal);
+				process.kill(proc.pid, signal);
 			} else if (isWindows && proc.pid) {
 				// CI-188: the whole tree (a shell's children too), not only the shell
 				cp.spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => { try { proc?.kill(signal); } catch { /* already gone */ } });
@@ -192,6 +205,11 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 					: `Could not start ${spec.label}: ${(err as Error)?.message ?? String(err)}`));
 				return;
 			}
+			// CI-189: stopped while it was being started: kill it as soon as it exists
+			if (killRequested) {
+				killTree('SIGTERM');
+				setTimeout(() => killTree('SIGKILL'), 2000);
+			}
 			const timer = setTimeout(() => stop('timeout'), timeoutMs);
 			proc.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk));
 			proc.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
@@ -216,6 +234,10 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 				clearTimeout(timer);
 				const timedOut = killRequested === 'timeout';
 				const cancelled = killRequested === 'cancel';
+				if (killRequested && !isWindows && proc?.pid) {
+					// CI-189: a stopped command leaves nothing behind: whatever is left of its process group is killed
+					try { process.kill(-proc.pid, 'SIGKILL'); } catch { /* the group is gone */ }
+				}
 				let exitCode = typeof code === 'number' ? code : (timedOut ? 124 : (signal ? 128 : -1));
 				let error: string | undefined;
 				if (spawnError) {
