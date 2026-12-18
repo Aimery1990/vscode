@@ -110,7 +110,10 @@ function listOf(items: readonly string[], shown: number, quote = false): string 
  * "What was done", written from the steps of a run (not by the model): files read, commands run, searches, files
  * written, other tools. Numbered, one item per line.
  */
-export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiAgentChange[]): string {
+export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiAgentChange[], folder?: string): string {
+	// paths inside the agent's first folder are shown relative to it (shorter)
+	const base = folder?.replace(/[/\\]+$/, '');
+	const short = (p: string) => base && (p.startsWith(`${base}/`) || p.startsWith(`${base}\\`)) ? p.slice(base.length + 1) : p;
 	const read: string[] = [];
 	const commands: string[] = [];
 	const searches: string[] = [];
@@ -125,10 +128,10 @@ export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiA
 			failed++;
 		}
 		switch (t.tool) {
-			case READ_FILE_TOOL: read.push(argOf(t.args, 'path') ?? '(a file)'); break;
+			case READ_FILE_TOOL: read.push(short(argOf(t.args, 'path') ?? '(a file)')); break;
 			case RUN_COMMAND_TOOL: commands.push(argOf(t.args, 'command') ?? '(a command)'); break;
 			case SEARCH_FILES_TOOL: searches.push(argOf(t.args, 'query') ?? ''); break;
-			case LIST_FILES_TOOL: listed.push(argOf(t.args, 'folder') ?? '.'); break;
+			case LIST_FILES_TOOL: listed.push(short(argOf(t.args, 'folder') ?? '.')); break;
 			default: other.set(t.tool, (other.get(t.tool) ?? 0) + 1);
 		}
 	}

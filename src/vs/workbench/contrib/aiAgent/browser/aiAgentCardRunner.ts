@@ -568,7 +568,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		let doneSummary: string | undefined;
 		const notices = [...result.notices];
 		if (result.stopReason !== 'done') {
-			doneSummary = whatWasDone(trace, live.changes);
+			doneSummary = whatWasDone(trace, live.changes, firstFolder);
 			if (!jsonAnswer) {
 				output = partialAnswerWithSummary(result.finalText, doneSummary);
 			}

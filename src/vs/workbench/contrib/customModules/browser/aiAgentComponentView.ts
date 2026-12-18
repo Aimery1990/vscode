@@ -492,7 +492,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			noLimit.checked = unlimited;
 			input.disabled = ro || unlimited;
 			input.value = !unlimited && config[key] !== undefined ? String(config[key]) : '';
-			input.placeholder = unlimited ? 'No limit' : String(inherited());
+			input.placeholder = unlimited || inherited() === AI_AGENT_NO_LIMIT ? 'No limit' : String(inherited());
 		};
 		show();
 		input.readOnly = ro;
