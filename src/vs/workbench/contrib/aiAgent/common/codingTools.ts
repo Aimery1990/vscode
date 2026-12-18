@@ -4,6 +4,7 @@
 
 import { LcsDiff } from '../../../../base/common/diff/diff.js';
 import { IPath } from '../../../../base/common/path.js';
+import { IAccessRefusal } from './aiAgentAccessRefusal.js';
 
 /*
  * CI-188 (ANYAG-0829): the seven file and command tools an AI can write code with. ONE implementation, shared by the
@@ -206,6 +207,10 @@ export interface ICodingToolContext {
 	readonly who: string;
 	/** Where the allowed folders are set, for messages. */
 	readonly whereToAdd: string;
+	/** CI-190: where a permission that is not ticked is turned on (permission ID: place), for messages. Undefined: whereToAdd. */
+	readonly whereToAddPermission?: (permission: string) => string;
+	/** CI-190: what the model is told to do after an access refusal (aiAgentAccessRefusal.ts: card / Agent Central advice). */
+	readonly refusalAdvice?: string;
 }
 
 /** Path segments / names of files that likely hold secrets: never read, written, listed in search results or deleted. */
@@ -245,6 +250,12 @@ function isInsideFolder(p: IPath, path: string, folder: string): boolean {
 	return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
 }
 
+/** A path the guard refused; `refusal` (CI-190) when adding a folder would allow it (not for secret files / AnyAgent's data). */
+export interface IPathRefusal {
+	readonly error: string;
+	readonly refusal?: IAccessRefusal;
+}
+
 export interface IResolvedPath {
 	/** The path with symlinks resolved (what the tool uses). */
 	readonly real: string;
@@ -257,10 +268,14 @@ export interface IResolvedPath {
  * resolved, then symlinks (realpath of the path, or of its nearest existing parent for a new file), so a link cannot
  * lead out of the allowed folders. Likely-secret files and protected folders are refused.
  */
-export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw: unknown, realpath: (path: string) => Promise<string | undefined>, what = 'path'): Promise<IResolvedPath | { readonly error: string }> {
+export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw: unknown, realpath: (path: string) => Promise<string | undefined>, what = 'path'): Promise<IResolvedPath | IPathRefusal> {
 	const text = typeof raw === 'string' ? raw.trim().replace(/^file:\/\//, '') : '';
+	// CI-190: the folder the user would add (a file's folder; a folder / cwd itself)
+	const folderOf = (full: string) => what === 'path' ? p.dirname(full) : full;
 	if (ctx.allowedFolders.length === 0) {
-		return { error: `${ctx.who} has no allowed folders, so it cannot use files or run commands. Add a folder under ${ctx.whereToAdd}.` };
+		const error = `${ctx.who} has no allowed folders, so it cannot use files or run commands. Add a folder under ${ctx.whereToAdd}.`;
+		const missing = text ? (p.isAbsolute(text) ? folderOf(p.normalize(text)) : text) : 'a folder';
+		return { error, refusal: { kind: 'folder', missing, whereToAdd: ctx.whereToAdd, error } };
 	}
 	if (!text) {
 		return { error: `No ${what} was given.` };
@@ -272,7 +287,10 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 		folders.push((await realpath(f)) ?? p.normalize(f));
 	}
 	const named = ctx.allowedFolders.map(f => `"${f}"`).join(', ');
-	const outside = () => ({ error: `Refused: "${text}" is outside the folders ${ctx.who} may use (${named}). Use a path inside them, or add the folder under ${ctx.whereToAdd}.` });
+	const outside = (): IPathRefusal => {
+		const error = `Refused: "${text}" is outside the folders ${ctx.who} may use (${named}). Use a path inside them, or add the folder under ${ctx.whereToAdd}.`;
+		return { error, refusal: { kind: 'folder', missing: folderOf(requested), whereToAdd: ctx.whereToAdd, error } };
+	};
 	if (isLikelySecretPath(requested)) {
 		return { error: `Refused: "${text}" looks like a file that holds secrets (passwords, keys, tokens), so ${ctx.who} never reads, writes or deletes it.` };
 	}

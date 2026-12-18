@@ -5,6 +5,7 @@
 import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
+import { CARD_FOLDERS_WHERE, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename as resourceBasename, relativePath } from '../../../../base/common/resources.js';
 import { mediaSubtitlesFileName, pickMediaSubtitlesState, resolveMediaSubtitlesConfig } from '../../voiceModels/common/subtitleConfig.js';
@@ -6673,7 +6674,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				permissions: config.agentTools,
 				keepEnvNames: config.agentKeepEnv,
 				who: 'this AI Agent',
-				whereToAdd: '"Folders the agent may use" in the AI Agent settings',
+				whereToAdd: CARD_FOLDERS_WHERE,
+				// CI-190: a refusal says where the user adds the folder / permission, and the agent stops (never grants itself)
+				whereToAddPermission: () => CARD_PERMISSIONS_WHERE,
+				refusalAdvice: CARD_REFUSAL_ADVICE,
 				workspaceFolder: wsFolder
 			};
 			coding = { context, run: (toolId, args, token) => codingService.run(toolId, args, context, token) };

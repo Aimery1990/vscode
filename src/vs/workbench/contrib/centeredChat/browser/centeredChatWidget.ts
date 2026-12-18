@@ -21,7 +21,9 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
-import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool } from '../../aiAgent/common/codingTools.js';
+import { AGENT_CODING_COMPACTION, codingGuidance, codingToolDef, codingToolsFor, isCodingTool } from '../../aiAgent/common/codingTools.js';
+import { permissionRefusal, refusalResultFor } from '../../aiAgent/common/aiAgentAccessRefusal.js';
+import { permissionById } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { agentToolEntry } from '../../aiAgent/common/agentToolRegistry.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
@@ -5408,7 +5410,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const ctx = await this.centralCodingContext();
 		if (isCodingTool(toolId) && !this.centralCodingTools().includes(toolId)) {
 			const error = 'Not run: Agent Central may not use this tool. Turn on "Agent Central: Files and Commands" in Settings (read: read files; full: also change files and run commands).';
-			return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error }) }], toolResultError: error };
+			// CI-190: what is missing, where to turn it on, and to stop and tell the user (never change the setting itself)
+			const permission = codingToolDef(toolId)?.permissions[0] ?? 'files.read';
+			return { content: [{ kind: 'text', value: refusalResultFor(ctx, permissionRefusal(ctx, permission, permissionById(permission)?.label, error)) }], toolResultError: error };
 		}
 		const r = await service.run(toolId, args, ctx, token);
 		let error: string | undefined;

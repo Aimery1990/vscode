@@ -19,7 +19,8 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ISearchService, QueryType, resultIsMatch } from '../../../services/search/common/search.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS } from '../common/aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
+import { CENTRAL_REFUSAL_ADVICE, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { isComponentTool } from '../common/componentTools.js';
 import { runComponentToolById } from './componentToolsRun.js';
 import {
@@ -74,12 +75,28 @@ export interface ICodingToolsService {
 
 export const CENTRAL_WHERE_TO_ADD = 'Settings > "Agent Central: Coding Folders"';
 
+/** CI-190: where Agent Central gets a permission (its settings; the others it always has). */
+export function centralWhereToAddPermission(permission: string): string {
+	if (permission === 'ssh.run') {
+		return `Settings > "Agent Central: SSH Components" (${CENTRAL_SSH_SETTING})`;
+	}
+	if (permission === 'web.request') {
+		return `Settings > "Agent Central: Web Requests" (${CENTRAL_WEB_SETTING})`;
+	}
+	return `Settings > "Agent Central: Files and Commands" (${CENTRAL_CODING_SETTING})`;
+}
+
 function ok(data: Record<string, unknown>): ICodingToolRun {
 	return { text: JSON.stringify({ success: true, ...data }, undefined, 2), isError: false };
 }
 
 function fail(error: string, extra?: Record<string, unknown>): ICodingToolRun {
 	return { text: JSON.stringify({ success: false, error, ...(extra ?? {}) }, undefined, 2), isError: true };
+}
+
+/** CI-190: a permission that is not ticked: what is missing, where to add it and to stop (aiAgentAccessRefusal.ts). */
+function refusePermission(ctx: ICodingToolContext, permission: string, error: string): ICodingToolRun {
+	return { text: refusalResultFor(ctx, permissionRefusal(ctx, permission, permissionById(permission)?.label, error)), isError: true };
 }
 
 function errText(err: unknown): string {
@@ -145,7 +162,7 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		extraFolders.forEach(add);
 		(Array.isArray(added) ? added : []).forEach(f => add(String(f ?? '')));
-		return { allowedFolders: folders, protectedFolders: await this.protectedFolders(), permissions: this.centralPermissions(), who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD, workspaceFolder: workspaceFolder ?? extraFolders[0] ?? folders[0] };
+		return { allowedFolders: folders, protectedFolders: await this.protectedFolders(), permissions: this.centralPermissions(), who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD, whereToAddPermission: centralWhereToAddPermission, refusalAdvice: CENTRAL_REFUSAL_ADVICE, workspaceFolder: workspaceFolder ?? extraFolders[0] ?? folders[0] };
 	}
 
 	async protectedFolders(): Promise<string[]> {
@@ -180,7 +197,11 @@ export class CodingToolsService implements ICodingToolsService {
 
 	private async guard(ctx: ICodingToolContext, raw: unknown, what: string): Promise<IResolvedPath | ICodingToolRun> {
 		const r = await resolveAllowedPath(this.path, ctx, raw === undefined || raw === null || raw === '' ? (what === 'folder' || what === 'cwd' ? ctx.allowedFolders[0] : raw) : raw, p => this.realpath(p), what);
-		return isError(r) ? fail(r.error, { allowed_folders: ctx.allowedFolders }) : r;
+		if (!isError(r)) {
+			return r;
+		}
+		// CI-190: a path outside the allowed folders says what is missing, where to add it and to stop
+		return r.refusal ? { text: refusalResultFor(ctx, r.refusal, { allowed_folders: ctx.allowedFolders }), isError: true } : fail(r.error, { allowed_folders: ctx.allowedFolders });
 	}
 
 	async run(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
@@ -199,7 +220,7 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		// write_file needs Create or Change (decided below); the others their own permission
 		if (toolId !== WRITE_FILE_TOOL && !def.permissions.some(p => ctx.permissions.includes(p))) {
-			return fail(`Not run: ${ctx.who} may not use ${toolId} (it needs "${def.permissions.join('" or "')}").`);
+			return refusePermission(ctx, def.permissions[0], `Not run: ${ctx.who} may not use ${toolId} (it needs "${def.permissions.join('" or "')}").`);
 		}
 		try {
 			let result: ICodingToolRun;
@@ -476,7 +497,7 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const need = writePermissionFor(exists);
 		if (!ctx.permissions.includes(need)) {
-			return fail(exists
+			return refusePermission(ctx, need, exists
 				? `Not run: "${String(args.path)}" exists, and ${ctx.who} may not change files ("Change files" is not allowed).`
 				: `Not run: "${String(args.path)}" does not exist, and ${ctx.who} may not create files ("Create files" is not allowed).`);
 		}

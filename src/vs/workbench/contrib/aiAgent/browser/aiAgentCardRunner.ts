@@ -18,7 +18,8 @@ import { ICodingToolRun } from './codingToolsService.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { goalChangeNotDone } from '../common/aiAgentNeeds.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
-import { AI_AGENT_PERMISSIONS, allowedToolIds, isTemplateChangeTool, permissionsChangeThings } from '../common/aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSIONS, allowedToolIds, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
+import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
@@ -341,7 +342,23 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return { text: maskToolText(r.text), isError: r.isError };
 		};
+		/** CI-190: the access refusals of this run (a folder outside the allowed ones, a permission not ticked). */
+		const access = new AccessRefusalTracker();
+		let accessStopped = false;
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
+			const outcome = await invokeToolOnce(call, token);
+			if (call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL || accessStopped) {
+				return outcome;
+			}
+			const refusal: IAccessRefusal | undefined = parseAccessRefusal(outcome.text);
+			if (access.record(live.step, refusal)) {
+				// the refusals repeat, or the agent goes on after it was told to stop: the run ends (goal not reached)
+				accessStopped = true;
+				return { ...outcome, final: true };
+			}
+			return outcome;
+		};
+		const invokeToolOnce = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
 			if (json && call.name === SUBMIT_FINAL_ANSWER_TOOL) {
 				if (!Object.prototype.hasOwnProperty.call(call.args, 'answer')) {
 					schemaProblem = 'the call has no "answer"';
@@ -358,7 +375,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			const refused = await checkAiAgentToolCall(guardCtx, call.name, call.args);
 			if (refused) {
-				return { text: refused, blocked: refused, isError: true };
+				// CI-190: a tool whose permission is not ticked: what is missing, where to tick it, and to stop
+				const perm = refused === notAllowedToolText(call.name) ? permissionsOfTool(call.name)[0] : undefined;
+				const text = perm ? refusalResultFor({ whereToAdd: CARD_PERMISSIONS_WHERE, refusalAdvice: CARD_REFUSAL_ADVICE }, { kind: 'permission', missing: perm.id, label: perm.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: refused }) : refused;
+				return { text, blocked: refused, isError: true };
 			}
 			if (isCodingTool(call.name) || isComponentTool(call.name)) {
 				// CI-188: files and commands run with this card's allowed folders; CI-189: components too
@@ -486,6 +506,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 		}, cts.token);
 
+		if (accessStopped) {
+			trace.push({ step: result.steps, kind: 'notice', text: `Stopped: the agent was refused access in ${access.refusedSteps} step${access.refusedSteps === 1 ? '' : 's'}${access.callsAfterRefusal ? ` and made ${access.callsAfterRefusal} more tool call${access.callsAfterRefusal === 1 ? '' : 's'} after it was told to stop` : ''}.` });
+		}
 		let output: unknown = result.finalText;
 		let goalNotReached = false;
 		let stopReason = result.stopReason;
@@ -500,7 +523,13 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				error = `Stopped at step limit: the answer is still not valid (${schemaProblem}).`;
 			}
 		}
-		if (stopReason === 'done') {
+		if (accessStopped || (notReached !== undefined && access.refusals.length > 0 && stopReason === 'done')) {
+			// CI-190: refused access (folder / permission): the plain sentence names what is missing and where to add
+			// it; the agent's own reason and the raw refusals are kept below
+			stopReason = 'error';
+			error = accessRefusalError(access.refusals, notReached);
+			goalNotReached = true;
+		} else if (stopReason === 'done') {
 			// CI-167: a run that did not reach its goal FAILS (the workflow takes its failure path); the answer is kept
 			const answerText = typeof output === 'string' ? output : (output === undefined ? '' : JSON.stringify(output));
 			const sentence = notReached !== undefined ? goalNotReachedSentence(notReached) : goalChangeNotDone(input.goal, input.instructions, succeededTools);

@@ -6,7 +6,9 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { getAiConfigProps, getAllComponentSpecs, getComponentSpec } from '../../customModules/common/componentRegistry.js';
 import { validateComponentConfig } from '../../customModules/common/componentConfigSchema.js';
-import { ICodingToolContext, IResolvedPath } from '../common/codingTools.js';
+import { ICodingToolContext, IPathRefusal, IResolvedPath } from '../common/codingTools.js';
+import { permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
+import { permissionById } from '../common/aiAgentToolGroups.js';
 import { componentRunPolicy, componentRunProblem, GET_COMPONENT_SPEC_TOOL, LIST_COMPONENTS_TOOL, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 
 /*
@@ -107,7 +109,7 @@ export function componentSpec(type: unknown): IComponentToolOutcome {
  * run_component: checks the type, the permissions, the settings and the folders, then runs it through the host.
  * `guard` resolves a folder inside the allowed folders (codingToolsService).
  */
-export async function runComponent(args: Record<string, unknown>, ctx: ICodingToolContext, guard: (raw: unknown, what: string) => Promise<IResolvedPath | { readonly error: string }>, token: CancellationToken): Promise<IComponentToolOutcome> {
+export async function runComponent(args: Record<string, unknown>, ctx: ICodingToolContext, guard: (raw: unknown, what: string) => Promise<IResolvedPath | IPathRefusal>, token: CancellationToken): Promise<IComponentToolOutcome> {
 	const type = typeof args.type === 'string' ? args.type.trim().toLowerCase() : '';
 	const spec = getComponentSpec(type);
 	if (!spec || spec.ai !== 'exposed') {
@@ -116,7 +118,10 @@ export async function runComponent(args: Record<string, unknown>, ctx: ICodingTo
 	const config: Record<string, unknown> = args.config && typeof args.config === 'object' && !Array.isArray(args.config) ? { ...args.config as Record<string, unknown> } : {};
 	const problem = componentRunProblem(type, config, ctx.permissions, ctx.who);
 	if (problem) {
-		return fail(problem);
+		// CI-190: a permission that is not ticked: what is missing, where to add it and to stop
+		const policy0 = componentRunPolicy(type, config);
+		const missing = policy0.runnable ? ['components.run', ...policy0.needs].find(id => !ctx.permissions.includes(id)) : undefined;
+		return missing ? { text: refusalResultFor(ctx, permissionRefusal(ctx, missing, permissionById(missing)?.label, problem)), isError: true } : fail(problem);
 	}
 	const errors = validateComponentConfig(type, config, { writableRoles: ['config'], checkRequired: true, aiWrite: true });
 	if (errors.length) {
@@ -130,7 +135,7 @@ export async function runComponent(args: Record<string, unknown>, ctx: ICodingTo
 		const base = await guard(ctx.allowedFolders[0], 'folder');
 		if (isGuardError(base)) {
 			if (needsFolder) {
-				return fail(base.error);
+				return refusedPath(ctx, base);
 			}
 		} else {
 			workDir = base.real;
@@ -141,7 +146,7 @@ export async function runComponent(args: Record<string, unknown>, ctx: ICodingTo
 		if (key === 'shellCwd' || (typeof raw === 'string' && raw.trim())) {
 			const r = await guard(typeof raw === 'string' && raw.trim() ? raw : workDir, key);
 			if (isGuardError(r)) {
-				return fail(r.error);
+				return refusedPath(ctx, r);
 			}
 			config[key] = r.real;
 		}
@@ -164,11 +169,16 @@ export async function runComponent(args: Record<string, unknown>, ctx: ICodingTo
 		: { text: JSON.stringify({ success: false, ...data, error: r.error || `The ${type} component failed.` }, undefined, 2), isError: false, ran };
 }
 
-export function isGuardError(r: IResolvedPath | { readonly error: string }): r is { readonly error: string } {
+/** CI-190: a refused folder: an access refusal (what is missing, where to add it, stop) or the plain error. */
+function refusedPath(ctx: ICodingToolContext, r: IPathRefusal): IComponentToolOutcome {
+	return r.refusal ? { text: refusalResultFor(ctx, r.refusal, { allowed_folders: ctx.allowedFolders }), isError: true } : fail(r.error);
+}
+
+export function isGuardError(r: IResolvedPath | IPathRefusal): r is IPathRefusal {
 	return typeof (r as { error?: unknown }).error === 'string';
 }
 
-export function runComponentToolById(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext, guard: (raw: unknown, what: string) => Promise<IResolvedPath | { readonly error: string }>, token: CancellationToken): Promise<IComponentToolOutcome> | IComponentToolOutcome {
+export function runComponentToolById(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext, guard: (raw: unknown, what: string) => Promise<IResolvedPath | IPathRefusal>, token: CancellationToken): Promise<IComponentToolOutcome> | IComponentToolOutcome {
 	switch (toolId) {
 		case LIST_COMPONENTS_TOOL: return listComponents(ctx.permissions);
 		case GET_COMPONENT_SPEC_TOOL: return componentSpec(args.type);
