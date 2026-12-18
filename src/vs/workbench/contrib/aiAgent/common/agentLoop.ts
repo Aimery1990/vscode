@@ -187,7 +187,7 @@ export interface IAgentLoopResult {
 	readonly emptyAnswer?: boolean;
 	/** CI-191: the limit the run was close to when the model was told to finish (`longRun.wrapUp`). */
 	readonly wrappedUp?: WrapUpLimit;
-	/** CI-191: a run that did not end with 'done' (with `longRun`): what to go on from. */
+	/** CI-191: a run that did not end with 'done', or ended after the wrap-up message (with `longRun`): what to go on from. */
 	readonly progress?: IAgentLoopProgress;
 	/** CI-191: the times the older steps were folded into notes. */
 	readonly folds?: number;

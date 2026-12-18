@@ -344,7 +344,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		}
 		cts.dispose();
 	}
-	// CI-191: a run that did not finish leaves its notes and its steps since the last fold (Continue goes on from them)
-	const progress = long && stopReason !== 'done' && (log.length > foldedUpTo || notes) ? { ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), PROGRESS_TRANSCRIPT) } : undefined;
+	// CI-191: a run that did not finish (or ended early after the wrap-up message) leaves its notes and its steps since
+	// the last fold (Continue goes on from them)
+	const progress = long && (stopReason !== 'done' || wrappedUp) && (log.length > foldedUpTo || notes) ? { ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), PROGRESS_TRANSCRIPT) } : undefined;
 	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}) };
 }

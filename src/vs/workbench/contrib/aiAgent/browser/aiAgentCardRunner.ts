@@ -67,6 +67,9 @@ export interface IAiAgentCardDeps {
 	readonly coding?: { readonly context: ICodingToolContext; run(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<ICodingToolRun> };
 }
 
+/** CI-191: the notice of a run that answered early because it was close to a limit (its progress is saved). */
+export const WRAPPED_UP_NOTICE = 'The AI answered early because the run was close to a limit, so the answer may not cover everything. Its progress was saved: press Continue to go on with a new budget.';
+
 /** CI-191: the notice of a failed run whose progress was saved (Continue goes on from it). */
 export const PROGRESS_SAVED_NOTICE = 'The progress of this run was saved: press Continue to go on from where it stopped, or Run to start over.';
 
@@ -581,6 +584,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			} else if (progress) {
 				notices.push(PROGRESS_SAVED_NOTICE);
 			}
+		} else if (result.wrappedUp && input.ticket && stopReason === 'done' && !goalNotReached) {
+			// the AI was told to finish early (close to a limit) and answered with what it had: Continue goes on
+			doneSummary = whatWasDone(trace, live.changes, firstFolder);
+			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume });
+			notices.push(WRAPPED_UP_NOTICE);
 		}
 		// CI-141: an answer that names tickets this run never touched and that do not exist gets a visible warning
 		if (deps.ticketExists) {

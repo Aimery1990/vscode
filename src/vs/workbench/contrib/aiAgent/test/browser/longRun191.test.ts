@@ -13,7 +13,7 @@ import { IShrinkableText } from '../../common/toolResultFit.js';
 import { buildAiAgentTicketValue, effectiveAiAgentConfig, explainAiAgentError, IAiAgentConfig, pickAiAgentConfig, pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { pickAiAgentProgress, WHAT_WAS_DONE_TITLE, whatWasDone } from '../../common/aiAgentProgress.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
-import { IAiAgentCardRunInput, runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
+import { IAiAgentCardRunInput, runAiAgentCard, WRAPPED_UP_NOTICE } from '../../browser/aiAgentCardRunner.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
 
 /*
@@ -292,6 +292,15 @@ suite('CI-191 long agent runs', () => {
 		const node = await runCard({ agentMaxSteps: 3 }, () => call, { ticket: undefined });
 		assert.strictEqual(node.record.progress, undefined);
 		assert.doesNotMatch(node.record.error ?? '', /Continue/);
+	});
+
+	test('card: a run that answered early after the wrap-up message keeps its answer and saves progress for Continue', async () => {
+		const { record } = await runCard({ agentMaxSteps: 6 }, (r: unknown) => JSON.stringify((r as { body: unknown }).body).includes('You are close to your step limit') ? { text: 'Partial findings: ANYAG-0001 checked; the rest is left.', usage: { input: 100, output: 10 } } : { tools: [{ name: 'anyagent_get_ticket_data', args: {} }], usage: { input: 100, output: 10 } });
+		assert.strictEqual(record.stopReason, 'done');
+		assert.strictEqual(record.wrappedUp, 'steps');
+		assert.strictEqual(record.output, 'Partial findings: ANYAG-0001 checked; the rest is left.');
+		assert.ok(record.progress, 'Continue can go on');
+		assert.ok(record.notices.includes(WRAPPED_UP_NOTICE));
 	});
 
 	test('whatWasDone: files read, commands, searches and files written, numbered one per line', () => {
