@@ -9,7 +9,7 @@ import { AGENT_TOOLS } from '../common/agentToolRegistry.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
@@ -31,6 +31,9 @@ import { tierModelsOf } from '../common/modelRouting.js';
 import { runExplore } from './exploreRunner.js';
 import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
+import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, runActivityList } from '../common/completionCheck.js';
+import { toolsUsedOfTrace } from '../common/aiAgentOutput.js';
+import { runCompletionCheck } from './completionCheckRunner.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
@@ -69,6 +72,13 @@ export interface IAiAgentCardDeps {
 	 * CI-188: runs the file and command tools with this card's allowed folders (codingToolsService.ts). Undefined: they
 	 * cannot run here (a call says so).
 	 */
+	/**
+	 * CI-196: check the final answer by meaning (one short model call against the goal and what the run did); not done:
+	 * the agent goes on. The app always sets it; unit tests that script every model reply leave it out.
+	 */
+	readonly checkCompletion?: boolean;
+	/** CI-196: the estimated input price of a model (the saved price table), so helper models stay cheaper than the picked one. */
+	readonly priceOf?: (model: string) => number | undefined;
 	readonly coding?: { readonly context: ICodingToolContext; run(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<ICodingToolRun>; /** CI-192: the PROJECT OVERVIEW of the card's folders for the system prompt. */ overview?(): Promise<string> };
 }
 
@@ -214,6 +224,13 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	return lines.join('\n\n');
 }
 
+/** CI-196: the message that sends a JSON card's text ending back: submit the answer with the tool, matching the schema. */
+export function jsonResubmitMessage(problem: string, schemaText: string): string {
+	const schema = schemaText.trim();
+	const shown = schema.length > 2000 ? `${schema.slice(0, 2000)} ... [cut]` : schema;
+	return `Your answer was not accepted: ${problem}. Give the final answer by calling ${SUBMIT_FINAL_ANSWER_TOOL} with {"answer": <your JSON answer>}${shown ? ` matching this JSON Schema:\n${shown}` : ''}. Do not answer with plain text.`;
+}
+
 /** The first user message: the goal plus the card values the agent is shown. */
 export function buildAiAgentUserMessage(goal: string, contextCards: readonly { label: string; value: string }[]): string {
 	const parts = [`Goal:\n${goal.trim()}`];
@@ -280,7 +297,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 		}
 		// CI-193: which model does what in this run (the card's switch, the key's Fast model)
-		const routing = agentRoutingFor(model.provider, model.credential, c.agentAutoModel, deps.credentials.getDefaultModel());
+		const routing = agentRoutingFor(model.provider, model.credential, c.agentAutoModel, deps.credentials.getDefaultModel(), deps.priceOf);
 		const exploreToolIds = exploreToolSubset(tools.map(t => t.name));
 		const exploreTools = tools.filter(t => exploreToolIds.includes(t.name));
 		if (routing.active && allowed.has(EXPLORE_TOOL) && canExplore([EXPLORE_TOOL, ...exploreToolIds])) {
@@ -397,6 +414,58 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return { text: maskToolText(r.text), isError: r.isError };
 		};
+		// CI-196: the completion check (by meaning) of each final answer; at most COMPLETION_RECHECKS times back to work
+		let checks = 0;
+		let sentBack = 0;
+		const checkNotices: string[] = [];
+		/** The check's trace entries of a submit_final_answer call (shown after that call's own entry). */
+		const checkStepsOf = new Map<string, IAiAgentTraceEntry[]>();
+		const checkAnswer = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<IAgentAnswerReply> => {
+			if (!deps.checkCompletion || notReached !== undefined || !answerText.trim() || token.isCancellationRequested) {
+				return {};
+			}
+			const checkProvider = routing.providerFor('agent.check');
+			const n = ++checks;
+			const run = await runCompletionCheck(deps.transport, checkProvider, {
+				goal: input.goal,
+				rules: input.instructions,
+				answer: answerText,
+				did: runActivityList(live.changes, toolsUsedOfTrace(trace))
+			}, token);
+			const subUsage: Record<string, IAgentUsage> | undefined = run.usage ? { [run.model]: run.usage } : undefined;
+			const canGoOn = sentBack < COMPLETION_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
+			const goesOn = !!run.verdict && !run.verdict.done && canGoOn;
+			const entries: IAiAgentTraceEntry[] = [];
+			if (goesOn && !callId && live.text.trim()) {
+				// the answer that was sent back stays in the steps (it is not the final answer)
+				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
+				live.text = '';
+			}
+			entries.push({ step: live.step, kind: 'text', args: keep(run.request), text: keep(completionStepText(run.verdict, run.error)), ...(run.error ? { isError: true } : {}), durationMs: run.durationMs, sub: { tool: COMPLETION_CHECK, model: run.model, step: n } });
+			input.onProgress?.(`Step ${live.step} · completion check (${run.model})`);
+			let note: string | undefined;
+			if (run.error) {
+				note = completionSkippedNotice(run.error);
+			} else if (run.verdict && !run.verdict.done && !goesOn) {
+				note = completionMissingNotice(run.verdict);
+			}
+			if (note && !checkNotices.includes(note)) {
+				checkNotices.push(note);
+				live.notices.push(note);
+				entries.push({ step: live.step, kind: 'notice', text: note });
+			}
+			if (callId) {
+				checkStepsOf.set(callId, entries);
+			} else {
+				trace.push(...entries);
+				changed();
+			}
+			if (goesOn) {
+				sentBack++;
+				return { retry: completionContinueMessage(run.verdict!), ...(subUsage ? { subUsage } : {}) };
+			}
+			return subUsage ? { subUsage } : {};
+		};
 		/** CI-190: the access refusals of this run (a folder outside the allowed ones, a permission not ticked). */
 		const access = new AccessRefusalTracker();
 		let accessStopped = false;
@@ -420,9 +489,16 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					return { text: `Not accepted: call ${SUBMIT_FINAL_ANSWER_TOOL} with {"answer": <your JSON answer>}.`, isError: true };
 				}
 				const problem = acceptJson(call.args.answer);
-				return problem
-					? { text: `Not accepted: the answer does not match the JSON Schema: ${problem}. Fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`, isError: true }
-					: { text: 'Answer accepted.', final: true };
+				if (problem) {
+					return { text: `Not accepted: the answer does not match the JSON Schema: ${problem}. Fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`, isError: true };
+				}
+				// CI-196: the format is right; is the work done (by meaning)?
+				const check = await checkAnswer(JSON.stringify(call.args.answer, null, 2), budget, token, call.id);
+				if (check.retry) {
+					jsonAnswer = undefined;
+					return { text: `The answer's format is right, but the work is not done. ${check.retry} Then call ${SUBMIT_FINAL_ANSWER_TOOL} again.`, isError: true, ...(check.subUsage ? { subUsage: check.subUsage } : {}) };
+				}
+				return { text: 'Answer accepted.', final: true, ...(check.subUsage ? { subUsage: check.subUsage } : {}) };
 			}
 			if (call.name === GOAL_NOT_REACHED_TOOL) {
 				notReached = typeof call.args.reason === 'string' && call.args.reason.trim() ? call.args.reason.trim() : 'no reason was given';
@@ -517,19 +593,29 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
 		}, {
 			invokeTool,
-			...(json ? {
-				onAnswer: (text: string) => {
-					if (jsonAnswer) {
-						return undefined;
-					}
-					const parsed = parseJsonAnswer(text);
-					const problem = parsed.error ?? acceptJson(parsed.value);
-					if (parsed.error) {
-						schemaProblem = parsed.error;
-					}
-					return problem === undefined ? undefined : `Your answer was not accepted: ${problem}. Give the final answer by calling ${SUBMIT_FINAL_ANSWER_TOOL} with {"answer": <your JSON answer>}.`;
+			onAnswer: async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
+				if (!json) {
+					// CI-196: a text answer: judged by meaning against the goal
+					return checkAnswer(text, budget, token);
 				}
-			} : {}),
+				if (jsonAnswer) {
+					return {};
+				}
+				// CI-196: a JSON card that ended with text instead of submit_final_answer is sent back to submit it
+				const parsed = parseJsonAnswer(text);
+				const problem = parsed.error ?? acceptJson(parsed.value);
+				if (parsed.error) {
+					schemaProblem = text.trim() ? parsed.error : 'no answer was given';
+				}
+				if (problem !== undefined) {
+					return { retry: jsonResubmitMessage(text.trim() ? problem : 'you gave no answer', c.agentAnswerSchema) };
+				}
+				const check = await checkAnswer(JSON.stringify(parsed.value, null, 2), budget, token);
+				if (check.retry) {
+					jsonAnswer = undefined;
+				}
+				return check;
+			},
 			onEvent: e => {
 				switch (e.kind) {
 					case 'step_start':
@@ -573,6 +659,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 							trace.push({ step: e.step, kind: s.kind, ...(s.tool ? { tool: s.tool } : {}), ...(s.args !== undefined ? { args: keep(maskToolText(s.args)) } : {}), ...(s.text !== undefined ? { text: keep(maskToolText(s.text)) } : {}), ...(s.isError ? { isError: true } : {}), ...(s.durationMs !== undefined ? { durationMs: s.durationMs } : {}), sub: { tool: EXPLORE_TOOL, model: s.model, step: s.step } });
 						}
 						exploreSteps.delete(e.call.id);
+						// CI-196: the completion check of a submitted answer
+						trace.push(...(checkStepsOf.get(e.call.id) ?? []));
+						checkStepsOf.delete(e.call.id);
 						break;
 					case 'notice':
 						live.notices.push(e.text);
@@ -597,11 +686,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (json) {
 			if (jsonAnswer) {
 				output = jsonAnswer.value;
-			} else if (stopReason === 'done' && notReached === undefined) {
+			} else if (stopReason === 'done' && notReached === undefined && !accessStopped) {
+				// CI-196: not reachable through the loop (a text ending is sent back to submit); kept as a safety net
 				stopReason = 'error';
-				error = `The answer is not valid: ${schemaProblem ?? 'no answer was given'}.`;
+				error = `The answer is still not valid: ${schemaProblem ?? 'no answer was given'}.`;
 			} else if (stopReason === 'max_steps' && schemaProblem) {
 				error = `Stopped at step limit: the answer is still not valid (${schemaProblem}).`;
+			} else if ((stopReason === 'token_budget' || stopReason === 'timeout') && schemaProblem) {
+				error = `${describeStopReason(stopReason)}: the answer is still not valid (${schemaProblem}).`;
 			}
 		}
 		if (accessStopped || (notReached !== undefined && access.refusals.length > 0 && stopReason === 'done')) {
@@ -632,7 +724,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const allRounds = input.resume ? addTotals(input.resume.totals, roundTotals) : roundTotals;
 		let progress: IAiAgentProgress | undefined;
 		let doneSummary: string | undefined;
-		const notices = [...result.notices];
+		const notices = [...result.notices, ...checkNotices.filter(n => !result.notices.includes(n))];
 		if (result.stopReason !== 'done') {
 			doneSummary = whatWasDone(trace, live.changes, firstFolder);
 			if (!jsonAnswer) {

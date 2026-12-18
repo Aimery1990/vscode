@@ -16,14 +16,17 @@ suite('UI-150 AI Agent permission warning text', () => {
 
 	const demoGoal = 'Create a formal v-model-requirement-spec ticket for this project. Fill all fields with comprehensive resume app requirements.';
 	const demoRules = 'Use CREATE_TICKETS: create type \'v-model-requirement-spec\' under path \'.\'.';
+	// CI-196: the needs come from the check by meaning (permissionHint.ts), with its reason and model
+	const hint = { needs: [{ permission: 'tickets.create' as const, because: 'Create a formal v-model-requirement-spec ticket' }], reason: 'It must create the spec ticket itself.', model: 'fast-model' };
 	const noJson = (s: string) => !/[{}\[\]]/.test(s) && !/agentTools|agentScope|update_card|anyagent_/.test(s);
 
 	test('workflow node, read only, goal creates tickets: title, problem, two steps, tip, button', () => {
-		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'Create Spec', 'req')!;
+		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'Create Spec', 'req', hint)!;
 		const ui = p.ui;
 		assert.strictEqual(ui.title, 'This agent may need a permission');
 		assert.deepStrictEqual([...ui.problems], [
-			'The goal may ask it to create tickets ("Create a formal v-model-requirement-spec ticket"), but "Create tickets" is not ticked.',
+			'The goal may need the agent to create tickets ("Create a formal v-model-requirement-spec ticket"), but "Create tickets" is not ticked.',
+			'Why (checked by fast-model): It must create the spec ticket itself.',
 			'In a workflow step the agent has no ticket of its own, so it can change tickets only when "Tickets the agent may change" is "Whole workspace". Now it is "This ticket and its children".'
 		]);
 		assert.deepStrictEqual([...ui.steps], [
@@ -41,10 +44,10 @@ suite('UI-150 AI Agent permission warning text', () => {
 		assert.match(p.message, /Create Tickets card \(type create_tickets/);
 	});
 
-	test('ticket card (not a node): no scope step; only the rules ask; several missing permissions', () => {
-		const p = aiAgentPermissionProblem({ agentGoal: 'Summarize the open tickets.', agentInstructions: 'Then update the parent ticket and run the workflow DEMO-0005.', agentTools: ['tickets.read', 'templates.read'] }, false)!;
+	test('ticket card (not a node): no scope step; several missing permissions', () => {
+		const p = aiAgentPermissionProblem({ agentGoal: 'Summarize the open tickets.', agentInstructions: 'Then update the parent ticket and run the workflow DEMO-0005.', agentTools: ['tickets.read', 'templates.read'] }, false, 'AI Agent', undefined, { needs: [{ permission: 'tickets.change', because: 'update the parent ticket' }, { permission: 'tickets.run', because: 'run the workflow DEMO-0005' }] })!;
 		assert.strictEqual(p.ui.title, 'This agent may need more permissions');
-		assert.deepStrictEqual([...p.ui.problems], ['The rules may ask it to change tickets and run tickets or workflows ("update the parent ticket"), but "Change tickets" and "Run tickets and workflows" are not ticked.']);
+		assert.deepStrictEqual([...p.ui.problems], ['The goal may need the agent to change tickets and run tickets or workflows ("update the parent ticket"), but "Change tickets" and "Run tickets and workflows" are not ticked.']);
 		assert.deepStrictEqual([...p.ui.steps], ['If the agent itself must do that, tick "Change tickets" and "Run tickets and workflows" under "Tools the agent may use". If the text only describes it, ignore this hint.']);
 		assert.strictEqual(p.ui.tip, undefined);
 		assert.strictEqual(p.ui.fixButton, 'Tick the missing permissions');
@@ -68,8 +71,8 @@ suite('UI-150 AI Agent permission warning text', () => {
 	});
 
 	test('after the fix there is no warning', () => {
-		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true)!;
-		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, ...p.fixSettings }, true), undefined);
+		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'AI Agent', undefined, hint)!;
+		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, ...p.fixSettings }, true, 'AI Agent', undefined, hint), undefined);
 		// CI-171: a new card (no agentTools, no scope) in a node may create tickets on the whole workspace: no warning
 		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules }, true), undefined);
 	});

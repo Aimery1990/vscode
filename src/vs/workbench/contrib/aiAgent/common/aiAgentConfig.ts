@@ -192,8 +192,8 @@ export function userAskedForLimit(userSaid: string | undefined, key: string, val
 		return false;
 	}
 	if (value === AI_AGENT_NO_LIMIT) {
-		// CI-191: "no limit" in the user's words (English or Chinese)
-		return /no (time |token |step )?limit|unlimited|without (a |any )?(time |token |step )?limit|\u4e0d\u9650|\u65e0\u9650|\u6ca1\u6709\u9650\u5236|\u4e0d\u8bbe\u9650|\u4e0d\u8981\u9650\u5236|\u65e0\u9650\u5236/.test(text);
+		// CI-191 / CI-196: the calling AI judged that the user's quoted words ask for no limit (no word list here)
+		return true;
 	}
 	const num = (n: number, unit = '') => new RegExp(`(^|[^\\d.])${String(n).replace('.', '\\.')}${unit ? `\\s*(${unit})` : '(?![\\d.])'}`).test(text);
 	if (num(value)) {

@@ -226,6 +226,15 @@ export const EMPTY_ANSWER_NUDGE = 'You stopped without giving an answer. Continu
 /** CI-165: the notice of a run that ended with an empty answer twice. */
 export const EMPTY_ANSWER_NOTICE = 'The AI stopped without an answer: it replied with nothing twice after using tools.';
 
+/**
+ * CI-196: what onAnswer may return: `retry` sends the text back to the model (the run goes on); `subUsage`: tokens of
+ * model calls the check made itself (the completion check), counted toward the run like a tool's sub-tasks.
+ */
+export interface IAgentAnswerReply {
+	readonly retry?: string;
+	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
+}
+
 /** What the caller of a loop provides. */
 export interface IAgentLoopCallbacks {
 	/** Runs one tool call. The caller decides whether it may run (allow-list, scope, recursion). Must not throw. */
@@ -236,7 +245,7 @@ export interface IAgentLoopCallbacks {
 	 * the answer is not accepted; the text goes back to the model as a user message and the run goes on (within the
 	 * step limit).
 	 */
-	onAnswer?(text: string): string | undefined;
+	onAnswer?(text: string, budget: IAgentToolBudget, token: CancellationToken): string | undefined | IAgentAnswerReply | Promise<string | undefined | IAgentAnswerReply>;
 	/**
 	 * CI-167: the step limit now (checked before every step); undefined: `maxSteps`. Agent Central raises it while it
 	 * builds a workflow.

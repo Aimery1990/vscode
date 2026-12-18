@@ -50,7 +50,9 @@ suite('CI-176 AI Agent limits an AI sets have the defaults as a floor', () => {
 		assert.deepStrictEqual(floorAiSetAgentLimits(t6, ['agentTimeLimitSec'], { userSaid: '不限时间，跑完为止' }), { adjusted: [], userAsked: ['agentTimeLimitSec'] });
 		assert.strictEqual(t6.agentTimeLimitSec, 0);
 		assert.strictEqual(userAskedForLimit('run it with no time limit', 'agentTimeLimitSec', 0), true);
-		assert.strictEqual(userAskedForLimit('run it for 20 minutes', 'agentTimeLimitSec', 0), false);
+		// CI-196: "no limit" is not looked up in a word list: the calling AI judged the quoted words; without words, no
+		assert.strictEqual(userAskedForLimit('lass es laufen bis es fertig ist', 'agentTimeLimitSec', 0), true);
+		assert.strictEqual(userAskedForLimit('', 'agentTimeLimitSec', 0), false);
 		// a higher time limit is kept (up to 24 hours)
 		const t7: Record<string, unknown> = { agentTimeLimitSec: 36000 };
 		assert.deepStrictEqual(floorAiSetAgentLimits(t7, ['agentTimeLimitSec']).adjusted, []);

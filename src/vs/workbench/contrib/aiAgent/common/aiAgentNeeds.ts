@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AiAgentScope, IAiAgentToolGrant, normalizeToolGrants } from './aiAgentConfig.js';
-import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionById, TEMPLATE_WRITE_TOOL } from './aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionById } from './aiAgentToolGroups.js';
 
 /*
  * CI-167 (ANYAG-0744): what an AI Agent card's goal and rules ask it to do, compared with what its ticked permissions
@@ -14,18 +14,9 @@ import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS
  * a ticket" in it failed a correct run); the run fails only when the agent calls report_goal_not_reached, a limit or
  * error stops it, or its JSON answer does not match.
  *
- * How the text is read (a documented heuristic, kept deliberately narrow so that a warning is rarely wrong):
- * 1. a tool name in the text (e.g. CREATE_TICKETS, anyagent_create_ticket) needs the permission that holds the tool;
- * 2. a verb followed, within at most 5 words and without a preposition in between, by "ticket(s)" / "template(s)" /
- *    "workflow(s)" (English), or a Chinese verb followed within 12 characters by the Chinese word for ticket /
- *    template / workflow (VERBS_ZH, SUBJECT_ZH): create (create, make (not "make sure"), add, generate, write,
- *    produce ...), change (update, change, edit, modify, fill in, rename, move, link, close ...), delete (delete,
- *    remove ...) and run (run, execute, start, trigger ...). "add a comment to the ticket" is not "create a ticket" (a
- *    preposition is in between);
- * 3. a match right after a negation (not, never, don't, without, no, and the Chinese ones) does not count;
- * 4. card type names written as if they were tools (create_tickets, run_tickets / RUN_TICKETS, http_request,
- *    sub_workflow, button_group, ...) are reported: an AI Agent cannot use cards.
- * A conditional sentence ("if needed, create a ticket") still needs the permission (warning).
+ * CI-196 (ANYAG-0856): the permissions the goal needs are judged BY MEANING (permissionHint.ts: one short model call,
+ * cached by the text); the word lists that guessed them from goal words were removed. What is still read from the text
+ * is structural only: card type names written as if they were tools (create_tickets, RUN_TICKETS, http_request ...).
  */
 
 export interface IAiAgentNeed {
@@ -78,54 +69,6 @@ export interface IAiAgentPermissionWarningText {
 	readonly fixButton?: string;
 }
 
-const SUBJECT = {
-	tickets: String.raw`(?:tickets?|issues?)`,
-	templates: String.raw`(?:templates?)`,
-	workflows: String.raw`(?:workflows?|sub-workflows?)`
-};
-const SUBJECT_ZH = {
-	tickets: '(?:\u5de5\u5355)',
-	templates: '(?:\u6a21\u677f)',
-	workflows: '(?:\u5de5\u4f5c\u6d41|\u6d41\u7a0b)'
-};
-const VERBS = {
-	create: String.raw`(?:create|creates|creating|(?:make|makes|making)(?!\s+sure)|add|adds|adding|generate|generates|generating|write|writes|writing|produce|produces)`,
-	change: String.raw`(?:update|updates|updating|change|changes|changing|edit|edits|editing|modify|modifies|modifying|fill in|fill out|rename|renames|move|moves|link|links|close|closes|mark|marks|set the status of)`,
-	delete: String.raw`(?:delete|deletes|deleting|remove|removes|removing|archive|archives)`,
-	run: String.raw`(?:run|runs|running|execute|executes|executing|start|starts|starting|trigger|triggers|launch|launches)`
-};
-const VERBS_ZH = {
-	create: '(?:\u521b\u5efa|\u65b0\u5efa|\u751f\u6210|\u5efa\u7acb|\u65b0\u589e|\u5efa\u4e00\u4e2a|\u5efa\u4e2a|\u5f00\u4e00\u4e2a|\u5199\u4e00\u4e2a|\u5199\u4e00\u4efd)',
-	change: '(?:\u4fee\u6539|\u66f4\u65b0|\u7f16\u8f91|\u586b\u5199|\u6539\u52a8|\u79fb\u52a8|\u5173\u95ed)',
-	delete: '(?:\u5220\u9664|\u79fb\u9664|\u5220\u6389)',
-	run: '(?:\u8fd0\u884c|\u6267\u884c|\u542f\u52a8|\u89e6\u53d1)'
-};
-/** Up to 5 words between the verb and the noun, none of them a preposition ("add a comment TO the ticket" is a change). */
-const GAP = String.raw`(?:(?!(?:to|on|in|into|of|for|from|under|about|with|by|at|inside|onto|per)\b)[^\s.;:!?\u3002\uff0c,\uff1b\uff1a]+\s+){0,5}?`;
-const NEGATION = /(?:\bnot|\bnever|\bdon't|\bdo not|\bdoesn't|\bwithout|\bno|\bnor|\u4e0d\u8981|\u4e0d\u7528|\u4e0d|\u522b|\u7981\u6b62|\u65e0\u9700)\s*(?:\S+\s+){0,2}$/i;
-const CONDITIONAL = /\b(?:if|when|whenever|unless|in case|only if|as needed|if needed|if necessary)\b|\u5982\u679c|\u82e5|\u5047\u5982|\u5fc5\u8981\u65f6|\u9700\u8981\u65f6/i;
-
-/** Which permission a verb + subject needs. */
-function permissionFor(subject: 'tickets' | 'templates' | 'workflows', action: 'create' | 'change' | 'delete' | 'run'): AiAgentPermissionId | undefined {
-	if (subject === 'workflows') {
-		// a workflow is a ticket: running it is tickets.run, changing its canvas is tickets.change, a new one tickets.create
-		return action === 'run' ? 'tickets.run' : action === 'create' ? 'tickets.create' : action === 'change' ? 'tickets.change' : 'tickets.delete';
-	}
-	if (subject === 'templates') {
-		return action === 'run' ? undefined : `templates.${action}` as AiAgentPermissionId;
-	}
-	return `tickets.${action}` as AiAgentPermissionId;
-}
-
-/** The sentence of `text` around `index` (for "because" and the conditional check). */
-function sentenceAt(text: string, index: number): string {
-	const before = text.slice(0, index);
-	const start = Math.max(before.lastIndexOf('.'), before.lastIndexOf('\n'), before.lastIndexOf('\u3002'), before.lastIndexOf(';'), before.lastIndexOf('\uff1b')) + 1;
-	const rest = text.slice(index);
-	const endRel = rest.search(/[.\n\u3002;\uff1b](\s|$)/);
-	return text.slice(start, endRel < 0 ? text.length : index + endRel).trim();
-}
-
 function shorten(text: string, max = 90): string {
 	const t = text.replace(/\s+/g, ' ').trim();
 	return t.length > max ? `${t.slice(0, max - 3)}...` : t;
@@ -169,103 +112,6 @@ function listWords(items: readonly string[]): string {
 	return items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }
 
-const ALL_TOOL_NAMES: readonly { readonly tool: string; readonly permissions: readonly AiAgentPermissionId[] }[] = (() => {
-	const map = new Map<string, AiAgentPermissionId[]>();
-	for (const p of AI_AGENT_PERMISSIONS) {
-		for (const t of p.tools) {
-			map.set(t, [...(map.get(t) ?? []), p.id]);
-		}
-	}
-	return [...map.entries()].map(([tool, permissions]) => ({ tool, permissions }));
-})();
-
-/** CI-167: what the goal and rules of an AI Agent card ask it to do (see the file comment for how the text is read). */
-export function aiAgentNeededPermissions(goal: string | undefined, instructions?: string): IAiAgentNeed[] {
-	const text = `${goal ?? ''}\n${instructions ?? ''}`;
-	const found = new Map<AiAgentPermissionId, IAiAgentNeed>();
-	const add = (permission: AiAgentPermissionId, index: number, words: string) => {
-		const sentence = sentenceAt(text, index);
-		const conditional = CONDITIONAL.test(sentence);
-		const prev = found.get(permission);
-		if (!prev || (prev.conditional && !conditional)) {
-			found.set(permission, { permission, because: shorten(words), ...(conditional ? { conditional: true } : {}) });
-		}
-	};
-	// 1. tool names
-	for (const { tool, permissions } of ALL_TOOL_NAMES) {
-		const re = new RegExp(`(^|[^A-Za-z0-9_])${tool}(?![A-Za-z0-9_])`, 'g');
-		let m: RegExpExecArray | null;
-		while ((m = re.exec(text))) {
-			const at = m.index + m[1].length;
-			if (NEGATION.test(text.slice(Math.max(0, at - 30), at))) {
-				continue;
-			}
-			// anyagent_generate_custom_module creates or changes: either permission is enough (checked in the caller)
-			const perm = tool === TEMPLATE_WRITE_TOOL ? 'templates.create' : permissions[0];
-			add(perm, at, sentenceAt(text, at));
-		}
-	}
-	// 2. verb + subject
-	for (const [action, verb] of Object.entries(VERBS) as ['create' | 'change' | 'delete' | 'run', string][]) {
-		for (const [subject, noun] of Object.entries(SUBJECT) as ['tickets' | 'templates' | 'workflows', string][]) {
-			const perm = permissionFor(subject, action);
-			if (!perm) {
-				continue;
-			}
-			const re = new RegExp(String.raw`\b${verb}\s+${GAP}(?:[\w'"\-./]+\s+)?${noun}\b`, 'gi');
-			let m: RegExpExecArray | null;
-			while ((m = re.exec(text))) {
-				if (NEGATION.test(text.slice(Math.max(0, m.index - 30), m.index))) {
-					continue;
-				}
-				// "create a ticket from the template": the template is read, not created
-				if (subject === 'templates' && /\b(?:ticket|tickets)\b/i.test(m[0])) {
-					continue;
-				}
-				add(perm, m.index, m[0]);
-			}
-		}
-	}
-	for (const [action, verb] of Object.entries(VERBS_ZH) as ['create' | 'change' | 'delete' | 'run', string][]) {
-		for (const [subject, noun] of Object.entries(SUBJECT_ZH) as ['tickets' | 'templates' | 'workflows', string][]) {
-			const perm = permissionFor(subject, action);
-			if (!perm) {
-				continue;
-			}
-			// the noun is the object: within 12 characters, ("use the template to create a ticket" is a ticket)
-			const re = new RegExp(`${verb}[^\u3002\uff0c,\uff1b;.!?\uff01\uff1f\\n]{0,12}?${noun}`, 'g');
-			let m: RegExpExecArray | null;
-			while ((m = re.exec(text))) {
-				if (NEGATION.test(text.slice(Math.max(0, m.index - 6), m.index))) {
-					continue;
-				}
-				if (subject === 'templates' && /\u5de5\u5355/.test(text.slice(m.index + m[0].length, m.index + m[0].length + 4))) {
-					continue; // "template ticket": a ticket, not a template
-				}
-				add(perm, m.index, m[0]);
-			}
-		}
-	}
-	// CI-169: a ticket field changed without the word "ticket" ("then change its status", "mark it as done",
-	// "(Chinese) change its status to ...") is a ticket change too
-	for (const re of [STATUS_CHANGE, STATUS_CHANGE_ZH]) {
-		const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
-		let m: RegExpExecArray | null;
-		while ((m = g.exec(text))) {
-			if (NEGATION.test(text.slice(Math.max(0, m.index - 30), m.index))) {
-				continue;
-			}
-			add('tickets.change', m.index, m[0]);
-		}
-	}
-	const order = AI_AGENT_PERMISSIONS.map(p => p.id);
-	return [...found.values()].sort((a, b) => order.indexOf(a.permission) - order.indexOf(b.permission));
-}
-
-/** CI-169: changing a ticket's status / priority / labels / fields named without the word "ticket". */
-const STATUS_CHANGE = /\b(?:change|changes|changing|update|updates|updating|set|sets|setting|move|moves)\s+(?:its|their|the|this|that|the new|each)\s+(?:status|state|priority|labels?|fields?)\b|\bmark(?:s|ing)?\s+(?:it|them|the new one)\s+(?:as\s+)?(?:done|in progress|closed|complete|completed)\b/i;
-const STATUS_CHANGE_ZH = /(?:\u4fee\u6539|\u66f4\u65b0|\u8bbe\u7f6e|\u6539\u4e3a|\u6539\u6210|\u6539)[^\u3002\uff0c,\uff1b;.!?\uff01\uff1f\n]{0,8}?\u72b6\u6001|\u72b6\u6001(?:\u6539\u4e3a|\u6539\u6210|\u8bbe\u4e3a|\u8bbe\u7f6e\u4e3a|\u66f4\u65b0\u4e3a)/;
-
 /** CI-167: card type names (and Python helpers) written in the goal / rules as if the AI Agent could call them. */
 export function aiAgentCardNameUses(goal: string | undefined, instructions?: string): IAiAgentCardNameUse[] {
 	const text = `${goal ?? ''}\n${instructions ?? ''}`;
@@ -291,6 +137,13 @@ function has(tools: readonly AiAgentPermissionId[], need: AiAgentPermissionId): 
 	return tools.includes(need);
 }
 
+/** CI-196: the permissions the goal needs, as judged by meaning (permissionHint.ts), with the model's reason. */
+export interface IAiAgentNeedsHint {
+	readonly needs: readonly IAiAgentNeed[];
+	readonly reason?: string;
+	readonly model?: string;
+}
+
 export interface IAiAgentPermissionInput {
 	readonly agentGoal?: unknown;
 	readonly agentInstructions?: unknown;
@@ -303,7 +156,7 @@ export interface IAiAgentPermissionInput {
  * tools), with the exact fix; undefined when there is none. `inWorkflowNode`: the card is in a workflow node (it has no
  * ticket, so a ticket change needs agentScope "workspace").
  */
-export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkflowNode: boolean, cardTitle = 'AI Agent', nodeId?: string): IAiAgentPermissionProblem | undefined {
+export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkflowNode: boolean, cardTitle = 'AI Agent', nodeId?: string, hint?: IAiAgentNeedsHint): IAiAgentPermissionProblem | undefined {
 	const goal = typeof card.agentGoal === 'string' ? card.agentGoal : '';
 	const rules = typeof card.agentInstructions === 'string' ? card.agentInstructions : '';
 	if (!goal.trim() && !rules.trim()) {
@@ -312,7 +165,8 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 	const tools = ticked(card.agentTools);
 	// CI-171: in a workflow node a card without agentScope works on the whole workspace (ticketWorkflowRuntime.ts)
 	const scope = (typeof card.agentScope === 'string' && ['ticket', 'children', 'workspace'].includes(card.agentScope) ? card.agentScope : inWorkflowNode ? 'workspace' : 'children') as AiAgentScope;
-	const needs = aiAgentNeededPermissions(goal, rules);
+	// CI-196: what the goal needs comes from the check by meaning (none when it was not checked yet)
+	const needs = hint?.needs ?? [];
 	const cardNames = aiAgentCardNameUses(goal, rules).filter(c => !c.permission || !has(tools, c.permission));
 	const missingSet = new Set<AiAgentPermissionId>(needs.filter(n => !has(tools, n.permission)).map(n => n.permission));
 	for (const c of cardNames) {
@@ -332,7 +186,7 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 	if (missing.length > 0) {
 		const why = missing.map(id => {
 			const need = needs.find(n => n.permission === id);
-			return `"${permissionById(id)?.label ?? id}"${need ? ` (the text says "${need.because}")` : ''}`;
+			return `"${permissionById(id)?.label ?? id}"${need?.because ? ` (the text says "${need.because}")` : ''}`;
 		});
 		// CI-195: a guess from the words (the text may only describe a feature): say "may need", never "fails"
 		parts.push(`AI Agent card '${cardTitle}' may need ${why.join(', ')}, which ${missing.length === 1 ? 'is' : 'are'} not ticked: if the agent itself must do that, it does not get the tools for it. If the text only describes it, ignore this.`);
@@ -344,7 +198,7 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 		parts.push(`In a workflow node the agent has no ticket of its own, so "Tickets the agent may change" must be "Whole workspace" (agentScope "workspace"); now it is "${scope}", which allows no ticket changes.`);
 	}
 	const fixSettings = { agentTools: fixTools, ...(scopeFix ? { agentScope: scopeFix } : {}) };
-	const ui = permissionWarningText(goal, rules, missing, cardNames, scopeFix, scope);
+	const ui = permissionWarningText(needs, missing, cardNames, scopeFix, scope, hint);
 	const highRisk = missing.filter(id => !isLowRiskPermission(id));
 	// CI-169: a high-risk permission is ticked only by a person (the button on the card) or when the user allowed it in the chat
 	const askFirst = highRisk.filter(id => ASK_USER_FIRST_PERMISSIONS.includes(id));
@@ -361,26 +215,17 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = { ticket: 'This ticket', children: 'This ticket and its children', workspace: 'Whole workspace' };
 
 /** UI-150: the people-facing text of the warning (see IAiAgentPermissionWarningText). */
-function permissionWarningText(goal: string, rules: string, missing: readonly AiAgentPermissionId[], cardNames: readonly IAiAgentCardNameUse[], scopeFix: AiAgentScope | undefined, scope: AiAgentScope): IAiAgentPermissionWarningText {
+function permissionWarningText(needs: readonly IAiAgentNeed[], missing: readonly AiAgentPermissionId[], cardNames: readonly IAiAgentCardNameUse[], scopeFix: AiAgentScope | undefined, scope: AiAgentScope, hint: IAiAgentNeedsHint | undefined): IAiAgentPermissionWarningText {
 	const problems: string[] = [];
 	const steps: string[] = [];
 	if (missing.length > 0) {
-		// which text asks for it: the goal (or both), else the rules
-		const goalNeeds = aiAgentNeededPermissions(goal);
-		const ruleNeeds = aiAgentNeededPermissions(rules);
-		const inGoal = new Set<AiAgentPermissionId>([...goalNeeds.map(n => n.permission), ...aiAgentCardNameUses(goal).flatMap(c => c.permission ? [c.permission] : [])]);
-		const fromGoal = missing.filter(id => inGoal.has(id));
-		const fromRules = missing.filter(id => !inGoal.has(id));
-		for (const [who, ids] of [['The goal', fromGoal], ['The rules', fromRules]] as const) {
-			if (ids.length === 0) {
-				continue;
-			}
-			const labels = ids.map(id => `"${permissionById(id)?.label ?? id}"`);
-			// CI-195: a hint, not a verdict: the words may only describe a feature ("a menu item Make ticket")
-			const quote = ids.map(id => (who === 'The goal' ? goalNeeds : ruleNeeds).find(n => n.permission === id)?.because).find(Boolean);
-			problems.push(`${who} may ask it to ${listWords(ids.map(id => PERMISSION_VERBS[id] ?? id))}${quote ? ` ("${quote}")` : ''}, but ${listWords(labels)} ${ids.length === 1 ? 'is' : 'are'} not ticked.`);
-		}
+		// CI-196: judged by meaning; the model's reason is shown with the model that judged it
 		const labels = missing.map(id => `"${permissionById(id)?.label ?? id}"`);
+		const quote = missing.map(id => needs.find(n => n.permission === id)?.because).find(Boolean);
+		problems.push(`The goal may need the agent to ${listWords(missing.map(id => PERMISSION_VERBS[id] ?? id))}${quote ? ` ("${quote}")` : ''}, but ${listWords(labels)} ${missing.length === 1 ? 'is' : 'are'} not ticked.`);
+		if (hint?.reason) {
+			problems.push(`Why${hint.model ? ` (checked by ${hint.model})` : ''}: ${hint.reason}`);
+		}
 		steps.push(`If the agent itself must do that, tick ${listWords(labels)} under "Tools the agent may use". If the text only describes it, ignore this hint.`);
 	}
 	if (scopeFix) {
@@ -462,13 +307,9 @@ function highRiskReason(id: AiAgentPermissionId): string {
 }
 
 /** What the goal ("the goal says ...") or the rules ask for this permission, as the "because" of a grant. */
-function needReason(goal: string, needs: readonly IAiAgentNeed[], permission: AiAgentPermissionId): string | undefined {
+function needReason(needs: readonly IAiAgentNeed[], permission: AiAgentPermissionId): string | undefined {
 	const need = needs.find(n => n.permission === permission);
-	if (!need) {
-		return undefined;
-	}
-	const inGoal = aiAgentNeededPermissions(goal).some(n => n.permission === permission);
-	return `the ${inGoal ? 'goal says' : 'rules say'} "${need.because}"`;
+	return need ? (need.because ? `the goal says "${need.because}"` : 'the goal needs it') : undefined;
 }
 
 /**
@@ -490,9 +331,10 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 	const before = new Set<AiAgentPermissionId>(options.before);
 	const userSaid = (options.userSaid ?? '').replace(/\s+/g, ' ').trim();
 	const youSaid = userSaid ? `you said "${shorten(userSaid, 160)}"` : '';
-	const needs = aiAgentNeededPermissions(goal, rules);
+	// CI-196: no permission is guessed from goal words any more; only card type names written as tools (structural)
+	const needs: readonly IAiAgentNeed[] = [];
 	const cardNameNeeds = aiAgentCardNameUses(goal, rules).filter(c => c.permission);
-	const reasonFor = (id: AiAgentPermissionId) => needReason(goal, needs, id)
+	const reasonFor = (id: AiAgentPermissionId) => needReason(needs, id)
 		?? (cardNameNeeds.find(c => c.permission === id) ? `the text names ${cardNameNeeds.find(c => c.permission === id)!.name}` : undefined);
 	const label = (id: AiAgentPermissionId) => permissionById(id)?.label ?? id;
 	const notGranted: (IAiAgentGrantItem & { reason: string; askUserNow?: boolean })[] = [];

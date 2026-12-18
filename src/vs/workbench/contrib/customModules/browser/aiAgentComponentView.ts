@@ -17,6 +17,9 @@ import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common
 import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
+import { COMPLETION_CHECK } from '../../aiAgent/common/completionCheck.js';
+import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
+import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.js';
 import { createModelPickerField } from './modelPickerField.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 
@@ -52,13 +55,15 @@ export interface IAiAgentModelChoice {
 	readonly defaultModelId?: string;
 	/** CI-193: the key's Strong model (the model of a card that picked this key but no model, while the switch is on). */
 	readonly strongModel?: string;
+	/** CI-196: the estimated input price of a model of this key (from the saved price table), when known. */
+	readonly priceOf?: (model: string) => number | undefined;
 }
 
 /** CI-193: the model choice of a key for the settings form, with its Fast model. */
-export function aiAgentModelChoiceOf(cred: { readonly id: string; readonly name: string; readonly providerId: string; readonly cachedModels?: string[]; readonly fastModel?: string; readonly strongModel?: string }, defaultModel: { readonly providerId: string; readonly modelId: string; readonly credentialId?: string } | undefined): IAiAgentModelChoice {
+export function aiAgentModelChoiceOf(cred: { readonly id: string; readonly name: string; readonly providerId: string; readonly cachedModels?: string[]; readonly fastModel?: string; readonly strongModel?: string }, defaultModel: { readonly providerId: string; readonly modelId: string; readonly credentialId?: string } | undefined, priceOf?: (model: string) => number | undefined): IAiAgentModelChoice {
 	const defaultModelId = defaultModel && defaultModel.providerId === cred.providerId && (!defaultModel.credentialId || defaultModel.credentialId === cred.id) ? defaultModel.modelId : undefined;
 	const tiers = tierModelsOf(cred, defaultModelId);
-	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(tiers.fast ? { fastModel: tiers.fast } : {}), ...(tiers.strong ? { strongModel: tiers.strong } : {}), ...(defaultModelId ? { defaultModelId } : {}) };
+	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(tiers.fast ? { fastModel: tiers.fast } : {}), ...(tiers.strong ? { strongModel: tiers.strong } : {}), ...(defaultModelId ? { defaultModelId } : {}), ...(priceOf ? { priceOf } : {}) };
 }
 
 export interface IAiAgentConfigFormOptions {
@@ -80,6 +85,14 @@ export interface IAiAgentConfigFormOptions {
 	readonly workspaceFolder?: string;
 	/** CI-192: the project map of each folder (the status line, Rebuild map, Open map, Open notes); undefined: not shown. */
 	readonly projectMap?: IProjectMapFormHost;
+	/** CI-196: the permission hint judged by meaning (cached; checked again when the goal, rules or permissions change). */
+	readonly permissionHint?: IAiAgentPermissionHintHost;
+}
+
+/** CI-196: what the form needs to show the permission hint. */
+export interface IAiAgentPermissionHintHost {
+	cached(card: IPermissionHintCard): IPermissionHint | undefined;
+	check(card: IPermissionHintCard): Promise<IPermissionHint | undefined>;
 }
 
 function field(parent: HTMLElement, label: string, hint?: string): HTMLElement {
@@ -174,7 +187,31 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	// CI-167: the permission warning (goal / rules need a permission that is not ticked); placed under the tools below
 	let refreshPermissionWarning = () => { };
 	let refreshLimitsLine = () => { };
-	const emit = (key: AiAgentConfigKey) => { onChange({ ...config }, key); refreshPermissionWarning(); refreshLimitsLine(); };
+	const emit = (key: AiAgentConfigKey) => { onChange({ ...config }, key); refreshPermissionWarning(); refreshLimitsLine(); if (key === 'agentTools') { askPermissionHint(); } };
+	// CI-196: the permission hint is judged by meaning when the goal, rules or permissions are saved (changed), never on
+	// every key press; the result is cached by the text
+	let hintTimer: ReturnType<typeof setTimeout> | undefined;
+	const hintCard = (): IPermissionHintCard => ({
+		goal: String(config.agentGoal ?? fb.agentGoal ?? ''),
+		rules: String(config.agentInstructions ?? fb.agentInstructions ?? ''),
+		tools: config.agentTools ?? fb.agentTools,
+		credentialId: config.targetCredentialId ?? fb.targetCredentialId,
+		providerId: config.targetProvider ?? fb.targetProvider,
+		modelId: config.targetModel ?? fb.targetModel,
+		auto: config.agentAutoModel ?? fb.agentAutoModel ?? true
+	});
+	const askPermissionHint = () => {
+		if (!options.permissionHint || ro) {
+			return;
+		}
+		if (hintTimer) {
+			clearTimeout(hintTimer);
+		}
+		hintTimer = setTimeout(() => {
+			hintTimer = undefined;
+			options.permissionHint!.check(hintCard()).then(() => refreshPermissionWarning(), () => { /* a hint never blocks anything */ });
+		}, 600);
+	};
 
 	// 1. Goal
 	const goalBox = field(root, 'Goal');
@@ -183,6 +220,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	goal.placeholder = fb.agentGoal ? `${fb.agentGoal}\n(template)` : 'What should the agent do, and when is it done? You can use {variables}.';
 	goal.readOnly = ro;
 	goal.oninput = () => { config.agentGoal = goal.value; emit('agentGoal'); };
+	goal.onchange = () => askPermissionHint();
 
 	// 2. Rules
 	const rulesBox = field(root, 'Rules (optional)');
@@ -191,6 +229,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	rules.placeholder = fb.agentInstructions ? `${fb.agentInstructions} (template)` : 'How the agent should work, e.g. "Only look at tickets with status In Progress."';
 	rules.readOnly = ro;
 	rules.oninput = () => { config.agentInstructions = rules.value; emit('agentInstructions'); };
+	rules.onchange = () => askPermissionHint();
 
 	// 3. Cards the agent can read
 	const cardsBox = field(root, 'Cards the agent can read', 'The agent gets the current values of these cards together with the goal. Secrets are hidden.');
@@ -295,7 +334,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			autoStatus.removeAttribute('data-fast-model');
 			return;
 		}
-		autoStatus.textContent = routingStatusLine({ auto: autoOn(), selectedModel: selected, tiers: { fast: choice.fastModel }, models: choice.models });
+		autoStatus.textContent = routingStatusLine({ auto: autoOn(), selectedModel: selected, tiers: { fast: choice.fastModel }, models: choice.models, ...(choice.priceOf ? { priceOf: choice.priceOf } : {}) });
 		autoStatus.setAttribute('data-fast-model', choice.fastModel ?? '');
 		autoStatus.setAttribute('data-selected-model', selected);
 	}
@@ -532,7 +571,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			agentInstructions: config.agentInstructions ?? fb.agentInstructions,
 			agentTools: config.agentTools ?? fb.agentTools,
 			agentScope: config.agentScope ?? fb.agentScope
-		}, !!options.inWorkflowNode, options.cardTitle || 'AI Agent');
+		}, !!options.inWorkflowNode, options.cardTitle || 'AI Agent', undefined, options.permissionHint?.cached(hintCard()));
 		clearNode(permWarning);
 		permWarning.style.display = problem ? 'flex' : 'none';
 		if (!problem) {
@@ -1013,6 +1052,10 @@ function showCopied(btn: HTMLButtonElement, ms: number): void {
 }
 
 function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
+	if (t.sub?.tool === COMPLETION_CHECK) {
+		// CI-196: the completion check: its verdict in the title, the model as a pill
+		return { text: `Completion check ${t.sub.step}: ${(t.text || '').split('\n')[0].slice(0, 160)}`, blocked: false };
+	}
 	if (t.sub) {
 		// CI-193: a helper's step: the row shows the model as a pill, the title what it did
 		const what = t.kind === 'tool' ? `Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}` : t.kind === 'notice' ? `Note: ${t.text}` : `Said: ${(t.text || '').replace(/\s+/g, ' ').slice(0, 120)}`;
@@ -1161,7 +1204,12 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 				item.classList.add('ai-agent-sub-step');
 				item.setAttribute('data-sub-model', t.sub.model);
 				item.style.marginLeft = '18px';
-				const pill = append(summary, accPill(t.sub.model, 'neutral', Codicon.search, { title: `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
+				const isCheck = t.sub.tool === COMPLETION_CHECK;
+				if (isCheck) {
+					item.classList.add('ai-agent-check-step');
+					item.style.marginLeft = '0';
+				}
+				const pill = append(summary, accPill(t.sub.model, isCheck ? (t.isError ? 'warning' : 'neutral') : 'neutral', isCheck ? Codicon.checklist : Codicon.search, { title: isCheck ? `${subStepLabel(t.sub)}: the answer was checked against the goal by the model ${t.sub.model}` : `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
 				pill.classList.add('ai-agent-sub-step-model');
 				pill.style.flex = 'none';
 			}
@@ -1182,11 +1230,11 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			}));
 			const body = append(item, $('div', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px 14px;' }));
 			if (t.args) {
-				append(body, $('div', { style: LABEL_STYLE }, 'Arguments'));
+				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK ? 'Sent to the check' : 'Arguments'));
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto;` }, t.args));
 			}
 			if (t.text) {
-				append(body, $('div', { style: LABEL_STYLE }, t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
+				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 240px; overflow: auto;` }, t.text));
 			}
 		}

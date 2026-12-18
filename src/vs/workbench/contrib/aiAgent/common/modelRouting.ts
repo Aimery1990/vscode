@@ -21,11 +21,11 @@ import { IAgentUsage } from './agentLoop.js';
 export const AUTO_MODEL_LABEL = 'Choose the model automatically by task';
 
 /** Help of the switch. */
-export const AUTO_MODEL_HELP = 'On: looking things up, reading and summarizing use the Fast model of the key; design, writing code and hard decisions use the selected model. Off: everything uses the one selected model.';
+export const AUTO_MODEL_HELP = 'The model you pick is the strongest one used. Simple helper work may use a cheaper model of the same provider. Off: everything uses the one selected model.';
 
 export const FAST_MODEL_LABEL = 'Fast model';
 export const STRONG_MODEL_LABEL = 'Strong model';
-export const FAST_MODEL_HELP = 'Fast model: used for looking things up, reading, summarizing.';
+export const FAST_MODEL_HELP = 'Fast model: used for simple helper work (looking things up, summarizing), only when it is cheaper than the model you picked.';
 export const STRONG_MODEL_HELP = 'Strong model: used for design, writing code and hard decisions.';
 
 /** The rules of the defaults, as the settings page shows them (numbered, one per line). */
@@ -33,7 +33,8 @@ export const TIER_DEFAULT_RULES: readonly string[] = [
 	'1. Strong model: the Default Model when it belongs to this key and is not a small model (flash, haiku, mini, turbo, nano, lite, small); otherwise the newest model whose name has max, opus, pro, sonnet or plus (in this order); otherwise the first model of the key that is not small.',
 	'2. Fast model: the newest model of the same family as the Strong model whose name has flash, haiku, mini, turbo, nano, lite or small (in this order); otherwise such a model of another family.',
 	'3. Only models in this key\'s own list are used. Preview and dated versions come after stable ones.',
-	'4. A key with one model, or with no cheaper model, has nothing to choose: every task uses the selected model.'
+	'4. A key with one model, or with no cheaper model, has nothing to choose: every task uses the selected model.',
+	'5. The model you pick is the strongest one used. Simple helper work may use the Fast model only when it is cheaper (by the estimated prices; without prices, when its name is a smaller size, e.g. flash under plus, never max). Otherwise everything uses the model you picked.'
 ];
 
 /** The app-wide switch (storage, application scope). Default: on. */
@@ -158,6 +159,10 @@ export const MODEL_TASKS = {
 	'agent.explore': 'fast',
 	/** CI-191: folding the older steps of a long run into notes. */
 	'agent.notes': 'fast',
+	/** CI-196: the completion check of a run's final answer (judged by meaning against the goal). */
+	'agent.check': 'fast',
+	/** CI-196: whether a card's goal needs permissions that are not ticked (a hint, judged by meaning). */
+	'agent.permissionHint': 'fast',
 	/** CI-160: the summary of the earlier messages of a long chat. */
 	'chat.compaction': 'fast',
 	/** CI-162: the Memory panel's clean-up suggestion. */
@@ -178,6 +183,40 @@ export const MODEL_TASKS = {
 
 export type ModelTaskKind = keyof typeof MODEL_TASKS;
 
+/**
+ * CI-196 (ANYAG-0856): the size rank of a model name (1 small ... 5 largest). A name with no size word is in the middle
+ * (3), so a small model ranks below it and a max model above it.
+ */
+export function modelSizeRank(id: string): number {
+	if (isFastFamilyModel(id)) {
+		return 1;
+	}
+	if (hasWord(id, 'max') || hasWord(id, 'opus') || hasWord(id, 'ultra')) {
+		return 5;
+	}
+	if (hasWord(id, 'pro')) {
+		return 4;
+	}
+	return 3;
+}
+
+/**
+ * CI-196: whether `helper` may do the light work of a run whose picked model is `picked` (the picked model is the
+ * ceiling). With both input prices known: only when the helper is cheaper. Otherwise: only when its name ranks below
+ * the picked one. Undefined: allowed; a text: why not.
+ */
+export function helperNotCheaperReason(helper: string, picked: string, priceOf?: (model: string) => number | undefined): string | undefined {
+	if (!helper || helper === picked) {
+		return `The selected model (${picked}) is the only model to use, so every task uses it.`;
+	}
+	const hp = priceOf?.(helper);
+	const pp = priceOf?.(picked);
+	if (hp !== undefined && pp !== undefined && isFinite(hp) && isFinite(pp)) {
+		return hp < pp ? undefined : `The Fast model (${helper}) is not cheaper than the selected model (${picked}) by the estimated prices, so every task uses ${picked}.`;
+	}
+	return modelSizeRank(helper) < modelSizeRank(picked) ? undefined : `The selected model (${picked}) is already the smallest kind of this key, so every task uses it (a helper is never a stronger model).`;
+}
+
 export interface IModelPickContext {
 	/** The switch "Choose the model automatically by task" that applies here (the card's, or the app's). */
 	readonly auto: boolean;
@@ -187,6 +226,8 @@ export interface IModelPickContext {
 	readonly tiers: ITierModels;
 	/** The key's model list (a key with one model has nothing to choose). */
 	readonly models?: readonly string[];
+	/** CI-196: the estimated input price (USD per 1M tokens) of a model of this key, when known. */
+	readonly priceOf?: (model: string) => number | undefined;
 }
 
 export interface IModelPick {
@@ -213,10 +254,8 @@ export function routingNoOpReason(ctx: IModelPickContext): string | undefined {
 	if (ctx.tiers.fast === ctx.selectedModel) {
 		return `The selected model (${ctx.selectedModel}) is already the Fast model, so every task uses it.`;
 	}
-	if (ctx.selectedModel && isFastFamilyModel(ctx.selectedModel)) {
-		return `The selected model (${ctx.selectedModel}) is already a small, cheap model, so every task uses it.`;
-	}
-	return undefined;
+	// CI-196: the selected model is the ceiling: a helper only when it is cheaper (prices) or smaller (names)
+	return ctx.selectedModel ? helperNotCheaperReason(ctx.tiers.fast, ctx.selectedModel, ctx.priceOf) : undefined;
 }
 
 /**
@@ -236,7 +275,7 @@ export function pickModelForTask(kind: ModelTaskKind, ctx: IModelPickContext): I
 	if (tier === 'strong') {
 		return { model: selected, tier, routed: false, why: 'Design, writing code and hard decisions use the selected model.' };
 	}
-	return { model: ctx.tiers.fast!, tier, routed: true, why: 'Looking things up, reading and summarizing use the Fast model.' };
+	return { model: ctx.tiers.fast!, tier, routed: true, why: 'Simple helper work uses the Fast model (cheaper than the selected model).' };
 }
 
 /** One line under the switch: which model does what now. */
@@ -245,7 +284,7 @@ export function routingStatusLine(ctx: IModelPickContext): string {
 	if (noOp) {
 		return noOp;
 	}
-	return `Looking things up and summarizing: ${ctx.tiers.fast}. Design, code and decisions: ${ctx.selectedModel || ctx.tiers.strong}. Change the Fast model in Settings > AI LLM Providers.`;
+	return `Main work: ${ctx.selectedModel || ctx.tiers.strong} (the strongest one used). Simple helper work: ${ctx.tiers.fast}. Change the Fast model in Settings > AI LLM Providers.`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

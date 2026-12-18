@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { AgentLoopEvent, AgentStopReason, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
@@ -114,6 +114,17 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			notice('The conversation was shortened to fit the model\'s input limit (older tool results and messages were summarized).');
 		}
 		return report;
+	};
+	/** CI-193 / CI-196: tokens of model calls made inside a tool call or an answer check count toward the run. */
+	const addSubUsage = (sub: Readonly<Record<string, IAgentUsage>> | undefined, step: number) => {
+		for (const [model, usage] of Object.entries(sub ?? {})) {
+			input += usage.input;
+			output += usage.output;
+			cached += usage.cached ?? 0;
+			estimated = estimated || !!usage.estimated;
+			countFor(model, usage);
+			emit({ kind: 'usage', step, usage, total: total(), model, byModel: { ...byModel } });
+		}
 	};
 	const schemaOf = new Map(request.tools.map(t => [t.name, t.inputSchema]));
 	const stoppedReason = (): AgentStopReason => timedOut ? 'timeout' : 'cancelled';
@@ -268,7 +279,25 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				finalText = turn.text;
 			}
 			if (turn.toolCalls.length === 0) {
-				const retry = callbacks.onAnswer?.(turn.text);
+				// CI-196: the answer check may make a model call of its own (the completion check): it is awaited and its
+				// tokens count toward the run; a failing check never ends the run
+				let reply: IAgentAnswerReply = {};
+				if (callbacks.onAnswer) {
+					try {
+						const stepsLeft = Number.isFinite(maxSteps) ? Math.max(0, maxSteps - steps - subSteps) : undefined;
+						const tokensLeft = request.maxTotalTokens !== undefined ? Math.max(0, request.maxTotalTokens - counted()) : undefined;
+						const r = await callbacks.onAnswer(turn.text, { ...(stepsLeft !== undefined ? { stepsLeft } : {}), ...(tokensLeft !== undefined ? { tokensLeft } : {}) }, cts.token);
+						reply = typeof r === 'string' ? { retry: r } : (r ?? {});
+					} catch {
+						reply = {};
+					}
+				}
+				addSubUsage(reply.subUsage, step);
+				if (cts.token.isCancellationRequested) {
+					stopReason = stoppedReason();
+					break;
+				}
+				const retry = reply.retry;
 				if (retry === undefined) {
 					// CI-165: a reply with no text and no tool call after the run used tools is not an answer (the model
 					// stopped mid-task): it is told once to go on; a second empty reply ends the run, and the caller says so
@@ -317,14 +346,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					outcome = { ...outcome, text: prepared.text };
 				}
 				// CI-193: the model calls a tool made itself (anyagent_explore) are part of this run's usage and limits
-				for (const [model, usage] of Object.entries(outcome.subUsage ?? {})) {
-					input += usage.input;
-					output += usage.output;
-					cached += usage.cached ?? 0;
-					estimated = estimated || !!usage.estimated;
-					countFor(model, usage);
-					emit({ kind: 'usage', step, usage, total: total(), model, byModel: { ...byModel } });
-				}
+				addSubUsage(outcome.subUsage, step);
 				subSteps += outcome.subSteps ?? 0;
 				toolCalls++;
 				emit({ kind: 'tool_result', step, call, outcome, durationMs: Date.now() - start });

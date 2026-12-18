@@ -78,6 +78,8 @@ suite('CI-193 model routing', () => {
 			'workflow.build': 'qwen3.8-max',
 			'agent.explore': 'qwen3.7-flash',
 			'agent.notes': 'qwen3.7-flash',
+			'agent.check': 'qwen3.7-flash',
+			'agent.permissionHint': 'qwen3.7-flash',
 			'chat.compaction': 'qwen3.7-flash',
 			'memory.cleanup': 'qwen3.7-flash',
 			'ticket.summary': 'qwen3.7-flash',
@@ -106,12 +108,12 @@ suite('CI-193 model routing', () => {
 	test('routing does nothing, and says why, when there is nothing cheaper to route to', () => {
 		const base: IModelPickContext = { auto: true, selectedModel: 'qwen3.8-max', tiers: { fast: 'qwen3.7-flash', strong: 'qwen3.8-max' }, models: ALIYUN };
 		assert.strictEqual(routingNoOpReason(base), undefined);
-		assert.match(routingStatusLine(base), /^Looking things up and summarizing: qwen3\.7-flash\. Design, code and decisions: qwen3\.8-max\./);
+		assert.match(routingStatusLine(base), /^Main work: qwen3\.8-max \(the strongest one used\)\. Simple helper work: qwen3\.7-flash\./);
 		assert.match(routingNoOpReason({ ...base, auto: false })!, /is off: every task uses qwen3\.8-max/);
 		assert.match(routingNoOpReason({ ...base, models: ['only-one'], tiers: { strong: 'only-one' }, selectedModel: 'only-one' })!, /only one model/);
 		assert.match(routingNoOpReason({ ...base, tiers: { strong: 'qwen3.8-max' } })!, /no cheaper model/);
 		assert.match(routingNoOpReason({ ...base, selectedModel: 'qwen3.7-flash' })!, /already the Fast model/);
-		assert.match(routingNoOpReason({ ...base, selectedModel: 'qwen-turbo' })!, /already a small, cheap model/);
+		assert.match(routingNoOpReason({ ...base, selectedModel: 'qwen-turbo' })!, /already the smallest kind of this key/);
 		for (const ctx of [{ ...base, selectedModel: 'qwen3.7-flash' }, { ...base, selectedModel: 'qwen-turbo' }, { ...base, tiers: {} }]) {
 			const pick = pickModelForTask('agent.explore', ctx);
 			assert.deepStrictEqual([pick.model, pick.routed], [ctx.selectedModel, false]);

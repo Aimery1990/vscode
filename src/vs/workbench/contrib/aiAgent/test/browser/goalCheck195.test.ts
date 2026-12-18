@@ -108,11 +108,12 @@ suite('CI-195 goal check and Strong default', () => {
 	test('the permission warning for this goal is a hint ("may need", "ignore"), never "fails"', () => {
 		// as on the card: all its tools ticked: nothing to say
 		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: DEMOW_0116_GOAL, agentInstructions: DEMOW_0116_RULES, agentTools: [...DEMOW_0116_TOOLS] }, false), undefined);
-		// without "Create tickets" / "Run components": the hint names the words it guessed from
-		const p = aiAgentPermissionProblem({ agentGoal: DEMOW_0116_GOAL, agentInstructions: DEMOW_0116_RULES, agentTools: ['tickets.read', 'files.read', 'files.create', 'files.change', 'commands.run'] }, false)!;
-		assert.ok(p.missing.includes('tickets.create'), p.missing.join());
+		// CI-196: no hint from the words alone; a hint judged by meaning is shown as "may need" with its reason
+		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: DEMOW_0116_GOAL, agentInstructions: DEMOW_0116_RULES, agentTools: ['tickets.read', 'files.read', 'files.create', 'files.change', 'commands.run'] }, false), undefined);
+		const p = aiAgentPermissionProblem({ agentGoal: DEMOW_0116_GOAL, agentInstructions: DEMOW_0116_RULES, agentTools: ['tickets.read', 'files.read', 'files.create', 'files.change', 'commands.run'] }, false, 'AI Agent', undefined, { needs: [{ permission: 'components.run', because: 'run the component' }], reason: 'Phase 1 runs the component itself.', model: 'qwen3.7-flash' })!;
+		assert.ok(p.missing.includes('components.run'), p.missing.join());
 		assert.match(p.ui.title, /^This agent may need/);
-		assert.match(p.ui.problems[0], /^The goal may ask it to .*create tickets.*Make ticket/);
+		assert.match(p.ui.problems[0], /^The goal may need the agent to run components/);
 		assert.match(p.ui.steps[0], /If the text only describes it, ignore this hint\.$/);
 		assert.match(p.message, /may need .*If the text only describes it, ignore this\./);
 		for (const s of [p.message, p.ui.title, ...p.ui.problems, ...p.ui.steps]) {

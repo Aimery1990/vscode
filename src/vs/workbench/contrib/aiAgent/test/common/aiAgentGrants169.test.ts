@@ -30,65 +30,32 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		assert.deepStrictEqual(AI_AGENT_PERMISSION_IDS.filter(id => !isLowRiskPermission(id)), ['tickets.delete', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.read', 'files.create', 'files.change', 'files.delete', 'commands.run', 'memory.read', 'memory.change', 'components.run', 'ssh.run', 'web.request']);
 		assert.deepStrictEqual([...ASK_USER_FIRST_PERMISSIONS], ['workspaces.read', 'workspaces.add']);
 		// in a node a card without scope already works on the whole workspace: a new card that creates tickets has no warning
-		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: 'Create a doc ticket and run it.' }, true), undefined);
+		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: 'Create a doc ticket and run it.' }, true, 'AI Agent', undefined, { needs: [{ permission: 'tickets.create', because: 'Create a doc ticket' }] }), undefined);
 	});
 
-	test('auto-grant each low-risk permission the goal needs beyond the default, with the reason', () => {
-		const cases: [string, string, readonly string[] | undefined][] = [
-			['Update the ticket status to Done.', 'tickets.change', undefined],
-			['Create a new template for bug reports.', 'templates.create', undefined],
-			['Create a doc ticket of type spec for this project.', 'tickets.create', ['tickets.read', 'templates.read']],
-			['Run the workflow DEMO-0005.', 'tickets.run', ['tickets.read', 'templates.read']]
-		];
-		for (const [goal, perm, tools] of cases) {
-			const card: Record<string, unknown> = { type: 'ai_agent', agentGoal: goal, ...(tools ? { agentTools: [...tools] } : {}) };
-			const r = grant(card, undefined, tools ?? DEFAULT_AI_AGENT_PERMISSIONS);
-			assert.deepStrictEqual(r.granted.map(g => g.permission), [perm], goal);
-			assert.match(r.granted[0].because, /^the goal says "/, goal);
-			assert.ok((card.agentTools as string[]).includes(perm), goal);
-			assert.deepStrictEqual(r.notGranted, [], goal);
-			assert.deepStrictEqual(card.agentToolsGrantedBy, [{ permission: perm, by: 'AI (workflow builder)', because: r.granted[0].because, at: NOW }], goal);
-			assert.strictEqual(r.scopeSet, undefined, goal);
-			assert.strictEqual(aiAgentPermissionProblem(card, true), undefined, goal);
-		}
-		// a stored scope other than Whole workspace is set to it in a node
-		const scoped: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Update the ticket status to Done.', agentScope: 'children' };
-		assert.strictEqual(grant(scoped).scopeSet, 'workspace');
-		assert.strictEqual(scoped.agentScope, 'workspace');
-		// the default needs nothing new
-		const plain: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Create a doc ticket of type spec and run it.' };
-		assert.deepStrictEqual(grant(plain).granted, []);
-		assert.strictEqual(plain.agentTools, undefined);
-		// a status change (English, Chinese); reading the status is not one
-		const ids = (goal: string) => grant({ type: 'ai_agent', agentGoal: goal }).granted.map(g => g.permission);
-		assert.deepStrictEqual(ids('Create a ticket, then change its status to Done.'), ['tickets.change']);
-		assert.deepStrictEqual(ids('然后把它的状态改为完成'), ['tickets.change']);
-		assert.deepStrictEqual(ids('Report the status of each ticket.'), []);
-		assert.deepStrictEqual(ids('Do not change the status.'), []);
-		const rules: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Summarize the project.', agentInstructions: 'Update the parent ticket at the end.' };
-		assert.match(grant(rules).granted[0].because, /^the rules say "/);
-	});
-
-	test('high-risk needs are never auto-granted; other workspaces: stop and ask', () => {
-		for (const [goal, perm] of [['Delete the old tickets of this workspace.', 'tickets.delete'], ['Delete the unused templates.', 'templates.delete'], ['Use anyagent_list_workspaces to find the right workspace.', 'workspaces.read'], ['Call anyagent_create_workspace for the new client.', 'workspaces.add']] as const) {
+	test('CI-196: no permission is ticked from goal words; the AI\'s own low-risk ticks stay and are recorded', () => {
+		for (const goal of ['Update the ticket status to Done.', 'Create a new template for bug reports.', 'Delete the old tickets of this workspace.', 'Use anyagent_list_workspaces to find the right workspace.']) {
 			const card: Record<string, unknown> = { type: 'ai_agent', agentGoal: goal };
 			const r = grant(card);
-			assert.deepStrictEqual(r.granted, [], goal);
-			assert.deepStrictEqual(r.notGranted.map(g => g.permission), [perm], goal);
-			const ask = perm.startsWith('workspaces.');
-			assert.strictEqual(r.notGranted[0].askUserNow, ask ? true : undefined, goal);
-			assert.match(r.notGranted[0].reason, ask ? /STOP and ask the user in the chat/ : /high-risk/, goal);
-			const p = aiAgentPermissionProblem(card, true, 'Agent', 'n1')!;
-			assert.deepStrictEqual([...p.missing], [perm], goal);
-			assert.ok(p.ui.fixButton, goal);
-			assert.match(p.message, ask ? /STOP and ask the user in the chat/ : /high-risk: the AI never ticks it on its own/, goal);
+			assert.deepStrictEqual([r.granted, r.notGranted], [[], []], goal);
+			assert.strictEqual(card.agentTools, undefined, goal);
+			assert.strictEqual(card.agentToolsGrantedBy, undefined, goal);
 		}
+		// the AI that builds the workflow judged the goal and ticked "Change tickets": kept and recorded
+		const ticked: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Update the ticket status to Done.', agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'tickets.change'], agentScope: 'children' };
+		const r = grant(ticked);
+		assert.deepStrictEqual(r.granted.map(g => [g.permission, g.because]), [['tickets.change', 'the AI that built this workflow ticked it (it gave no reason)']]);
+		assert.strictEqual(r.scopeSet, 'workspace');
+		// high-risk ticked by the AI without the user's words: unticked again, the AI is told to ask
+		const del: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Delete the old tickets.', agentTools: ['tickets.read', 'tickets.delete'] };
+		assert.deepStrictEqual(grant(del).notGranted.map(g => g.permission), ['tickets.delete']);
+		const ws: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Find the client.', agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'workspaces.read'] };
+		const w = grant(ws).notGranted[0];
+		assert.deepStrictEqual([w.permission, w.askUserNow], ['workspaces.read', true]);
+		assert.match(w.reason, /STOP and ask the user in the chat/);
 	});
 
 	test('the user\'s words grant change / delete / other workspaces; the AI\'s own high-risk ticks need them', () => {
-		const leftOut: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Create a ticket and then change its status.', agentTools: ['tickets.read', 'tickets.create'] };
-		assert.deepStrictEqual(grant(leftOut).granted.map(g => g.permission), ['tickets.change']);
-		assert.deepStrictEqual(leftOut.agentTools, ['tickets.read', 'tickets.create', 'tickets.change']);
 		const noWords: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Delete the old tickets.', agentTools: ['tickets.read', 'tickets.delete'] };
 		const r1 = grant(noWords);
 		assert.deepStrictEqual(noWords.agentTools, ['tickets.read']);
@@ -111,21 +78,8 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		assert.match(grant(extra, '你可以按照需要去创建一些模板').granted[0].because, /^you said "/);
 	});
 
-	test('no grant when the text does not need it (negation, read only, prepositions); conditional still gets it', () => {
-		for (const goal of ['Do not change tickets; only report.', '不要修改工单，只读取。', 'Summarize the open tickets.', 'Add a comment to the ticket.', 'Make sure the tickets have a status.']) {
-			const card: Record<string, unknown> = { type: 'ai_agent', agentGoal: goal };
-			const r = grant(card);
-			assert.deepStrictEqual(r.granted, [], goal);
-			assert.strictEqual(card.agentTools, undefined, goal);
-			assert.strictEqual(card.agentScope, undefined, goal);
-			assert.strictEqual(card.agentToolsGrantedBy, undefined, goal);
-		}
-		const cond: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Check the ticket. If anything is missing, update the ticket.' };
-		assert.deepStrictEqual(grant(cond).granted.map(g => g.permission), ['tickets.change']);
-	});
-
 	test('the grant record: kept in the card settings, only while ticked; untick clears it', () => {
-		const card: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Update the ticket, then create a new template for it.' };
+		const card: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Update the ticket, then create a new template for it.', agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'tickets.change', 'templates.create'] };
 		grant(card);
 		const cfg = pickAiAgentConfig(card);
 		assert.deepStrictEqual(cfg.agentToolsGrantedBy!.map(g => g.permission), ['tickets.change', 'templates.create']);
@@ -142,17 +96,17 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		const newId = (p: string) => `${p}_${++n}`;
 		const base = { nodes: [{ id: 'start', type: 'circle', label: 'Start', x: 0, y: 0, width: 64, height: 64 }], links: [] };
 		const r = applyWorkflowEdits(base, [
-			{ op: 'add_node', id: 'make', title: 'Make doc', cards: [{ type: 'ai_agent', title: 'Make Doc', settings: { agentGoal: 'Create a doc ticket of type X, then change its status to Done.', agentTimeLimitSec: 3600 }, limits_reason: 'the goal creates and changes 8 tickets' }] },
+			{ op: 'add_node', id: 'make', title: 'Make doc', cards: [{ type: 'ai_agent', title: 'Make Doc', settings: { agentGoal: 'Create a doc ticket of type X, then change its status to Done.', agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'tickets.change'], agentTimeLimitSec: 3600 }, limits_reason: 'the goal creates and changes 8 tickets' }] },
 			{ op: 'add_link', from: 'start', to: 'make' },
 			{ op: 'add_node', id: 'clean', title: 'Clean up' },
 			{ op: 'add_link', from: 'make', to: 'clean' },
-			{ op: 'add_card', node: 'clean', type: 'ai_agent', title: 'Cleaner', settings: { agentGoal: 'Delete the old tickets.' } },
-			{ op: 'add_card', node: 'clean', type: 'ai_agent', title: 'Looker', settings: { agentGoal: 'Use anyagent_list_workspaces to find the client workspace.' } },
+			{ op: 'add_card', node: 'clean', type: 'ai_agent', title: 'Cleaner', settings: { agentGoal: 'Delete the old tickets.', agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'tickets.delete'] } },
+			{ op: 'add_card', node: 'clean', type: 'ai_agent', title: 'Looker', settings: { agentGoal: 'Use anyagent_list_workspaces to find the client workspace.', agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'workspaces.read'] } },
 			{ op: 'add_card', node: 'clean', type: 'ai_agent', title: 'Plain', settings: { agentGoal: 'Create a summary ticket.' } }
 		], { newId });
 		assert.ok(r.ok, r.error);
 		const comp = (id: string, k = 0) => (r.data!.nodes.find(x => x.id === id)!.pipeline as { component: Record<string, unknown> }[])[k].component;
-		assert.deepStrictEqual(comp('make').agentTools, ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.run', 'templates.read']);
+		assert.deepStrictEqual(comp('make').agentTools, ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'tickets.change']);
 		assert.strictEqual(comp('make').agentScope, undefined);
 		assert.deepStrictEqual(r.granted!.map(g => [g.node, g.card, g.permission]), [['make', 'Make Doc', 'tickets.change']]);
 		assert.deepStrictEqual(r.notGranted!.map(g => [g.card, g.permission, !!g.askUserNow]), [['Cleaner', 'tickets.delete', false], ['Looker', 'workspaces.read', true]]);
@@ -163,8 +117,8 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		assert.deepStrictEqual(r.limitsSet, [{ node: 'make', card: 'Make Doc', values: { agentTimeLimitSec: 3600 }, because: 'the goal creates and changes 8 tickets' }]);
 		assert.deepStrictEqual((comp('make').limitsSetBy as { values: unknown }).values, { agentTimeLimitSec: 3600 });
 		assert.strictEqual(pickAiAgentConfig(comp('make')).limitsSetBy!.because, 'the goal creates and changes 8 tickets');
-		const warnings = checkWorkflowGraph(r.data).filter(w => w.problem === 'agent_missing_permission');
-		assert.deepStrictEqual(warnings.map(w => w.card), [String(comp('clean', 0).id), String(comp('clean', 1).id)]);
+		// CI-196: no warning guessed from the goal words
+		assert.deepStrictEqual(checkWorkflowGraph(r.data).filter(w => w.problem === 'agent_missing_permission'), []);
 		// the user allowed deleting in the chat: update_card with user_said keeps it
 		const r2 = applyWorkflowEdits(r.data, [{ op: 'update_card', node: 'clean', card: 'Cleaner', settings: { agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'tickets.delete'] }, user_said: '请你删除旧工单' }], { newId });
 		assert.ok(r2.ok, r2.error);

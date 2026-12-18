@@ -32,7 +32,7 @@ import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWor
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 // CI-193: model routing (the Fast model for look-ups and summaries) and the anyagent_explore helper
-import { agentRoutingFor, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
+import { agentRoutingFor, inputPriceReader, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
 import { ModelTaskKind } from '../../aiAgent/common/modelRouting.js';
 import { createAutoModelControl, IAutoModelControl } from './agentCentralAutoModel.js';
@@ -41,7 +41,7 @@ import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js'
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
-import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentToolBudget, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
 import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { cutHeadForChat, cutMiddleForChat, expandFullTexts, fullTextOf, IChatFullText, shownText } from '../common/agentCentralFullText.js';
 import { countBlockLines, foldButtonLabel, shouldFoldBlock } from '../common/agentCentralBlockFold.js';
@@ -54,7 +54,9 @@ import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IW
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
-import { AgentCentralStallGuard } from '../common/agentCentralStallGuard.js';
+import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine } from '../common/agentCentralCompletionCheck.js';
+import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText } from '../../aiAgent/common/completionCheck.js';
+import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
 import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -2813,7 +2815,7 @@ export class CenteredChatWidget extends Disposable {
 			setOn: on => setAutoModelOn(this.storageService, on),
 			context: async () => {
 				const m = await this.resolveWebModel();
-				return m ? pickContextFor(m.cred, m.modelId, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel()) : undefined;
+				return m ? pickContextFor(m.cred, m.modelId, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)) : undefined;
 			}
 		});
 
@@ -5336,7 +5338,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** CI-193: the provider (same key) with the model a task gets: the Fast model for light tasks when the switch is on. */
 	private taskProvider(kind: ModelTaskKind, cred: IAgentCredential, main: IAgentLoopProvider): IAgentLoopProvider {
-		return agentRoutingFor(main, cred, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel()).providerFor(kind);
+		return agentRoutingFor(main, cred, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)).providerFor(kind);
 	}
 
 	/**
@@ -5501,7 +5503,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-193: which model does what in this answer; anyagent_explore (a helper on the Fast model) only when the model
 		// is chosen automatically, the key has a Fast model and Agent Central may read files (never in AnyAgent Web)
 		const mainProvider = chatLoopProvider(providerId, modelId, apiKey, customUrl);
-		const routing = options.credential && !web ? agentRoutingFor(mainProvider, options.credential, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel()) : undefined;
+		const routing = options.credential && !web ? agentRoutingFor(mainProvider, options.credential, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)) : undefined;
 		let exploreFolders: readonly string[] = [];
 		if (routing?.active && allTools.some(t => t.name === EXPLORE_TOOL)) {
 			try { exploreFolders = (await this.centralCodingContext()).allowedFolders; } catch { /* no folders */ }
@@ -5519,8 +5521,27 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-167: a repeated read is not run again; building raises the step limit
 		const repeats = new AgentCentralRepeatedReads();
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
-		// CI-173: a reply that only says what it will do next is sent back once
-		const stallGuard = new AgentCentralStallGuard();
+		// CI-196: the answer is judged by meaning (it replaced the CI-172 / CI-173 word lists); at most twice back to work
+		let checkSentBack = 0;
+		const checkAnswer = async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
+			if (!text.trim() || token.isCancellationRequested) {
+				return {};
+			}
+			const run = await runCompletionCheck(this.requestService, routing?.providerFor('agent.check') ?? mainProvider, { goal: prompt, rules: centralCheckContext(options.history), answer: text, did: claimGuard.didList() }, token);
+			options.progress?.addCheckRow(run.model, completionStepText(run.verdict, run.error).split('\n')[0], !!run.error, run.durationMs);
+			options.onProgress?.();
+			const subUsage = run.usage ? { subUsage: { [run.model]: run.usage } } : {};
+			if (!run.verdict || run.verdict.done) {
+				return subUsage;
+			}
+			if (checkSentBack < COMPLETION_RECHECKS && (budget.stepsLeft === undefined || budget.stepsLeft >= 1)) {
+				checkSentBack++;
+				onToken(`\n\n${centralCheckGoesOnLine(run.verdict)}\n\n`);
+				return { retry: completionContinueMessage(run.verdict), ...subUsage };
+			}
+			onToken(`\n\n${centralCheckMissingLine(run.verdict)}`);
+			return subUsage;
+		};
 		const userNotes: string[] = [];
 		const modelCards: IToolModelCards[] = [];
 		let step = 0;
@@ -5560,14 +5581,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				claimGuard.recordCall(call.name, text, !!outcome.failed);
 				return outcome.failed ? { text, isError: true } : { text };
 			},
-			// CI-172: an answer that claims changes (or types a tool record) without a real tool call is sent back once
-			onAnswer: text => {
+			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
+			onAnswer: async (text, budget, token) => {
 				const nudge = claimGuard.onAnswer(text);
 				if (nudge) {
 					onToken(`\n\n${FAKE_CLAIM_NUDGE_SHOWN}\n\n`);
 					return nudge;
 				}
-				return stallGuard.onAnswer(text);
+				return checkAnswer(text, budget, token);
 			},
 			stepLimit: () => repeats.stepLimit(centralMaxSteps),
 			onEvent: e => {

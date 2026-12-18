@@ -7,7 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runAgentLoop } from '../../../aiAgent/browser/agentLoopEngine.js';
 import { FakeLlmTransport } from '../../../aiAgent/test/browser/fakeLlmTransport.js';
-import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE, FAKE_CLAIM_WARNING, findChangeClaims, findFakeRecordLines, stripFakeRecordLines, toolResultFailed } from '../../common/agentCentralClaimGuard.js';
+import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE, FAKE_CLAIM_WARNING, findFakeRecordLines, stripFakeRecordLines, toolResultFailed } from '../../common/agentCentralClaimGuard.js';
 
 /*
  * CI-172 (ANYAG-0763): Agent Central said it built a workflow ("[I used these tools: anyagent_edit_workflow]") with zero
@@ -28,36 +28,15 @@ suite('CI-172 Agent Central fake tool claims', () => {
 		assert.strictEqual(stripFakeRecordLines('no records here', false), 'no records here');
 	});
 
-	test('change claims (English + Chinese); plans, questions, negations and earlier answers are not claims', () => {
-		for (const claim of [
-			'I created the workflow with 8 stages.',
-			'I have updated the ticket.',
-			'The nodes have been linked.',
-			'I\'ve cleared the old nodes and drew the new flow.',
-			'我已为你清空了旧节点。',
-			'已将 8 个阶段连接起来',
-			'我创建了一个 V 模型工作流',
-			'所有阶段已按 V 模型连接好了。'
-		]) {
-			assert.strictEqual(findChangeClaims(claim).length, 1, claim);
-		}
-		for (const no of [
-			'I will create the workflow with 8 stages.',
-			'Let me read the canvas first.',
-			'Should I create the tickets now?',
-			'I did not change anything.',
-			'Nothing was changed.',
-			'Earlier I created the workflow DEMOW-0049.',
-			'我将创建 8 个阶段。',
-			'接下来创建每个阶段的卡片',
-			'要不要我现在创建这些节点？',
-			'我没有修改任何内容。',
-			'之前已经创建了 DEMOW-0049。',
-			'Here is the V-model plan:\n1. Requirements\n2. Design',
-			'```\nI created x\n```'
-		]) {
-			assert.deepStrictEqual(findChangeClaims(no), [], no);
-		}
+	test('CI-196: change claims are no longer guessed from sentences (judged by meaning by the completion check)', async () => {
+		const mod = await import('../../common/agentCentralClaimGuard.js') as Record<string, unknown>;
+		assert.strictEqual(mod.findChangeClaims, undefined);
+		const g = new AgentCentralClaimGuard();
+		assert.strictEqual(g.onAnswer('I created the workflow with 8 stages.'), undefined, 'a claim in words alone is not flagged here');
+		g.recordCall('anyagent_get_workflow', '{"success": true}');
+		g.recordCall('anyagent_edit_workflow', '{"success": false, "error": "locked"}');
+		assert.strictEqual(g.didList(), '1. Read with anyagent_get_workflow: succeeded\n2. Called anyagent_edit_workflow: failed');
+		assert.strictEqual(new AgentCentralClaimGuard().didList(), 'Nothing: no tool was called in this answer.');
 	});
 
 	test('the guard: fake record / empty claim are nudged once; a second time the answer fails with the warning', () => {
@@ -70,38 +49,24 @@ suite('CI-172 Agent Central fake tool claims', () => {
 		assert.ok(!shown.includes('I used these tools'));
 		assert.ok(shown.startsWith('我已为你清空了旧节点'), 'the AI\'s own words are kept');
 		assert.ok(shown.endsWith(`**${FAKE_CLAIM_WARNING}**`));
-		assert.strictEqual(FAKE_CLAIM_WARNING, 'The AI said it changed things, but it called no tool: nothing was changed. Ask again, or say "do it now".');
+		assert.strictEqual(FAKE_CLAIM_WARNING, 'The AI typed tool records instead of calling the tools: those lines did nothing. Ask again, or say "do it now".');
 	});
 
 	test('the guard: after the nudge a plain "nothing changed" answer is fine (no warning)', () => {
 		const g = new AgentCentralClaimGuard();
-		assert.ok(g.onAnswer('I created all 8 stages.'));
+		assert.ok(g.onAnswer('I created all 8 stages. [I used these tools: anyagent_edit_workflow]'));
 		assert.strictEqual(g.onAnswer('I did not change anything yet. Should I build it now?'), undefined);
 		assert.strictEqual(g.state, 'fixed');
 		assert.strictEqual(g.finishAnswer('x'), 'x');
 	});
 
-	test('the guard: plans and questions pass; a real successful change call makes claims fine', () => {
-		const plan = new AgentCentralClaimGuard();
-		assert.strictEqual(plan.onAnswer('I will build these 8 stages. Shall I start?'), undefined);
-		assert.strictEqual(plan.state, 'clean');
-		const real = new AgentCentralClaimGuard();
-		real.recordCall('anyagent_get_workflow', '{"success": true}');
-		real.recordCall('anyagent_edit_workflow', '{"success": true, "nodes": 8}');
-		assert.strictEqual(real.onAnswer('我已创建了 8 个阶段并连接好了。'), undefined);
-		assert.strictEqual(real.state, 'clean');
-		// a read only is no change: a change claim after reads is still nudged
-		const reads = new AgentCentralClaimGuard();
-		reads.recordCall('anyagent_get_workflow', '{"success": true}');
-		assert.strictEqual(reads.onAnswer('I updated the workflow.'), FAKE_CLAIM_NUDGE);
-		// a failed change call does not count
-		const failed = new AgentCentralClaimGuard();
-		failed.recordCall('anyagent_edit_workflow', '{"success": false, "error": "locked"}');
-		assert.strictEqual(failed.onAnswer('I built the workflow.'), FAKE_CLAIM_NUDGE);
-		// a record naming a tool that really ran is no fake record (only the line is removed from the shown answer)
+	test('the guard: a record naming a tool that really ran is no fake record', () => {
 		const named = new AgentCentralClaimGuard();
 		named.recordCall('anyagent_get_workflow', '{"nodes": []}');
 		assert.strictEqual(named.onAnswer('The canvas is empty. [I used these tools: anyagent_get_workflow]'), undefined);
+		const failed = new AgentCentralClaimGuard();
+		failed.recordCall('anyagent_edit_workflow', '{"success": false, "error": "locked"}');
+		assert.strictEqual(failed.onAnswer('Built. [I used these tools: anyagent_edit_workflow]'), FAKE_CLAIM_NUDGE);
 	});
 
 	test('tool results that failed or were not run', () => {
@@ -139,6 +104,6 @@ suite('CI-172 Agent Central fake tool claims', () => {
 		assert.strictEqual(result.stopReason, 'done');
 		assert.strictEqual(result.toolCalls, 1);
 		assert.strictEqual(g.state, 'fixed');
-		assert.ok(JSON.stringify(transport.requests[1]).includes('You wrote that you changed things, but you called no tool.'));
+		assert.ok(JSON.stringify(transport.requests[1]).includes('You typed a tool record into your text, but a tool is used only by calling it'));
 	});
 });

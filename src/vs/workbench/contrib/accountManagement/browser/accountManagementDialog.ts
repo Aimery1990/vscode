@@ -30,7 +30,7 @@ import { IRequestService } from '../../../../platform/request/common/request.js'
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPriceCatalog, lookupModelPrice } from '../../agentsManager/browser/modelPricing.js';
-import { defaultModelIdOf, isAutoModelOn, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
+import { defaultModelIdOf, inputPriceReader, isAutoModelOn, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, FAST_MODEL_HELP, FAST_MODEL_LABEL, routingNoOpReason, STRONG_MODEL_HELP, STRONG_MODEL_LABEL, TIER_DEFAULT_RULES, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { createModelPickerField } from '../../customModules/browser/modelPickerField.js';
 import { accButton, accField, accIconButton, accPill, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
@@ -510,7 +510,7 @@ export class AccountManagementDialog extends Disposable {
 		};
 		tierRow('fast', FAST_MODEL_LABEL, FAST_MODEL_HELP, tiers.fast, tiers.fastIsDefault, tiers.defaults.fast);
 		tierRow('strong', STRONG_MODEL_LABEL, `${STRONG_MODEL_HELP} A model picked on a card or in Agent Central is used for this work instead.`, tiers.strong, tiers.strongIsDefault, tiers.defaults.strong);
-		const noOp = routingNoOpReason({ auto: isAutoModelOn(this._storageService), selectedModel: tiers.strong ?? '', tiers, models });
+		const noOp = routingNoOpReason({ auto: isAutoModelOn(this._storageService), selectedModel: tiers.strong ?? '', tiers, models, priceOf: inputPriceReader(this._storageService) });
 		if (noOp) {
 			append(box, $('div.aas-desc.aas-tier-noop', { role: 'note', style: 'padding: 8px 16px 0;' }, noOp));
 		}

@@ -7,6 +7,7 @@ import { explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, IAiAgent
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_CHANGE_GROUPS, IAiAgentChange } from './aiAgentChanges.js';
 import { formatUsageByModel } from './modelRouting.js';
+import { COMPLETION_CHECK } from './completionCheck.js';
 
 /*
  * CI-168: what the AI Agent card's Output area shows, the same on the ticket page, in a workflow node's component
@@ -65,6 +66,10 @@ export function toolsUsedOfTrace(trace: readonly IAiAgentTraceEntry[]): string[]
 
 /** CI-193: "Explore helper (qwen3.7-flash) step 2": the label of a helper's step. */
 export function subStepLabel(sub: NonNullable<IAiAgentTraceEntry['sub']>): string {
+	if (sub.tool === COMPLETION_CHECK) {
+		// CI-196: the completion check of a final answer, with the model that made it
+		return `Completion check ${sub.step} (${sub.model})`;
+	}
 	return `${sub.tool === 'anyagent_explore' ? 'Explore helper' : sub.tool} (${sub.model}) step ${sub.step}`;
 }
 
@@ -72,6 +77,9 @@ function traceLine(t: IAiAgentTraceEntry): string {
 	if (t.sub) {
 		// CI-193: nested under the calling step, labelled with the model that made it
 		const head = `Step ${t.step} · ${subStepLabel(t.sub)} · `;
+		if (t.sub.tool === COMPLETION_CHECK) {
+			return `Step ${t.step} · ${subStepLabel(t.sub)}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}`;
+		}
 		return t.kind === 'tool' ? `${head}Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'notice' ? `${head}Note:` : `${head}Said:`;
 	}
 	switch (t.kind) {
@@ -91,6 +99,10 @@ export function formatAiAgentStep(t: IAiAgentTraceEntry): string {
 	const lines = [traceLine(t)];
 	if (t.args) {
 		lines.push(`Arguments: ${t.args}`);
+	}
+	if (t.sub?.tool === COMPLETION_CHECK) {
+		// CI-196: what was sent to the check, then its verdict
+		return [lines[0], ...(t.args ? ['Sent to the check:', t.args] : []), ...(t.text ? ['Verdict:', t.text] : [])].join('\n');
 	}
 	if (t.text) {
 		if (t.kind === 'tool') {

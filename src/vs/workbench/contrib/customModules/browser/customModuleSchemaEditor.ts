@@ -84,6 +84,8 @@ import { SHELL_CONFIG_KEYS, pickShellConfig, shellMainOutput } from '../common/s
 import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
+import { inputPriceReader } from '../../aiAgent/browser/agentModelRouting.js';
+import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
 import { aiAgentModelChoiceOf, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
@@ -4470,7 +4472,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							// CI-188: "Folders the agent may use": the system folder picker
 							pickFolder: async () => (await this._fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose a folder the agent may use', openLabel: 'Add folder' }))?.[0]?.fsPath,
 							// CI-192: the project map of each folder
-							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService))
+							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService)),
+							// CI-196: the permission hint, judged by meaning
+							permissionHint: permissionHintHost(this._instantiationService)
 						});
 					};
 					renderAgentForm([], undefined);
@@ -4493,7 +4497,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));
 							const creds = (await credService.getCredentials()).filter(c => c.isEnabled !== false);
 							const def = credService.getDefaultModel();
-							renderAgentForm(creds.map(c => aiAgentModelChoiceOf(c, def)), def ? `Default model (${def.modelId})` : undefined);
+							renderAgentForm(creds.map(c => aiAgentModelChoiceOf(c, def, inputPriceReader(this._storageService))), def ? `Default model (${def.modelId})` : undefined);
 						} catch {
 							// default model only
 						}
@@ -17907,10 +17911,9 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		forceFallback: boolean = false
 	): string | undefined {
 		if (!rawPrompt) { return undefined; }
-		const isDbResultJsonArrayParser =
-			/(?:parse|extract)[\s\S]*?(?:database\s+query\s+result|query\s+result|returned\s+[\w\s]*records?|table\s+rows?)[\s\S]*?json\s+array/i.test(rawPrompt) ||
-			(/(?:extract\s+all\s+returned|into\s+a\s+json\s+array)/i.test(rawPrompt) && /(?:do\s+not\s+omit\s+records|output\s+only\s+valid\s+json)/i.test(rawPrompt));
-		if (!isDbResultJsonArrayParser && !forceFallback) {
+		// CI-196 (ANYAG-0856): the prompt's words never decide to skip the model (the word patterns were removed); the
+		// table is read directly only as the fallback after the model's own error / cut answer
+		if (!forceFallback) {
 			return undefined;
 		}
 

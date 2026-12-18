@@ -77,6 +77,8 @@ import { env as processEnv } from '../../../../base/common/process.js';
 import { IHumanDecisionContext, IHumanDecisionService, normalizeDecisionButtons, publishButtonGroupOutputs, resolveWaitingPrompt } from '../common/humanDecision.js';
 import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicketValue, effectiveShellConfig, getShellConfirmationKey, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, publishShellOutputs, runShellPlan, shellFailureResult, shellMainOutput, shellNeedsConfirmationMessage, shellTicketValueOutputText, shellCredentialKey, shellCredentialRefs, SHELL_MAX_OUTPUT_BYTES } from '../../customModules/common/shellComponent.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { inputPriceReader } from '../../aiAgent/browser/agentModelRouting.js';
+import { checkPermissionHint } from '../../aiAgent/browser/permissionHintRunner.js';
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
@@ -6653,6 +6655,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			credentials: accessor.get(IAgentCredentialService),
 			tools: accessor.get(ILanguageModelToolsService)
 		}));
+		// CI-196: the saved price table (helper models stay cheaper than the picked model); none in a host without storage
+		let priceOf: ((model: string) => number | undefined) | undefined;
+		try {
+			priceOf = inputPriceReader(this.instantiationService.invokeFunction(accessor => accessor.get(IStorageService)));
+		} catch {
+			priceOf = undefined;
+		}
 		const cts = new CancellationTokenSource();
 		const startEpoch = this._cancelEpoch;
 		const poll = mainWindow.setInterval(() => {
@@ -6699,12 +6708,20 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		} catch (err) {
 			this.logService.warn(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': the file, command and component tools are not available: ${err instanceof Error ? err.message : String(err)}`);
 		}
+		// CI-196: the permission hint of the card is judged by meaning when it runs (cached by the text; never blocks the run)
+		void checkPermissionHint({ credentials: services.credentials, transport: this._aiAgentTransport(), priceOf }, {
+			goal: config.agentGoal, rules: config.agentInstructions, tools: config.agentTools,
+			credentialId: config.targetCredentialId, providerId: config.targetProvider, modelId: config.targetModel, auto: config.agentAutoModel
+		});
 		let record: IAiAgentRunRecord;
 		try {
 			record = await runAiAgentCard({
 				credentials: services.credentials,
 				tools: services.tools,
 				coding,
+				// CI-196: the final answer is checked by meaning; helper models stay cheaper than the picked model
+				checkCompletion: true,
+				priceOf,
 				transport: this._aiAgentTransport(),
 				invokeWithCallChain,
 				ticketExists: host ? id => this._aiAgentTicketExists(host.resolver, id) : undefined,
@@ -6937,10 +6954,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		forceFallback: boolean = false
 	): string | undefined {
 		if (!rawPrompt) { return undefined; }
-		const isDbResultJsonArrayParser =
-			/(?:parse|extract)[\s\S]*?(?:database\s+query\s+result|query\s+result|returned\s+[\w\s]*records?|table\s+rows?)[\s\S]*?json\s+array/i.test(rawPrompt) ||
-			(/(?:extract\s+all\s+returned|into\s+a\s+json\s+array)/i.test(rawPrompt) && /(?:do\s+not\s+omit\s+records|output\s+only\s+valid\s+json)/i.test(rawPrompt));
-		if (!isDbResultJsonArrayParser && !forceFallback) {
+		// CI-196 (ANYAG-0856): the prompt's words never decide to skip the model (the word patterns were removed); the
+		// table is read directly only as the fallback after the model's own error / cut answer
+		if (!forceFallback) {
 			return undefined;
 		}
 

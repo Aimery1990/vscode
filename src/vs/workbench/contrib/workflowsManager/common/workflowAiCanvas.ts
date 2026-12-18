@@ -32,7 +32,7 @@ import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
 import { routeLinks } from './workflowLinkRouting.js';
-import { ALWAYS_LINK_CONDITIONS, checkLinkCondition, FAILED_LINK_CONDITIONS, goOnConditionToAlways, linkConditionErrorSentence } from './workflowLinkCondition.js';
+import { ALWAYS_LINK_CONDITIONS, checkLinkCondition, FAILED_LINK_CONDITIONS, linkConditionErrorSentence } from './workflowLinkCondition.js';
 import { workflowVariableKeys } from './workflowTemplateInputs.js';
 import { isRunFoldersOn, RUN_FOLDERS_AI_SETTING, RUN_FOLDERS_SETTING_KEY } from './workflowRunFolder.js';
 
@@ -63,29 +63,6 @@ export const AI_NODE_SHAPES: Readonly<Record<string, WorkflowNodeShape>> = {
 	decision: 'diamond', diamond: 'diamond'
 };
 
-/**
- * CI-145 / CI-146: phrases in a node's title or description that clearly say a PERSON must act at that step. They
- * never make a run wait (only an Action Buttons card does); the AI is warned when such a step has no Action Buttons
- * card, because runs then go straight through it. CI-146: bare words ("approval", "review" ...) are not enough any
- * more: they appeared in decision nodes ("route on flagged_count ... wait for approval") and in steps that only
- * mention an approval ("email the summary after approval"), and the model rewrote good descriptions to dodge them.
- */
-const PERSON_ACT_WHO = '(?:the |a |an |your |my )?(?:user|person|human|manager|owner|reviewer|approver|operator|someone|admin|boss|team lead)';
-export const PERSON_STEP_PATTERNS: readonly RegExp[] = [
-	// "wait for the manager", "waits for your approval", "wait for a person to confirm"
-	new RegExp(`\\bwait(?:s|ing)? (?:here )?for (?:${PERSON_ACT_WHO}|(?:the |a |your |my )?(?:approval|sign[- ]?off|confirmation|review|decision))\\b`, 'i'),
-	// "ask the user to approve", "asks the manager to confirm"
-	new RegExp(`\\bask(?:s|ing)? ${PERSON_ACT_WHO} to (?:approve|confirm|review|check|decide|sign)`, 'i'),
-	// "the manager approves", "a person must confirm", "user should review"
-	new RegExp(`\\b${PERSON_ACT_WHO} (?:must |should |will |has to |needs to |can )?(?:approves?|confirms?|reviews?|signs? off|decides?|clicks?|presses?)\\b`, 'i'),
-	// "manual approval", "human review", "manager's sign-off", "approval by the manager"
-	new RegExp(`\\b(?:manual|human|manager'?s?|person'?s?|user'?s?) (?:approval|review|sign[- ]?off|confirmation)\\b`, 'i'),
-	new RegExp(`\\b(?:approval|sign[- ]?off|confirmation) (?:by|from) ${PERSON_ACT_WHO}\\b`, 'i'),
-	// a title that is the person's task: "Get approval", "Request sign-off", "Approve orders", "Approval"
-	/^\s*(?:get|ask for|request|wait for|await|obtain|collect)\s+(?:\w+\s+)?(?:approval|sign[- ]?off|confirmation|review)\b/i,
-	/^\s*(?:approve|approval)\b/i
-];
-
 /** Link conditions that always pass / pass only when the node before failed or was rejected (`_evaluateCondition`). */
 export const ALWAYS_CONDITIONS: readonly string[] = ALWAYS_LINK_CONDITIONS;
 export const FAILED_CONDITIONS: readonly string[] = FAILED_LINK_CONDITIONS;
@@ -106,31 +83,9 @@ export function isEndNode(n: { type?: unknown; label?: unknown }): boolean {
 	return END_TITLES.has(String(n.label ?? '').trim().toLowerCase());
 }
 
-/**
- * CI-146: the phrase of a node that says a person must act there ("" when none). The title is checked on its own (a
- * title like "Get approval" is the step's task), the description for the clear phrases of PERSON_STEP_PATTERNS.
- */
-export function personStepPhrase(title: string, description = ''): string {
-	for (const [i, re] of PERSON_STEP_PATTERNS.entries()) {
-		const titleOnly = i >= PERSON_STEP_PATTERNS.length - 2;
-		const m = re.exec(title) ?? (titleOnly ? null : re.exec(description));
-		if (m) {
-			return m[0].trim();
-		}
-	}
-	return '';
-}
-
 /** CI-145: whether a node holds an enabled Action Buttons card (the only thing that makes a run wait for a person). */
 function hasButtonCard(n: Json): boolean {
 	return (Array.isArray(n.pipeline) ? n.pipeline : []).some(step => isRecord(step) && step.disabled !== true && isRecord(step.component) && step.component.disabled !== true && String(step.component.type || '') === 'button_group');
-}
-
-/** CI-145: a node that runs a ticket or a Sub-Workflow may hold its buttons there (not visible on this canvas). */
-function runsOtherTickets(n: Json): boolean {
-	const pipeline = (Array.isArray(n.pipeline) ? n.pipeline : []).filter(isRecord);
-	return pipeline.some(step => step.type === 'run_ticket' || (isRecord(step.component) && ['sub_workflow', 'run_tickets'].includes(String(step.component.type || ''))))
-		|| (Array.isArray(n.imports) && n.imports.length > 0);
 }
 
 /** The plain shape name the AI reads (start / end / step / decision / rect / circle). */
@@ -469,21 +424,14 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 			warnings.push({ problem: 'loop_without_condition', node: loop[0], message: `The loop ${names} has no condition on its links: the way back and the way out both run every time, so it never stops. Put a condition on the link back (e.g. "i < 3") and the opposite one on the way out (e.g. "i >= 3").` });
 		}
 	}
-	const skeleton = !data.nodes.some(n => Array.isArray(n.pipeline) && n.pipeline.length > 0);
 	for (const n of data.nodes) {
 		const id = String(n.id);
 		const outs = data.links.filter(l => String(l.from) === id && byId.has(String(l.to)));
 		if (n.type === 'diamond' && outs.length >= 2 && outs.every(l => !String(l.label ?? '').trim())) {
 			warnings.push({ problem: 'decision_without_conditions', node: id, message: `Decision ${title(id)} has ${outs.length} outgoing links without conditions: all of them run at the same time. Write a condition on each link.` });
 		}
-		// CI-146: not on a skeleton (no card anywhere yet: a step may only describe what a person will do), not on a
-		// decision (it routes on a value), and only for a clear phrase (personStepPhrase), never a bare word
-		if (!skeleton && n.type !== 'circle' && n.type !== 'diamond' && !hasButtonCard(n) && !runsOtherTickets(n)) {
-			const phrase = personStepPhrase(String(n.label ?? ''), String(n.description ?? ''));
-			if (phrase) {
-				warnings.push({ problem: 'person_step_without_buttons', node: id, message: `Node ${title(id)} says a person should act ("${phrase}") but has no Action Buttons card, so runs do NOT stop there: a title or description never makes a run wait. If a person should approve or confirm here, add an Action Buttons card (type button_group, e.g. buttons Approve / Reject) and branch on its variable; otherwise reword the title or description.` });
-			}
-		}
+		// CI-196 (ANYAG-0856): the CI-146 "a person should act here" warning that read phrases of titles and descriptions
+		// was removed (word lists); the build guide tells the AI that only an Action Buttons card makes a run wait
 	}
 	// cards: required settings, one output variable per name in the whole workflow
 	const varOwner = new Map<string, string>();
@@ -2490,32 +2438,13 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 			return { ok: false, error: `Operation ${i + 1} (${isRecord(op) ? String(op.op ?? '?') : '?'}): ${msg} Nothing was changed.`, done: [], created: { nodes: {}, links: [], cards: [] }, placed: [], moved: [] };
 		}
 	}
-	const conditionsFixed = fixGoOnConditions(data, labelled);
-	conditionsFixed.forEach(f => done.push(`link ${f.link}: condition "${f.was}" stored as "${f.now}" (a run cannot work out "${f.was}")`));
+	// CI-196: a condition the run cannot work out is never rewritten from its words; the bad_condition warning sends it
+	// back to the AI, which fixes it by what it meant
+	const conditionsFixed: { link: string; was: string; now: string }[] = [];
 	const placed = placeNewNodes(data, pending);
 	const moved = separateOverlappingNodes(data, touched);
 	placeEditedLinkLabels(data, labelled);
 	return { ok: true, data, done, created, placed, moved, ...(conditionsFixed.length ? { conditionsFixed } : {}) };
-}
-
-/** CI-174: a condition this call wrote that only says "go on" ("Proceed") is stored as "always" (a run would stop with NameError). */
-function fixGoOnConditions(data: { nodes: Json[]; links: Json[] }, labelled: ReadonlySet<string>): { link: string; was: string; now: string }[] {
-	const fixed: { link: string; was: string; now: string }[] = [];
-	let known: Set<string> | undefined;
-	for (const l of data.links) {
-		const was = String(l.label ?? '').trim();
-		if (!was || !labelled.has(String(l.id))) {
-			continue;
-		}
-		known ??= workflowVariableKeys(data);
-		const now = goOnConditionToAlways(was, known);
-		if (now && now !== was) {
-			l.label = now;
-			l.condition = now;
-			fixed.push({ link: String(l.id), was, now });
-		}
-	}
-	return fixed;
 }
 
 /** A new canvas for a workflow ticket that has no canvas file yet: a Start node only. */

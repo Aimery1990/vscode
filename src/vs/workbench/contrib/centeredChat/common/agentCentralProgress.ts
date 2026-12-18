@@ -425,6 +425,14 @@ export class AgentCentralProgress {
 		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: failed ? 'failed' : 'ok', ms, label: `Explore helper (${model}): ${what}` });
 	}
 
+	/** CI-196: a finished completion check of the answer, labelled with the model that made it. */
+	addCheckRow(model: string, what: string, failed: boolean, ms: number): void {
+		if (this.done) {
+			return;
+		}
+		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: failed ? 'failed' : 'ok', ms, label: `Completion check (${model}): ${what}` });
+	}
+
 	rowLabel(row: IAgentStepRow): string {
 		const last = this.rows[this.rows.length - 1];
 		return stepRowLabel(row, row === last || (row.kind === 'model' && row.step === this.step) ? this.activity : undefined);

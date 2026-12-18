@@ -87,6 +87,8 @@ import { effectiveScheduleConfig, IScheduleComponentConfig, normalizeScheduleTic
 import { renderScheduleConfigForm, renderScheduleStatusView } from '../../customModules/browser/scheduleComponentView.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
+import { inputPriceReader } from '../../aiAgent/browser/agentModelRouting.js';
+import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
 import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
@@ -20019,7 +20021,7 @@ ${rawErr}
 					showMemoryLabel();
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
-				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, projectMap: this._agentProjectMap() });
+				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, projectMap: this._agentProjectMap(), permissionHint: permissionHintHost(this._instantiationService) });
 			};
 			renderForm([], undefined);
 			void (async () => {
@@ -20030,7 +20032,7 @@ ${rawErr}
 				try {
 					const creds = (await credService.getCredentials()).filter(c => c.isEnabled !== false);
 					const def = credService.getDefaultModel();
-					renderForm(creds.map(c => aiAgentModelChoiceOf(c, def)), def ? `Default model (${def.modelId})` : undefined);
+					renderForm(creds.map(c => aiAgentModelChoiceOf(c, def, inputPriceReader(this._storageService))), def ? `Default model (${def.modelId})` : undefined);
 				} catch {
 					// the form stays with the default model only
 				}

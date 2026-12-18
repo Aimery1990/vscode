@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { applyWorkflowEdits, checkWorkflowGraph, describeWorkflowForAi, personStepPhrase, separateOverlappingNodes, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDANCE } from '../../common/workflowAiCanvas.js';
+import { applyWorkflowEdits, checkWorkflowGraph, describeWorkflowForAi, separateOverlappingNodes, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDANCE } from '../../common/workflowAiCanvas.js';
 import { hasIoComponents, IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from '../../common/workflowIoContract.js';
 
 /*
@@ -73,36 +73,13 @@ suite('CI-146 AI workflow builder fixes', () => {
 		assert.ok(!problems(plain).some(p => p === 'unclear_input' || p === 'multiple_outputs'), 'the run engine only logs it then, it does not stop the run');
 	});
 
-	test('person step: no warning on a skeleton, on a decision, or for a bare word; a clear phrase on a filled flow warns', () => {
-		const skeleton = {
-			nodes: [node('start', 'Start', 'circle'), node('appr', 'Get approval', 'round-rect', { description: 'The manager approves the flagged orders.' }), node('end', 'End', 'circle')],
-			links: [link('start', 'appr'), link('appr', 'end')]
-		};
-		assert.ok(!problems(skeleton).includes('person_step_without_buttons'), 'a skeleton may only describe the person step');
+	test('CI-196: no "person step" warning guessed from title or description words', () => {
 		const filled = {
-			nodes: [
-				node('start', 'Start', 'circle'),
-				node('check', 'Check against limit', 'round-rect', py('check')),
-				node('big', 'Any big orders?', 'diamond', { description: 'If flagged_count > 0 the run must wait for your approval; route on flagged_count.' }),
-				node('email', 'Email summary', 'round-rect', { description: 'Send the summary after the approval, with the review notes.', ...py('email') }),
-				node('appr', 'Get approval', 'round-rect', { description: 'Show the flagged orders.' }),
-				node('end', 'End', 'circle')
-			],
-			links: [link('start', 'check'), link('check', 'big'), link('big', 'appr', 'flagged_count > 0'), link('big', 'email', 'flagged_count == 0'), link('appr', 'email'), link('email', 'end')]
+			nodes: [node('start', 'Start', 'circle'), node('check', 'Check', 'round-rect', py('check')), node('appr', 'Get approval', 'round-rect', { description: 'The manager approves the flagged orders.' }), node('end', 'End', 'circle')],
+			links: [link('start', 'check'), link('check', 'appr'), link('appr', 'end')]
 		};
-		const w = checkWorkflowGraph(filled).filter(x => x.problem === 'person_step_without_buttons');
-		assert.deepStrictEqual(w.map(x => x.node), ['appr'], 'only the step that is the person\'s task (not the decision, not the email)');
-		// the phrases
-		assert.strictEqual(personStepPhrase('Send report', 'Email the summary after approval.'), '');
-		assert.strictEqual(personStepPhrase('Review limits', 'Compare each order with the limit.'), '');
-		assert.strictEqual(personStepPhrase('Notify', 'Ask the manager to approve the release.'), 'Ask the manager to approve');
-		assert.strictEqual(personStepPhrase('Release', 'Wait for the user before deploying.'), 'Wait for the user');
-		assert.strictEqual(personStepPhrase('Manager review', ''), 'Manager review');
-		assert.strictEqual(personStepPhrase('Approve orders', ''), 'Approve');
-		assert.strictEqual(personStepPhrase('Load', 'Needs manual approval.'), 'manual approval');
-		// the buttons silence it
-		const withButtons = { ...filled, nodes: filled.nodes.map(n => n.id === 'appr' ? node('appr', 'Get approval', 'round-rect', comp('appr', 'button_group', { buttons: [{ id: 'b1', label: 'Approve' }] })) : n) };
-		assert.ok(!problems(withButtons).includes('person_step_without_buttons'));
+		assert.ok(!problems(filled).includes('person_step_without_buttons'));
+		assert.match(WORKFLOW_BUILD_GUIDANCE, /A run waits for a person ONLY at an Action Buttons card/);
 	});
 
 	test('nodes that grow when cards are added push the nodes under them down: no overlap, nothing moves sideways', () => {

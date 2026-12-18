@@ -5,6 +5,7 @@
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IAgentCredential, IAgentCredentialService, IAgentModelReference } from '../../agentsManager/common/agentsManager.js';
 import { IAgentLoopProvider } from '../common/agentLoop.js';
+import { lookupModelPrice, readCachedModelPriceCatalog } from '../../agentsManager/browser/modelPricing.js';
 import { AUTO_MODEL_STORAGE_KEY, IModelPick, IModelPickContext, ITierModels, ModelTaskKind, pickModelForTask, routingNoOpReason, tierModelsOf } from '../common/modelRouting.js';
 
 /*
@@ -22,15 +23,24 @@ export function setAutoModelOn(storage: IStorageService, on: boolean): void {
 	storage.store(AUTO_MODEL_STORAGE_KEY, on, StorageScope.APPLICATION, StorageTarget.USER);
 }
 
+/** CI-196: the estimated input price of a model (USD per 1M tokens) from the saved price table; undefined when unknown. */
+export function inputPriceReader(storage: IStorageService | undefined): ((model: string) => number | undefined) | undefined {
+	if (!storage) {
+		return undefined;
+	}
+	const catalog = readCachedModelPriceCatalog(storage);
+	return catalog ? model => lookupModelPrice(catalog, model)?.input : undefined;
+}
+
 /** The Default Model's ID when it belongs to this key. */
 export function defaultModelIdOf(cred: Pick<IAgentCredential, 'id' | 'providerId'>, defaultModel: IAgentModelReference | undefined): string | undefined {
 	return defaultModel && defaultModel.providerId === cred.providerId && (!defaultModel.credentialId || defaultModel.credentialId === cred.id) ? defaultModel.modelId : undefined;
 }
 
 /** What pickModelForTask needs for one key and its selected model. */
-export function pickContextFor(cred: IAgentCredential, selectedModel: string, auto: boolean, defaultModel: IAgentModelReference | undefined): IModelPickContext {
+export function pickContextFor(cred: IAgentCredential, selectedModel: string, auto: boolean, defaultModel: IAgentModelReference | undefined, priceOf?: (model: string) => number | undefined): IModelPickContext {
 	const tiers: ITierModels = tierModelsOf(cred, defaultModelIdOf(cred, defaultModel));
-	return { auto, selectedModel, tiers: { fast: tiers.fast, strong: tiers.strong }, models: cred.cachedModels ?? [] };
+	return { auto, selectedModel, tiers: { fast: tiers.fast, strong: tiers.strong }, models: cred.cachedModels ?? [], ...(priceOf ? { priceOf } : {}) };
 }
 
 /** The routing of one run: the main model stays `main`; light work goes to `fast` when there is one. */
@@ -45,8 +55,8 @@ export interface IAgentRouting {
 	pick(kind: ModelTaskKind): IModelPick;
 }
 
-export function agentRoutingFor(main: IAgentLoopProvider, cred: IAgentCredential, auto: boolean, defaultModel: IAgentModelReference | undefined): IAgentRouting {
-	const context = pickContextFor(cred, main.model, auto, defaultModel);
+export function agentRoutingFor(main: IAgentLoopProvider, cred: IAgentCredential, auto: boolean, defaultModel: IAgentModelReference | undefined, priceOf?: (model: string) => number | undefined): IAgentRouting {
+	const context = pickContextFor(cred, main.model, auto, defaultModel, priceOf);
 	const noOp = routingNoOpReason(context);
 	return {
 		active: !noOp,
@@ -75,5 +85,5 @@ export async function modelForDefaultModelTask(kind: ModelTaskKind, credentials:
 	if (!cred) {
 		return { model: model.modelId, tier: 'selected', routed: false, why: 'The key of this model was not found, so the model is used as it is.' };
 	}
-	return pickModelForTask(kind, pickContextFor(cred, model.modelId, isAutoModelOn(storage), credentials.getDefaultModel()));
+	return pickModelForTask(kind, pickContextFor(cred, model.modelId, isAutoModelOn(storage), credentials.getDefaultModel(), inputPriceReader(storage)));
 }
