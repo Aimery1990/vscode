@@ -173,8 +173,9 @@ export function fitRequestBody(bodyChars: number, parts: readonly IShrinkableTex
 	bodyChars = Math.max(0, bodyChars - imagesChars(images));
 	const partChars = parts.reduce((n, p) => n + sentLength(p.get()), 0);
 	if (compact && isStubCompaction(compact)) {
-		// CI-191: older results become stubs first (the overhead is measured before, so it stays the same)
-		const stubbed = stubOlderToolResults(parts, compact);
+		// CI-191: older results become stubs first (the overhead is measured before, so it stays the same), only once
+		// the request is long (minRequestChars)
+		const stubbed = bodyChars > (compact.minRequestChars ?? 0) ? stubOlderToolResults(parts, compact) : 0;
 		const report = shrinkToFit(parts, Math.max(0, bodyChars - partChars), maxChars);
 		return stubbed ? { ...report, olderCompacted: stubbed } : report;
 	}

@@ -71,6 +71,14 @@ suite('CI-191 long agent runs', () => {
 		assert.ok(JSON.stringify(last).length < 14 * 3000);
 	});
 
+	test('engine: below minRequestChars nothing is stubbed (a small conversation stays whole, so files are not read again)', async () => {
+		const transport = new FakeLlmTransport([...Array.from({ length: 14 }, (_, i) => readCall(i)), { text: 'done' }]);
+		let n = 0;
+		await runAgentLoop(transport, req({ longRun: { stubs: { keepRecent: 4, batch: 4, headLines: 2, headChars: 200, minRequestChars: 200000 } } }), { invokeTool: async () => ({ text: longText(n++) }) }, CancellationToken.None);
+		const last = transport.requests[transport.requests.length - 1].body.messages as { role: string; content: string }[];
+		assert.ok(last.filter(m => m.role === 'tool').every(m => !isOlderResultStub(m.content)));
+	});
+
 	// ---------------------------------------------------------------------------------------------------------
 	// notes (fold)
 	// ---------------------------------------------------------------------------------------------------------

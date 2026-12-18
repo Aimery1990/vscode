@@ -61,10 +61,19 @@ export interface IStubOlderToolResults {
 	readonly headLines: number;
 	/** At most this many characters of those lines. */
 	readonly headChars: number;
+	/**
+	 * Only when the request is longer than this (characters as sent). A real run showed that stubbing a small
+	 * conversation makes the model read the same files again (more tokens, not fewer): below this size nothing is cut
+	 * and the provider cache makes the repeated start cheap.
+	 */
+	readonly minRequestChars?: number;
 }
 
-/** The settings of AI Agent card runs. */
-export const AGENT_LONG_RUN_STUBS: IStubOlderToolResults = { keepRecent: 6, batch: 6, headLines: 4, headChars: 400 };
+/**
+ * The settings of AI Agent card runs. Stubs are the fallback: the notes (AGENT_FOLD_AT_CHARS) come first, because they
+ * keep the findings; stubs only cut a request that is still very long (a notes call failed), keeping the newest 10.
+ */
+export const AGENT_LONG_RUN_STUBS: IStubOlderToolResults = { keepRecent: 10, batch: 8, headLines: 12, headChars: 1200, minRequestChars: 280000 };
 
 export const OLDER_OUTPUT_TRIMMED = 'older output trimmed; re-run the tool if you need it again';
 const STUB_MARK = '[Older tool result';
@@ -125,7 +134,7 @@ export interface ITranscriptOptions {
 	readonly olderResultChars: number;
 }
 
-export const NOTES_TRANSCRIPT: ITranscriptOptions = { maxChars: 60000, recentResults: 4, recentResultChars: 4000, olderResultChars: 800 };
+export const NOTES_TRANSCRIPT: ITranscriptOptions = { maxChars: 100000, recentResults: 6, recentResultChars: 4000, olderResultChars: 2500 };
 export const PROGRESS_TRANSCRIPT: ITranscriptOptions = { maxChars: 16000, recentResults: 3, recentResultChars: 2000, olderResultChars: 240 };
 
 function cut(text: string, max: number): string {
