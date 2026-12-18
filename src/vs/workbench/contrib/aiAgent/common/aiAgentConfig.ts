@@ -62,7 +62,8 @@ export const AI_AGENT_TRACE_BUDGET = 120000;
 
 /** UI-173: the length a new step text is kept at, with `usedChars` already kept in the run's trace. */
 export function traceTextLimit(usedChars: number): number {
-	return usedChars < AI_AGENT_TRACE_BUDGET ? AI_AGENT_TOOL_RESULT_LIMIT : AI_AGENT_TRACE_RESULT_LIMIT;
+	// the model's text may end with the note of how much was cut for it: room for that note too
+	return usedChars < AI_AGENT_TRACE_BUDGET ? AI_AGENT_TOOL_RESULT_LIMIT + AI_AGENT_TRACE_RESULT_LIMIT : AI_AGENT_TRACE_RESULT_LIMIT;
 }
 
 /** The settings keys (the same names on the template and in the ticket value). */
@@ -398,6 +399,13 @@ export interface IAiAgentRunRecord {
 	 * failed with a reported error result, which "Ignore error" may ignore (unlike a provider error or a limit).
 	 */
 	readonly goalNotReached?: boolean;
+	/**
+	 * UI-173: a workflow node's record only (compactAiAgentRecordForNode): where the full record of the same run is kept
+	 * (`<workflow ticket>/.agents/ai_agent_runs/<node>-<card>.json`) and its run id, so Copy copies the full steps.
+	 */
+	readonly fullRun?: { readonly file: string; readonly id: string };
+	/** UI-173: a workflow node's record only: some step texts were shortened to keep the canvas file small. */
+	readonly trimmed?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -597,7 +605,9 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		error: str(obj.error),
 		changes: Array.isArray(obj.changes) ? (obj.changes as unknown[]).filter((c): c is IAiAgentChange => isRecord(c) && typeof c.kind === 'string' && typeof c.id === 'string') : [],
 		// CI-168: the card's Output area says "Goal not reached"
-		...(obj.goalNotReached === true ? { goalNotReached: true } : {})
+		...(obj.goalNotReached === true ? { goalNotReached: true } : {}),
+		...(isRecord(obj.fullRun) && typeof obj.fullRun.file === 'string' && typeof obj.fullRun.id === 'string' ? { fullRun: { file: obj.fullRun.file, id: obj.fullRun.id } } : {}),
+		...(obj.trimmed === true ? { trimmed: true } : {})
 	};
 }
 

@@ -106,11 +106,15 @@ function runDetailsLine(rec: IAiAgentRunRecord): string {
  * label, a line with the model, stop reason and tokens, every step with its arguments and result, what it changed,
  * the notes and the error. Nothing is shortened here beyond what the record keeps.
  */
-export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string): string {
+export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: string): string {
 	const status = aiAgentRunStatus(rec);
 	const lines: string[] = [];
 	lines.push(`AI Agent${title ? ` "${title}"` : ''}: ${status.label} · ${rec.steps} step${rec.steps === 1 ? '' : 's'} · ${rec.toolCalls} tool call${rec.toolCalls === 1 ? '' : 's'} · ${Math.round(rec.durationMs / 1000)} s${rec.model ? ` · ${rec.model}` : ''}${rec.lastExecuted ? ` · Ran: ${rec.lastExecuted}` : ''}`);
 	lines.push(runDetailsLine(rec));
+	if (note) {
+		// UI-173: a node run whose full steps are gone says that its long texts were trimmed
+		lines.push(note);
+	}
 	for (const t of rec.trace) {
 		const [head, ...body] = formatAiAgentStep(t).split('\n');
 		lines.push(head, ...body.map(l => `  ${l}`));
@@ -145,11 +149,71 @@ export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string): string
 const NODE_TRACE_TEXT_LIMIT = 1000;
 const NODE_TRACE_MAX = 200;
 
-/** The record a workflow node keeps (`lastAiAgentRun`): the same record, trace texts shortened so the canvas file stays small. */
-export function compactAiAgentRecordForNode(rec: IAiAgentRunRecord): IAiAgentRunRecord {
-	const cut = (s: string | undefined) => s !== undefined && s.length > NODE_TRACE_TEXT_LIMIT ? `${s.slice(0, NODE_TRACE_TEXT_LIMIT)}… [cut]` : s;
+/**
+ * The record a workflow node keeps (`lastAiAgentRun`): the same record, trace texts shortened so the canvas file stays
+ * small. UI-173: `fullRun` names the file that keeps the full record of this run (Copy reads it); `trimmed` says
+ * something was shortened.
+ */
+export function compactAiAgentRecordForNode(rec: IAiAgentRunRecord, fullRun?: { readonly file: string; readonly id: string }): IAiAgentRunRecord {
+	let trimmed = rec.trace.length > NODE_TRACE_MAX;
+	const cut = (s: string | undefined) => {
+		if (s !== undefined && s.length > NODE_TRACE_TEXT_LIMIT) {
+			trimmed = true;
+			return `${s.slice(0, NODE_TRACE_TEXT_LIMIT)}${NODE_CUT_MARK}`;
+		}
+		return s;
+	};
 	const trace = rec.trace.slice(-NODE_TRACE_MAX).map(t => ({ ...t, ...(t.args !== undefined ? { args: cut(t.args) } : {}), ...(t.text !== undefined ? { text: cut(t.text) } : {}) }));
-	return { ...rec, trace };
+	const { fullRun: _f, trimmed: _t, ...rest } = rec;
+	return { ...rest, trace, ...(fullRun ? { fullRun } : {}), ...(trimmed ? { trimmed: true } : {}) };
+}
+
+const NODE_CUT_MARK = '… [cut]';
+
+/** UI-173: the folder (inside the workflow ticket's `.agents`) that keeps the full record of each AI Agent node's last run. */
+export const AI_AGENT_NODE_RUNS_DIR = 'ai_agent_runs';
+
+/** UI-173: the file name of a node card's full run record (one per node and card: the last run only). */
+export function nodeFullRunFileName(nodeId: string, cardId: string): string {
+	const safe = (v: string) => v.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 80) || 'x';
+	return `${safe(nodeId)}-${safe(cardId)}.json`;
+}
+
+/** UI-173: whether a path may be a node's full run file (only those are read, never another file the canvas names). */
+export function isNodeFullRunFile(file: string): boolean {
+	return /[/\\]\.agents[/\\]ai_agent_runs[/\\][A-Za-z0-9_-]+\.json$/.test(file);
+}
+
+/** UI-173: what the copies say when only the shortened node record is left. */
+export const NODE_TRIMMED_NOTE = 'Note: the full steps of this run are no longer stored, so step texts longer than 1000 characters were trimmed (they end with "… [cut]").';
+
+/**
+ * UI-173: the record a node's Copy / Copy all steps use: the full record of the same run from its file (`fileText`,
+ * matched by run id), else the node record with a note when it was trimmed.
+ */
+export function fullAiAgentRunForNode(nodeRec: IAiAgentRunRecord, fileText: string | undefined): { readonly record: IAiAgentRunRecord; readonly note?: string } {
+	if (nodeRec.fullRun && fileText) {
+		try {
+			const obj = JSON.parse(fileText);
+			const full = pickAiAgentRunRecord(obj);
+			if (full && obj.runId === nodeRec.fullRun.id) {
+				return { record: full };
+			}
+		} catch {
+			// the file is broken: the node record
+		}
+	}
+	return { record: nodeRec, ...(nodeRec.trimmed ? { note: NODE_TRIMMED_NOTE } : {}) };
+}
+
+/** UI-173: the text of a node's full run file. */
+export function nodeFullRunFileText(rec: IAiAgentRunRecord, runId: string): string {
+	return JSON.stringify({ runId, ...rec }, undefined, 1);
+}
+
+/** UI-173: whether a step of a node record was shortened there. */
+export function isTrimmedStep(t: IAiAgentTraceEntry): boolean {
+	return !!(t.text?.endsWith(NODE_CUT_MARK) || t.args?.endsWith(NODE_CUT_MARK));
 }
 
 /** Run-state values of a workflow node component (the ones the runtime writes). */

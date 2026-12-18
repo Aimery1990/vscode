@@ -85,12 +85,12 @@ import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
 import { IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
-import { aiAgentRunOfNode, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
+import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
 import { renderUndefinedVariablesWarning } from './undefinedVariablesWarning.js';
 import { addVariablesToInputs, findUndefinedCardVariables, ICardUndefinedVariables, inputCandidateNames, usedByMap } from '../common/selfContainedInputs.js';
-import { AI_AGENT_CONFIG_KEYS, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, IAiAgentRunRecord, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL, isCardMemoryOn } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { AI_PRESS_SETTING_HINT, AI_PRESS_SETTING_LABEL, DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
@@ -630,6 +630,23 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	/** UI-73: the one small "Manage Credentials" text link of a section (top-right). */
 	private _manageCredentialsLink(): HTMLButtonElement {
 		return createManageCredentialsLink(getActiveDocument(), this._commandService);
+	}
+
+	/**
+	 * UI-173: the full record of a node's AI Agent run (the file the node record names, only an `.agents/ai_agent_runs`
+	 * file), else the node record with a note that it was trimmed.
+	 */
+	private async _loadNodeFullAiAgentRun(nodeRec: IAiAgentRunRecord): Promise<{ readonly record: IAiAgentRunRecord; readonly note?: string }> {
+		let text: string | undefined;
+		if (nodeRec.fullRun && isNodeFullRunFile(nodeRec.fullRun.file)) {
+			try {
+				const fileService = this._instantiationService.invokeFunction(accessor => accessor.get(IFileService));
+				text = (await fileService.readFile(URI.file(nodeRec.fullRun.file))).value.toString();
+			} catch {
+				text = undefined;
+			}
+		}
+		return fullAiAgentRunForNode(nodeRec, text);
 	}
 
 	private _syncDraft(immediate: boolean = false): void {
@@ -4461,7 +4478,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					renderAiAgentRunView(agentOutPanel, {
 						running: false, maxSteps: Number(field.agentMaxSteps) || 20, trace: [], notices: [],
 						record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed,
-						emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'], title: field.label || field.id
+						emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'], title: field.label || field.id,
+						// UI-173: Copy / Copy all steps copy the full steps of the run (its file), not the node's shortened ones
+						...(nodeAgentRun ? { loadFull: () => this._loadNodeFullAiAgentRun(nodeAgentRun.record) } : {})
 					}, text => {
 						this._clipboardService.writeText(text);
 						this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });

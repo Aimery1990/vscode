@@ -14,7 +14,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
-import { aiAgentRunStatus, formatAiAgentLog, formatAiAgentStep, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
+import { aiAgentRunStatus, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { createModelPickerField } from './modelPickerField.js';
 
@@ -593,6 +593,11 @@ export interface IAiAgentRunViewState {
 	readonly emptyHint?: string;
 	/** CI-168: the card title (first line of Copy log). */
 	readonly title?: string;
+	/**
+	 * UI-173: a workflow node: the full record of the shown run (its file), or the node record with a note that it was
+	 * trimmed. Copy and Copy all steps use it, so they copy the full steps although the node keeps shortened ones.
+	 */
+	readonly loadFull?: () => Promise<{ readonly record: IAiAgentRunRecord; readonly note?: string }>;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -869,10 +874,21 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			// clicking it never opens or closes the list
 			const copyAll = append(stepsSummary, accButton('Copy all steps', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-copy-log ai-agent-copy-all-steps', attrs: { title: 'Copy the whole run: every step with its arguments and full result', 'aria-label': 'Copy all steps' } })) as HTMLButtonElement;
 			copyAll.style.flex = 'none';
-			copyAll.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(state.logText && !rec.trace.length ? state.logText : formatAiAgentLog(rec, state.title)); flashCopied(copyAll); };
+			copyAll.onclick = ev => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (state.logText && !rec.trace.length) {
+					onCopy(state.logText);
+				} else if (state.loadFull) {
+					void state.loadFull().then(full => onCopy(formatAiAgentLog(full.record, state.title, full.note)));
+				} else {
+					onCopy(formatAiAgentLog(rec, state.title));
+				}
+				flashCopied(copyAll);
+			};
 		}
 		const list = append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
-		for (const t of trace) {
+		for (const [index, t] of trace.entries()) {
 			const head = stepTitle(t);
 			const item = append(list, $('details.ai-agent-step', { 'data-kind': t.kind })) as HTMLDetailsElement;
 			const summary = append(item, $('summary', { style: 'cursor: pointer; font-size: 12px; display: flex; gap: 6px; align-items: center;' }));
@@ -885,7 +901,22 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			// the same width for "Copy" and "Copied", so the buttons stay lined up
 			rowCopy.style.cssText += 'flex: none; min-width: 76px;';
 			rowCopy.onmousedown = ev => ev.stopPropagation();
-			rowCopy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(formatAiAgentStep(t)); flashCopied(rowCopy); };
+			rowCopy.onclick = ev => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (state.loadFull && !state.running) {
+					// UI-173: the same step of the full record (a node keeps the last steps; they line up from the end)
+					const shown = trace.length;
+					void state.loadFull().then(full => {
+						const at = full.record.trace.length - shown + index;
+						const step = full.record.trace[at] ?? t;
+						onCopy(full.note && isTrimmedStep(step) ? `${formatAiAgentStep(step)}\n\n${full.note}` : formatAiAgentStep(step));
+					});
+				} else {
+					onCopy(formatAiAgentStep(t));
+				}
+				flashCopied(rowCopy);
+			};
 			const body = append(item, $('div', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px 14px;' }));
 			if (t.args) {
 				append(body, $('div', { style: LABEL_STYLE }, 'Arguments'));

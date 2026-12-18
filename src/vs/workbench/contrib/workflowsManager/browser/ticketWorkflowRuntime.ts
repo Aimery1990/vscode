@@ -62,7 +62,7 @@ import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, create
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { aiAgentAllowedFolders, buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
-import { compactAiAgentRecordForNode } from '../../aiAgent/common/aiAgentOutput.js';
+import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
@@ -4479,7 +4479,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const changeLines = (agentRun.record.changes ?? []).map(ch => `Changed · ${ch.kind} ${ch.id}${ch.title ? ` "${ch.title}"` : ''}${ch.what ? `: ${ch.what}` : ''}`);
 					field.lastExecutionLog = [`>>> AI Agent "${fieldLabel}": ${summarizeAiAgentRun(agentRun.record)}`, ...traceLines, ...changeLines, ...agentRun.record.notices.map(n => `Note: ${n}`), '', typeof agentRun.output === 'string' ? agentRun.output : JSON.stringify(agentRun.output, null, 2)].join('\n');
 					// CI-168: the run record, shown in the node's component settings (Output area)
-					field.lastAiAgentRun = compactAiAgentRecordForNode(agentRun.record);
+					// UI-173: the full record goes to a file next to the workflow, so Copy in the node settings copies all of it
+					field.lastAiAgentRun = compactAiAgentRecordForNode(agentRun.record, await this._writeNodeFullAiAgentRun(wsUri, humanDecisionContext?.workflowNodeId, field.id || fieldLabel, agentRun.record));
 					stepDetails = aiAgentStepDetails(agentRun.record);
 					if (agentRun.error) {
 						stepDetails.error = agentRun.error;
@@ -6742,6 +6743,29 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const ticketValue = buildAiAgentTicketValue(ticketConfig, record);
 		const failed = record.stopReason !== 'done';
 		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
+	}
+
+	/**
+	 * UI-173: writes the full record of an AI Agent node's run to `<workflow ticket>/.agents/ai_agent_runs/<node>-<card>.json`
+	 * (the last run only, replaced each run) and returns where, for the node record; undefined when it cannot be written.
+	 */
+	private async _writeNodeFullAiAgentRun(workflowUri: URI, nodeId: string | undefined, cardId: string, record: IAiAgentRunRecord): Promise<{ file: string; id: string } | undefined> {
+		if (!nodeId || workflowUri.scheme !== 'file') {
+			return undefined;
+		}
+		try {
+			let folder = /\.(json|workflow)$/i.test(workflowUri.path) ? URI.joinPath(workflowUri, '..') : workflowUri;
+			if (!folder.path.endsWith('/.agents')) {
+				folder = URI.joinPath(folder, '.agents');
+			}
+			const file = URI.joinPath(folder, AI_AGENT_NODE_RUNS_DIR, nodeFullRunFileName(nodeId, cardId));
+			const id = generateUuid();
+			await this.fileService.writeFile(file, VSBuffer.fromString(nodeFullRunFileText(record, id)));
+			return { file: file.fsPath, id };
+		} catch (err) {
+			this.logService.warn(`[TicketWorkflowRuntime] Could not keep the full AI Agent run of node ${nodeId}: ${err instanceof Error ? err.message : String(err)}`);
+			return undefined;
+		}
 	}
 
 	/**

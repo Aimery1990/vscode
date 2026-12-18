@@ -7,6 +7,7 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { failedAiAgentRunRecord, IAiAgentRunRecord } from '../../../aiAgent/common/aiAgentConfig.js';
 import { renderAiAgentRunView } from '../../browser/aiAgentComponentView.js';
+import { compactAiAgentRecordForNode, NODE_TRIMMED_NOTE } from '../../../aiAgent/common/aiAgentOutput.js';
 
 /*
  * UI-173 (ANYAG-0840): the AI Agent card's Steps: each row has Copy (the step's full text) and "Copy all steps" (the
@@ -54,5 +55,25 @@ suite('UI-173 AI Agent Steps copy (view)', () => {
 		} finally {
 			el.remove();
 		}
+	});
+
+	test('workflow node: Copy and Copy all steps copy the full record (loadFull), or the trimmed one with the note', async () => {
+		const run = async (full: IAiAgentRunRecord, note?: string) => {
+			const el = mainWindow.document.createElement('div');
+			const copied: string[] = [];
+			const nodeRec = compactAiAgentRecordForNode(rec);
+			renderAiAgentRunView(el, { running: false, maxSteps: 20, trace: [], notices: [], record: nodeRec, title: 'Node Card', loadFull: async () => ({ record: full, ...(note ? { note } : {}) }) }, t => copied.push(t));
+			(el.querySelectorAll('.ai-agent-step-copy')[1] as HTMLButtonElement).click();
+			(el.querySelector('.ai-agent-copy-all-steps') as HTMLButtonElement).click();
+			await new Promise(r => setTimeout(r, 0));
+			return copied;
+		};
+		const [row, all] = await run(rec);
+		assert.ok(row.endsWith(LONG), 'the row copies the full result although the node shows 1000 characters');
+		assert.ok(all.includes(LONG));
+		const trimmed = compactAiAgentRecordForNode(rec);
+		const [row2, all2] = await run(trimmed, NODE_TRIMMED_NOTE);
+		assert.ok(row2.endsWith(`\n\n${NODE_TRIMMED_NOTE}`) && !row2.includes(LONG));
+		assert.strictEqual(all2.split('\n')[2], NODE_TRIMMED_NOTE);
 	});
 });

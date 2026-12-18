@@ -4,8 +4,8 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { AI_AGENT_TOOL_RESULT_LIMIT, AI_AGENT_TRACE_BUDGET, AI_AGENT_TRACE_RESULT_LIMIT, failedAiAgentRunRecord, IAiAgentRunRecord, IAiAgentTraceEntry, traceTextLimit } from '../../common/aiAgentConfig.js';
-import { formatAiAgentLog, formatAiAgentStep } from '../../common/aiAgentOutput.js';
+import { AI_AGENT_TOOL_RESULT_LIMIT, AI_AGENT_TRACE_BUDGET, AI_AGENT_TRACE_RESULT_LIMIT, failedAiAgentRunRecord, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord, traceTextLimit } from '../../common/aiAgentConfig.js';
+import { compactAiAgentRecordForNode, formatAiAgentLog, formatAiAgentStep, fullAiAgentRunForNode, isNodeFullRunFile, isTrimmedStep, nodeFullRunFileName, nodeFullRunFileText, NODE_TRIMMED_NOTE } from '../../common/aiAgentOutput.js';
 
 /*
  * UI-173 (ANYAG-0840): the AI Agent card's steps: Copy on each step row copies the step's complete text; "Copy all
@@ -57,9 +57,44 @@ suite('UI-173 AI Agent step copy', () => {
 	});
 
 	test('the trace keeps texts as the model saw them up to the budget, then 2 KB', () => {
-		assert.strictEqual(traceTextLimit(0), AI_AGENT_TOOL_RESULT_LIMIT);
-		assert.strictEqual(traceTextLimit(AI_AGENT_TRACE_BUDGET - 1), AI_AGENT_TOOL_RESULT_LIMIT);
+		assert.strictEqual(traceTextLimit(0), AI_AGENT_TOOL_RESULT_LIMIT + AI_AGENT_TRACE_RESULT_LIMIT, 'what the model saw, with its cut note');
+		assert.strictEqual(traceTextLimit(AI_AGENT_TRACE_BUDGET - 1), AI_AGENT_TOOL_RESULT_LIMIT + AI_AGENT_TRACE_RESULT_LIMIT);
 		assert.strictEqual(traceTextLimit(AI_AGENT_TRACE_BUDGET), AI_AGENT_TRACE_RESULT_LIMIT);
 		assert.ok(AI_AGENT_TRACE_BUDGET <= 200000, 'the ticket value stays small');
+	});
+
+	test('workflow node: the node record stays small, names the full run file; Copy reads the full record from it', () => {
+		const full = rec();
+		const ref = { file: '/ws/WF-0001/.agents/ai_agent_runs/n1-a1.json', id: 'run-1' };
+		const node = compactAiAgentRecordForNode(full, ref);
+		assert.ok(node.trace[1].text!.length < 1100 && node.trimmed === true, 'the node keeps 1000 characters');
+		const back = pickAiAgentRunRecord(JSON.parse(JSON.stringify(node)))!;
+		assert.deepStrictEqual(back.fullRun, ref);
+		assert.strictEqual(back.trimmed, true);
+		// the file of the same run: the full record, no note
+		const got = fullAiAgentRunForNode(back, nodeFullRunFileText(full, 'run-1'));
+		assert.strictEqual(got.note, undefined);
+		assert.ok(formatAiAgentLog(got.record, 'A').includes(LONG));
+		// the file is gone, broken or of another run: the node record, with the note in the copies
+		for (const text of [undefined, '{oops', nodeFullRunFileText(full, 'run-OLD')]) {
+			const fb = fullAiAgentRunForNode(back, text);
+			assert.strictEqual(fb.note, NODE_TRIMMED_NOTE);
+			assert.strictEqual(fb.record.trace[1].text, node.trace[1].text);
+			assert.ok(formatAiAgentLog(fb.record, 'A', fb.note).split('\n')[2] === NODE_TRIMMED_NOTE);
+			assert.ok(isTrimmedStep(fb.record.trace[1]) && !isTrimmedStep(fb.record.trace[2]));
+		}
+		// nothing shortened: no note needed
+		const small = compactAiAgentRecordForNode(rec({ trace: [trace[2]] }));
+		assert.strictEqual(small.trimmed, undefined);
+		assert.strictEqual(fullAiAgentRunForNode(small, undefined).note, undefined);
+	});
+
+	test('workflow node: only .agents/ai_agent_runs JSON files are read; file names are safe', () => {
+		assert.strictEqual(nodeFullRunFileName('node 1/../x', 'Agent:A'), 'node_1_x-Agent_A.json');
+		assert.ok(isNodeFullRunFile('/ws/WF-0001/.agents/ai_agent_runs/n1-a1.json'));
+		assert.ok(isNodeFullRunFile('C:\\ws\\WF\\.agents\\ai_agent_runs\\n1-a1.json'));
+		assert.ok(!isNodeFullRunFile('/Users/u/.ssh/id_rsa'));
+		assert.ok(!isNodeFullRunFile('/ws/.agents/ai_agent_runs/../../secret.json'));
+		assert.ok(!isNodeFullRunFile('/ws/.agents/ai_agent_runs/n1.txt'));
 	});
 });
