@@ -393,6 +393,15 @@ suite('CI-193 model routing', () => {
 		// the user's own Fast model of the key is the one used
 		const own = await runCard({}, routedScript, {}, [{ ...creds[0], cachedModels: [STRONG, FAST, 'other-mini'], fastModel: 'other-mini' }]);
 		assert.deepStrictEqual(Object.keys(own.record.usage.byModel ?? {}), [STRONG, 'other-mini']);
+		// no model picked on the card: the key's Strong model (here the user's own) while the switch is on; off: as before (the Default Model)
+		const strongKey = [{ ...creds[0], cachedModels: [STRONG, FAST, 'other-max'], strongModel: 'other-max' }];
+		const noModelOn = await runCard({ targetModel: undefined }, () => ({ text: 'done' }), {}, strongKey);
+		assert.deepStrictEqual(noModelOn.transport.requests.map(modelOf), ['other-max']);
+		assert.strictEqual(noModelOn.record.model, 'other-max');
+		const noModelOff = await runCard({ targetModel: undefined, agentAutoModel: false }, () => ({ text: 'done' }), {}, strongKey);
+		assert.deepStrictEqual(noModelOff.transport.requests.map(modelOf), [STRONG]);
+		const noModelDefault = await runCard({ targetModel: undefined }, () => ({ text: 'done' }));
+		assert.deepStrictEqual(noModelDefault.transport.requests.map(modelOf), [STRONG], 'the Default Model of the key is its Strong model by rule');
 		const routing = agentRoutingFor({ providerId: 'custom-openai', model: STRONG, apiKey: KEY }, creds[0], true, undefined);
 		assert.deepStrictEqual([routing.active, routing.providerFor('agent.explore').model, routing.providerFor('agent.main').model, routing.providerFor('agent.explore').apiKey], [true, FAST, STRONG, KEY]);
 	});

@@ -2500,6 +2500,10 @@ Streaming & Markdown Output Styles
 	color: var(--vscode-badge-foreground);
 }
 
+.centered-chat-model-picker-btn.auto-model > .codicon-hubot {
+	display: none;
+}
+
 .centered-chat-auto-model {
 	display: flex;
 	flex-direction: column;

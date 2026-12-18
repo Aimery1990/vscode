@@ -512,9 +512,9 @@ export class AccountManagementDialog extends Disposable {
 		tierRow('strong', STRONG_MODEL_LABEL, `${STRONG_MODEL_HELP} A model picked on a card or in Agent Central is used for this work instead.`, tiers.strong, tiers.strongIsDefault, tiers.defaults.strong);
 		const noOp = routingNoOpReason({ auto: isAutoModelOn(this._storageService), selectedModel: tiers.strong ?? '', tiers, models });
 		if (noOp) {
-			append(box, $('div.aas-desc.aas-tier-noop', { role: 'note' }, noOp));
+			append(box, $('div.aas-desc.aas-tier-noop', { role: 'note', style: 'padding: 8px 16px 0;' }, noOp));
 		}
-		const rules = append(box, $<HTMLDetailsElement>('details.aas-tier-rules'));
+		const rules = append(box, $<HTMLDetailsElement>('details.aas-tier-rules', { style: 'padding: 8px 16px 10px;' }));
 		append(rules, $('summary.aas-desc', { style: 'cursor: pointer;' }, 'How the defaults are chosen'));
 		for (const line of TIER_DEFAULT_RULES) {
 			append(rules, $('div.aas-desc', undefined, line));

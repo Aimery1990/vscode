@@ -49,13 +49,15 @@ export interface IAiAgentModelChoice {
 	readonly fastModel?: string;
 	/** CI-193: the Default Model's ID when it belongs to this key (the model of a card set to "Default model"). */
 	readonly defaultModelId?: string;
+	/** CI-193: the key's Strong model (the model of a card that picked this key but no model, while the switch is on). */
+	readonly strongModel?: string;
 }
 
 /** CI-193: the model choice of a key for the settings form, with its Fast model. */
 export function aiAgentModelChoiceOf(cred: { readonly id: string; readonly name: string; readonly providerId: string; readonly cachedModels?: string[]; readonly fastModel?: string; readonly strongModel?: string }, defaultModel: { readonly providerId: string; readonly modelId: string; readonly credentialId?: string } | undefined): IAiAgentModelChoice {
 	const defaultModelId = defaultModel && defaultModel.providerId === cred.providerId && (!defaultModel.credentialId || defaultModel.credentialId === cred.id) ? defaultModel.modelId : undefined;
-	const fast = tierModelsOf(cred, defaultModelId).fast;
-	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(fast ? { fastModel: fast } : {}), ...(defaultModelId ? { defaultModelId } : {}) };
+	const tiers = tierModelsOf(cred, defaultModelId);
+	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(tiers.fast ? { fastModel: tiers.fast } : {}), ...(tiers.strong ? { strongModel: tiers.strong } : {}), ...(defaultModelId ? { defaultModelId } : {}) };
 }
 
 export interface IAiAgentConfigFormOptions {
@@ -229,8 +231,13 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	function refreshAutoModel(): void {
 		const choices = options.modelChoices ?? [];
 		const credId = config.targetCredentialId ?? fb.targetCredentialId;
-		const choice = credId ? choices.find(c => c.credentialId === credId) : choices.find(c => c.defaultModelId);
-		const selected = (credId ? (config.targetModel ?? fb.targetModel ?? choice?.models[0]) : choice?.defaultModelId) ?? '';
+		const provider = config.targetProvider ?? fb.targetProvider;
+		// the key that runs: the card's credential; else the provider's key (the Default Model's first); else the Default Model's key
+		const choice = credId ? choices.find(c => c.credentialId === credId)
+			: provider ? (choices.find(c => c.providerId === provider && c.defaultModelId) ?? choices.find(c => c.providerId === provider))
+				: choices.find(c => c.defaultModelId);
+		// no model picked: the Default Model of the key, else (switch on) the key's Strong model, else its first model
+		const selected = (credId || provider ? (config.targetModel ?? fb.targetModel ?? choice?.defaultModelId ?? (autoOn() ? choice?.strongModel : undefined) ?? choice?.models[0]) : choice?.defaultModelId) ?? '';
 		if (!choice) {
 			autoStatus.textContent = autoOn() ? 'The Fast model comes from the key of the model that runs (Settings > AI LLM Providers).' : '';
 			autoStatus.removeAttribute('data-fast-model');
@@ -889,7 +896,8 @@ function flashCopied(btn: HTMLButtonElement): void {
 function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
 	if (t.sub) {
 		// CI-193: a helper's step: the row shows the model as a pill, the title what it did
-		return { text: t.kind === 'tool' ? `Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}` : t.kind === 'notice' ? `Note: ${t.text}` : `Said: ${(t.text || '').replace(/\s+/g, ' ').slice(0, 120)}`, blocked: false };
+		const what = t.kind === 'tool' ? `Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}` : t.kind === 'notice' ? `Note: ${t.text}` : `Said: ${(t.text || '').replace(/\s+/g, ' ').slice(0, 120)}`;
+		return { text: `Helper step ${t.sub.step} · ${what}`, blocked: false };
 	}
 	switch (t.kind) {
 		case 'tool': return { text: `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}`, blocked: false };
@@ -1025,7 +1033,7 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 				item.classList.add('ai-agent-sub-step');
 				item.setAttribute('data-sub-model', t.sub.model);
 				item.style.marginLeft = '18px';
-				const pill = append(summary, accPill(subStepLabel(t.sub), 'neutral', Codicon.search));
+				const pill = append(summary, accPill(t.sub.model, 'neutral', Codicon.search, { title: `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
 				pill.classList.add('ai-agent-sub-step-model');
 				pill.style.flex = 'none';
 			}

@@ -8,7 +8,7 @@ import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, IModelPickContext, routingNoOpReason
 /*
  * CI-193 (ANYAG-0849): the switch "Choose the model automatically by task" in Agent Central's model area: a row at the
  * bottom of the model list (the switch, its help and one line on which model does what now) and a small "Auto" mark on
- * the model button while it is on and there is a Fast model to route to. The switch is the app-wide one (the same as in
+ * the model button (in the place of its icon) while it is on and there is a Fast model to route to. The switch is the app-wide one (the same as in
  * Settings > AI LLM Providers).
  */
 
@@ -26,8 +26,8 @@ export interface IAutoModelControl {
 
 export function createAutoModelControl(dropdown: HTMLElement, pickerButton: HTMLElement, host: IAutoModelControlHost): IAutoModelControl {
 	const mark = $('span.centered-chat-auto-model-mark', { title: AUTO_MODEL_LABEL }, 'Auto');
-	// before the chevron of the button
-	pickerButton.insertBefore(mark, pickerButton.lastElementChild);
+	// in the place of the button's model icon (so the model name keeps its room)
+	pickerButton.insertBefore(mark, pickerButton.firstElementChild);
 	mark.style.display = 'none';
 
 	const box = append(dropdown, $('.centered-chat-auto-model'));
@@ -53,6 +53,7 @@ export function createAutoModelControl(dropdown: HTMLElement, pickerButton: HTML
 		status.dataset.fastModel = ctx?.tiers.fast ?? '';
 		status.dataset.active = String(active);
 		mark.style.display = active ? '' : 'none';
+		pickerButton.classList.toggle('auto-model', active);
 		mark.title = ctx ? `${AUTO_MODEL_LABEL}: ${routingStatusLine(ctx)}` : AUTO_MODEL_LABEL;
 	};
 	check.onchange = () => {

@@ -26,7 +26,8 @@ import { runAgentLoop } from './agentLoopEngine.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 // CI-193: model routing (the Fast model for look-ups and notes) and the anyagent_explore helper
-import { agentRoutingFor } from './agentModelRouting.js';
+import { agentRoutingFor, defaultModelIdOf } from './agentModelRouting.js';
+import { tierModelsOf } from '../common/modelRouting.js';
 import { runExplore } from './exploreRunner.js';
 import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
@@ -265,6 +266,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		// CI-193: anyagent_explore is given below, only when the model is chosen automatically
 		const toolData = [...allowed].filter(id => id !== EXPLORE_TOOL).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
 		const tools: IAgentLoopTool[] = toolData.map(t => ({ name: t.id, description: t.modelDescription || t.userDescription || t.displayName, inputSchema: t.inputSchema || { type: 'object', properties: {} } }));
+		if (!c.targetModel?.trim() && c.agentAutoModel) {
+			// CI-193: no model picked on the card: the key's Strong model does the strong work (the Default Model when it
+			// belongs to the key, so nothing changes for such cards; switch off: the model as before)
+			const strong = tierModelsOf(model.credential, defaultModelIdOf(model.credential, deps.credentials.getDefaultModel())).strong;
+			if (strong && strong !== model.provider.model) {
+				model = { ...model, provider: { ...model.provider, model: strong } };
+			}
+		}
 		// CI-193: which model does what in this run (the card's switch, the key's Fast model)
 		const routing = agentRoutingFor(model.provider, model.credential, c.agentAutoModel, deps.credentials.getDefaultModel());
 		const exploreToolIds = exploreToolSubset(tools.map(t => t.name));
