@@ -317,6 +317,7 @@ suite('CI-191 long agent runs', () => {
 			{ kind: 'tool', tool: 'anyagent_read_file', args: '{"path":"src/b.ts"}' },
 			{ kind: 'tool', tool: 'anyagent_run_command', args: '{"command":"grep -rn foo src"}' },
 			{ kind: 'tool', tool: 'anyagent_search_files', args: '{"query":"foo"}' },
+			{ kind: 'tool', tool: 'anyagent_write_file', args: '{"path":"notes.md"}' },
 			{ kind: 'thinking' }
 		];
 		const text = whatWasDone(trace, [{ kind: 'file_created', id: '/p/notes.md', title: 'notes.md', open: 'file', target: '/p/notes.md', tool: 'anyagent_write_file' }]);
