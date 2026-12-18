@@ -9,9 +9,10 @@ import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS
  * CI-167 (ANYAG-0744): what an AI Agent card's goal and rules ask it to do, compared with what its ticked permissions
  * (agentTools) and its change scope (agentScope) allow. Used by
  * - anyagent_edit_workflow / anyagent_get_workflow (a warning per card, with the exact fix),
- * - the card's settings form (the same warning on the card),
- * - the card run (a goal that asks to create / change / delete / run something and no such call succeeded = the card
- *   FAILED, see goalChangeNotDone).
+ * - the card's settings form (the same warning on the card, as a hint: CI-195, the text may only describe a feature).
+ * CI-195 (ANYAG-0855): a run is never failed from this reading of the text (a goal that described a feature with "make
+ * a ticket" in it failed a correct run); the run fails only when the agent calls report_goal_not_reached, a limit or
+ * error stops it, or its JSON answer does not match.
  *
  * How the text is read (a documented heuristic, kept deliberately narrow so that a warning is rarely wrong):
  * 1. a tool name in the text (e.g. CREATE_TICKETS, anyagent_create_ticket) needs the permission that holds the tool;
@@ -24,8 +25,7 @@ import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS
  * 3. a match right after a negation (not, never, don't, without, no, and the Chinese ones) does not count;
  * 4. card type names written as if they were tools (create_tickets, run_tickets / RUN_TICKETS, http_request,
  *    sub_workflow, button_group, ...) are reported: an AI Agent cannot use cards.
- * A conditional sentence ("if needed, create a ticket") still needs the permission (warning), but does not fail a run
- * that did not do it (goalChangeNotDone).
+ * A conditional sentence ("if needed, create a ticket") still needs the permission (warning).
  */
 
 export interface IAiAgentNeed {
@@ -334,7 +334,8 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 			const need = needs.find(n => n.permission === id);
 			return `"${permissionById(id)?.label ?? id}"${need ? ` (the text says "${need.because}")` : ''}`;
 		});
-		parts.push(`AI Agent card '${cardTitle}' is asked to do something it is not allowed to do: it needs ${why.join(', ')}, which ${missing.length === 1 ? 'is' : 'are'} not ticked, so the agent does not get those tools and the card fails when it runs.`);
+		// CI-195: a guess from the words (the text may only describe a feature): say "may need", never "fails"
+		parts.push(`AI Agent card '${cardTitle}' may need ${why.join(', ')}, which ${missing.length === 1 ? 'is' : 'are'} not ticked: if the agent itself must do that, it does not get the tools for it. If the text only describes it, ignore this.`);
 	}
 	for (const c of cardNames) {
 		parts.push(`'${cardTitle}' names ${c.name} as if it were a tool: ${c.instead}.`);
@@ -365,7 +366,9 @@ function permissionWarningText(goal: string, rules: string, missing: readonly Ai
 	const steps: string[] = [];
 	if (missing.length > 0) {
 		// which text asks for it: the goal (or both), else the rules
-		const inGoal = new Set<AiAgentPermissionId>([...aiAgentNeededPermissions(goal).map(n => n.permission), ...aiAgentCardNameUses(goal).flatMap(c => c.permission ? [c.permission] : [])]);
+		const goalNeeds = aiAgentNeededPermissions(goal);
+		const ruleNeeds = aiAgentNeededPermissions(rules);
+		const inGoal = new Set<AiAgentPermissionId>([...goalNeeds.map(n => n.permission), ...aiAgentCardNameUses(goal).flatMap(c => c.permission ? [c.permission] : [])]);
 		const fromGoal = missing.filter(id => inGoal.has(id));
 		const fromRules = missing.filter(id => !inGoal.has(id));
 		for (const [who, ids] of [['The goal', fromGoal], ['The rules', fromRules]] as const) {
@@ -373,10 +376,12 @@ function permissionWarningText(goal: string, rules: string, missing: readonly Ai
 				continue;
 			}
 			const labels = ids.map(id => `"${permissionById(id)?.label ?? id}"`);
-			problems.push(`${who} ${who === 'The goal' ? 'asks' : 'ask'} it to ${listWords(ids.map(id => PERMISSION_VERBS[id] ?? id))}, but ${listWords(labels)} ${ids.length === 1 ? 'is' : 'are'} not ticked.`);
+			// CI-195: a hint, not a verdict: the words may only describe a feature ("a menu item Make ticket")
+			const quote = ids.map(id => (who === 'The goal' ? goalNeeds : ruleNeeds).find(n => n.permission === id)?.because).find(Boolean);
+			problems.push(`${who} may ask it to ${listWords(ids.map(id => PERMISSION_VERBS[id] ?? id))}${quote ? ` ("${quote}")` : ''}, but ${listWords(labels)} ${ids.length === 1 ? 'is' : 'are'} not ticked.`);
 		}
 		const labels = missing.map(id => `"${permissionById(id)?.label ?? id}"`);
-		steps.push(`Under "Tools the agent may use", tick ${listWords(labels)}.`);
+		steps.push(`If the agent itself must do that, tick ${listWords(labels)} under "Tools the agent may use". If the text only describes it, ignore this hint.`);
 	}
 	if (scopeFix) {
 		problems.push(`In a workflow step the agent has no ticket of its own, so it can change tickets only when "Tickets the agent may change" is "${SCOPE_WORDS[scopeFix]}". Now it is "${SCOPE_WORDS[scope]}".`);
@@ -387,8 +392,8 @@ function permissionWarningText(goal: string, rules: string, missing: readonly Ai
 		problems.push(`The text names ${c.name}, which is ${plain.card}, not something the agent can use.`);
 		steps.push(`Change the text that names ${c.name}: ${plain.instead}.`);
 	}
-	const title = missing.length > 1 ? 'This agent is missing permissions'
-		: missing.length === 1 ? 'This agent is missing a permission'
+	const title = missing.length > 1 ? 'This agent may need more permissions'
+		: missing.length === 1 ? 'This agent may need a permission'
 			: scopeFix ? 'This agent cannot change tickets here'
 				: 'The goal names a card as if it were a tool';
 	const fixButton = missing.length > 0 && scopeFix ? 'Tick the missing permissions and set Whole workspace'
@@ -396,33 +401,6 @@ function permissionWarningText(goal: string, rules: string, missing: readonly Ai
 			: scopeFix ? 'Set Whole workspace' : undefined;
 	const tip = missing.includes('tickets.create') ? 'Tip: to make a document ticket from a template, a Create Tickets card is simpler than an AI Agent. An AI Prompt card before it can write the text.' : undefined;
 	return { title, problems, steps, ...(tip ? { tip } : {}), ...(fixButton ? { fixButton } : {}) };
-}
-
-/**
- * CI-167: after a run, whether the goal asked to create / change / delete / run something and no call of that kind
- * succeeded. Returns the plain sentence of the failure, or undefined. Conditional sentences ("if needed ...") do not count.
- * `succeeded`: the tool IDs of the calls that ran and succeeded in this run.
- */
-export function goalChangeNotDone(goal: string, instructions: string, succeeded: readonly string[]): string | undefined {
-	const needs = aiAgentNeededPermissions(goal, instructions).filter(n => !n.conditional && permissionById(n.permission)?.changes);
-	if (needs.length === 0) {
-		return undefined;
-	}
-	const done = (id: AiAgentPermissionId) => {
-		const tools = id === 'templates.create' || id === 'templates.change'
-			? [TEMPLATE_WRITE_TOOL, ...(permissionById(id)?.tools ?? [])]
-			: permissionById(id)?.tools ?? [];
-		return succeeded.some(t => tools.includes(t));
-	};
-	const notDone = needs.filter(n => !done(n.permission));
-	if (notDone.length === 0) {
-		return undefined;
-	}
-	const words: Record<string, string> = {
-		'tickets.create': 'create a ticket', 'tickets.change': 'change a ticket', 'tickets.delete': 'delete a ticket', 'tickets.run': 'run a ticket or workflow',
-		'templates.create': 'create a template', 'templates.change': 'change a template', 'templates.delete': 'delete a template', 'workspaces.add': 'add a workspace'
-	};
-	return `The AI Agent did not reach its goal: the goal asks it to ${notDone.map(n => words[n.permission] ?? n.permission).join(' and ')} ("${notDone[0].because}"), but no tool call of this run did that.`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

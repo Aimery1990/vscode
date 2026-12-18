@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { aiAgentCardNameUses, aiAgentNeededPermissions, aiAgentPermissionProblem, goalChangeNotDone } from '../../common/aiAgentNeeds.js';
+import { aiAgentCardNameUses, aiAgentNeededPermissions, aiAgentPermissionProblem } from '../../common/aiAgentNeeds.js';
 import { checkAiAgentToolCall, IAiAgentGuardContext, otherWorkspaceProblem, withOwnWorkspace } from '../../common/aiAgentGuard.js';
 import { summarizePermissions } from '../../common/aiAgentToolGroups.js';
 import { checkWorkflowGraph, isFailLinkLabel } from '../../../workflowsManager/common/workflowAiCanvas.js';
@@ -12,7 +12,7 @@ import { canIgnoreError, classifyStepFailure, stepFailureOutcome } from '../../.
 
 /*
  * CI-167 (ANYAG-0744): what an AI Agent card's goal / rules need compared with its permissions (warning with the exact
- * fix), the "goal not reached" check after a run, and the card staying in its own workspace.
+ * fix) and the card staying in its own workspace. CI-195: the words no longer fail a run.
  */
 suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -51,7 +51,9 @@ suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 		assert.deepStrictEqual([...p.missing], ['tickets.create']);
 		assert.strictEqual(p.scopeFix, 'workspace');
 		assert.deepStrictEqual(p.fixSettings, { agentTools: ['tickets.read', 'tickets.create', 'templates.read'], agentScope: 'workspace' });
-		assert.match(p.message, /needs "Create tickets"/);
+		assert.match(p.message, /may need "Create tickets"/);
+		// CI-195: a guess from the words never says the card fails
+		assert.doesNotMatch(p.message, /fails/);
 		assert.match(p.message, /update_card \{"node":"requirements","card":"Create Requirements Specification Ticket","settings":\{"agentTools":\["tickets.read","tickets.create","templates.read"\],"agentScope":"workspace"\}\}/);
 		assert.match(p.message, /Create Tickets card \(type create_tickets/);
 		assert.doesNotMatch(p.message, /[\u{1F300}-\u{1FAFF}]/u);
@@ -86,13 +88,9 @@ suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 		assert.deepStrictEqual(checkWorkflowGraph(canvas).filter(x => x.problem === 'agent_missing_permission'), []);
 	});
 
-	test('goal check after a run: a needed change without a successful call of that kind fails; conditionals do not', () => {
-		assert.match(goalChangeNotDone(demoGoal, demoRules, ['anyagent_list_custom_modules'])!, /^The AI Agent did not reach its goal: the goal asks it to create a ticket \("/);
-		assert.strictEqual(goalChangeNotDone(demoGoal, demoRules, ['anyagent_list_custom_modules', 'CREATE_TICKETS']), undefined);
-		assert.strictEqual(goalChangeNotDone(demoGoal, '', ['anyagent_create_ticket']), undefined);
-		assert.strictEqual(goalChangeNotDone('Summarize the tickets of this workspace.', '', []), undefined);
-		assert.strictEqual(goalChangeNotDone('If a ticket is missing a status, update the ticket.', '', []), undefined);
-		assert.match(goalChangeNotDone('Update the ticket and run the workflow.', '', ['anyagent_update_ticket'])!, /run a ticket or workflow/);
+	test('CI-195: no goal check from the words after a run (goalChangeNotDone removed)', async () => {
+		const mod = await import('../../common/aiAgentNeeds.js') as Record<string, unknown>;
+		assert.strictEqual(mod.goalChangeNotDone, undefined);
 	});
 
 	const ctx = (over: Partial<IAiAgentGuardContext> = {}): IAiAgentGuardContext => ({

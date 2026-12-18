@@ -19,7 +19,6 @@ import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, tokensTowardL
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun } from './codingToolsService.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, withOwnWorkspace } from '../common/aiAgentGuard.js';
-import { goalChangeNotDone } from '../common/aiAgentNeeds.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
@@ -199,7 +198,7 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	}
 	lines.push(`You cannot run this ticket, change your own card ("${input.cardLabel}") or read credential values.`);
 	lines.push('Do the real work with your tools. If the goal asks you to create, change, delete or run something, call the tool that does it; never describe the work in your answer instead of doing it. Never say you created, changed, deleted or ran something unless a tool call for it succeeded in this run (a call that returned an error or "Not run" did nothing). Name tickets, templates and workflows by the real IDs the tool results gave you; never invent an ID. The card itself lists what your tool calls changed, so your answer is a short summary of the result for the people and the later cards that read it.');
-	lines.push(`If you cannot reach the goal (a tool you need is not in your list or was refused, something the goal needs does not exist ...), do not answer as if you were done: call ${GOAL_NOT_REACHED_TOOL} once with the reason in one plain sentence. The card then shows that it failed, so the workflow can take its failure path. A goal that asks you to create, change, delete or run something is not reached until such a tool call succeeded.`);
+	lines.push(`If you cannot reach the goal (a tool you need is not in your list or was refused, something the goal needs does not exist ...), do not answer as if you were done: call ${GOAL_NOT_REACHED_TOOL} once with the reason in one plain sentence. The card then shows that it failed, so the workflow can take its failure path. When the goal asks you yourself to create, change, delete or run something, it is not reached until such a tool call succeeded; a feature the goal only describes, or a later phase you must wait with, is not your task now.`);
 	if (c.agentAnswerFormat === 'json') {
 		lines.push(`Final answer format: JSON. When you are done, call the tool ${SUBMIT_FINAL_ANSWER_TOOL} once with {"answer": <your JSON answer>}${c.agentAnswerSchema.trim() ? `; the answer must match this JSON Schema:\n${c.agentAnswerSchema.trim()}\n` : '. '}If the answer is not accepted, the result says why: fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`);
 	} else {
@@ -273,7 +272,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const tools: IAgentLoopTool[] = toolData.map(t => ({ name: t.id, description: t.modelDescription || t.userDescription || t.displayName, inputSchema: t.inputSchema || { type: 'object', properties: {} } }));
 		if (!c.targetModel?.trim() && c.agentAutoModel) {
 			// CI-193: no model picked on the card: the key's Strong model does the strong work (the Default Model when it
-			// belongs to the key, so nothing changes for such cards; switch off: the model as before)
+			// belongs to the key; CI-195: not when the Default Model is a small one like a flash model, then the key's
+			// big model; switch off: the model as before)
 			const strong = tierModelsOf(model.credential, defaultModelIdOf(model.credential, deps.credentials.getDefaultModel())).strong;
 			if (strong && strong !== model.provider.model) {
 				model = { ...model, provider: { ...model.provider, model: strong } };
@@ -320,8 +320,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		}
 		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview);
 		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
-		/** CI-167: the tools whose calls ran and succeeded in this run (the goal check) and the "not reached" reason. */
-		const succeededTools: string[] = [];
+		/** CI-167: the "not reached" reason the agent gave (report_goal_not_reached). */
 		let notReached: string | undefined;
 		const baseUserMessage = buildAiAgentUserMessage(input.goal, input.contextCards);
 		// CI-191: Continue starts from the saved progress
@@ -382,9 +381,6 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			sentParameters.set(call.id, call.args);
 			const r = await deps.coding.run(call.name, call.args, token);
-			if (!r.isError && !/^\s*\{\s*"success"\s*:\s*false\b/.test(r.text)) {
-				succeededTools.push(call.name);
-			}
 			if (r.file) {
 				if (!filesBefore.has(r.file.path)) {
 					filesBefore.set(r.file.path, r.file.before);
@@ -456,9 +452,6 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					onStep: s => input.onProgress?.(`Step ${live.step} · ${EXPLORE_TOOL} (${s.model}) · ${s.tool ?? 'answer'}`)
 				}, call.args, token, budget);
 				exploreSteps.set(call.id, run.steps);
-				if (!run.outcome.isError) {
-					succeededTools.push(call.name);
-				}
 				return { ...run.outcome, text: maskToolText(run.outcome.text) };
 			}
 			if (isCodingTool(call.name) || isComponentTool(call.name) || isProjectMapTool(call.name)) {
@@ -484,9 +477,6 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const { text, isError } = toolResultText(result);
 				for (const id of ticketIdsInText(`${JSON.stringify(parameters)}\n${text}`)) {
 					touchedIds.add(id.toUpperCase());
-				}
-				if (!isError && !/^\s*\{\s*"success"\s*:\s*false\b/.test(text)) {
-					succeededTools.push(call.name);
 				}
 				if (!isError) {
 					// CI-141: "What the agent changed" comes only from calls that ran and succeeded
@@ -621,12 +611,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			error = accessRefusalError(access.refusals, notReached);
 			goalNotReached = true;
 		} else if (stopReason === 'done') {
-			// CI-167: a run that did not reach its goal FAILS (the workflow takes its failure path); the answer is kept
-			const answerText = typeof output === 'string' ? output : (output === undefined ? '' : JSON.stringify(output));
-			const sentence = notReached !== undefined ? goalNotReachedSentence(notReached) : goalChangeNotDone(input.goal, input.instructions, succeededTools);
-			if (sentence) {
+			// CI-167: the agent said it could not reach its goal: the run FAILS (the workflow takes its failure path); the
+			// answer is kept. CI-195 (ANYAG-0855): the goal text itself is never read to fail a run (a goal that describes a
+			// feature with "make a ticket" in it failed a correct run); only the agent's report, a limit or error stop, or a
+			// JSON answer that does not match fails it
+			if (notReached !== undefined) {
+				const answerText = typeof output === 'string' ? output : (output === undefined ? '' : JSON.stringify(output));
 				stopReason = 'error';
-				error = goalFailureError(sentence, answerText || (notReached ?? ''));
+				error = goalFailureError(goalNotReachedSentence(notReached), answerText || notReached);
 				goalNotReached = true;
 			}
 		}

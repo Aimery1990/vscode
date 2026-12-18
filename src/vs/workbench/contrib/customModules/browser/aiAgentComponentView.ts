@@ -287,8 +287,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		const choice = credId ? choices.find(c => c.credentialId === credId)
 			: provider ? (choices.find(c => c.providerId === provider && c.defaultModelId) ?? choices.find(c => c.providerId === provider))
 				: choices.find(c => c.defaultModelId);
-		// no model picked: the Default Model of the key, else (switch on) the key's Strong model, else its first model
-		const selected = (credId || provider ? (config.targetModel ?? fb.targetModel ?? choice?.defaultModelId ?? (autoOn() ? choice?.strongModel : undefined) ?? choice?.models[0]) : choice?.defaultModelId) ?? '';
+		// no model picked: (switch on) the key's Strong model, as the run does (CI-195: not a small Default Model), else the Default Model of the key, else its first model
+		const picked = config.targetModel ?? fb.targetModel;
+		const selected = picked ?? (autoOn() ? choice?.strongModel : undefined) ?? choice?.defaultModelId ?? (credId || provider ? choice?.models[0] : undefined) ?? '';
 		if (!choice) {
 			autoStatus.textContent = autoOn() ? 'The Fast model comes from the key of the model that runs (Settings > AI LLM Providers).' : '';
 			autoStatus.removeAttribute('data-fast-model');

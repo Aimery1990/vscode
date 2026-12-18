@@ -21,13 +21,13 @@ suite('UI-150 AI Agent permission warning text', () => {
 	test('workflow node, read only, goal creates tickets: title, problem, two steps, tip, button', () => {
 		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'Create Spec', 'req')!;
 		const ui = p.ui;
-		assert.strictEqual(ui.title, 'This agent is missing a permission');
+		assert.strictEqual(ui.title, 'This agent may need a permission');
 		assert.deepStrictEqual([...ui.problems], [
-			'The goal asks it to create tickets, but "Create tickets" is not ticked.',
+			'The goal may ask it to create tickets ("Create a formal v-model-requirement-spec ticket"), but "Create tickets" is not ticked.',
 			'In a workflow step the agent has no ticket of its own, so it can change tickets only when "Tickets the agent may change" is "Whole workspace". Now it is "This ticket and its children".'
 		]);
 		assert.deepStrictEqual([...ui.steps], [
-			'Under "Tools the agent may use", tick "Create tickets".',
+			'If the agent itself must do that, tick "Create tickets" under "Tools the agent may use". If the text only describes it, ignore this hint.',
 			'Set "Tickets the agent may change" to "Whole workspace".'
 		]);
 		assert.match(ui.tip ?? '', /^Tip: to make a document ticket from a template, a Create Tickets card is simpler than an AI Agent\./);
@@ -43,9 +43,9 @@ suite('UI-150 AI Agent permission warning text', () => {
 
 	test('ticket card (not a node): no scope step; only the rules ask; several missing permissions', () => {
 		const p = aiAgentPermissionProblem({ agentGoal: 'Summarize the open tickets.', agentInstructions: 'Then update the parent ticket and run the workflow DEMO-0005.', agentTools: ['tickets.read', 'templates.read'] }, false)!;
-		assert.strictEqual(p.ui.title, 'This agent is missing permissions');
-		assert.deepStrictEqual([...p.ui.problems], ['The rules ask it to change tickets and run tickets or workflows, but "Change tickets" and "Run tickets and workflows" are not ticked.']);
-		assert.deepStrictEqual([...p.ui.steps], ['Under "Tools the agent may use", tick "Change tickets" and "Run tickets and workflows".']);
+		assert.strictEqual(p.ui.title, 'This agent may need more permissions');
+		assert.deepStrictEqual([...p.ui.problems], ['The rules may ask it to change tickets and run tickets or workflows ("update the parent ticket"), but "Change tickets" and "Run tickets and workflows" are not ticked.']);
+		assert.deepStrictEqual([...p.ui.steps], ['If the agent itself must do that, tick "Change tickets" and "Run tickets and workflows" under "Tools the agent may use". If the text only describes it, ignore this hint.']);
 		assert.strictEqual(p.ui.tip, undefined);
 		assert.strictEqual(p.ui.fixButton, 'Tick the missing permissions');
 		assert.match(p.message, /Fix: tick .*\(settings \{"agentTools"/);

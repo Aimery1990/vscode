@@ -30,7 +30,7 @@ export const STRONG_MODEL_HELP = 'Strong model: used for design, writing code an
 
 /** The rules of the defaults, as the settings page shows them (numbered, one per line). */
 export const TIER_DEFAULT_RULES: readonly string[] = [
-	'1. Strong model: the Default Model when it belongs to this key; otherwise the newest model whose name has max, opus, pro, sonnet or plus (in this order); otherwise the first model of the key.',
+	'1. Strong model: the Default Model when it belongs to this key and is not a small model (flash, haiku, mini, turbo, nano, lite, small); otherwise the newest model whose name has max, opus, pro, sonnet or plus (in this order); otherwise the first model of the key that is not small.',
 	'2. Fast model: the newest model of the same family as the Strong model whose name has flash, haiku, mini, turbo, nano, lite or small (in this order); otherwise such a model of another family.',
 	'3. Only models in this key\'s own list are used. Preview and dated versions come after stable ones.',
 	'4. A key with one model, or with no cheaper model, has nothing to choose: every task uses the selected model.'
@@ -107,7 +107,8 @@ export interface ITierModels {
 
 /**
  * The default Fast and Strong model of a key, from its own model list (TIER_DEFAULT_RULES). `defaultModelId`: the
- * user's Default Model when it belongs to this key.
+ * user's Default Model when it belongs to this key. CI-195 (ANYAG-0855): a small Default Model (qwen3.7-flash ...) is not
+ * the Strong model when the key has a bigger one, else design work ran on the fast model (Fast = Strong).
  */
 export function defaultTierModels(models: readonly string[], defaultModelId?: string): ITierModels {
 	const all = [...new Set(models.map(m => String(m ?? '').trim()).filter(Boolean))];
@@ -116,8 +117,12 @@ export function defaultTierModels(models: readonly string[], defaultModelId?: st
 	if (list.length === 0) {
 		return {};
 	}
-	const strong = (defaultModelId && all.includes(defaultModelId) ? defaultModelId : undefined)
-		?? newestWith(list.filter(m => !isFastFamilyModel(m)), STRONG_WORDS)
+	const ownDefault = defaultModelId && all.includes(defaultModelId) ? defaultModelId : undefined;
+	const big = list.filter(m => !isFastFamilyModel(m));
+	const strong = (ownDefault && !isFastFamilyModel(ownDefault) ? ownDefault : undefined)
+		?? newestWith(big, STRONG_WORDS)
+		?? big[0]
+		?? ownDefault
 		?? list[0];
 	const others = list.filter(m => m !== strong && isFastFamilyModel(m));
 	const family = modelFamily(strong);
