@@ -321,7 +321,8 @@ export function permissionsTellTheUser(granted: readonly IWorkflowPermissionGran
 		parts.push(`Say which limits you set and why: ${limitsSet.map(l => `card '${l.card}': ${Object.entries(l.values).map(([k, v]) => `${k} ${v}`).join(', ')} (${l.because})`).join('; ')}.`);
 	}
 	if (limitsAdjusted.length > 0) {
-		parts.push(`Kept the defaults instead of the lower limits you asked for: ${limitsAdjusted.map(a => `card '${a.card}' ${a.field} ${a.now} (not ${a.asked})`).join('; ')}.`);
+		// CI-191: 0 = no limit (steps and tokens have none unless the user asks)
+		parts.push(`Kept the defaults instead of the limits you asked for: ${limitsAdjusted.map(a => `card '${a.card}' ${a.field} ${a.now === 0 ? 'no limit' : a.now} (not ${a.asked === 0 ? 'no limit' : a.asked})`).join('; ')}.`);
 	}
 	if (granted.length > 0) {
 		parts.push(`List these under "${WHAT_I_ADDED_HEADING}": ${granted.map(g => `on card '${g.card}' I ticked "${g.label}" because ${g.because}${g.agentScope === 'workspace' ? ' (and set "Tickets the agent may change" to "Whole workspace", since a workflow step has no ticket of its own)' : ''}`).join('; ')}.`);
