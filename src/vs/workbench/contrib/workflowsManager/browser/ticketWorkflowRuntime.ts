@@ -60,7 +60,7 @@ import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { aiAgentAllowedFolders, buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { aiAgentAllowedFolders, buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
@@ -292,6 +292,11 @@ export interface ITicketRunOptions {
 	 * failure marker) is not changed. The card's value is saved as in a whole run.
 	 */
 	onlyFieldId?: string;
+	/**
+	 * CI-191: with `onlyFieldId` on an AI Agent card: "Continue": the card goes on from the progress its stopped run
+	 * saved (a fresh budget for this round). Set only by the card's Continue button, never by AI tools.
+	 */
+	aiAgentContinue?: boolean;
 	/**
 	 * CI-189: the run was started by an AI the user allowed to run commands ("Run commands" on the AI Agent card, Agent
 	 * Central "Files and Commands": full): its Shell scripts run without a person's Confirm (the permission is the
@@ -2539,7 +2544,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								workspaceUri: wsUri,
 								callChain: ticketCallChain,
 								cardKey: agentKey,
-								storedValues: customMetadata
+								storedValues: customMetadata,
+								// CI-191: Continue (only this card, from its button)
+								continueRun: !!options.aiAgentContinue && !!options.onlyFieldId
 							}, isCancelled, message => {
 								try { options.onStepMessage?.({ fieldId: field.id, fieldLabel, fieldType, message }); } catch { }
 							});
@@ -6599,6 +6606,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		readonly cardKey: string;
 		/** Stored values of the ticket (cards the agent is shown that have not run in this run). */
 		readonly storedValues?: Readonly<Record<string, unknown>>;
+		/** CI-191: go on from the progress saved in `storedValue` (the card's Continue). */
+		readonly continueRun?: boolean;
 	}, isCancelled: () => boolean, onMessage?: (message: string) => void): Promise<{ output: unknown; record: IAiAgentRunRecord; ticketValue: Record<string, unknown>; error?: string }> {
 		const ticketConfig = pickAiAgentConfig(parseAiAgentTicketValue(storedValue));
 		const templateConfig = pickAiAgentConfig(field);
@@ -6612,6 +6621,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			aiAgentLiveRuns.ended(where.cardKey, failed);
 			return { output: failed.output, record: failed, ticketValue: buildAiAgentTicketValue(ticketConfig, failed), error: message };
 		};
+		// CI-191: Continue goes on from the saved progress of the card's stopped run
+		const resume = where.continueRun ? pickAiAgentRunRecord(storedValue)?.progress : undefined;
+		if (where.continueRun && !resume) {
+			return notStarted(`AI Agent '${fieldLabel}' has no saved progress to continue. Press Run to start it.`);
+		}
 		if (hasCredentialReference(config.agentGoal) || hasCredentialReference(config.agentInstructions)) {
 			return notStarted(`AI Agent '${fieldLabel}' was not started: an AI Agent cannot receive credentials. Remove the {{credential:...}} reference from its goal or rules.`);
 		}
@@ -6733,6 +6747,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				chainTicketIds: callChainTicketIds(frames),
 				agentFramesOnChain: callChainAiAgentKeys(frames),
 				token: cts.token,
+				...(resume ? { resume } : {}),
 				onProgress: onMessage
 			});
 		} finally {

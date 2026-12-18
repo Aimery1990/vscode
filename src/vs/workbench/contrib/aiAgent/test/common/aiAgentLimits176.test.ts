@@ -9,8 +9,10 @@ import { applyWorkflowEdits, WORKFLOW_BUILD_GUIDE } from '../../../workflowsMana
 import { checkRunnableCardValue } from '../../../customModules/common/ticketCardValues.js';
 
 /*
- * CI-176 (ANYAG-0781): limits an AI sets on an AI Agent card never go below the defaults (40 steps, 1200 s, 800000
- * tokens) unless the user's words (user_said) ask for it; the card says what happened.
+ * CI-176 (ANYAG-0781): limits an AI sets on an AI Agent card never go below the defaults unless the user's words
+ * (user_said) ask for it; the card says what happened. CI-191: steps and tokens have no limit by default, so an AI
+ * may set a step or token number only with the user's words; the time limit floor stays 1200 s, and "no time limit"
+ * (0) also needs the user's words.
  */
 suite('CI-176 AI Agent limits an AI sets have the defaults as a floor', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -37,9 +39,21 @@ suite('CI-176 AI Agent limits an AI sets have the defaults as a floor', () => {
 	test('floorAiSetAgentLimits raises lower values, keeps higher ones, the user\'s and unchanged ones', () => {
 		const t: Record<string, unknown> = { agentMaxSteps: 30, agentTimeLimitSec: 240, agentMaxTokens: 1000000, shellTimeoutSec: 5 };
 		const r = floorAiSetAgentLimits(t, Object.keys(t));
-		assert.deepStrictEqual(t, { agentMaxSteps: 40, agentTimeLimitSec: 1200, agentMaxTokens: 1000000, shellTimeoutSec: 5 });
-		assert.deepStrictEqual(r.adjusted.map(a => [a.field, a.asked, a.now]), [['agentMaxSteps', 30, 40], ['agentTimeLimitSec', 240, 1200]]);
-		assert.match(r.adjusted[0].why, /below the default 40 and the user did not ask for less \(to keep 30, give user_said quoting the user\)/);
+		assert.deepStrictEqual(t, { agentMaxSteps: 0, agentTimeLimitSec: 1200, agentMaxTokens: 0, shellTimeoutSec: 5 });
+		assert.deepStrictEqual(r.adjusted.map(a => [a.field, a.asked, a.now]), [['agentMaxSteps', 30, 0], ['agentTimeLimitSec', 240, 1200], ['agentMaxTokens', 1000000, 0]]);
+		assert.match(r.adjusted[0].why, /steps and tokens have no limit unless the user asks for one \(to keep 30, give user_said quoting the user\)/);
+		assert.match(r.adjusted[1].why, /below the default 1200 and the user did not ask for less \(to keep 240, give user_said quoting the user\)/);
+		// CI-191: no time limit (0) only with the user's words; no step / token limit is always fine
+		const t5: Record<string, unknown> = { agentTimeLimitSec: 0, agentMaxSteps: 0, agentMaxTokens: 0 };
+		assert.deepStrictEqual(floorAiSetAgentLimits(t5, Object.keys(t5)).adjusted.map(a => [a.field, a.asked, a.now]), [['agentTimeLimitSec', 0, 1200]]);
+		const t6: Record<string, unknown> = { agentTimeLimitSec: 0 };
+		assert.deepStrictEqual(floorAiSetAgentLimits(t6, ['agentTimeLimitSec'], { userSaid: '不限时间，跑完为止' }), { adjusted: [], userAsked: ['agentTimeLimitSec'] });
+		assert.strictEqual(t6.agentTimeLimitSec, 0);
+		assert.strictEqual(userAskedForLimit('run it with no time limit', 'agentTimeLimitSec', 0), true);
+		assert.strictEqual(userAskedForLimit('run it for 20 minutes', 'agentTimeLimitSec', 0), false);
+		// a higher time limit is kept (up to 24 hours)
+		const t7: Record<string, unknown> = { agentTimeLimitSec: 36000 };
+		assert.deepStrictEqual(floorAiSetAgentLimits(t7, ['agentTimeLimitSec']).adjusted, []);
 		const t2: Record<string, unknown> = { agentMaxSteps: 30 };
 		assert.deepStrictEqual(floorAiSetAgentLimits(t2, ['agentMaxSteps'], { userSaid: 'only 30 steps please' }), { adjusted: [], userAsked: ['agentMaxSteps'] });
 		assert.strictEqual(t2.agentMaxSteps, 30);
@@ -52,35 +66,35 @@ suite('CI-176 AI Agent limits an AI sets have the defaults as a floor', () => {
 		assert.deepStrictEqual(floorAiSetAgentLimits(t4, ['agentMaxSteps']).adjusted, []);
 	});
 
-	test('anyagent_edit_workflow: 30 / 240 / 1000000 without a reason is stored as 40 / 1200 / 1000000 and reported', () => {
+	test('anyagent_edit_workflow: 30 / 240 / 1000000 without a reason is stored as no limit / 1200 / no limit and reported', () => {
 		const r = applyWorkflowEdits(base(), [{ op: 'add_card', node: 'sys', type: 'ai_agent', title: 'AI Agent 执行系统测试', settings: { agentGoal: 'Run the system tests and report.', agentMaxSteps: 30, agentTimeLimitSec: 240, agentMaxTokens: 1000000 } }], { newId });
 		assert.ok(r.ok, r.error);
 		const c = comp(r.data!);
-		assert.deepStrictEqual([c.agentMaxSteps, c.agentTimeLimitSec, c.agentMaxTokens], [40, 1200, 1000000]);
-		assert.deepStrictEqual(r.limitsAdjusted!.map(a => [a.node, a.card, a.field, a.asked, a.now]), [['sys', 'AI Agent 执行系统测试', 'agentMaxSteps', 30, 40], ['sys', 'AI Agent 执行系统测试', 'agentTimeLimitSec', 240, 1200]]);
-		assert.deepStrictEqual(r.limitsSet!.map(l => [l.values, l.because]), [[{ agentMaxSteps: 40, agentTimeLimitSec: 1200, agentMaxTokens: 1000000 }, NO_LIMITS_REASON]]);
+		assert.deepStrictEqual([c.agentMaxSteps, c.agentTimeLimitSec, c.agentMaxTokens], [0, 1200, 0]);
+		assert.deepStrictEqual(r.limitsAdjusted!.map(a => [a.node, a.card, a.field, a.asked, a.now]), [['sys', 'AI Agent 执行系统测试', 'agentMaxSteps', 30, 0], ['sys', 'AI Agent 执行系统测试', 'agentTimeLimitSec', 240, 1200], ['sys', 'AI Agent 执行系统测试', 'agentMaxTokens', 1000000, 0]]);
+		assert.deepStrictEqual(r.limitsSet!.map(l => [l.values, l.because]), [[{ agentMaxSteps: 0, agentTimeLimitSec: 1200, agentMaxTokens: 0 }, NO_LIMITS_REASON]]);
 		const rec = pickAiAgentConfig(c).limitsSetBy!;
-		assert.deepStrictEqual(rec.adjusted, [{ field: 'agentMaxSteps', asked: 30, now: 40 }, { field: 'agentTimeLimitSec', asked: 240, now: 1200 }]);
-		assert.strictEqual(lineOf(c), 'Limits set by the AI that built this workflow: 1000000 tokens - no reason given. It asked for less (30 steps, 240 s) without the user asking for it, so the defaults were kept: 40 steps, 1200 s.');
+		assert.deepStrictEqual(rec.adjusted, [{ field: 'agentMaxSteps', asked: 30, now: 0 }, { field: 'agentTimeLimitSec', asked: 240, now: 1200 }, { field: 'agentMaxTokens', asked: 1000000, now: 0 }]);
+		assert.strictEqual(lineOf(c), 'The AI that built this workflow asked for less (30 steps, 240 s, 1000000 tokens) without the user asking for it, so the defaults were kept: no step limit, 1200 s, no token limit.');
 		// the same in add_node
 		const r2 = applyWorkflowEdits(base(), [{ op: 'add_node', id: 'n2', title: 'Two', cards: [{ type: 'ai_agent', title: 'A', settings: { agentGoal: 'x', agentMaxSteps: 10 }, limits_reason: 'small job' }] }], { newId });
 		assert.ok(r2.ok, r2.error);
 		const c2 = (r2.data!.nodes.find(x => x.id === 'n2')!.pipeline as { component: Record<string, unknown> }[])[0].component;
-		assert.strictEqual(c2.agentMaxSteps, 40);
-		assert.strictEqual(describeLimitsRecord(pickAiAgentConfig(c2).limitsSetBy, k => c2[k] as number | undefined), 'The AI that built this workflow asked for less (10 steps) without the user asking for it, so the defaults were kept: 40 steps.');
+		assert.strictEqual(c2.agentMaxSteps, 0);
+		assert.strictEqual(describeLimitsRecord(pickAiAgentConfig(c2).limitsSetBy, k => c2[k] as number | undefined), 'The AI that built this workflow asked for less (10 steps) without the user asking for it, so the defaults were kept: no step limit.');
 	});
 
-	test('anyagent_edit_workflow: higher values with a reason are kept and the reason is shown', () => {
+	test('anyagent_edit_workflow: a higher time limit with a reason is kept and shown; a step limit without the user\'s words is not', () => {
 		const r = applyWorkflowEdits(base(), [{ op: 'add_card', node: 'sys', type: 'ai_agent', title: 'Tester', settings: { agentGoal: 'Run the tests.', agentMaxSteps: 80, agentTimeLimitSec: 1800 }, limits_reason: '20 test files x 3 tool calls = 60 steps, so 80; the test run takes about 20 min, so 1800 s' }], { newId });
 		assert.ok(r.ok, r.error);
 		const c = comp(r.data!);
-		assert.deepStrictEqual([c.agentMaxSteps, c.agentTimeLimitSec], [80, 1800]);
-		assert.strictEqual(r.limitsAdjusted, undefined);
-		assert.strictEqual(lineOf(c), 'Limits set by the AI that built this workflow: 80 steps, 1800 s - 20 test files x 3 tool calls = 60 steps, so 80; the test run takes about 20 min, so 1800 s.');
-		// higher without a reason: kept, "no reason given"
-		const r2 = applyWorkflowEdits(base(), [{ op: 'add_card', node: 'sys', type: 'ai_agent', title: 'T2', settings: { agentGoal: 'x', agentMaxSteps: 60 } }], { newId });
-		assert.strictEqual(comp(r2.data!).agentMaxSteps, 60);
-		assert.strictEqual(lineOf(comp(r2.data!)), 'Limits set by the AI that built this workflow: 60 steps - no reason given.');
+		assert.deepStrictEqual([c.agentMaxSteps, c.agentTimeLimitSec], [0, 1800]);
+		assert.deepStrictEqual(r.limitsAdjusted!.map(a => [a.field, a.asked, a.now]), [['agentMaxSteps', 80, 0]]);
+		assert.strictEqual(lineOf(c), 'Limits set by the AI that built this workflow: 1800 s - 20 test files x 3 tool calls = 60 steps, so 80; the test run takes about 20 min, so 1800 s. It asked for less (80 steps) without the user asking for it, so the defaults were kept: no step limit.');
+		// a higher time without a reason: kept, "no reason given"
+		const r2 = applyWorkflowEdits(base(), [{ op: 'add_card', node: 'sys', type: 'ai_agent', title: 'T2', settings: { agentGoal: 'x', agentTimeLimitSec: 3600 } }], { newId });
+		assert.strictEqual(comp(r2.data!).agentTimeLimitSec, 3600);
+		assert.strictEqual(lineOf(comp(r2.data!)), 'Limits set by the AI that built this workflow: 3600 s - no reason given.');
 	});
 
 	test('anyagent_edit_workflow: a lower limit the user asked for (user_said) is kept', () => {
@@ -112,8 +126,8 @@ suite('CI-176 AI Agent limits an AI sets have the defaults as a floor', () => {
 	test('ticket values (anyagent_create_ticket / anyagent_update_ticket): same floor, user_said and limits_reason are not stored', () => {
 		const a = floorAiAgentCardValue({ agentGoal: 'x', agentMaxSteps: 30, agentMaxTokens: 1000000 }, undefined);
 		const v = a.value as Record<string, unknown>;
-		assert.deepStrictEqual([v.agentMaxSteps, v.agentMaxTokens], [40, 1000000]);
-		assert.deepStrictEqual(a.adjusted.map(x => [x.field, x.asked, x.now]), [['agentMaxSteps', 30, 40]]);
+		assert.deepStrictEqual([v.agentMaxSteps, v.agentMaxTokens], [0, 0]);
+		assert.deepStrictEqual(a.adjusted.map(x => [x.field, x.asked, x.now]), [['agentMaxSteps', 30, 0], ['agentMaxTokens', 1000000, 0]]);
 		assert.match(a.adjusted[0].why, /add "user_said" with the user's words to the card value/);
 		assert.strictEqual((v.limitsSetBy as ILimitsRecord).because, NO_LIMITS_REASON);
 		assert.doesNotThrow(() => checkRunnableCardValue('ai_agent', a.value, 'Card'));
@@ -135,7 +149,9 @@ suite('CI-176 AI Agent limits an AI sets have the defaults as a floor', () => {
 	});
 
 	test('the build guide asks for an estimate (on demand, not always sent)', () => {
-		assert.match(WORKFLOW_BUILD_GUIDE, /Estimate the card's work \(files, tool calls, test runs\)/);
-		assert.match(WORKFLOW_BUILD_GUIDE, /lower only with user_said quoting the user/);
+		// CI-191: a time limit that fits the task; steps and tokens left without a limit
+		assert.match(WORKFLOW_BUILD_GUIDE, /set agentTimeLimitSec to fit the task/);
+		assert.match(WORKFLOW_BUILD_GUIDE, /leave agentMaxSteps and agentMaxTokens out/);
+		assert.match(WORKFLOW_BUILD_GUIDE, /only with user_said quoting the user/);
 	});
 });

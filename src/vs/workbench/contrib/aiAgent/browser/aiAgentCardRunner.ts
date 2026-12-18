@@ -6,14 +6,16 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { AGENT_TOOLS } from '../common/agentToolRegistry.js';
-import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
+import { AGENT_WORK_GUIDE, isComponentTool } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
-import { AGENT_CODING_COMPACTION, codingGuidance, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
+import { codingGuidance, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
+import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, tokensTowardLimit } from '../common/agentLongRun.js';
+import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun } from './codingToolsService.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { goalChangeNotDone } from '../common/aiAgentNeeds.js';
@@ -65,6 +67,9 @@ export interface IAiAgentCardDeps {
 	readonly coding?: { readonly context: ICodingToolContext; run(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<ICodingToolRun> };
 }
 
+/** CI-191: the notice of a failed run whose progress was saved (Continue goes on from it). */
+export const PROGRESS_SAVED_NOTICE = 'The progress of this run was saved: press Continue to go on from where it stopped, or Run to start over.';
+
 /** CI-141: the tool a JSON-format AI Agent gives its final answer with. */
 export const SUBMIT_FINAL_ANSWER_TOOL = 'submit_final_answer';
 
@@ -105,6 +110,8 @@ export interface IAiAgentCardRunInput {
 	/** Keys of the AI Agent cards running this one (outermost first). */
 	readonly agentFramesOnChain: readonly string[];
 	readonly token: CancellationToken;
+	/** CI-191: "Continue": the saved progress of the stopped run to go on from (a fresh budget for this round). */
+	readonly resume?: IAiAgentProgress;
 	/** A short progress line for the ticket run (step messages). */
 	onProgress?(message: string): void;
 }
@@ -137,7 +144,9 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 		// CI-167: it stays in its own workspace (aiAgentGuard.ts otherWorkspaceProblem)
 		lines.push('You work only in this workspace: leave workspace_id out (this workspace is used); other workspaces are refused. Do not look for your ticket or templates elsewhere.');
 	}
-	lines.push(`Limits: at most ${c.agentMaxSteps} steps (one step = one reply of yours), ${c.agentTimeLimitSec} seconds and ${c.agentMaxTokens} tokens in total. Finish well before them.`);
+	// CI-191: each limit may be "No limit"
+	const limits = [c.agentMaxSteps ? `at most ${c.agentMaxSteps} steps (one step = one reply of yours)` : '', c.agentTimeLimitSec ? `${c.agentTimeLimitSec} seconds` : '', c.agentMaxTokens ? `${c.agentMaxTokens} tokens in total` : ''].filter(Boolean);
+	lines.push(limits.length ? `Limits: ${limits.join(', ')}. Finish well before them.` : 'Limits: none are set, so work until the goal is done; still take the shortest way.');
 	lines.push(toolIds.length > 0 ? `Tools you may use (no others):\n${toolIds.map(id => `- ${id}: ${uses.get(id) ?? ''}`).join('\n')}` : 'You have no tools: answer from the goal and the card values you were given.');
 	const ticked = c.agentTools;
 	if (permissionsChangeThings(ticked)) {
@@ -231,7 +240,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		return noGoal;
 	}
 	const cts = new CancellationTokenSource(input.token);
-	const live = aiAgentLiveRuns.start(input.cardKey, c.agentMaxSteps, cts);
+	const live = aiAgentLiveRuns.start(input.cardKey, c.agentMaxSteps ?? 0, cts);
 	let record: IAiAgentRunRecord | undefined;
 	try {
 		let model;
@@ -265,12 +274,17 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			});
 		}
 		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders);
-		const coding = tools.some(t => isCodingTool(t.name) || t.name === RUN_COMPONENT_TOOL);
 		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 		/** CI-167: the tools whose calls ran and succeeded in this run (the goal check) and the "not reached" reason. */
 		const succeededTools: string[] = [];
 		let notReached: string | undefined;
-		const userMessage = buildAiAgentUserMessage(input.goal, input.contextCards);
+		const baseUserMessage = buildAiAgentUserMessage(input.goal, input.contextCards);
+		// CI-191: Continue starts from the saved progress
+		const userMessage = input.resume ? buildContinueMessage(baseUserMessage, input.resume) : baseUserMessage;
+		const round = (input.resume?.rounds ?? 0) + 1;
+		if (round > 1) {
+			live.round = round;
+		}
 		const startedWorkflowRunIds = new Set<string>();
 		/** The parameters each call was really run with (the trace shows these). */
 		const sentParameters = new Map<string, Record<string, unknown>>();
@@ -434,12 +448,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			userMessage,
 			tools,
 			effort: c.agentEffort,
-			maxSteps: c.agentMaxSteps,
-			timeLimitMs: c.agentTimeLimitSec * 1000,
+			// CI-191: a limit set to No limit is not passed (the run goes on until done, Stop or an error)
+			maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY,
+			timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined,
 			maxTotalTokens: c.agentMaxTokens,
 			toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
-			// CI-188: long coding runs keep the newest tool results full and shorten the older long ones
-			...(coding ? { compactOlderToolResults: AGENT_CODING_COMPACTION } : {})
+			// CI-191: older tool results become stubs (in batches, so the provider cache keeps hitting), a long
+			// conversation is folded into notes, and close to a limit the AI is told to deliver what it has
+			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, wrapUp: AGENT_WRAP_UP, baseUserMessage, ...(input.resume?.notes ? { priorNotes: input.resume.notes } : {}) }
 		}, {
 			invokeTool,
 			...(json ? {
@@ -460,7 +476,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					case 'step_start':
 						live.step = e.step;
 						live.text = '';
-						input.onProgress?.(`Step ${e.step} of ${c.agentMaxSteps}`);
+						input.onProgress?.(`Step ${e.step}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''}`);
 						break;
 					case 'text_delta':
 						live.text += e.text;
@@ -478,7 +494,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 							trace.push({ step: e.step, kind: 'text', text: keep(live.text.trim()) });
 							live.text = '';
 						}
-						input.onProgress?.(`Step ${e.step} of ${c.agentMaxSteps} · ${e.call.name}`);
+						input.onProgress?.(`Step ${e.step}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''} · ${e.call.name}`);
 						break;
 					}
 					case 'tool_result':
@@ -500,6 +516,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 						break;
 					case 'usage':
 						live.tokens = e.total.input + e.total.output;
+						live.cached = e.total.cached;
 						break;
 				}
 				changed();
@@ -542,8 +559,30 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (stopReason !== 'done' && !error) {
 			error = describeStopReason(stopReason);
 		}
-		// CI-141: an answer that names tickets this run never touched and that do not exist gets a visible warning
+		// CI-191: a run that stopped before it finished keeps its partial answer plus "What was done" (from the
+		// steps), and a ticket card saves its progress for Continue
+		const towardLimit = tokensTowardLimit(result.usage);
+		const roundTotals: IAiAgentRoundTotals = { steps: result.steps, toolCalls: result.toolCalls, input: result.usage.input, output: result.usage.output, cached: result.usage.cached ?? 0, durationMs: Date.now() - startedAt };
+		const allRounds = input.resume ? addTotals(input.resume.totals, roundTotals) : roundTotals;
+		let progress: IAiAgentProgress | undefined;
+		let doneSummary: string | undefined;
 		const notices = [...result.notices];
+		if (result.stopReason !== 'done') {
+			doneSummary = whatWasDone(trace, live.changes);
+			if (!jsonAnswer) {
+				output = partialAnswerWithSummary(result.finalText, doneSummary);
+			}
+			if (input.ticket) {
+				progress = result.steps > 0 ? buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume }) : input.resume;
+			}
+			if (stopReason !== 'error' && stopReason !== 'done') {
+				const original = stopReason === 'token_budget' ? tokenLimitDetail(towardLimit, c.agentMaxTokens ?? 0, result.usage.cached ?? 0) : (error ?? describeStopReason(stopReason));
+				error = stoppedRunError(stopReason, original, !!progress);
+			} else if (progress) {
+				notices.push(PROGRESS_SAVED_NOTICE);
+			}
+		}
+		// CI-141: an answer that names tickets this run never touched and that do not exist gets a visible warning
 		if (deps.ticketExists) {
 			const answerText = typeof output === 'string' ? output : JSON.stringify(output ?? '');
 			for (const c2 of live.changes) {
@@ -558,7 +597,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		record = {
 			output,
 			trace: [...trace],
-			usage: { input: result.usage.input, output: result.usage.output, total: result.usage.input + result.usage.output, ...(result.usage.estimated ? { estimated: true } : {}) },
+			usage: { input: result.usage.input, output: result.usage.output, total: result.usage.input + result.usage.output, ...(result.usage.cached ? { cached: result.usage.cached } : {}), towardLimit, ...(result.usage.estimated ? { estimated: true } : {}) },
 			stopReason,
 			notices,
 			lastExecuted: new Date().toISOString(),
@@ -569,7 +608,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			provider: model.provider.providerId,
 			changes: [...live.changes],
 			...(error ? { error } : {}),
-			...(goalNotReached ? { goalNotReached: true } : {})
+			...(goalNotReached ? { goalNotReached: true } : {}),
+			// CI-191
+			...(progress ? { progress } : {}),
+			...(round > 1 ? { round, allRounds } : {}),
+			...(doneSummary ? { whatWasDone: doneSummary } : {}),
+			...(result.wrappedUp ? { wrappedUp: result.wrappedUp } : {})
 		};
 		return record;
 	} finally {

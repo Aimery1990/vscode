@@ -267,6 +267,8 @@ export interface IShrinkableText {
 	readonly kind: 'history' | 'tool_result' | 'fixed';
 	/** True for the tool results of the model's latest step (shortened last). */
 	readonly latest?: boolean;
+	/** CI-191: a tool result's tool and arguments ("anyagent_read_file {...}"), for the stub of an older result. */
+	readonly label?: string;
 	get(): string;
 	set(text: string): void;
 }

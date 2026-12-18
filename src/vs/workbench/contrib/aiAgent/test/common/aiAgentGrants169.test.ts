@@ -142,7 +142,7 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		const newId = (p: string) => `${p}_${++n}`;
 		const base = { nodes: [{ id: 'start', type: 'circle', label: 'Start', x: 0, y: 0, width: 64, height: 64 }], links: [] };
 		const r = applyWorkflowEdits(base, [
-			{ op: 'add_node', id: 'make', title: 'Make doc', cards: [{ type: 'ai_agent', title: 'Make Doc', settings: { agentGoal: 'Create a doc ticket of type X, then change its status to Done.', agentMaxSteps: 60 }, limits_reason: 'the goal creates and changes 8 tickets' }] },
+			{ op: 'add_node', id: 'make', title: 'Make doc', cards: [{ type: 'ai_agent', title: 'Make Doc', settings: { agentGoal: 'Create a doc ticket of type X, then change its status to Done.', agentTimeLimitSec: 3600 }, limits_reason: 'the goal creates and changes 8 tickets' }] },
 			{ op: 'add_link', from: 'start', to: 'make' },
 			{ op: 'add_node', id: 'clean', title: 'Clean up' },
 			{ op: 'add_link', from: 'make', to: 'clean' },
@@ -160,8 +160,8 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		assert.strictEqual(comp('clean', 2).agentTools, undefined);
 		assert.deepStrictEqual([...effectiveAiAgentConfig(pickAiAgentConfig(comp('clean', 2)), {}).agentTools], [...DEFAULT_AI_AGENT_PERMISSIONS]);
 		// limits recorded with the reason
-		assert.deepStrictEqual(r.limitsSet, [{ node: 'make', card: 'Make Doc', values: { agentMaxSteps: 60 }, because: 'the goal creates and changes 8 tickets' }]);
-		assert.deepStrictEqual((comp('make').limitsSetBy as { values: unknown }).values, { agentMaxSteps: 60 });
+		assert.deepStrictEqual(r.limitsSet, [{ node: 'make', card: 'Make Doc', values: { agentTimeLimitSec: 3600 }, because: 'the goal creates and changes 8 tickets' }]);
+		assert.deepStrictEqual((comp('make').limitsSetBy as { values: unknown }).values, { agentTimeLimitSec: 3600 });
 		assert.strictEqual(pickAiAgentConfig(comp('make')).limitsSetBy!.because, 'the goal creates and changes 8 tickets');
 		const warnings = checkWorkflowGraph(r.data).filter(w => w.problem === 'agent_missing_permission');
 		assert.deepStrictEqual(warnings.map(w => w.card), [String(comp('clean', 0).id), String(comp('clean', 1).id)]);

@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ICompactOlderToolResults } from './toolResultFit.js';
+import { IStubOlderToolResults, IWrapUpOptions, WrapUpLimit } from './agentLongRun.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
 
@@ -122,6 +123,30 @@ export interface IAgentLoopRequest {
 	readonly maxInputChars?: number;
 	/** CI-188: shorten older long tool results before every request (long coding runs); the newest stay full. */
 	readonly compactOlderToolResults?: ICompactOlderToolResults;
+	/** CI-191: long runs (AI Agent card); see agentLongRun.ts. Undefined: none of it (Agent Central). */
+	readonly longRun?: IAgentLongRunOptions;
+}
+
+/** CI-191: how a long run saves tokens and ends with a result (see agentLongRun.ts). */
+export interface IAgentLongRunOptions {
+	/** Older tool results become stubs (in batches); used instead of `compactOlderToolResults`. */
+	readonly stubs?: IStubOlderToolResults;
+	/** When a request is longer than this (characters) after the stubs, the older steps are folded into notes. */
+	readonly foldAtChars?: number;
+	/** Close to a limit, the model is told to finish now. */
+	readonly wrapUp?: IWrapUpOptions;
+	/** The task without earlier progress (the first message after a fold is this plus the notes). Undefined: userMessage. */
+	readonly baseUserMessage?: string;
+	/** Notes of earlier rounds (Continue): the first fold merges them. */
+	readonly priorNotes?: string;
+}
+
+/** CI-191: what a run that did not finish leaves to go on from (Continue). */
+export interface IAgentLoopProgress {
+	/** The running notes (from the folds of this run, or the earlier rounds' notes); undefined: no fold happened. */
+	readonly notes?: string;
+	/** The steps after the last fold as plain text (older tool results shortened). */
+	readonly recent: string;
 }
 
 export type AgentStopReason = 'done' | 'max_steps' | 'timeout' | 'token_budget' | 'cancelled' | 'error';
@@ -129,6 +154,8 @@ export type AgentStopReason = 'done' | 'max_steps' | 'timeout' | 'token_budget' 
 export interface IAgentUsage {
 	readonly input: number;
 	readonly output: number;
+	/** CI-191: the part of `input` the provider read from its prompt cache (counts less toward the token limit). */
+	readonly cached?: number;
 	/** True when the provider did not report a count and it was estimated from the text length. */
 	readonly estimated?: boolean;
 }
@@ -158,6 +185,12 @@ export interface IAgentLoopResult {
 	 * used tools (it was told once to go on: EMPTY_ANSWER_NUDGE). `stopReason` is then 'done' with no answer.
 	 */
 	readonly emptyAnswer?: boolean;
+	/** CI-191: the limit the run was close to when the model was told to finish (`longRun.wrapUp`). */
+	readonly wrappedUp?: WrapUpLimit;
+	/** CI-191: a run that did not end with 'done' (with `longRun`): what to go on from. */
+	readonly progress?: IAgentLoopProgress;
+	/** CI-191: the times the older steps were folded into notes. */
+	readonly folds?: number;
 }
 
 /** CI-165: what the model is told when it replies with nothing after using tools (one time per run). */

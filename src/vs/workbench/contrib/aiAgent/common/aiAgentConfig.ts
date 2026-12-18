@@ -4,6 +4,7 @@
 
 import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
+import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals } from './aiAgentProgress.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
 
 /*
@@ -22,23 +23,29 @@ export const AI_AGENT_DEFAULTS = {
 	agentEffort: 'medium' as AgentEffort,
 	agentTools: DEFAULT_AI_AGENT_PERMISSIONS,
 	agentScope: 'children' as AiAgentScope,
-	// CI-170 (ANYAG-0752): 20 / 600 s / 400000 -> 40 / 1200 s / 800000 (cards that store their own values keep them)
-	agentMaxSteps: 40,
+	// CI-170 (ANYAG-0752): 20 / 600 s / 400000 -> 40 / 1200 s / 800000 (cards that store their own values keep them).
+	// CI-191 (ANYAG-0842): every limit is the user's choice; 0 = No limit. Steps and tokens: No limit by default (a card
+	// that never set them now has none); the time limit keeps 1200 s by default and may be cleared to No limit.
+	agentMaxSteps: 0,
 	agentTimeLimitSec: 1200,
-	agentMaxTokens: 800000,
+	agentMaxTokens: 0,
 	agentAnswerFormat: 'text' as AiAgentAnswerFormat
 } as const;
 
+/** CI-191: the value of a limit that is set to "No limit". */
+export const AI_AGENT_NO_LIMIT = 0;
+
+/** CI-191: the ranges of a limit that is set to a number (0 = No limit is always allowed). Time: up to 24 hours. */
 export const AI_AGENT_LIMITS = {
 	agentMaxSteps: { min: 1, max: 100 },
-	agentTimeLimitSec: { min: 10, max: 1800 },
+	agentTimeLimitSec: { min: 10, max: 86400 },
 	agentMaxTokens: { min: 10000, max: 2000000 }
 } as const;
 
-/** CI-188: the limits of a card that may use files or commands (coding runs are long): 500 steps, 4 hours. */
+/** CI-188: the limits of a card that may use files or commands (coding runs are long): 500 steps. */
 export const AI_AGENT_CODING_LIMITS = {
 	agentMaxSteps: { min: 1, max: 500 },
-	agentTimeLimitSec: { min: 10, max: 14400 },
+	agentTimeLimitSec: { min: 10, max: 86400 },
 	agentMaxTokens: { min: 10000, max: 20000000 }
 } as const;
 
@@ -177,6 +184,10 @@ export function userAskedForLimit(userSaid: string | undefined, key: string, val
 	if (!text.trim()) {
 		return false;
 	}
+	if (value === AI_AGENT_NO_LIMIT) {
+		// CI-191: "no limit" in the user's words (English or Chinese)
+		return /no (time |token |step )?limit|unlimited|without (a |any )?(time |token |step )?limit|\u4e0d\u9650|\u65e0\u9650|\u6ca1\u6709\u9650\u5236|\u4e0d\u8bbe\u9650|\u4e0d\u8981\u9650\u5236|\u65e0\u9650\u5236/.test(text);
+	}
 	const num = (n: number, unit = '') => new RegExp(`(^|[^\\d.])${String(n).replace('.', '\\.')}${unit ? `\\s*(${unit})` : '(?![\\d.])'}`).test(text);
 	if (num(value)) {
 		return true;
@@ -204,16 +215,35 @@ export function floorAiSetAgentLimits(target: Record<string, unknown>, keys: rea
 			continue;
 		}
 		const asked = limitNumber(target[key]);
-		const floor = AI_AGENT_DEFAULTS[key as AiAgentLimitKey];
-		if (asked === undefined || asked >= floor || (options.before && limitNumber(options.before[key]) === asked)) {
+		if (asked === undefined || (options.before && limitNumber(options.before[key]) === asked)) {
+			continue;
+		}
+		const keep = options.howToKeep ?? 'give user_said quoting the user';
+		if (key === 'agentTimeLimitSec') {
+			// CI-191: the AI sets a time limit that fits the task (at least the default); No limit only with the user's words
+			const floor = AI_AGENT_DEFAULTS.agentTimeLimitSec;
+			if (asked !== AI_AGENT_NO_LIMIT && asked >= floor) {
+				continue;
+			}
+			if (userAskedForLimit(options.userSaid, key, asked)) {
+				userAsked.push(key);
+				continue;
+			}
+			const now = options.before && limitNumber(options.before[key]) !== undefined && limitNumber(options.before[key])! >= floor ? limitNumber(options.before[key])! : floor;
+			target[key] = now;
+			adjusted.push({ field: key, asked, now, why: asked === AI_AGENT_NO_LIMIT ? `no time limit, and the user did not ask for that (to keep it, ${keep})` : `below the default ${floor} and the user did not ask for less (to keep ${asked}, ${keep})` });
+			continue;
+		}
+		// CI-191: steps and tokens have No limit unless the user asks for a number (a limit stops the run before it is done)
+		if (asked === AI_AGENT_NO_LIMIT) {
 			continue;
 		}
 		if (userAskedForLimit(options.userSaid, key, asked)) {
 			userAsked.push(key);
 			continue;
 		}
-		target[key] = floor;
-		adjusted.push({ field: key, asked, now: floor, why: `below the default ${floor} and the user did not ask for less (to keep ${asked}, ${options.howToKeep ?? 'give user_said quoting the user'})` });
+		target[key] = AI_AGENT_NO_LIMIT;
+		adjusted.push({ field: key, asked, now: AI_AGENT_NO_LIMIT, why: `steps and tokens have no limit unless the user asks for one (to keep ${asked}, ${keep})` });
 	}
 	return { adjusted, userAsked };
 }
@@ -268,6 +298,9 @@ export function floorAiAgentCardValue(value: unknown, stored: unknown): { value:
 
 /** CI-176: "30 steps", "240 s", "100000 tokens": a limit value in words for people. */
 export function describeAgentLimit(key: string, value: number): string {
+	if (value === AI_AGENT_NO_LIMIT && (AI_AGENT_LIMIT_KEYS as readonly string[]).includes(key)) {
+		return key === 'agentMaxSteps' ? 'no step limit' : key === 'agentTimeLimitSec' ? 'no time limit' : 'no token limit';
+	}
 	return key === 'agentMaxSteps' ? `${value} steps` : key === 'agentTimeLimitSec' ? `${value} s` : key === 'agentMaxTokens' ? `${value} tokens` : `${key} ${value}`;
 }
 
@@ -337,9 +370,10 @@ export interface IResolvedAiAgentConfig {
 	readonly agentEffort: AgentEffort;
 	readonly agentTools: readonly AiAgentPermissionId[];
 	readonly agentScope: AiAgentScope;
-	readonly agentMaxSteps: number;
-	readonly agentTimeLimitSec: number;
-	readonly agentMaxTokens: number;
+	/** CI-191: undefined = No limit (the same for the time and the token limit). */
+	readonly agentMaxSteps?: number;
+	readonly agentTimeLimitSec?: number;
+	readonly agentMaxTokens?: number;
 	readonly agentAnswerFormat: AiAgentAnswerFormat;
 	readonly agentAnswerSchema: string;
 	readonly useWorkspaceMemory: boolean;
@@ -376,6 +410,8 @@ export interface IAiAgentTraceEntry {
 
 export interface IAiAgentUsageRecord extends IAgentUsage {
 	readonly total: number;
+	/** CI-191: the tokens that counted toward the token limit (cached input counts as one fifth). */
+	readonly towardLimit?: number;
 }
 
 /** What a run stores (and the card shows). */
@@ -406,6 +442,19 @@ export interface IAiAgentRunRecord {
 	readonly fullRun?: { readonly file: string; readonly id: string };
 	/** UI-173: a workflow node's record only: some step texts were shortened to keep the canvas file small. */
 	readonly trimmed?: boolean;
+	/**
+	 * CI-191: the run stopped before it finished (limit, Stop, error): what "Continue" goes on from. Undefined: nothing
+	 * to continue (the run finished, or it was a workflow node).
+	 */
+	readonly progress?: IAiAgentProgress;
+	/** CI-191: the round of this run (1: started with Run; 2 and up: Continue). */
+	readonly round?: number;
+	/** CI-191: the totals of all rounds up to this one (only when round > 1). */
+	readonly allRounds?: IAiAgentRoundTotals;
+	/** CI-191: a stopped run: what it did, written from its steps (numbered lines). */
+	readonly whatWasDone?: string;
+	/** CI-191: the limit the run was close to when the AI was told to finish. */
+	readonly wrappedUp?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -469,9 +518,10 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	return out;
 }
 
-function clamp(value: number | undefined, fallback: number, range: { min: number; max: number }): number {
+/** CI-191: a limit as a run uses it: 0 (or less) = No limit = undefined; a number is kept within its range. */
+function clampLimit(value: number | undefined, fallback: number, range: { min: number; max: number }): number | undefined {
 	const v = value === undefined ? fallback : Math.round(value);
-	return Math.min(range.max, Math.max(range.min, v));
+	return v <= AI_AGENT_NO_LIMIT ? undefined : Math.min(range.max, Math.max(range.min, v));
 }
 
 /** The settings a run uses: the ticket's own settings win over the template's; then the defaults. */
@@ -496,9 +546,9 @@ export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgen
 		agentEffort: pick('agentEffort') ?? AI_AGENT_DEFAULTS.agentEffort,
 		agentTools: tools,
 		agentScope: pick('agentScope') ?? AI_AGENT_DEFAULTS.agentScope,
-		agentMaxSteps: clamp(pick('agentMaxSteps'), AI_AGENT_DEFAULTS.agentMaxSteps, ranges.agentMaxSteps),
-		agentTimeLimitSec: clamp(pick('agentTimeLimitSec'), AI_AGENT_DEFAULTS.agentTimeLimitSec, ranges.agentTimeLimitSec),
-		agentMaxTokens: clamp(pick('agentMaxTokens'), AI_AGENT_DEFAULTS.agentMaxTokens, ranges.agentMaxTokens),
+		agentMaxSteps: clampLimit(pick('agentMaxSteps'), AI_AGENT_DEFAULTS.agentMaxSteps, ranges.agentMaxSteps),
+		agentTimeLimitSec: clampLimit(pick('agentTimeLimitSec'), AI_AGENT_DEFAULTS.agentTimeLimitSec, ranges.agentTimeLimitSec),
+		agentMaxTokens: clampLimit(pick('agentMaxTokens'), AI_AGENT_DEFAULTS.agentMaxTokens, ranges.agentMaxTokens),
 		agentAnswerFormat: pick('agentAnswerFormat') ?? AI_AGENT_DEFAULTS.agentAnswerFormat,
 		agentAnswerSchema: pick('agentAnswerSchema') ?? '',
 		useWorkspaceMemory: pick('useWorkspaceMemory') ?? false,
@@ -521,8 +571,9 @@ export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>):
 		}
 		const n = num(raw);
 		const r = coding ? AI_AGENT_CODING_LIMITS[key] : AI_AGENT_LIMITS[key];
-		if (n === undefined || n < r.min || n > r.max) {
-			problems.push(`'${key}' must be a number from ${r.min} to ${r.max}${coding ? '' : ` (up to ${AI_AGENT_CODING_LIMITS[key].max} when a files.* or commands.run permission is ticked)`} (got ${JSON.stringify(raw)})`);
+		// CI-191: 0 = No limit
+		if (n === undefined || (n !== AI_AGENT_NO_LIMIT && (n < r.min || n > r.max))) {
+			problems.push(`'${key}' must be 0 (no limit) or a number from ${r.min} to ${r.max}${coding || r.max === AI_AGENT_CODING_LIMITS[key].max ? '' : ` (up to ${AI_AGENT_CODING_LIMITS[key].max} when a files.* or commands.run permission is ticked)`} (got ${JSON.stringify(raw)})`);
 		}
 	};
 	range('agentMaxSteps');
@@ -607,7 +658,13 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		// CI-168: the card's Output area says "Goal not reached"
 		...(obj.goalNotReached === true ? { goalNotReached: true } : {}),
 		...(isRecord(obj.fullRun) && typeof obj.fullRun.file === 'string' && typeof obj.fullRun.id === 'string' ? { fullRun: { file: obj.fullRun.file, id: obj.fullRun.id } } : {}),
-		...(obj.trimmed === true ? { trimmed: true } : {})
+		...(obj.trimmed === true ? { trimmed: true } : {}),
+		// CI-191: Continue, rounds and the summary of a stopped run
+		...(pickAiAgentProgress(obj.progress) ? { progress: pickAiAgentProgress(obj.progress) } : {}),
+		...(num(obj.round) && num(obj.round)! > 1 ? { round: Math.floor(num(obj.round)!) } : {}),
+		...(pickTotals(obj.allRounds) ? { allRounds: pickTotals(obj.allRounds) } : {}),
+		...(typeof obj.whatWasDone === 'string' && obj.whatWasDone ? { whatWasDone: obj.whatWasDone } : {}),
+		...(typeof obj.wrappedUp === 'string' && obj.wrappedUp ? { wrappedUp: obj.wrappedUp } : {})
 	};
 }
 
@@ -616,9 +673,9 @@ export function formatTokens(n: number): string {
 	return n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n);
 }
 
-/** The card's status line, e.g. "Step 3 of 10 · 4 tool calls · 41 s · 12.3k tokens". */
-export function formatRunStatusLine(info: { step: number; maxSteps: number; toolCalls: number; durationMs: number; tokens: number }): string {
-	return `Step ${info.step} of ${info.maxSteps} · ${info.toolCalls} tool call${info.toolCalls === 1 ? '' : 's'} · ${Math.round(info.durationMs / 1000)} s · ${formatTokens(info.tokens)} tokens`;
+/** The card's status line, e.g. "Step 3 of 10 · 4 tool calls · 41 s · 12.3k tokens" (CI-191: "Step 3" with no step limit). */
+export function formatRunStatusLine(info: { step: number; maxSteps?: number; toolCalls: number; durationMs: number; tokens: number }): string {
+	return `Step ${info.step}${info.maxSteps ? ` of ${info.maxSteps}` : ''} · ${info.toolCalls} tool call${info.toolCalls === 1 ? '' : 's'} · ${Math.round(info.durationMs / 1000)} s · ${formatTokens(info.tokens)} tokens`;
 }
 
 /** Text cut to `limit` characters with a note of how much was left out. */

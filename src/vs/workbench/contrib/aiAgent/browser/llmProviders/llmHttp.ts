@@ -10,6 +10,7 @@ import { IRequestContext, IRequestOptions } from '../../../../../base/parts/requ
 import { AgentEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
 import { parseToolArguments } from '../../common/toolArgs.js';
 import { ICompactOlderToolResults, IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
+import { IStubOlderToolResults, stubOlderToolResults } from '../../common/agentLongRun.js';
 
 /*
  * CI-140: what the provider adapters share: the HTTP transport (the same request service Agent Central uses, so a test
@@ -133,8 +134,11 @@ export interface ITurnContext {
 export interface IModelTurn {
 	readonly text: string;
 	readonly toolCalls: readonly IAgentToolCall[];
-	/** Reported by the provider; undefined when it did not report it. */
-	readonly usage?: { readonly input: number; readonly output: number };
+	/**
+	 * Reported by the provider; undefined when it did not report it. CI-191: `cached` is the part of `input` the provider
+	 * read from its prompt cache (input includes it).
+	 */
+	readonly usage?: { readonly input: number; readonly output: number; readonly cached?: number };
 }
 
 /** A provider conversation: sends it, remembers the model's answers (with what the provider needs replayed). */
@@ -147,17 +151,33 @@ export interface ILlmAdapter {
 	 * CI-148: shortens the conversation so the next request has at most `maxChars` characters (older tool results
 	 * first, then earlier turns, then the newest tool results; see shrinkToFit). Returns what it did.
 	 */
-	fitInput(maxChars: number, compact?: ICompactOlderToolResults): IShrinkReport;
+	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport;
+}
+
+/**
+ * How older tool results are made shorter before every request: CI-188 cuts long ones to their start (Agent Central);
+ * CI-191 turns them into stubs in batches (AI Agent card, see agentLongRun.ts).
+ */
+export type ToolResultCompaction = ICompactOlderToolResults | IStubOlderToolResults;
+
+function isStubCompaction(c: ToolResultCompaction): c is IStubOlderToolResults {
+	return typeof (c as IStubOlderToolResults).batch === 'number';
 }
 
 /**
  * CI-148: {@link shrinkToFit} over a request body: `bodyChars` is the length of the whole JSON body, `parts` the texts
  * in it that may be shortened; the rest (system prompt, tools, framing) is the fixed overhead.
  */
-export function fitRequestBody(bodyChars: number, parts: readonly IShrinkableText[], maxChars: number, images?: readonly IAgentImage[], compact?: ICompactOlderToolResults): IShrinkReport {
+export function fitRequestBody(bodyChars: number, parts: readonly IShrinkableText[], maxChars: number, images?: readonly IAgentImage[], compact?: ToolResultCompaction): IShrinkReport {
 	// UI-145: image data does not count as text (it never gets shortened, and the model counts it by pixels)
 	bodyChars = Math.max(0, bodyChars - imagesChars(images));
 	const partChars = parts.reduce((n, p) => n + sentLength(p.get()), 0);
+	if (compact && isStubCompaction(compact)) {
+		// CI-191: older results become stubs first (the overhead is measured before, so it stays the same)
+		const stubbed = stubOlderToolResults(parts, compact);
+		const report = shrinkToFit(parts, Math.max(0, bodyChars - partChars), maxChars);
+		return stubbed ? { ...report, olderCompacted: stubbed } : report;
+	}
 	return shrinkToFit(parts, Math.max(0, bodyChars - partChars), maxChars, compact);
 }
 

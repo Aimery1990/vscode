@@ -7,7 +7,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_NO_LIMIT, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -466,20 +466,51 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	refreshPermissionWarning();
 
 	// 7. Limits
-	const limitsBox = field(root, 'Limits', 'When a limit is reached, the run stops and the card fails. The partial answer is kept.');
+	// CI-191: each limit is the user's choice and can be "No limit" (steps and tokens have none by default)
+	const limitsBox = field(root, 'Limits', 'Each limit can be "No limit". Close to a limit the AI is told to finish and give its result so far. When a limit is reached, the run stops, keeps its partial answer and saves its progress, so Continue can go on from there. With no limits, the run goes on until the goal is done or you press Stop.');
 	const limitsRow = append(limitsBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
 	// CI-188: the ranges grow when Files or Commands is ticked
 	const ranges = () => aiAgentLimitsFor(permissions());
 	const limitInputs: { key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'; input: HTMLInputElement }[] = [];
+	/** CI-191: the number a limit gets when "No limit" is unticked and nothing else gives one. */
+	const SUGGESTED_LIMIT: Readonly<Record<'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', number>> = { agentMaxSteps: 100, agentTimeLimitSec: 1200, agentMaxTokens: 2000000 };
 	const limit = (key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', label: string) => {
 		const r0 = ranges()[key];
-		const box = append(limitsRow, $('label', { style: 'display: flex; flex-direction: column; gap: 2px; flex: 1 1 110px; font-size: 11px;' }, label));
-		const input = append(box, $('input.acc-input', { type: 'number', style: 'width: 100%;', min: String(r0.min), max: String(r0.max), 'data-limit': key, title: `${r0.min} to ${r0.max}` })) as HTMLInputElement;
+		const box = append(limitsRow, $('div.ai-agent-limit', { 'data-limit-box': key, style: 'display: flex; flex-direction: column; gap: 2px; flex: 1 1 130px; font-size: 11px; min-width: 0;' }));
+		append(box, $('span', undefined, label));
+		const input = append(box, $('input.acc-input', { type: 'number', style: 'width: 100%;', min: String(r0.min), max: String(r0.max), 'data-limit': key, title: `${r0.min} to ${r0.max}`, 'aria-label': label })) as HTMLInputElement;
+		const noLimitRow = append(box, $('label.ai-agent-no-limit', { style: 'display: flex; align-items: center; gap: 4px; cursor: pointer; opacity: 0.9;' }));
+		const noLimit = append(noLimitRow, $('input', { type: 'checkbox', 'data-no-limit': key, style: 'width: 13px; height: 13px; margin: 0; accent-color: var(--vscode-button-background);' })) as HTMLInputElement;
+		append(noLimitRow, $('span', undefined, 'No limit'));
 		limitInputs.push({ key, input });
 		const problem = append(box, $('span.ai-agent-limit-problem', { style: 'font-size: 11px; color: var(--vscode-errorForeground); display: none;' }));
-		input.value = config[key] !== undefined ? String(config[key]) : '';
-		input.placeholder = String(fb[key] ?? AI_AGENT_DEFAULTS[key]);
+		/** The value without this card's own one (the template's, else the default); 0 = No limit. */
+		const inherited = () => fb[key] ?? AI_AGENT_DEFAULTS[key];
+		const show = () => {
+			const effective = config[key] ?? inherited();
+			const unlimited = effective === AI_AGENT_NO_LIMIT;
+			noLimit.checked = unlimited;
+			input.disabled = ro || unlimited;
+			input.value = !unlimited && config[key] !== undefined ? String(config[key]) : '';
+			input.placeholder = unlimited ? 'No limit' : String(inherited());
+		};
+		show();
 		input.readOnly = ro;
+		noLimit.disabled = ro;
+		noLimit.onchange = () => {
+			problem.style.display = 'none';
+			if (noLimit.checked) {
+				config[key] = AI_AGENT_NO_LIMIT;
+			} else {
+				// a number again: the template's / default number, else a suggestion to change
+				config[key] = inherited() !== AI_AGENT_NO_LIMIT ? undefined : SUGGESTED_LIMIT[key];
+			}
+			show();
+			if (!noLimit.checked) {
+				input.focus();
+			}
+			emit(key);
+		};
 		input.onchange = () => {
 			const n = Number(input.value);
 			problem.style.display = 'none';
@@ -494,8 +525,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 					problem.style.display = 'block';
 				}
 				config[key] = v;
-				input.value = String(v);
 			}
+			show();
 			emit(key);
 		};
 	};
@@ -511,7 +542,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			li.input.max = String(r[li.key].max);
 			li.input.title = `${r[li.key].min} to ${r[li.key].max}`;
 		}
-		rangeLine.textContent = `Allowed: steps ${r.agentMaxSteps.min}-${r.agentMaxSteps.max}, time ${r.agentTimeLimitSec.min}-${r.agentTimeLimitSec.max} s, tokens up to ${r.agentMaxTokens.max}.${hasCodingPermission(permissions()) ? ' Higher because Files or Commands is ticked (coding runs are long).' : ' With Files or Commands ticked: up to 500 steps and 4 hours.'}`;
+		rangeLine.textContent = `When set: steps ${r.agentMaxSteps.min}-${r.agentMaxSteps.max}, time ${r.agentTimeLimitSec.min}-${r.agentTimeLimitSec.max} s (24 hours), tokens up to ${r.agentMaxTokens.max}.${hasCodingPermission(permissions()) ? ' Higher because Files or Commands is ticked (coding runs are long).' : ' With Files or Commands ticked: up to 500 steps and 20000000 tokens.'}`;
 	};
 	// CI-170: the limits the AI that built the workflow set, with why (while the values are still the ones it set)
 	const limitsLine = append(limitsBox, $('div.ai-agent-limits-set-by', { 'data-role': 'ai-agent-limits-set-by', style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
@@ -598,6 +629,9 @@ export interface IAiAgentRunViewState {
 	 * trimmed. Copy and Copy all steps use it, so they copy the full steps although the node keeps shortened ones.
 	 */
 	readonly loadFull?: () => Promise<{ readonly record: IAiAgentRunRecord; readonly note?: string }>;
+	/** CI-191: a running run: the cached part of its input tokens so far, and its round (2 and up: Continue). */
+	readonly cached?: number;
+	readonly round?: number;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -833,6 +867,8 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			append(statusRow, $(`span${ThemeIcon.asCSSSelector(Codicon.loading)}.codicon-modifier-spin`, { 'aria-hidden': 'true' }));
 		}
 		append(statusRow, $('span.ai-agent-status-text', undefined, statusText));
+		// CI-191: tokens with the cached part, the rounds of a continued task and the saved progress
+		renderUsageAndProgress(section, state, rec);
 		// CI-168: the tools the run used
 		const tools = state.running ? toolsUsedOfTrace(state.trace) : (rec!.trace.length ? toolsUsedOfTrace(rec!.trace) : (state.toolsUsed ?? []));
 		if (tools.length) {
@@ -930,5 +966,42 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	} else if (rec && state.logText) {
 		// CI-168: a workflow node run from before CI-168 kept only its step log text
 		renderRunLog(root, state.logText, onCopy, 'ai-agent');
+	}
+}
+
+/** CI-191: "1,234,567" */
+function fullNumber(n: number): string {
+	return Math.round(n).toLocaleString('en-US');
+}
+
+/**
+ * CI-191: under the status line: the tokens of the run with the cached part and what counted toward the limit; for a
+ * continued task the round and the totals of all rounds; when the run saved its progress, what Continue does.
+ */
+function renderUsageAndProgress(section: HTMLElement, state: IAiAgentRunViewState, rec: IAiAgentRunRecord | undefined): void {
+	const lines = append(section, $('div.ai-agent-usage', { style: `${HINT_STYLE} display: flex; flex-direction: column; gap: 2px;` }));
+	if (state.running) {
+		if (state.round || state.cached) {
+			append(lines, $('div.ai-agent-usage-line', undefined, `${state.round ? `Round ${state.round} (continued). ` : ''}${state.cached ? `Cached input so far: ${fullNumber(state.cached)} tokens.` : ''}`.trim()));
+		}
+		return;
+	}
+	if (!rec) {
+		return;
+	}
+	const u = rec.usage;
+	if (u.total > 0) {
+		const cachedWords = u.cached ? ` (of which cached ${fullNumber(u.cached)})` : '';
+		const toward = u.towardLimit !== undefined && u.cached ? ` Toward the token limit: ${fullNumber(u.towardLimit)} (cached input counts as one fifth).` : '';
+		append(lines, $('div.ai-agent-usage-line', { 'data-cached': String(u.cached ?? 0) }, `Tokens: input ${fullNumber(u.input)}${cachedWords}, output ${fullNumber(u.output)}.${toward}${u.estimated ? ' Estimated: the provider did not report the counts.' : ''}`));
+	}
+	if (rec.round && rec.round > 1 && rec.allRounds) {
+		const a = rec.allRounds;
+		append(lines, $('div.ai-agent-rounds-line', { 'data-round': String(rec.round) }, `Round ${rec.round}. All rounds: ${a.steps} steps, ${a.toolCalls} tool calls, ${fullNumber(a.input + a.output)} tokens${a.cached ? ` (of which cached ${fullNumber(a.cached)})` : ''}, ${Math.round(a.durationMs / 1000)} s.`));
+	}
+	if (rec.progress) {
+		append(lines, $('div.ai-agent-progress-saved', { style: 'display: flex; gap: 6px; align-items: center; color: var(--vscode-foreground);' },
+			$(`span${ThemeIcon.asCSSSelector(Codicon.save)}`, { 'aria-hidden': 'true' }),
+			$('span', undefined, `Progress saved after ${rec.progress.rounds === 1 ? 'this run' : `round ${rec.progress.rounds}`}. Continue goes on from where it stopped with a new budget; Run starts over.`)));
 	}
 }

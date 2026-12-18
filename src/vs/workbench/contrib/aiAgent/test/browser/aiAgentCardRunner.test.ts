@@ -112,8 +112,9 @@ suite('CI-140 AI Agent card run', () => {
 		const loop: ScriptedReply = { text: 'half done', tools: [{ name: 'anyagent_get_ticket_data', args: {} }] };
 		const { record } = await runCard({ agentGoal: 'g', agentMaxSteps: 2 }, [loop, loop, loop]);
 		assert.strictEqual(record.stopReason, 'max_steps');
-		assert.strictEqual(record.output, 'half done');
-		assert.strictEqual(record.error, 'Stopped at step limit');
+		// CI-191: the partial answer, then "What was done" written from the steps; the sentence first, the raw reason below
+		assert.match(String(record.output), /^half done\n\n---\n\nWhat was done \(written by AnyAgent from the steps/);
+		assert.match(record.error!, /^The agent used all its steps before it finished\. [^\n]*\n\nOriginal error: Stopped at step limit$/);
 	});
 
 	test('JSON answer: parsed into an object; not JSON: the card fails', async () => {

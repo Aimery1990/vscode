@@ -20,6 +20,10 @@ export interface IAiAgentLiveRun {
 	step: number;
 	toolCalls: number;
 	tokens: number;
+	/** CI-191: the cached part of the input tokens so far (undefined: none reported). */
+	cached?: number;
+	/** CI-191: the round of this run (2 and up: Continue). */
+	round?: number;
 	/** The answer text of the current step, as it streams. */
 	text: string;
 	readonly trace: IAiAgentTraceEntry[];

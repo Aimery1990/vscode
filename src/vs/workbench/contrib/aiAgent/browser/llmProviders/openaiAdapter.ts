@@ -5,8 +5,9 @@
 import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
 import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, imageDataUrl, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
-import { ICompactOlderToolResults, IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
-import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser } from './llmHttp.js';
+import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
+import { aliyunExplicitCacheModel, CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
+import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolResultCompaction } from './llmHttp.js';
 
 /*
  * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
@@ -45,6 +46,51 @@ function providerLabel(providerId: string): string {
 	return providerId === 'aliyun' ? 'ALIBABA CLOUD MODEL STUDIO' : 'OPENAI API';
 }
 
+/** CI-191: a message with a cache marker on its last content block (undefined: it has no text to mark). */
+function markedMessage(m: IChatMessage): IChatMessage | undefined {
+	if (typeof m.content === 'string') {
+		return m.content ? { ...m, content: [{ type: 'text', text: m.content, cache_control: CACHE_CONTROL }] } : undefined;
+	}
+	if (Array.isArray(m.content) && m.content.length > 0) {
+		const parts = [...m.content];
+		parts[parts.length - 1] = { ...parts[parts.length - 1], cache_control: CACHE_CONTROL };
+		return { ...m, content: parts };
+	}
+	return undefined;
+}
+
+/**
+ * CI-191: Alibaba Cloud explicit cache: markers on the system message, on the end of the previous request (its cache
+ * is read) and on the end of this one (cached for the next step). At most 4 markers count; each one looks back over
+ * the 20 content blocks before it. The stored messages stay unchanged (only the request copy is marked).
+ */
+export function withCacheMarkers(messages: readonly IChatMessage[], previousEnd: number): IChatMessage[] {
+	const out = [...messages];
+	const markAtOrBefore = (index: number, floor: number) => {
+		for (let i = Math.min(index, out.length - 1); i > floor; i--) {
+			const marked = markedMessage(out[i]);
+			if (marked) {
+				out[i] = marked;
+				return i;
+			}
+		}
+		return -1;
+	};
+	let floor = -1;
+	if (out[0]?.role === 'system') {
+		const marked = markedMessage(out[0]);
+		if (marked) {
+			out[0] = marked;
+		}
+		floor = 0;
+	}
+	const last = markAtOrBefore(out.length - 1, floor);
+	if (previousEnd > floor && previousEnd < last) {
+		markAtOrBefore(previousEnd, floor);
+	}
+	return out;
+}
+
 export class OpenAiResponsesAdapter implements ILlmAdapter {
 	private readonly input: Record<string, unknown>[];
 	/** CI-148: the earlier turns at the start of `input` (the current user message follows them). */
@@ -68,14 +114,16 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		this.effort = effort ?? effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
 	}
 
-	fitInput(maxChars: number, compact?: ICompactOlderToolResults): IShrinkReport {
+	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
 		const lastCall = this.input.reduce((last, item, i) => item.type === 'function_call' ? i : last, -1);
+		// CI-191: the tool and arguments of each result (for the stub of an older result)
+		const labels = new Map(this.input.filter(item => item.type === 'function_call').map(item => [String(item.call_id), toolLabel(String(item.name ?? ''), item.arguments)]));
 		const parts: IShrinkableText[] = [];
 		this.input.forEach((item, i) => {
 			if (i < this.historyCount && typeof item.content === 'string') {
 				parts.push({ kind: 'history', get: () => String(item.content), set: t => { item.content = t; } });
 			} else if (item.type === 'function_call_output') {
-				parts.push({ kind: 'tool_result', latest: i > lastCall, get: () => String(item.output ?? ''), set: t => { item.output = t; } });
+				parts.push({ kind: 'tool_result', latest: i > lastCall, label: labels.get(String(item.call_id)), get: () => String(item.output ?? ''), set: t => { item.output = t; } });
 			}
 		});
 		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
@@ -127,7 +175,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
 		}
 		const raw = await readBody(resp, ctx.token);
-		let parsed: { output?: Record<string, unknown>[]; output_text?: string; status?: string; incomplete_details?: { reason?: string }; usage?: { input_tokens?: number; output_tokens?: number } } | undefined;
+		let parsed: { output?: Record<string, unknown>[]; output_text?: string; status?: string; incomplete_details?: { reason?: string }; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } } } | undefined;
 		try {
 			parsed = JSON.parse(raw);
 		} catch {
@@ -169,7 +217,9 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			ctx.onText(parsed.output_text);
 		}
 		const usage = parsed?.usage;
-		return { text, toolCalls: calls, usage: usage ? { input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0 } : undefined };
+		// CI-191: OpenAI caches the start of a request by itself; the cached part is reported
+		const cached = usage?.input_tokens_details?.cached_tokens;
+		return { text, toolCalls: calls, usage: usage ? { input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0, ...(cached ? { cached } : {}) } : undefined };
 	}
 
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
@@ -192,6 +242,12 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 	private useReasoningEffortNone = false;
 	private disableTools = false;
 	private responses: OpenAiResponsesAdapter | undefined;
+	/** CI-191: ask for the usage in the stream (stream_options.include_usage); off when the endpoint refuses it. */
+	private streamUsage = true;
+	/** CI-191: Alibaba Cloud explicit cache markers (off for other models or when the endpoint refuses them). */
+	private cacheMarkers: boolean;
+	/** CI-191: the index of the last message of the previous request (its cache marker is sent again). */
+	private previousEnd = -1;
 	/** UI-145: the images of the current user message (emptied when the model refuses them). */
 	private images: readonly IAgentImage[];
 	private current: IChatMessage;
@@ -205,21 +261,24 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		this.currentText = String(this.current.content);
 		this.current.content = chatContent(this.currentText, this.images);
 		this.effort = effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
+		this.cacheMarkers = options.provider.providerId === 'aliyun' && aliyunExplicitCacheModel(options.provider.model);
 	}
 
-	fitInput(maxChars: number, compact?: ICompactOlderToolResults): IShrinkReport {
+	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
 		if (this.responses) {
 			return this.responses.fitInput(maxChars, compact);
 		}
 		// fallback B may have removed the system message (and joined it into the first user message)
 		const offset = this.messages[0]?.role === 'system' ? 1 : 0;
 		const lastAssistant = this.messages.reduce((last, m, i) => m.role === 'assistant' && i >= offset + this.historyCount ? i : last, -1);
+		// CI-191: the tool and arguments of each result (for the stub of an older result)
+		const labels = new Map(this.messages.flatMap(m => m.tool_calls ?? []).map(c => [c.id, toolLabel(c.function.name, c.function.arguments)]));
 		const parts: IShrinkableText[] = [];
 		this.messages.forEach((m, i) => {
 			if (i >= offset && i < offset + this.historyCount && !(offset === 0 && i === 0)) {
 				parts.push({ kind: 'history', get: () => String(m.content), set: t => { m.content = t; } });
 			} else if (m.role === 'tool') {
-				parts.push({ kind: 'tool_result', latest: i > lastAssistant, get: () => String(m.content), set: t => { m.content = t; } });
+				parts.push({ kind: 'tool_result', latest: i > lastAssistant, label: m.tool_call_id ? labels.get(m.tool_call_id) : undefined, get: () => String(m.content), set: t => { m.content = t; } });
 			}
 		});
 		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
@@ -230,7 +289,9 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		return {
 			model: this.options.provider.model,
 			stream: true,
-			messages: this.messages,
+			// CI-191: the token usage (with the cached part) comes in the last chunk only when asked for
+			...(this.streamUsage ? { stream_options: { include_usage: true } } : {}),
+			messages: this.cacheMarkers ? withCacheMarkers(this.messages, this.previousEnd) : this.messages,
 			tools: (!this.disableTools && tools.length > 0) ? tools : undefined,
 			...(this.effort.chat && !this.useReasoningEffortNone ? this.effort.chat : {}),
 			...(this.useReasoningEffortNone ? { reasoning_effort: 'none' } : {})
@@ -259,15 +320,24 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 					errMsg = errorMessageFromBody(response.res.statusCode, await readBody(response, ctx.token), name);
 				}
 			};
+			// CI-191: an endpoint that does not take stream_options or cache markers: once more without them
+			if (this.streamUsage && /stream_options|include_usage/i.test(errMsg)) {
+				this.streamUsage = false;
+				await retry('aiAgent.openai.chat.noStreamUsage');
+			}
+			if (!isHttpOk(response) && this.cacheMarkers && /cache_control|cache control/i.test(errMsg)) {
+				this.cacheMarkers = false;
+				await retry('aiAgent.openai.chat.noCacheMarkers');
+			}
 			// UI-145: the model takes no images: the message once more without them, with a visible notice
-			if (this.images.length && isImageRejection(response.res.statusCode, errMsg)) {
+			if (!isHttpOk(response) && this.images.length && isImageRejection(response.res.statusCode, errMsg)) {
 				this.images = [];
 				this.current.content = this.currentText;
 				ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
 				await retry('aiAgent.openai.chat.noImages');
 			}
 			// The reasoning strength of this run is not accepted: once more without it, with a visible notice
-			if (this.effort.chat && isEffortRejection(response.res.statusCode, errMsg)) {
+			if (!isHttpOk(response) && this.effort.chat && isEffortRejection(response.res.statusCode, errMsg)) {
 				this.effort = { support: 'no' };
 				this.noticeSent = true;
 				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
@@ -317,7 +387,8 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 
 		const toolCallsMap = new Map<number, { id: string; name: string; arguments: string }>();
 		let text = '';
-		let usage: { input: number; output: number } | undefined;
+		let usage: { input: number; output: number; cached?: number } | undefined;
+		this.previousEnd = this.messages.length - 1;
 		// CI-175: "length": the reply was cut off at the output limit (tool arguments may end early)
 		let cutOff = false;
 		const parser = new SseParser(json => {
@@ -341,9 +412,12 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				if (tc.function?.arguments) { entry.arguments += tc.function.arguments; }
 				toolCallsMap.set(idx, entry);
 			}
-			const u = json.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+			// CI-191: the cached part of the input (OpenAI and Alibaba Cloud: prompt_tokens_details.cached_tokens; some
+			// Alibaba Cloud regions: usage.cached_tokens)
+			const u = json.usage as { prompt_tokens?: number; completion_tokens?: number; cached_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } | undefined;
 			if (u && (u.prompt_tokens || u.completion_tokens)) {
-				usage = { input: u.prompt_tokens ?? 0, output: u.completion_tokens ?? 0 };
+				const cached = u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens;
+				usage = { input: u.prompt_tokens ?? 0, output: u.completion_tokens ?? 0, ...(cached ? { cached } : {}) };
 			}
 		});
 		await readBody(response, ctx.token, chunk => parser.push(chunk));

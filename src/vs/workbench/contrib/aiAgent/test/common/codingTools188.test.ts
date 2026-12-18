@@ -116,15 +116,15 @@ suite('CI-188 coding tools', () => {
 		assert.deepStrictEqual(secretEnvNamesToRemove(env, ['npm_token']).sort(), ['DB_PASSWORD', 'GITHUB_TOKEN', 'KEY', 'OPENAI_API_KEY']);
 	});
 
-	test('limits: 100 steps / 1800 s normally, 500 / 4 h with Files or Commands', () => {
+	test('limits: 100 steps normally, 500 with Files or Commands; time up to 24 h (CI-191)', () => {
 		const normal = effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 499, agentTimeLimitSec: 9000 }), {});
-		assert.deepStrictEqual([normal.agentMaxSteps, normal.agentTimeLimitSec], [100, 1800]);
+		assert.deepStrictEqual([normal.agentMaxSteps, normal.agentTimeLimitSec], [100, 9000]);
 		const coding = effectiveAiAgentConfig(pickAiAgentConfig({ agentTools: ['files.read', 'commands.run'], agentMaxSteps: 499, agentTimeLimitSec: 9000 }), {});
 		assert.deepStrictEqual([coding.agentMaxSteps, coding.agentTimeLimitSec], [499, 9000]);
 		const capped = effectiveAiAgentConfig(pickAiAgentConfig({ agentTools: ['files.read'], agentMaxSteps: 9999, agentTimeLimitSec: 99999 }), {});
-		assert.deepStrictEqual([capped.agentMaxSteps, capped.agentTimeLimitSec], [500, 14400]);
+		assert.deepStrictEqual([capped.agentMaxSteps, capped.agentTimeLimitSec], [500, 86400]);
 		// the defaults stay 40 / 1200
-		assert.deepStrictEqual([coding.agentMaxSteps, effectiveAiAgentConfig(pickAiAgentConfig({ agentTools: ['files.read'] }), {}).agentMaxSteps], [499, 40]);
+		assert.deepStrictEqual([coding.agentMaxSteps, effectiveAiAgentConfig(pickAiAgentConfig({ agentTools: ['files.read'] }), {}).agentMaxSteps], [499, undefined]);
 		assert.match(aiAgentConfigProblems({ agentMaxSteps: 300 })[0], /from 1 to 100 \(up to 500 when a files\.\* or commands\.run permission is ticked\)/);
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 300, agentTimeLimitSec: 14400, agentTools: ['commands.run'] }), []);
 		assert.match(aiAgentConfigProblems({ agentMaxSteps: 501, agentTools: ['files.read'] })[0], /from 1 to 500/);

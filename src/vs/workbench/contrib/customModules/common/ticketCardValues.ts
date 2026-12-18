@@ -186,9 +186,9 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], note: 'thinking strength; default = the model\'s own' },
 			agentTools: { kind: 'textList', note: `permission IDs: ${AI_AGENT_PERMISSION_IDS.join(', ')}` },
 			agentScope: { kind: 'enum', values: ['ticket', 'children', 'workspace'], note: 'where changes are allowed' },
-			agentMaxSteps: { kind: 'number', note: '1-100' },
-			agentTimeLimitSec: { kind: 'number', note: '10-1800' },
-			agentMaxTokens: { kind: 'number', note: '10000-2000000' },
+			agentMaxSteps: { kind: 'number', note: '0 = no limit (default), else 1-100' },
+			agentTimeLimitSec: { kind: 'number', note: 'default 1200; 0 = no limit, else 10-86400' },
+			agentMaxTokens: { kind: 'number', note: '0 = no limit (default), else 10000-2000000' },
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
 			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' },
 			useWorkspaceMemory: { kind: 'boolean', note: '"Use workspace memory": true gives the agent the workspace\'s memory list (read only); default false' }

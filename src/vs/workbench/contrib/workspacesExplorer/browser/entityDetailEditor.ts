@@ -20029,6 +20029,8 @@ ${rawErr}
 			append(mount, accDivider());
 			const actions = append(mount, $('div.acc-row', { style: 'display: flex; align-items: center; gap: 8px;' }));
 			const runBtn = append(actions, accButton('Run', 'primary', { icon: Codicon.play, className: 'ai-agent-run-btn', attrs: { title: 'Run this AI Agent now (only this card)', 'aria-label': 'Run AI Agent' } })) as HTMLButtonElement;
+			// CI-191: a stopped run saved its progress: Continue goes on from it with a new budget (Run starts over)
+			const continueBtn = append(actions, accButton('Continue', 'secondary', { icon: Codicon.debugContinue, className: 'ai-agent-continue-btn', attrs: { title: 'Go on from where the last run stopped, with a new budget of steps, tokens and time. Run starts over.', 'aria-label': 'Continue AI Agent' } })) as HTMLButtonElement;
 			const stopBtn = append(actions, accButton('Stop', 'secondary', { icon: Codicon.debugStop, className: 'ai-agent-stop-btn', attrs: { title: 'Stop this AI Agent', 'aria-label': 'Stop AI Agent' } })) as HTMLButtonElement;
 			if (this._isPreviewMode && !this._isCardPreview) { // UI-165: not in a Market preview
 				append(actions, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, 'Node view: edit the settings in the node\'s component editor.'));
@@ -20046,10 +20048,11 @@ ${rawErr}
 					record = live.result;
 				}
 				runBtn.disabled = running || this._isPreviewMode;
+				continueBtn.style.display = !running && record?.progress && !this._isPreviewMode ? '' : 'none';
 				stopBtn.style.display = running ? '' : 'none';
 				const maxSteps = live?.maxSteps ?? (ticketConfig.agentMaxSteps ?? templateConfig.agentMaxSteps ?? AI_AGENT_DEFAULTS.agentMaxSteps);
 				renderAiAgentRunView(runMount, running && live ? {
-					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, startedAt: live.startedAt,
+					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
 					trace: live.trace, notices: live.notices, streamingText: live.text, changes: live.changes
 				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel }, copy, change => { void this._openAiAgentChange(change); });
 			};
@@ -20074,7 +20077,7 @@ ${rawErr}
 					aiAgentLiveRuns.stop(key);
 				}
 			};
-			runBtn.onclick = async e => {
+			const startRun = async (e: MouseEvent, continueRun: boolean) => {
 				e.preventDefault();
 				e.stopPropagation();
 				const runtime = this._instantiationService.invokeFunction(accessor => {
@@ -20086,11 +20089,12 @@ ${rawErr}
 				}
 				flushSave();
 				runBtn.disabled = true;
+				continueBtn.style.display = 'none';
 				try {
 					// the value just typed must be on disk before the run reads the ticket
 					await this._persistCustomFieldQuietly(fieldKey, card.getAttribute('data-ai-agent-json') || '{}');
 					const wsRootUri = await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri);
-					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User' });
+					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User', ...(continueRun ? { aiAgentContinue: true } : {}) });
 					const step = result.stepResults.find(r => r.fieldType === 'ai_agent');
 					this._markCardOwnRun(card, result.success, step?.durationMs ?? result.durationMs, result.success ? undefined : (step?.error || result.error));
 					if (!result.success) {
@@ -20100,6 +20104,8 @@ ${rawErr}
 					showRun();
 				}
 			};
+			runBtn.onclick = e => { void startRun(e, false); };
+			continueBtn.onclick = e => { void startRun(e, true); };
 		}
 	}
 

@@ -118,16 +118,16 @@ suite('CI-140 AI Agent rules', () => {
 		assert.strictEqual(checkSubWorkflowCall(frames, { kind: 'ai_agent', key: '/ws/T-1#agent', label: 'AI Agent' }), undefined);
 	});
 
-	test('settings: defaults (Medium, CI-171 tickets.read + create + run + templates.read, children, CI-170 40 / 1200 / 800000, text); ticket wins; limits clamped', () => {
+	test('settings: defaults (Medium, CI-171 tickets.read + create + run + templates.read, children, CI-191 no step limit / 1200 s / no token limit, text); ticket wins; limits clamped', () => {
 		const d = effectiveAiAgentConfig({}, {});
-		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read'], 'children', 40, 1200, 800000, 'text']);
+		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read'], 'children', undefined, 1200, undefined, 'text']);
 		const t = effectiveAiAgentConfig(pickAiAgentConfig({ agentGoal: 'T', agentEffort: 'low', agentMaxSteps: 199, targetModel: 'm1', targetProvider: 'openai' }), pickAiAgentConfig({ agentGoal: 'mine', agentEffort: 'HIGH', agentTools: ['tickets.read', 'tickets.change', 'bogus'], agentMaxSteps: '5', targetCredentialId: 'c2' }));
 		assert.deepStrictEqual([t.agentGoal, t.agentEffort, [...t.agentTools], t.agentMaxSteps], ['mine', 'high', ['tickets.read', 'tickets.change'], 5]);
 		// the ticket's own model choice is kept together (credential without the template's model)
 		assert.deepStrictEqual([t.targetCredentialId, t.targetModel, t.targetProvider], ['c2', undefined, undefined]);
 		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 199 }), {}).agentMaxSteps, 100);
 		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 100 }), {}).agentMaxSteps, 100);
-		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 0, agentTools: ['tickets.read', 'tickets.run', 'bogus'], agentGoal: 'use {{credential:Mail/password}}' }).map(p => p.split(' ')[0]), ['\'agentMaxSteps\'', '\'agentTools\'', '\'agentGoal\'']);
+		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: -1, agentTools: ['tickets.read', 'tickets.run', 'bogus'], agentGoal: 'use {{credential:Mail/password}}' }).map(p => p.split(' ')[0]), ['\'agentMaxSteps\'', '\'agentTools\'', '\'agentGoal\'']);
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 100, agentTools: ['tickets.read', 'tickets.change'] }), []);
 		assert.match(aiAgentConfigProblems({ agentMaxSteps: 101 })[0], /from 1 to 100/);
 		assert.deepStrictEqual(parseJsonAnswer('```json\n{"a": 1}\n```').value, { a: 1 });

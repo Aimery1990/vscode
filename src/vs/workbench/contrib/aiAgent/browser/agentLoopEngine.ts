@@ -4,6 +4,7 @@
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
@@ -49,23 +50,35 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	const emit = (event: AgentLoopEvent) => {
 		try { callbacks.onEvent?.(event); } catch { /* a listener problem never breaks the run */ }
 	};
-	const adapter = createLlmAdapter({
+	const adapterFor = (userMessage: string) => createLlmAdapter({
 		transport,
 		provider: request.provider,
 		systemPrompt: request.systemPrompt,
-		userMessage: request.userMessage,
+		userMessage,
 		userImages: request.userImages,
 		history: request.history,
 		tools: request.tools,
 		effort: request.effort
 	});
+	// CI-191: replaced by a new conversation (the task plus notes) when the older steps are folded into notes
+	let adapter = adapterFor(request.userMessage);
 
 	let input = 0;
 	let output = 0;
+	let cached = 0;
 	let estimated = false;
-	// the text sent so far (for estimates when the provider reports no usage)
-	let sentChars = request.systemPrompt.length + request.userMessage.length + (request.history ?? []).reduce((n, m) => n + m.text.length, 0) + JSON.stringify(request.tools).length;
 	let steps = 0;
+	// CI-191: long runs (AI Agent card): stubs, notes, wrap-up and the progress of a run that did not finish
+	const long = request.longRun;
+	const startedAt = Date.now();
+	const log: AgentLogItem[] = [];
+	let foldedUpTo = 0;
+	let notes = long?.priorNotes?.trim() || undefined;
+	let folds = 0;
+	let foldBlockedUntil = 0;
+	let wrappedUp: WrapUpLimit | undefined;
+	let wrapUpText: string | undefined;
+	let lastStepTokens = 0;
 	let toolCalls = 0;
 	let finalText = '';
 	// CI-165: an empty answer after tool calls gets one nudge; a second one ends the run with emptyAnswer
@@ -73,7 +86,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let emptyAnswer = false;
 	let stopReason: AgentStopReason | undefined;
 	let error: string | undefined;
-	const total = (): IAgentUsage => ({ input, output, ...(estimated ? { estimated: true } : {}) });
+	const total = (): IAgentUsage => ({ input, output, ...(cached ? { cached } : {}), ...(estimated ? { estimated: true } : {}) });
+	/** CI-191: the tokens that count toward the limit (cached input counts less, see tokensTowardLimit). */
+	const counted = () => tokensTowardLimit({ input, output, cached });
 	// CI-148: the request size limit of this model and the tool result cap
 	const maxInputChars = request.maxInputChars ?? agentInputCharLimit(request.provider.providerId, request.provider.model);
 	const toolResultLimit = request.toolResultLimit ?? AGENT_TOOL_RESULT_MAX_CHARS;
@@ -85,7 +100,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	};
 	/** Shortens the conversation to `max` characters (as far as it can); returns its size afterwards. */
 	const fit = (max: number): { after: number } => {
-		const report = adapter.fitInput(max, request.compactOlderToolResults);
+		const report = adapter.fitInput(max, long?.stubs ?? request.compactOlderToolResults);
 		if (report.toolResultsShortened || report.turnsShortened || report.latestCut) {
 			notice('The conversation was shortened to fit the model\'s input limit (older tool results and messages were summarized).');
 		}
@@ -93,6 +108,66 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	};
 	const schemaOf = new Map(request.tools.map(t => [t.name, t.inputSchema]));
 	const stoppedReason = (): AgentStopReason => timedOut ? 'timeout' : 'cancelled';
+	const addUserMessage = (text: string) => {
+		adapter.addUserMessage(text);
+		log.push({ kind: 'user', text });
+	};
+
+	/**
+	 * CI-191: folds the steps since the last fold into the running notes (one model call without tools) and goes on
+	 * with a new conversation: the task, the notes and the newest steps. Returns false when the call failed (the run
+	 * goes on with the shortened steps; the next try is 10 steps later).
+	 */
+	const foldIntoNotes = async (): Promise<boolean> => {
+		const base = long?.baseUserMessage ?? request.userMessage;
+		const items = log.slice(foldedUpTo);
+		try {
+			const writer = createLlmAdapter({ transport, provider: request.provider, systemPrompt: AGENT_NOTES_SYSTEM_PROMPT, userMessage: buildNotesRequest(base, notes, renderTranscript(items, NOTES_TRANSCRIPT)), tools: [], effort: 'default' });
+			const turn = await writer.runTurn({ token: cts.token, onText: () => { }, onThinking: () => { }, onNotice: () => { } });
+			const usage: IAgentUsage = turn.usage ? { input: turn.usage.input, output: turn.usage.output, ...(turn.usage.cached ? { cached: turn.usage.cached } : {}) } : { input: estimateTokens(AGENT_NOTES_SYSTEM_PROMPT) + estimateTokens(renderTranscript(items, NOTES_TRANSCRIPT)), output: estimateTokens(turn.text), estimated: true };
+			input += usage.input;
+			output += usage.output;
+			cached += usage.cached ?? 0;
+			estimated = estimated || !!usage.estimated;
+			emit({ kind: 'usage', step: steps, usage, total: total() });
+			const text = finalizeNotes(turn.text);
+			if (!text) {
+				throw new Error('The AI model returned empty notes.');
+			}
+			notes = text;
+			folds++;
+			// the newest steps stay word for word (the last two model turns and their results)
+			const assistants = log.map((it, i) => it.kind === 'assistant' ? i : -1).filter(i => i >= foldedUpTo);
+			const recentFrom = assistants.length >= 2 ? assistants[assistants.length - 2] : foldedUpTo;
+			const recent = renderTranscript(log.slice(recentFrom), { maxChars: 12000, recentResults: 4, recentResultChars: 3000, olderResultChars: 600 });
+			foldedUpTo = log.length;
+			adapter = adapterFor(messageWithNotes(base, notes, recent));
+			if (wrapUpText) {
+				adapter.addUserMessage(wrapUpText);
+			}
+			notice('The earlier steps were summarized into notes for the AI, to keep each request small.');
+			return true;
+		} catch (err) {
+			if (cts.token.isCancellationRequested) {
+				throw err;
+			}
+			foldBlockedUntil = steps + 10;
+			notice(`Could not summarize the earlier steps into notes, so the run goes on with the shortened steps.\n\nOriginal error: ${redactSecret(err instanceof Error ? err.message : String(err), request.provider.apiKey)}`);
+			return false;
+		}
+	};
+
+	/** CI-191: what is left of a limit, in words ("12 steps", "about 1.2M tokens", "40 seconds"). */
+	const leftOf = (limit: WrapUpLimit, maxSteps: number): string => {
+		switch (limit) {
+			case 'steps': return `${Math.max(0, maxSteps - steps)} steps`;
+			case 'tokens': {
+				const left = Math.max(0, (request.maxTotalTokens ?? 0) - counted());
+				return `about ${left >= 1000000 ? `${(left / 1000000).toFixed(1)}M` : left >= 1000 ? `${Math.round(left / 1000)}k` : left} tokens`;
+			}
+			case 'time': return `${Math.max(0, Math.round(((request.timeLimitMs ?? 0) - (Date.now() - startedAt)) / 1000))} seconds`;
+		}
+	};
 
 	try {
 		while (!stopReason) {
@@ -100,16 +175,34 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				stopReason = stoppedReason();
 				break;
 			}
-			if (steps >= (callbacks.stepLimit?.() ?? request.maxSteps)) {
+			const maxSteps = callbacks.stepLimit?.() ?? request.maxSteps;
+			if (steps >= maxSteps) {
 				stopReason = 'max_steps';
 				break;
+			}
+			if (long?.wrapUp && !wrappedUp && steps > 0) {
+				// CI-191: close to a limit: the model is told to stop investigating and deliver what it has
+				const elapsedMs = Date.now() - startedAt;
+				const limit = wrapUpDue({ steps, maxSteps, tokens: counted(), maxTokens: request.maxTotalTokens, lastStepTokens, elapsedMs, timeLimitMs: request.timeLimitMs, avgStepMs: elapsedMs / steps }, long.wrapUp);
+				if (limit) {
+					wrappedUp = limit;
+					wrapUpText = wrapUpMessage(limit, leftOf(limit, maxSteps));
+					addUserMessage(wrapUpText);
+					notice(wrapUpNotice(limit));
+				}
 			}
 			steps++;
 			const step = steps;
 			emit({ kind: 'step_start', step });
 			// CI-148: measure the request before it is sent; shorten it when it is over the model's limit (the limit is a
 			// conservative estimate: a request still over it after shortening is sent anyway and the provider decides)
-			const fitted = fit(maxInputChars);
+			let fitted = fit(maxInputChars);
+			if (long?.foldAtChars && fitted.after > long.foldAtChars && steps >= foldBlockedUntil && log.length - foldedUpTo >= 4) {
+				// CI-191: still long after the stubs: the older steps become notes
+				if (await foldIntoNotes()) {
+					fitted = fit(maxInputChars);
+				}
+			}
 			const turnContext = {
 				token: cts.token,
 				onText: (text: string) => emit({ kind: 'text_delta', step, text }),
@@ -146,16 +239,20 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			}
 			let stepUsage: IAgentUsage;
 			if (turn.usage) {
-				stepUsage = { input: turn.usage.input, output: turn.usage.output };
+				stepUsage = { input: turn.usage.input, output: turn.usage.output, ...(turn.usage.cached ? { cached: turn.usage.cached } : {}) };
 			} else {
+				// CI-191: estimated from the request as it was sent (after the shortening), not from all text ever sent
 				estimated = true;
-				stepUsage = { input: Math.ceil(sentChars / 4), output: estimateTokens(turn.text + JSON.stringify(turn.toolCalls)), estimated: true };
+				stepUsage = { input: Math.ceil(fitted.after / 4), output: estimateTokens(turn.text + JSON.stringify(turn.toolCalls)), estimated: true };
 			}
 			input += stepUsage.input;
 			output += stepUsage.output;
-			// CI-175: a call whose arguments could not be used is replayed as {} (its raw text is not sent again)
-			sentChars += turn.text.length + JSON.stringify(turn.toolCalls.map(c => ({ id: c.id, name: c.name, args: c.args }))).length;
+			cached += stepUsage.cached ?? 0;
+			lastStepTokens = tokensTowardLimit(stepUsage);
 			emit({ kind: 'usage', step, usage: stepUsage, total: total() });
+			if (turn.text || turn.toolCalls.length > 0) {
+				log.push({ kind: 'assistant', text: turn.text, calls: turn.toolCalls.map(c => ({ name: c.name, args: c.argsProblem ? c.argsProblem.raw : c.args })) });
+			}
 			if (turn.text) {
 				finalText = turn.text;
 			}
@@ -167,8 +264,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					if (!turn.text.trim() && toolCalls > 0) {
 						if (!nudged) {
 							nudged = true;
-							adapter.addUserMessage(EMPTY_ANSWER_NUDGE);
-							sentChars += EMPTY_ANSWER_NUDGE.length;
+							addUserMessage(EMPTY_ANSWER_NUDGE);
 							continue;
 						}
 						emptyAnswer = true;
@@ -178,8 +274,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					break;
 				}
 				// CI-141: the answer was not accepted (e.g. a JSON answer that does not match the schema): tell the model
-				adapter.addUserMessage(retry);
-				sentChars += retry.length;
+				addUserMessage(retry);
 				continue;
 			}
 
@@ -211,7 +306,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				}
 				toolCalls++;
 				results.push({ call, outcome });
-				sentChars += outcome.text.length;
+				log.push({ kind: 'tool', name: call.name, args: call.argsProblem ? call.argsProblem.raw : call.args, text: outcome.text, ...(outcome.isError ? { isError: true } : {}) });
 				emit({ kind: 'tool_result', step, call, outcome, durationMs: Date.now() - start });
 			}
 			if (results.length > 0) {
@@ -226,7 +321,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				stopReason = stoppedReason();
 				break;
 			}
-			if (request.maxTotalTokens !== undefined && input + output >= request.maxTotalTokens) {
+			if (request.maxTotalTokens !== undefined && counted() >= request.maxTotalTokens) {
 				stopReason = 'token_budget';
 				break;
 			}
@@ -249,5 +344,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		}
 		cts.dispose();
 	}
-	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}) };
+	// CI-191: a run that did not finish leaves its notes and its steps since the last fold (Continue goes on from them)
+	const progress = long && stopReason !== 'done' && (log.length > foldedUpTo || notes) ? { ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), PROGRESS_TRANSCRIPT) } : undefined;
+	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}) };
 }
