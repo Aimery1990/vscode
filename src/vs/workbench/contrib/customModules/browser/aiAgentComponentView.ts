@@ -7,14 +7,14 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_NO_LIMIT, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
-import { aiAgentRunStatus, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
+import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { createModelPickerField } from './modelPickerField.js';
 
@@ -478,7 +478,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		const r0 = ranges()[key];
 		const box = append(limitsRow, $('div.ai-agent-limit', { 'data-limit-box': key, style: 'display: flex; flex-direction: column; gap: 2px; flex: 1 1 130px; font-size: 11px; min-width: 0;' }));
 		append(box, $('span', undefined, label));
-		const input = append(box, $('input.acc-input', { type: 'number', style: 'width: 100%;', min: String(r0.min), max: String(r0.max), 'data-limit': key, title: `${r0.min} to ${r0.max}`, 'aria-label': label })) as HTMLInputElement;
+		const input = append(box, $('input.acc-input', { type: 'number', style: 'width: 100%;', min: String(r0.min), ...(r0.max !== AI_AGENT_NO_MAX ? { max: String(r0.max) } : {}), 'data-limit': key, title: rangeWords(r0), 'aria-label': label })) as HTMLInputElement;
 		const noLimitRow = append(box, $('label.ai-agent-no-limit', { style: 'display: flex; align-items: center; gap: 4px; cursor: pointer; opacity: 0.9;' }));
 		const noLimit = append(noLimitRow, $('input', { type: 'checkbox', 'data-no-limit': key, style: 'width: 13px; height: 13px; margin: 0; accent-color: var(--vscode-button-background);' })) as HTMLInputElement;
 		append(noLimitRow, $('span', undefined, 'No limit'));
@@ -521,7 +521,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 				const v = Math.min(r.max, Math.max(r.min, Math.round(n)));
 				if (v !== Math.round(n)) {
 					// CI-143: out of range: set to the nearest allowed value and say so
-					problem.textContent = `Allowed: ${r.min} to ${r.max}. Set to ${v}.`;
+					problem.textContent = `Allowed: ${rangeWords(r)}. Set to ${v}.`;
 					problem.style.display = 'block';
 				}
 				config[key] = v;
@@ -539,10 +539,13 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		const r = ranges();
 		for (const li of limitInputs) {
 			li.input.min = String(r[li.key].min);
-			li.input.max = String(r[li.key].max);
-			li.input.title = `${r[li.key].min} to ${r[li.key].max}`;
+			if (r[li.key].max !== AI_AGENT_NO_MAX) {
+				li.input.max = String(r[li.key].max);
+			}
+			li.input.title = rangeWords(r[li.key]);
 		}
-		rangeLine.textContent = `When set: steps ${r.agentMaxSteps.min}-${r.agentMaxSteps.max}, time ${r.agentTimeLimitSec.min}-${r.agentTimeLimitSec.max} s (24 hours), tokens up to ${r.agentMaxTokens.max}.${hasCodingPermission(permissions()) ? ' Higher because Files or Commands is ticked (coding runs are long).' : ' With Files or Commands ticked: up to 500 steps and 20000000 tokens.'}`;
+		// CI-191: limits are the user's choice: only a minimum (and at most 24 hours for the time)
+		rangeLine.textContent = `When set: at least ${r.agentMaxSteps.min} step, ${r.agentTimeLimitSec.min} seconds, ${r.agentMaxTokens.min} tokens; time at most 24 hours.`;
 	};
 	// CI-170: the limits the AI that built the workflow set, with why (while the values are still the ones it set)
 	const limitsLine = append(limitsBox, $('div.ai-agent-limits-set-by', { 'data-role': 'ai-agent-limits-set-by', style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
@@ -969,6 +972,11 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	}
 }
 
+/** CI-191: "10 to 86400" or "at least 1" (steps and tokens have no upper bound). */
+function rangeWords(r: { readonly min: number; readonly max: number }): string {
+	return r.max === AI_AGENT_NO_MAX ? `at least ${r.min}` : `${r.min} to ${r.max}`;
+}
+
 /** CI-191: "1,234,567" */
 function fullNumber(n: number): string {
 	return Math.round(n).toLocaleString('en-US');
@@ -989,19 +997,16 @@ function renderUsageAndProgress(section: HTMLElement, state: IAiAgentRunViewStat
 	if (!rec) {
 		return;
 	}
-	const u = rec.usage;
-	if (u.total > 0) {
-		const cachedWords = u.cached ? ` (of which cached ${fullNumber(u.cached)})` : '';
-		const toward = u.towardLimit !== undefined && u.cached ? ` Toward the token limit: ${fullNumber(u.towardLimit)} (cached input counts as one fifth).` : '';
-		append(lines, $('div.ai-agent-usage-line', { 'data-cached': String(u.cached ?? 0) }, `Tokens: input ${fullNumber(u.input)}${cachedWords}, output ${fullNumber(u.output)}.${toward}${u.estimated ? ' Estimated: the provider did not report the counts.' : ''}`));
+	const usage = aiAgentUsageLines(rec);
+	if (usage.tokens) {
+		append(lines, $('div.ai-agent-usage-line', { 'data-cached': String(rec.usage.cached ?? 0) }, usage.tokens));
 	}
-	if (rec.round && rec.round > 1 && rec.allRounds) {
-		const a = rec.allRounds;
-		append(lines, $('div.ai-agent-rounds-line', { 'data-round': String(rec.round) }, `Round ${rec.round}. All rounds: ${a.steps} steps, ${a.toolCalls} tool calls, ${fullNumber(a.input + a.output)} tokens${a.cached ? ` (of which cached ${fullNumber(a.cached)})` : ''}, ${Math.round(a.durationMs / 1000)} s.`));
+	if (usage.rounds) {
+		append(lines, $('div.ai-agent-rounds-line', { 'data-round': String(rec.round) }, usage.rounds));
 	}
-	if (rec.progress) {
+	if (usage.progress) {
 		append(lines, $('div.ai-agent-progress-saved', { style: 'display: flex; gap: 6px; align-items: center; color: var(--vscode-foreground);' },
 			$(`span${ThemeIcon.asCSSSelector(Codicon.save)}`, { 'aria-hidden': 'true' }),
-			$('span', undefined, `Progress saved after ${rec.progress.rounds === 1 ? 'this run' : `round ${rec.progress.rounds}`}. Continue goes on from where it stopped with a new budget; Run starts over.`)));
+			$('span', undefined, usage.progress)));
 	}
 }

@@ -35,19 +35,21 @@ export const AI_AGENT_DEFAULTS = {
 /** CI-191: the value of a limit that is set to "No limit". */
 export const AI_AGENT_NO_LIMIT = 0;
 
-/** CI-191: the ranges of a limit that is set to a number (0 = No limit is always allowed). Time: up to 24 hours. */
+/** CI-191: "no upper bound" of a limit's range (steps and tokens: the number the user typed is used as it is). */
+export const AI_AGENT_NO_MAX = Number.MAX_SAFE_INTEGER;
+
+/**
+ * CI-191: the ranges of a limit that is set to a number (0 = No limit is always allowed). Limits are the user's own
+ * choice: steps and tokens have only a minimum, the time limit is at most 24 hours. The same with any permissions.
+ */
 export const AI_AGENT_LIMITS = {
-	agentMaxSteps: { min: 1, max: 100 },
+	agentMaxSteps: { min: 1, max: AI_AGENT_NO_MAX },
 	agentTimeLimitSec: { min: 10, max: 86400 },
-	agentMaxTokens: { min: 10000, max: 2000000 }
+	agentMaxTokens: { min: 10000, max: AI_AGENT_NO_MAX }
 } as const;
 
-/** CI-188: the limits of a card that may use files or commands (coding runs are long): 500 steps. */
-export const AI_AGENT_CODING_LIMITS = {
-	agentMaxSteps: { min: 1, max: 500 },
-	agentTimeLimitSec: { min: 10, max: 86400 },
-	agentMaxTokens: { min: 10000, max: 20000000 }
-} as const;
+/** CI-188: the limits of a card that may use files or commands; CI-191: the same as every card's now. */
+export const AI_AGENT_CODING_LIMITS = AI_AGENT_LIMITS;
 
 export type AiAgentLimitRanges = { readonly [K in 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens']: { readonly min: number; readonly max: number } };
 
@@ -571,9 +573,9 @@ export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>):
 		}
 		const n = num(raw);
 		const r = coding ? AI_AGENT_CODING_LIMITS[key] : AI_AGENT_LIMITS[key];
-		// CI-191: 0 = No limit
+		// CI-191: 0 = No limit; steps and tokens have no upper bound
 		if (n === undefined || (n !== AI_AGENT_NO_LIMIT && (n < r.min || n > r.max))) {
-			problems.push(`'${key}' must be 0 (no limit) or a number from ${r.min} to ${r.max}${coding || r.max === AI_AGENT_CODING_LIMITS[key].max ? '' : ` (up to ${AI_AGENT_CODING_LIMITS[key].max} when a files.* or commands.run permission is ticked)`} (got ${JSON.stringify(raw)})`);
+			problems.push(`'${key}' must be 0 (no limit) or ${r.max === AI_AGENT_NO_MAX ? `at least ${r.min}` : `a number from ${r.min} to ${r.max}`} (got ${JSON.stringify(raw)})`);
 		}
 	};
 	range('agentMaxSteps');

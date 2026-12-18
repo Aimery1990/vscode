@@ -125,11 +125,11 @@ suite('CI-140 AI Agent rules', () => {
 		assert.deepStrictEqual([t.agentGoal, t.agentEffort, [...t.agentTools], t.agentMaxSteps], ['mine', 'high', ['tickets.read', 'tickets.change'], 5]);
 		// the ticket's own model choice is kept together (credential without the template's model)
 		assert.deepStrictEqual([t.targetCredentialId, t.targetModel, t.targetProvider], ['c2', undefined, undefined]);
-		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 199 }), {}).agentMaxSteps, 100);
+		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 199 }), {}).agentMaxSteps, 199);
 		assert.strictEqual(effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 100 }), {}).agentMaxSteps, 100);
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: -1, agentTools: ['tickets.read', 'tickets.run', 'bogus'], agentGoal: 'use {{credential:Mail/password}}' }).map(p => p.split(' ')[0]), ['\'agentMaxSteps\'', '\'agentTools\'', '\'agentGoal\'']);
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 100, agentTools: ['tickets.read', 'tickets.change'] }), []);
-		assert.match(aiAgentConfigProblems({ agentMaxSteps: 101 })[0], /from 1 to 100/);
+		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 101 }), [], 'CI-191: no upper bound');
 		assert.deepStrictEqual(parseJsonAnswer('```json\n{"a": 1}\n```').value, { a: 1 });
 		assert.match(parseJsonAnswer('not json').error!, /not valid JSON/);
 	});
@@ -168,11 +168,11 @@ suite('CI-140 AI Agent rules', () => {
 		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['web'] }, 'X'), /unknown permission ID "web"/);
 		// CI-143: the IDs before CI-143 are errors that list the new IDs (updateTicket and generateCustomModule)
 		assert.throws(() => checkRunnableCardValue('ai_agent', { agentTools: ['read', 'edit_tickets'] }, 'X'), /unknown permission IDs "read", "edit_tickets"\. Use these IDs: tickets\.read, tickets\.create, tickets\.change, tickets\.delete, tickets\.run, templates\.read, templates\.create, templates\.change, templates\.delete, workspaces\.read, workspaces\.add/);
-		const tplErrors = validateComponentConfig('ai_agent', { agentTools: ['read', 'run'], agentMaxSteps: 101 }, { writableRoles: ['config'], checkRequired: false, aiWrite: true, label: 'AI Agent' });
+		const tplErrors = validateComponentConfig('ai_agent', { agentTools: ['read', 'run'], agentMaxSteps: -5 }, { writableRoles: ['config'], checkRequired: false, aiWrite: true, label: 'AI Agent' });
 		assert.deepStrictEqual(tplErrors.map(e => e.prop), ['agentMaxSteps', 'agentTools']);
 		assert.match(tplErrors[1].message, /^'AI Agent\.agentTools' has unknown permission IDs "read", "run"\. Use these IDs: tickets\.read/);
 		assert.deepStrictEqual(validateComponentConfig('ai_agent', { agentTools: ['tickets.read', 'templates.create'], agentMaxSteps: 100 }, { writableRoles: ['config'], checkRequired: false, aiWrite: true }), []);
-		assert.throws(() => checkRunnableCardValue('ai_agent', { agentMaxSteps: 500 }, 'X'), /from 1 to 100/);
+		assert.throws(() => checkRunnableCardValue('ai_agent', { agentMaxSteps: -5 }, 'X'), /must be 0 \(no limit\) or at least 1/);
 		assert.match(runnableCardValuesToolText(), /- ai_agent: agentGoal \(text/);
 		// the prompt card has no Agent mode any more
 		assert.throws(() => checkRunnableCardValue('prompt', { targetMode: 'agent' }, 'X'), /unknown key\(s\) 'targetMode'/);

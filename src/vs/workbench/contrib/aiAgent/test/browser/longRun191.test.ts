@@ -12,6 +12,7 @@ import { AGENT_NOTES_SYSTEM_PROMPT, AGENT_WRAP_UP, aliyunExplicitCacheModel, isO
 import { IShrinkableText } from '../../common/toolResultFit.js';
 import { buildAiAgentTicketValue, effectiveAiAgentConfig, explainAiAgentError, IAiAgentConfig, pickAiAgentConfig, pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { pickAiAgentProgress, WHAT_WAS_DONE_TITLE, whatWasDone } from '../../common/aiAgentProgress.js';
+import { formatAiAgentLog } from '../../common/aiAgentOutput.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { IAiAgentCardRunInput, runAiAgentCard, WRAPPED_UP_NOTICE } from '../../browser/aiAgentCardRunner.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
@@ -268,6 +269,10 @@ suite('CI-191 long agent runs', () => {
 		assert.match(sentence, /used up its token limit before it finished\. .*progress was saved: press Continue/);
 		assert.match(original ?? '', /^Token limit reached: [\d,]+ of 10,000 tokens counted/);
 		assert.ok(rec.progress, 'progress saved');
+		// Copy all steps has the same usage lines as the card (cached part, saved progress)
+		const log = formatAiAgentLog({ ...rec, usage: { ...rec.usage, cached: 3000 } }, 'AI Agent').split('\n');
+		assert.ok(log.some(l => /^Tokens: input [\d,]+ \(of which cached 3,000\), output [\d,]+\. Toward the token limit/.test(l)), log.slice(0, 5).join(' | '));
+		assert.ok(log.includes('Progress saved after this run. Continue goes on from where it stopped with a new budget; Run starts over.'));
 		assert.strictEqual(rec.progress!.rounds, 1);
 		assert.ok(!rec.progress!.text.includes(KEY), 'the API key never reaches the saved progress');
 		assert.match(rec.progress!.text, /=== WHAT WAS DONE IN ROUND 1 ===/);

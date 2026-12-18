@@ -91,6 +91,26 @@ export function formatAiAgentStep(t: IAiAgentTraceEntry): string {
 }
 
 /** UI-173: the second line of Copy all steps: model, stop reason and token usage. */
+/** CI-191: "1,234,567" */
+function fullNumber(n: number): string {
+	return Math.round(n).toLocaleString('en-US');
+}
+
+/**
+ * CI-191: the usage lines of a run (the card and Copy all steps show the same): tokens with the cached part and what
+ * counted toward the limit; the round and the totals of all rounds; whether its progress was saved for Continue.
+ */
+export function aiAgentUsageLines(rec: IAiAgentRunRecord): { readonly tokens?: string; readonly rounds?: string; readonly progress?: string } {
+	const u = rec.usage;
+	const tokens = u && u.total > 0
+		? `Tokens: input ${fullNumber(u.input)}${u.cached ? ` (of which cached ${fullNumber(u.cached)})` : ''}, output ${fullNumber(u.output)}.${u.towardLimit !== undefined && u.cached ? ` Toward the token limit: ${fullNumber(u.towardLimit)} (cached input counts as one fifth).` : ''}${u.estimated ? ' Estimated: the provider did not report the counts.' : ''}`
+		: undefined;
+	const a = rec.allRounds;
+	const rounds = rec.round && rec.round > 1 && a ? `Round ${rec.round}. All rounds: ${a.steps} steps, ${a.toolCalls} tool calls, ${fullNumber(a.input + a.output)} tokens${a.cached ? ` (of which cached ${fullNumber(a.cached)})` : ''}, ${Math.round(a.durationMs / 1000)} s.` : undefined;
+	const progress = rec.progress ? `Progress saved after ${rec.progress.rounds === 1 ? 'this run' : `round ${rec.progress.rounds}`}. Continue goes on from where it stopped with a new budget; Run starts over.` : undefined;
+	return { ...(tokens ? { tokens } : {}), ...(rounds ? { rounds } : {}), ...(progress ? { progress } : {}) };
+}
+
 function runDetailsLine(rec: IAiAgentRunRecord): string {
 	const u = rec.usage;
 	const parts = [
@@ -115,6 +135,9 @@ export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: 
 		// UI-173: a node run whose full steps are gone says that its long texts were trimmed
 		lines.push(note);
 	}
+	// CI-191: the tokens with the cached part, the rounds and the saved progress (as on the card)
+	const usage = aiAgentUsageLines(rec);
+	lines.push(...[usage.tokens, usage.rounds, usage.progress].filter((l): l is string => !!l));
 	for (const t of rec.trace) {
 		const [head, ...body] = formatAiAgentStep(t).split('\n');
 		lines.push(head, ...body.map(l => `  ${l}`));

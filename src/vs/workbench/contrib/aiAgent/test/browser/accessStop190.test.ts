@@ -32,7 +32,7 @@ suite('CI-190 AI Agent stops when access is refused', () => {
 	const files = new Set(['/ws', '/ws/a.txt', '/ws/.env', '/elsewhere', '/elsewhere/data.csv']);
 	const context: ICodingToolContext = { allowedFolders: ['/ws'], permissions: ['tickets.read', 'files.read'], who: 'this AI Agent', whereToAdd: CARD_FOLDERS_WHERE, whereToAddPermission: () => CARD_PERMISSIONS_WHERE, refusalAdvice: CARD_REFUSAL_ADVICE };
 
-	async function run(replies: ScriptedReply[], config: IAiAgentConfig = {}) {
+	async function run(replies: ScriptedReply[], config: IAiAgentConfig = {}, ticket?: { id: string; folder: string }) {
 		const transport = new FakeLlmTransport(replies);
 		const ran: string[] = [];
 		const record = await runAiAgentCard({
@@ -65,12 +65,21 @@ suite('CI-190 AI Agent stops when access is refused', () => {
 			contextCards: [],
 			chainTicketIds: [],
 			agentFramesOnChain: [],
-			token: CancellationToken.None
+			token: CancellationToken.None,
+			...(ticket ? { ticket } : {})
 		});
 		return { record, transport, ran };
 	}
 	const read = (path: string) => ({ tools: [{ name: 'anyagent_read_file', args: { path } }] });
 	const toolResults = (transport: FakeLlmTransport) => (transport.requests[transport.requests.length - 1].body.messages as { role: string; content: string }[]).filter(m => m.role === 'tool').map(m => m.content);
+
+	test('CI-191: with no limits at all the refusals still end the run; a ticket card offers no Continue (fix the folder, then Run)', async () => {
+		const replies: ScriptedReply[] = [read('/elsewhere/data.csv'), read('/elsewhere/data.csv'), read('/elsewhere/z.txt'), read('/elsewhere/x'), { text: 'never reached' }];
+		const { record, transport } = await run(replies, { agentMaxSteps: 0, agentTimeLimitSec: 0, agentMaxTokens: 0 }, { id: 'SYN-0001', folder: '/ws/SYN-0001' });
+		assert.strictEqual(transport.requests.length, 3);
+		assert.strictEqual(record.goalNotReached, true);
+		assert.strictEqual(record.progress, undefined);
+	});
 
 	test('the 3rd refused read ends the run: goal not reached, the sentence names the folder and where to add it', async () => {
 		const replies: ScriptedReply[] = [read('/elsewhere/data.csv'), read('/elsewhere/data.csv'), read('/elsewhere/z.txt'), read('/elsewhere/x'), read('/elsewhere/y'), { text: 'never reached' }];
