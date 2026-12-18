@@ -204,6 +204,12 @@ export function allowedToolIds(permissions: readonly AiAgentPermissionId[]): Set
 			p.tools.forEach(t => ids.add(t));
 		}
 	}
+	// CI-192: a tool that needs a second permission too (project notes: Change memory and Read files)
+	for (const t of AGENT_TOOLS) {
+		if (t.alsoNeeds && ids.has(t.id) && !t.alsoNeeds.every(p => permissions.includes(p))) {
+			ids.delete(t.id);
+		}
+	}
 	return ids;
 }
 

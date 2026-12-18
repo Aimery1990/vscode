@@ -30,11 +30,13 @@ suite('CI-136 Agent Central tool list', () => {
 		'anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', 'anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file', 'anyagent_run_command',
 		// CI-193: the look-up helper on the Fast model (given only when the model is chosen automatically and files may be read)
 		'anyagent_explore',
+		// CI-192: the project map and the project notes (with the file tools)
+		'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline', 'anyagent_save_project_note',
 		// CI-189: components as tools
 		'anyagent_list_components', 'anyagent_get_component_spec', 'anyagent_run_component'
 	];
 	/** CI-188: described by their own block of the system prompt (only when the setting gives them), not in the tool lines. */
-	const CODING = ['anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', 'anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file', 'anyagent_run_command', 'anyagent_explore'];
+	const CODING = ['anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', 'anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file', 'anyagent_run_command', 'anyagent_explore', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline', 'anyagent_save_project_note'];
 
 	const toolData = (id: string): IToolData => ({ id, displayName: id, modelDescription: id, source: ToolDataSource.Internal });
 	const source = (ids: string[]): IAgentCentralToolSource => {
@@ -42,9 +44,9 @@ suite('CI-136 Agent Central tool list', () => {
 		return { getTool: id => map.get(id), getAllToolsIncludingDisabled: () => map.values() };
 	};
 
-	test('the list has all 48 AnyAgent tools, each once', () => {
+	test('the list has all 52 AnyAgent tools, each once', () => {
 		assert.deepStrictEqual([...AGENT_CENTRAL_TOOL_IDS].sort(), [...EXPECTED].sort());
-		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 48);
+		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 52);
 	});
 
 	test('every registered listed tool is given; an unregistered one is skipped; another anyagent_* tool is added; other tools are not', () => {

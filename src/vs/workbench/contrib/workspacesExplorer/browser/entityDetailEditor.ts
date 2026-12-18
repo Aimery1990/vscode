@@ -88,6 +88,7 @@ import { renderScheduleConfigForm, renderScheduleStatusView } from '../../custom
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
 import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
 import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
@@ -19929,6 +19930,15 @@ ${rawErr}
 		}
 	}
 
+	/** CI-192: the project map of the folders an AI Agent card may use (undefined: the lines are not shown). */
+	private _agentProjectMap(): IProjectMapService | undefined {
+		try {
+			return this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService));
+		} catch {
+			return undefined;
+		}
+	}
+
 	/** CI-188: a folder for "Folders the agent may use" (the system folder picker). */
 	private async _pickAgentFolder(): Promise<string | undefined> {
 		try {
@@ -20009,7 +20019,7 @@ ${rawErr}
 					showMemoryLabel();
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
-				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder });
+				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, projectMap: this._agentProjectMap() });
 			};
 			renderForm([], undefined);
 			void (async () => {

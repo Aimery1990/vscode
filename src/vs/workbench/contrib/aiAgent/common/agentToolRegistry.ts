@@ -6,6 +6,7 @@ import type { AiAgentPermissionId } from './aiAgentToolGroups.js';
 import { CODING_TOOL_DEFS } from './codingTools.js';
 import { COMPONENT_TOOL_DEFS } from './componentTools.js';
 import { EXPLORE_TOOL_DEF } from './exploreTool.js';
+import { PROJECT_MAP_TOOL_DEFS } from './projectMapTools.js';
 
 /*
  * CI-189 (ANYAG-0837): the ONE list of AnyAgent AI tools. Agent Central and the AI Agent card are the same agent with
@@ -22,6 +23,8 @@ export interface IAgentToolEntry {
 	readonly id: string;
 	/** The card permissions that give the tool (any one is enough; the guard and the tools check finer). */
 	readonly permissions: readonly AiAgentPermissionId[];
+	/** CI-192: permissions the tool needs besides one of `permissions` (all of them), e.g. project notes: Change memory and Read files. */
+	readonly alsoNeeds?: readonly AiAgentPermissionId[];
 	readonly use: string;
 }
 
@@ -78,6 +81,8 @@ export const AGENT_TOOLS: readonly IAgentToolEntry[] = [
 	...CODING_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use })),
 	// CI-193: the look-up helper on the Fast model (only given when the model is chosen automatically)
 	{ id: EXPLORE_TOOL_DEF.id, permissions: EXPLORE_TOOL_DEF.permissions, use: EXPLORE_TOOL_DEF.use },
+	// CI-192: the project map (folders, outlines, symbols) and the project notes
+	...PROJECT_MAP_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], ...(t.alsoNeeds ? { alsoNeeds: t.alsoNeeds as readonly AiAgentPermissionId[] } : {}), use: t.use })),
 	// CI-189: every component as a tool
 	...COMPONENT_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use })),
 ];
@@ -94,4 +99,9 @@ export const AGENT_TOOL_IDS: readonly string[] = AGENT_TOOLS.map(t => t.id);
 
 export function agentToolEntry(id: string): IAgentToolEntry | undefined {
 	return AGENT_TOOLS.find(t => t.id === id);
+}
+
+/** CI-192: whether `permissions` give the tool: one of its permissions and all of its `alsoNeeds`. */
+export function toolAllowedBy(entry: IAgentToolEntry, permissions: readonly string[]): boolean {
+	return entry.permissions.some(p => permissions.includes(p)) && (entry.alsoNeeds ?? []).every(p => permissions.includes(p));
 }

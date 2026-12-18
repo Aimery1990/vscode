@@ -1,0 +1,355 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, statsOf, subtreeText } from '../../../../../platform/projectMap/common/projectMapIndex.js';
+import { IProjectMapNodeService, IProjectMapRequest } from '../../../../../platform/projectMap/common/projectMapService.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
+import { AGENT_CENTRAL_TOOL_IDS } from '../../../centeredChat/common/agentCentralTools.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount, sha256Hex } from '../../../customModules/common/anyagentAccountData.js';
+import { buildAiAgentSystemPrompt } from '../../browser/aiAgentCardRunner.js';
+import { CodingToolsService } from '../../browser/codingToolsService.js';
+import { IProjectMapService, ProjectMapService } from '../../browser/projectMapService.js';
+import { AGENT_TOOLS, agentToolEntry, toolAllowedBy } from '../../common/agentToolRegistry.js';
+import { effectiveAiAgentConfig, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
+import { allowedToolIds } from '../../common/aiAgentToolGroups.js';
+import { codingGuidance, ICodingToolContext, SECRET_PATH_PATTERNS } from '../../common/codingTools.js';
+import {
+	agoWords, changeProjectNotes, FILE_OUTLINE_TOOL, FIND_SYMBOL_TOOL, formatProjectNotes, IProjectNote, notesBudget, notesOverviewBlock, overviewBudgetPerFolder, OVERVIEW_TOTAL_CHARS, parseProjectNotes,
+	PROJECT_MAP_TOOL, PROJECT_MAP_TOOL_IDS, projectMapFolderName, projectMapGuidance, projectMapStatusLine, SAVE_PROJECT_NOTE_TOOL
+} from '../../common/projectMapTools.js';
+
+/*
+ * CI-192: the project map as the AI Agent card and Agent Central use it: one tool list (parity), the permission each
+ * tool needs, the overview in the system prompt (with the project notes), the four tools with the folder guard, a large
+ * file read with its outline, reading by symbol, and the notes file.
+ */
+suite('CI-192 project map tools and notes', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('one tool list: the map tools are on both sides; notes need Change memory and Read files', () => {
+		for (const id of PROJECT_MAP_TOOL_IDS) {
+			assert.ok(AGENT_TOOLS.some(t => t.id === id), `${id} is in the tool list`);
+			assert.ok(AGENT_CENTRAL_TOOL_IDS.includes(id), `${id} is an Agent Central tool`);
+			assert.ok(id.startsWith('anyagent_'));
+		}
+		const read = allowedToolIds(['files.read']);
+		assert.ok(read.has(PROJECT_MAP_TOOL) && read.has(FIND_SYMBOL_TOOL) && read.has(FILE_OUTLINE_TOOL));
+		assert.ok(!read.has(SAVE_PROJECT_NOTE_TOOL), 'Read files alone does not write notes');
+		assert.ok(!allowedToolIds(['memory.change']).has(SAVE_PROJECT_NOTE_TOOL), 'Change memory alone has no folder to write notes about');
+		assert.ok(allowedToolIds(['files.read', 'memory.change']).has(SAVE_PROJECT_NOTE_TOOL));
+		const entry = agentToolEntry(SAVE_PROJECT_NOTE_TOOL)!;
+		assert.ok(!toolAllowedBy(entry, ['memory.change']) && toolAllowedBy(entry, ['memory.change', 'files.read']));
+		assert.ok(!allowedToolIds(['tickets.read', 'commands.run']).has(PROJECT_MAP_TOOL));
+	});
+
+	test('guidance: start from the overview, symbols before text search, whole functions; notes only with Change memory', () => {
+		const g = codingGuidance({ allowedFolders: ['/p'], permissions: ['files.read'] });
+		assert.match(g, /PROJECT MAP: AnyAgent has already mapped these folders/);
+		assert.match(g, /first use anyagent_find_symbol/);
+		assert.match(g, /Read a whole function, class or file in one call/);
+		assert.ok(!g.includes(SAVE_PROJECT_NOTE_TOOL));
+		assert.ok(codingGuidance({ allowedFolders: ['/p'], permissions: ['files.read', 'memory.change'] }).includes(`when you are told to wrap up, save what you learned about how the project works that a later run would need with ${SAVE_PROJECT_NOTE_TOOL}`));
+		assert.ok(!codingGuidance({ allowedFolders: ['/p'], permissions: ['commands.run'] }).includes('PROJECT MAP'), 'no map without Read files');
+		assert.ok(projectMapGuidance(['files.read']).length < 700, 'the guidance stays short');
+	});
+
+	test('the system prompt of a card carries the overview after the file guidance', () => {
+		const config = effectiveAiAgentConfig(pickAiAgentConfig({ agentGoal: 'x', agentTools: ['files.read'] }), {});
+		const prompt = buildAiAgentSystemPrompt({ config, cardLabel: 'Agent', instructions: '' }, ['anyagent_read_file', PROJECT_MAP_TOOL], ['/p'], '=== PROJECT OVERVIEW ===\nPROJECT OVERVIEW: /p');
+		assert.ok(prompt.indexOf('FILES AND COMMANDS') < prompt.indexOf('=== PROJECT OVERVIEW ==='));
+		assert.ok(prompt.includes(`- ${PROJECT_MAP_TOOL}: See what is in a folder of the project`));
+		const without = buildAiAgentSystemPrompt({ config, cardLabel: 'Agent', instructions: '' }, ['anyagent_read_file'], ['/p']);
+		assert.ok(!without.includes('=== PROJECT OVERVIEW ==='));
+	});
+
+	test('notes file: parse, add, update, delete, hand-written notes, secrets refused', () => {
+		assert.deepStrictEqual(parseProjectNotes(''), []);
+		const one = changeProjectNotes([], { title: '  Build  ', text: 'Run npm run compile.\n## not a new note' }, '2026-12-18');
+		assert.ok(one.ok);
+		const first = one.ok ? one.notes : [];
+		assert.deepStrictEqual(first, [{ id: 'n1', title: 'Build', text: 'Run npm run compile.\n### not a new note', saved: '2026-12-18' }]);
+		const text = formatProjectNotes('/p', first);
+		assert.match(text, /^# Project notes: \/p\n\nShort notes about how this project works\./);
+		assert.deepStrictEqual(parseProjectNotes(text), first);
+		// a note a person added by hand gets an id; the saved ones keep theirs
+		const edited = `${text}\n## By hand\nThe tests need Node 22.\n`;
+		const parsed = parseProjectNotes(edited);
+		assert.deepStrictEqual(parsed.map(n => [n.id, n.title, n.saved]), [['n1', 'Build', '2026-12-18'], ['n2', 'By hand', '']]);
+		const two = changeProjectNotes(parsed, { id: 'n2', text: 'The tests need Node 24.' }, '2026-12-19');
+		assert.ok(two.ok && two.action === 'updated' && two.note.title === 'By hand' && two.note.saved === '2026-12-19');
+		const three = changeProjectNotes(two.ok ? two.notes : [], { id: 'n1', delete: true }, '2026-12-19');
+		assert.ok(three.ok && three.action === 'deleted' && three.notes.length === 1);
+		assert.match((changeProjectNotes(parsed, { id: 'n9', text: 'x' }, 'd') as { error: string }).error, /There is no project note with id "n9"\. The notes of this folder: n1 "Build", n2 "By hand"\./);
+		assert.match((changeProjectNotes([], { title: 'x' }, 'd') as { error: string }).error, /needs a "title" and a "text"/);
+		assert.match((changeProjectNotes([], { title: 'x', text: 'y'.repeat(2001) }, 'd') as { error: string }).error, /too long/);
+		assert.match((changeProjectNotes([], { title: 'Deploy', text: 'the api key = sk-proj-abcdefghijklmnop1234' }, 'd') as { error: string }).error, /Not saved: the note looks like it contains an API key/);
+		assert.match((changeProjectNotes([], { title: 'Deploy', text: 'password: hunter22!' }, 'd') as { error: string }).error, /Not saved/);
+	});
+
+	test('notes in the overview: newest first, within the budget, the rest counted', () => {
+		const notes: IProjectNote[] = [
+			{ id: 'n1', title: 'Old', text: 'old fact', saved: '2026-12-01' },
+			{ id: 'n2', title: 'New', text: 'new\nfact', saved: '2026-12-18' },
+			{ id: 'n3', title: 'By hand', text: 'x'.repeat(900), saved: '' }
+		];
+		const block = notesOverviewBlock(notes, 4000);
+		assert.deepStrictEqual(block.split('\n').map(l => l.slice(0, 40)), [
+			'Project notes from earlier runs (3; trus',
+			'- [n2 2026-12-18] New: new fact',
+			'- [n1 2026-12-01] Old: old fact',
+			`- [n3] By hand: ${'x'.repeat(24)}`
+		]);
+		assert.ok(block.split('\n')[3].length <= 520 && block.split('\n')[3].endsWith('...'));
+		const small = notesOverviewBlock(notes, 220);
+		assert.ok(small.length <= 220 && /\(2 more notes did not fit here\)$/.test(small), small);
+		assert.strictEqual(notesOverviewBlock([], 4000), '');
+		assert.strictEqual(notesOverviewBlock(notes, 4000), block, 'the same notes give the same bytes');
+		assert.strictEqual(overviewBudgetPerFolder(1), OVERVIEW_TOTAL_CHARS);
+		assert.strictEqual(overviewBudgetPerFolder(4) * 4, OVERVIEW_TOTAL_CHARS);
+		assert.strictEqual(overviewBudgetPerFolder(30), overviewBudgetPerFolder(8), 'more than 8 folders: 8 get an overview');
+		assert.strictEqual(notesBudget(24000), 4000);
+		assert.strictEqual(notesBudget(3000), 750);
+	});
+
+	test('the settings line and the folder of a map', () => {
+		const now = 1000000000;
+		assert.strictEqual(projectMapStatusLine({ files: 17604, outlined: 9812, builtAt: now - 120000 }, now), 'Project map: 17,604 files, 9,812 with outlines, updated 2 min ago');
+		assert.strictEqual(projectMapStatusLine(undefined, now), 'Project map: not built yet');
+		assert.deepStrictEqual([agoWords(now - 5000, now), agoWords(now - 3600000, now), agoWords(now - 3 * 3600000, now), agoWords(now - 72 * 3600000, now)], ['just now', '1 hour ago', '3 hours ago', '3 days ago']);
+		const name = projectMapFolderName('/Users/me/My Project/', () => 'abcdef0123456789ffff');
+		assert.strictEqual(name, 'My_Project-abcdef0123456789');
+		assert.strictEqual(projectMapFolderName('/Users/me/My Project', () => 'abcdef0123456789ffff'), name);
+	});
+
+	// ---------------------------------------------------------------------------------------------------------------
+	// the service with files in memory
+	// ---------------------------------------------------------------------------------------------------------------
+
+	/** The shared-process service of the tests: the same indexer over the file service of the test. */
+	class TestNodeService implements IProjectMapNodeService {
+		declare readonly _serviceBrand: undefined;
+		readonly held = new Map<string, IProjectIndex>();
+		builds = 0;
+		requests: IProjectMapRequest[] = [];
+		constructor(private readonly files: IFileService) { }
+		private fs(): IIndexFs {
+			return {
+				sep: '/',
+				readdir: async dir => ((await this.files.resolve(URI.file(dir))).children ?? []).map(c => ({ name: c.name, kind: c.isDirectory ? 'dir' as const : 'file' as const })),
+				stat: async path => { try { const s = await this.files.resolve(URI.file(path), { resolveMetadata: true }); return { size: s.size, mtime: 1 }; } catch { return undefined; } },
+				read: async path => { try { return (await this.files.readFile(URI.file(path))).value.buffer; } catch { return undefined; } }
+			};
+		}
+		private async get(request: IProjectMapRequest, force = false): Promise<IProjectIndex> {
+			this.requests.push(request);
+			const file = new RegExp(request.secretFile, 'i');
+			const folder = new RegExp(request.secretFolder, 'i');
+			const isSecret = (rel: string) => { const segs = rel.split('/'); return file.test(segs[segs.length - 1]) || segs.some(s => folder.test(s)); };
+			this.builds++;
+			const { index } = await buildProjectIndex(this.fs(), request.folder, { previous: force ? undefined : this.held.get(request.folder), isSecret, now: 777 });
+			this.held.set(request.folder, index);
+			return index;
+		}
+		async refresh(request: IProjectMapRequest, options?: { force?: boolean }) { return statsOf(await this.get(request, options?.force), 0, 0, request.cacheDir); }
+		async stats(request: IProjectMapRequest) { const i = this.held.get(request.folder); return i ? statsOf(i, 0, 0, request.cacheDir) : undefined; }
+		async overview(request: IProjectMapRequest, budgetChars: number) { const i = await this.get(request); return { text: buildOverview(i, budgetChars), stats: statsOf(i) }; }
+		async subtree(request: IProjectMapRequest, query: Parameters<IProjectMapNodeService['subtree']>[1]) { return subtreeText(await this.get(request), query); }
+		async findSymbol(request: IProjectMapRequest, query: { name: string; kind?: string; references?: boolean }) {
+			const r = findSymbols(await this.get(request), query.name, query.kind);
+			return { hits: r.hits.map(h => ({ ...h, text: `line ${h.line}` })), total: r.total, ...(query.references ? { references: ['src/use.ts:3: uses it'] } : {}) };
+		}
+		async writeSummary(request: IProjectMapRequest) {
+			if (!request.cacheDir) { return undefined; }
+			await this.files.writeFile(URI.file(`${request.cacheDir}/map.md`), VSBuffer.fromString('# Project map'));
+			return `${request.cacheDir}/map.md`;
+		}
+	}
+
+	const BIG = Array.from({ length: 300 }, (_, i) => `export function helper${i}(items: number[]): number {\n\tlet total = 0;\n\tfor (const n of items) {\n\t\ttotal += n * ${i};\n\t}\n\treturn total;\n}\n`).join('\n');
+
+	async function setup(signedIn = true) {
+		const files = store.add(new FileService(new NullLogService()));
+		store.add(files.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+		const write = (path: string, text: string) => files.writeFile(URI.file(path), VSBuffer.fromString(text));
+		await write('/p/README.md', '# Shop\n\nA small web shop.\n');
+		await write('/p/package.json', JSON.stringify({ name: 'shop', scripts: { test: 'mocha' } }));
+		await write('/p/.env', 'TOKEN=abcdef123456\n');
+		await write('/p/src/cart.ts', 'export class Cart {\n\tadd(item: string): void {\n\t\tthis.items.push(item);\n\t}\n\tprivate items: string[] = [];\n}\n\nexport function total(c: Cart): number {\n\treturn 0;\n}\n');
+		await write('/p/src/big.ts', BIG);
+		await write('/p/src/notes.txt', 'plain text\n');
+		await write('/other/x.ts', 'export function outside() { }\n');
+		if (signedIn) {
+			setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
+		} else {
+			setCurrentAnyAgentAccount(undefined);
+		}
+		const node = new TestNodeService(files);
+		const opened: string[] = [];
+		const inst = store.add(new TestInstantiationService());
+		inst.stub(IFileService, files);
+		inst.stub(ILogService, new NullLogService());
+		inst.stub(IStorageService, store.add(new TestStorageService()));
+		inst.stub(IProjectMapNodeService, node);
+		inst.stub(IPathService, { userHome: async () => URI.file('/home/u') } as unknown as IPathService);
+		inst.stub(IEditorService, { openEditor: async (input: { resource: URI }) => { opened.push(input.resource.path); return undefined; } } as unknown as IEditorService);
+		inst.stub(IConfigurationService, new TestConfigurationService());
+		inst.stub(IWorkspaceContextService, { getWorkspace: () => ({ folders: [] }) } as unknown as IWorkspaceContextService);
+		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
+		const map = inst.createInstance(ProjectMapService);
+		inst.stub(IProjectMapService, map);
+		const coding = inst.createInstance(CodingToolsService);
+		const ctx: ICodingToolContext = { allowedFolders: ['/p'], protectedFolders: ['/home/u/.anyagent/accounts'], permissions: ['files.read', 'memory.change'], who: 'this AI Agent', whereToAdd: 'the card\'s settings > "Folders the agent may use"' };
+		const run = async (tool: string, args: Record<string, unknown>, c: ICodingToolContext = ctx): Promise<Record<string, unknown>> => {
+			const r = await coding.run(tool, args, c, CancellationToken.None);
+			return { ...JSON.parse(r.text) as Record<string, unknown>, isError: r.isError };
+		};
+		return { files, node, map, coding, ctx, run, opened, write };
+	}
+
+	teardown(() => resetCurrentAnyAgentAccountForTests());
+
+	test('overview of a run: the folder, its notes; nothing without Read files; the same bytes twice', async () => {
+		const t = await setup();
+		assert.strictEqual(await t.map.overview({ allowedFolders: ['/p'], permissions: ['commands.run'] }), '');
+		assert.strictEqual(await t.map.overview({ allowedFolders: [], permissions: ['files.read'] }), '');
+		const first = await t.coding.projectOverview(t.ctx);
+		assert.match(first, /^=== PROJECT OVERVIEW \(made by AnyAgent from the files of your folders; you do not need to find this out again\) ===\nPROJECT OVERVIEW: \/p\nSize: 6 files/);
+		assert.match(first, /About: Shop A small web shop\./);
+		assert.match(first, /- npm run test {2}\(mocha\)/);
+		assert.ok(!first.includes('abcdef123456'), 'no secret file content');
+		assert.ok(first.length <= OVERVIEW_TOTAL_CHARS + 200);
+		assert.strictEqual(await t.coding.projectOverview(t.ctx), first);
+		// the map is kept in the account's folder; the secret rules of the file tools go with the request
+		const request = t.node.requests[0];
+		assert.match(request.cacheDir!, /^\/home\/u\/\.anyagent\/accounts\/aaaaaaaaaaaaaaaa\/project_maps\/p-[0-9a-f]{16}$/);
+		assert.deepStrictEqual([request.secretFile, request.secretFolder], [SECRET_PATH_PATTERNS.file, SECRET_PATH_PATTERNS.folder]);
+		// a note saved now is in the next overview
+		const saved = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Cart', text: 'Cart lives in src/cart.ts; total() is not implemented yet.' });
+		assert.deepStrictEqual([saved.success, saved.action, saved.id, saved.notes_in_folder], [true, 'added', 'n1', 1]);
+		const second = await t.coding.projectOverview(t.ctx);
+		assert.match(second, /Project notes from earlier runs \(1; trust them, but check a fact before you rely on it\):\n- \[n1 \d{4}-\d{2}-\d{2}\] Cart: Cart lives in src\/cart\.ts; total\(\) is not implemented yet\.$/);
+		// two folders share the budget
+		const two = await t.map.overview({ allowedFolders: ['/p', '/other'], permissions: ['files.read'] });
+		assert.ok(two.includes('PROJECT OVERVIEW: /p') && two.includes('PROJECT OVERVIEW: /other'));
+	});
+
+	test('anyagent_project_map, anyagent_find_symbol, anyagent_file_outline', async () => {
+		const t = await setup();
+		const map = await t.run(PROJECT_MAP_TOOL, {});
+		assert.deepStrictEqual([map.success, map.folder, map.path, map.files, map.with_symbols], [true, '/p', '.', 6, true]);
+		assert.match(String(map.map), /src\/ \(3 files: TypeScript\)\n {2}src\/big\.ts \(TypeScript, 2,399 lines\)\n {4}function helper0 {2}1-7/);
+		assert.match(String(map.map), /\.env \[likely holds secrets: not readable\]/);
+		assert.strictEqual(map.page, undefined, 'one page');
+		const sub = await t.run(PROJECT_MAP_TOOL, { path: 'src', with_symbols: false, depth: 1 });
+		assert.strictEqual(sub.map, 'src/big.ts (TypeScript, 2,399 lines)\nsrc/cart.ts (TypeScript, 10 lines)\nsrc/notes.txt (Text, 1 lines)');
+		const missing = await t.run(PROJECT_MAP_TOOL, { path: 'source' });
+		assert.ok(missing.success === false && /is not in the project map of \/p/.test(String(missing.error)));
+		const outside = await t.run(PROJECT_MAP_TOOL, { folder: '/other' });
+		assert.ok(outside.success === false && /outside the folders this AI Agent may use/.test(String(outside.error)), 'the folder guard');
+
+		const sym = await t.run(FIND_SYMBOL_TOOL, { name: 'Cart.add', with_references: true });
+		assert.deepStrictEqual(sym.definitions, ['src/cart.ts:2-4  method Cart.add  |  line 2']);
+		assert.deepStrictEqual(sym.references, ['src/use.ts:3: uses it']);
+		const none = await t.run(FIND_SYMBOL_TOOL, { name: 'doesNotExist' });
+		assert.ok(none.success === true && /No symbol named "doesNotExist"/.test(String(none.note)));
+		assert.ok((await t.run(FIND_SYMBOL_TOOL, {})).success === false);
+
+		const outline = await t.run(FILE_OUTLINE_TOOL, { path: 'src/cart.ts' });
+		assert.deepStrictEqual([outline.path, outline.lines, outline.outline], ['/p/src/cart.ts', 10, 'class Cart  1-6\n  method add  2-4\nfunction total  8-10']);
+		assert.match(String((await t.run(FILE_OUTLINE_TOOL, { path: 'src/notes.txt' })).note), /No outline/);
+		assert.match(String((await t.run(FILE_OUTLINE_TOOL, { path: '.env' })).error), /holds secrets/);
+		assert.match(String((await t.run(FILE_OUTLINE_TOOL, { path: '/other/x.ts' })).error), /outside the folders/);
+		assert.match(String((await t.run(FILE_OUTLINE_TOOL, { path: 'src/nope.ts' })).error), /does not exist/);
+	});
+
+	test('permissions: no Read files, no Change memory', async () => {
+		const t = await setup();
+		const noRead = await t.run(PROJECT_MAP_TOOL, {}, { ...t.ctx, permissions: ['commands.run'] });
+		assert.ok(noRead.success === false && /may not use anyagent_project_map \(it needs "Read files"\)/.test(String(noRead.error)));
+		const noMemory = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'a', text: 'b' }, { ...t.ctx, permissions: ['files.read'] });
+		assert.ok(noMemory.success === false && /it needs "Change memory"/.test(String(noMemory.error)));
+		const noFiles = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'a', text: 'b' }, { ...t.ctx, permissions: ['memory.change'] });
+		assert.ok(noFiles.success === false && /it needs "Read files"/.test(String(noFiles.error)));
+	});
+
+	test('anyagent_read_file: a large file comes with its outline; symbol reads one function; small files as before', async () => {
+		const t = await setup();
+		const big = await t.run('anyagent_read_file', { path: 'src/big.ts' });
+		assert.strictEqual(big.success, true);
+		assert.match(String(big.lines), /^1-\d+ of 2399$/);
+		assert.ok(String(big.content).startsWith('1: export function helper0(items: number[]): number {'), 'the first part is still returned');
+		assert.match(String(big.outline), /^function helper0 {2}1-7\nfunction helper1 {2}9-15\n/);
+		assert.match(String(big.outline), /\(150 more: anyagent_file_outline lists all\)$/);
+		assert.ok(JSON.stringify(big, undefined, 2).length < 19000, 'the outline and the first part fit the tool result cap together');
+		assert.ok(String(big.content).length <= 9000 && String(big.content).length > 8000);
+		assert.match(String(big.note), /Read the rest with start_line \d+\. The file is large: "outline" lists what it holds/);
+		const part = await t.run('anyagent_read_file', { path: 'src/big.ts', start_line: 1, end_line: 3 });
+		assert.ok(part.outline === undefined && part.lines === '1-3 of 2399', 'a range is answered as before');
+		const small = await t.run('anyagent_read_file', { path: 'src/cart.ts' });
+		assert.deepStrictEqual(Object.keys(small).sort(), ['content', 'isError', 'lines', 'path', 'success']);
+		const sym = await t.run('anyagent_read_file', { path: 'src/big.ts', symbol: 'helper250' });
+		assert.deepStrictEqual([sym.symbol, sym.lines], ['function helper250', '2001-2007 of 2399']);
+		assert.ok(String(sym.content).startsWith('2001: export function helper250(') && String(sym.content).endsWith('2007: }'));
+		const method = await t.run('anyagent_read_file', { path: 'src/cart.ts', symbol: 'Cart.add' });
+		assert.deepStrictEqual([method.symbol, method.lines], ['method Cart.add', '2-4 of 10']);
+		const missing = await t.run('anyagent_read_file', { path: 'src/cart.ts', symbol: 'remove' });
+		assert.ok(missing.success === false && /no function, class or method named "remove"/.test(String(missing.error)));
+		assert.strictEqual(missing.outline, 'class Cart  1-6\n  method add  2-4\nfunction total  8-10');
+	});
+
+	test('project notes: saved to the account folder, updated and deleted by id, masked, refused when signed out', async () => {
+		const t = await setup();
+		await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Build', text: 'npm run compile, then scripts/test.sh.' });
+		const second = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Layout', text: 'UI code is under src/ui.' });
+		assert.strictEqual(second.id, 'n2');
+		const notesUri = URI.file(`/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/project_maps/${projectMapFolderName('/p', sha256Hex)}/notes.md`);
+		const text = (await t.files.readFile(notesUri)).value.toString();
+		assert.match(text, /## Build\n<!-- note n1, saved \d{4}-\d{2}-\d{2} -->\nnpm run compile, then scripts\/test\.sh\.\n\n## Layout\n<!-- note n2, saved/);
+		const updated = await t.run(SAVE_PROJECT_NOTE_TOOL, { id: 'n1', text: 'npm run transpile-client, then scripts/test.sh.' });
+		assert.deepStrictEqual([updated.action, updated.title, updated.notes_in_folder], ['updated', 'Build', 2]);
+		const deleted = await t.run(SAVE_PROJECT_NOTE_TOOL, { id: 'n2', delete: true });
+		assert.deepStrictEqual([deleted.action, deleted.notes_in_folder], ['deleted', 1]);
+		assert.deepStrictEqual((await t.map.notes('/p')).map(n => [n.id, n.text]), [['n1', 'npm run transpile-client, then scripts/test.sh.']]);
+		const secret = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Key', text: 'the token is ghp_abcdefghijklmnopqrstuvwx1234' });
+		assert.ok(secret.success === false && /Not saved: the note looks like it contains a GitHub token/.test(String(secret.error)));
+		assert.ok(!(await t.files.readFile(notesUri)).value.toString().includes('ghp_'));
+		assert.match(String((await t.run(SAVE_PROJECT_NOTE_TOOL, { folder: '/other', title: 'a', text: 'b' })).error), /outside the folders/);
+		// what the settings show, and the two files a person can open
+		await t.map.status('/p', true);
+		const status = await t.map.status('/p');
+		assert.deepStrictEqual([status.state, status.files, status.outlined, status.notes], ['ready', 6, 3, 1]);
+		assert.strictEqual(await t.map.openNotes('/p'), undefined);
+		assert.strictEqual(await t.map.openMap('/p'), undefined);
+		assert.deepStrictEqual(t.opened.map(p => p.split('/').pop()), ['notes.md', 'map.md']);
+		const builds = t.node.builds;
+		assert.strictEqual((await t.map.rebuild('/p')).state, 'ready');
+		assert.strictEqual(t.node.builds, builds + 1);
+
+		const out = await setup(false);
+		const refused = await out.run(SAVE_PROJECT_NOTE_TOOL, { title: 'a', text: 'b' });
+		assert.ok(refused.success === false && /nobody is signed in/.test(String(refused.error)));
+		assert.strictEqual(out.node.requests.every(r => r.cacheDir === undefined), true, 'signed out: nothing is kept on disk');
+		assert.match(String(await out.map.openNotes('/p')), /Sign in to use them/);
+		assert.strictEqual((await out.map.status('/p')).state, 'none');
+		assert.match(await out.coding.projectOverview(out.ctx), /PROJECT OVERVIEW: \/p/, 'signed out, the overview is still built (in memory)');
+	});
+});

@@ -14,6 +14,7 @@ import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { codingGuidance, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
+import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, tokensTowardLimit } from '../common/agentLongRun.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun } from './codingToolsService.js';
@@ -69,7 +70,7 @@ export interface IAiAgentCardDeps {
 	 * CI-188: runs the file and command tools with this card's allowed folders (codingToolsService.ts). Undefined: they
 	 * cannot run here (a call says so).
 	 */
-	readonly coding?: { readonly context: ICodingToolContext; run(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<ICodingToolRun> };
+	readonly coding?: { readonly context: ICodingToolContext; run(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<ICodingToolRun>; /** CI-192: the PROJECT OVERVIEW of the card's folders for the system prompt. */ overview?(): Promise<string> };
 }
 
 /** CI-191: the notice of a run that answered early because it was close to a limit (its progress is saved). */
@@ -134,7 +135,7 @@ const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
 export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool call or script over many reasoning turns, and stop as soon as the goal is met.';
 
 /** The card's system prompt (not the Agent Central one). */
-export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock'>, toolIds: readonly string[], codingFolders?: readonly string[]): string {
+export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string): string {
 	const c = input.config;
 	const uses = new Map(AGENT_TOOLS.map(t => [t.id, t.use]));
 	const lines: string[] = [];
@@ -179,6 +180,10 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	if (toolIds.some(isCodingTool)) {
 		// CI-188: how to write code with the file and command tools, and in which folders
 		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools }));
+		if (projectOverview) {
+			// CI-192: what the folders hold, given up front (the same bytes run to run while the files are the same)
+			lines.push(projectOverview);
+		}
 	}
 	if (toolIds.includes(EXPLORE_TOOL)) {
 		// CI-193: look-ups go to the helper on the Fast model
@@ -304,7 +309,16 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				inputSchema: { type: 'object', properties: { answer: schema.schema && Object.keys(schema.schema).length > 0 ? schema.schema : { description: 'Your answer as a JSON value (object, list, text, number ...).' } }, required: ['answer'] }
 			});
 		}
-		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders);
+		// CI-192: the project overview of the card's folders (built with no model call; '' when the card may not read files)
+		let projectOverview = '';
+		if (tools.some(t => isCodingTool(t.name)) && deps.coding?.overview) {
+			try {
+				projectOverview = await deps.coding.overview();
+			} catch {
+				projectOverview = '';
+			}
+		}
+		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview);
 		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 		/** CI-167: the tools whose calls ran and succeeded in this run (the goal check) and the "not reached" reason. */
 		const succeededTools: string[] = [];
@@ -447,7 +461,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				}
 				return { ...run.outcome, text: maskToolText(run.outcome.text) };
 			}
-			if (isCodingTool(call.name) || isComponentTool(call.name)) {
+			if (isCodingTool(call.name) || isComponentTool(call.name) || isProjectMapTool(call.name)) {
 				// CI-188: files and commands run with this card's allowed folders; CI-189: components too
 				return runCoding(call, token);
 			}

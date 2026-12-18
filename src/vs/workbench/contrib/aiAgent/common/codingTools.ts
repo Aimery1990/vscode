@@ -5,6 +5,7 @@
 import { LcsDiff } from '../../../../base/common/diff/diff.js';
 import { IPath } from '../../../../base/common/path.js';
 import { IAccessRefusal } from './aiAgentAccessRefusal.js';
+import { projectMapEnabled, projectMapGuidance } from './projectMapTools.js';
 
 /*
  * CI-188 (ANYAG-0829): the seven file and command tools an AI can write code with. ONE implementation, shared by the
@@ -85,14 +86,15 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: READ_FILE_TOOL, displayName: 'Read File', permissions: ['files.read'], changes: false,
-		description: `Reads a text file and returns its lines numbered "N: text". Optional start_line / end_line (1-based, inclusive). Returns at most ${CODING_LIMITS.readMaxLines} lines or ${CODING_LIMITS.readMaxChars} characters; then it says which start_line reads the rest. Binary files and likely-secret files (.env, keys, ...) are refused.`,
+		description: `Reads a text file and returns its lines numbered "N: text". Optional start_line / end_line (1-based, inclusive), or symbol: the name of a function / class / method of the file, to read exactly that. Returns at most ${CODING_LIMITS.readMaxLines} lines or ${CODING_LIMITS.readMaxChars} characters; then it says which start_line reads the rest, and for a large file read without a range it adds the file's outline. Binary files and likely-secret files (.env, keys, ...) are refused.`,
 		use: 'Read a text file with numbered lines (optional line range).',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				path: { type: 'string', description: `The file. ${PATH_DESC}` },
 				start_line: { type: 'number', description: 'First line to return (1-based). Default 1.' },
-				end_line: { type: 'number', description: 'Last line to return (inclusive). Default: as many as fit.' }
+				end_line: { type: 'number', description: 'Last line to return (inclusive). Default: as many as fit.' },
+				symbol: { type: 'string', description: 'Read one whole function, class or method by its name (e.g. "parseOrder" or "OrderService.submit") instead of a line range.' }
 			},
 			required: ['path']
 		}
@@ -216,6 +218,9 @@ export interface ICodingToolContext {
 /** Path segments / names of files that likely hold secrets: never read, written, listed in search results or deleted. */
 const SECRET_FILE_NAME = /^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks|keystore|keychain|keychain-db|ppk|asc|gpg)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|\.netrc|_netrc|\.git-credentials|\.npmrc|\.pypirc|\.pgpass|credentials(?:\.json)?|\.htpasswd)$/i;
 const SECRET_FOLDER = /^(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|keychains)$/i;
+
+/** CI-192: the two rules as text (case-insensitive), for the project map built in the shared process: it never reads these files. */
+export const SECRET_PATH_PATTERNS: { readonly file: string; readonly folder: string } = { file: SECRET_FILE_NAME.source, folder: SECRET_FOLDER.source };
 
 /** True when a path names a file (or lies in a folder) that likely holds secrets. */
 export function isLikelySecretPath(path: string): boolean {
@@ -511,6 +516,10 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 		'Work like a careful developer: look first (list, search, read the files you will change), make small exact edits with anyagent_edit_file (anyagent_write_file for new files or full rewrites)' + (ctx.permissions.includes('commands.run') ? ', then build and run the tests with anyagent_run_command, read the errors, fix them and run again until they pass.' : '.'),
 		'Never claim a file was changed or a test passed unless a tool result in this run shows it.'
 	];
+	if (ctx.permissions.includes('files.read') && projectMapEnabled()) {
+		// CI-192: start from the project map, not from text searches
+		lines.push(projectMapGuidance(ctx.permissions));
+	}
 	if (ctx.permissions.includes('commands.run')) {
 		lines.push('Commands run with the user\'s own permissions on this computer, without input: use non-interactive flags. Do not run commands that delete or change things outside these folders, push, publish or deploy, unless the goal asks for it.');
 	}

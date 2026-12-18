@@ -14,6 +14,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
+import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { createModelPickerField } from './modelPickerField.js';
@@ -77,6 +78,8 @@ export interface IAiAgentConfigFormOptions {
 	readonly pickFolder?: () => Promise<string | undefined>;
 	/** CI-188: the workspace folder of the ticket, shown in "Folders the agent may use". */
 	readonly workspaceFolder?: string;
+	/** CI-192: the project map of each folder (the status line, Rebuild map, Open map, Open notes); undefined: not shown. */
+	readonly projectMap?: IProjectMapFormHost;
 }
 
 function field(parent: HTMLElement, label: string, hint?: string): HTMLElement {
@@ -112,6 +115,54 @@ function checkOption(parent: HTMLElement, className: string, title: string, desc
 /** CI-143: the small mark of a permission that changes things (grid columns, Add workspaces, the legend). */
 function changesMark(): HTMLElement {
 	return $(`span.ai-agent-changes-mark${ThemeIcon.asCSSSelector(Codicon.circleSmallFilled)}`, { title: 'Changes things', 'aria-label': 'changes things', style: 'font-size: 12px; color: var(--vscode-editorWarning-foreground, #d7ba7d); vertical-align: middle;' });
+}
+
+/**
+ * CI-192: what AnyAgent knows about a folder the agent may use, under the folder: "Project map: 17,604 files, 9,812 with
+ * outlines, updated 2 min ago" with Rebuild map / Open map, and "Project notes (3)" with Open notes. The map is built
+ * when the line is first shown and there is none yet.
+ */
+function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjectMapFormHost): void {
+	// the icon, then: the status line, under it the buttons and the notes count (they wrap as one group in a narrow card)
+	const box = append(parent, $('div.ai-agent-project-map', { 'data-role': 'ai-agent-project-map', 'data-folder': folder, style: 'display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 6px; row-gap: 4px; align-items: center; margin: 2px 0 6px 22px; min-width: 0;' }));
+	append(box, $(`span${ThemeIcon.asCSSSelector(Codicon.listTree)}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; font-size: 13px; grid-column: 1; grid-row: 1;' }));
+	const status = append(box, $('span.ai-agent-project-map-status', { 'data-role': 'ai-agent-project-map-status', role: 'status', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; grid-column: 2; grid-row: 1;` }, 'Project map: checking...'));
+	const actions = append(box, $('div.ai-agent-project-map-actions', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 2;' }));
+	const rebuild = append(actions, accButton('Rebuild map', 'secondary', { small: true, className: 'ai-agent-project-map-rebuild', attrs: { title: `Read every file of ${folder} again and build its map anew`, 'data-role': 'ai-agent-project-map-rebuild' } })) as HTMLButtonElement;
+	const open = append(actions, accButton('Open map', 'secondary', { small: true, className: 'ai-agent-project-map-open', attrs: { title: 'Open the map as a readable file: what the AI is given about this folder', 'data-role': 'ai-agent-project-map-open' } })) as HTMLButtonElement;
+	const notes = append(actions, $('span.ai-agent-project-notes-count', { 'data-role': 'ai-agent-project-notes-count', style: `${HINT_STYLE} opacity: 0.85; margin-left: 10px; white-space: nowrap;` }, 'Project notes (0)'));
+	const openNotes = append(actions, accButton('Open notes', 'secondary', { small: true, className: 'ai-agent-project-notes-open', attrs: { title: 'Open the notes the AI saved about this project (a normal file you can edit)', 'data-role': 'ai-agent-project-notes-open' } })) as HTMLButtonElement;
+	const problem = append(box, $('div.ai-agent-project-map-problem', { role: 'alert', style: `${HINT_STYLE} display: none; grid-column: 2; grid-row: 3; color: var(--vscode-errorForeground); overflow-wrap: anywhere;` }));
+	const say = (text: string | undefined) => { problem.textContent = text ?? ''; problem.style.display = text ? 'block' : 'none'; };
+	const show = (s: IProjectMapStatus) => {
+		status.textContent = s.state === 'ready' ? projectMapStatusLine(s, Date.now()) : s.state === 'unavailable' ? 'Project map: not available here' : 'Project map: not built yet';
+		box.setAttribute('data-state', s.state);
+		notes.textContent = `Project notes (${s.notes})`;
+		rebuild.disabled = s.state === 'unavailable';
+		open.disabled = s.state !== 'ready';
+		say(s.problem);
+	};
+	const guarded = (work: () => Promise<void>) => {
+		work().catch(err => say(`That did not work. Original error: ${err instanceof Error ? err.message : String(err)}`));
+	};
+	const refresh = () => guarded(async () => {
+		const first = await host.status(folder);
+		if (first.state !== 'none' || first.problem) {
+			show(first);
+			return;
+		}
+		status.textContent = 'Project map: building...';
+		show(await host.status(folder, true));
+	});
+	rebuild.onclick = ev => {
+		ev.preventDefault();
+		status.textContent = 'Project map: building...';
+		rebuild.disabled = true;
+		guarded(async () => show(await host.rebuild(folder)));
+	};
+	open.onclick = ev => { ev.preventDefault(); guarded(async () => say(await host.openMap(folder))); };
+	openNotes.onclick = ev => { ev.preventDefault(); guarded(async () => { say(await host.openNotes(folder)); show(await host.status(folder)); }); };
+	refresh();
 }
 
 /** Renders the settings form; `onChange` gets the new settings and the changed key after every edit. */
@@ -406,7 +457,16 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const wsFolderOption = checkOption(foldersBox, 'ai-agent-folders-workspace', 'The workspace folder of the ticket', options.workspaceFolder ?? 'The folder of the workspace the ticket is in.', { 'data-role': 'ai-agent-folders-workspace' });
 	wsFolderOption.checkbox.checked = useWs();
 	wsFolderOption.checkbox.disabled = ro;
-	wsFolderOption.checkbox.onchange = () => { config.agentUseWorkspaceFolder = wsFolderOption.checkbox.checked; emit('agentUseWorkspaceFolder'); };
+	// CI-192: the project map of the workspace folder (shown while the folder is ticked)
+	const wsMapBox = append(foldersBox, $('div.ai-agent-project-map-workspace'));
+	const renderWsMap = () => {
+		clearNode(wsMapBox);
+		if (options.projectMap && options.workspaceFolder && wsFolderOption.checkbox.checked) {
+			renderProjectMapLine(wsMapBox, options.workspaceFolder, options.projectMap);
+		}
+	};
+	wsFolderOption.checkbox.onchange = () => { config.agentUseWorkspaceFolder = wsFolderOption.checkbox.checked; emit('agentUseWorkspaceFolder'); renderWsMap(); };
+	renderWsMap();
 	const folderList = append(foldersBox, $('div.ai-agent-folder-list', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
 	const folders = () => [...(config.agentFolders ?? fb.agentFolders ?? [])];
 	const renderFolders = () => {
@@ -418,6 +478,10 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			if (!ro) {
 				const remove = append(row, accButton('Remove', 'secondary', { small: true, className: 'ai-agent-folder-remove', attrs: { title: `Remove ${f} from the folders the agent may use` } })) as HTMLButtonElement;
 				remove.onclick = ev => { ev.preventDefault(); config.agentFolders = folders().filter(x => x !== f); renderFolders(); emit('agentFolders'); };
+			}
+			if (options.projectMap) {
+				// CI-192: what AnyAgent knows about the folder
+				renderProjectMapLine(folderList, f, options.projectMap);
 			}
 		}
 	};

@@ -23,6 +23,10 @@ import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../
 import { CENTRAL_REFUSAL_ADVICE, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { isComponentTool } from '../common/componentTools.js';
 import { runComponentToolById } from './componentToolsRun.js';
+import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
+import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
+import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled } from '../common/projectMapTools.js';
+import { IProjectMapService } from './projectMapService.js';
 import {
 	applyExactEdit, CODING_LIMITS, codingToolDef, commandNamesSecretFile, commandTimeoutSec, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
 	ICodingToolContext, IResolvedPath, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
@@ -71,6 +75,8 @@ export interface ICodingToolsService {
 	centralPermissions(): string[];
 	/** Agent Central's context: the open workspace folders, `extraFolders` (e.g. the focused workspace) and its added folders, with centralPermissions(). */
 	centralContext(extraFolders?: readonly string[], workspaceFolder?: string): Promise<ICodingToolContext>;
+	/** CI-192: the PROJECT OVERVIEW block of a system prompt for the folders of `ctx` ('' when there is none). */
+	projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions'>): Promise<string>;
 }
 
 export const CENTRAL_WHERE_TO_ADD = 'Settings > "Agent Central: Coding Folders"';
@@ -120,6 +126,11 @@ const CODING_PERMISSION_IDS: readonly string[] = CODING_PERMISSIONS;
 
 const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
 
+/** CI-192: a large file read without a range: its outline (at most this much) and a first part of this size. */
+const BIG_FILE_OUTLINE_LINES = 150;
+const BIG_FILE_OUTLINE_CHARS = 5000;
+const BIG_FILE_FIRST_PART_CHARS = 9000;
+
 export class CodingToolsService implements ICodingToolsService {
 	declare readonly _serviceBrand: undefined;
 
@@ -163,6 +174,14 @@ export class CodingToolsService implements ICodingToolsService {
 		extraFolders.forEach(add);
 		(Array.isArray(added) ? added : []).forEach(f => add(String(f ?? '')));
 		return { allowedFolders: folders, protectedFolders: await this.protectedFolders(), permissions: this.centralPermissions(), who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD, whereToAddPermission: centralWhereToAddPermission, refusalAdvice: CENTRAL_REFUSAL_ADVICE, workspaceFolder: workspaceFolder ?? extraFolders[0] ?? folders[0] };
+	}
+
+	async projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions'>): Promise<string> {
+		try {
+			return await this.instantiationService.invokeFunction(a => a.get(IProjectMapService)).overview(ctx);
+		} catch {
+			return '';
+		}
 	}
 
 	async protectedFolders(): Promise<string[]> {
@@ -210,6 +229,15 @@ export class CodingToolsService implements ICodingToolsService {
 			try {
 				const r = await runComponentToolById(toolId, args, ctx, (raw, what) => resolveAllowedPath(this.path, ctx, raw, p => this.realpath(p), what), token);
 				return { text: maskSecretsInTextForWeb(r.text), isError: r.isError, ...(r.ran ? { component: r.ran } : {}) };
+			} catch (err) {
+				return fail(`${toolId} failed. Original error: ${maskSecretsInTextForWeb(errText(err))}`);
+			}
+		}
+		if (isProjectMapTool(toolId)) {
+			// CI-192: the project map tools (the same folder guard)
+			try {
+				const map = this.instantiationService.invokeFunction(a => a.get(IProjectMapService));
+				return await map.runTool(toolId, args, ctx, (raw, what) => resolveAllowedPath(this.path, ctx, raw, p => this.realpath(p), what));
 			} catch (err) {
 				return fail(`${toolId} failed. Original error: ${maskSecretsInTextForWeb(errText(err))}`);
 			}
@@ -344,7 +372,56 @@ export class CodingToolsService implements ICodingToolsService {
 		if (isError(r)) {
 			return fail(`Not read: "${String(args.path)}": ${r.error}`);
 		}
+		const mapOn = projectMapEnabled();
+		const symbol = mapOn ? str(args.symbol)?.trim() : undefined;
+		if (symbol) {
+			// CI-192: one whole function / class / method by name
+			const outline = outlineOf(g.real, r.text);
+			const found = symbolsNamed(outline, symbol);
+			if (found.length === 0) {
+				return fail(`Not read: no function, class or method named "${symbol}" is in the outline of "${String(args.path)}". Pick a name from "outline", or read by start_line / end_line.`, { outline: formatOutline(outline).slice(0, 200).join('\n') || '(this file has no outline)' });
+			}
+			const s = found[0];
+			const part = numberedLines(r.text, s[2], s[3]);
+			return ok({
+				path: g.real, symbol: `${s[1]} ${s[5] && s[1] !== 'impl' ? `${s[5]}.` : ''}${s[0]}`, lines: `${part.from}-${part.to} of ${part.total}`, content: part.text,
+				...(part.note ? { note: part.note } : {}),
+				...(found.length > 1 ? { other_matches: found.slice(1, 10).map(o => `${o[1]} ${o[5] ? `${o[5]}.` : ''}${o[0]} ${o[2]}-${o[3]}`) } : {})
+			});
+		}
 		const n = numberedLines(r.text, args.start_line as number | undefined, args.end_line as number | undefined);
+		if (mapOn && args.start_line === undefined && args.end_line === undefined && n.note && n.to < n.total) {
+			// CI-192: a large file read without a range: its outline comes with the first part, so the next read is exact
+			const lines = formatOutline(outlineOf(g.real, r.text));
+			if (lines.length > 0) {
+				// the outline and a shorter first part together stay below the tool result cap (so the model gets all of both)
+				const shown: string[] = [];
+				let outlineChars = 0;
+				for (const line of lines) {
+					if (shown.length >= BIG_FILE_OUTLINE_LINES || outlineChars + line.length + 1 > BIG_FILE_OUTLINE_CHARS) {
+						break;
+					}
+					shown.push(line);
+					outlineChars += line.length + 1;
+				}
+				const kept: string[] = [];
+				let chars = 0;
+				for (const line of n.text.split('\n')) {
+					if (chars + line.length + 1 > BIG_FILE_FIRST_PART_CHARS && kept.length > 0) {
+						break;
+					}
+					kept.push(line);
+					chars += line.length + 1;
+				}
+				const to = n.from + kept.length - 1;
+				return ok({
+					path: g.real, lines: `${n.from}-${to} of ${n.total}`,
+					outline: `${shown.join('\n')}${lines.length > shown.length ? `\n(${lines.length - shown.length} more: ${FILE_OUTLINE_TOOL} lists all)` : ''}`,
+					note: `Showing lines ${n.from}-${to} of ${n.total}. Read the rest with start_line ${to + 1}. The file is large: "outline" lists what it holds (kind name first-last line). Read a whole function or class with symbol: "<name>", or a part with start_line / end_line, instead of going through it page by page.`,
+					content: kept.join('\n')
+				});
+			}
+		}
 		return ok({ path: g.real, lines: `${n.from}-${n.to} of ${n.total}`, content: n.text, ...(n.note ? { note: n.note } : {}) });
 	}
 

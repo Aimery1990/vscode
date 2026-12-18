@@ -85,6 +85,7 @@ import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
 import { aiAgentModelChoiceOf, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
+import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
@@ -4467,7 +4468,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}, {
 							cardChoices, modelChoices, defaultModelLabel, inWorkflowNode: this.input instanceof CustomModuleSchemaEditorInput && !!this.input.isFlowchartNodeMode, cardTitle: field.label || field.id,
 							// CI-188: "Folders the agent may use": the system folder picker
-							pickFolder: async () => (await this._fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose a folder the agent may use', openLabel: 'Add folder' }))?.[0]?.fsPath
+							pickFolder: async () => (await this._fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose a folder the agent may use', openLabel: 'Add folder' }))?.[0]?.fsPath,
+							// CI-192: the project map of each folder
+							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService))
 						});
 					};
 					renderAgentForm([], undefined);

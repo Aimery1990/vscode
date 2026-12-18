@@ -50,6 +50,11 @@ export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = 
 	anyagent_list_files: 'Listing files',
 	anyagent_read_file: 'Reading a file',
 	anyagent_search_files: 'Searching files',
+	// CI-192: the project map
+	anyagent_project_map: 'Looking at the project map',
+	anyagent_find_symbol: 'Finding where something is defined',
+	anyagent_file_outline: 'Reading a file\'s outline',
+	anyagent_save_project_note: 'Saving a project note',
 	anyagent_write_file: 'Writing a file',
 	anyagent_edit_file: 'Changing a file',
 	anyagent_delete_file: 'Deleting a file',

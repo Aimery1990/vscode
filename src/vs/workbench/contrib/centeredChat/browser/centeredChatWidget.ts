@@ -25,7 +25,8 @@ import { AGENT_CODING_COMPACTION, codingGuidance, codingToolDef, codingToolsFor,
 import { permissionRefusal, refusalResultFor } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { permissionById } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
-import { agentToolEntry } from '../../aiAgent/common/agentToolRegistry.js';
+import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
+import { agentToolEntry, toolAllowedBy } from '../../aiAgent/common/agentToolRegistry.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
@@ -4439,6 +4440,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				const ctx = await this.centralCodingContext();
 				if (ctx) {
 					prompt += `\n\n${codingGuidance(ctx)}`;
+					// CI-192: the project overview of Agent Central's folders (the same block an AI Agent card gets)
+					const overview = await this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).projectOverview(ctx);
+					if (overview) {
+						prompt += `\n\n${overview}`;
+					}
 				}
 			} catch { /* no coding block */ }
 		}
@@ -5139,7 +5145,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
-			const result = isCodingTool(toolId) || isComponentTool(toolId) ? await this.runCentralCodingTool(toolId, args, token) : await this.centralRunTicket(toolId, args, token) ?? await this.languageModelToolsService.invokeTool(
+			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token) : await this.centralRunTicket(toolId, args, token) ?? await this.languageModelToolsService.invokeTool(
 				{ callId, toolId, parameters: args, context: undefined },
 				async (t) => Math.ceil(t.length / 4),
 				token
@@ -5375,7 +5381,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const permissions = web ? [] : this.centralPermissions();
 		const allowed = tools.filter(t => {
 			const entry = agentToolEntry(t.id);
-			return !entry || entry.permissions.some(p => permissions.includes(p)) || (web && isAgentCentralWebTool(t.id));
+			return !entry || toolAllowedBy(entry, permissions) || (web && isAgentCentralWebTool(t.id));
 		});
 		return web ? allowed.filter(t => isAgentCentralWebTool(t.id) && !isCodingTool(t.id) && !isComponentTool(t.id)) : allowed;
 	}

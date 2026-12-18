@@ -13,6 +13,8 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../chat/common/tools/languageModelToolsService.js';
 import { CODING_TOOL_DEFS } from '../common/codingTools.js';
 import { COMPONENT_TOOL_DEFS } from '../common/componentTools.js';
+import { PROJECT_MAP_TOOL_DEFS, projectMapEnabled } from '../common/projectMapTools.js';
+import { IProjectMapService, ProjectMapService } from './projectMapService.js';
 import { CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 
 /*
@@ -22,6 +24,8 @@ import { CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SET
  */
 
 registerSingleton(ICodingToolsService, CodingToolsService, InstantiationType.Delayed);
+// CI-192: the project map (overview, map tools, project notes)
+registerSingleton(IProjectMapService, ProjectMapService, InstantiationType.Delayed);
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'anyagentAgentCentralCoding',
@@ -67,7 +71,7 @@ class CodingTool implements IToolImpl {
 
 	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
 		const p = context.parameters as Record<string, unknown> | undefined;
-		const what = String(p?.path ?? p?.command ?? p?.query ?? p?.folder ?? '');
+		const what = String(p?.path ?? p?.command ?? p?.query ?? p?.name ?? p?.title ?? p?.folder ?? '');
 		return { invocationMessage: `${this.def.displayName}: ${what}`, pastTenseMessage: `${this.def.displayName}: ${what}` };
 	}
 
@@ -86,7 +90,8 @@ export class CodingToolsContribution extends Disposable implements IWorkbenchCon
 		@ICodingToolsService service: ICodingToolsService
 	) {
 		super();
-		for (const def of [...CODING_TOOL_DEFS, ...COMPONENT_TOOL_DEFS]) {
+		// CI-192: the project map tools run through the same service (and the same folder guard)
+		for (const def of [...CODING_TOOL_DEFS, ...COMPONENT_TOOL_DEFS, ...(projectMapEnabled() ? PROJECT_MAP_TOOL_DEFS : [])]) {
 			if (toolsService.getTool(def.id)) {
 				continue;
 			}
@@ -98,7 +103,7 @@ export class CodingToolsContribution extends Disposable implements IWorkbenchCon
 				modelDescription: def.description,
 				source: ToolDataSource.Internal,
 				canBeReferencedInPrompt: false,
-				icon: def.id === 'anyagent_run_command' ? Codicon.terminal : def.id.includes('component') ? Codicon.symbolMisc : Codicon.file,
+				icon: def.id === 'anyagent_run_command' ? Codicon.terminal : def.id.includes('component') ? Codicon.symbolMisc : def.id.includes('symbol') || def.id.includes('outline') ? Codicon.symbolClass : def.id.includes('project') ? Codicon.listTree : Codicon.file,
 				inputSchema: def.inputSchema
 			}, new CodingTool(def, service)));
 		}
