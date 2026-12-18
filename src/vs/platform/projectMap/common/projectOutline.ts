@@ -289,7 +289,8 @@ const matchTs: Matcher = (line, where) => {
 		return { name: m[1], kind: 'function' };
 	}
 	m = /^(export\s+)?(?:declare\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?(=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>|<[^>]*>\s*\())?/.exec(line);
-	if (m && (m[3] || m[1])) {
+	// functions always; constants when exported or written in CAPITALS (a table other code reads)
+	if (m && (m[3] || m[1] || /^[A-Z][A-Z0-9_]+$/.test(m[2]))) {
 		return { name: m[2], kind: m[3] ? 'function' : 'const' };
 	}
 	return undefined;

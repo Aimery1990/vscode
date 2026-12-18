@@ -261,6 +261,7 @@ suite('CI-192 project map', () => {
 	test('outline: unknown languages get none; languages are named by extension', () => {
 		assert.deepStrictEqual(outlineOf('a.rb', 'class A\n  def b\n  end\nend\n'), []);
 		assert.deepStrictEqual(outlineOf('data.json', '{"a": 1}'), []);
+		assert.deepStrictEqual(outline('t.ts', 'const RATES: Record<string, number> = {\n\ta: 1\n};\nconst hidden = 2;\n'), ['const RATES  1-3'], 'a table in CAPITALS is listed, a plain local constant is not');
 		assert.strictEqual(languageOf('src/a.tsx'), 'TypeScript');
 		assert.strictEqual(languageOf('a.rb'), 'Ruby');
 		assert.strictEqual(languageOf('Makefile'), 'Makefile');
