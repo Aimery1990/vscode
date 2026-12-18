@@ -55,7 +55,10 @@ export function exploreSystemPrompt(allowedFolders: readonly string[], toolIds: 
 		'You look things up in files for another AI that is working on a task. You can only read: list, search and read files. You cannot change anything.',
 		`You may only use these folders (paths outside them are refused):\n${allowedFolders.length ? allowedFolders.map((f, i) => `${i + 1}. ${f}`).join('\n') : '(none)'}`,
 		`Your tools: ${toolIds.join(', ')}.`,
-		'How to work:\n1. Search first, then read only the lines you need (use start_line / end_line).\n2. Stop as soon as you can answer. Do not read files that do not matter for the question.\n3. Never guess: say what you did not find.',
+		// CI-192: with the project map tools, symbols and outlines come before text search
+		toolIds.some(id => EXPLORE_OPTIONAL_TOOLS.includes(id))
+			? 'How to work:\n1. Start from the project map: anyagent_find_symbol (where something is defined), anyagent_file_outline (what a file holds), anyagent_project_map (what a folder holds); search text for what they cannot answer.\n2. Read only what you need: a whole function with anyagent_read_file and symbol, or start_line / end_line.\n3. Stop as soon as you can answer. Do not read files that do not matter for the question.\n4. Never guess: say what you did not find.'
+			: 'How to work:\n1. Search first, then read only the lines you need (use start_line / end_line).\n2. Stop as soon as you can answer. Do not read files that do not matter for the question.\n3. Never guess: say what you did not find.',
 		'Your reply is the only thing the other AI gets. Reply in this form, short:\nAnswer: <the answer in a few sentences>\nEvidence:\n- <path>:<line>: <what is there>\nCONFIDENCE: sure   (or "CONFIDENCE: not sure" when you could not find it or the evidence is weak)'
 	].join('\n\n');
 }

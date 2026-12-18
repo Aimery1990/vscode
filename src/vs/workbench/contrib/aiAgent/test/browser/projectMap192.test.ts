@@ -32,6 +32,7 @@ import { AGENT_TOOLS, agentToolEntry, toolAllowedBy } from '../../common/agentTo
 import { effectiveAiAgentConfig, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { allowedToolIds } from '../../common/aiAgentToolGroups.js';
 import { codingGuidance, ICodingToolContext, SECRET_PATH_PATTERNS } from '../../common/codingTools.js';
+import { EXPLORE_OPTIONAL_TOOLS, exploreSystemPrompt, exploreToolSubset } from '../../common/exploreTool.js';
 import {
 	agoWords, changeProjectNotes, FILE_OUTLINE_TOOL, FIND_SYMBOL_TOOL, formatProjectNotes, IProjectNote, notesBudget, notesOverviewBlock, overviewBudgetPerFolder, OVERVIEW_TOTAL_CHARS, parseProjectNotes,
 	PROJECT_MAP_TOOL, PROJECT_MAP_TOOL_IDS, projectMapFolderName, projectMapGuidance, projectMapStatusLine, SAVE_PROJECT_NOTE_TOOL
@@ -59,6 +60,18 @@ suite('CI-192 project map tools and notes', () => {
 		const entry = agentToolEntry(SAVE_PROJECT_NOTE_TOOL)!;
 		assert.ok(!toolAllowedBy(entry, ['memory.change']) && toolAllowedBy(entry, ['memory.change', 'files.read']));
 		assert.ok(!allowedToolIds(['tickets.read', 'commands.run']).has(PROJECT_MAP_TOOL));
+	});
+
+	test('anyagent_explore (CI-193): its helper gets the read-only map tools of its caller, never the note tool', () => {
+		assert.deepStrictEqual([...EXPLORE_OPTIONAL_TOOLS], [PROJECT_MAP_TOOL, FIND_SYMBOL_TOOL, FILE_OUTLINE_TOOL], 'the names the helper looks up are the names of the map tools');
+		const reader = exploreToolSubset([...allowedToolIds(['files.read', 'memory.change'])]);
+		assert.deepStrictEqual(reader, ['anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', PROJECT_MAP_TOOL, FIND_SYMBOL_TOOL, FILE_OUTLINE_TOOL]);
+		assert.ok(!reader.includes(SAVE_PROJECT_NOTE_TOOL), 'the helper only reads');
+		assert.deepStrictEqual(exploreToolSubset(['anyagent_read_file']), ['anyagent_read_file'], 'a caller without the map tools: the helper has none either');
+		const withMap = exploreSystemPrompt(['/p'], reader);
+		assert.match(withMap, /Start from the project map: anyagent_find_symbol \(where something is defined\), anyagent_file_outline/);
+		assert.match(withMap, /Your tools: anyagent_list_files, anyagent_read_file, anyagent_search_files, anyagent_project_map, anyagent_find_symbol, anyagent_file_outline\./);
+		assert.ok(!exploreSystemPrompt(['/p'], ['anyagent_read_file']).includes('project map'));
 	});
 
 	test('guidance: start from the overview, symbols before text search, whole functions; notes only with Change memory', () => {
