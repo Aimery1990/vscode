@@ -59,6 +59,8 @@ export class AgentCentralProgressView {
 	private readonly summaryText: HTMLElement;
 	private readonly summaryChevron: HTMLElement;
 	private readonly list: HTMLElement;
+	/** CI-193: the tokens of each model, under the summary line */
+	private readonly models: HTMLElement;
 	private readonly rowEls: { el: HTMLElement; sig: string }[] = [];
 	private readonly thinkingEls = new Map<number, { el: HTMLDetailsElement; head: HTMLElement; body: HTMLElement; text: string }>();
 	private expanded = false;
@@ -79,6 +81,7 @@ export class AgentCentralProgressView {
 			this.expanded = !this.expanded;
 			this.update();
 		};
+		this.models = append(this.element, $('.centered-chat-progress-models'));
 		this.list = append(this.element, $('.centered-chat-progress-rows'));
 		this.update();
 	}
@@ -104,6 +107,9 @@ export class AgentCentralProgressView {
 			this.summaryBtn.setAttribute('aria-expanded', String(this.expanded));
 			this.summaryBtn.title = this.expanded ? 'Hide the steps of this answer' : 'Show the steps of this answer';
 		}
+		const models = done ? p.modelsText() : '';
+		this.models.textContent = models;
+		this.models.style.display = models ? '' : 'none';
 		const showList = !done || this.expanded;
 		this.list.style.display = showList && p.rows.length ? '' : 'none';
 		if (!showList) {

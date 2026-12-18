@@ -19,7 +19,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { AccountSignInModal } from './accountSignInModal.js';
-import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredentialService, IAgentModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
+import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredential, IAgentCredentialService, IAgentModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { TICKET_SUMMARY_AUTO_HELP, TICKET_SUMMARY_AUTO_LABEL, TICKET_SUMMARY_AUTO_STORAGE_KEY } from '../../workspacesExplorer/common/ticketSummary.js';
@@ -30,6 +30,9 @@ import { IRequestService } from '../../../../platform/request/common/request.js'
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPriceCatalog, lookupModelPrice } from '../../agentsManager/browser/modelPricing.js';
+import { defaultModelIdOf, isAutoModelOn, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
+import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, FAST_MODEL_HELP, FAST_MODEL_LABEL, routingNoOpReason, STRONG_MODEL_HELP, STRONG_MODEL_LABEL, TIER_DEFAULT_RULES, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
+import { createModelPickerField } from '../../customModules/browser/modelPickerField.js';
 import { accButton, accField, accIconButton, accPill, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
 
 export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Credentials' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
@@ -449,6 +452,75 @@ export class AccountManagementDialog extends Disposable {
 		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
 	}
 
+	/** CI-193: the app-wide switch "Choose the model automatically by task" (default on). */
+	private renderAutoModelCard(page: HTMLElement, container: HTMLElement, targetDocument: Document): void {
+		const card = append(page, $('div.aas-card.aas-auto-model-card'));
+		const row = append(card, $('div.aas-row'));
+		append(row, $('div.aas-row-main', undefined,
+			$('div.aas-name.aas-name-sm', undefined, AUTO_MODEL_LABEL),
+			$('div.aas-desc', undefined, `${AUTO_MODEL_HELP} Used by Agent Central, ticket summaries and Quick Notes; each AI Agent card has its own switch.`),
+			$('div.aas-desc', undefined, `${FAST_MODEL_HELP} ${STRONG_MODEL_HELP} Both are set per key below.`)
+		));
+		const on = isAutoModelOn(this._storageService);
+		const label = append(append(row, $('div.aas-row-actions')), $(`label.aas-check${on ? '.aas-check-on' : ''}`));
+		const box = append(label, $<HTMLInputElement>('input.aas-auto-model', { type: 'checkbox', 'aria-label': AUTO_MODEL_LABEL }));
+		box.checked = on;
+		append(label, $('span', undefined, on ? 'On' : 'Off'));
+		box.onchange = async () => {
+			setAutoModelOn(this._storageService, box.checked);
+			this.notificationService.status(box.checked ? 'The model is chosen automatically by task.' : 'Every task uses the one selected model.', { hideAfter: 3000 });
+			await this.renderContent(container, targetDocument);
+		};
+	}
+
+	/**
+	 * CI-193: "Fast model" and "Strong model" of one key: a model picker each (every chat model of the key), the default
+	 * by rule when the user did not choose, "Use default" to go back to it, and the rules of the defaults.
+	 */
+	private renderTierModels(credCard: HTMLElement, cred: IAgentCredential, container: HTMLElement, targetDocument: Document): void {
+		const models = (cred.cachedModels || []).filter(m => !isNonChatModelId(m));
+		if (models.length === 0) {
+			return;
+		}
+		const tiers = tierModelsOf(cred, defaultModelIdOf(cred, this.agentCredentialService.getDefaultModel()));
+		append(credCard, $('div.aas-divider'));
+		append(credCard, $('div.aas-caption', undefined, 'Models by Task'));
+		const box = append(credCard, $('div.aas-list.aas-tier-models', { 'data-credential-tiers': cred.name }));
+		const tierRow = (tier: 'fast' | 'strong', label: string, help: string, value: string | undefined, isDefault: boolean, byRule: string | undefined) => {
+			const row = append(box, $('div.aas-row.aas-tier-row', { 'data-tier': tier, 'data-model': value ?? '', 'data-default': String(isDefault) }));
+			append(row, $('div.aas-row-main', undefined,
+				$('div.aas-name.aas-name-sm', undefined, label),
+				$('div.aas-desc', undefined, help),
+				$('div.aas-desc.aas-tier-default', undefined, isDefault ? (value ? `Chosen by the rules below: ${value}.` : 'The rules below found no cheaper model in this key.') : `Chosen by you. The rules below would choose: ${byRule ?? 'none'}.`)
+			));
+			const control = append(row, $('div.aas-control.aas-tier-control', { style: 'display: flex; align-items: center; gap: 8px; min-width: 240px;' }));
+			const save = async (model: string | undefined) => {
+				await this.agentCredentialService.updateCredential({ ...cred, [tier === 'fast' ? 'fastModel' : 'strongModel']: model });
+				this.notificationService.status(model ? `${label} of '${cred.name}' set to ${model}.` : `${label} of '${cred.name}' is chosen by the rules again.`, { hideAfter: 3000 });
+				await this.renderContent(container, targetDocument);
+			};
+			const picker = createModelPickerField(control, { className: `aas-tier-picker-${tier}`, ariaLabel: `${label} of ${cred.name}`, onPick: model => { void save(model); } });
+			picker.update({ models, value, placeholder: 'No cheaper model', disabled: false });
+			if (!isDefault) {
+				const reset = append(control, settingsButton('Use default', 'secondary', { small: true }));
+				reset.classList.add('aas-tier-reset');
+				reset.title = `Let the rules choose the ${label} again`;
+				reset.onclick = () => { void save(undefined); };
+			}
+		};
+		tierRow('fast', FAST_MODEL_LABEL, FAST_MODEL_HELP, tiers.fast, tiers.fastIsDefault, tiers.defaults.fast);
+		tierRow('strong', STRONG_MODEL_LABEL, `${STRONG_MODEL_HELP} A model picked on a card or in Agent Central is used for this work instead.`, tiers.strong, tiers.strongIsDefault, tiers.defaults.strong);
+		const noOp = routingNoOpReason({ auto: isAutoModelOn(this._storageService), selectedModel: tiers.strong ?? '', tiers, models });
+		if (noOp) {
+			append(box, $('div.aas-desc.aas-tier-noop', { role: 'note' }, noOp));
+		}
+		const rules = append(box, $<HTMLDetailsElement>('details.aas-tier-rules'));
+		append(rules, $('summary.aas-desc', { style: 'cursor: pointer;' }, 'How the defaults are chosen'));
+		for (const line of TIER_DEFAULT_RULES) {
+			append(rules, $('div.aas-desc', undefined, line));
+		}
+	}
+
 	/** CI-163: "Make ticket summaries automatically" (uses the Default Model; on by default). */
 	private renderTicketSummaryCard(page: HTMLElement): void {
 		const card = append(page, $('div.aas-card.aas-ticket-summary-card'));
@@ -592,6 +664,7 @@ export class AccountManagementDialog extends Disposable {
 
 		await this.loadPriceCatalog();
 		await this.renderDefaultModelCard(page, container, targetDocument);
+		this.renderAutoModelCard(page, container, targetDocument);
 		this.renderTicketSummaryCard(page);
 		this.renderPriceDisclaimer(page, container, targetDocument);
 
@@ -672,6 +745,9 @@ export class AccountManagementDialog extends Disposable {
 					await this.renderContent(container, targetDocument);
 				}
 			};
+
+			// CI-193: the Fast and the Strong model of this key
+			this.renderTierModels(credCard, cred, container, targetDocument);
 
 			append(credCard, $('div.aas-divider'));
 			append(credCard, $('div.aas-caption', undefined, 'Available Models · Estimated Prices (USD)'));

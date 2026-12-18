@@ -84,7 +84,7 @@ import { SHELL_CONFIG_KEYS, pickShellConfig, shellMainOutput } from '../common/s
 import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
-import { IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
+import { aiAgentModelChoiceOf, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
@@ -4490,7 +4490,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));
 							const creds = (await credService.getCredentials()).filter(c => c.isEnabled !== false);
 							const def = credService.getDefaultModel();
-							renderAgentForm(creds.map(c => ({ credentialId: c.id, name: c.name, providerId: c.providerId, models: c.cachedModels ?? [] })), def ? `Default model (${def.modelId})` : undefined);
+							renderAgentForm(creds.map(c => aiAgentModelChoiceOf(c, def)), def ? `Default model (${def.modelId})` : undefined);
 						} catch {
 							// default model only
 						}

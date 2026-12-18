@@ -30,6 +30,12 @@ import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workfl
 import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
+// CI-193: model routing (the Fast model for look-ups and summaries) and the anyagent_explore helper
+import { agentRoutingFor, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
+import { EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
+import { ModelTaskKind } from '../../aiAgent/common/modelRouting.js';
+import { createAutoModelControl, IAutoModelControl } from './agentCentralAutoModel.js';
+import { createCentralExplore } from './agentCentralExplore.js';
 import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
@@ -505,6 +511,8 @@ export class CenteredChatWidget extends Disposable {
 	private modelPickerBtn: HTMLElement | undefined;
 	private modelPickerLabel: HTMLElement | undefined;
 	private modelDropdown: HTMLElement | undefined;
+	/** CI-193: the switch "Choose the model automatically by task" in the model list */
+	private autoModelControl: IAutoModelControl | undefined;
 	private modelSearchInput: HTMLInputElement | undefined;
 	private modelListContainer: HTMLElement | undefined;
 
@@ -2798,6 +2806,15 @@ export class CenteredChatWidget extends Disposable {
 		}));
 
 		this.modelListContainer = append(this.modelDropdown, $('.centered-chat-model-list-container'));
+		// CI-193: "Choose the model automatically by task" (the app-wide switch) with which model does what now
+		this.autoModelControl = createAutoModelControl(this.modelDropdown, this.modelPickerBtn, {
+			isOn: () => isAutoModelOn(this.storageService),
+			setOn: on => setAutoModelOn(this.storageService, on),
+			context: async () => {
+				const m = await this.resolveWebModel();
+				return m ? pickContextFor(m.cred, m.modelId, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel()) : undefined;
+			}
+		});
 
 		// Close dropdown on click outside
 		this.viewDisposables.add(addDisposableListener(this.element.ownerDocument, 'click', (e: MouseEvent) => {
@@ -3160,7 +3177,7 @@ export class CenteredChatWidget extends Disposable {
 		(async () => {
 			try {
 				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
-				const history = await this.historyBefore(webSessionId, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl), cts.token);
+				const history = await this.historyBefore(webSessionId, this.taskProvider('chat.compaction', model.cred, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl)), cts.token);
 				await this.executeLlmStreamRequest({
 					providerId: model.cred.providerId,
 					modelId: model.modelId,
@@ -3946,6 +3963,7 @@ export class CenteredChatWidget extends Disposable {
 
 		if (this.modelPickerLabel) {
 			this.modelPickerLabel.textContent = this.activeModelId;
+			void this.autoModelControl?.refresh();
 			this.modelPickerLabel.title = `Active Model: ${this.activeModelId}`;
 		}
 	}
@@ -3964,6 +3982,7 @@ export class CenteredChatWidget extends Disposable {
 		this.isModelDropdownOpen = true;
 		this.modelSearchInput.value = '';
 		this.renderModelList('');
+		void this.autoModelControl?.refresh();
 		setTimeout(() => this.modelSearchInput?.focus(), 50);
 	}
 
@@ -4021,6 +4040,7 @@ export class CenteredChatWidget extends Disposable {
 		this.storageService.store(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
 		if (this.modelPickerLabel) {
 			this.modelPickerLabel.textContent = this.activeModelId;
+			void this.autoModelControl?.refresh();
 			this.modelPickerLabel.title = `Active Model: ${this.activeModelId}`;
 		}
 		this.closeModelDropdown();
@@ -4957,7 +4977,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
-			const history = await this.historyBefore(sessionId, chatLoopProvider(cred.providerId, this.activeModelId, apiKey || '', cred.customUrl), cts.token, () => {
+			const history = await this.historyBefore(sessionId, this.taskProvider('chat.compaction', cred, chatLoopProvider(cred.providerId, this.activeModelId, apiKey || '', cred.customUrl)), cts.token, () => {
 				summarizing = $('span.centered-chat-summarizing');
 				summarizing.textContent = 'Summarizing earlier messages for the AI...';
 				aiContent.insertBefore(summarizing, typingCursor);
@@ -4973,6 +4993,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				prompt,
 				apiKey: apiKey || '',
 				customUrl: cred.customUrl,
+				credential: cred,
 				chatSessionId: sessionId,
 				cancellationTokenSource: cts,
 				onToken,
@@ -5307,6 +5328,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return { undone: change.name, result: r.result };
 	}
 
+	/** CI-193: the provider (same key) with the model a task gets: the Fast model for light tasks when the switch is on. */
+	private taskProvider(kind: ModelTaskKind, cred: IAgentCredential, main: IAgentLoopProvider): IAgentLoopProvider {
+		return agentRoutingFor(main, cred, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel()).providerFor(kind);
+	}
+
 	/**
 	 * CI-162: one plain call of the chat's model (no tools), e.g. the Memory panel's clean-up suggestion. The model picked
 	 * in Agent Central, else the Default Model. Throws the provider's error.
@@ -5317,7 +5343,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			throw new Error('No AI model is set up in Agent Central.');
 		}
 		const result = await runAgentLoop(this.requestService, {
-			provider: chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl),
+			// CI-193: a light task: the key's Fast model when the model is chosen automatically
+			provider: this.taskProvider('memory.cleanup', model.cred, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl)),
 			systemPrompt,
 			userMessage,
 			tools: [],
@@ -5433,6 +5460,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		prompt: string;
 		apiKey: string;
 		customUrl?: string;
+		/** CI-193: the key of the model (its Fast model does the look-ups when the model is chosen automatically) */
+		credential?: IAgentCredential;
 		/** CI-161: the chat being answered (a memory written in it gets this chat as source) */
 		chatSessionId?: string;
 		cancellationTokenSource: CancellationTokenSource;
@@ -5454,15 +5483,33 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
-		const systemPrompt = await this.getDynamicSystemPrompt(web);
+		let systemPrompt = await this.getDynamicSystemPrompt(web);
 		// CI-188: with files and commands on, a coding answer may take many steps
 		const codingOn = !web && this.centralCodingTools().includes('anyagent_run_command');
 		const centralMaxSteps = codingOn ? AGENT_CENTRAL_CODING_MAX_STEPS : AGENT_CENTRAL_MAX_STEPS;
-		const tools = this.chatToolData(web).map(tool => ({
+		const allTools = this.chatToolData(web).map(tool => ({
 			name: tool.id,
 			description: tool.modelDescription || tool.userDescription || tool.displayName,
 			inputSchema: tool.inputSchema || { type: 'object', properties: {} }
 		}));
+		// CI-193: which model does what in this answer; anyagent_explore (a helper on the Fast model) only when the model
+		// is chosen automatically, the key has a Fast model and Agent Central may read files (never in AnyAgent Web)
+		const mainProvider = chatLoopProvider(providerId, modelId, apiKey, customUrl);
+		const routing = options.credential && !web ? agentRoutingFor(mainProvider, options.credential, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel()) : undefined;
+		let exploreFolders: readonly string[] = [];
+		if (routing?.active && allTools.some(t => t.name === EXPLORE_TOOL)) {
+			try { exploreFolders = (await this.centralCodingContext()).allowedFolders; } catch { /* no folders */ }
+		}
+		const explore = routing ? createCentralExplore({
+			transport: this.requestService,
+			routing,
+			tools: allTools,
+			allowedFolders: exploreFolders,
+			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.languageModelToolsService.invokeTool({ callId: generateUuid(), toolId, parameters: args, context: undefined }, async text => Math.ceil(text.length / 4), t),
+			onToken,
+			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
+		}) : undefined;
+		const tools = allTools.filter(t => t.name !== EXPLORE_TOOL || !!explore?.available);
 		// CI-167: a repeated read is not run again; building raises the step limit
 		const repeats = new AgentCentralRepeatedReads();
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
@@ -5471,10 +5518,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const userNotes: string[] = [];
 		const modelCards: IToolModelCards[] = [];
 		let step = 0;
+		if (explore?.available) {
+			systemPrompt += `\n\n${EXPLORE_GUIDANCE}`;
+		}
 		const result = await runAgentLoop(this.requestService, {
-			provider: chatLoopProvider(providerId, modelId, apiKey, customUrl),
+			provider: mainProvider,
 			systemPrompt,
 			userMessage: prompt,
+			// CI-193: several explore calls of one step run at the same time
+			...(explore?.available ? { parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {}),
 			userImages: options.images,
 			history: options.history,
 			tools,
@@ -5483,7 +5535,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// CI-188: long coding answers: older large tool results are shortened, the newest stay full
 			...(codingOn ? { compactOlderToolResults: AGENT_CODING_COMPACTION } : {})
 		}, {
-			invokeTool: async (call, token) => {
+			invokeTool: async (call, token, budget) => {
+				if (call.name === EXPLORE_TOOL && explore) {
+					// CI-193: the helper on the Fast model, with Agent Central's own read tools and folders
+					const o = await explore.invoke(call, token, budget);
+					claimGuard.recordCall(call.name, o.text, !!o.isError);
+					return o;
+				}
 				const repeated = repeats.check(call.name, call.args, step);
 				if (repeated) {
 					claimGuard.recordCall(call.name, repeated, true);

@@ -805,6 +805,8 @@ export interface ICustomField {
 	agentUseWorkspaceFolder?: boolean;
 	/** CI-188: AI Agent: secret-looking environment variables passed to its commands anyway. */
 	agentKeepEnv?: string[];
+	/** CI-193: AI Agent: "Choose the model automatically by task" (default true). */
+	agentAutoModel?: boolean;
 	/** CI-163: AI Agent / AI Prompt card: the prompt gets the workspace's memory index (read only). Default off. */
 	useWorkspaceMemory?: boolean;
 	promptPreInjectedVisible?: boolean;

@@ -12,6 +12,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
+import { modelForDefaultModelTask } from '../../aiAgent/browser/agentModelRouting.js';
 import {
 	automaticSummaryAllowed, buildTicketSummaryForAi, buildTicketSummaryPrompt, canStartAutomaticSummary, TICKET_SUMMARY_AUTO_LIMIT_ENV, TICKET_SUMMARY_AUTO_PER_HOUR, TICKET_SUMMARY_AUTO_STORAGE_KEY, entriesAfter, formatSummaryTime, ITicketSummary, ITicketSummaryForAi, ITicketSummaryLogEntry,
 	ITicketSummaryService, isClosingStatusCategory, normalizeSummaryBody, parseTicketSummary, serializeTicketSummary, summaryTrigger, TICKET_SUMMARY_AI_NEWER_ENTRIES_MAX,
@@ -232,8 +233,10 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 		const title = readme.match(/^-\s*\*\*Title\*\*:\s*(.+)$/m)?.[1]?.trim();
 		const entries = await this.readEntries(ticketFolder, newer);
 		const prompt = buildTicketSummaryPrompt({ ticketId: env.ticketId, title, status: readTicketStatus(ticketMd), oldSummary: old, newEntries: entries });
-		this.logService.info(`[TicketSummary] ${ticketFolder.toString()}: making the summary (${reason}, ${entries.length} new entries, model ${model.modelId}).`);
-		const res = await this.credentials.executePrompt(model.modelId, prompt.user, prompt.system, model.providerId, model.credentialId);
+		// CI-193: a summary is light work: the Fast model of the Default Model's key when the model is chosen automatically
+		const modelId = (await modelForDefaultModelTask('ticket.summary', this.credentials, this.storageService, model)).model;
+		this.logService.info(`[TicketSummary] ${ticketFolder.toString()}: making the summary (${reason}, ${entries.length} new entries, model ${modelId}).`);
+		const res = await this.credentials.executePrompt(modelId, prompt.user, prompt.system, model.providerId, model.credentialId);
 		if (!res.success || !res.text?.trim()) {
 			const error = res.error || 'The model returned no text.';
 			return { status: 'failed', message: `The summary could not be made. Original error: ${error}`, error };

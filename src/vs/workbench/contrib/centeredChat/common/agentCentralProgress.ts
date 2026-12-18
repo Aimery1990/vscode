@@ -2,7 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { AgentLoopEvent, AgentStopReason } from '../../aiAgent/common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, IAgentUsage } from '../../aiAgent/common/agentLoop.js';
+import { formatUsageByModel } from '../../aiAgent/common/modelRouting.js';
 import { toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 
 /*
@@ -60,6 +61,8 @@ export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = 
 	anyagent_memory_read: 'Reading a memory',
 	anyagent_memory_write: 'Saving a memory',
 	anyagent_search_chat_history: 'Searching earlier chats',
+	// CI-193
+	anyagent_explore: 'Looking it up with a helper',
 	CREATE_TICKETS: 'Creating a ticket',
 	GET_TICKET: 'Reading a ticket',
 	GET_TICKETS: 'Reading tickets',
@@ -116,6 +119,8 @@ export interface IAgentProgressRecord {
 	readonly r?: AgentStopReason;
 	/** rows: [ms after start, 'm' model | 't' tool, words, state, ms it took, tool id] */
 	readonly rows?: readonly IAgentProgressRecordRow[];
+	/** CI-193: tokens per model name: [input, output, cached] */
+	readonly m?: Readonly<Record<string, readonly [number, number, number]>>;
 }
 
 export type IAgentProgressRecordRow = readonly [number, 'm' | 't', string, AgentStepRowState, number, string?];
@@ -157,6 +162,8 @@ export interface IWebChatProgress {
 	readonly rows: readonly IWebChatProgressRow[];
 	/** "8 steps · 12 tool calls · 46 s · 31k tokens" (when done) */
 	readonly summary: string;
+	/** CI-193: "By model: <model>: input N (cached N), output N · ..." when a model reported tokens */
+	readonly models?: string;
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -244,6 +251,8 @@ export class AgentCentralProgress {
 	stopReason: AgentStopReason | undefined;
 	/** Saved answers: the counts as saved (the rows may be cut). */
 	private savedSteps: number | undefined;
+	/** CI-193: tokens per model name (the selected model; the Fast model of look-ups and summaries). */
+	byModel: Readonly<Record<string, IAgentUsage>> = {};
 
 	constructor(stepLimit: number, private readonly now: () => number = Date.now, startedAt?: number) {
 		this.stepLimit = stepLimit;
@@ -308,6 +317,9 @@ export class AgentCentralProgress {
 			case 'usage': {
 				this.tokens = e.total.input + e.total.output;
 				this.estimated = this.estimated || !!e.total.estimated;
+				if (e.byModel) {
+					this.byModel = e.byModel;
+				}
 				const row = this.modelRow(e.step);
 				if (row && row.state === 'running') {
 					row.state = 'ok';
@@ -391,6 +403,23 @@ export class AgentCentralProgress {
 		return progressSummary(this.steps, this.toolCalls, this.elapsedMs(), this.tokens, this.estimated, this.stopReason === 'done' ? undefined : this.stopReason);
 	}
 
+	/** CI-193: "By model: qwen3.8-max: input 12,345 (cached 4,000), output 1,234 · qwen3.7-flash: ..." ('' when no model reported tokens). */
+	modelsText(): string {
+		const text = formatUsageByModel(this.byModel);
+		return text ? `By model: ${text}` : '';
+	}
+
+	/**
+	 * CI-193: a finished step of a helper (anyagent_explore) under the tool row that runs it, labelled with the model
+	 * that made it. It has no tool id of its own (the row's Copy copies its words).
+	 */
+	addHelperRow(model: string, what: string, failed: boolean, ms: number): void {
+		if (this.done) {
+			return;
+		}
+		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: failed ? 'failed' : 'ok', ms, label: `Explore helper (${model}): ${what}` });
+	}
+
 	rowLabel(row: IAgentStepRow): string {
 		const last = this.rows[this.rows.length - 1];
 		return stepRowLabel(row, row === last || (row.kind === 'model' && row.step === this.step) ? this.activity : undefined);
@@ -409,7 +438,8 @@ export class AgentCentralProgress {
 			s: this.startedAt, d: Math.round(this.elapsedMs()), n: this.steps, t: this.toolCalls, k: this.tokens,
 			...(this.estimated ? { e: 1 as const } : {}),
 			...(this.stopReason && this.stopReason !== 'done' ? { r: this.stopReason } : {}),
-			rows
+			rows,
+			...(Object.keys(this.byModel).length ? { m: Object.fromEntries(Object.entries(this.byModel).map(([model, u]) => [model, [u.input, u.output, u.cached ?? 0] as const])) } : {})
 		};
 	}
 
@@ -430,6 +460,15 @@ export class AgentCentralProgress {
 				continue;
 			}
 			p.rows.push({ kind: row[1] === 't' ? 'tool' : 'model', step: 0, at: Number(row[0]) || 0, label: row[2], state: row[3] || 'ok', ms: Number(row[4]) || 0, ...(typeof row[5] === 'string' ? { tool: row[5] } : {}) });
+		}
+		if (r.m && typeof r.m === 'object') {
+			const byModel: Record<string, IAgentUsage> = {};
+			for (const [model, u] of Object.entries(r.m)) {
+				if (Array.isArray(u)) {
+					byModel[model] = { input: Number(u[0]) || 0, output: Number(u[1]) || 0, ...(Number(u[2]) ? { cached: Number(u[2]) } : {}) };
+				}
+			}
+			p.byModel = byModel;
 		}
 		p.finish(r.r ?? 'done');
 		return p;
@@ -454,7 +493,8 @@ export class AgentCentralProgress {
 				state: r.state,
 				duration: r.state === 'running' ? '' : formatDuration(r.ms ?? 0, true)
 			})),
-			summary: this.done ? this.summary() : ''
+			summary: this.done ? this.summary() : '',
+			...(this.modelsText() ? { models: this.modelsText() } : {})
 		};
 	}
 }

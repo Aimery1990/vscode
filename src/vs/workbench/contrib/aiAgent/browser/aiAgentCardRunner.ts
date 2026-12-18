@@ -9,7 +9,7 @@ import { AGENT_TOOLS } from '../common/agentToolRegistry.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
@@ -25,6 +25,10 @@ import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_
 import { runAgentLoop } from './agentLoopEngine.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
+// CI-193: model routing (the Fast model for look-ups and notes) and the anyagent_explore helper
+import { agentRoutingFor } from './agentModelRouting.js';
+import { runExplore } from './exploreRunner.js';
+import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
@@ -175,6 +179,10 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 		// CI-188: how to write code with the file and command tools, and in which folders
 		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools }));
 	}
+	if (toolIds.includes(EXPLORE_TOOL)) {
+		// CI-193: look-ups go to the helper on the Fast model
+		lines.push(EXPLORE_GUIDANCE);
+	}
 	if (toolIds.includes('anyagent_resume_workflow_step')) {
 		// CI-145: pressing Action Buttons is the user's choice per card
 		lines.push(AI_BUTTON_PRESS_RULE);
@@ -254,8 +262,19 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			return record;
 		}
 		const allowed = allowedToolIds(c.agentTools);
-		const toolData = [...allowed].map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
+		// CI-193: anyagent_explore is given below, only when the model is chosen automatically
+		const toolData = [...allowed].filter(id => id !== EXPLORE_TOOL).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
 		const tools: IAgentLoopTool[] = toolData.map(t => ({ name: t.id, description: t.modelDescription || t.userDescription || t.displayName, inputSchema: t.inputSchema || { type: 'object', properties: {} } }));
+		// CI-193: which model does what in this run (the card's switch, the key's Fast model)
+		const routing = agentRoutingFor(model.provider, model.credential, c.agentAutoModel, deps.credentials.getDefaultModel());
+		const exploreToolIds = exploreToolSubset(tools.map(t => t.name));
+		const exploreTools = tools.filter(t => exploreToolIds.includes(t.name));
+		if (routing.active && allowed.has(EXPLORE_TOOL) && canExplore([EXPLORE_TOOL, ...exploreToolIds])) {
+			tools.push({ name: EXPLORE_TOOL, description: EXPLORE_TOOL_DEF.description, inputSchema: EXPLORE_TOOL_DEF.inputSchema });
+		}
+		const exploreGuard = new ExploreRepeatGuard();
+		/** The helper's steps of each anyagent_explore call (shown under that call in the step list). */
+		const exploreSteps = new Map<string, readonly IExploreStep[]>();
 		// CI-141: a JSON answer is given with submit_final_answer and checked against the card's JSON Schema
 		const json = c.agentAnswerFormat === 'json';
 		const schema = json ? parseJsonSchemaText(c.agentAnswerSchema) : { schema: {} };
@@ -362,8 +381,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		/** CI-190: the access refusals of this run (a folder outside the allowed ones, a permission not ticked). */
 		const access = new AccessRefusalTracker();
 		let accessStopped = false;
-		const invokeTool = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
-			const outcome = await invokeToolOnce(call, token);
+		const invokeTool = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
+			const outcome = await invokeToolOnce(call, token, budget);
 			if (call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL || accessStopped) {
 				return outcome;
 			}
@@ -375,7 +394,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return outcome;
 		};
-		const invokeToolOnce = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
+		const invokeToolOnce = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			if (json && call.name === SUBMIT_FINAL_ANSWER_TOOL) {
 				if (!Object.prototype.hasOwnProperty.call(call.args, 'answer')) {
 					schemaProblem = 'the call has no "answer"';
@@ -396,6 +415,28 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const perm = refused === notAllowedToolText(call.name) ? permissionsOfTool(call.name)[0] : undefined;
 				const text = perm ? refusalResultFor({ whereToAdd: CARD_PERMISSIONS_WHERE, refusalAdvice: CARD_REFUSAL_ADVICE }, { kind: 'permission', missing: perm.id, label: perm.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: refused }) : refused;
 				return { text, blocked: refused, isError: true };
+			}
+			if (call.name === EXPLORE_TOOL) {
+				// CI-193: a helper on the Fast model looks it up with this card's own read tools (each of its calls goes
+				// through the same checks as the card's own calls, so it can never do more than the card)
+				if (!tools.some(t => t.name === EXPLORE_TOOL)) {
+					return { text: JSON.stringify({ success: false, error: `${EXPLORE_TOOL} is not available in this run. Look it up yourself with your read tools.` }), isError: true };
+				}
+				sentParameters.set(call.id, call.args);
+				const run = await runExplore({
+					transport: deps.transport,
+					provider: routing.providerFor('agent.explore'),
+					tools: exploreTools,
+					allowedFolders: deps.coding?.context.allowedFolders ?? [],
+					guard: exploreGuard,
+					invoke: (sub, t) => invokeToolOnce({ ...sub, id: `${call.id}/${sub.id}` }, t),
+					onStep: s => input.onProgress?.(`Step ${live.step} · ${EXPLORE_TOOL} (${s.model}) · ${s.tool ?? 'answer'}`)
+				}, call.args, token, budget);
+				exploreSteps.set(call.id, run.steps);
+				if (!run.outcome.isError) {
+					succeededTools.push(call.name);
+				}
+				return { ...run.outcome, text: maskToolText(run.outcome.text) };
 			}
 			if (isCodingTool(call.name) || isComponentTool(call.name)) {
 				// CI-188: files and commands run with this card's allowed folders; CI-189: components too
@@ -458,7 +499,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
 			// CI-191: older tool results become stubs (in batches, so the provider cache keeps hitting), a long
 			// conversation is folded into notes, and close to a limit the AI is told to deliver what it has
-			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, wrapUp: AGENT_WRAP_UP, baseUserMessage, ...(input.resume?.notes ? { priorNotes: input.resume.notes } : {}) }
+			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, wrapUp: AGENT_WRAP_UP, baseUserMessage, ...(input.resume?.notes ? { priorNotes: input.resume.notes } : {}) },
+			// CI-193: the run's own notes are written by the Fast model; several explore calls of a step run together
+			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
 		}, {
 			invokeTool,
 			...(json ? {
@@ -512,6 +555,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 							...(e.outcome.isError && !e.outcome.blocked ? { isError: true } : {}),
 							durationMs: e.durationMs
 						});
+						// CI-193: the helper's own steps, nested under its call (each with the model that made it)
+						for (const s of exploreSteps.get(e.call.id) ?? []) {
+							trace.push({ step: e.step, kind: s.kind, ...(s.tool ? { tool: s.tool } : {}), ...(s.args !== undefined ? { args: keep(maskToolText(s.args)) } : {}), ...(s.text !== undefined ? { text: keep(maskToolText(s.text)) } : {}), ...(s.isError ? { isError: true } : {}), ...(s.durationMs !== undefined ? { durationMs: s.durationMs } : {}), sub: { tool: EXPLORE_TOOL, model: s.model, step: s.step } });
+						}
+						exploreSteps.delete(e.call.id);
 						break;
 					case 'notice':
 						live.notices.push(e.text);
@@ -605,7 +653,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		record = {
 			output,
 			trace: [...trace],
-			usage: { input: result.usage.input, output: result.usage.output, total: result.usage.input + result.usage.output, ...(result.usage.cached ? { cached: result.usage.cached } : {}), towardLimit, ...(result.usage.estimated ? { estimated: true } : {}) },
+			usage: { input: result.usage.input, output: result.usage.output, total: result.usage.input + result.usage.output, ...(result.usage.cached ? { cached: result.usage.cached } : {}), towardLimit, ...(result.usage.estimated ? { estimated: true } : {}), ...(result.usageByModel ? { byModel: result.usageByModel } : {}) },
 			stopReason,
 			notices,
 			lastExecuted: new Date().toISOString(),

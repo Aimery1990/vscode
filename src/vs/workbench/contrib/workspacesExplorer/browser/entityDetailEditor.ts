@@ -87,7 +87,7 @@ import { effectiveScheduleConfig, IScheduleComponentConfig, normalizeScheduleTic
 import { renderScheduleConfigForm, renderScheduleStatusView } from '../../customModules/browser/scheduleComponentView.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
-import { AI_AGENT_SETTINGS_TITLE, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
 import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
@@ -20020,7 +20020,7 @@ ${rawErr}
 				try {
 					const creds = (await credService.getCredentials()).filter(c => c.isEnabled !== false);
 					const def = credService.getDefaultModel();
-					renderForm(creds.map(c => ({ credentialId: c.id, name: c.name, providerId: c.providerId, models: c.cachedModels ?? [] })), def ? `Default model (${def.modelId})` : undefined);
+					renderForm(creds.map(c => aiAgentModelChoiceOf(c, def)), def ? `Default model (${def.modelId})` : undefined);
 				} catch {
 					// the form stays with the default model only
 				}

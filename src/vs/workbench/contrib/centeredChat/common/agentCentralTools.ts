@@ -4,6 +4,7 @@
 
 import { IToolData } from '../../chat/common/tools/languageModelToolsService.js';
 import { isCodingTool } from '../../aiAgent/common/codingTools.js';
+import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
 import { AGENT_TOOLS, CENTRAL_ONLY_TOOLS } from '../../aiAgent/common/agentToolRegistry.js';
 
 /**
@@ -79,5 +80,6 @@ export function getAgentCentralToolIds(source: IAgentCentralToolSource): string[
 /** The "AVAILABLE ANYAGENT TOOLS" lines of the Agent Central system prompt, one tool per line. */
 export function describeAgentCentralToolsForPrompt(): string {
 	// CI-188: the file and command tools are described by their own block, only when the setting gives them
-	return AGENT_CENTRAL_TOOLS.filter(t => !isCodingTool(t.id)).map(t => `- ${t.id}: ${t.use}`).join('\n');
+	// CI-193: anyagent_explore is described by its own block too, only when the model is chosen automatically
+	return AGENT_CENTRAL_TOOLS.filter(t => !isCodingTool(t.id) && t.id !== EXPLORE_TOOL).map(t => `- ${t.id}: ${t.use}`).join('\n');
 }

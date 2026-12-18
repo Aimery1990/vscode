@@ -14,9 +14,10 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
-import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
+import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { createModelPickerField } from './modelPickerField.js';
+import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
@@ -44,6 +45,17 @@ export interface IAiAgentModelChoice {
 	readonly name: string;
 	readonly providerId: string;
 	readonly models: readonly string[];
+	/** CI-193: the key's Fast model (the user's choice in Settings > AI LLM Providers, else the default by rule). */
+	readonly fastModel?: string;
+	/** CI-193: the Default Model's ID when it belongs to this key (the model of a card set to "Default model"). */
+	readonly defaultModelId?: string;
+}
+
+/** CI-193: the model choice of a key for the settings form, with its Fast model. */
+export function aiAgentModelChoiceOf(cred: { readonly id: string; readonly name: string; readonly providerId: string; readonly cachedModels?: string[]; readonly fastModel?: string; readonly strongModel?: string }, defaultModel: { readonly providerId: string; readonly modelId: string; readonly credentialId?: string } | undefined): IAiAgentModelChoice {
+	const defaultModelId = defaultModel && defaultModel.providerId === cred.providerId && (!defaultModel.credentialId || defaultModel.credentialId === cred.id) ? defaultModel.modelId : undefined;
+	const fast = tierModelsOf(cred, defaultModelId).fast;
+	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(fast ? { fastModel: fast } : {}), ...(defaultModelId ? { defaultModelId } : {}) };
 }
 
 export interface IAiAgentConfigFormOptions {
@@ -166,6 +178,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			config.targetModel = model;
 			updateEffort();
 			emit('targetModel');
+			refreshAutoModel();
 		}
 	});
 	const fillModels = () => {
@@ -197,7 +210,37 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		fillModels();
 		updateEffort();
 		emit('targetCredentialId');
+		refreshAutoModel();
 	};
+
+	// 4b. CI-193: "Choose the model automatically by task" (default on), with one line on which model does what now
+	const autoOn = () => config.agentAutoModel ?? fb.agentAutoModel ?? true;
+	const autoToggle = accToggle({
+		checked: autoOn(),
+		ariaLabel: AUTO_MODEL_LABEL,
+		title: AUTO_MODEL_HELP,
+		className: 'ai-agent-auto-model-toggle',
+		disabled: ro,
+		onChange: on => { config.agentAutoModel = on; emit('agentAutoModel'); refreshAutoModel(); }
+	});
+	append(modelBox, accToggleRow(AUTO_MODEL_LABEL, autoToggle, 'default', 'ai-agent-auto-model-row'));
+	append(modelBox, $('div.ai-agent-auto-model-help', { style: HINT_STYLE }, AUTO_MODEL_HELP));
+	const autoStatus = append(modelBox, $('div.ai-agent-auto-model-status', { style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
+	function refreshAutoModel(): void {
+		const choices = options.modelChoices ?? [];
+		const credId = config.targetCredentialId ?? fb.targetCredentialId;
+		const choice = credId ? choices.find(c => c.credentialId === credId) : choices.find(c => c.defaultModelId);
+		const selected = (credId ? (config.targetModel ?? fb.targetModel ?? choice?.models[0]) : choice?.defaultModelId) ?? '';
+		if (!choice) {
+			autoStatus.textContent = autoOn() ? 'The Fast model comes from the key of the model that runs (Settings > AI LLM Providers).' : '';
+			autoStatus.removeAttribute('data-fast-model');
+			return;
+		}
+		autoStatus.textContent = routingStatusLine({ auto: autoOn(), selectedModel: selected, tiers: { fast: choice.fastModel }, models: choice.models });
+		autoStatus.setAttribute('data-fast-model', choice.fastModel ?? '');
+		autoStatus.setAttribute('data-selected-model', selected);
+	}
+	refreshAutoModel();
 
 	// 5. Thinking strength (CI-143: the app's select, like Model and the change scope)
 	const effortBox = field(root, 'Thinking strength');
@@ -844,6 +887,10 @@ function flashCopied(btn: HTMLButtonElement): void {
 }
 
 function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
+	if (t.sub) {
+		// CI-193: a helper's step: the row shows the model as a pill, the title what it did
+		return { text: t.kind === 'tool' ? `Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}` : t.kind === 'notice' ? `Note: ${t.text}` : `Said: ${(t.text || '').replace(/\s+/g, ' ').slice(0, 120)}`, blocked: false };
+	}
 	switch (t.kind) {
 		case 'tool': return { text: `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}`, blocked: false };
 		case 'blocked': return { text: `Step ${t.step} · Not allowed: ${t.tool}`, blocked: true };
@@ -959,7 +1006,7 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	const trace = state.running ? state.trace : (rec?.trace ?? []);
 	if (trace.length > 0) {
 		const steps = append(root, $('details.ai-agent-steps', { ...(state.running ? { open: '' } : {}) })) as HTMLDetailsElement;
-		const callCount = trace.filter(t => t.kind === 'tool' || t.kind === 'blocked').length;
+		const callCount = trace.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).length;
 		const stepsSummary = append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }, $('span', undefined, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`)));
 		if (rec) {
 			// CI-168 / UI-173 / UI-174: the same "Copy all steps" as at the top; clicking it never opens or closes the list
@@ -972,6 +1019,15 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			const summary = append(item, $('summary', { style: 'cursor: pointer; font-size: 12px; display: flex; gap: 6px; align-items: center;' }));
 			if (head.blocked) {
 				append(summary, accPill('Not allowed', 'warning', Codicon.circleSlash));
+			}
+			if (t.sub) {
+				// CI-193: nested under the step that called the helper, labelled with the model that made it
+				item.classList.add('ai-agent-sub-step');
+				item.setAttribute('data-sub-model', t.sub.model);
+				item.style.marginLeft = '18px';
+				const pill = append(summary, accPill(subStepLabel(t.sub), 'neutral', Codicon.search));
+				pill.classList.add('ai-agent-sub-step-model');
+				pill.style.flex = 'none';
 			}
 			append(summary, $('span.ai-agent-step-title', { style: `flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;${t.kind === 'thinking' ? ' opacity: 0.7;' : ''}` }, head.text));
 			// UI-173: each step row has Copy: the step's complete text (arguments and full result), never the shortened title
@@ -1039,6 +1095,10 @@ function renderUsageAndProgress(section: HTMLElement, state: IAiAgentRunViewStat
 	const usage = aiAgentUsageLines(rec);
 	if (usage.tokens) {
 		append(lines, $('div.ai-agent-usage-line', { 'data-cached': String(rec.usage.cached ?? 0) }, usage.tokens));
+	}
+	if (usage.models) {
+		// CI-193: the tokens of each model (the selected model; the Fast model of look-ups and notes)
+		append(lines, $('div.ai-agent-usage-models', { style: 'overflow-wrap: anywhere;' }, usage.models));
 	}
 	if (usage.rounds) {
 		append(lines, $('div.ai-agent-rounds-line', { 'data-round': String(rec.round) }, usage.rounds));

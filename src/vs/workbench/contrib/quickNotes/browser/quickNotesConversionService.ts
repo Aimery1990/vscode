@@ -25,6 +25,9 @@ import { buildTicketStatusInfo } from '../../workspacesExplorer/common/templateS
 import { readTicketReadmeDescription } from '../../workspacesExplorer/common/ticketDescription.js';
 import { findTemplateForType, IStatusOption } from '../../workspacesExplorer/common/ticketStatusPicker.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { modelForDefaultModelTask } from '../../aiAgent/browser/agentModelRouting.js';
+import { ModelTaskKind } from '../../aiAgent/common/modelRouting.js';
 import { IQuickNoteConversion, IQuickNoteDropTarget, IQuickNoteItem, IQuickNoteLink, IQuickNotesService } from '../common/quickNotes.js';
 import { buildNoteFileContent, cleanGeneratedTitle, cleanPolishedText, defaultNoteConversion, describeConversion, fallbackTitleFromContent, fileBaseNameFromTitle, pickDefaultTicketStatus, POLISH_SYSTEM_PROMPT, shouldAskToRemember, TITLE_SYSTEM_PROMPT, uniqueFileName } from '../common/quickNotesConversion.js';
 import { IQuickNoteConvertLocation, IQuickNoteTicketType, IQuickNoteTitleSuggestion, showConvertDialog, showDefaultConversionDialog, showPolishDialog } from './quickNotesDialogs.js';
@@ -76,7 +79,8 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 		@IDialogService private readonly dialogService: IDialogService,
 		@IViewsService private readonly viewsService: IViewsService,
 		@ILayoutService private readonly layoutService: ILayoutService,
-		@IEditorService private readonly editorService: IEditorService
+		@IEditorService private readonly editorService: IEditorService,
+		@IStorageService private readonly storageService: IStorageService
 	) { }
 
 	private get ticketEngine(): TicketDataEngine {
@@ -122,18 +126,22 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 
 	// ----- the Default Model -----
 
-	private modelLabel(): string | undefined {
-		return this.credentialService.getDefaultModel()?.modelId;
+	/** The model a task uses (CI-193: the Fast model of the Default Model's key when the model is chosen automatically). */
+	private async modelLabel(kind: ModelTaskKind): Promise<string | undefined> {
+		const model = this.credentialService.getDefaultModel();
+		return model ? (await modelForDefaultModelTask(kind, this.credentialService, this.storageService, model)).model : undefined;
 	}
 
 	/** The same call path as the AI Prompt component: the credential service with the user's Default Model. */
-	private async runModel(systemPrompt: string, prompt: string): Promise<{ text?: string; error?: string }> {
+	private async runModel(systemPrompt: string, prompt: string, kind: ModelTaskKind): Promise<{ text?: string; error?: string }> {
 		const model = this.credentialService.getDefaultModel();
 		if (!model) {
 			return { error: 'No Default Model is set. Choose one in Settings > AI LLM Providers.' };
 		}
 		try {
-			const res = await this.credentialService.executePrompt(model.modelId, prompt, systemPrompt, model.providerId);
+			// CI-193: titles and polishing are light work: the Fast model of the Default Model's key when the model is chosen automatically
+			const modelId = (await modelForDefaultModelTask(kind, this.credentialService, this.storageService, model)).model;
+			const res = await this.credentialService.executePrompt(modelId, prompt, systemPrompt, model.providerId, model.credentialId);
 			if (!res.success || !res.text?.trim()) {
 				return { error: res.error || 'The model returned no text.' };
 			}
@@ -152,7 +160,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 			this.notificationService.info('The note is empty: there is nothing to polish.');
 			return;
 		}
-		const modelLabel = this.modelLabel();
+		const modelLabel = await this.modelLabel('quicknote.polish');
 		if (!modelLabel) {
 			this.notificationService.warn('Polish uses your Default Model, and none is set. Choose one in Settings > AI LLM Providers.');
 			return;
@@ -163,7 +171,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 			original,
 			modelLabel,
 			polish: async () => {
-				const res = await this.runModel(POLISH_SYSTEM_PROMPT, original);
+				const res = await this.runModel(POLISH_SYSTEM_PROMPT, original, 'quicknote.polish');
 				return res.text ? { text: cleanPolishedText(res.text) } : { error: `Polish failed: ${res.error}` };
 			}
 		});
@@ -174,7 +182,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 
 	private async suggestTitle(content: string): Promise<IQuickNoteTitleSuggestion> {
 		const fallback = fallbackTitleFromContent(content) || 'Quick Note';
-		const res = await this.runModel(TITLE_SYSTEM_PROMPT, content);
+		const res = await this.runModel(TITLE_SYSTEM_PROMPT, content, 'quicknote.title');
 		const title = res.text ? cleanGeneratedTitle(res.text) : '';
 		if (title) {
 			return { title };
@@ -275,7 +283,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 				locations,
 				getStatusOptions: (type, loc) => this.getStatusOptions(type, loc.ticketParent),
 				initialTitle: note.title,
-				modelLabel: this.modelLabel(),
+				modelLabel: await this.modelLabel('quicknote.title'),
 				generateTitle: () => this.suggestTitle(content || note.title || '')
 			});
 			if (!result) {

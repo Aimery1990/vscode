@@ -5,6 +5,7 @@
 import type { AiAgentPermissionId } from './aiAgentToolGroups.js';
 import { CODING_TOOL_DEFS } from './codingTools.js';
 import { COMPONENT_TOOL_DEFS } from './componentTools.js';
+import { EXPLORE_TOOL_DEF } from './exploreTool.js';
 
 /*
  * CI-189 (ANYAG-0837): the ONE list of AnyAgent AI tools. Agent Central and the AI Agent card are the same agent with
@@ -75,6 +76,8 @@ export const AGENT_TOOLS: readonly IAgentToolEntry[] = [
 
 	// CI-188: files and commands
 	...CODING_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use })),
+	// CI-193: the look-up helper on the Fast model (only given when the model is chosen automatically)
+	{ id: EXPLORE_TOOL_DEF.id, permissions: EXPLORE_TOOL_DEF.permissions, use: EXPLORE_TOOL_DEF.use },
 	// CI-189: every component as a tool
 	...COMPONENT_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use })),
 ];

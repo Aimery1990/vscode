@@ -87,7 +87,9 @@ export const AI_AGENT_CONFIG_KEYS = [
 	'limitsSetBy',
 	// CI-188: "Folders the agent may use" (the workspace folder unless turned off, plus these) and the environment
 	// variables passed to its commands although their names look like secrets
-	'agentFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv'
+	'agentFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv',
+	// CI-193: "Choose the model automatically by task" (default on)
+	'agentAutoModel'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
@@ -121,6 +123,8 @@ export interface IAiAgentConfig {
 	agentUseWorkspaceFolder?: boolean;
 	/** CI-188: environment variables passed on to its commands although their names look like secrets. */
 	agentKeepEnv?: string[];
+	/** CI-193: "Choose the model automatically by task" (default true): look-ups and summaries use the key's Fast model. */
+	agentAutoModel?: boolean;
 }
 
 /**
@@ -382,6 +386,8 @@ export interface IResolvedAiAgentConfig {
 	readonly agentFolders: readonly string[];
 	readonly agentUseWorkspaceFolder: boolean;
 	readonly agentKeepEnv: readonly string[];
+	/** CI-193 */
+	readonly agentAutoModel: boolean;
 }
 
 /** CI-188: the folders a run may use: the workspace folder (unless turned off) and the added folders, without repeats. */
@@ -408,9 +414,16 @@ export interface IAiAgentTraceEntry {
 	readonly text?: string;
 	readonly isError?: boolean;
 	readonly durationMs?: number;
+	/**
+	 * CI-193: a step of a sub-task (anyagent_explore) of the step `step`: the tool that ran the sub-task, the model that
+	 * made this step and the sub-task's own step number. The entries of one call follow that call's own entry.
+	 */
+	readonly sub?: { readonly tool: string; readonly model: string; readonly step: number };
 }
 
 export interface IAiAgentUsageRecord extends IAgentUsage {
+	/** CI-193: the tokens per model name (the selected model, the Fast model of look-ups and notes). */
+	readonly byModel?: Readonly<Record<string, IAgentUsage>>;
 	readonly total: number;
 	/** CI-191: the tokens that counted toward the token limit (cached input counts as one fifth). */
 	readonly towardLimit?: number;
@@ -517,6 +530,7 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (source.agentFolders !== undefined && source.agentFolders !== null) { out.agentFolders = list(source.agentFolders); }
 	if (typeof source.agentUseWorkspaceFolder === 'boolean' || source.agentUseWorkspaceFolder === 'true' || source.agentUseWorkspaceFolder === 'false') { out.agentUseWorkspaceFolder = source.agentUseWorkspaceFolder === true || source.agentUseWorkspaceFolder === 'true'; }
 	if (source.agentKeepEnv !== undefined && source.agentKeepEnv !== null) { out.agentKeepEnv = list(source.agentKeepEnv); }
+	if (typeof source.agentAutoModel === 'boolean' || source.agentAutoModel === 'true' || source.agentAutoModel === 'false') { out.agentAutoModel = source.agentAutoModel === true || source.agentAutoModel === 'true'; }
 	return out;
 }
 
@@ -557,7 +571,9 @@ export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgen
 		// CI-188: a ticket that lists its own folders uses them (not added to the template's)
 		agentFolders: pick('agentFolders') ?? [],
 		agentUseWorkspaceFolder: pick('agentUseWorkspaceFolder') ?? true,
-		agentKeepEnv: pick('agentKeepEnv') ?? []
+		agentKeepEnv: pick('agentKeepEnv') ?? [],
+		// CI-193: on unless the card (or its template) turned it off
+		agentAutoModel: pick('agentAutoModel') ?? true
 	};
 }
 

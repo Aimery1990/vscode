@@ -2479,3 +2479,52 @@ Streaming & Markdown Output Styles
 	margin: 2px 0 6px;
 	color: var(--vscode-descriptionForeground);
 }
+
+/* CI-193: the tokens of each model, under the summary line of a finished answer */
+.centered-chat-progress-models {
+	padding: 0 6px 2px 24px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+/* CI-193: "Choose the model automatically by task" in the model area */
+.centered-chat-auto-model-mark {
+	flex: none;
+	padding: 0 5px;
+	border-radius: 8px;
+	font-size: 10px;
+	line-height: 15px;
+	background: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+}
+
+.centered-chat-auto-model {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	padding: 8px 10px;
+	border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.3));
+	font-size: 11px;
+}
+
+.centered-chat-auto-model-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--vscode-foreground);
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.centered-chat-auto-model-check {
+	margin: 0;
+	accent-color: var(--vscode-button-background);
+}
+
+.centered-chat-auto-model-status {
+	color: var(--vscode-descriptionForeground);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}

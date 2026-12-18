@@ -388,6 +388,7 @@ export const COMPONENT_SPECS = {
 			{ name: 'agentFolders', kind: 'stringArray', ticketValue: true, description: 'Folders (full paths) the file and command tools may use besides the workspace folder, e.g. the project to write code in.' },
 			{ name: 'agentUseWorkspaceFolder', kind: 'boolean', default: true, ticketValue: true, description: 'The ticket\'s workspace folder is one of the folders the file and command tools may use (default true).' },
 			{ name: 'agentKeepEnv', kind: 'stringArray', ticketValue: true, description: 'Environment variable names passed to commands although they look like secrets (others named like TOKEN / PASSWORD / API_KEY are left out).' },
+			{ name: 'agentAutoModel', kind: 'boolean', default: true, ticketValue: true, description: '"Choose the model automatically by task" switch (default true = on). true: looking things up (the anyagent_explore helper) and the run\'s own notes use the Fast model of the key; design, code and decisions use the card\'s model. false: everything uses the card\'s model. The Fast model is set per key in Settings > AI LLM Providers.' },
 			{ name: 'useWorkspaceMemory', kind: 'boolean', default: false, ticketValue: true, description: '"Use workspace memory" switch (default false = off). true: the agent\'s system prompt gets the list of this workspace\'s saved memories (<workspace>/.agents/memory/MEMORY.md, one line per memory, read only, it may be outdated). The agent never gets memory tools.' }
 		],
 		outputs: [
