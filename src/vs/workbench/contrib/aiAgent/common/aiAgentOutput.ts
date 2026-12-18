@@ -71,21 +71,49 @@ function traceLine(t: IAiAgentTraceEntry): string {
 }
 
 /**
- * The full step log of a run as text (Copy log): a summary line, every step with its arguments and result, what it
- * changed, the notes and the error. Nothing is shortened here beyond what the record keeps.
+ * UI-173 (ANYAG-0840): the complete text of one step (a step row's Copy): its heading, the arguments and the result /
+ * error / reason it was not run, or the thinking / said text, as the trace keeps it (never the shortened row title).
+ */
+export function formatAiAgentStep(t: IAiAgentTraceEntry): string {
+	const lines = [traceLine(t)];
+	if (t.args) {
+		lines.push(`Arguments: ${t.args}`);
+	}
+	if (t.text) {
+		if (t.kind === 'tool') {
+			lines.push(t.isError ? 'Error:' : 'Result:');
+		} else if (t.kind === 'blocked') {
+			lines.push('Why the call was not run:');
+		}
+		lines.push(t.text);
+	}
+	return lines.join('\n');
+}
+
+/** UI-173: the second line of Copy all steps: model, stop reason and token usage. */
+function runDetailsLine(rec: IAiAgentRunRecord): string {
+	const u = rec.usage;
+	const parts = [
+		...(rec.model ? [`Model: ${rec.model}${rec.provider ? ` (${rec.provider})` : ''}`] : []),
+		`Stop reason: ${rec.stopReason}`,
+		...(u ? [`Tokens: ${u.input} input, ${u.output} output, ${u.total} total${u.estimated ? ' (estimated)' : ''}`] : [])
+	];
+	return parts.join(' · ');
+}
+
+/**
+ * The full step log of a run as text (UI-173: "Copy all steps"; CI-168: Copy log): a summary line with the card
+ * label, a line with the model, stop reason and tokens, every step with its arguments and result, what it changed,
+ * the notes and the error. Nothing is shortened here beyond what the record keeps.
  */
 export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string): string {
 	const status = aiAgentRunStatus(rec);
 	const lines: string[] = [];
 	lines.push(`AI Agent${title ? ` "${title}"` : ''}: ${status.label} · ${rec.steps} step${rec.steps === 1 ? '' : 's'} · ${rec.toolCalls} tool call${rec.toolCalls === 1 ? '' : 's'} · ${Math.round(rec.durationMs / 1000)} s${rec.model ? ` · ${rec.model}` : ''}${rec.lastExecuted ? ` · Ran: ${rec.lastExecuted}` : ''}`);
+	lines.push(runDetailsLine(rec));
 	for (const t of rec.trace) {
-		lines.push(traceLine(t));
-		if (t.args) {
-			lines.push(`  Arguments: ${t.args}`);
-		}
-		if (t.text) {
-			lines.push(...t.text.split('\n').map(l => `  ${l}`));
-		}
+		const [head, ...body] = formatAiAgentStep(t).split('\n');
+		lines.push(head, ...body.map(l => `  ${l}`));
 	}
 	const changes = rec.changes ?? [];
 	if (changes.length) {

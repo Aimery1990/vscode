@@ -51,8 +51,19 @@ export function aiAgentLimitsFor(permissions: readonly string[]): AiAgentLimitRa
 
 /** A tool result longer than this is cut before the model reads it. */
 export const AI_AGENT_TOOL_RESULT_LIMIT = 20000;
-/** A tool result kept in the trace is cut to this. */
+/** A tool result kept in the trace is cut to this (UI-173: once the run's trace is over AI_AGENT_TRACE_BUDGET). */
 export const AI_AGENT_TRACE_RESULT_LIMIT = 2000;
+/**
+ * UI-173 (ANYAG-0840): the characters of step texts (results, arguments, thinking, said) a run's trace keeps in full.
+ * Up to it, each text is kept as the model saw it (at most AI_AGENT_TOOL_RESULT_LIMIT), so Copy on a step copies it
+ * whole; after it, texts are cut to AI_AGENT_TRACE_RESULT_LIMIT, so the ticket value stays small.
+ */
+export const AI_AGENT_TRACE_BUDGET = 120000;
+
+/** UI-173: the length a new step text is kept at, with `usedChars` already kept in the run's trace. */
+export function traceTextLimit(usedChars: number): number {
+	return usedChars < AI_AGENT_TRACE_BUDGET ? AI_AGENT_TOOL_RESULT_LIMIT : AI_AGENT_TRACE_RESULT_LIMIT;
+}
 
 /** The settings keys (the same names on the template and in the ticket value). */
 export const AI_AGENT_CONFIG_KEYS = [
@@ -356,7 +367,7 @@ export interface IAiAgentTraceEntry {
 	readonly tool?: string;
 	/** tool / blocked: the arguments (masked, cut). */
 	readonly args?: string;
-	/** tool: the result; blocked: why it was not run; thinking / notice / text: the text. Cut to 2 KB. */
+	/** tool: the result; blocked: why it was not run; thinking / notice / text: the text. UI-173: kept as the model saw it while the trace is under AI_AGENT_TRACE_BUDGET, then cut to 2 KB. */
 	readonly text?: string;
 	readonly isError?: boolean;
 	readonly durationMs?: number;

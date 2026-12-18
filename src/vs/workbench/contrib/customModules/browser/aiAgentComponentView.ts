@@ -14,7 +14,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
-import { aiAgentRunStatus, formatAiAgentLog, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
+import { aiAgentRunStatus, formatAiAgentLog, formatAiAgentStep, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { createModelPickerField } from './modelPickerField.js';
 
@@ -720,6 +720,38 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 	}
 }
 
+/** UI-173: how long a Copy button says "Copied". */
+const COPIED_MS = 2000;
+
+/** UI-173: a Copy button says "Copied" (check icon) for a moment after a click, then its own words again. */
+function flashCopied(btn: HTMLButtonElement): void {
+	// accButton: the icon first, the words last
+	const label = btn.lastElementChild;
+	const icon = btn.childElementCount > 1 ? btn.firstElementChild : null;
+	if (!label) {
+		return;
+	}
+	const words = btn.dataset.copyLabel ?? label.textContent ?? 'Copy';
+	btn.dataset.copyLabel = words;
+	label.textContent = 'Copied';
+	if (icon) {
+		icon.className = ThemeIcon.asClassName(Codicon.check);
+	}
+	btn.classList.add('copied');
+	const prev = Number(btn.dataset.copyTimer);
+	if (prev) {
+		clearTimeout(prev);
+	}
+	btn.dataset.copyTimer = String(setTimeout(() => {
+		label.textContent = words;
+		if (icon) {
+			icon.className = ThemeIcon.asClassName(Codicon.copy);
+		}
+		btn.classList.remove('copied');
+		delete btn.dataset.copyTimer;
+	}, COPIED_MS));
+}
+
 function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
 	switch (t.kind) {
 		case 'tool': return { text: `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}`, blocked: false };
@@ -833,9 +865,11 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		const callCount = trace.filter(t => t.kind === 'tool' || t.kind === 'blocked').length;
 		const stepsSummary = append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }, $('span', undefined, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`)));
 		if (rec) {
-			// CI-168: Copy log copies the whole step log (every step with its arguments and result)
-			const copyLog = append(stepsSummary, accButton('Copy log', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-copy-log' })) as HTMLButtonElement;
-			copyLog.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(state.logText && !rec.trace.length ? state.logText : formatAiAgentLog(rec, state.title)); };
+			// CI-168 / UI-173: Copy all steps copies the whole run (header, every step with its arguments and full result);
+			// clicking it never opens or closes the list
+			const copyAll = append(stepsSummary, accButton('Copy all steps', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-copy-log ai-agent-copy-all-steps', attrs: { title: 'Copy the whole run: every step with its arguments and full result', 'aria-label': 'Copy all steps' } })) as HTMLButtonElement;
+			copyAll.style.flex = 'none';
+			copyAll.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(state.logText && !rec.trace.length ? state.logText : formatAiAgentLog(rec, state.title)); flashCopied(copyAll); };
 		}
 		const list = append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
 		for (const t of trace) {
@@ -845,7 +879,13 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			if (head.blocked) {
 				append(summary, accPill('Not allowed', 'warning', Codicon.circleSlash));
 			}
-			append(summary, $('span.ai-agent-step-title', { style: `overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;${t.kind === 'thinking' ? ' opacity: 0.7;' : ''}` }, head.text));
+			append(summary, $('span.ai-agent-step-title', { style: `flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;${t.kind === 'thinking' ? ' opacity: 0.7;' : ''}` }, head.text));
+			// UI-173: each step row has Copy: the step's complete text (arguments and full result), never the shortened title
+			const rowCopy = append(summary, accButton('Copy', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-step-copy', attrs: { title: 'Copy this step: its arguments and full result', 'aria-label': `Copy the full text of this step: ${head.text.slice(0, 80)}` } })) as HTMLButtonElement;
+			// the same width for "Copy" and "Copied", so the buttons stay lined up
+			rowCopy.style.cssText += 'flex: none; min-width: 76px;';
+			rowCopy.onmousedown = ev => ev.stopPropagation();
+			rowCopy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(formatAiAgentStep(t)); flashCopied(rowCopy); };
 			const body = append(item, $('div', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px 14px;' }));
 			if (t.args) {
 				append(body, $('div', { style: LABEL_STYLE }, 'Arguments'));
@@ -854,8 +894,6 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			if (t.text) {
 				append(body, $('div', { style: LABEL_STYLE }, t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 240px; overflow: auto;` }, t.text));
-				const copy = append(body, accButton('Copy', 'secondary', { small: true, icon: Codicon.copy })) as HTMLButtonElement;
-				copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(t.text || ''); };
 			}
 		}
 	} else if (rec && state.logText) {

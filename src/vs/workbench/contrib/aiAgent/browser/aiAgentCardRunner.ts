@@ -11,7 +11,7 @@ import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentStopReason, describeStopReason, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
-import { AI_AGENT_TOOL_RESULT_LIMIT, AI_AGENT_TRACE_RESULT_LIMIT, AiAgentScope, cutText, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
+import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
 import { ICodingToolRun } from './codingToolsService.js';
@@ -301,6 +301,13 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			templateExists: deps.templateExists ? (moduleId: string) => deps.templateExists!(moduleId) : undefined
 		};
 		const trace: IAiAgentTraceEntry[] = live.trace;
+		/** UI-173: step texts are kept whole (as the model saw them) up to the trace budget, so Copy copies them whole. */
+		let traceChars = 0;
+		const keep = (text: string) => {
+			const kept = cutText(text, traceTextLimit(traceChars));
+			traceChars += kept.length;
+			return kept;
+		};
 		const thinking = new Map<number, string>();
 		const changed = () => aiAgentLiveRuns.changed(input.cardKey);
 		/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
@@ -444,11 +451,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					case 'tool_call': {
 						const thought = thinking.get(e.step);
 						if (thought && thought.trim()) {
-							trace.push({ step: e.step, kind: 'thinking', text: cutText(thought.trim(), 500) });
+							trace.push({ step: e.step, kind: 'thinking', text: keep(thought.trim()) });
 							thinking.delete(e.step);
 						}
 						if (live.text.trim()) {
-							trace.push({ step: e.step, kind: 'text', text: cutText(live.text.trim(), AI_AGENT_TRACE_RESULT_LIMIT) });
+							trace.push({ step: e.step, kind: 'text', text: keep(live.text.trim()) });
 							live.text = '';
 						}
 						input.onProgress?.(`Step ${e.step} of ${c.agentMaxSteps} · ${e.call.name}`);
@@ -461,8 +468,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 							kind: e.outcome.blocked ? 'blocked' : 'tool',
 							tool: e.call.name,
 							// CI-175: arguments that were not valid JSON: what the AI sent (the call was not run)
-							args: cutText(maskToolText(e.call.argsProblem ? e.call.argsProblem.raw : JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args)), 1000),
-							text: cutText(e.call.argsProblem ? `${toolArgsProblemSummary(e.call.argsProblem)}, so the tool was not run.\nOriginal error: ${e.call.argsProblem.parserError}` : (e.outcome.blocked ?? e.outcome.text), AI_AGENT_TRACE_RESULT_LIMIT),
+							args: keep(maskToolText(e.call.argsProblem ? e.call.argsProblem.raw : JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args))),
+							text: keep(e.call.argsProblem ? `${toolArgsProblemSummary(e.call.argsProblem)}, so the tool was not run.\nOriginal error: ${e.call.argsProblem.parserError}` : (e.outcome.blocked ?? e.outcome.text)),
 							...(e.outcome.isError && !e.outcome.blocked ? { isError: true } : {}),
 							durationMs: e.durationMs
 						});
