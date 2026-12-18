@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { posix } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AGENT_CENTRAL_TOOL_IDS } from '../../../centeredChat/common/agentCentralTools.js';
@@ -100,6 +100,26 @@ suite('CI-189 components as tools, one tool list', () => {
 		assert.match(await err({ type: 'shell', config: { shellScript: 'ls', nope: 1 } }, ['components.run', 'commands.run']), /settings are not valid/);
 		assert.match(await err({ type: 'ssh', config: { sshHost: 'h', sshCommands: ['ls'] } }, ['components.run']), /Remote computers \(SSH\)/);
 		assert.strictEqual(seen.length, 1, 'refused runs never reach the runtime');
+	});
+
+	test('Stop: the token of the call reaches the runtime, which stops only that component', async () => {
+		const cts = store.add(new CancellationTokenSource());
+		let seenToken: CancellationToken | undefined;
+		let resolveRun: (r: { status: 'failed'; error: string; durationMs: number }) => void = () => { };
+		store.add(setComponentRunHost({
+			runComponent: r => {
+				seenToken = r.token;
+				return new Promise(resolve => { resolveRun = resolve; store.add(r.token.onCancellationRequested(() => resolve({ status: 'failed', error: 'Stopped by the user', durationMs: 5 }))); });
+			}
+		}));
+		const c: ICodingToolContext = { allowedFolders: ['/proj'], permissions: ['components.run', 'commands.run'], who: 'this AI Agent', whereToAdd: 'the card' };
+		const running = runComponent({ type: 'shell', config: { shellScript: 'sleep 60' } }, c, (raw, what) => resolveAllowedPath(posix, c, raw, async p => p === '/proj' ? p : undefined, what), cts.token);
+		await new Promise(r => setTimeout(r, 0));
+		assert.strictEqual(seenToken, cts.token, 'the call\'s own token is given to the runtime');
+		cts.cancel();
+		const out = JSON.parse((await running).text);
+		assert.deepStrictEqual([out.success, out.status, out.error], [false, 'failed', 'Stopped by the user']);
+		resolveRun({ status: 'failed', error: 'late', durationMs: 1 });
 	});
 
 	test('Freestyle tickets with cards: checked, ids unique, variable names', () => {

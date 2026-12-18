@@ -11,7 +11,7 @@ import { mediaSubtitlesFileName, pickMediaSubtitlesState, resolveMediaSubtitlesC
 import { ISubtitleDocument, matchSubtitleDocument, toTimedText } from '../../voiceModels/common/subtitles.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { extractMediaSubtitleDocument, readMediaSubtitleDocument, resolveMediaUri, writeMediaSubtitleDocument } from '../../voiceModels/browser/mediaSubtitleJob.js';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -441,6 +441,8 @@ export interface IPythonScriptRunOptions {
 	 * ("." = the run folder). Unset: the workspace folder given, as before.
 	 */
 	readonly runFolderUri?: URI;
+	/** CI-189: cancels only this script (anyagent_run_component Stop). */
+	readonly token?: CancellationToken;
 }
 
 export interface IVirtualEnvResult {
@@ -726,7 +728,9 @@ export interface ITicketWorkflowRuntimeService {
 
 	executeHttpRequest(
 		field: IRuntimeCustomField,
-		contextVariables: Record<string, unknown>
+		contextVariables: Record<string, unknown>,
+		/** CI-189: cancels only this request (anyagent_run_component Stop). */
+		token?: CancellationToken
 	): Promise<IHttpRequestExecutionResult>;
 
 	executeNodeComponent(
@@ -743,7 +747,7 @@ export interface ITicketWorkflowRuntimeService {
 		 */
 		runFolderUri?: URI,
 		/** CI-189: an AI with "Run commands" runs it (its permission is the approval of an AI-written Shell script). */
-		aiOptions?: { readonly aiApprovedShell?: boolean }
+		aiOptions?: { readonly aiApprovedShell?: boolean; readonly token?: CancellationToken }
 	): Promise<IPrimitiveExecutionStepResult>;
 
 	/** CI-189: anyagent_run_component: one component, the workflow-node path, no ticket (aiAgent/browser/componentToolsRun.ts). */
@@ -756,7 +760,7 @@ export interface ITicketWorkflowRuntimeService {
 	 */
 	executeGitComponent(
 		config: IGitComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string }
+		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; token?: CancellationToken }
 	): Promise<IGitRunResult>;
 
 	/**
@@ -767,7 +771,7 @@ export interface ITicketWorkflowRuntimeService {
 	 */
 	executeShellComponent(
 		config: IShellComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean }
+		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean; token?: CancellationToken }
 	): Promise<IShellRunResult>;
 
 	validateAndSanitizeComponentOutput(
@@ -4271,7 +4275,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		humanDecisionContext?: IHumanDecisionContext,
 		callChain?: ISubWorkflowCallChain,
 		runFolderUri?: URI,
-		aiOptions?: { readonly aiApprovedShell?: boolean }
+		aiOptions?: { readonly aiApprovedShell?: boolean; readonly token?: CancellationToken }
 	): Promise<IPrimitiveExecutionStepResult> {
 		const stepStart = Date.now();
 		const executedAt = new Date().toLocaleTimeString();
@@ -4489,7 +4493,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				case 'python': {
 					const rawCode = field.pythonCode || field.defaultValue || field.defaultContent || '';
 					const interpolatedCode = this._interpolateVariables(rawCode, contextVariables);
-					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec, ...(runFolderUri ? { runFolderUri } : {}) });
+					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec, ...(runFolderUri ? { runFolderUri } : {}), ...(aiOptions?.token ? { token: aiOptions.token } : {}) });
 					// CI-153: keep the full output (shortened only for display)
 					const fullPyOutput = pyRes.output || '(Script pipeline completed with no stdout/stderr output)';
 					field.pythonOutput = fullPyOutput;
@@ -4975,7 +4979,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						field.lastExecutionOutput = stepOutput;
 						break;
 					}
-					const gitRes = await this.executeGitComponent(gitConfig, { contextVariables, baseDir: workUri.fsPath });
+					const gitRes = await this.executeGitComponent(gitConfig, { contextVariables, baseDir: workUri.fsPath, token: aiOptions?.token });
 					field.gitLastResult = buildGitTicketValue(undefined, gitRes).gitLastResult;
 					stepOutput = publishGitOutputs(contextVariables, fieldLabel, gitRes, [outputVariableNameOf(field, fieldLabel)]);
 					// CI-63: an older commit node with "add all first" now only commits; the node log says so
@@ -4995,6 +4999,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const nodeName = humanDecisionContext?.workflowNodeLabel;
 					const shellRes = await this.executeShellComponent(shellConfig, {
 						contextVariables,
+						token: aiOptions?.token,
 						// CI-155: with a run folder the script starts inside it
 						baseDir: (runFolderUri ?? workUri).fsPath,
 						confirmationMarkers: [field.shellConfirmedHash],
@@ -5041,7 +5046,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					break;
 				}
 				case 'http_request': {
-					const httpRes = await this.executeHttpRequest(field, contextVariables);
+					const httpRes = await this.executeHttpRequest(field, contextVariables, aiOptions?.token);
 					field.httpResponseStatus = httpRes.status;
 					field.httpResponseStatusText = httpRes.statusText;
 					field.httpResponseHeaders = httpRes.headers;
@@ -7904,7 +7909,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const workDir = URI.file(request.workDir || request.workspaceFolder || '/');
 		const ws = request.workspaceFolder ? URI.file(request.workspaceFolder) : workDir;
 		const contextVariables: Record<string, unknown> = { ...request.inputs };
-		const res = await this.executeNodeComponent(ws, workDir, field, contextVariables, undefined, undefined, undefined, { aiApprovedShell: true });
+		const res = await this.executeNodeComponent(ws, workDir, field, contextVariables, undefined, undefined, undefined, { aiApprovedShell: true, token: request.token });
 		const details = res.details ? { ...res.details } : undefined;
 		const log = typeof field.lastExecutionLog === 'string' ? field.lastExecutionLog : (typeof details?.logs === 'string' ? details.logs : (typeof details?.commandLogs === 'string' ? details.commandLogs : undefined));
 		return { status: res.status, output: res.output, error: res.error, durationMs: res.durationMs, ...(log ? { log } : {}), ...(details ? { details } : {}) };
@@ -7912,7 +7917,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 	async executeGitComponent(
 		config: IGitComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string }
+		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; token?: CancellationToken }
 	): Promise<IGitRunResult> {
 		const command = gitCommandOf(config);
 		const resolve = options.resolve ?? ((text: string) => this._interpolateVariables(text, options.contextVariables ?? {}));
@@ -7949,6 +7954,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const controller = new AbortController();
 		this._activeAbortControllers.add(controller);
 		const startEpoch = this._cancelEpoch;
+		// CI-189: Stop of the agent that started it (anyagent_run_component) stops only this git command
+		const tokenListener = options.token?.onCancellationRequested(() => controller.abort(new Error('Stopped by the user')));
 		try {
 			return await runGitPlan(built.plan, async (args, cwd, timeoutMs) => {
 				if (controller.signal.aborted || this._cancelEpoch !== startEpoch) {
@@ -7967,12 +7974,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			return gitFailureResult(command, `git could not run: ${err?.message || String(err)}`, built.plan.repoPath);
 		} finally {
 			this._activeAbortControllers.delete(controller);
+			tokenListener?.dispose();
 		}
 	}
 
 	async executeShellComponent(
 		config: IShellComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean }
+		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean; token?: CancellationToken }
 	): Promise<IShellRunResult> {
 		// 1. A script written / changed by AI runs only after a person confirmed it (CI-55). CI-189: unless an AI that the
 		// user allowed to run commands ("Run commands" on its card, Agent Central "Files and Commands": full) runs it
@@ -8039,6 +8047,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const controller = new AbortController();
 		this._activeAbortControllers.add(controller);
 		const startEpoch = this._cancelEpoch;
+		// CI-189: Stop of the agent that started it (anyagent_run_component) kills only this script's process group
+		const tokenListener = options.token?.onCancellationRequested(() => controller.abort(new Error('Stopped by the user')));
 		try {
 			return masked(await runShellPlan(built.plan, async plan => {
 				if (controller.signal.aborted || this._cancelEpoch !== startEpoch) {
@@ -8058,6 +8068,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			return masked(shellFailureResult(config, `The shell script could not run: ${err?.message || String(err)}`, { cwd: built.plan.cwd, shell: built.plan.shell, command: built.plan.script }));
 		} finally {
 			this._activeAbortControllers.delete(controller);
+			tokenListener?.dispose();
 		}
 	}
 
@@ -9018,7 +9029,7 @@ atexit.register(_anyagent_capture_exit_output)
 
 			const waitPromise = new Promise<void>((resolve) => {
 				// Assigned below, once the listeners are registered (finishOnce may run before that)
-				const terminalListeners: { data?: { dispose(): void }; exit?: { dispose(): void } } = {};
+				const terminalListeners: { data?: { dispose(): void }; exit?: { dispose(): void }; token?: { dispose(): void } } = {};
 				const finishOnce = (codeOverride?: number) => {
 					if (!finished) {
 						if (typeof codeOverride === 'number') {
@@ -9035,6 +9046,7 @@ atexit.register(_anyagent_capture_exit_output)
 						}
 						terminalListeners.data?.dispose();
 						terminalListeners.exit?.dispose();
+						terminalListeners.token?.dispose();
 						resolve();
 					}
 				};
@@ -9044,6 +9056,17 @@ atexit.register(_anyagent_capture_exit_output)
 					label: 'AnyAgent Python Runner'
 				};
 				this._activeTerminals.add(activeEntry);
+				// CI-189: Stop of the agent that started it (anyagent_run_component) stops only this script
+				const pyEntry = activeEntry;
+				const pyTokenListener = options?.token?.onCancellationRequested(() => {
+					try { terminal.sendText?.('\x03', false); } catch { }
+					try { pyEntry.abort(); } catch { }
+					this._activeTerminals.delete(pyEntry);
+					try { terminal.dispose?.(); } catch { }
+				});
+				if (pyTokenListener) {
+					terminalListeners.token = pyTokenListener;
+				}
 
 				const regex = new RegExp(`${sentinel}:(\\d+)`);
 				terminalListeners.data = terminal.onData(data => {
@@ -10605,18 +10628,20 @@ atexit.register(_anyagent_capture_exit_output)
 
 	async executeHttpRequest(
 		field: IRuntimeCustomField,
-		contextVariables: Record<string, unknown>
+		contextVariables: Record<string, unknown>,
+		token?: CancellationToken
 	): Promise<IHttpRequestExecutionResult> {
 		// CI-34: credential references are resolved here only; every resolved secret is masked in the result
 		const credentials = this._createCredentialResolver();
-		const result = await this._executeHttpRequestWithCredentials(field, contextVariables, credentials);
+		const result = await this._executeHttpRequestWithCredentials(field, contextVariables, credentials, token);
 		return credentials.secrets.length ? credentials.maskDeep(result) : result;
 	}
 
 	private async _executeHttpRequestWithCredentials(
 		field: IRuntimeCustomField,
 		contextVariables: Record<string, unknown>,
-		credentials: CredentialRunResolver
+		credentials: CredentialRunResolver,
+		token?: CancellationToken
 	): Promise<IHttpRequestExecutionResult> {
 		const start = Date.now();
 		const startEpoch = this._cancelEpoch;
@@ -10751,6 +10776,8 @@ atexit.register(_anyagent_capture_exit_output)
 		const timeoutMs = typeof field.httpTimeoutMs === 'number' && field.httpTimeoutMs > 0 ? field.httpTimeoutMs : 30000;
 		const controller = new AbortController();
 		this._activeAbortControllers.add(controller);
+		// CI-189: Stop of the agent that started it (anyagent_run_component) aborts only this request
+		const tokenListener = token?.onCancellationRequested(() => controller.abort(new Error('Stopped by the user')));
 
 		const timeoutId = setTimeout(() => {
 			controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
@@ -10789,6 +10816,7 @@ atexit.register(_anyagent_capture_exit_output)
 			}
 			clearTimeout(timeoutId);
 			this._activeAbortControllers.delete(controller);
+			tokenListener?.dispose();
 
 			const durationMs = Date.now() - start;
 
