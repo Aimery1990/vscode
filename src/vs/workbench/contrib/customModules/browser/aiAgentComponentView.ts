@@ -677,9 +677,10 @@ function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], ru
 		}
 		const section = append(box, $('div.ai-agent-change-group', { 'data-kind': group.kind, style: 'display: flex; flex-direction: column; gap: 2px;' }));
 		append(section, $('div', { style: 'font-size: 11.5px; opacity: 0.85;' }, `${group.label} (${items.length})`));
+		const rows: HTMLElement[] = [];
 		for (const c of items) {
 			if (isFileChange(c.kind) || c.kind === 'command' || c.kind === 'component') {
-				renderCodingChange(section, c, onOpen, onCopy);
+				rows.push(renderCodingChange(section, c, onOpen, onCopy));
 				continue;
 			}
 			const row = append(section, $('div.ai-agent-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; padding-left: 8px; min-width: 0;' }));
@@ -696,6 +697,28 @@ function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], ru
 			if (c.what) {
 				append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap;` }, c.what));
 			}
+			rows.push(row);
+		}
+		if (rows.length > CHANGES_SHOWN) {
+			// UI-174: a long list shows its first entries; "Show all N" shows the rest (per-row Copy stays on every row)
+			const hidden = rows.slice(CHANGES_SHOWN);
+			for (const r of hidden) {
+				r.style.display = 'none';
+			}
+			const more = append(section, accButton(`Show all ${rows.length}`, 'secondary', { small: true, className: 'ai-agent-changes-more', attrs: { 'aria-expanded': 'false' } })) as HTMLButtonElement;
+			more.style.alignSelf = 'flex-start';
+			more.style.marginLeft = '8px';
+			const label = more.lastElementChild!;
+			more.onclick = ev => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				const open = more.getAttribute('aria-expanded') !== 'true';
+				for (const r of hidden) {
+					r.style.display = open ? '' : 'none';
+				}
+				more.setAttribute('aria-expanded', String(open));
+				label.textContent = open ? 'Show fewer' : `Show all ${rows.length}`;
+			};
 		}
 	}
 }
@@ -704,7 +727,7 @@ function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], ru
  * CI-188: a file the agent created / changed / deleted (its path opens the file; "Show diff" shows the diff from before
  * the run, "Copy diff" copies all of it), or a command it ran with its exit code.
  */
-function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((change: IAiAgentChange) => void) | undefined, onCopy: ((text: string) => void) | undefined): void {
+function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((change: IAiAgentChange) => void) | undefined, onCopy: ((text: string) => void) | undefined): HTMLElement {
 	const item = append(section, $('div.ai-agent-change.ai-agent-coding-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; flex-direction: column; gap: 2px; padding-left: 8px; min-width: 0;' }));
 	const row = append(item, $('div', { style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0;' }));
 	append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
@@ -712,7 +735,7 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 		// CI-189: a component the agent ran directly: its title and type, status and time
 		append(row, $('span.ai-agent-component-text', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, c.title ?? ''));
 		append(row, $('span.ai-agent-change-what', { 'data-status': c.what ?? '', style: `${HINT_STYLE} white-space: nowrap; flex: none;` }, c.what ?? ''));
-		return;
+		return item;
 	}
 	if (c.kind === 'command') {
 		const failed = c.exitCode !== 0;
@@ -722,7 +745,7 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 			const copy = append(row, accIconButton(Codicon.copy, 'Copy command', undefined, 'ai-agent-copy-command'));
 			copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(c.title ?? ''); };
 		}
-		return;
+		return item;
 	}
 	// the path inside the agent's folder; the full path in the tooltip
 	const label = c.title || c.target || c.id;
@@ -760,7 +783,33 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 			copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(c.diff!); };
 		}
 	}
+	return item;
 }
+
+/**
+ * UI-174: a "Copy all steps" text button: copies the whole run (formatAiAgentLog: header, answer, error, notes, what
+ * changed, every step in full; a workflow node reads its full-run file first). Says "Copied" for 2 s, toggles nothing.
+ */
+function copyRunButton(state: IAiAgentRunViewState, rec: IAiAgentRunRecord, onCopy: (text: string) => void, className: string, title: string): HTMLButtonElement {
+	const btn = accButton('Copy all steps', 'secondary', { small: true, icon: Codicon.copy, className, attrs: { title, 'aria-label': 'Copy all steps' } }) as HTMLButtonElement;
+	btn.style.flex = 'none';
+	btn.style.whiteSpace = 'nowrap';
+	btn.onmousedown = ev => ev.stopPropagation();
+	btn.onclick = ev => {
+		ev.preventDefault();
+		ev.stopPropagation();
+		if (state.loadFull && rec.trace.length) {
+			void state.loadFull().then(full => onCopy(formatAiAgentLog(full.record, state.title, full.note)));
+		} else {
+			onCopy(formatAiAgentLog(rec, state.title, undefined, state.logText));
+		}
+		flashCopied(btn);
+	};
+	return btn;
+}
+
+/** UI-174: how many entries a list of "What the agent changed" shows before "Show all N". */
+const CHANGES_SHOWN = 5;
 
 /** UI-173: how long a Copy button says "Copied". */
 const COPIED_MS = 2000;
@@ -854,8 +903,12 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
 	}
 	const aside: HTMLElement[] = [];
+	if (rec) {
+		// UI-174: one button at the top copies the whole run (answer, error, what changed, every step in full)
+		aside.push(copyRunButton(state, rec, onCopy, 'ai-agent-copy-run', 'Copy the whole run: the answer, any error, what the agent changed and every step in full'));
+	}
 	if (!state.running && answer.text) {
-		const copy = accIconButton(Codicon.copy, 'Copy answer', undefined, 'ai-agent-copy-answer');
+		const copy = accIconButton(Codicon.copy, 'Copy answer', { title: 'Copy answer (only the answer text)' }, 'ai-agent-copy-answer');
 		copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(answer.text); };
 		aside.push(copy);
 	}
@@ -909,22 +962,8 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		const callCount = trace.filter(t => t.kind === 'tool' || t.kind === 'blocked').length;
 		const stepsSummary = append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }, $('span', undefined, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`)));
 		if (rec) {
-			// CI-168 / UI-173: Copy all steps copies the whole run (header, every step with its arguments and full result);
-			// clicking it never opens or closes the list
-			const copyAll = append(stepsSummary, accButton('Copy all steps', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-copy-log ai-agent-copy-all-steps', attrs: { title: 'Copy the whole run: every step with its arguments and full result', 'aria-label': 'Copy all steps' } })) as HTMLButtonElement;
-			copyAll.style.flex = 'none';
-			copyAll.onclick = ev => {
-				ev.preventDefault();
-				ev.stopPropagation();
-				if (state.logText && !rec.trace.length) {
-					onCopy(state.logText);
-				} else if (state.loadFull) {
-					void state.loadFull().then(full => onCopy(formatAiAgentLog(full.record, state.title, full.note)));
-				} else {
-					onCopy(formatAiAgentLog(rec, state.title));
-				}
-				flashCopied(copyAll);
-			};
+			// CI-168 / UI-173 / UI-174: the same "Copy all steps" as at the top; clicking it never opens or closes the list
+			append(stepsSummary, copyRunButton(state, rec, onCopy, 'ai-agent-copy-log ai-agent-copy-all-steps', 'Copy the whole run: the answer, what the agent changed and every step with its arguments and full result'));
 		}
 		const list = append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
 		for (const [index, t] of trace.entries()) {

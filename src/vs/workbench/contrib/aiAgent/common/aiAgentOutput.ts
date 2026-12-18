@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AgentStopReason } from './agentLoop.js';
-import { IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
+import { explainAiAgentError, formatAiAgentAnswer, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
+import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_CHANGE_GROUPS } from './aiAgentChanges.js';
 
 /*
@@ -122,12 +123,15 @@ function runDetailsLine(rec: IAiAgentRunRecord): string {
 }
 
 /**
- * The full step log of a run as text (UI-173: "Copy all steps"; CI-168: Copy log): a summary line with the card
- * label, a line with the model, stop reason and tokens, every step with its arguments and result, what it changed,
- * the notes and the error. Nothing is shortened here beyond what the record keeps.
+ * The whole run as text (UI-174: "Copy all steps", at the top of the card and on the Steps header; UI-173 / CI-168:
+ * Copy log): a summary line with the card label, a line with the model, stop reason and tokens, the usage lines, the
+ * answer, the error (plain sentence, then the original error, secrets masked), the notes, what it changed, then every
+ * step with its arguments and result. `stepLog` stands in for the steps of an older node run that kept only its log
+ * text. Nothing is shortened here beyond what the record keeps.
  */
-export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: string): string {
+export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: string, stepLog?: string): string {
 	const status = aiAgentRunStatus(rec);
+	const done = rec.stopReason === 'done';
 	const lines: string[] = [];
 	lines.push(`AI Agent${title ? ` "${title}"` : ''}: ${status.label} · ${rec.steps} step${rec.steps === 1 ? '' : 's'} · ${rec.toolCalls} tool call${rec.toolCalls === 1 ? '' : 's'} · ${Math.round(rec.durationMs / 1000)} s${rec.model ? ` · ${rec.model}` : ''}${rec.lastExecuted ? ` · Ran: ${rec.lastExecuted}` : ''}`);
 	lines.push(runDetailsLine(rec));
@@ -138,13 +142,26 @@ export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: 
 	// CI-191: the tokens with the cached part, the rounds and the saved progress (as on the card)
 	const usage = aiAgentUsageLines(rec);
 	lines.push(...[usage.tokens, usage.rounds, usage.progress].filter((l): l is string => !!l));
-	for (const t of rec.trace) {
-		const [head, ...body] = formatAiAgentStep(t).split('\n');
-		lines.push(head, ...body.map(l => `  ${l}`));
+	// UI-174: the answer as the card shows it
+	const answer = formatAiAgentAnswer(rec.output).text;
+	lines.push('', !done && answer ? 'Partial answer:' : 'Answer:', answer || '(no answer)');
+	if (!done) {
+		// UI-174: the error as the card shows it: the plain sentence, then the original error
+		const { sentence, original } = explainAiAgentError(rec.stopReason, rec.error);
+		lines.push('', `Error: ${sentence}`);
+		if (original) {
+			lines.push(`Original error: ${maskSecretsInTextForWeb(original)}`);
+		}
+	}
+	if (rec.notices.length) {
+		lines.push('');
+		for (const n of rec.notices) {
+			lines.push(`Note: ${n}`);
+		}
 	}
 	const changes = rec.changes ?? [];
 	if (changes.length) {
-		lines.push('What it changed:');
+		lines.push('', 'What it changed:');
 		for (const g of AI_AGENT_CHANGE_GROUPS) {
 			for (const ch of changes.filter(c => c.kind === g.kind)) {
 				if (ch.kind === 'command') {
@@ -160,11 +177,14 @@ export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: 
 			}
 		}
 	}
-	for (const n of rec.notices) {
-		lines.push(`Note: ${n}`);
-	}
-	if (rec.error) {
-		lines.push(`Error: ${rec.error}`);
+	if (rec.trace.length) {
+		lines.push('', `Steps (${rec.trace.length}):`);
+		for (const t of rec.trace) {
+			const [head, ...body] = formatAiAgentStep(t).split('\n');
+			lines.push(head, ...body.map(l => `  ${l}`));
+		}
+	} else if (stepLog) {
+		lines.push('', 'Run log:', stepLog);
 	}
 	return lines.join('\n');
 }

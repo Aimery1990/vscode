@@ -58,7 +58,7 @@ suite('CI-168 AI Agent output model', () => {
 		assert.ok(log.includes('  ticket A-2 END'));
 		assert.ok(log.includes(long), 'long result kept in full');
 		assert.ok(log.includes('Created tickets: A-3 "New" (created)'));
-		assert.ok(log.endsWith('Error: boom'));
+		assert.ok(log.includes('\nError: boom'));
 	});
 
 	test('node record: trace texts shortened, the rest kept', () => {

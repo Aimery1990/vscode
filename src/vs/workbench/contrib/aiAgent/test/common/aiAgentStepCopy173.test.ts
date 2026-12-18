@@ -53,7 +53,7 @@ suite('UI-173 AI Agent step copy', () => {
 		assert.ok(all.includes('  Error:\n  exit 1 RAW-ERROR'));
 		const failed = formatAiAgentLog(rec({ stopReason: 'error', error: 'boom', usage: { input: 1, output: 2, total: 3, estimated: true } }));
 		assert.ok(failed.split('\n')[1].endsWith('Stop reason: error · Tokens: 1 input, 2 output, 3 total (estimated)'));
-		assert.ok(failed.endsWith('Error: boom'));
+		assert.ok(failed.includes('\nError: boom'), 'UI-174: the error as the card shows it');
 	});
 
 	test('the trace keeps texts as the model saw them up to the budget, then 2 KB', () => {
