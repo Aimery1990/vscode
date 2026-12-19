@@ -67,7 +67,6 @@ import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryO
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
-import { askCardPermission } from '../../aiAgent/browser/permissionRequests.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
@@ -6757,7 +6756,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				tools: services.tools,
 				coding,
 				// CI-202: a refused call asks the user (on the card and as a notification) and waits
-				askPermission: (request, token) => askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token),
+				// CI-202: loaded on first use, so the runtime still loads without a window (headless ticket runs)
+				askPermission: async (request, token) => (await import('../../aiAgent/browser/permissionRequests.js')).askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token),
 				persistGrant,
 				// CI-196: the final answer is checked by meaning; helper models stay cheaper than the picked model
 				checkCompletion: true,
