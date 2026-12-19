@@ -52,8 +52,9 @@ export interface ILegacyDataSummary {
 	readonly storageKeys: readonly { readonly key: string; readonly scope: StorageScope; readonly base: string }[];
 }
 
-export function accountFolder(base: URI, accountKey: string): URI {
-	return URI.joinPath(base, ANYAGENT_ACCOUNTS_SUBFOLDER, accountKey);
+/** `accounts/<folder>` (CI-199: the folder is named by the e-mail; before, by the account key). */
+export function accountFolder(base: URI, folder: string): URI {
+	return URI.joinPath(base, ANYAGENT_ACCOUNTS_SUBFOLDER, folder);
 }
 
 /** The storage key that held a per-account value before CI-186 for nobody in particular. */
@@ -344,8 +345,8 @@ interface IAccountMarker {
 	legacyDecision?: { owner?: string; reason: LegacyOwnerReason; note: string };
 }
 
-async function updateMarker(fileService: IFileService, base: URI, accountKey: string, change: IAccountMarker, now: Date): Promise<void> {
-	const uri = URI.joinPath(accountFolder(base, accountKey), ACCOUNT_MARKER_FILE);
+async function updateMarker(fileService: IFileService, base: URI, folder: string, change: IAccountMarker, now: Date): Promise<void> {
+	const uri = URI.joinPath(accountFolder(base, folder), ACCOUNT_MARKER_FILE);
 	const old = await readJson<IAccountMarker>(fileService, uri) ?? {};
 	await writeJson(fileService, uri, { version: 1, createdAt: now.toISOString(), ...old, ...change });
 }
@@ -404,9 +405,9 @@ async function copyMissing(fileService: IFileService, src: URI, dest: URI, temp:
  * run history is merged), the storage values and secrets the account has none of yet, and the image folders of the
  * earlier chats; then marks the account and writes legacy_claimed.json. Never deletes or changes earlier data.
  */
-export async function claimLegacyData(fileService: IFileService, storage: IAccountStorage, secrets: IAccountSecretStore | undefined, base: URI, accountKey: string, now = new Date(), chatImagesRoot?: URI, decision?: ILegacyOwnerDecision): Promise<IClaimResult> {
+export async function claimLegacyData(fileService: IFileService, storage: IAccountStorage, secrets: IAccountSecretStore | undefined, base: URI, accountKey: string, now = new Date(), chatImagesRoot?: URI, decision?: ILegacyOwnerDecision, folder = accountKey): Promise<IClaimResult> {
 	const legacy = await inspectLegacyData(fileService, storage, base);
-	const target = accountFolder(base, accountKey);
+	const target = accountFolder(base, folder);
 	const out = { copied: 0, skipped: 0, mergedRuns: 0 };
 	let copiedKeys = 0;
 	let copiedSecrets = 0;
@@ -426,7 +427,7 @@ export async function claimLegacyData(fileService: IFileService, storage: IAccou
 	}
 	if (chatImagesRoot) {
 		// the image folders of the earlier chats (`<chatImagesRoot>/<chat id>/`) go with the chats
-		const own = URI.joinPath(chatImagesRoot, `acct-${accountKey}`);
+		const own = URI.joinPath(chatImagesRoot, folder);
 		let children: { name: string; resource: URI; isDirectory: boolean }[] = [];
 		try {
 			children = (await fileService.resolve(chatImagesRoot)).children ?? [];
@@ -434,7 +435,8 @@ export async function claimLegacyData(fileService: IFileService, storage: IAccou
 			children = [];
 		}
 		for (const child of children) {
-			if (!child.isDirectory || child.name.startsWith('acct-') || await fileService.exists(URI.joinPath(own, child.name))) {
+			// CI-199: only chat folders (`session_...`); account folders (`acct-<key>`, `<e-mail>`) are not chats
+			if (!child.isDirectory || !child.name.startsWith('session_') || await fileService.exists(URI.joinPath(own, child.name))) {
 				continue;
 			}
 			await fileService.copy(child.resource, URI.joinPath(own, child.name), false);
@@ -476,7 +478,7 @@ export async function claimLegacyData(fileService: IFileService, storage: IAccou
 		}
 	}
 	const note = decision ? describeLegacyDecision(decision) : 'copied';
-	await updateMarker(fileService, base, accountKey, { legacyData: 'claimed', legacyEvaluation: LEGACY_EVALUATION_VERSION, legacyDecision: { owner: accountKey, reason: decision?.reason ?? 'oneAccount', note } }, now);
+	await updateMarker(fileService, base, folder, { legacyData: 'claimed', legacyEvaluation: LEGACY_EVALUATION_VERSION, legacyDecision: { owner: accountKey, reason: decision?.reason ?? 'oneAccount', note } }, now);
 	if (!claimedBy) {
 		await writeJson(fileService, URI.joinPath(base, LEGACY_CLAIMED_FILE), {
 			version: LEGACY_EVALUATION_VERSION,
@@ -505,23 +507,23 @@ export interface IAccountStartResult {
  * data gets it copied in; every other account starts empty. Accounts evaluated under the old rule (CI-186 question:
  * "declined" / "none") are evaluated again once; an account that already took the data keeps it as it is.
  */
-export async function startAccount(fileService: IFileService, storage: IAccountStorage, secrets: IAccountSecretStore | undefined, base: URI, accountKey: string, now = new Date(), chatImagesRoot?: URI): Promise<IAccountStartResult> {
-	const marker = await readJson<IAccountMarker>(fileService, URI.joinPath(accountFolder(base, accountKey), ACCOUNT_MARKER_FILE));
+export async function startAccount(fileService: IFileService, storage: IAccountStorage, secrets: IAccountSecretStore | undefined, base: URI, accountKey: string, now = new Date(), chatImagesRoot?: URI, folder = accountKey): Promise<IAccountStartResult> {
+	const marker = await readJson<IAccountMarker>(fileService, URI.joinPath(accountFolder(base, folder), ACCOUNT_MARKER_FILE));
 	if ((marker?.legacyEvaluation ?? 0) >= LEGACY_EVALUATION_VERSION) {
 		return { action: 'alreadyDone' };
 	}
 	const claimedBy = (await readJson<{ account?: string }>(fileService, URI.joinPath(base, LEGACY_CLAIMED_FILE)))?.account;
 	if (marker?.legacyData === 'claimed' || claimedBy === accountKey) {
-		await updateMarker(fileService, base, accountKey, { legacyData: 'claimed', legacyEvaluation: LEGACY_EVALUATION_VERSION }, now);
+		await updateMarker(fileService, base, folder, { legacyData: 'claimed', legacyEvaluation: LEGACY_EVALUATION_VERSION }, now);
 		return { action: 'alreadyDone' };
 	}
 	const legacy = await inspectLegacyData(fileService, storage, base);
 	const { decision, fresh } = await readOrDecideLegacyOwner(fileService, storage, secrets, base, legacy, now);
 	if (decision.owner === accountKey && !claimedBy && legacy.hasLegacy) {
-		const claim = await claimLegacyData(fileService, storage, secrets, base, accountKey, now, chatImagesRoot, decision);
+		const claim = await claimLegacyData(fileService, storage, secrets, base, accountKey, now, chatImagesRoot, decision, folder);
 		return { action: 'claimed', decision, freshDecision: fresh, claim };
 	}
-	await updateMarker(fileService, base, accountKey, {
+	await updateMarker(fileService, base, folder, {
 		legacyData: legacy.hasLegacy ? 'notOwner' : 'none',
 		legacyEvaluation: LEGACY_EVALUATION_VERSION,
 		legacyDecision: { owner: decision.owner, reason: decision.reason, note: describeLegacyDecision(decision) }

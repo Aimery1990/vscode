@@ -7,6 +7,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import {
 	accountFolderName,
+	accountFolderNameOf,
+	ANYAGENT_ACCOUNT_FOLDER_STORAGE_KEY,
+	currentAccountFolderPart,
+	storedAccountFolder,
 	accountSecretKey,
 	accountStorageKey,
 	ANYAGENT_ACCOUNT_CURRENT_STORAGE_KEY,
@@ -63,7 +67,12 @@ suite('CI-186 account data helpers', () => {
 		assert.strictEqual(getCurrentAnyAgentAccountKey(storage), a);
 		assert.strictEqual(accountStorageKey('x.list', storage), `x.list:acct:${a}`);
 		assert.strictEqual(accountSecretKey('credential', storage), `credential:acct:${a}`);
-		assert.strictEqual(accountFolderName(storage), `acct-${a}`);
+		assert.strictEqual(accountFolderName(storage), a, 'CI-199: before the e-mail folder is known, the key');
+		assert.strictEqual(currentAccountFolderPart(storage), a);
+		storage.store(ANYAGENT_ACCOUNT_FOLDER_STORAGE_KEY, `${a}|alice@example.com`, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		assert.strictEqual(currentAccountFolderPart(storage), 'alice@example.com', 'CI-199: the folder stored at the last sign-in');
+		assert.strictEqual(accountFolderName(storage), 'alice@example.com');
+		assert.strictEqual(storedAccountFolder(storage, 'ffffffffffffffff'), undefined, 'a folder stored for another account is not used');
 
 		// set explicitly (wins over storage); garbage is signed out
 		const b = deriveAccountKey('bob@example.com')!;
@@ -71,8 +80,23 @@ suite('CI-186 account data helpers', () => {
 		assert.strictEqual(accountStorageKey('x.list', storage), `x.list:acct:${b}`);
 		setCurrentAnyAgentAccount('alice@example.com');
 		assert.strictEqual(getCurrentAnyAgentAccountKey(storage), undefined);
+		setCurrentAnyAgentAccount(b, 'bob@example.com');
+		assert.strictEqual(currentAccountFolderPart(storage), 'bob@example.com');
+		assert.strictEqual(accountStorageKey('x.list', storage), `x.list:acct:${b}`, 'storage keys keep the account key');
 		setCurrentAnyAgentAccount(undefined);
-		assert.strictEqual(accountFolderName(storage), 'acct-signed-out');
+		assert.strictEqual(accountFolderName(storage), 'not_signed_in');
+	});
+
+	test('CI-199 account folder names: the e-mail in lower case, only characters a file system refuses are replaced', () => {
+		assert.strictEqual(accountFolderNameOf('Someone@Example.com'), 'someone@example.com');
+		assert.strictEqual(accountFolderNameOf('google:Alice Smith (alice.smith@example.co.uk)'), 'alice.smith@example.co.uk');
+		assert.strictEqual(accountFolderNameOf('a<b>c"e/f\\g|h?i*j@x.com'), 'a_b_c_e_f_g_h_i_j@x.com');
+		assert.strictEqual(accountFolderNameOf('tab\there@x.com'), 'tab_here@x.com');
+		assert.strictEqual(accountFolderNameOf('ends.with.dot.'), 'ends.with.dot');
+		assert.strictEqual(accountFolderNameOf('con'), '_con', 'a Windows device name');
+		assert.strictEqual(accountFolderNameOf('autotest'), 'autotest');
+		assert.strictEqual(accountFolderNameOf(''), undefined);
+		assert.strictEqual(accountFolderNameOf('...'), undefined);
 	});
 
 	test('splitPerEmailKey reads every pre-CI-186 per-e-mail key form', () => {

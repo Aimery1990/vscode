@@ -219,10 +219,12 @@ suite('CI-186 / CI-187 per-account data: earlier data goes to its owner by evide
 		const t = setup();
 		await seedLegacy(t);
 		const images = URI.file('/profile/globalStorage/agentCentralChatImages');
-		await t.write(URI.joinPath(images, 's1', 'img1.png'), 'png');
-		await claimLegacyData(t.fileService, t.storage, t.secrets, base, A, new Date(), images);
-		assert.ok(await t.fileService.exists(URI.joinPath(images, `acct-${A}`, 's1', 'img1.png')));
-		assert.ok(await t.fileService.exists(URI.joinPath(images, 's1', 'img1.png')), 'original kept');
+		await t.write(URI.joinPath(images, 'session_1', 'img1.png'), 'png');
+		await t.write(URI.joinPath(images, 'bob@example.com', 'session_9', 'img.png'), 'png'); // CI-199: another account's folder is not a chat
+		await claimLegacyData(t.fileService, t.storage, t.secrets, base, A, new Date(), images, undefined, A_MAIL);
+		assert.ok(await t.fileService.exists(URI.joinPath(images, A_MAIL, 'session_1', 'img1.png')), 'CI-199: the account\'s folder is named by the e-mail');
+		assert.ok(!await t.fileService.exists(URI.joinPath(images, A_MAIL, 'bob@example.com')));
+		assert.ok(await t.fileService.exists(URI.joinPath(images, 'session_1', 'img1.png')), 'original kept');
 		assert.strictEqual((await inspectLegacyData(t.fileService, t.storage, base)).claimed, true);
 	});
 });

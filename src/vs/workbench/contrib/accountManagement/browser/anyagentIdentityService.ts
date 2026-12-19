@@ -16,7 +16,7 @@ import { AuthenticationSession, IAuthenticationService } from '../../../services
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
-import { ANYAGENT_ACCOUNTS_SUBFOLDER, deriveAccountKey, getCurrentAnyAgentAccountKey, LEGACY_CLAIMED_FILE, setCurrentAnyAgentAccount, SIGNED_OUT_ACCOUNT, wasAnyAgentAccountReadBeforeSet } from '../../customModules/common/anyagentAccountData.js';
+import { accountFolderNameOf, ANYAGENT_ACCOUNTS_SUBFOLDER, deriveAccountKey, getCurrentAnyAgentAccountKey, LEGACY_CLAIMED_FILE, NOT_SIGNED_IN_FOLDER, OLD_SIGNED_OUT_FOLDER, setCurrentAnyAgentAccount, wasAnyAgentAccountReadBeforeSet } from '../../customModules/common/anyagentAccountData.js';
 import { LEGACY_OWNER_FILE } from '../common/anyagentAccountMigration.js';
 import { getAnyAgentBaseFolder, getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { ANYAGENT_AUTOTEST_IDENTITY_ENV, AnyAgentIdentityState, AnyAgentIdentityStateMachine, IAnyAgentIdentityChange, IAnyAgentIdentityService, IIdentityPassResult, IResolvedIdentity, isAnyAgentDataPath, normalizeAccountIdentifier, NotSignedInError, setAnyAgentWriteGateSource } from '../common/anyagentIdentity.js';
@@ -64,7 +64,7 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 			// CI-186: the test identity is known right away; when no store has read the account yet, this window uses it
 			// without a reload (the account switch contribution saves it as the last account)
 			if (!wasAnyAgentAccountReadBeforeSet()) {
-				setCurrentAnyAgentAccount(deriveAccountKey(this._machine.identity?.email));
+				setCurrentAnyAgentAccount(deriveAccountKey(this._machine.identity?.email), accountFolderNameOf(this._machine.identity?.email));
 			}
 			this._logService.warn(`[AnyAgentIdentity] Signed in as the automated-test identity '${testIdentity}' (${ANYAGENT_AUTOTEST_IDENTITY_ENV}, dev build only).`);
 			return;
@@ -249,7 +249,8 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		}
 		const path = resource.path;
 		const inside = (folder: string) => path === folder || path.startsWith(folder + '/');
-		if (inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${SIGNED_OUT_ACCOUNT}`)) {
+		// CI-199: the signed-out folder may be renamed (accounts/signed-out -> accounts/not_signed_in), never written
+		if ((inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${NOT_SIGNED_IN_FOLDER}`) || inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${OLD_SIGNED_OUT_FOLDER}`)) && operation !== 'move' && operation !== 'delete') {
 			this._refuse(resource, operation, 'nothing is stored for "signed out"');
 		}
 		const mine = deriveAccountKey(this._machine.identity?.email);
@@ -257,7 +258,9 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		if (!mine || mine === windowAccount || !isAnyAgentDataPath(path, [base])) {
 			return;
 		}
+		const mineFolder = accountFolderNameOf(this._machine.identity?.email);
 		const allowed = inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${mine}`)
+			|| (!!mineFolder && inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${mineFolder}`))
 			|| path.startsWith(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/.claim-${mine}-`)
 			|| path === `${base}/${LEGACY_CLAIMED_FILE}` || path === `${base}/${LEGACY_OWNER_FILE}`;
 		if (!allowed) {

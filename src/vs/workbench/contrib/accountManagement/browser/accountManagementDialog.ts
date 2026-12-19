@@ -12,7 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
-import { accountStorageKey, currentAccountPart } from '../../customModules/common/anyagentAccountData.js';
+import { accountStorageKey, currentAccountFolderPart } from '../../customModules/common/anyagentAccountData.js';
 import { ANYAGENT_GLOBAL_DATA_PATH_KEY, ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, AnyAgentGlobalSubfolder, DEFAULT_ANYAGENT_GLOBAL_DATA_PATH, expandHomePath, getFolderNotAccessibleMessage, isFolderPermissionError, resolveAnyAgentGlobalPaths, validateGlobalPathInput } from '../../customModules/common/anyagentGlobalPaths.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -1529,7 +1529,7 @@ export class AccountManagementDialog extends Disposable {
 
 		const resolveFromInputs = () => {
 			const base = resolveAnyAgentGlobalPaths({ globalDataPath: rootRow.input.value }, homePath).root;
-			const accountRoot = `${base.replace(/[\\/]+$/, '')}/${AnyAgentGlobalSubfolder.Accounts}/${currentAccountPart(this._storageService)}`;
+			const accountRoot = `${base.replace(/[\\/]+$/, '')}/${AnyAgentGlobalSubfolder.Accounts}/${currentAccountFolderPart(this._storageService)}`;
 			const paths = resolveAnyAgentGlobalPaths({ globalDataPath: accountRoot, entityTypePath: typeRow.input.value, entityComponentPath: componentRow.input.value }, homePath);
 			return { ...paths, root: base, accountRoot };
 		};

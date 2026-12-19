@@ -9,13 +9,18 @@ import { normalizeAccountIdentifier } from '../../accountManagement/common/anyag
  * CI-186: AnyAgent data belongs to the signed-in account, not to the computer.
  *
  * Every per-account store uses the helpers of this file; no store builds an account path or key on its own:
- * - files:        `<AnyAgent folder>/accounts/<accountKey>/...` (see `getAnyAgentGlobalFolders` in anyagentGlobalPaths.ts);
+ * - files:        `<AnyAgent folder>/accounts/<account folder>/...` (see `getAnyAgentGlobalFolders` in anyagentGlobalPaths.ts);
  * - storage keys: `<base key>:acct:<accountKey>` ({@link accountStorageKey});
  * - secret keys:  `<base key>:acct:<accountKey>` ({@link accountSecretKey});
- * - folders in the app's globalStorage: `<folder>/acct-<accountKey>` ({@link accountFolderName}).
+ * - folders in the app's globalStorage: `<folder>/<account folder>` ({@link accountFolderName}).
  *
  * `accountKey` is the first 16 hex characters of a SHA-256 of the normalized account (lower-case e-mail): stable, and
- * the e-mail cannot be read back from it. The raw e-mail is never put in a folder name, a key or a log.
+ * the e-mail cannot be read back from it. It stays the identity of the account in storage and secret keys.
+ * CI-199 (ANYAG-0865): the account FOLDERS are named by the e-mail so a person can tell them apart:
+ * `accounts/someone@example.com/` ({@link accountFolderNameOf}; only characters a file system refuses are replaced).
+ * The folder of a window is known once the sign-in is confirmed; it is kept in APPLICATION storage
+ * ({@link ANYAGENT_ACCOUNT_FOLDER_STORAGE_KEY}) for the next start. An account folder still named by its key (before
+ * CI-199) is renamed by the account switch (anyagentAccountFolderMove.ts).
  *
  * Signed out, the key is {@link SIGNED_OUT_ACCOUNT}: a place nothing is shown from (and AnyAgent data writes are refused
  * while signed out, see anyagentIdentityService.ts).
@@ -29,8 +34,14 @@ import { normalizeAccountIdentifier } from '../../accountManagement/common/anyag
 export const ANYAGENT_ACCOUNT_CURRENT_STORAGE_KEY = 'anyagent.account.current';
 /** The subfolder of the AnyAgent folder that holds one folder per account. */
 export const ANYAGENT_ACCOUNTS_SUBFOLDER = 'accounts';
-/** The account part of keys and folders while nobody is signed in (nothing is shown from it). */
+/** The account part of storage keys while nobody is signed in (nothing is shown from it). */
 export const SIGNED_OUT_ACCOUNT = 'signed-out';
+/** CI-199: the account folder while nobody is signed in (`accounts/not_signed_in`; was `accounts/signed-out`). Nothing is written there. */
+export const NOT_SIGNED_IN_FOLDER = 'not_signed_in';
+/** CI-199: before CI-199 the signed-out folder was named like the storage part. */
+export const OLD_SIGNED_OUT_FOLDER = SIGNED_OUT_ACCOUNT;
+/** CI-199: APPLICATION storage: `<accountKey>|<account folder name>` of the last confirmed sign-in. */
+export const ANYAGENT_ACCOUNT_FOLDER_STORAGE_KEY = 'anyagent.account.currentFolder';
 /** Test / power-user override of the AnyAgent folder (default `~/.anyagent`); wins over the setting. */
 export const ANYAGENT_DATA_ROOT_ENV = 'ANYAGENT_DATA_ROOT';
 /** The file in an account folder that marks it as created (no e-mail in it). */
@@ -102,6 +113,24 @@ export function deriveAccountKey(account: string | undefined): string | undefine
 	return sha256Hex(`anyagent-account:v1:${normalized}`).slice(0, 16);
 }
 
+/**
+ * CI-199: the folder name of an account: its e-mail in lower case (`someone@example.com`). '@' and '.' are allowed on
+ * macOS, Windows and Linux and are kept; only characters a file system refuses (Windows: < > : " / \ | ? * and control
+ * characters) become '_', a trailing dot or space is dropped, and a Windows device name (CON, NUL, COM1, ...) gets a
+ * leading '_'. Undefined for an empty account.
+ */
+export function accountFolderNameOf(account: string | undefined): string | undefined {
+	const normalized = normalizeAccountIdentifier(account);
+	if (!normalized) {
+		return undefined;
+	}
+	let name = normalized.toLowerCase().replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').slice(0, 200).replace(/[. ]+$/, '');
+	if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i.test(name)) {
+		name = `_${name}`;
+	}
+	return name && name !== '.' && name !== '..' ? name : undefined;
+}
+
 /** True for a value {@link deriveAccountKey} can return. */
 export function isAccountKey(value: string | undefined): value is string {
 	return !!value && /^[0-9a-f]{16}$/.test(value);
@@ -112,6 +141,8 @@ export function isAccountKey(value: string | undefined): value is string {
 interface ICurrentAccount {
 	/** Undefined = signed out. */
 	readonly key: string | undefined;
+	/** CI-199: the account folder name (undefined: not known yet, the stored one or the key is used). */
+	readonly folder?: string;
 }
 
 let current: ICurrentAccount | undefined;
@@ -120,14 +151,15 @@ let readBeforeSet = false;
 /**
  * Sets the account of this window (the account switch logic and the identity service only). `undefined` = signed out.
  */
-export function setCurrentAnyAgentAccount(key: string | undefined): void {
-	current = { key: isAccountKey(key) ? key : undefined };
+export function setCurrentAnyAgentAccount(key: string | undefined, folder?: string): void {
+	current = { key: isAccountKey(key) ? key : undefined, ...(isAccountKey(key) && folder ? { folder } : {}) };
 }
 
 /** For unit tests: forget the account of this window (the next read loads it from storage again). */
 export function resetCurrentAnyAgentAccountForTests(): void {
 	current = undefined;
 	readBeforeSet = false;
+	folderReady = undefined;
 }
 
 /** True when a store already read the account before the identity service set it (then a change needs a reload). */
@@ -151,9 +183,49 @@ export function getCurrentAnyAgentAccountKey(storage?: Pick<IStorageService, 'ge
 	return current.key;
 }
 
-/** The account part of keys / folder names: the account key, or {@link SIGNED_OUT_ACCOUNT}. */
+/** The account part of storage and secret keys: the account key, or {@link SIGNED_OUT_ACCOUNT}. */
 export function currentAccountPart(storage?: Pick<IStorageService, 'get'>): string {
 	return getCurrentAnyAgentAccountKey(storage) ?? SIGNED_OUT_ACCOUNT;
+}
+
+/** CI-199: the folder name stored for `key` (`<key>|<folder>` in APPLICATION storage), if any. */
+export function storedAccountFolder(storage: Pick<IStorageService, 'get'> | undefined, key: string): string | undefined {
+	const raw = storage?.get(ANYAGENT_ACCOUNT_FOLDER_STORAGE_KEY, StorageScope.APPLICATION) ?? '';
+	const bar = raw.indexOf('|');
+	return bar > 0 && raw.slice(0, bar) === key && raw.slice(bar + 1) ? raw.slice(bar + 1) : undefined;
+}
+
+/**
+ * CI-199: the account folder name of this window (`accounts/<this>/`, and the account's folder in the app's
+ * globalStorage): the e-mail folder once known (set by the identity service, or stored at the last sign-in); before
+ * CI-199 renamed the folder, the account key; signed out: {@link NOT_SIGNED_IN_FOLDER}.
+ */
+export function currentAccountFolderPart(storage?: Pick<IStorageService, 'get'>): string {
+	const key = getCurrentAnyAgentAccountKey(storage);
+	if (!key) {
+		return NOT_SIGNED_IN_FOLDER;
+	}
+	return current?.folder ?? storedAccountFolder(storage, key) ?? key;
+}
+
+let folderReady: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
+function readyState(): { readonly promise: Promise<void>; readonly resolve: () => void } {
+	if (!folderReady) {
+		let resolve!: () => void;
+		const promise = new Promise<void>(r => { resolve = r; });
+		folderReady = { promise, resolve };
+	}
+	return folderReady;
+}
+
+/** CI-199: the account switch decided this window's account folder (renamed when needed; no reload follows). */
+export function markAnyAgentAccountFolderReady(): void {
+	readyState().resolve();
+}
+
+/** CI-199: resolves once the account folder of this window is final (moves of account data wait for it). */
+export function whenAnyAgentAccountFolderReady(): Promise<void> {
+	return readyState().promise;
 }
 
 /** `<base>:acct:<accountKey or signed-out>` for an explicit account part. */
@@ -171,9 +243,12 @@ export function accountSecretKey(base: string, storage?: Pick<IStorageService, '
 	return storageKeyForAccount(base, currentAccountPart(storage));
 }
 
-/** The name of the account's own subfolder inside a shared app folder (e.g. globalStorage/agentCentralChatImages). */
+/**
+ * The name of the account's own subfolder inside a shared app folder (e.g. globalStorage/agentCentralChatImages).
+ * CI-199: the account folder name (the e-mail), like `accounts/<e-mail>/` (was `acct-<accountKey>`).
+ */
 export function accountFolderName(storage?: Pick<IStorageService, 'get'>): string {
-	return `acct-${currentAccountPart(storage)}`;
+	return currentAccountFolderPart(storage);
 }
 
 /** True when the window has a signed-in account (per-account data may be shown). */

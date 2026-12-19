@@ -95,10 +95,11 @@ suite('AnyAgent global paths (CI-26)', () => {
 		assert.strictEqual(folders.entityComponent.fsPath, URI.file('/c').fsPath);
 		assert.strictEqual(folders.workflowHistory.fsPath, URI.file('/home/tester/aa/accounts/0123456789abcdef/workflow_history').fsPath);
 		assert.strictEqual(getAnyAgentBaseFolder(storage, URI.file(home)).fsPath, URI.file('/home/tester/aa').fsPath);
-		assert.ok(scopes.every(s => s === StorageScope.PROFILE));
+		// CI-199: the account folder name (the e-mail) stored at the last sign-in is an APPLICATION value
+		assert.ok(scopes.every(s => s === StorageScope.PROFILE || s === StorageScope.APPLICATION));
 		// signed out: a folder nothing is shown from
 		setCurrentAnyAgentAccount(undefined);
-		assert.strictEqual(getAnyAgentGlobalFolders(storage, URI.file(home)).root.fsPath, URI.file('/home/tester/aa/accounts/signed-out').fsPath);
+		assert.strictEqual(getAnyAgentGlobalFolders(storage, URI.file(home)).root.fsPath, URI.file('/home/tester/aa/accounts/not_signed_in').fsPath);
 		resetCurrentAnyAgentAccountForTests();
 	});
 

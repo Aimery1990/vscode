@@ -18,7 +18,8 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CHAT_IMAGES_FOLDER_NAME } from '../../centeredChat/common/agentCentralChatImages.js';
-import { ANYAGENT_ACCOUNT_CURRENT_STORAGE_KEY, deriveAccountKey, getCurrentAnyAgentAccountKey, PER_ACCOUNT_STORAGE_KEYS, setCurrentAnyAgentAccount, SIGNED_OUT_ACCOUNT, storageKeyForAccount } from '../../customModules/common/anyagentAccountData.js';
+import { accountFolderNameOf, ANYAGENT_ACCOUNT_CURRENT_STORAGE_KEY, ANYAGENT_ACCOUNT_FOLDER_STORAGE_KEY, currentAccountFolderPart, deriveAccountKey, getCurrentAnyAgentAccountKey, markAnyAgentAccountFolderReady, PER_ACCOUNT_STORAGE_KEYS, setCurrentAnyAgentAccount, SIGNED_OUT_ACCOUNT, storageKeyForAccount } from '../../customModules/common/anyagentAccountData.js';
+import { describeAccountFolderMove, moveAccountFolders } from '../common/anyagentAccountFolderMove.js';
 import { getAnyAgentBaseFolder } from '../../customModules/common/anyagentGlobalPaths.js';
 import { AnyAgentIdentityState, IAnyAgentIdentityService, IResolvedIdentity } from '../common/anyagentIdentity.js';
 import { describeLegacyDecision, migrateOwnPerEmailData, startAccount } from '../common/anyagentAccountMigration.js';
@@ -82,9 +83,29 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 		}
 		const target = state === 'signedIn' && identity ? deriveAccountKey(identity.email) : undefined;
 		const windowAccount = getCurrentAnyAgentAccountKey(this._storageService);
+		const windowFolder = currentAccountFolderPart(this._storageService);
 		let reload = target !== windowAccount;
+		let folder: string | undefined;
 		if (target && identity) {
 			const base = getAnyAgentBaseFolder(this._storageService, this._pathService.userHome({ preferLocal: true }));
+			// CI-199: the account folder is named by the e-mail; a folder still named by the account key is renamed first
+			folder = accountFolderNameOf(identity.email) ?? target;
+			const chatImagesRoot = URI.joinPath(this._userDataProfileService.currentProfile.globalStorageHome, CHAT_IMAGES_FOLDER_NAME);
+			try {
+				const moved = await moveAccountFolders(this._fileService, base, target, folder, chatImagesRoot);
+				for (const line of describeAccountFolderMove(moved)) {
+					this._logService.info(`[AnyAgentAccount] account folder: ${line}`);
+				}
+				if (moved.account.action !== 'none' || moved.chatImages?.action === 'renamed' || moved.chatImages?.action === 'merged') {
+					reload = true; // this window may have read the old (or the still empty new) folder
+				}
+			} catch (err) {
+				this._logService.error(`[AnyAgentAccount] the account folder could not be renamed to ${folder}; nothing was overwritten`, err);
+			}
+			this._storageService.store(ANYAGENT_ACCOUNT_FOLDER_STORAGE_KEY, `${target}|${folder}`, StorageScope.APPLICATION, StorageTarget.MACHINE);
+			if (windowFolder !== folder) {
+				reload = true;
+			}
 			// Once per account: a service may later rewrite or drop a copied value (e.g. ticket snapshots), and copying again
 			// on every start would reload the window on every start (endless reload loop, 2026-12-17).
 			const copiedKey = `${PER_EMAIL_COPIED_STORAGE_KEY}:${target}`;
@@ -98,7 +119,7 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 			}
 			// CI-187: who owns the data from before accounts were separated is decided from that data itself, never asked
 			const chatImages = URI.joinPath(this._userDataProfileService.currentProfile.globalStorageHome, CHAT_IMAGES_FOLDER_NAME);
-			const result = await startAccount(this._fileService, this._storageService, this._secretStorageService, base, target, new Date(), chatImages);
+			const result = await startAccount(this._fileService, this._storageService, this._secretStorageService, base, target, new Date(), chatImages, folder);
 			if (result.freshDecision && result.decision) {
 				this._logService.info(`[AnyAgentAccount] earlier data (from before accounts were separated): ${describeLegacyDecision(result.decision)}`);
 			}
@@ -114,18 +135,32 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 		}
 		this._storageService.store(ANYAGENT_ACCOUNT_CURRENT_STORAGE_KEY, target ?? '', StorageScope.APPLICATION, StorageTarget.MACHINE);
 		if (!reload) {
+			markAnyAgentAccountFolderReady();
 			return;
 		}
 		const last = this._storageService.get(LAST_SWITCH_RELOAD_STORAGE_KEY, StorageScope.APPLICATION)?.split('|');
 		const now = Date.now();
 		if (last && last[0] === (target ?? '') && now - Number(last[1]) >= 0 && now - Number(last[1]) < RELOAD_LOOP_GUARD_MS) {
 			this._logService.error(`[AnyAgentAccount] not reloading the window again for account ${target ?? 'signed out'}: it was reloaded for the same account less than ${RELOAD_LOOP_GUARD_MS / 1000} s ago (reload loop guard)`);
+			if (target === windowAccount) {
+				setCurrentAnyAgentAccount(target, folder); // CI-199: paths computed from now on use the account's folder
+				markAnyAgentAccountFolderReady();
+			}
 			return;
 		}
 		this._storageService.store(LAST_SWITCH_RELOAD_STORAGE_KEY, `${target ?? ''}|${now}`, StorageScope.APPLICATION, StorageTarget.MACHINE);
 		this._reloading = true;
-		this._logService.info(`[AnyAgentAccount] the account of this window changed (${windowAccount ?? 'signed out'} -> ${target ?? 'signed out'}): reloading the window`);
+		this._logService.info(target === windowAccount
+			? `[AnyAgentAccount] the account folder of this window changed (${windowFolder} -> ${folder}): reloading the window`
+			: `[AnyAgentAccount] the account of this window changed (${windowAccount ?? 'signed out'} -> ${target ?? 'signed out'}): reloading the window`);
 		await this._storageService.flush();
+		if (target === windowAccount) {
+			// CI-199: the same account, only its folder got its readable name: nothing of another account is open, so the
+			// editors and terminals stay (they come back after the reload)
+			setCurrentAnyAgentAccount(target, folder);
+			await this._hostService.reload();
+			return;
+		}
 		// CI-187: everything of the previous account is closed before the new account loads: its editors (they must not
 		// come back in the new window), its terminals (they would be reconnected after the reload). The chat panel, running
 		// workflows and schedules live in this window and end with it; while the switch runs, AnyAgent data writes of the
@@ -142,7 +177,7 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 				// already gone
 			}
 		}
-		setCurrentAnyAgentAccount(target);
+		setCurrentAnyAgentAccount(target, folder);
 		await this._hostService.reload();
 	}
 
