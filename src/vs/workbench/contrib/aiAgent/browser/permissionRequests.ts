@@ -7,7 +7,8 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
+import { INotificationHandle, INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { IPermissionAnswer, IPermissionRequest } from '../common/permissionRequest.js';
 
 /*
@@ -51,6 +52,7 @@ class PermissionRequests {
 			return false;
 		}
 		this.pending.delete(id);
+		drawnViews.delete(id);
 		p.resolve(a);
 		this._onDidChange.fire(p.request);
 		return true;
@@ -87,6 +89,12 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 		role: 'group', 'aria-label': 'Permission request', 'data-request-id': r.id, 'data-kind': r.kind, 'data-missing': r.missing,
 		style: 'display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin: 6px 0; border: 1px solid var(--vscode-editorWarning-foreground, #cca700); border-radius: 4px; background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); font-size: 12.5px; min-width: 0;'
 	}));
+	let views = drawnViews.get(r.id);
+	if (!views) {
+		views = new Set();
+		drawnViews.set(r.id, views);
+	}
+	views.add(box);
 	const head = append(box, $('div.anyagent-permission-request-title', { style: 'display: flex; align-items: center; gap: 6px; font-weight: 600;' }));
 	append(head, $(`span${ThemeIcon.asCSSSelector(Codicon.shield)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #cca700);' }));
 	append(head, $('span', undefined, 'Permission needed'));
@@ -135,20 +143,64 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	return box;
 }
 
+/** CI-202: the request views drawn so far, by request id (until the request is answered). */
+const drawnViews = new Map<string, Set<HTMLElement>>();
+
+/** CI-202: whether a request view of this request is on screen (a card on a ticket page or in node settings). */
+export function isRequestVisible(id: string): boolean {
+	// (the views are dropped when the request is answered)
+	return [...(drawnViews.get(id) ?? [])].some(el => el.isConnected && el.getClientRects().length > 0);
+}
+
 /**
- * CI-202: an AI Agent card's request: shown on the card (aiAgentLiveRuns) and as a notification with the same answers,
- * so a run started by a workflow with nobody looking at the card still reaches the user. Waits for the first click.
+ * CI-202: an AI Agent card's request: shown on the card (aiAgentLiveRuns) and, only while the card's request is not in
+ * view (no editor shows that card, or the window is not focused), as a notification with the same answers, so a run
+ * started by a workflow with nobody looking at the card still reaches the user. An answer in one place removes the
+ * other. Waits for the first click.
  */
-export function askCardPermission(notifications: INotificationService | undefined, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
+export function askCardPermission(notifications: INotificationService | undefined, request: IPermissionRequest, token: CancellationToken, checkEveryMs = 1500): Promise<IPermissionAnswer> {
 	const answered = permissionRequests.ask(request, token);
-	if (notifications) {
-		const answer = (a: IPermissionAnswer) => () => permissionRequests.answer(request.id, a);
-		const handle = notifications.prompt(Severity.Warning, `${request.sentence} The run waits for your answer.`, [
-			{ label: 'Allow once', run: answer({ answer: 'once' }) },
-			{ label: request.alwaysLabel, run: answer({ answer: 'always' }) },
-			{ label: 'Don\'t allow', run: answer({ answer: 'deny' }) }
-		], { sticky: true, priority: NotificationPriority.URGENT });
-		void answered.finally(() => handle.close());
+	if (!notifications) {
+		return answered;
 	}
+	let handle: INotificationHandle | undefined;
+	/** the user closed the notification without answering: not shown again (the card still shows the request) */
+	let dismissed = false;
+	const answer = (a: IPermissionAnswer) => () => permissionRequests.answer(request.id, a);
+	const update = () => {
+		if (!permissionRequests.isWaiting(request.id)) {
+			return;
+		}
+		const seen = isRequestVisible(request.id) && mainWindow.document.hasFocus();
+		if (!seen && !handle && !dismissed) {
+			handle = notifications.prompt(Severity.Warning, `${request.sentence} The run waits for your answer.`, [
+				{ label: 'Allow once', run: answer({ answer: 'once' }) },
+				{ label: 'Always allow', run: answer({ answer: 'always' }) },
+				{ label: 'Don\'t allow', run: answer({ answer: 'deny' }) }
+			], { sticky: true, priority: NotificationPriority.URGENT });
+			const h = handle;
+			const closed = h.onDidClose(() => {
+				closed.dispose();
+				if (handle === h) {
+					handle = undefined;
+					dismissed = true;
+				}
+			});
+		} else if (seen && handle) {
+			const h = handle;
+			handle = undefined;
+			h.close();
+		}
+	};
+	// the card draws the request first; then the notification only when it is not in view
+	const timer = mainWindow.setInterval(update, checkEveryMs);
+	const first = mainWindow.setTimeout(update, Math.min(800, checkEveryMs));
+	void answered.finally(() => {
+		drawnViews.delete(request.id);
+		mainWindow.clearInterval(timer);
+		mainWindow.clearTimeout(first);
+		handle?.close();
+		handle = undefined;
+	});
 	return answered;
 }

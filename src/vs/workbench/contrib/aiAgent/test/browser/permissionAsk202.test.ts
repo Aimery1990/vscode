@@ -18,7 +18,8 @@ import { smallestGuardGrant } from '../../common/aiAgentGuard.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS } from '../../common/aiAgentToolGroups.js';
 import { centralModeOf } from '../../browser/codingToolsService.js';
 import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
-import { permissionRequests, renderPermissionRequest } from '../../browser/permissionRequests.js';
+import { askCardPermission, isRequestVisible, permissionRequests, renderPermissionRequest } from '../../browser/permissionRequests.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
 
 /*
@@ -160,6 +161,26 @@ suite('CI-202 read files by default, ask and go on', () => {
 		buttons[0].click();
 		assert.strictEqual(got.length, 1, 'answered once only');
 		assert.ok(buttons.every(b => b.disabled));
+	});
+
+	test('card request: the notification only while the request is not in view; an answer closes it', async () => {
+		const r = buildPermissionRequest({ id: 'n1', key: 'k-n', asker: 'card', who: 'AI Agent "R"', refusal: refusal('folder', '/repo'), tool: 'anyagent_read_file', args: { path: '/repo/a.md' } });
+		const host = document.createElement('div');
+		renderPermissionRequest(host, r, () => { });
+		assert.strictEqual(isRequestVisible('n1'), false, 'not in the document');
+		document.body.appendChild(host);
+		assert.strictEqual(isRequestVisible('n1'), true, 'shown');
+		host.remove();
+		const shown: string[] = [];
+		let closed = 0;
+		const notifications = { prompt: (_s: unknown, message: string) => { shown.push(message); return { close: () => { closed++; }, onDidClose: () => ({ dispose: () => { } }) }; } } as unknown as INotificationService;
+		const p = askCardPermission(notifications, r, CancellationToken.None, 20);
+		await new Promise(res => setTimeout(res, 120));
+		assert.strictEqual(shown.length, 1, 'shown once while nobody sees the card');
+		assert.match(shown[0], /The run waits for your answer/);
+		permissionRequests.answer('n1', { answer: 'once' });
+		assert.deepStrictEqual(await p, { answer: 'once' });
+		assert.strictEqual(closed, 1, 'answered: the notification is closed');
 	});
 
 	test('the card guard names the smallest grant from the arguments (Change templates for an existing template; scope)', async () => {
