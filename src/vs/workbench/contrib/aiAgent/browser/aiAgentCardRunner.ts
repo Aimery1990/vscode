@@ -124,6 +124,8 @@ export interface IAiAgentCardRunInput {
 	readonly contextCards: readonly { readonly label: string; readonly value: string }[];
 	/** CI-197: "Read memory" is ticked: the memory list of the user and the workspace (the Agent Central block); undefined when not. */
 	readonly memoryBlock?: string;
+	/** CI-199: the instruction.md of the workspace and of the ticket (common/instructionFiles.ts); undefined / '' when none. */
+	readonly instructionFiles?: string;
 	readonly chainTicketIds: readonly string[];
 	/** Keys of the AI Agent cards running this one (outermost first). */
 	readonly agentFramesOnChain: readonly string[];
@@ -144,7 +146,7 @@ const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
 export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool call or script over many reasoning turns, and stop as soon as the goal is met.';
 
 /** The card's system prompt (not the Agent Central one). */
-export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string): string {
+export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock' | 'instructionFiles'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string): string {
 	const c = input.config;
 	const uses = new Map(AGENT_TOOLS.map(t => [t.id, t.use]));
 	const lines: string[] = [];
@@ -213,6 +215,10 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 		lines.push(`Final answer format: JSON. When you are done, call the tool ${SUBMIT_FINAL_ANSWER_TOOL} once with {"answer": <your JSON answer>}${c.agentAnswerSchema.trim() ? `; the answer must match this JSON Schema:\n${c.agentAnswerSchema.trim()}\n` : '. '}If the answer is not accepted, the result says why: fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`);
 	} else {
 		lines.push('Final answer format: plain text (Markdown allowed). Keep it to what the goal asks for.');
+	}
+	if (input.instructionFiles) {
+		// CI-199: the workspace's and the ticket's .agents/instruction.md (written by AnyAgent for the AI)
+		lines.push(input.instructionFiles);
 	}
 	if (input.memoryBlock) {
 		// CI-197: only with "Read memory" ticked (the read tools come with it; writing needs "Change memory")

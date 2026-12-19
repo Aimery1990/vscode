@@ -64,6 +64,7 @@ import { aiAgentAllowedFolders, buildAiAgentTicketValue, effectiveAiAgentConfig,
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
@@ -6776,6 +6777,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				contextCards,
 				// CI-197: "Read memory" ticked: the memory list of the user and the workspace (the Agent Central block)
 				memoryBlock: aiAgentReadsMemory(config.agentTools) ? await this._aiAgentMemoryBlock(config.agentTools, wsCode, wsUri) : undefined,
+				// CI-199: the instruction.md of the workspace and of the ticket
+				instructionFiles: instructionFilesBlock(await readInstructionFiles(async p => (await this.fileService.readFile(URI.file(p))).value.toString(), wsFolder, where.ticket?.folder.fsPath)),
 				chainTicketIds: callChainTicketIds(frames),
 				agentFramesOnChain: callChainAiAgentKeys(frames),
 				token: cts.token,

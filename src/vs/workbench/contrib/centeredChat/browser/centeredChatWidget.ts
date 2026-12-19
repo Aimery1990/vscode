@@ -76,6 +76,7 @@ import { AgentFocusTracker } from './agentFocusTracker.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService, IMemoryChange, IMemoryChatSource, MEMORY_TOOL_IDS, MEMORY_WRITE_TOOL_ID } from '../common/agentMemory.js';
+import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
 import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, splitDataUrl } from '../common/agentCentralAttachments.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
@@ -4430,6 +4431,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		} catch (err) {
 			console.warn('Failed to retrieve dynamic workspaces for system prompt:', err);
 		}
+		// CI-199: the instruction.md of the focused workspace (and of the ticket the chat works on)
+		prompt += await this.instructionFilesPromptBlock(web);
 		prompt += await this.memoryPromptBlock(web);
 		if (web) {
 			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
@@ -4458,6 +4461,28 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			prompt += `\n\n${this.pendingFocusPrompt}`;
 		}
 		return prompt;
+	}
+
+	/**
+	 * CI-199: the `.agents/instruction.md` of the workspace Agent Central is focused on (the ticket's workspace, else the
+	 * current one) and, when the chat works on a ticket, of that ticket. Empty when there are none.
+	 */
+	private async instructionFilesPromptBlock(web: boolean): Promise<string> {
+		try {
+			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+			const ws = await memory.resolveWorkspace(web ? undefined : this.ticketFocus?.workspaceId);
+			let ticketFolder: string | undefined;
+			if (!web && this.ticketFocus && this.ticketFocusEntityUri) {
+				const uri = URI.parse(this.ticketFocusEntityUri);
+				ticketFolder = (uri.path.endsWith('.md') ? URI.joinPath(uri, '..', /\/\.agents\/[^/]+\.md$/.test(uri.path) ? '..' : '.') : uri).fsPath;
+			}
+			const files = await readInstructionFiles(async p => (await this.fileService.readFile(URI.file(p))).value.toString(), ws.ok ? ws.target.folder.fsPath : undefined, ticketFolder);
+			const block = instructionFilesBlock(files);
+			return block ? `\n\n${block}` : '';
+		} catch (err) {
+			console.warn('Failed to read the instruction files for the system prompt:', err);
+			return '';
+		}
 	}
 
 	/**
