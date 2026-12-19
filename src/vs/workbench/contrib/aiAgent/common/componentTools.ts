@@ -39,7 +39,8 @@ export const COMPONENT_TOOL_DEFS: readonly IComponentToolDef[] = [
 		inputSchema: { type: 'object', properties: { type: { type: 'string', description: 'The component type, e.g. "shell", "http_request", "python".' } }, required: ['type'] }
 	},
 	{
-		id: RUN_COMPONENT_TOOL, displayName: 'Run Component', permissions: ['components.run'],
+		// CI-202: also with "Read tickets": the read-only components (Get Ticket(s), Get Outputs, AI Prompt, HTTP GET) need no "Run components"
+		id: RUN_COMPONENT_TOOL, displayName: 'Run Component', permissions: ['components.run', 'tickets.read'],
 		description: 'Runs ONE component directly, with the same runtime as a card in a workflow node, without creating a ticket. Returns its output, log and status. config = the component\'s settings (see anyagent_get_component_spec); inputs = values for the {variables} in it. Credentials only by reference ({{credential:Title/item}}), never values. Its own timeout applies. Use a ticket instead when the user may want to see or rerun the result.',
 		use: 'Run one component (Shell, Python, HTTP Request, Git, SSH, AI Prompt, ...) once, without a ticket; returns its output.',
 		inputSchema: {
@@ -66,6 +67,8 @@ export type ComponentRunPolicy =
 		readonly runnable: true;
 		/** Permissions needed besides "Run components" (all of them). */
 		readonly needs: readonly string[];
+		/** CI-202: it only reads (tickets, outputs, a GET request, an AI answer): "Run components" is not needed. */
+		readonly readOnly?: boolean;
 		/** Settings that name folders: resolved inside the allowed folders. */
 		readonly folderKeys?: readonly string[];
 	};
@@ -95,14 +98,21 @@ export function componentRunPolicy(type: string, config: Readonly<Record<string,
 		case 'browser': return { runnable: true, needs: ['web.request'] };
 		case 'http_request': {
 			const method = String(config.httpMethod ?? 'GET').trim().toUpperCase() || 'GET';
-			return { runnable: true, needs: method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? [] : ['web.request'] };
+			const reads = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+			return { runnable: true, needs: reads ? [] : ['web.request'], ...(reads ? { readOnly: true } : {}) };
 		}
-		case 'prompt': case 'tts': return { runnable: true, needs: [] };
+		case 'prompt': return { runnable: true, needs: [], readOnly: true };
+		case 'tts': return { runnable: true, needs: [] };
 		case 'create_tickets': return { runnable: true, needs: ['tickets.create'] };
 		case 'run_tickets': return { runnable: true, needs: ['tickets.run'] };
-		case 'get_outputs': case 'get_ticket': case 'get_tickets': return { runnable: true, needs: ['tickets.read'] };
+		case 'get_outputs': case 'get_ticket': case 'get_tickets': return { runnable: true, needs: ['tickets.read'], readOnly: true };
 		default: return { runnable: false, why: `"${type}" is not a component type (anyagent_list_components lists them)` };
 	}
+}
+
+/** CI-202: every permission a run needs: "Run components" (not for a read-only component) and its own. */
+export function componentRunNeeds(p: ComponentRunPolicy): string[] {
+	return p.runnable ? [...(p.readOnly ? [] : ['components.run']), ...p.needs] : [];
 }
 
 /** Plain words for a permission in a refusal ("Run commands"). */
@@ -142,7 +152,7 @@ export function componentReadsFilesOnly(type: string, config: Readonly<Record<st
 	if (t === 'python') {
 		const code = String(config.pythonCode ?? config.pythonScript ?? '');
 		const reads = /\bopen\s*\(|\.read_text\s*\(|\.read_bytes\s*\(|\bos\.listdir\s*\(|\bos\.walk\s*\(|\bglob\.glob\s*\(|\.iterdir\s*\(|\.rglob\s*\(/.test(code);
-		const writes = /\bopen\s*\([^)]*['"][^'"]*[wax+][^'"]*['"]|\.write(_text|_bytes)?\s*\(|\bsubprocess\b|\bos\.(system|popen|remove|unlink|rename|replace|makedirs|mkdir|rmdir)\b|\bshutil\b|\brequests\b|\burllib\b|\bsocket\b/.test(code);
+		const writes = /\bopen\s*\([^,)]*,\s*(?:mode\s*=\s*)?['"][rbt]*[wax+]|\.write(_text|_bytes)?\s*\(|\bsubprocess\b|\bos\.(system|popen|remove|unlink|rename|replace|makedirs|mkdir|rmdir)\b|\bshutil\b|\brequests\b|\burllib\b|\bsocket\b/.test(code);
 		return reads && !writes;
 	}
 	return false;
@@ -161,7 +171,7 @@ export function componentRunMissingPermission(type: string, config: Readonly<Rec
 	if (permissions.includes('components.run') && !permissions.includes('commands.run') && p.needs.includes('commands.run') && componentReadsFilesOnly(type, config)) {
 		return permissions.includes('files.read') ? undefined : 'files.read';
 	}
-	return ['components.run', ...p.needs].find(id => !permissions.includes(id));
+	return componentRunNeeds(p).find(id => !permissions.includes(id));
 }
 
 /** The refusal of a run, or undefined when `permissions` allow it. */
@@ -176,7 +186,7 @@ export function componentRunProblem(type: string, config: Readonly<Record<string
 			? `Not run: ${who} may not read files with the ${type} component, and does not need to: use anyagent_read_file, anyagent_list_files or anyagent_search_files to read, list or search files ("Run commands" is not allowed and is not needed for reading).`
 			: `Not run: ${who} may not read files. Reading a file needs "Read files" (then anyagent_read_file, anyagent_list_files and anyagent_search_files), not the ${type} component and not "Run commands". Do not use Shell, Python or other components to read files.`;
 	}
-	const missing = ['components.run', ...p.needs].filter(id => !permissions.includes(id));
+	const missing = componentRunNeeds(p).filter(id => !permissions.includes(id));
 	if (missing.length) {
 		const what = type === 'http_request' && missing.includes('web.request') ? ` (a ${String(config.httpMethod ?? '').toUpperCase()} request can change things on the web server)` : '';
 		return `Not run: ${who} may not run the ${type} component${what}: ${missing.map(m => PERMISSION_WORDS[m] ?? m).join(' and ')} ${missing.length === 1 ? 'is' : 'are'} not allowed.`;

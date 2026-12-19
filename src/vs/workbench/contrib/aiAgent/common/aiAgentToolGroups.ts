@@ -93,7 +93,7 @@ const PERMISSION_DEFS: readonly Omit<IAiAgentPermission, 'tools'>[] = [
 		id: 'workspaces.add', subject: 'workspaces', action: 'add', label: 'Add workspaces', changes: true, scoped: false,
 		help: 'The agent can create a new workspace, or add an existing workspace folder to the Workspaces pane.'
 	},
-	// CI-188 (ANYAG-0829): files of the allowed folders ("Folders the agent may use") and commands; all off by default
+	// CI-188 (ANYAG-0829): files of the allowed folders ("Folders the agent may use") and commands; CI-202: Read files on by default, the rest off
 	{
 		id: 'files.read', subject: 'files', action: 'read', label: 'Read files', changes: false, scoped: false,
 		help: 'The agent can list, read and search the files in the folders it may use. Files that likely hold secrets (.env, keys) are never read.'
@@ -147,8 +147,9 @@ export const AI_AGENT_PERMISSION_IDS: readonly AiAgentPermissionId[] = AI_AGENT_
  * A card that stores no agentTools gets this default too (the user's decision: it widens what such older cards may do).
  * CI-197 (ANYAG-0860): and read memory (the one memory control of the card; the old "Use workspace memory" switch was on
  * by default). Change memory stays off.
+ * CI-202 (ANYAG-0873): and read files (list, read, search in "Folders the agent may use"; secret files never).
  */
-export const DEFAULT_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'memory.read'];
+export const DEFAULT_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'files.read', 'memory.read'];
 
 /** The grid of the settings: rows and columns (a cell without a permission stays empty). */
 export const AI_AGENT_GRID_ROWS: readonly { readonly subject: AiAgentSubject; readonly label: string }[] = [

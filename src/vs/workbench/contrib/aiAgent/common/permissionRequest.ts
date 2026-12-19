@@ -28,8 +28,8 @@ export interface IPermissionRequest {
 	readonly who: string;
 	/** What it wants to do, in plain words: "Read /a/b/notes.md". */
 	readonly action: string;
-	/** folder: a folder to add; permission: a permission to turn on. */
-	readonly kind: 'folder' | 'permission';
+	/** folder: a folder to add; permission: a permission to turn on; scope: an AI Agent card's change scope "Whole workspace". */
+	readonly kind: 'folder' | 'permission' | 'scope';
 	/** permission: its ID (files.read ...); folder: the folder to add (the nearest sensible one). */
 	readonly missing: string;
 	/** permission: its label ("Read files"). */
@@ -140,32 +140,57 @@ export function buildPermissionRequest(o: { readonly id: string; readonly key: s
 	};
 }
 
+/** CI-202: the request of an AI Agent card call that is outside its change scope (needs "Whole workspace"). */
+export function buildScopeRequest(o: { readonly id: string; readonly key: string; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly error: string }): IPermissionRequest {
+	const action = permissionActionText(o.tool, o.args);
+	let argsText: string;
+	try {
+		argsText = JSON.stringify(o.args, undefined, 2);
+	} catch {
+		argsText = String(o.args);
+	}
+	return {
+		id: o.id, key: o.key, asker: 'card', who: o.who, action, kind: 'scope', missing: 'workspace', label: 'Tickets the agent may change: Whole workspace',
+		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. This is outside the tickets it may change, so it needs "Tickets the agent may change" set to "Whole workspace". (${o.error})`,
+		tool: o.tool, args: argsText,
+		alwaysLabel: 'Always allow: whole workspace',
+		alwaysTitle: 'Set "Tickets the agent may change" to "Whole workspace" on this card',
+		offerAll: false
+	};
+}
+
 /** CI-202: what Always allow sets for Agent Central (its setting), for the tooltip. */
 function centralAlwaysTitle(permission: string): string {
 	switch (permission) {
 		case 'files.read': return 'Set "Agent Central: Files and Commands" to read';
 		case 'ssh.run': return 'Turn on "Agent Central: SSH Components"';
 		case 'web.request': return 'Turn on "Agent Central: Web Requests"';
-		default: return 'Set "Agent Central: Files and Commands" to full (create, change and delete files and run commands in its folders)';
+		default: return `Add "${permissionById(permission)?.label ?? permission}" to "Agent Central: Also Allowed" in Settings (only this; nothing else is turned on)`;
 	}
 }
 
 /** CI-202: the settings Always allow changes for Agent Central's permission (undefined: nothing to set). */
-export function centralSettingForPermission(permission: string): { readonly key: 'filesAndCommands'; readonly value: 'read' | 'full' } | { readonly key: 'sshComponents' | 'webRequests'; readonly value: true } | undefined {
+export function centralSettingForPermission(permission: string): { readonly key: 'filesAndCommands'; readonly value: 'read' } | { readonly key: 'alsoAllowed'; readonly value: string } | { readonly key: 'sshComponents' | 'webRequests'; readonly value: true } | undefined {
 	switch (permission) {
 		case 'files.read': return { key: 'filesAndCommands', value: 'read' };
-		case 'files.create': case 'files.change': case 'files.delete': case 'commands.run': return { key: 'filesAndCommands', value: 'full' };
+		// CI-202 (C1): one action at a time (writing a file does not turn on commands)
+		case 'files.create': case 'files.change': case 'files.delete': case 'commands.run': return { key: 'alsoAllowed', value: permission };
 		case 'ssh.run': return { key: 'sshComponents', value: true };
 		case 'web.request': return { key: 'webRequests', value: true };
 		default: return undefined;
 	}
 }
 
+/** CI-202: what a request needs, in words ("the folder /a/b", "\"Read files\""). */
+export function needsWords(r: Pick<IPermissionRequest, 'kind' | 'missing' | 'label'>): string {
+	return r.kind === 'folder' ? `the folder ${r.missing}` : `"${r.label ?? r.missing}"`;
+}
+
 /** CI-202: the tool result the model gets when the user said no: go on without it, never another way. */
 export function deniedResultText(r: IPermissionRequest): string {
 	return JSON.stringify({
 		success: false,
-		error: `Not run: the user did not allow this (${r.action}; it needs ${r.kind === 'folder' ? `the folder ${r.missing}` : `"${r.label}"`}).`,
+		error: `Not run: the user did not allow this (${r.action}; it needs ${needsWords(r)}).`,
 		user_answer: 'not allowed',
 		what_to_do: 'Go on with the rest of the task without it. Do not try it another way (other tools, Shell, Python or other components) and do not ask for it again in this run. At the end, say what you could not do because of it.'
 	}, undefined, 2);
@@ -208,6 +233,9 @@ export async function nearestProjectFolder(folder: string, hasGit: (dir: string)
  * commands" for that one call.
  */
 export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] }>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'tool'>, args: Readonly<Record<string, unknown>>): T {
+	if (r.kind === 'scope') {
+		return ctx;
+	}
 	if (r.kind === 'folder') {
 		return ctx.allowedFolders.includes(r.missing) ? ctx : { ...ctx, allowedFolders: [...ctx.allowedFolders, r.missing] };
 	}

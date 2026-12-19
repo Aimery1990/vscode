@@ -278,7 +278,7 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 	// CI-190: the folder the user would add (a file's folder; a folder / cwd itself)
 	const folderOf = (full: string) => what === 'path' ? p.dirname(full) : full;
 	if (ctx.allowedFolders.length === 0) {
-		const error = `${ctx.who} has no allowed folders, so it cannot use files or run commands. Add a folder under ${ctx.whereToAdd}.`;
+		const error = `${ctx.who} has no folders it may use yet, so it cannot use this path.`;
 		const missing = text ? (p.isAbsolute(text) ? folderOf(p.normalize(text)) : text) : 'a folder';
 		return { error, refusal: { kind: 'folder', missing, whereToAdd: ctx.whereToAdd, error } };
 	}
@@ -293,7 +293,7 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 	}
 	const named = ctx.allowedFolders.map(f => `"${f}"`).join(', ');
 	const outside = (): IPathRefusal => {
-		const error = `Refused: "${text}" is outside the folders ${ctx.who} may use (${named}). Use a path inside them, or add the folder under ${ctx.whereToAdd}.`;
+		const error = `Refused: "${text}" is outside the folders ${ctx.who} may use (${named}).`;
 		return { error, refusal: { kind: 'folder', missing: folderOf(requested), whereToAdd: ctx.whereToAdd, error } };
 	};
 	if (isLikelySecretPath(requested)) {

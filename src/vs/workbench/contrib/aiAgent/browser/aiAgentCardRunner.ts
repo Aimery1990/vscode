@@ -6,22 +6,22 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { AGENT_TOOLS } from '../common/agentToolRegistry.js';
-import { AGENT_WORK_GUIDE, isComponentTool } from '../common/componentTools.js';
+import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
-import { codingGuidance, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
+import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
 import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, tokensTowardLimit } from '../common/agentLongRun.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun } from './codingToolsService.js';
-import { aiAgentStartProblem, checkAiAgentToolCall, withOwnWorkspace } from '../common/aiAgentGuard.js';
+import { aiAgentStartProblem, checkAiAgentToolCall, IAiAgentGuardContext, smallestGuardGrant, withGuardGrant, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
-import { AI_AGENT_PERMISSIONS, allowedToolIds, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
-import { buildPermissionRequest, IPermissionAnswer, IPermissionRequest, permissionAnswerWords, runAskingPermission } from '../common/permissionRequest.js';
+import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
+import { ASK_PERMISSION_GUIDANCE, buildPermissionRequest, buildScopeRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, needsWords, permissionAnswerWords, runAskingPermission, unansweredResultText } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
@@ -212,6 +212,8 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	if (toolIds.some(isCodingTool)) {
 		// CI-188: how to write code with the file and command tools, and in which folders
 		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools }));
+		// CI-202: what is not ticked is asked for when the call is made (never worked around)
+		lines.push(ASK_PERMISSION_GUIDANCE);
 		if (projectOverview) {
 			// CI-192: what the folders hold, given up front (the same bytes run to run while the files are the same)
 			lines.push(projectOverview);
@@ -311,6 +313,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			return record;
 		}
 		const allowed = allowedToolIds(c.agentTools);
+		if (deps.askPermission && deps.coding) {
+			// CI-202: the file, command and component tools are given; a call that needs more than is ticked asks the user
+			[...CODING_TOOL_DEFS.map(t => t.id), RUN_COMPONENT_TOOL].forEach(id => allowed.add(id));
+		}
 		// CI-193: anyagent_explore is given below, only when the model is chosen automatically
 		const toolData = [...allowed].filter(id => id !== EXPLORE_TOOL).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
 		const tools: IAgentLoopTool[] = toolData.map(t => ({ name: t.id, description: t.modelDescription || t.userDescription || t.displayName, inputSchema: t.inputSchema || { type: 'object', properties: {} } }));
@@ -390,7 +396,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			schemaProblem = undefined;
 			return undefined;
 		};
-		const guardCtx = {
+		let guardCtx: IAiAgentGuardContext = {
 			permissions: c.agentTools,
 			scope: c.agentScope,
 			cardLabel: input.cardLabel,
@@ -421,6 +427,23 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		let componentCount = 0;
 		const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
 		const shownPath = (p: string) => firstFolder && (p.startsWith(`${firstFolder}/`) || p.startsWith(`${firstFolder}\\`)) ? p.slice(firstFolder.length + 1) : p;
+		/** CI-202: shows a permission request on the card ("Waiting for your permission") and waits for the click. */
+		const askOnCard = async (request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> => {
+			live.permissionRequest = request;
+			input.onProgress?.(`Step ${live.step} · Waiting for your permission`);
+			changed();
+			let a: IPermissionAnswer = { answer: 'cancelled' };
+			try {
+				a = deps.askPermission ? await deps.askPermission(request, token) : a;
+				return a;
+			} finally {
+				live.permissionRequest = undefined;
+				const note = `Permission: ${request.action} (needs ${needsWords(request)}): ${permissionAnswerWords(a)}.`;
+				live.notices.push(note);
+				trace.push({ step: live.step, kind: 'notice', text: note });
+				changed();
+			}
+		};
 		const runCoding = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
 			if (!deps.coding) {
 				return { text: JSON.stringify({ success: false, error: `${call.name} cannot run here (files and commands are only available in the desktop app).` }), isError: true };
@@ -438,23 +461,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					id: generateUuid(), key: input.cardKey, asker: 'card', who: `AI Agent "${input.cardLabel || 'AI Agent'}"`, refusal, tool: call.name, args: call.args,
 					folder: refusal.kind === 'folder' && coding.suggestFolder ? await coding.suggestFolder(refusal.missing) : undefined
 				}),
-				ask: async request => {
-					live.permissionRequest = request;
-					input.onProgress?.(`Step ${live.step} · Waiting for your permission`);
-					changed();
-					try {
-						return await ask(request, token);
-					} finally {
-						live.permissionRequest = undefined;
-						changed();
-					}
-				},
-				persist: async request => { await deps.persistGrant?.(request); },
-				onAnswer: (request, a) => {
-					const note = `Permission: ${request.action} (needs ${request.kind === 'folder' ? `the folder ${request.missing}` : `"${request.label}"`}): ${permissionAnswerWords(a)}.`;
-					live.notices.push(note);
-					trace.push({ step: live.step, kind: 'notice', text: note });
-				}
+				ask: request => askOnCard(request, token),
+				persist: async request => { await deps.persistGrant?.(request); }
 			}) : await coding.run(call.name, call.args, token);
 			if (r.file) {
 				if (!filesBefore.has(r.file.path)) {
@@ -599,7 +607,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL || accessStopped) {
 				return outcome;
 			}
-			const refusal: IAccessRefusal | undefined = parseAccessRefusal(outcome.text);
+			// CI-202: with asking, a refusal is answered by the user (the run goes on); without it (no window) the old stop
+			const refusal: IAccessRefusal | undefined = deps.askPermission ? undefined : parseAccessRefusal(outcome.text);
 			if (access.record(live.step, refusal)) {
 				// the refusals repeat, or the agent goes on after it was told to stop: the run ends (goal not reached)
 				accessStopped = true;
@@ -629,7 +638,32 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				notReached = typeof call.args.reason === 'string' && call.args.reason.trim() ? call.args.reason.trim() : 'no reason was given';
 				return { text: 'Noted: the card will show that the goal was not reached.', final: true };
 			}
-			const refused = await checkAiAgentToolCall(guardCtx, call.name, call.args);
+			let refused = await checkAiAgentToolCall(guardCtx, call.name, call.args);
+			// the context this call runs with (CI-202: Allow once widens it for this call only)
+			let callCtx = guardCtx;
+			if (refused && deps.askPermission && refused === notAllowedToolText(call.name) && (isCodingTool(call.name) || call.name === RUN_COMPONENT_TOOL)) {
+				// CI-202: files, commands and components check the permission the call needs themselves (from its
+				// arguments: changing an existing file is "Change files") and ask the user for it
+				refused = undefined;
+			}
+			const grant = refused && deps.askPermission ? await smallestGuardGrant(guardCtx, call.name, call.args) : undefined;
+			if (refused && grant && deps.askPermission) {
+				// CI-202 (ANYAG-0873): ask the user, then run this same call (or go on without it)
+				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
+				const request = grant.kind === 'scope'
+					? buildScopeRequest({ id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused })
+					: buildPermissionRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: call.args, refusal: { kind: 'permission', missing: grant.permission, label: permissionById(grant.permission)?.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: refused } });
+				const a = await askOnCard(request, token);
+				if (a.answer === 'deny' || a.answer === 'cancelled') {
+					return { text: a.answer === 'deny' ? deniedResultText(request) : unansweredResultText(request), isError: true };
+				}
+				if (a.answer === 'always') {
+					await deps.persistGrant?.(request);
+					guardCtx = withGuardGrant(guardCtx, grant);
+				}
+				callCtx = withGuardGrant(guardCtx, grant);
+				refused = undefined;
+			}
 			if (refused) {
 				// CI-190: a tool whose permission is not ticked: what is missing, where to tick it, and to stop
 				const perm = refused === notAllowedToolText(call.name) ? permissionsOfTool(call.name)[0] : undefined;
@@ -660,13 +694,13 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				return runCoding(call, token);
 			}
 			// CI-167: its own workspace when the model left it out (without "Use other workspaces")
-			let parameters = withOwnWorkspace(guardCtx, call.name, call.args, schemaProps.get(call.name) ?? []);
+			let parameters = withOwnWorkspace(callCtx, call.name, call.args, schemaProps.get(call.name) ?? []);
 			if (call.name === 'anyagent_resume_workflow_step') {
 				// CI-145: a button press is written to the Work Log as this agent's
 				parameters = { ...parameters, [AI_CALLER_PARAM]: `AI Agent "${input.cardLabel || 'AI Agent'}"` };
 			}
 			// CI-164: anyagent_edit_workflow adds missing Inputs to templates only with the "Change templates" permission
-			parameters = withAiAgentTemplatePermission(call.name, parameters, guardCtx.permissions.includes('templates.change'));
+			parameters = withAiAgentTemplatePermission(call.name, parameters, callCtx.permissions.includes('templates.change'));
 			if (isTemplateChangeTool(call.name)) {
 				// CI-141: templates of its own workspace; the designer is not opened during a run
 				parameters = { ...parameters, ...(parameters.workspace_id === undefined && input.workspace?.code ? { workspace_id: input.workspace.code } : {}), ...(call.name === 'anyagent_generate_custom_module' && parameters.auto_open === undefined ? { auto_open: false } : {}) };

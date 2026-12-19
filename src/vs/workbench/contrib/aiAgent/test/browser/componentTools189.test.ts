@@ -39,6 +39,8 @@ suite('CI-189 components as tools, one tool list', () => {
 		}
 		assert.deepStrictEqual([...allowedToolIds(['memory.read'])].sort(), ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_search_chat_history']);
 		assert.deepStrictEqual([...allowedToolIds(['components.run'])].sort(), ['anyagent_get_component_spec', 'anyagent_list_components', 'anyagent_run_component']);
+		// CI-202: Read tickets also gives anyagent_run_component (for the read-only components)
+		assert.ok(allowedToolIds(['tickets.read']).has('anyagent_run_component'));
 	});
 
 	test('grid rows: Memory (Read, Change), Components (Run), Remote computers (SSH), Web requests', () => {
@@ -64,7 +66,12 @@ suite('CI-189 components as tools, one tool list', () => {
 		assert.strictEqual(componentRunProblem('http_request', { httpMethod: 'POST' }, [...base, 'web.request'], 'x'), undefined);
 		assert.match(componentRunProblem('browser', {}, base, 'x')!, /"Web requests"/);
 		assert.match(componentRunProblem('shell', {}, base, 'x')!, /"Run commands" is not allowed/);
-		assert.match(componentRunProblem('prompt', {}, [], 'x')!, /"Run components" is not allowed/);
+		// CI-202: read-only components (AI Prompt, HTTP GET, Get Ticket(s) / Outputs) need no "Run components"
+		assert.strictEqual(componentRunProblem('prompt', {}, [], 'x'), undefined);
+		assert.strictEqual(componentRunProblem('http_request', { httpMethod: 'GET' }, [], 'x'), undefined);
+		assert.match(componentRunProblem('get_tickets', {}, [], 'x')!, /"Read tickets" is not allowed/);
+		assert.strictEqual(componentRunProblem('get_tickets', {}, ['tickets.read'], 'x'), undefined);
+		assert.match(componentRunProblem('tts', {}, [], 'x')!, /"Run components" is not allowed/);
 		assert.match(componentRunProblem('textarea', {}, base, 'x')!, /cannot run directly: it is an input field/);
 		assert.match(componentRunProblem('nope', {}, base, 'x')!, /not a component type/);
 	});

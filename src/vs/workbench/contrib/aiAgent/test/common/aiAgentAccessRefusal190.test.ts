@@ -29,7 +29,7 @@ suite('CI-190 access refusals', () => {
 		const folder = await resolveAllowedPath(posix, card, '/data/in', realpath, 'folder') as IPathRefusal;
 		assert.strictEqual(folder.refusal?.missing, '/data/in', 'a folder argument names the folder itself');
 		const none = await resolveAllowedPath(posix, { ...card, allowedFolders: [] }, '/data/in/x.csv', realpath) as IPathRefusal;
-		assert.match(none.error, /has no allowed folders/);
+		assert.match(none.error, /has no folders it may use yet/);
 		assert.strictEqual(none.refusal?.missing, '/data/in');
 		const secret = await resolveAllowedPath(posix, card, '/proj/.env', realpath) as IPathRefusal;
 		assert.match(secret.error, /holds secrets/);

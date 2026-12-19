@@ -22,12 +22,12 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 	const grant = (card: Record<string, unknown>, userSaid?: string, before: readonly string[] = DEFAULT_AI_AGENT_PERMISSIONS) => grantAiAgentPermissions(card, { inWorkflowNode: true, before: [...before] as never, userSaid, now: NOW });
 
 	test('CI-171 defaults and the risk classes', () => {
-		assert.deepStrictEqual([...DEFAULT_AI_AGENT_PERMISSIONS], ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'memory.read']); // CI-197
+		assert.deepStrictEqual([...DEFAULT_AI_AGENT_PERMISSIONS], ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'files.read', 'memory.read']); // CI-197
 		// a card that stores no agentTools gets the new default
-		assert.deepStrictEqual([...effectiveAiAgentConfig({}, {}).agentTools], ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'memory.read']);
-		assert.deepStrictEqual([...LOW_RISK_AI_AGENT_PERMISSIONS], ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'memory.read']);
+		assert.deepStrictEqual([...effectiveAiAgentConfig({}, {}).agentTools], ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'files.read', 'memory.read']);
+		assert.deepStrictEqual([...LOW_RISK_AI_AGENT_PERMISSIONS], ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'memory.read', 'files.read']);
 		// CI-188: files and commands are high-risk too (the AI ticks them only with the user's words)
-		assert.deepStrictEqual(AI_AGENT_PERMISSION_IDS.filter(id => !isLowRiskPermission(id)), ['tickets.delete', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.read', 'files.create', 'files.change', 'files.delete', 'commands.run', 'memory.change', 'components.run', 'ssh.run', 'web.request']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSION_IDS.filter(id => !isLowRiskPermission(id)), ['tickets.delete', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.create', 'files.change', 'files.delete', 'commands.run', 'memory.change', 'components.run', 'ssh.run', 'web.request']);
 		assert.deepStrictEqual([...ASK_USER_FIRST_PERMISSIONS], ['workspaces.read', 'workspaces.add']);
 		// in a node a card without scope already works on the whole workspace: a new card that creates tickets has no warning
 		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: 'Create a doc ticket and run it.' }, true, 'AI Agent', undefined, { needs: [{ permission: 'tickets.create', because: 'Create a doc ticket' }] }), undefined);
@@ -106,7 +106,7 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		], { newId });
 		assert.ok(r.ok, r.error);
 		const comp = (id: string, k = 0) => (r.data!.nodes.find(x => x.id === id)!.pipeline as { component: Record<string, unknown> }[])[k].component;
-		assert.deepStrictEqual(comp('make').agentTools, ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.run', 'templates.read', 'memory.read']);
+		assert.deepStrictEqual(comp('make').agentTools, ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.run', 'templates.read', 'files.read', 'memory.read']);
 		assert.strictEqual(comp('make').agentScope, undefined);
 		assert.deepStrictEqual(r.granted!.map(g => [g.node, g.card, g.permission]), [['make', 'Make Doc', 'tickets.change']]);
 		assert.deepStrictEqual(r.notGranted!.map(g => [g.card, g.permission, !!g.askUserNow]), [['Cleaner', 'tickets.delete', false], ['Looker', 'workspaces.read', true]]);

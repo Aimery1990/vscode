@@ -51,7 +51,7 @@ export async function runExplore(host: IExploreHost, rawArgs: Record<string, unk
 		return { outcome: { text: repeated, isError: true }, steps: [] };
 	}
 	if (host.tools.length === 0) {
-		return fail('The helper has no read tool here (reading files is not allowed).');
+		return fail('The helper has no read tool here (reading files needs "Read files").');
 	}
 	const maxSteps = Math.min(args.maxSteps, budget?.stepsLeft ?? args.maxSteps);
 	if (maxSteps < 1) {

@@ -29,7 +29,7 @@ export const CARD_PERMISSIONS_WHERE = '"Tools the agent may use" in the AI Agent
 export const CARD_REFUSAL_ADVICE = 'Stop here. Do not try to reach the goal another way (other tools, commands, components or tickets) and never add folders or permissions yourself: call report_goal_not_reached with what is missing and where the user adds it.';
 
 /** What Agent Central's model is told to do after an access refusal. */
-export const CENTRAL_REFUSAL_ADVICE = 'Stop here and tell the user what is missing and where to add it. Do not try to reach the goal another way (other tools, commands, components or tickets) and never change settings to give yourself access.';
+export const CENTRAL_REFUSAL_ADVICE = 'Do not try to reach this another way (other tools, Shell, Python, components or tickets) and never change settings yourself. In the chat AnyAgent asks the user for it when you make the call; if it was not asked, say in one sentence what was not allowed.';
 
 export interface IAccessRefusal {
 	/** folder: a path outside the allowed folders (or no folders at all); permission: a permission that is not ticked. */

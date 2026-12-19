@@ -254,11 +254,11 @@ function permissionWarningText(needs: readonly IAiAgentNeed[], missing: readonly
 
 /**
  * Low-risk permissions: reading, creating, changing and (CI-171, a default now) running tickets; reading, creating and
- * changing templates; reading memory (CI-197, a default now). anyagent_edit_workflow ticks them on an AI Agent card when its goal / rules need them (and sets
+ * changing templates; reading memory (CI-197, a default now); reading files (CI-202, a default now). anyagent_edit_workflow ticks them on an AI Agent card when its goal / rules need them (and sets
  * "Whole workspace" in a workflow node). The others (deleting tickets or templates, other workspaces, adding
  * workspaces) are high-risk: ticked only with the user's own words from the chat (user_said).
  */
-export const LOW_RISK_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'memory.read'];
+export const LOW_RISK_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'memory.read', 'files.read'];
 
 /** CI-171: without the user's words the builder STOPS and asks the user in the chat before it goes on. */
 export const ASK_USER_FIRST_PERMISSIONS: readonly AiAgentPermissionId[] = ['workspaces.read', 'workspaces.add'];

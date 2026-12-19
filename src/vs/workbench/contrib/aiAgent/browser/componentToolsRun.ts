@@ -9,7 +9,7 @@ import { validateComponentConfig } from '../../customModules/common/componentCon
 import { ICodingToolContext, IPathRefusal, IResolvedPath } from '../common/codingTools.js';
 import { permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { permissionById } from '../common/aiAgentToolGroups.js';
-import { componentRunMissingPermission, componentRunPolicy, componentRunProblem, GET_COMPONENT_SPEC_TOOL, LIST_COMPONENTS_TOOL, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
+import { componentRunMissingPermission, componentRunNeeds, componentRunPolicy, componentRunProblem, GET_COMPONENT_SPEC_TOOL, LIST_COMPONENTS_TOOL, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 
 /*
  * CI-189 (ANYAG-0837): the work of anyagent_list_components / get_component_spec / run_component. A component runs
@@ -72,7 +72,7 @@ function cut(value: unknown, max: number): unknown {
 export function listComponents(permissions: readonly string[]): IComponentToolOutcome {
 	const components = getAllComponentSpecs().filter(s => s.ai === 'exposed').map(s => {
 		const p = componentRunPolicy(s.type);
-		const needs = p.runnable ? ['components.run', ...p.needs] : [];
+		const needs = componentRunNeeds(p);
 		return {
 			type: s.type,
 			name: s.displayName,
@@ -101,7 +101,7 @@ export function componentSpec(type: unknown): IComponentToolOutcome {
 		outputs: spec.outputs.map(o => ({ name: o.name, type: o.type, description: o.description })),
 		example: spec.example,
 		notes: spec.notes,
-		run_directly: p.runnable ? `yes (anyagent_run_component; needs ${['components.run', ...p.needs].join(' + ')})` : `no: ${p.why}`
+		run_directly: p.runnable ? `yes (anyagent_run_component; needs ${componentRunNeeds(p).join(' + ') || 'no permission'})` : `no: ${p.why}`
 	});
 }
 

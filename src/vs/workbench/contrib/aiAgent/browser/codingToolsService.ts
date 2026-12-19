@@ -46,6 +46,9 @@ export const ICodingToolsService = createDecorator<ICodingToolsService>('anyagen
 
 /** Agent Central: "Files and commands" (CI-202: default read; off: no file access; full: also changes and commands). */
 export const CENTRAL_CODING_SETTING = 'anyagent.agentCentral.filesAndCommands';
+/** CI-202 (C1): Agent Central: single actions the user always allowed (create / change / delete files, run commands). */
+export const CENTRAL_ALSO_ALLOWED_SETTING = 'anyagent.agentCentral.alsoAllowed';
+export const CENTRAL_ALSO_ALLOWED_IDS: readonly string[] = ['files.create', 'files.change', 'files.delete', 'commands.run'];
 /** Agent Central: folders it may use besides the open workspace folders. */
 export const CENTRAL_CODING_FOLDERS_SETTING = 'anyagent.agentCentral.codingFolders';
 /** CI-189: Agent Central may run SSH components (commands on other computers). Default off. */
@@ -92,17 +95,13 @@ export interface ICodingToolsService {
 	applyCentralAnswer(request: IPermissionRequest, answer: IPermissionAnswer): Promise<void>;
 }
 
-export const CENTRAL_WHERE_TO_ADD = 'Settings > "Agent Central: Coding Folders"';
+/** CI-202: Agent Central asks for a missing folder / permission in the chat (no Settings to open by hand). */
+export const CENTRAL_WHERE_TO_ADD = 'the permission request Agent Central shows in the chat ("Always allow: add folder")';
 
 /** CI-190: where Agent Central gets a permission (its settings; the others it always has). */
 export function centralWhereToAddPermission(permission: string): string {
-	if (permission === 'ssh.run') {
-		return `Settings > "Agent Central: SSH Components" (${CENTRAL_SSH_SETTING})`;
-	}
-	if (permission === 'web.request') {
-		return `Settings > "Agent Central: Web Requests" (${CENTRAL_WEB_SETTING})`;
-	}
-	return `Settings > "Agent Central: Files and Commands" (${CENTRAL_CODING_SETTING})`;
+	// CI-202: the request in the chat; the user's click is the approval
+	return `the permission request Agent Central shows in the chat ("Allow once" or "Always allow" for "${permissionById(permission)?.label ?? permission}")`;
 }
 
 function ok(data: Record<string, unknown>): ICodingToolRun {
@@ -164,7 +163,9 @@ export class CodingToolsService implements ICodingToolsService {
 
 	centralPermissions(): string[] {
 		const mode = this.centralMode();
-		const coding = mode === 'full' ? CODING_PERMISSION_IDS : mode === 'read' ? ['files.read'] : [];
+		const also = this.configurationService.getValue<unknown>(CENTRAL_ALSO_ALLOWED_SETTING);
+		const extra = (Array.isArray(also) ? also : []).filter((p): p is string => typeof p === 'string' && CENTRAL_ALSO_ALLOWED_IDS.includes(p));
+		const coding = mode === 'full' ? CODING_PERMISSION_IDS : [...(mode === 'read' ? ['files.read'] : []), ...extra];
 		const ssh = this.configurationService.getValue<boolean>(CENTRAL_SSH_SETTING) === true;
 		const web = this.configurationService.getValue<boolean>(CENTRAL_WEB_SETTING) === true;
 		return AI_AGENT_PERMISSION_IDS.filter(id => CODING_PERMISSION_IDS.includes(id) ? coding.includes(id) : id === 'ssh.run' ? ssh : id === 'web.request' ? web : true);
@@ -225,8 +226,14 @@ export class CodingToolsService implements ICodingToolsService {
 			const s = centralSettingForPermission(request.missing);
 			if (s?.key === 'filesAndCommands') {
 				// never lower: "full" stays full when reading is allowed
-				if (!(s.value === 'read' && this.centralMode() === 'full')) {
+				if (this.centralMode() === 'off') {
 					await set(CENTRAL_CODING_SETTING, s.value);
+				}
+			} else if (s?.key === 'alsoAllowed') {
+				const had = this.configurationService.getValue<unknown>(CENTRAL_ALSO_ALLOWED_SETTING);
+				const list = (Array.isArray(had) ? had : []).filter((p): p is string => typeof p === 'string');
+				if (!list.includes(s.value)) {
+					await set(CENTRAL_ALSO_ALLOWED_SETTING, [...list, s.value]);
 				}
 			} else if (s) {
 				await set(s.key === 'sshComponents' ? CENTRAL_SSH_SETTING : CENTRAL_WEB_SETTING, true);
@@ -314,7 +321,7 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		// write_file needs Create or Change (decided below); the others their own permission
 		if (toolId !== WRITE_FILE_TOOL && !def.permissions.some(p => ctx.permissions.includes(p))) {
-			return refusePermission(ctx, def.permissions[0], `Not run: ${ctx.who} may not use ${toolId} (it needs "${def.permissions.join('" or "')}").`);
+			return refusePermission(ctx, def.permissions[0], `Not run: ${ctx.who} may not use ${toolId} (it needs "${def.permissions.map(p => permissionById(p)?.label ?? p).join('" or "')}").`);
 		}
 		try {
 			let result: ICodingToolRun;

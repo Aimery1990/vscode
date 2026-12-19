@@ -18,7 +18,7 @@ import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagen
 import { whenAnyAgentAccountFolderReady } from '../../customModules/common/anyagentAccountData.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProjectMapService, ProjectMapService } from './projectMapService.js';
-import { CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
+import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 
 /*
  * CI-188 (ANYAG-0829): the seven file and command tools are registered once as AnyAgent tools (Agent Central gives every
@@ -47,6 +47,15 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: 'read',
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('anyagentAgentCentralCoding.mode', "What Agent Central may do with files and commands without asking. When it needs more, it asks you in the chat (Allow once, Always allow or Don't allow). Its folders: the open workspace folders, the workspace of the ticket it is focused on, and the folders under \"Agent Central: Coding Folders\". Files that likely hold secrets (.env, keys) are never used.")
+		},
+		// CI-202 (C1): single actions allowed one by one from a permission request ("Always allow changing files" ...)
+		[CENTRAL_ALSO_ALLOWED_SETTING]: {
+			type: 'array',
+			items: { type: 'string', enum: ['files.create', 'files.change', 'files.delete', 'commands.run'], enumDescriptions: ['Create files', 'Change files', 'Delete files', 'Run commands'] },
+			uniqueItems: true,
+			default: [],
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('anyagentAgentCentralCoding.also', "Actions Agent Central may do in its folders without asking, besides reading: files.create (Create files), files.change (Change files), files.delete (Delete files), commands.run (Run commands). \"Always allow\" in a permission request adds one here.")
 		},
 		[CENTRAL_CODING_FOLDERS_SETTING]: {
 			type: 'array',
